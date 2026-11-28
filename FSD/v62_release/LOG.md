@@ -347,3 +347,7 @@ Tag object a5046e35, commit d0e20f22 on main, cut on Constitution
   Asked him for one rule to cover them. Until then the deletions are
   limited to rules with no host method of their own; the first is open
   self-admission (about 25 files).
+- Eric, first-hand: "Please spin down until I say". Work stopped. The
+  queued baseline check was cancelled before it produced a result, so the
+  branch base is still un-compiled. No source file was changed. Resume
+  from "Step 1, baseline" above, on Eric's word only.
