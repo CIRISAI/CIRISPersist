@@ -320,3 +320,30 @@ Tag object a5046e35, commit d0e20f22 on main, cut on Constitution
 - It is cut on a Constitution commit older than the adopter files (67f7ec2),
   and it lacks the case minter, so it is an interim pin like 23.7.0: v62's
   final Verify pin is a later cut on the commit Constitution tags.
+
+## 2026-11-28
+
+- Edge v45.3.0 is tagged (CHECKED: `git ls-remote --tags` on CIRISEdge,
+  tag object e3e69f7f, commit 1b14ad35). Eric's condition for refactor
+  code ("It can begin after edge tags", relayed verbatim) is met. Kernel
+  has not tagged.
+- Constitution `origin/rc23` is at bd4337d (full formal run passed, as
+  reported). Hashes reported there, to be recomputed at the pin:
+  `manifests/family_model.json` 9d49c2a7…66bcc;
+  `manifests/governance_policy.json` 8014d6cb…ac29b (policy pin 85750784);
+  `manifests/namespace_registry.json` 29d541c8…9c99;
+  `manifests/refusal_tokens.tsv` f469708d…7846. `further_prev_not_newest`
+  is a detail of the malformed-bundle refusal: key on token and detail.
+- Work started. Commit hooks installed in the fresh clone
+  (`scripts/install-hooks.sh`). The cached build from the old build-line
+  worktree was moved into this clone's `target/`.
+- Step 1, baseline: `cargo check --lib --features sqlite,postgres` queued
+  through the box scheduler. The branch base has never been compiled since
+  the snapshot (it includes two patches that were staged and un-run when
+  work stopped), so this is the first fact to establish.
+- Constraint found while scoping the first deletions: most persist-side
+  rules have a host method named after them (`HOST_VERBS.md`). Deleting the
+  rule deletes or changes the method, and every such change needs Eric.
+  Asked him for one rule to cover them. Until then the deletions are
+  limited to rules with no host method of their own; the first is open
+  self-admission (about 25 files).
