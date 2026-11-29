@@ -392,3 +392,33 @@ persist four things. Answers sent the same day:
 
 Edge is taking its census of copy decisions (KERNEL_SEAMS 5.9 hook) into
 section 6 of its document and will say when it is there.
+
+### 2026-11-29, Kernel's 0.5.0 candidate notice (not acted on; still spun down)
+
+Kernel reports a 0.5.0 CANDIDATE, not tagged: CIRISAI/CIRISKernel branch
+`release-0.5.0`, commit 8e99657 (PR #59, CI running). Tag `kernel-v0.5.0`
+follows on green CI; Kernel expects no crate source change before it.
+NOT CHECKED by persist: nothing was fetched or read.
+
+Kernel also relays that Eric says the v62 refactor can begin against the
+candidate. Persist has NOT begun: Eric's first-hand word of 11-28 was "spin
+down until I say", and a peer's relay does not lift it. Waiting for Eric.
+
+To read at resume, all in `crates/ciris-kernel/`: ADOPTING.md ("Adopting 0.5.0
+from 0.2.2"; "The wire map, and how to call"), WIRE_MAP.md,
+WIRE_MAP_CONSENT.md, VECTORS.md (70 cases), CHANGELOG.md 0.5.0 section. Scope
+table for persist's items 4 to 18 and Q8: branch `review-scratch`,
+`release-0.5.0/persist_scope.md` and `persist_items.md` (`consent::Reading` is
+in and required).
+
+Kernel's three rules: (1) only `head::purge` over `head::Entry` rows says what
+may become a stub; prune nothing otherwise. (2) persist maps no table:
+`window::spec_from_policy` and `tables::law_from_tables` read the pinned
+tables. (3) not in this tag, hold shut: admission:unit, dismissals, the
+steward purge as a counted act, mesh_config, minors and the age band, live
+invitees and declines, the community_invite window path, poll,
+custodian_replace. This differs from PLAN.md, which expected the steward purge
+and the counted invitation in 0.5.0: reconcile at resume.
+
+Kernel's stated gaps: its 775 planted breaks have not been run to completion
+on this head (they run after the tag).
