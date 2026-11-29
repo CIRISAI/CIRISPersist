@@ -364,3 +364,31 @@ Tag object a5046e35, commit d0e20f22 on main, cut on Constitution
   status, identity-amendment standing, withdrawal descent and erasure, the
   lineage witness quorum). Added as section 20 of `DELETE_LIST.md`, with
   the remaining unread files named. Still spun down otherwise.
+
+### 2026-11-29, Edge's networking-edge document (read-only answers; still spun down)
+
+Edge wrote `FSD/NETWORK_EDGE_AND_KERNEL.md` (its commit 8ed5daaf) and asked
+persist four things. Answers sent the same day:
+
+- **Which line stands on routing.** KERNEL_SEAMS 5.9 is the line: who may have
+  a row is the kernel's. The PLAN sentence "Which nodes a key's rows are routed
+  to: persist" is badly worded: it records what Kernel 0.5.0 lacks (no `route`,
+  only placement and audience), not a persist-owned rule. TO DO at resume:
+  reword that PLAN line.
+- **What Edge calls in v62** (plan, nothing built): the existing `may_receive`
+  and `audience_nodes` doors, with crate calls as their bodies. No signature
+  promised. If the pinned tag has no `route`, v62 gives audience yes / no only;
+  persist writes no fold to fill the gap.
+- **One storage primitive.** Direction agreed. In v62: rows as one statement
+  table. Not in v62: the by-origin lapse and quota table (KERNEL_SEAMS 5.9a),
+  `Relay{custody}`, blobs under the same route answer. Custody, holding claims
+  and the durability deficit (DELETE_LIST section 20) still have no owner.
+  Persist would rather not keep a stored outbound queue for rows; removing
+  `edge_outbound_queue` for rows is a host-surface change and needs Eric.
+- **Stream binding from memory** (Edge 46.0 receive path). NOT TRACED: the
+  persist call Edge's receive loop awaits was not found; Edge was asked to name
+  it. No subscription is known on v61.4.x; a new one is a host verb and needs
+  Eric.
+
+Edge is taking its census of copy decisions (KERNEL_SEAMS 5.9 hook) into
+section 6 of its document and will say when it is there.
