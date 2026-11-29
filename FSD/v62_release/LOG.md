@@ -442,3 +442,30 @@ on this head (they run after the tag).
   The full table is a local, unpushed Edge file and is not quoted here. NOT
   READ yet by persist; it feeds the `route` discussion with Kernel, which is
   after 0.5.0.
+
+### 2026-11-29, Kernel and Verify notes received while building
+
+- Kernel candidate moved: `release-0.5.0` **d60f20d** (was 8e99657; two
+  clippy rewrites in seat.rs, no answer changed). Pin this commit.
+- Kernel confirms: the steward purge as a counted act and the
+  `community_invite` window path are NOT in 0.5.0. Both ship shut.
+- Kernel, caller duty for private rooms (to enter ADOPTING.md after the tag):
+  the crate does not map a room key to its voice in 0.5.0. For each statement
+  of a counted row the caller checks the statement's room key is a live key
+  of that voice's key roster (first key included, key-end cut applied) and
+  presents only those statements, each as its voice. The proposing voice's
+  key is read at the voice head the row names.
+- Kernel, two presentation rules: an owner binding is ONE row with two
+  statements, signer = the statement whose `iss` equals the row's `sub`, the
+  owner's the second consent, not presented until both are held. A returning
+  member's `membership:acceptance` cites the end of its own last stay under
+  `refs.also.cites`.
+- Verify: order agreed. `mint_cases.py` first (Kernel's cases as signed
+  statements), then `key:revocation` door check. First candidate set on disk
+  in Verify's tree (`tests/vectors/edition2/kernel_cases/seats_minted*.json`,
+  cases 1, 2, 11, 12, 14, 15, 16; 84 statements; Verify's door replay
+  passed). Candidates until Kernel re-emits 15 and 16. Supplied key records
+  are admitted first; the mock attestation root only where a case's reader
+  states it.
+- Verify confirms: ask Kernel's `root::Root::in_force` for the bundle in
+  force; Verify answers each bundle's validity.
