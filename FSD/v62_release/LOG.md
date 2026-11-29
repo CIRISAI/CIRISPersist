@@ -422,3 +422,23 @@ and the counted invitation in 0.5.0: reconcile at resume.
 
 Kernel's stated gaps: its 775 planted breaks have not been run to completion
 on this head (they run after the tag).
+
+### 2026-11-29, hold lifted; Edge's census landed
+
+- Eric, first-hand: hold lifted. Sonnet agents build, Opus agents review, the
+  main session designs. Work runs against Kernel's 0.5.0 candidate
+  (`release-0.5.0`, 8e99657, untagged).
+- Baseline: `cargo check --lib --features sqlite,postgres` at the branch base
+  passes (CHECKED). Inventory in `BASELINE.md`.
+- Order changed from PLAN.md: no piecemeal deletions first (open
+  self-admission alone is threaded through about 30 files that all go). New
+  order: (1) Kernel 0.5.0 as a second dependency beside 0.2.2 and a new
+  presentation module built from Kernel's WIRE_MAP, tested on Kernel's cases;
+  (2) doors ask the crate; (3) delete the old rule code in bulk, compiler
+  driven; then stores, host surface, shut doors, proof. Every commit compiles.
+- In progress: Verify v23.8.0 pin.
+- Edge's census of copy decisions (the KERNEL_SEAMS 5.9 hook) is taken:
+  section 6 of Edge's `FSD/NETWORK_EDGE_AND_KERNEL.md` (its commit 05a153d0).
+  The full table is a local, unpushed Edge file and is not quoted here. NOT
+  READ yet by persist; it feeds the `route` discussion with Kernel, which is
+  after 0.5.0.
