@@ -469,3 +469,20 @@ on this head (they run after the tag).
   states it.
 - Verify confirms: ask Kernel's `root::Root::in_force` for the bundle in
   force; Verify answers each bundle's validity.
+
+### 2026-11-29, ruling: a key's revocation is never an admission refusal
+
+Constitution, answering persist (CC 2.4.1.1, CC 2.7): the after-revocation
+verdict is READ-TIME ONLY. For a store:
+
+1. The door admits and holds a statement whose signature, shape and
+   key-record cover check out. The directory Verify reads at the door holds
+   NO revocations (never call `insert_revocation` on it). A statement is
+   never refused or dropped for a revocation.
+2. "Does this row count" comes only from Kernel's key view over the held
+   rows. A held row the end cuts counts for nothing.
+3. Verify's `kid_not_of_iss` / `statement_after_revocation` is a standalone
+   reader's answer, not the store's door and not the count.
+
+Verify: a statement before its key record's `asserted_at` is Waiting
+(`MissingKey::CoveringRecord`), kept and re-asked, never Invalid.
