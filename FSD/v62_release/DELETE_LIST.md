@@ -297,3 +297,65 @@ Elections, duty seats, window rows, `regard:*`, the `officer` role,
 `overseen_by`, the room node row's `refs.also.under` / `voice`,
 `refs.further_prev` (B: the lane branches `wseat2`, `wroomkey6`, `wduty17`
 may hold parts).
+
+## 20. Found by a second read (2026-11-29)
+
+An independent read of fifteen files the audit above never named (by the
+NEONCRU file agent, at Eric's word; every function name, line number and
+quoted line it gave was CHECKED against the source: 63 of 63 names at the
+stated line, 163 of 163 quoted lines present). Whether each is a rule the
+crate answers, a default fold, or node-local bookkeeping is NOT yet
+decided: these go to Kernel and the Constitution as the third part of the
+list. Wrappers and ordering helpers are folded into their parent here.
+
+- `takedown_tombstone.rs`: `check_takedown_notice_row_admission`,
+  `verify_takedown_authority`, `takedown_authority`, `content_binding`,
+  `review_holders_of_content`, `standing_tombstone`, `takedown_reversal`.
+  Who holds the takedown duty over a piece of content, whether a notice
+  stands, whether a reconsideration reversed it. Reads stated instants and
+  the host clock.
+- `consent.rs`: `fold_winner`, `fold_stance(_refs)`,
+  `fold_scoped_stance(_refs)(_with_winner)`, `fold_ordering_key`,
+  `causal_rank`, `causal_fold_ordering_key`,
+  `substrate_expiry_bound_to_subject`. A subject's consent stance: latest
+  row wins by stated instant, expiry against the caller's `now`.
+- `custody_ack.rs`: `fold_device_custody`, `custody_acks_of`,
+  `device_custody_of`, `signed_receipt_at`, `custody_view`,
+  `holder_in_cohort`, `check_custody_ack_admission`. A device's custody
+  verdict per blob (latest report wins) and whether the reporting device
+  is in the cohort.
+- `holding_claim.rs`: `holder_claims`, `live_holders`, `held_by`,
+  `own_here_claims`, `list_holders_of`, `list_local_holders_of`,
+  `list_held_by_of`, `reack_own_claims`, `reversed_takedown_holdings`,
+  `check_holding_claim_audience`, `node_is_unowned`. Who holds a blob:
+  each holder's latest claim wins, live for 72 hours by the host clock.
+- `durability.rs`: `content_audience`, `associations_audience`,
+  `durability_deficit`, `deficit_over`. Which audience nodes hold a blob
+  and which are missing.
+- `licensure.rs`: `status_set_for`, `fold_status_set`. A subject's live
+  licence statuses under an authority.
+- `identity_amendment.rs`: `amendment_standing`, `amendment_standings_for`,
+  `approved_digest_standing`, `check_identity_amendment_admission`,
+  `person_of_occurrence`. Whether an identity amendment is in force.
+- `withdrawn_content.rs`: `descend`, `accountability_citation`,
+  `node_relation`, `held_row_state`. Whether a withdrawal makes its target
+  descend, and whether an accountability record still cites it.
+- `subject_erasure.rs`: `erasing_withdraws`, `plan_store_erasure`,
+  `producer_key_held`, `apply_replicated_erasure`. Whether an erasure is
+  authorised by the producer's own withdrawal.
+- `deletion_window.rs`: `run_deletion_window_watch`,
+  `producer_retracted_ids`. Which rows breach a retention bound.
+- `lineage_witness.rs`: `head_lags_roster_at`, `witness_standing_at`,
+  `principals_of`, `effective_cosigns`, `witnessed`, `witnesses_of`. The
+  witness quorum on a lineage head.
+- Read and found clean: `governance_policy.rs`, `accord_quorum.rs`,
+  `consent_peer_set.rs`, `erasable.rs`.
+- Likely door checks, not folds (persist's reading): 
+  `check_custody_withdraws_signer` (a retraction against the one row it
+  names).
+
+About 55 further federation source files have had no read by either pass
+(the largest: `types.rs`, `substrate_machine.rs`, `operational.rs`,
+`self_at_login.rs`, `scores_read_audit.rs`, `transform.rs`,
+`blob_surface_gates.rs`, `consent_grammar.rs`, `media_source.rs`,
+`regime.rs`). The audit is therefore not complete.

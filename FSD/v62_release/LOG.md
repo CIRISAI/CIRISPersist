@@ -351,3 +351,16 @@ Tag object a5046e35, commit d0e20f22 on main, cut on Constitution
   queued baseline check was cancelled before it produced a result, so the
   branch base is still un-compiled. No source file was changed. Resume
   from "Step 1, baseline" above, on Eric's word only.
+
+## 2026-11-29
+
+- Eric, first-hand: run one NEONCRU task (an exception to the spin-down,
+  which otherwise stands). Task: a read-only check of `DELETE_LIST.md`
+  against fifteen federation files the audit never named. It printed
+  866,323 tokens. Result CHECKED: all 63 functions it reported exist at
+  the stated lines and all 163 quoted lines are in the files. It found
+  eight rule areas the audit missed (takedown authority, the consent
+  stance fold, custody and holding claims, durability deficit, licensure
+  status, identity-amendment standing, withdrawal descent and erasure, the
+  lineage witness quorum). Added as section 20 of `DELETE_LIST.md`, with
+  the remaining unread files named. Still spun down otherwise.
