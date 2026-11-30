@@ -528,3 +528,20 @@ the Constitution: the first two in Kernel 0.5.2, the rest in 0.5.3.
 
 If persist must write L-RK1 or L-RK2 itself, each is marked INTERIM with its
 Kernel issue and named in the release notes.
+
+## 26. What Kernel 0.5.2 and 0.5.3 carry (the Constitution's ruling, 2026-11-30)
+
+0.5.2: retraction by a named party; the kind and member of a concluded
+roster change; the next epoch and the removal-past test; the route row in
+force. 0.5.3: one "retracted" answer for every family (with agreement tests
+against the consent, conferral, seat and window lanes), the accord rows
+beyond the halt, and the room-key items of section 25 unless moved earlier.
+
+Limits the Constitution has persist name in the v62.0 notes:
+
+1. Retracted rows of non-content families may still be served.
+2. A named peer ends a consent grant only under the key the grant names
+   (the consent lane reads the named peer by key; by person in 0.5.3).
+
+The door switch and the bulk delete of persist's folds are one step, on
+Kernel 0.5.2.
