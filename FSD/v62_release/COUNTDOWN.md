@@ -1,10 +1,14 @@
 # v62.0.0: the final countdown
 
 Decided 2026-11-30 (Eric): get it tagged by the shortest path, with subagents.
-Scope of the tag: the NEW DOOR decides admission; for a kept statement persist
-still writes the existing read models, as storage, so host reads keep working;
-the old door's gates and folds are deleted with the tests of them. Replacing
-the read models with Kernel's answers is the next release's work.
+Scope of the tag (Eric, same day: "400 read sites is nothing, use sonnets and
+scripts, or rebuild wholesale if the module is too nasty, get it done"): the
+CLEAN swap. The new door decides admission and stores statements only. No
+derived table that encodes a verdict survives. Every read is re-sourced from
+(S) a plain store read of held rows, including a one-row projection computed
+at read time; (K) the rule crate's answer through `src/ask/`; or (X) deleted
+with its only callers. A module that is mostly the old model is rebuilt on
+`ask::*`, not ported.
 
 No new scope. A request from another team that is not on this list waits for
 the release after the tag. Each item is done when its "done" line is true and
@@ -14,8 +18,10 @@ RUN; an item is struck here in the same commit that finishes it.
 |---|---|---|---|
 | 9 | Close the in-flight lanes: roster-head producers; the seat presentation's last round with the re-minted persons and voices sets; the answer layer (`ask::seats`) | all three committed; every integration test file green | in work |
 | 8 | Door step 1, no behaviour change: an async "has this add concluded" input asked only when needed; the 300 s future-dated check (CC 2.6.7) with the clock as an input; the mapping onto the existing return type | committed; the door's replay unchanged | in work |
-| 7 | THE SWITCH: `ingest::put_statement_with_origin` calls the new door; for a kept statement the existing read models are written as storage; device adds conclude through `ask::seats`; held statements are re-read when a key record or occurrence lands; an author's withdrawal still deletes a chat or file row | every public entry point reaches the new door; a two-engine test passes: key record, route, device add, owner binding, a message and its deletion | not started |
-| 6 | Delete the old door's gates and persist's own folds, and the tests of them | the crate builds with them gone; nothing calls `door::admit_row`'s rule arms, `fold::*` verdicts, the plane doors' gates | not started |
+| 7a | The read inventory, by script: every read function over a derived table, its callers grouped as deleted-with-the-old-door / host surface / surviving module, and each one's replacement (S, K or X) | the list is in the tree and regenerable by one command | in work |
+| 7b | Re-source the reads: adapters and `ask::*` functions for the host surface and the surviving modules; rebuild wholesale the modules that are mostly the old model | no surviving code reads a derived table | not started |
+| 7c | THE SWITCH: `ingest::put_statement_with_origin` calls the new door and writes nothing derived; device adds conclude through `ask::seats`; held statements are re-read when a key record or occurrence lands; an author's withdrawal still deletes a chat or file row | every public entry point reaches the new door; a two-engine test passes: key record, route, device add, owner binding, a room and a member, a message and its deletion | not started |
+| 6 | Delete the old door, the plane doors, persist's own folds, the derived tables and their writers, and the tests of them | the crate builds with them gone; the schema holds no derived verdict table | not started |
 | 5 | Green: the in-library suite on runners (1485 of 5201 failing at aac5e590), the integration files, postgres as well as sqlite | 0 failed on runners; the local integration run green on both backends | not started |
 | 4 | Merge main forward (v61.4.4 landed after the branch was cut; eight files conflict) so the PR's checks run | PR #1279 mergeable and its checks reported | not started |
 | 3 | The private placement item (memory only until fixed) | fixed, with a witness that fails on the old behaviour | not started |
