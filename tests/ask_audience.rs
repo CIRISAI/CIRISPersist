@@ -875,3 +875,35 @@ fn may_receive_future_is_send(
     assert_send(ciris_persist::ask::audience::may_receive(dir, row, peer));
     assert_send(ciris_persist::ask::audience::placement_of(dir, row));
 }
+
+/// `may_receive_many` over a mixed batch equals the per-row answers; the
+/// timing of 50 rows each way is printed, not asserted.
+#[tokio::test(flavor = "multi_thread")]
+async fn may_receive_many_equals_the_per_row_answers() {
+    use ciris_persist::ask::audience::may_receive_many;
+    let e = engine().await;
+    let d = e.federation_directory();
+    let seat = RowId(hex::decode(SEAT_ROUTE_ROW).unwrap().try_into().unwrap());
+    let bundle = RowId(hex::decode(BUNDLE_OID).unwrap().try_into().unwrap());
+    let rec = key_record(d.as_ref(), SEED_A, None).await;
+    let selfroute = route_row(d.as_ref(), "self").await;
+    let absent = RowId([0xAB; 32]);
+    let rows = vec![seat, bundle, rec, selfroute, absent];
+    let many = may_receive_many(d.as_ref(), &rows, &peer()).await.unwrap();
+    for (id, got) in &many {
+        assert_eq!(*got, may_receive(d.as_ref(), id, &peer()).await.unwrap());
+    }
+    assert_eq!(many.len(), rows.len());
+    let fifty: Vec<RowId> = rows.iter().cycle().take(50).copied().collect();
+    let t0 = std::time::Instant::now();
+    for r in &fifty {
+        may_receive(d.as_ref(), r, &peer()).await.unwrap();
+    }
+    let single = t0.elapsed();
+    let t1 = std::time::Instant::now();
+    may_receive_many(d.as_ref(), &fifty, &peer()).await.unwrap();
+    println!(
+        "50 rows: may_receive {single:?}, may_receive_many {:?}",
+        t1.elapsed()
+    );
+}

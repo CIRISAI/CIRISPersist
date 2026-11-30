@@ -119,6 +119,32 @@ impl From<rows::Error> for AudienceError {
     }
 }
 
+/// What does not depend on the row: the counted bundle ids and the rows
+/// they cite. Computed ONCE by [`AudienceContext::load`] (one run of Verify's
+/// lineage reader and the kernel's root). The caller holds it; persist caches
+/// nothing across calls. It is valid only until the next statement is stored.
+#[derive(Clone, Debug, Default)]
+pub struct AudienceContext {
+    /// Object ids of the bundles that count on this node.
+    pub counted: BTreeSet<RowId>,
+    /// Rows any counted bundle cites.
+    pub cited: BTreeSet<RowId>,
+}
+
+impl AudienceContext {
+    /// Compute the context once.
+    ///
+    /// # Errors
+    /// [`AudienceError::Bundles`].
+    pub async fn load<D>(dir: &D) -> Result<Self, AudienceError>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        let (counted, cited) = crate::ask::accord::bundle_facts(dir).await?;
+        Ok(Self { counted, cited })
+    }
+}
+
 /// The crate's placement of one held row, unchanged (`audience::place` over
 /// `FAMILIES`). A refused or undecided placement is the crate's value, not an
 /// error. See the module doc for the closures: do not read the AUDIENCE of a
@@ -132,7 +158,23 @@ pub async fn placement_of<D>(dir: &D, row: &RowId) -> Result<Placed<Key>, Audien
 where
     D: FederationDirectory + ?Sized,
 {
-    placement_of_resolving(dir, row, &|_: &str| None).await
+    let ctx = AudienceContext::load(dir).await?;
+    placement_of_in(dir, &ctx, row).await
+}
+
+/// [`placement_of`] over a loaded [`AudienceContext`].
+///
+/// # Errors
+/// As [`placement_of`].
+pub async fn placement_of_in<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    row: &RowId,
+) -> Result<Placed<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    placement_of_resolving_in(dir, ctx, row, &|_: &str| None).await
 }
 
 /// [`placement_of`] with the caller's resolution of a group id to the room's
@@ -157,6 +199,23 @@ pub async fn placement_of_resolving<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    let ctx = AudienceContext::load(dir).await?;
+    placement_of_resolving_in(dir, &ctx, row, room_of_group).await
+}
+
+/// [`placement_of_resolving`] over a loaded [`AudienceContext`].
+///
+/// # Errors
+/// As [`placement_of`].
+pub async fn placement_of_resolving_in<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    row: &RowId,
+    room_of_group: &(dyn Fn(&str) -> Option<Id> + Sync),
+) -> Result<Placed<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let mut p = match rows::load_row(dir, row).await? {
         Loaded::Row(p) => *p,
         Loaded::Absent | Loaded::NotPresentable { .. } => {
@@ -165,8 +224,7 @@ where
         Loaded::Object { .. } => {
             // A bundle that counts on this node is a signed object the crate
             // places (commons); any other object has no placement.
-            let (bundles, _) = crate::ask::accord::held_bundles(dir, true).await?;
-            return if bundles.contains_key(row) {
+            return if ctx.counted.contains(row) {
                 Ok(bundle_placed())
             } else {
                 Err(AudienceError::SignedObject(*row))
@@ -207,9 +265,7 @@ where
     } else {
         None
     };
-    let cited = crate::ask::accord::cited_by_held_bundles(dir, true)
-        .await?
-        .contains(row);
+    let cited = ctx.cited.contains(row);
     derive_key(
         &mut p,
         &AudKeyCtx {
@@ -265,6 +321,22 @@ pub async fn occurrence_placement_of<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    let ctx = AudienceContext::load(dir).await?;
+    occurrence_placement_of_in(dir, &ctx, row).await
+}
+
+/// [`occurrence_placement_of`] over a loaded [`AudienceContext`].
+///
+/// # Errors
+/// As [`occurrence_placement_of`].
+pub async fn occurrence_placement_of_in<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    row: &RowId,
+) -> Result<Option<OccurrencePlaced<RowId, Key>>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let Loaded::Row(p) = rows::load_row(dir, row).await? else {
         return Ok(None);
     };
@@ -282,10 +354,7 @@ where
     let Some(node) = pr.route().map(|r| r.node_key.clone()) else {
         return Ok(None);
     };
-    if crate::ask::accord::cited_by_held_bundles(dir, true)
-        .await?
-        .contains(row)
-    {
+    if ctx.cited.contains(row) {
         return Ok(None);
     }
     let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), &node).await?;
@@ -372,9 +441,47 @@ pub async fn may_receive<D>(dir: &D, row: &RowId, peer: &Key) -> Result<MayRecei
 where
     D: FederationDirectory + ?Sized,
 {
+    let ctx = AudienceContext::load(dir).await?;
+    may_receive_in(dir, &ctx, row, peer).await
+}
+
+/// Each of `rows`, with one [`AudienceContext`]: the same answer per row as
+/// [`may_receive`].
+///
+/// # Errors
+/// As [`may_receive`], at the first row that errs.
+pub async fn may_receive_many<D>(
+    dir: &D,
+    rows: &[RowId],
+    peer: &Key,
+) -> Result<Vec<(RowId, MayReceive)>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let ctx = AudienceContext::load(dir).await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        out.push((*r, may_receive_in(dir, &ctx, r, peer).await?));
+    }
+    Ok(out)
+}
+
+/// [`may_receive`] over a loaded [`AudienceContext`].
+///
+/// # Errors
+/// As [`may_receive`].
+pub async fn may_receive_in<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    row: &RowId,
+    peer: &Key,
+) -> Result<MayReceive, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let _ = peer;
     // 0.5.4: another node's route row follows its owner's bindings.
-    match occurrence_placement_of(dir, row).await {
+    match occurrence_placement_of_in(dir, ctx, row).await {
         Ok(Some(op)) => {
             return Ok(match &op {
                 OccurrencePlaced::Unowned => MayReceive::Yes,
@@ -400,7 +507,7 @@ where
         }
         Err(e) => return Err(e),
     }
-    Ok(match placement_of(dir, row).await {
+    Ok(match placement_of_in(dir, ctx, row).await {
         Ok(Placed::Placed(Placement::Commons, Audience::Everyone)) => MayReceive::Yes,
         Ok(_) => MayReceive::Undecided { why: ONLY_COMMONS },
         Err(AudienceError::Waiting { lacks }) => MayReceive::Waiting { lacks },

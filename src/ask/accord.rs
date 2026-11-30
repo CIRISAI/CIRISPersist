@@ -305,19 +305,18 @@ where
 /// The row ids any held bundle cites under `refs.also.cites` (the holders'
 /// and seats' key records, the seats' bindings; CC 2.6.1.4): the mark
 /// `AudienceRow::cited_by_bundle` reads. `counted_only` as [`held_bundles`].
-pub(crate) async fn cited_by_held_bundles<D>(
+pub(crate) async fn bundle_facts<D>(
     dir: &D,
-    counted_only: bool,
-) -> Result<BTreeSet<RowId>, AccordError>
+) -> Result<(BTreeSet<RowId>, BTreeSet<RowId>), AccordError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let (bundles, _) = held_bundles(dir, counted_only).await?;
-    let mut out = BTreeSet::new();
+    let (bundles, _) = held_bundles(dir, true).await?;
+    let mut cited = BTreeSet::new();
     for g in bundles.values() {
-        out.extend(names_with_role(&g[0].1, &["also:cites"])?);
+        cited.extend(names_with_role(&g[0].1, &["also:cites"])?);
     }
-    Ok(out)
+    Ok((bundles.keys().copied().collect(), cited))
 }
 
 /// The statements a stranger must be handed, in verification order, within
