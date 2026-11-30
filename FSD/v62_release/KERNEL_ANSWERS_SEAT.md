@@ -620,3 +620,28 @@ private room an agent's voice counts as a voice in a count. Ruled: an
 agent's voice is seated and speaks and is in no count; the 0.5.2 crate does
 not yet leave it out, so an agent's room key votes on admissions and
 removals of that room. First in 0.5.3. Persist writes no filter for it.
+
+## 29. Third correction to section 20: each writing device mints its own epochs (2026-11-30)
+
+Relayed by Server as the Constitution's correction "back to the text, and the
+text governs" (CC 3.3.2, CC 2.7.8, CC 4.4.3.10, CC 4.4.3.22). It replaces the
+sealing rules of sections 20, 23 and 27 where they differ.
+
+- The MINTER is the WRITING DEVICE: on the epoch axis the sealer is the
+  minter, an active member occurrence (its room key in a private room).
+- Each writing device has its OWN epoch: the count of that writer's mint
+  rows. A content body's `minter` is the writing device's own occurrence and
+  its `epoch` is that device's own count.
+- A device mints before its first sealed write in a room and wraps to every
+  entitled device.
+- On an ADMISSION, each minter grants its CURRENT key to the joiner's
+  devices.
+- After a REMOVAL, a RESIGNATION, or a DEVICE REVOKED from a member who
+  stays, each minter whose current key reached a departed device rotates
+  before its next sealed write.
+- A writer always seals under its own current mint: there is no key choice
+  and no concurrency rule.
+
+For persist: the grant producer's inputs are unchanged. The concluded-change
+signal to the host covers resignations and device revocations as well as
+removals and admissions.
