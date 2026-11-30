@@ -91,3 +91,20 @@ accord rows). The caller passes its bounds (statement count, bytes); the read
 truncates in order and says it truncated. Which accord rows are in force is
 the rule crate's answer; kinds the crate does not conclude are returned as
 held rows in ancestry order and named as not concluded.
+
+## An author's withdrawal of their own content (day one, 2026-11-29)
+
+Relayed by the Constitution with Kernel's answer.
+
+- "Retracted" is the crate's answer, never a stamp of persist's:
+  `content::answers(rows, seat, past)` gives `Answer::Judged` with
+  `Rule::Retracted` for a target presented as `Kind::Content` when a
+  `withdraws` or `recants`, itself `Kind::Content`, has `retracts()` equal to
+  the target's row id. Any live key of the same member counts. Asked per
+  member, per room.
+- A `chat:*` or `file:*` row answered Retracted DESCENDS: the row, its
+  statements and the blobs it bound are deleted, and it is served to no one.
+  The new door must carry this across before the public calls switch to it.
+- At Kernel 0.5.1 the content lane reads only the member's OWN retraction. A
+  `withdraws` of a content row by anyone else is admitted and held and
+  retracts nothing in v62.0 (the Constitution states this limit).
