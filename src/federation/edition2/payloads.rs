@@ -1020,10 +1020,6 @@ pub fn check_body_numbers(v: &Value) -> Result<(), Error> {
 
 /// The `also` roles of `refs`, a closed registry (CC 2.6.1.3, the CDDL's
 /// `also-role`), as [`names_of`] spells them.
-///
-/// Gains `also:under`, on deputy edges only, when the pinned
-/// CIRISConstitution tag's grammar names it (pre4; pre3 says `ack` | `cites`;
-/// FS-step3).
 // `signed_object_v2.cddl` line 188: `also-role = "ack" / "cites" / "under" /
 // "stands_on" / "voice"`. The registry is admitted on every family; which
 // families may carry `under` is the door's (Verify's `edition2/mod.rs`), not
@@ -1741,7 +1737,6 @@ fn check_common(payload: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// The rules of [`PROSE_RULES`] beyond the common ones.
 /// A set of identity references as the CDDL's `[+ identity-ref]` /
 /// `[2* identity-ref]` states it: each an identity reference, sorted by the
 /// bytes of its encoding, no duplicate, at least `min` of them.
@@ -1817,6 +1812,7 @@ fn check_roster_duties_and_services(payload: &Value, version: Option<u64>) -> Re
     Ok(())
 }
 
+/// The rules of [`PROSE_RULES`] beyond the common ones.
 fn check_prose(family_id: &str, payload: &Value, names: &[Name]) -> Result<(), String> {
     match family_id {
         "group:roster" => {

@@ -284,15 +284,17 @@ pub struct FoundedRoom {
 /// `founded_at_ms`, as the minted case `seat.duty.three_founders` states
 /// them.
 ///
-/// FINDING: every minted founding row carries `duty_holders` (and the CDDL
-/// has it), but persist's own payload check (`payloads.rs`, the `group:roster`
-/// table) does not list the member, so a draft that states one is refused
-/// `edition2_payload_invalid` until that table gains it.
+/// `membership` (`private` / `public`) is the top-level member of the CDDL
+/// rule; a private room's founding also names its voice head (see
+/// [`Founding`]). `duty_holders` is admitted by persist's `group:roster` table
+/// (first version of a community only).
 ///
 /// SHAPE ORACLE: the minted founding rows `g/A`, `g/B`, `g/C` of
-/// `seat.duty.three_founders`. The optional members (`membership`, `policy`,
-/// `transparency_services`, `cohort_subkind`, `dissolved_at`) are not
-/// produced here: no vector row states one.
+/// `seat.duty.three_founders` (public) and `g/m1` of
+/// `seat.private.removed_room_key_not_reseated` (private). The optional
+/// members `policy`, `transparency_services`, `receipt_quorum`,
+/// `cohort_subkind` and `dissolved_at` are not produced here: no input
+/// states them.
 ///
 /// # Errors
 /// `edition2_payload_invalid` when the row fails persist's own payload
@@ -516,9 +518,9 @@ pub fn counted_removal(
 ///
 /// INPUTS THE CALLER SUPPLIES. [`ResignRefs`]: in a public room `head`, the
 /// roster version the member acts from (`refs.head`; the rule crate's head
-/// for the room); in a private room the leaver's voice head
-/// (`refs.also.voice`), and no head. The caller says which; nothing is
-/// inferred. The stay being ended is not named by the row.
+/// for the room); in a private room that head and the leaver's voice head
+/// (`refs.also.voice`) AND the same `refs.head`, both required. The caller
+/// says which; nothing is inferred. The stay being ended is not named by the row.
 ///
 /// THE SCHEMA HAS NO TABLE for a resignation: `family_payloads_v2.cddl`
 /// carries `membership-change` (widening, removal) and `membership-reply`
@@ -797,21 +799,34 @@ pub fn content_edit(
             "target statement: the edit's placement differs from the target's".into(),
         ));
     }
-    let target_voice = target.voice();
-    // The privacy the caller states must be the target's: a private target
-    // that names no voice head could not have been admitted, and a public
-    // target names none.
-    if facts.voice.value() != target_voice {
+    // Only the PRIVACY must be the target's (a private target names a voice
+    // head, a public one none). The head written is the CALLER's: the
+    // signer's own voice head as it stands when the edit is signed.
+    if facts.voice.value().is_some() != target.voice().is_some() {
         return Err(Error::InvalidArgument(
-            "target statement: the edit's voice head differs from the target's (a private-room target names exactly one; a public one none)".into(),
+            "target statement: the edit's room privacy differs from the target's".into(),
+        ));
+    }
+    // An edit is judged by its own family, which is the target's.
+    let family = stage_family(dimension)?;
+    if family != target.family {
+        return Err(Error::InvalidArgument(
+            "target statement: the edit's family differs from the target's".into(),
         ));
     }
     finish(
         pen,
         &target.sub,
         attestation_type::SUPERSEDES,
-        &stage_family(dimension)?,
-        content_members(pen, dimension, body, facts, Some(&target.id), target_voice),
+        &family,
+        content_members(
+            pen,
+            dimension,
+            body,
+            facts,
+            Some(&target.id),
+            facts.voice.value(),
+        ),
     )
 }
 
@@ -879,7 +894,7 @@ impl TargetRow {
 pub struct Retraction<'a> {
     /// The target's statement bytes (any voice). Its row id is `refs.target`;
     /// its family, `sub`, placement (`cohort_scope` and `community_id` /
-    /// `family_id`) and `also.voice` are copied from it.
+    /// `family_id`) are copied from it; `also.voice` is the CALLER's.
     pub target_statement: &'a [u8],
     /// The roster head the act is exercised at, where the rule crate gives
     /// one (`refs.head`).
@@ -895,10 +910,11 @@ pub struct Retraction<'a> {
 fn retract(pen: &Pen, row_type: &str, r: &Retraction<'_>) -> Result<Draft, Error> {
     let target = TargetRow::read(r.target_statement)?;
     target.require_author(pen)?;
-    if r.voice.value() != target.voice() {
+    // Only the privacy must be the target's; the head written is the
+    // caller's (the signer's voice head as it stands now).
+    if r.voice.value().is_some() != target.voice().is_some() {
         return Err(Error::InvalidArgument(
-            "target statement: the retraction's room privacy differs from the target's voice head"
-                .into(),
+            "target statement: the retraction's room privacy differs from the target's".into(),
         ));
     }
     let mut m = vec![
@@ -915,7 +931,7 @@ fn retract(pen: &Pen, row_type: &str, r: &Retraction<'_>) -> Result<Draft, Error
         Refs {
             head: r.head,
             target: Some(&target.id),
-            voice: target.voice(),
+            voice: r.voice.value(),
             ..Refs::default()
         }
         .value(),
@@ -975,7 +991,8 @@ pub enum GrantAxis<'a> {
     Epoch {
         /// The room's group id.
         community: &'a str,
-        /// Whoever minted the room key (an identity reference): supplied by
+        /// Whoever minted the room key (the minting device's key, ruled in
+        /// KERNEL_ANSWERS_SEAT.md section 27; an identity reference): supplied by
         /// the caller; not always a content row's author.
         minter: &'a str,
         /// The epoch index: a room-level counter whose next value is an
@@ -1021,7 +1038,7 @@ pub enum GrantAxis<'a> {
 /// roster read). One row per recipient DEVICE of the roster after a roster
 /// change; `epoch` is supplied by the caller (it is a room-level counter
 /// whose next value is an answer over the room's rows, never computed here).
-/// No `refs` are stated.
+/// `refs` are stated only for `PrivateRoom` (the voice head); otherwise none.
 ///
 /// `Engine::emit_key_grant` is the earlier producer: it wraps inside persist
 /// and states `score`, `confidence` and the placement members; this draft

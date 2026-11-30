@@ -314,7 +314,7 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
         "found_room",
         &founding_a,
         &real("seat.duty.three_founders", "g/A"),
-        &["duty_holders"],
+        &[],
     );
     let founding_row = verdict("found_room voice A", &founding_a, &kd, None);
     // Two voices of ONE row: a second founder's draft over the same payload.
@@ -949,7 +949,8 @@ async fn an_edit_takes_the_targets_placement_and_refuses_another() {
         ..facts
     };
     assert!(content_edit(&a.pen, "chat:message:v1", &msg, &body, &no_voice).is_err());
-    // Another room, another kind, another voice: refused.
+    // Another room or kind: refused. (A different voice HEAD is the signer's
+    // own and is allowed; only the privacy must match the target's.)
     for other in [
         ContentFacts {
             group: "group-OTHER",
@@ -957,10 +958,6 @@ async fn an_edit_takes_the_targets_placement_and_refuses_another() {
         },
         ContentFacts {
             kind: GroupKind::Family,
-            ..facts
-        },
-        ContentFacts {
-            voice: RoomVoice::Private(&hash(0xE3)),
             ..facts
         },
     ] {
@@ -1159,7 +1156,7 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
     .await;
     assert!(parts(&st).1.get_text("refs").is_none());
 
-    // Resignation: private names the voice head, no head; public names head.
+    // Resignation: private names the roster head and the voice head; public the head.
     let r = resign(
         &a.pen,
         GroupKind::Community,
@@ -1272,6 +1269,11 @@ async fn a_private_row_cannot_be_drafted_without_its_head_nor_a_public_row_with_
         let wd = counted_widening(&a.pen, &change(v), &hash(1), None, 1).unwrap();
         let ac =
             accept_invitation(&a.pen, GroupKind::Community, GROUP, &hash(2), None, &v, 1).unwrap();
+        // Both privacies read Valid at Verify (a counted row's single voice).
+        let kd_a = keys_of(&[&a]);
+        for (what, d) in [("removal", &rm), ("widening", &wd), ("acceptance", &ac)] {
+            verdict(&format!("{what} {v:?}"), &sign(&a, d).await, &kd_a, None);
+        }
         for d in [rm, wd, ac] {
             let refs = cde::decode(&d.payload).unwrap();
             let has = refs
@@ -1391,4 +1393,69 @@ async fn a_room_key_eviction_is_a_private_room_row_with_its_head_in_refs_head() 
         "no also.voice"
     );
     verdict("room-key eviction", &st, &kd, Some(vec!["node".to_owned()]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retraction_names_the_signers_voice_head_not_the_targets() {
+    let a = person(0xEA).await;
+    let kd = keys_of(&[&a]);
+    let (old, new, head) = (hash(0xF6), hash(0xF7), hash(0xF8));
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: GROUP,
+        head: Some(&head),
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Private(&old),
+        asserted_at_ms: 2,
+    };
+    let body = Value::Map(vec![(t("a"), Value::Uint(1))]);
+    let msg = sign(
+        &a,
+        &content_row(&a.pen, "chat:message:v1", &body, &facts).unwrap(),
+    )
+    .await;
+    let voice_of = |st: &[u8]| {
+        cde::encode(
+            parts(st)
+                .1
+                .get_text("refs")
+                .and_then(|r| r.get_text("also"))
+                .unwrap(),
+        )
+    };
+    let want = cde::encode(&Value::Map(vec![(
+        t("voice"),
+        Value::Array(vec![ciris_verify_core::edition2::row_ref(&new)]),
+    )]));
+    let r = Retraction {
+        target_statement: &msg,
+        head: Some(&head),
+        voice: RoomVoice::Private(&new),
+        asserted_at_ms: 3,
+    };
+    for d in [
+        content_withdraw(&a.pen, &r).unwrap(),
+        content_recant(&a.pen, &r).unwrap(),
+    ] {
+        let st = sign(&a, &d).await;
+        assert_eq!(voice_of(&st), want, "the caller's head, not the target's");
+        verdict("retraction under a newer voice head", &st, &kd, None);
+    }
+    let edit_facts = ContentFacts {
+        voice: RoomVoice::Private(&new),
+        asserted_at_ms: 4,
+        ..facts
+    };
+    let ed = sign(
+        &a,
+        &content_edit(&a.pen, "chat:message:v1", &msg, &body, &edit_facts).unwrap(),
+    )
+    .await;
+    assert_eq!(voice_of(&ed), want);
+    verdict("edit under a newer voice head", &ed, &kd, None);
+    // An edit's family is the target's: a call dimension is another family
+    // leaf but the same family `chat:.`; a file dimension is another family.
+    assert!(content_edit(&a.pen, "file:v1", &msg, &body, &edit_facts).is_err());
 }

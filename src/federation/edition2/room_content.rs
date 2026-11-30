@@ -16,7 +16,7 @@
 //! **What the list says.** A row is room content when BOTH hold:
 //! - its family is content by leaf:
 //!   - `chat:*` at leaf `message`, `reaction` or `call` only (call: ruled 2026-11-29) (every other chat
-//!     leaf, `call`, `key_package`, `welcome`, `commit`, `delivery_ack` and
+//!     leaf, `key_package`, `welcome`, `commit`, `delivery_ack` and
 //!     any future one, is not);
 //!   - `file:{version}`, `collection:{kind}`, `audio:*`, `image:*`,
 //!     `video:*`, `film:*`, `model_3d:*`, `blog:*`, `news:*` and
