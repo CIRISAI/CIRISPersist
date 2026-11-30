@@ -1233,9 +1233,17 @@ fn payload_of(row: &Attestation, family: &str, signer_iref: &str) -> Value {
             }
         }
     }
+    // An owner binding states its `cohort_scope` ALWAYS, `federation` included:
+    // CIRISVerify's `check_owner_binding` reads an absent member as "outside the
+    // seven" (`malformed:cohort_scope`), and the production producer states it
+    // (`owner_binding_draft_envelope`). Every other family reads an absent
+    // member as federation.
+    let owner_binding_family =
+        family == namespace_match::family_id("ownership:{relation}:{target_kind}:{version}");
     if !o.contains_key("cohort_scope")
         && !row.cohort_scope.is_empty()
-        && row.cohort_scope != crate::federation::types::cohort_scope::FEDERATION
+        && (row.cohort_scope != crate::federation::types::cohort_scope::FEDERATION
+            || owner_binding_family)
     {
         m.push((text("cohort_scope"), text(&row.cohort_scope)));
     }

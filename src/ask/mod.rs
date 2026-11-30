@@ -20,7 +20,9 @@
 //! Outcomes are answers of the crate over the rows presented, cached in
 //! memory only, keyed by the presented row ids.
 
+pub mod accord;
 pub mod admit;
+pub mod audience;
 pub mod produce;
 pub mod reads;
 pub mod route;

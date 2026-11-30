@@ -1516,3 +1516,77 @@ async fn trust_edges_carry_no_scope_and_read_valid() {
     assert!(accept_root(&owner.pen, "r", None, &["a", "a"], 1).is_err());
     assert!(accept_root(&owner.pen, "r", None, &["transparency"], 1).is_err());
 }
+
+/// The owner binding as `fixture_switch` states it (the builder behind
+/// `row_of` / `statement_of` and every `owner_binding_attestation` fixture):
+/// `cohort_scope` is written even at `federation`, and Verify 23.8.1 reads the
+/// owner's statement Valid. Reachable from an integration test through
+/// `fixture_switch::statement_of`, a `pub` fn under the `test-anchor` feature.
+#[cfg(feature = "test-anchor")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_fixtures_owner_binding_states_its_cohort_scope() {
+    use ciris_persist::federation::edition2::emit::self_key_record_payload;
+    use ciris_persist::federation::edition2::fixture_switch as e2;
+    use ciris_persist::federation::self_at_login::{owner_binding_draft_envelope, scope_set};
+    use ciris_persist::federation::types::{attestation_tier, attestation_type, owner_binding};
+    use ciris_persist::federation::Attestation;
+    use ciris_verify_core::edition2::sign_row_statement;
+
+    // The production producer states it (the audit's Valid path).
+    let env = owner_binding_draft_envelope("node", &["infra:serve".to_owned()]).unwrap();
+    assert_eq!(env["cohort_scope"], "federation");
+
+    let key = e2::signing_key("r8-owner");
+    let owner = e2::kid("r8-owner");
+    let node = e2::kid("r8-node");
+    let payload = self_key_record_payload(key.public_key(), &["user"], 500, None, None).unwrap();
+    let record = sign_row_statement(
+        &key,
+        &owner,
+        &owner,
+        "scores",
+        ciris_verify_core::edition2::keys::KEY_RECORD_FAMILY,
+        &payload,
+        vec![],
+    )
+    .unwrap();
+    let mut kd = KeyRecordDirectory::new();
+    kd.insert(record).expect("record filed");
+
+    let now = chrono::Utc::now();
+    let row = |cohort: &str| Attestation {
+        attestation_id: "r8".to_owned(),
+        attesting_key_id: owner.clone(),
+        attested_key_id: node.clone(),
+        attestation_type: attestation_type::DELEGATES_TO.to_owned(),
+        weight: Some(1.0),
+        asserted_at: now,
+        expires_at: None,
+        attestation_envelope: serde_json::json!({
+            "dimension": owner_binding::DIMENSION,
+            "delegation_purpose": owner_binding::PURPOSE,
+            "scope": scope_set(&["infra:serve".to_owned(), "infra:network_presence".to_owned()]),
+        }),
+        original_content_hash: String::new(),
+        scrub_signature_classical: String::new(),
+        scrub_signature_pqc: None,
+        scrub_key_id: owner.clone(),
+        scrub_timestamp: now,
+        pqc_completed_at: None,
+        persist_row_hash: String::new(),
+        subject_key_ids: Vec::new(),
+        withdraws_admission_rule: None,
+        cohort_scope: cohort.to_owned(),
+        tier: attestation_tier::FEDERATION.to_owned(),
+        promoted_at: None,
+        additional_scrubs: Vec::new(),
+    };
+    let st = e2::statement_of(&row("federation"), "r8-owner");
+    assert_eq!(text_of(&st, "cohort_scope").as_deref(), Some("federation"));
+    verdict(
+        "fixture owner binding at federation",
+        &st,
+        &kd,
+        Some(vec!["user".to_owned()]),
+    );
+}
