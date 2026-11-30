@@ -141,9 +141,13 @@ For persist's producers:
   identity room a key grant names nothing. The schema's key-grant rule lists
   no `refs` but ends in the open extension, so the bytes are admitted today;
   the table row is owed by the Constitution.
-- A `membership:resignation` signed by the leaver's room key carries
-  `refs.also.voice` = the leaver's voice head, no head of the room and no
-  target. Its members: `dimension`, `group_kind`, `group`, `member` (the
-  leaver's voice, equal to `sub`), `asserted_at`, and `refs` as above in a
-  private room, absent in a public one. The pin has no payload table for a
-  resignation; it is owed by the Constitution.
+- A `membership:resignation` (CORRECTED by the Constitution the same day):
+  EVERY resignation names the roster head the leaver read in `refs.head`, in
+  a public room and in a private one (CC 2.4.1.1: an end names the head it
+  acts from); it has no `target`. Members: `author` (authored, one signer:
+  the leaver), `dimension`, `group_kind`, `group`, `member` (equal to `sub`),
+  `asserted_at`, the placement members any room row carries, and `refs.head`.
+  In a private room it ALSO carries `refs.also.voice` = the leaver's voice
+  head, with `author` and `member` the voice. The minted public-room case is
+  right. The pin has no payload table for a resignation; it is owed by the
+  Constitution.
