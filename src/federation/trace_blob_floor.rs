@@ -22,7 +22,3 @@
 //! (`blob_surface_gates::i14_the_storage_floor_has_no_door`) and in
 //! `rules/i14-storage-floor.yml`'s `ignores`. Nothing else in this file may
 //! call the floor.
-
-use crate::federation::types::cohort_scope::CryptoTier;
-use crate::federation::{BlobBody, BlobStorage, FederationDirectory, StorageFloor};
-use crate::store::Error as StoreError;

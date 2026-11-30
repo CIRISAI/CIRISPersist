@@ -67,7 +67,6 @@
 //! [`NodeState::targeted`], each with the binding that answers it, so the
 //! omission is legible rather than silent.
 
-use super::attestation_query::{AttestationQuery, FOLD_PAGE};
 use super::replication::admission::PeerQuotaObservation;
 use super::{Error, FederationDirectory};
 use chrono::{DateTime, Utc};
@@ -568,8 +567,8 @@ impl NodeStateOptions<'_> {
 /// quarantine plane does not take the trust-root signal down with it, because a
 /// partial answer that says which part is missing is worth more than an error.
 pub async fn resolve_node_state(
-    directory: &dyn FederationDirectory,
-    opts: NodeStateOptions<'_>,
+    _directory: &dyn FederationDirectory,
+    _opts: NodeStateOptions<'_>,
 ) -> Result<NodeState, Error> {
     // v62: re-sourced on ask::* (was deleted code)
     Err(crate::federation::Error::Unsupported {

@@ -32,20 +32,11 @@
 // there is the shape of the build, not a defect; every build WITH a backend
 // still denies it.
 #![cfg_attr(not(any(feature = "postgres", feature = "sqlite")), allow(dead_code))]
-// v62 delete lane (TEMPORARY): the kernel-replaced code is gone and what it left behind
-// (imports, parameters of stubbed host methods, helpers nothing reaches) is cleaned in a
-// follow-up pass; this allow comes out then.
-#![allow(
-    dead_code,
-    unused_imports,
-    unused_variables,
-    unused_mut,
-    unused_assignments,
-    unreachable_code,
-    clippy::all,
-    clippy::pedantic,
-    clippy::nursery
-)]
+// v62.0.0: the old model's deletion left helpers nothing reaches. They are
+// removed in v62.1; an automated removal deleted live code and was rolled back.
+// This allows dead code and unused imports only (an import is used under one
+// feature set and not another until the helpers go): every other lint is enforced.
+#![allow(dead_code, unused_imports)]
 
 //! ciris-persist — unified Rust persistence for the CIRIS federation.
 //!

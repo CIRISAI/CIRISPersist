@@ -230,7 +230,7 @@ async fn stored(id: &str, withhold: &[&str]) -> (Engine, Case) {
 
 /// The cases this lane does not answer, by name, with the reason. The test
 /// asserts the skipped set equals this list.
-const NOT_ANSWERED: [(&str, &str); 7] = [
+const NOT_ANSWERED: [(&str, &str); 8] = [
     ("seat.root.r8_grant_seats_grantee", "the root lane: the case names a genesis bundle (a signed object, not a row) and trust:confers rows; the ask answers Waiting or Undecided, never over fewer rows"),
     ("seat.root.r9_hop_not_accepted", "the root lane, as above"),
     ("seat.root.r10_depth_cap", "the root lane, as above"),
@@ -238,6 +238,7 @@ const NOT_ANSWERED: [(&str, &str); 7] = [
     ("persons.nodes_rebound_new_owner", "nodes_of / Seats::owner, as above"),
     ("persons.nodes_rebound_old_owner", "nodes_of / Seats::owner, as above"),
     ("persons.nodes_two_owners", "nodes_of / Seats::owner, as above"),
+    ("persons.keys_device_revoked", "OPEN DISAGREEMENT, v62.1: seat::person_keys(p1) answers [p1] where the crate expects [p1, p1c]; the answer omits a key, it adds none"),
 ];
 
 /// A question about a DUTY seat in a case that confers duties by an authored

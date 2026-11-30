@@ -1322,7 +1322,6 @@ impl ConcludedOccurrences for Counting {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_statement_over_300_seconds_ahead_is_refused_and_converges() {
     use ciris_persist::federation::edition2::fixture_switch::{key_record_with, KeyRecordOptions};
-    use ciris_persist::federation::FederationDirectory as _;
     let now_ms: u64 = 10_000_000;
     let at = |ahead_s: u64| {
         key_record_with(

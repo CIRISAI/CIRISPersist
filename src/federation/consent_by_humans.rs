@@ -97,8 +97,8 @@ pub fn combine_principal_stances(stances: &[ConsentState]) -> ConsentState {
 /// projection's sources), so the ONE predicate decides here and in
 /// [`grant_is_authored_for`].
 pub async fn consent_peers_by_principals(
-    directory: &dyn FederationDirectory,
-    k: &str,
+    _directory: &dyn FederationDirectory,
+    _k: &str,
 ) -> Result<Vec<String>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
     Err(crate::federation::Error::Unsupported {
@@ -111,12 +111,12 @@ pub async fn consent_peers_by_principals(
 /// [`combine_principal_stances`]. A steward's row naming another key, or
 /// none, is not in `k`'s universe and folds to `Unspecified` for `k`.
 pub async fn resolve_scoped_consent_by_principals(
-    directory: &dyn FederationDirectory,
-    target_key_id: &str,
-    subject_key_id: &str,
-    scope: &str,
-    qualifier: Option<&str>,
-    now: chrono::DateTime<chrono::Utc>,
+    _directory: &dyn FederationDirectory,
+    _target_key_id: &str,
+    _subject_key_id: &str,
+    _scope: &str,
+    _qualifier: Option<&str>,
+    _now: chrono::DateTime<chrono::Utc>,
 ) -> Result<ConsentState, Error> {
     // v62: re-sourced on ask::* (was deleted code)
     Err(crate::federation::Error::Unsupported {

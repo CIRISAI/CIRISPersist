@@ -83,16 +83,13 @@ use sha2::Digest as _;
 
 use super::door::AdmittedRow;
 use super::fold::{self, reason, Dep};
-use super::ingest::{json_of, StatementOutcome};
+use super::ingest::json_of;
 use super::liveness::statement_parts;
 use super::names::{names_of, single, Name, RowId};
 use crate::federation::group_plane::GroupKind;
 use crate::federation::types::{
     Community, CommunityMember, CommunityMembershipRevocation, CommunityMembershipWidening, Family,
-    FamilyMember, FamilyMembershipRevocation, FamilyMembershipWidening, GroupSupersedeProof,
-    RosterCosignature, SignedCommunity, SignedCommunityMembershipRevocation,
-    SignedCommunityMembershipWidening, SignedFamily, SignedFamilyMembershipRevocation,
-    SignedFamilyMembershipWidening,
+    FamilyMember, FamilyMembershipRevocation, FamilyMembershipWidening, RosterCosignature,
 };
 use crate::federation::{malformed_row, Error, FederationDirectory};
 

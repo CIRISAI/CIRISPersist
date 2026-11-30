@@ -21,10 +21,8 @@
 
 use chrono::{DateTime, Utc};
 
-use super::types::{DeleteSummary, ErasureSummary};
 use super::Error;
-use crate::federation::attestation_admit::{self, AttestationStore, HardCaseAttester};
-use crate::federation::hard_case::{self, HardCaseEvent, TraceErasureCounts};
+use crate::federation::attestation_admit::{AttestationStore, HardCaseAttester};
 use crate::fountain::{AggregationMetaV1, FountainManifestV1, FountainSymbolV1};
 
 /// Which erasure the door asked for.

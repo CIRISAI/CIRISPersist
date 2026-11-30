@@ -17,9 +17,6 @@
 //!
 //! [`consent_peers_by_principals`]: super::consent_by_humans::consent_peers_by_principals
 
-use std::collections::BTreeSet;
-
-use super::types::cohort_scope;
 use super::{Error, FederationDirectory};
 
 /// **The principals of `k`** — the humans `k` speaks for, on the

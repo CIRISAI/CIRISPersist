@@ -17,8 +17,6 @@
 use ciris_crypto::composite::{MLDSA65_SIG_LEN, SIGNATURE_LEN};
 use ciris_verify_core::edition2::keys::KeyRecord;
 
-use super::ingest::{held_keys_for_kid, kid_of_identity_ref};
-use super::liveness::Liveness;
 use crate::federation::FederationDirectory;
 
 /// The signer is not named by an edition-2 identity-ref.

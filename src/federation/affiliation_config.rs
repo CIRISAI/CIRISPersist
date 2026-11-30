@@ -641,7 +641,7 @@ impl AffiliationConfig {
 /// # Errors
 /// [`Error::AffiliationConfigInvalid`] (`cohort_unknown`) for any other value:
 /// malformed is a refusal, never absence.
-pub fn declared_cohort(c: &Community) -> Result<Cohort, Error> {
+pub fn declared_cohort(_c: &Community) -> Result<Cohort, Error> {
     // v62: re-sourced on ask::* (was deleted code)
     Err(crate::federation::Error::Unsupported {
         method: "declared_cohort",

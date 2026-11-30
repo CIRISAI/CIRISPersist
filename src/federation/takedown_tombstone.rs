@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
 use super::steward_purge::{
-    self as sp, origin, PurgeExecution, PurgePlane, PurgeTombstone, STEWARD_PURGE_BASIS,
+    self as sp, PurgeExecution, PurgePlane, PurgeTombstone, STEWARD_PURGE_BASIS,
 };
 use super::{Error, FederationDirectory};
 
@@ -651,7 +651,7 @@ async fn record(
         .await?;
     report.tombstoned = put.tombstones_inserted.first().copied().unwrap_or(false);
     // The header that is held (a re-run keeps the first execution's instant).
-    if let Some(e) = directory.purge_execution(&terms.notice_id).await? {}
+    if let Some(_e) = directory.purge_execution(&terms.notice_id).await? {}
     // CC 4.5.3 step 4 — every fast-path takedown enters the audit trail for
     // downstream review (`hard_case:fast_path_takedown`, idempotent on the
     // notice).

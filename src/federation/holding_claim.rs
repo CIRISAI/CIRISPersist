@@ -58,9 +58,8 @@
 
 use chrono::{DateTime, Utc};
 
-use super::attestation_query::{AttestationQuery, FOLD_PAGE};
 use super::custody_ack::{
-    custody_ack_envelope, parse_custody_ack, CustodyState, CUSTODY_ACK_DIMENSION, CUSTODY_LIVE_SECS,
+    custody_ack_envelope, parse_custody_ack, CustodyState, CUSTODY_LIVE_SECS,
 };
 use super::types::cohort_scope::{self as cs, CryptoTier};
 use super::{Attestation, BlobError, BlobStorage, Error, FederationDirectory};

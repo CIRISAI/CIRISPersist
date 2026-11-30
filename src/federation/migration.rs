@@ -127,8 +127,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::load_bearing::ObjectRef;
-use super::types::{attestation_tier, attestation_type, Attestation};
+use super::types::{attestation_tier, Attestation};
 use super::{Error, FederationDirectory};
 
 // ─────────────────────────────────────────────────────────────────────────

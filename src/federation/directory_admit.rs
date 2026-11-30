@@ -19,7 +19,6 @@
 
 use chrono::{DateTime, Utc};
 
-use super::steward_purge::{PurgeExecution, PurgePutOutcome, PurgeTombstone};
 use super::{Error, FederationDirectory};
 use super::{KeyRecord, PeerMetadataRow};
 

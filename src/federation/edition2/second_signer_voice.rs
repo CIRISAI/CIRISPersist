@@ -31,10 +31,8 @@
 use ciris_verify_core::cde::Value;
 use serde::{Deserialize, Serialize};
 
-use super::door::SecondSignerParty;
 use super::emit::{draft_row, family_of_statement, produce_error, Draft};
-use super::fold::Dep;
-use super::ingest::{kid_of_identity_ref, StatementOutcome, INGEST_TIER};
+use super::ingest::{kid_of_identity_ref, StatementOutcome};
 use super::liveness::statement_parts;
 use super::names::RowId;
 use crate::federation::{Error, FederationDirectory};

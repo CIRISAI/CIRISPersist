@@ -42,9 +42,9 @@
 
 use std::sync::Arc;
 
-use super::replication::admission::{PeerWriteQuota, WriteOrigin};
+use super::replication::admission::PeerWriteQuota;
 use super::types::Attestation;
-use super::{AdmissionGate, AttestationOutcome, Error, FederationDirectory, SchemaResolver};
+use super::{AdmissionGate, Error, FederationDirectory, SchemaResolver};
 
 /// The per-backend-instance state the plan reads: the AV-76 quota, the
 /// installed trust gate, this node's identity and the installed schema

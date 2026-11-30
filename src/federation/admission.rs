@@ -7508,11 +7508,11 @@ pub(crate) async fn issuer_reaches_target_via_consent_revocation_delegation(
 ///
 /// [`MODERATION_DUTY`]: DelegationWalkPolicy::MODERATION_DUTY
 pub async fn reachable_under_scope(
-    directory: &dyn super::FederationDirectory,
-    issuer_key_id: &str,
-    target_key_id: &str,
-    scope: &str,
-    max_depth: usize,
+    _directory: &dyn super::FederationDirectory,
+    _issuer_key_id: &str,
+    _target_key_id: &str,
+    _scope: &str,
+    _max_depth: usize,
 ) -> Result<bool, Error> {
     // v62: re-sourced on ask::* (was deleted code)
     Err(crate::federation::Error::Unsupported {
@@ -7692,9 +7692,9 @@ async fn enumerate_scoped_delegation_reach(
 /// [`check_withdraws_admission_at`], and the evidence rows cite that. It stays
 /// as public API (CIRISServer's `capacity_self_revocation_pin` test imports it).
 pub async fn resolve_withdraws_admission_rule(
-    directory: &dyn super::FederationDirectory,
-    issuer: &str,
-    target: &super::Attestation,
+    _directory: &dyn super::FederationDirectory,
+    _issuer: &str,
+    _target: &super::Attestation,
 ) -> Result<u8, Error> {
     // v62: re-sourced on ask::* (was deleted code)
     Err(crate::federation::Error::Unsupported {
@@ -7917,8 +7917,8 @@ pub const SUBJECT_WITHDRAWS_CARVE_OUT: [&str; 11] = [
 /// depth, which would un-retire what a pre-v50 row validly retired, or let a
 /// deferred row retire through a chain its admission never walked.
 pub async fn check_withdraws_admission_as_admitted(
-    directory: &dyn super::FederationDirectory,
-    row: &super::Attestation,
+    _directory: &dyn super::FederationDirectory,
+    _row: &super::Attestation,
 ) -> Result<Option<u8>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
     Err(crate::federation::Error::Unsupported {
@@ -8728,8 +8728,8 @@ pub(crate) enum DelegationEdgeFilter {
 /// surviving alongside the custody edge, the arrangement the old harness never
 /// built and therefore could not fail on.
 pub async fn steward_bindings_of(
-    directory: &dyn super::FederationDirectory,
-    k: &str,
+    _directory: &dyn super::FederationDirectory,
+    _k: &str,
 ) -> Result<Vec<String>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
     Err(crate::federation::Error::Unsupported {
@@ -8897,37 +8897,13 @@ pub struct NodeOwnerBinding {
 /// [`owner_of`]'s (two counted owners: [`Error::AmbiguousNodeOwner`]);
 /// directory reads.
 pub async fn node_owner_binding<F: super::FederationDirectory + ?Sized>(
-    directory: &F,
-    node_key_id: &str,
+    _directory: &F,
+    _node_key_id: &str,
 ) -> Result<Option<NodeOwnerBinding>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
     Err(crate::federation::Error::Unsupported {
         method: "node_owner_binding",
     })
-}
-
-/// v62.0.0 (slice C) — **bench hook**: [`owner_of`] as persist answered it
-/// before the kernel (its own owner fold), for a same-binary A/B against the
-/// kernel's seat (`benches/kernel_paths.rs`, group `ab_switched`). Test-anchor
-/// builds only; no production path calls it.
-#[cfg(feature = "test-anchor")]
-#[doc(hidden)]
-pub async fn owner_of_pre_kernel<F: super::FederationDirectory + ?Sized>(
-    directory: &F,
-    node: &str,
-) -> Result<Option<String>, Error> {
-    // v62.0.0 (wave GC1; CC 2.7.3) — a fold that asks this read the rows
-    // about this key (its owner bindings and their voices).
-    fold_reads_key(node);
-    let owners = live_owner_binding_granters(directory, node).await?;
-    match owners.len() {
-        0 => Ok(None),
-        1 => Ok(owners.into_iter().next()),
-        _ => Err(Error::AmbiguousNodeOwner {
-            node_key_id: node.to_owned(),
-            owners: owners.into_iter().collect(),
-        }),
-    }
 }
 
 /// Profiling aid (test builds): the former owner fold, timed against the
@@ -8939,30 +8915,6 @@ pub(crate) async fn owner_of_reference_for_profile<F: super::FederationDirectory
     node: &str,
 ) {
     let _ = live_owner_binding_granters(directory, node).await;
-}
-
-/// The owner fold as persist wrote it before the kernel. v62.0.0: the
-/// differential's reference for [`owner_of`] and the bench's pre-kernel arm
-/// only. Kernel pass 2 deleted the single-owner admission gate that also read
-/// it (KERNEL_SEAMS B1); no production path calls it.
-#[cfg(any(test, feature = "test-anchor"))]
-async fn live_owner_binding_granters<F: super::FederationDirectory + ?Sized>(
-    directory: &F,
-    node: &str,
-) -> Result<std::collections::BTreeSet<String>, Error> {
-    // v59.0.0 (CIRISPersist#1099, CC 3.3.6.3, `CLM-self-roster-authority`) —
-    // a binding a live roster key signed is its SELF's binding: each granter
-    // is named as the self it signed as at its binding's `asserted_at`
-    // ([`self_of_at`](super::self_roster::self_of_at)), so a second device
-    // restating its owner's binding is the same one steward, not a second.
-    let mut owners = std::collections::BTreeSet::new();
-    for (granter, at) in
-        live_delegation_granter_instants(directory, node, DelegationEdgeFilter::OwnerBindingOnly)
-            .await?
-    {
-        owners.insert(super::self_roster::self_of_at(directory, &granter, at).await?);
-    }
-    Ok(owners)
 }
 
 /// v62.0.0 (KR-fix10; CC 3.1.3.2 "A node gives no acceptance", CC 3.3.6,
@@ -9109,8 +9061,8 @@ pub async fn writer_principal<F: super::FederationDirectory + ?Sized>(
 /// boundary. NEVER silently pick one (unlike the historical
 /// `is_steward_bound(..).next()` on a sorted set).
 pub async fn owner_of<F: super::FederationDirectory + ?Sized>(
-    directory: &F,
-    node: &str,
+    _directory: &F,
+    _node: &str,
 ) -> Result<Option<String>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
     Err(crate::federation::Error::Unsupported { method: "owner_of" })
@@ -9211,8 +9163,8 @@ pub async fn may_act_through(
 /// verdict below, the one predicate, so the `⟺` above still holds by
 /// construction.
 pub async fn nodes_owned_by<F: super::FederationDirectory + ?Sized>(
-    directory: &F,
-    person: &str,
+    _directory: &F,
+    _person: &str,
 ) -> Result<Vec<String>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
     Err(crate::federation::Error::Unsupported {
@@ -11213,8 +11165,8 @@ pub async fn is_canonical_effective(
 /// Returns the empty vec when `k` is not steward-bound (fail-closed, mirrors
 /// the predicate).
 pub async fn steward_binding_chain(
-    directory: &dyn super::FederationDirectory,
-    key_id: &str,
+    _directory: &dyn super::FederationDirectory,
+    _key_id: &str,
 ) -> Result<Vec<String>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
     Err(crate::federation::Error::Unsupported {

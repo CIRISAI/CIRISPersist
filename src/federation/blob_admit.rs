@@ -24,7 +24,7 @@
 use super::blobs::{
     self, BlobStorage, ChunkFloorItem, EpochBinding, StorageFloor, StreamClaim, StreamDekRecord,
 };
-use super::steward_purge::{self, ReversedTakedowns, TombstoneFloor};
+use super::steward_purge::TombstoneFloor;
 use super::{BlobError, FederationDirectory};
 
 // ── the chunk floor ─────────────────────────────────────────────────────

@@ -24,8 +24,8 @@ use std::future::Future;
 
 use super::federation_announcement::DeliveryAttestation;
 use super::types::{
-    CreditsLedgerEntry, CreditsUpdate, ExpertiseLedgerEntry, ExpertiseUpdate, PromotionAttestation,
-    RoutableContributor, VoteWeight,
+    CreditsLedgerEntry, CreditsUpdate, ExpertiseLedgerEntry, ExpertiseUpdate, RoutableContributor,
+    VoteWeight,
 };
 use super::Error;
 

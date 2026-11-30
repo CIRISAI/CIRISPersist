@@ -1757,7 +1757,7 @@ impl Engine {
         // its rule-1 withdraws of each as an edition-2 statement first; the
         // door then cites them. Rows another producer signed are refused with
         // reason until that producer states theirs.
-        if let Ok(signer) = self.composite_signer("dsar_erasure") {}
+        if let Ok(_signer) = self.composite_signer("dsar_erasure") {}
         match &self.backend {
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => b.delete_traces_for_agent_id_hash(agent_id_hash).await,
@@ -2559,6 +2559,34 @@ impl Engine {
         let dir = self.federation_directory();
         let held =
             crate::federation::edition2::ingest::held_keys_for_kid(dir.as_ref(), &kid).await?;
+        let _ = held;
+        // A restart is not a new registration: a held record of this key with the
+        // same members, whose end is the one asked for or still far enough off.
+        for held_statement in dir.edition2_statements_about("key:record", &iref).await? {
+            if crate::federation::edition2::ingest::statement_kid(&held_statement) != Some(kid) {
+                continue;
+            }
+            let Some((_, p)) =
+                crate::federation::edition2::liveness::statement_parts(&held_statement)
+            else {
+                continue;
+            };
+            let same = |member: &str| p.get_text(member) == payload.get_text(member);
+            let held_end = p
+                .get_text("valid_until")
+                .and_then(ciris_verify_core::cde::Value::as_u64);
+            let window = match (asked_end, held_end) {
+                (Some(a), e) => e == Some(a),
+                (None, None) => !must_end,
+                (None, Some(u)) => u > now_ms.saturating_add(RENEW_BEFORE_MS),
+            };
+            if same("identity_type") && same("attestation_evidence") && window {
+                return Ok(iref);
+            }
+        }
+
+        // v62.0.0 (CE-fix1) — the same draft the offline ceremony hands its
+        // hardware signer, signed here by the engine's composite signer.
 
         // v62.0.0 (CE-fix1) — the same draft the offline ceremony hands its
         // hardware signer, signed here by the engine's composite signer.
@@ -2569,6 +2597,13 @@ impl Engine {
             .await
             .map_err(|e| produce_error(PRODUCER, e.into()))?;
         let statement = draft.assemble(signature);
+        crate::federation::edition2::ingest::put_statement(
+            dir.as_ref(),
+            &statement,
+            None,
+            crate::federation::edition2::ingest::INGEST_TIER,
+        )
+        .await?;
         Ok(iref)
     }
 
@@ -2856,9 +2891,9 @@ impl Engine {
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn enter_mesh(
         &self,
-        attestation_id: &str,
-        ci: &crate::federation::ContextualIntegrity,
-        actor: Option<&crate::signing::LocalSigner>,
+        _attestation_id: &str,
+        _ci: &crate::federation::ContextualIntegrity,
+        _actor: Option<&crate::signing::LocalSigner>,
     ) -> Result<crate::federation::MeshCrossingOutcome, crate::federation::Error> {
         // v62: retired (the JSON-envelope crossing of a consent-placed row; the clean mesh states a row at its own scope and the door places it); replacement: none
         Err(crate::federation::Error::Unsupported {
@@ -2935,10 +2970,10 @@ impl Engine {
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn widen_audience(
         &self,
-        prior_attestation_id: &str,
-        ci: &crate::federation::ContextualIntegrity,
-        actor: Option<&crate::signing::LocalSigner>,
-        strip: &[String],
+        _prior_attestation_id: &str,
+        _ci: &crate::federation::ContextualIntegrity,
+        _actor: Option<&crate::signing::LocalSigner>,
+        _strip: &[String],
     ) -> Result<crate::federation::MeshCrossingOutcome, crate::federation::Error> {
         // v62: retired (a widening re-states a JSON row at a wider audience; consent rows and consent reads are not on day one); replacement: `ask::produce::counted_widening` for a room roster; none for a row audience
         Err(crate::federation::Error::Unsupported {
@@ -3153,7 +3188,7 @@ impl Engine {
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn emit_attestation_self(
         &self,
-        input: crate::federation::EmitAttestationInput,
+        _input: crate::federation::EmitAttestationInput,
     ) -> Result<
         crate::federation::edition2::second_signer_voice::VoiceOutcome,
         crate::federation::Error,
@@ -3930,8 +3965,8 @@ impl Engine {
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn trust_acceptance_envelope(
         &self,
-        root_key_id: &str,
-        scope: &[&str],
+        _root_key_id: &str,
+        _scope: &[&str],
     ) -> Result<serde_json::Value, crate::federation::Error> {
         // v62: retired (a JSON envelope for a `delegates_to` acceptance edge; the edge is a statement); replacement: `ask::produce::accept_root` (`Engine::accept_root`)
         Err(crate::federation::Error::Unsupported {
@@ -4106,7 +4141,7 @@ impl Engine {
         }?;
         // #848 (§14) — the key follows the bytes: the set the cascade
         // reported is emitted through the attestation store so it replicates.
-        if let Some(axis) = &r.key_grant_emission {}
+        if let Some(_axis) = &r.key_grant_emission {}
         Ok(r)
     }
 
@@ -4452,9 +4487,9 @@ impl Engine {
         // blob's FULL content-axis set is emitted so the newcomer's remote
         // node receives the key for historical bytes through the same path a
         // fresh write uses.
-        for sha in &r.changed_blobs {}
+        for _sha in &r.changed_blobs {}
         // #969 — and each stream epoch the walk widened: one set per epoch.
-        for (stream_id, epoch, group) in &r.changed_streams {}
+        for (_stream_id, _epoch, _group) in &r.changed_streams {}
         Ok(r)
     }
 
@@ -4504,7 +4539,7 @@ impl Engine {
     pub async fn seat_community_member(
         &self,
         community_key_id: &str,
-        member_key_id: &str,
+        _member_key_id: &str,
     ) -> Result<
         crate::federation::community_dek::orchestrate::SeatOutcome,
         crate::federation::BlobError,
@@ -4572,9 +4607,9 @@ impl Engine {
         // blob's FULL content-axis set is emitted so the newcomer's remote
         // node receives the key for historical bytes through the same path a
         // fresh write uses.
-        for sha in &r.changed_blobs {}
+        for _sha in &r.changed_blobs {}
         // #969 — and each stream epoch the walk widened: one set per epoch.
-        for (stream_id, epoch, group) in &r.changed_streams {}
+        for (_stream_id, _epoch, _group) in &r.changed_streams {}
         Ok(r)
     }
 
@@ -5966,7 +6001,7 @@ impl Engine {
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn apply_replicated_attestation(
         &self,
-        attestation: crate::federation::SignedAttestation,
+        _attestation: crate::federation::SignedAttestation,
     ) -> Result<
         crate::federation::attestation_apply::ReplicatedAttestationOutcome,
         crate::federation::Error,
@@ -6200,8 +6235,8 @@ impl Engine {
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn resolve_quarantine(
         &self,
-        key_id: &str,
-        now: chrono::DateTime<chrono::Utc>,
+        _key_id: &str,
+        _now: chrono::DateTime<chrono::Utc>,
     ) -> Result<crate::federation::QuarantineFold, crate::federation::Error> {
         // v62: retired (the held-marker quarantine fold; no quarantine rows in v62); replacement: none
         Err(crate::federation::Error::Unsupported {

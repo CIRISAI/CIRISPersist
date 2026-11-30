@@ -31,10 +31,8 @@ use std::collections::BTreeSet;
 use ciris_verify_core::namespace_match;
 
 use super::genesis::genesis_in_force;
-use super::group::{record_of_roster, roster_view_of_statement, GROUP_ROSTER_PREFIX};
+use super::group::GROUP_ROSTER_PREFIX;
 use super::liveness::statement_parts;
-use super::names::RowId;
-use crate::federation::types::Community;
 use crate::federation::{Error, FederationDirectory};
 
 /// Is `key_id` (an identity-ref) a holder of the genesis bundle in force,

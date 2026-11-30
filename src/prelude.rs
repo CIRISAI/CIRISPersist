@@ -103,15 +103,6 @@ pub use crate::verify::{
     ceg_produce_canonicalize, Canonicalizer, PythonJsonDumpsCanonicalizer,
 };
 
-// v62.0.0 (P7-fix8; Server / lens-core's ports off the removed
-// `verify_trace`) — TEST-ANCHOR ONLY: sign a trace as its edition-2
-// `trace:complete:v1` row under an AGENT key and admit it through the real
-// statement door (`ingest::trace_anchor`). Never in a production build.
-#[cfg(feature = "test-anchor")]
-pub use crate::ingest::trace_anchor::{
-    admit_trace_row, agent_trace_instant_ms, date_trace, put_agent_trace_key, sign_agent_trace,
-    sign_agent_trace_with, trace_row_event,
-};
 #[cfg(feature = "test-anchor")]
 pub use crate::ingest::SealedTrace;
 

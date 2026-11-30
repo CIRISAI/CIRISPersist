@@ -1,0 +1,79 @@
+# Adopting 62.0.0
+
+62.0.0 is the kernel swap. Persist stores signed statements and asks
+`ciris-kernel` every question over more than one row. The earlier model's
+code is deleted. A v62 mesh is a fresh mesh; no v61 data is migrated.
+
+Pins: CIRISVerify `v23.8.2`, `ciris-kernel` `kernel-v0.5.5`.
+
+## What a host calls now
+
+| Need | Call |
+|---|---|
+| Store one statement (local or delivered) | `Engine::put_edition2_statement`, `Engine::apply_replicated_statement` |
+| Admit a genesis bundle; read the root | `Engine::put_genesis_bundle`, `Engine::genesis_in_force`, `ask::root::in_force` |
+| Make a row | an `ask::produce::*` draft, signed (`Engine::sign_draft`), then the put |
+| Owner binding | `Engine::owner_binding_draft`, `Engine::submit_owner_binding` |
+| Accept the root | `Engine::accept_root` |
+| Found a room | `Engine::state_community_founding` |
+| Seats, rooms, devices, persons | `ask::seats::*` |
+| Routes and key state | `ask::route_read::*`, `ask::reads::*` |
+| May a peer receive a row | `ask::audience::may_receive`, `may_receive_many`, `AudienceContext` |
+| What a stranger needs first | `ask::hello::route_admission_set`, `ask::accord::accord_set` |
+
+`Pending` from a put means the statement is kept and waits on something not
+yet held. It reads kept when that arrives. Do not re-offer it.
+
+## Retired: these return `Unsupported`
+
+| Call | Why | Use |
+|---|---|---|
+| `Engine::emit_attestation_self` | the JSON producer; every row is a statement | `ask::produce::*` |
+| `Engine::apply_replicated_attestation` | the JSON replicated door | `Engine::apply_replicated_statement` |
+| `Engine::trust_acceptance_envelope` | a JSON envelope for an acceptance | `Engine::accept_root` |
+| `Engine::enter_mesh`, `widen_audience`, `promote_consented_backlog` | no consent rows or consent reads in 62.0 | none |
+| `Engine::execute_self_roster_due` | the earlier window sweep; the kernel counts the rows | `ask::seats::pending_of` |
+| `Engine::resolve_quarantine` | no quarantine rows | none |
+| Python `put_public_key`, `register_federation_key` | the JSON key-record door | `put_edition2_statement` with an `ask::produce::key_record` draft |
+
+## Not built in 62.0: these return `Unsupported` or a neutral value
+
+- The at-rest encryption cascade over blobs (`federation::at_rest_cascade`):
+  sealing a blob to a room's key epochs and re-keying on a roster change. A
+  device mints its own epochs in v62; the cascade over them is not wired.
+- `admission::owner_of`, `nodes_owned_by`, `node_owner_binding`,
+  `steward_bindings_of`, `steward_binding_chain`, `reachable_under_scope`.
+  Use `ask::seats::owner_reading` and `ask::hello::owner_binding_set`.
+- `self_roster::standing`, `self_of_at`. Use `ask::seats::person_at`,
+  `person_keys`, `devices_of`.
+- `Engine::self_at_login` does the bind step only. Its partnership,
+  delegation, key-epoch and transport-destination fields are empty.
+- `Engine::seat_community_member` emits nothing and reports
+  `skipped: "not_a_minter"`.
+- `Engine::state_community_founding` carries no `policy_blob` or
+  `charter_digest`.
+- Reads of the earlier keys table, attestation rows, family and community
+  tables and the occurrence read model return nothing for statements admitted
+  by this release. The directory trait still names them; their default
+  answers `Unsupported`.
+
+## Named limits
+
+- Statements waiting on a key record not yet held are kept without a cap.
+- No per-class feed and no store watch; a host polls
+  `ask::reads::node_routes_changed_since` and the statement-id feed.
+- No consent rows, no contact-ignored row, no detection producer.
+- `put_genesis_bundle` returns the earlier admission type. A four-outcome
+  return (counted, held, refused, already held) is planned.
+- `ask::audience::may_receive` loads its context on each call. For a batch
+  use `may_receive_many`, or load one `AudienceContext` and call
+  `may_receive_in`. A context is valid until the next statement is stored.
+
+## Python
+
+The Python surface is the plain-storage methods: tasks, thoughts, tickets,
+correlations, deferrals, graph, telemetry, audit, secrets, certificates,
+token revocation, incidents, maintenance, signing. Their names and
+signatures are unchanged.
+
+Findings from hosts after this tag go into 62.1.

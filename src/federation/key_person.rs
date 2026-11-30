@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 
-use super::self_roster::{is_user_key, roster_assertion_live};
+use super::self_roster::roster_assertion_live;
 use super::{Error, FederationDirectory, InstantInterval};
 
 /// One self's roster history of one key.
@@ -73,11 +73,11 @@ impl KeySelves {
     /// # Errors
     ///
     /// The directory's.
-    pub async fn read<D>(dir: &D, keys: Vec<String>) -> Result<Self, Error>
+    pub async fn read<D>(_dir: &D, _keys: Vec<String>) -> Result<Self, Error>
     where
         D: FederationDirectory + ?Sized,
     {
-        let mut out = Self::default();
+        let out = Self::default();
         Ok(out)
     }
 

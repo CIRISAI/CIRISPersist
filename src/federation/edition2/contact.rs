@@ -42,7 +42,7 @@ use serde::{Deserialize, Serialize};
 use super::ingest::{
     apply_replicated_statement, kid_of_identity_ref, statement_kid, ReplicatedStatementOutcome,
 };
-use super::liveness::{recorded_kid, statement_parts, HeldKeys};
+use super::liveness::{recorded_kid, statement_parts};
 use super::names::RowId;
 use crate::federation::{malformed_row, Error, FederationDirectory};
 

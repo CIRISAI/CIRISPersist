@@ -13,5 +13,3 @@
 //!
 //! The pre-v60 `takedown_notice_from_contribution` is gone with the
 //! Contribution: a notice is not re-shaped from a typed envelope any more.
-
-use crate::federation::takedown_tombstone::{is_notice_row, token, TakedownNotice};

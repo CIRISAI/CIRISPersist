@@ -23,10 +23,7 @@
 //! either an unlimited licence or no licence at all, depending on arrival
 //! order — and arrival order across a mesh is not a fact about the licence.
 
-use std::collections::BTreeSet;
-
-use super::attestation_query::{AttestationQuery, FOLD_PAGE};
-use super::{Attestation, Error, FederationDirectory};
+use super::{Attestation, FederationDirectory};
 
 /// The `licensure:` dimension prefix. A dimension is
 /// `licensure:{authority_id}`, optionally with a `:v{n}` suffix.

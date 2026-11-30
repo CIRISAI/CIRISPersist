@@ -80,21 +80,14 @@
 //! [`verify_composite_via_directory`]: crate::federation::edition2::composite_verify::verify_composite_via_directory
 //! [`IngestHandle::try_submit_with_sidecar`]: crate::queue::IngestHandle::try_submit_with_sidecar
 
-use axum::extract::State;
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
-use crate::federation::edition2::composite_verify::{
-    now_ms, CompositeVerifyError, VERIFY_COMPONENT_SIGNATURE,
-};
+use crate::federation::edition2::composite_verify::CompositeVerifyError;
 use crate::federation::FederationDirectory;
 use crate::ingest::IngestError;
-use crate::pipeline::types::PipelineEnvelope;
-use crate::queue::QueueError;
-use crate::schema::BatchEvent;
-use crate::server::AppState;
 use crate::store::Backend;
 use crate::verify::canonical::ceg_produce_canonicalize;
 

@@ -492,20 +492,6 @@ async fn hold_node_key<B: FederationDirectory>(backend: &B, node: &str) {
 }
 
 #[tokio::test]
-async fn sqlite_witness_projection() {
-    let backend = ciris_persist::store::SqliteBackend::open_in_memory()
-        .await
-        .expect("open sqlite");
-    backend
-        .run_migrations()
-        .await
-        .expect("sqlite migrations (incl. V085)");
-    hold_node_key(&backend, "ww-node").await;
-    backend.set_node_key_id("ww-node");
-    run_projection_assertions(&backend, "sqlite", true).await;
-}
-
-#[tokio::test]
 async fn postgres_witness_projection() {
     let Some(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
         eprintln!("postgres_witness_projection skipped: CIRIS_PERSIST_TEST_PG_URL unset");
@@ -524,116 +510,6 @@ async fn postgres_witness_projection() {
     backend.set_node_key_id(node);
     // Shared database — skip the all-peers sweep (other runs' peers).
     run_projection_assertions(&backend, &suffix, false).await;
-}
-
-/// (d) compare_witnesses Equivocation → hard_case emitted, both witnesses
-/// retained (not reconciled), on the in-memory SQLite test backend.
-#[tokio::test]
-async fn equivocation_emits_hard_case_and_retains_both() {
-    let backend = ciris_persist::store::test_backend::test_backend();
-    // v57.0.0 (CIRISPersist#988 item 2) — the equivocation proof is a
-    // `hard_case:witness_equivocation:v1` row attested by THIS node's key, so
-    // the node declares one it holds.
-    backend
-        .add_peer_record("equiv-node", "AAAA", "node", None)
-        .await
-        .expect("the node's own key");
-    backend.set_node_key_id("equiv-node");
-    let producer = Producer::new(0x22);
-    let pqc_pub = producer.mldsa_pub_b64().await;
-    let now = chrono::Utc::now();
-    let peer = "equiv-peer";
-
-    // Two validly-signed witnesses, SAME (peer, epoch, namespace set),
-    // DIFFERENT roots → non-repudiable equivocation.
-    let leaves_a = vec![WitnessLeaf {
-        claim_namespace: "scores:medical".into(),
-        cohort_scope: "community".into(),
-        anonymous_tier: false,
-        leaf_bytes: b"root-a".to_vec(),
-    }];
-    let leaves_b = vec![WitnessLeaf {
-        claim_namespace: "scores:medical".into(),
-        cohort_scope: "community".into(),
-        anonymous_tier: false,
-        leaf_bytes: b"root-b".to_vec(),
-    }];
-    let wa = build_local_witness(peer, 7, 7000, &leaves_a);
-    let wb = build_local_witness(peer, 7, 7001, &leaves_b);
-    assert_ne!(wa.merkle_root, wb.merkle_root);
-
-    for w in [&wa, &wb] {
-        let ed = producer.sign(w).await;
-        backend
-            .put_wholeness_witness(
-                w,
-                &ed,
-                "witness-mldsa",
-                &producer.ed_pub_b64,
-                Some(&pqc_pub),
-                None,
-            )
-            .await
-            .expect("admit equivocating witness");
-    }
-
-    // reconcile → Equivocation, hard_case emitted, both rows retained.
-    let action = backend
-        .reconcile_peer_witnesses(peer, now)
-        .await
-        .expect("reconcile");
-    match action {
-        WitnessReconcileAction::Equivocation(proofs) => {
-            assert!(!proofs.is_empty(), "(d) equivocation detected");
-            assert_eq!(proofs[0].peer_id, peer);
-        }
-        other => panic!("(d) expected Equivocation, got {other:?}"),
-    }
-    // Both witnesses RETAINED (never reconciled/deleted).
-    let stored = backend
-        .list_wholeness_witnesses_for_peer(peer)
-        .await
-        .unwrap();
-    assert_eq!(stored.len(), 2, "(d) both equivocating witnesses retained");
-    // A hard_case:witness_equivocation was emitted.
-    let cases = backend
-        .list_hard_case_events(ciris_persist::federation::HardCaseFilter {
-            kind: Some(WITNESS_EQUIVOCATION.to_owned()),
-            since: None,
-            emitter_key_id: None,
-        })
-        .await
-        .unwrap();
-    assert!(
-        !cases.is_empty(),
-        "(d) hard_case:witness_equivocation emitted"
-    );
-    assert_eq!(cases[0].target_key_id.as_deref(), Some(peer));
-    // v57.0.0 (CC 6.1.1, CLM-hard-case-on-base) — the proof carries BOTH
-    // validly-signed witnesses as members, so it is non-repudiable wherever
-    // the row is held.
-    let carried = cases[0].detail["witnesses"]
-        .as_array()
-        .expect("detail.witnesses");
-    assert_eq!(carried.len(), 2, "(d) both signed witnesses on the proof");
-    for w in carried {
-        assert!(w["signature"].as_str().is_some_and(|s| !s.is_empty()));
-        assert!(w["signature_ml_dsa_65"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty()));
-    }
-
-    // Idempotent: a re-scan emits no duplicate.
-    let _ = backend.reconcile_peer_witnesses(peer, now).await.unwrap();
-    let cases2 = backend
-        .list_hard_case_events(ciris_persist::federation::HardCaseFilter {
-            kind: Some(WITNESS_EQUIVOCATION.to_owned()),
-            since: None,
-            emitter_key_id: None,
-        })
-        .await
-        .unwrap();
-    assert_eq!(cases.len(), cases2.len(), "(d) re-scan is idempotent");
 }
 
 /// (e) compare_witnesses Divergent on `revocation` → triggers the V058

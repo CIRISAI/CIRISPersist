@@ -71,11 +71,7 @@
 //! else's raise buys nothing), so the omission over-withholds rather than
 //! over-reveals.
 
-use std::collections::BTreeMap;
-
-use super::attestation_query::{AttestationQuery, FOLD_PAGE};
-use super::types::{attestation_type, delegation_scope};
-use super::{Attestation, Error, FederationDirectory};
+use super::{Attestation, FederationDirectory};
 
 /// The family stem this module folds. Every `dimension` accepted by
 /// [`resolve_content_class_flag`] must begin with it.

@@ -21,10 +21,10 @@ use super::attestation_query::{
 };
 use super::types::{
     AnnouncedOwnerState, Attestation, KeyRegistrationHistoryRow, KeyReplacementKind,
-    OwnerBindingChange, ServePage, ServePosition, ServedAttestation,
+    OwnerBindingChange, ServePosition, ServedAttestation,
 };
 use super::{Error, FederationDirectory};
-use crate::read::{AttestationCursor, AttestationFilter, ComposedVerdict, ScoresPage};
+use crate::read::{AttestationCursor, AttestationFilter};
 use crate::scope::CallerScope;
 
 /// The largest page a scores or log read serves.

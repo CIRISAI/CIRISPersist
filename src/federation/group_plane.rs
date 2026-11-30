@@ -48,11 +48,11 @@
 //! the base scrub and `additional_scrubs[]`; the source of the protocol is the
 //! family's declaration ([`consensus_source_for`]).
 
-use super::key_plane::{self, MintedFamily, MintedPlacement, PlaneSignature};
+use super::key_plane::MintedFamily;
 use super::types::{
-    attestation_type, cohort_scope, Attestation, GroupSupersedeProof, RosterCosignature, ScrubSig,
-    SignedCommunity, SignedCommunityMembershipRevocation, SignedCommunityMembershipWidening,
-    SignedFamily, SignedFamilyMembershipRevocation, SignedFamilyMembershipWidening,
+    attestation_type, cohort_scope, Attestation, RosterCosignature, ScrubSig, SignedCommunity,
+    SignedCommunityMembershipRevocation, SignedCommunityMembershipWidening, SignedFamily,
+    SignedFamilyMembershipRevocation, SignedFamilyMembershipWidening,
 };
 use super::Error;
 

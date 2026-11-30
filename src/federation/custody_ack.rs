@@ -64,7 +64,7 @@
 //! `challengeable` flag (a live `here` that names its size) so the challenge
 //! protocol can attach to exactly the reports it would test.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

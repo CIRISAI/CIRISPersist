@@ -50,15 +50,10 @@
 //!
 //! `store::parity`'s `PLAN_INSTANTS` pins this table from the plan bodies.
 
-use super::attestation_admit::PlanInstants;
-use super::group_amendment::{
-    self, CommunityDoor, CommunityWrite, OccupiedCommunity, OccupiedRoute,
-    ReplicatedCommunityOutcome,
-};
+use super::group_amendment::OccupiedCommunity;
 use super::hard_case::HardCaseEvent;
 use super::types::{
-    CommunityMember, SignedCommunity, SignedCommunityMembershipRevocation,
-    SignedCommunityMembershipWidening,
+    SignedCommunity, SignedCommunityMembershipRevocation, SignedCommunityMembershipWidening,
 };
 use super::{Error, FederationDirectory};
 

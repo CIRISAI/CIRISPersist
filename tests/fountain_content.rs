@@ -21,7 +21,6 @@
 
 #![cfg(all(feature = "postgres", feature = "sqlite"))]
 // v62 delete lane (TEMPORARY): tests of deleted code were removed; helpers they used remain.
-#![allow(dead_code, unused_imports, unused_variables, unused_mut)]
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;

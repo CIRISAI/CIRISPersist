@@ -71,7 +71,6 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use ciris_verify_core::cde::Value;
-use ciris_verify_core::edition2::family::SelectContext;
 use ciris_verify_core::edition2::identity_ref;
 
 pub use ciris_verify_core::accord_halt_latch::{
@@ -84,7 +83,6 @@ pub use ciris_verify_core::edition2::accord_halt::{
     FAMILY_LIFECYCLE, FAMILY_NOTIFY,
 };
 
-use super::door::AdmittedRow;
 use super::liveness::statement_parts;
 use super::names::RowId;
 use crate::federation::{malformed_row, Error, FederationDirectory};

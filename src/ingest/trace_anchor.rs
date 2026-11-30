@@ -42,13 +42,6 @@ use crate::store::Backend;
 
 const DAY_MS: u64 = 86_400_000;
 
-/// Put the seed-named fixture key `seed` on `dir` as an **agent** key (its
-/// self-signed edition-2 `key:record`, the default agent window), returning
-/// its identity-ref: the `iss` every trace row it signs carries.
-pub async fn put_agent_trace_key<D: FederationDirectory + ?Sized>(dir: &D, seed: &str) -> String {
-    e2::put_key(dir, seed, &[crate::federation::types::identity_type::AGENT]).await
-}
-
 /// The instant (ms) a trace signed by `seed` is dated at: the agent key's own
 /// window start ([`e2::key_window_start_ms`]) plus the fixed
 /// `OWNER_BINDING_OFFSET_DAYS` (K2's rule). Never the wall clock, never a

@@ -35,31 +35,17 @@
 
 #![cfg(any(feature = "sqlite", feature = "postgres"))]
 // v62 delete lane (TEMPORARY): tests of deleted code were removed; helpers they used remain.
-#![allow(dead_code, unused_imports, unused_variables, unused_mut)]
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-#[cfg(feature = "queue")]
-use std::time::Duration;
 use std::time::Instant;
 
-use base64::engine::general_purpose::STANDARD as BASE64;
-use base64::Engine as _;
-use chrono::{DateTime, Utc};
 use ciris_keyring::{Ed25519SoftwareSigner, HardwareSigner};
-use ed25519_dalek::SigningKey;
 
-use ciris_persist::federation::edition2::{emit, ingest as e2ingest, produce};
 use ciris_persist::federation::{BlobStorage, FederationDirectory};
-use ciris_persist::ingest::{IngestError, IngestPipeline, VerifyMode};
-use ciris_persist::schema::{
-    CompleteTrace, ComponentType, ReasoningEventType, SchemaVersion, TraceComponent, TraceLevel,
-};
+use ciris_persist::ingest::{IngestError, IngestPipeline};
 use ciris_persist::scrub::NullScrubber;
-use ciris_persist::signing::LocalSigner;
 use ciris_persist::store::types::TraceEventRow;
 use ciris_persist::store::Backend;
-use ciris_persist::verify::canonical::Canonicalizer;
 use ciris_persist::verify::PythonJsonDumpsCanonicalizer;
 
 // ─── shared fixtures ───────────────────────────────────────────────
@@ -73,150 +59,6 @@ fn test_signer() -> Box<dyn HardwareSigner> {
     let mut s = Ed25519SoftwareSigner::new("qa-harness-signer");
     s.import_key(&[0x42u8; 32]).expect("import_key");
     Box::new(s) as Box<dyn HardwareSigner>
-}
-
-const DAY_MS: u64 = 86_400_000;
-
-/// The default agent record's start, as `fixture_switch` derives it
-/// (`NODE_DEFAULT_BACK_DAYS` = 180 days before today 00:00 UTC): the window
-/// covers the traces dated [`TRACE_OFFSET_DAYS`] into it, and it is re-derived
-/// each day, so no fixed calendar date outlives an agent record (at most 365
-/// days).
-fn agent_key_record_start_ms() -> u64 {
-    let now = u64::try_from(Utc::now().timestamp_millis()).expect("after 1970");
-    now / DAY_MS * DAY_MS - 180 * DAY_MS
-}
-
-/// How far into its key's window a trace is dated (K2's
-/// `OWNER_BINDING_OFFSET_DAYS`, the offset `agent_trace_instant_ms` adds).
-const TRACE_OFFSET_DAYS: u64 = 150;
-
-/// A simulated agent: its composite signer, its identity-ref (`iss`), and
-/// the instant its traces are dated from: its key's window start (read back
-/// from the record this node holds) plus [`TRACE_OFFSET_DAYS`].
-struct Agent {
-    signer: LocalSigner,
-    iss: String,
-    trace_at: DateTime<Utc>,
-}
-
-/// A trace (no signature members: the row is its signature) starting one hour
-/// after `start` (an agent's dated instant), with `n_components` components (`attempt_index` =
-/// `seq` = the component's index unless `data_of` says otherwise).
-fn trace_value(
-    agent_id_hash: &str,
-    trace_id: &str,
-    thought_id: &str,
-    n_components: usize,
-    start: DateTime<Utc>,
-    data_of: impl Fn(usize) -> serde_json::Map<String, serde_json::Value>,
-) -> serde_json::Value {
-    let started = start + chrono::Duration::hours(1);
-    let stamp = |t: DateTime<Utc>| {
-        t.to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
-            .parse()
-            .expect("a wire instant")
-    };
-    let components = (0..n_components)
-        .map(|i| TraceComponent {
-            component_type: ComponentType::Conscience,
-            event_type: ReasoningEventType::ConscienceResult,
-            timestamp: stamp(started + chrono::Duration::seconds(i as i64)),
-            data: data_of(i),
-            agent_id_hash: None,
-        })
-        .collect();
-    let trace = CompleteTrace {
-        trace_id: trace_id.into(),
-        thought_id: thought_id.into(),
-        task_id: Some("task-qa".into()),
-        agent_id_hash: agent_id_hash.into(),
-        started_at: stamp(started),
-        completed_at: stamp(started + chrono::Duration::seconds(n_components as i64 + 1)),
-        trace_level: TraceLevel::Generic,
-        trace_schema_version: SchemaVersion::parse("2.7.0").unwrap(),
-        components,
-        deployment_profile: None,
-        cohort_scope: "federation".into(),
-        cohort_target_id: None,
-        signature: String::new(),
-        signature_key_id: String::new(),
-        signature_ml_dsa_65: None,
-        pubkey_ml_dsa_65: None,
-        pqc_key_id: None,
-        run_kind: None,
-    };
-    serde_json::to_value(&trace).unwrap()
-}
-
-fn seq_data(i: usize) -> serde_json::Map<String, serde_json::Value> {
-    let mut data = serde_json::Map::new();
-    data.insert("attempt_index".into(), serde_json::json!(i));
-    data.insert("seq".into(), serde_json::json!(i));
-    data
-}
-
-/// `trace` as a ROW-FORM batch event signed by `agent`: the trace blob (JCS,
-/// no signature members) and its `trace:complete:v1` statement, the same
-/// row `ingest::seal_trace_row` builds (without its scrub, which needs the
-/// `scrub` feature and would rewrite the trace under test).
-async fn row_event(agent: &Agent, trace: &serde_json::Value) -> (serde_json::Value, Vec<u8>) {
-    use ciris_persist::ingest::{
-        canonical_trace_blob, trace_row_payload, TRACE_FAMILY_ID, TRACE_ROW_TYPE,
-    };
-    let blob = canonical_trace_blob(trace).expect("a trace object");
-    let parsed: CompleteTrace = serde_json::from_slice(&blob).expect("the blob is a trace");
-    let payload = trace_row_payload(&parsed, &blob, &agent.iss).expect("the row payload");
-    let statement = produce::sign_row(
-        &agent.signer,
-        &agent.iss,
-        TRACE_ROW_TYPE,
-        TRACE_FAMILY_ID,
-        &payload,
-    )
-    .await
-    .expect("sign the trace row");
-    (
-        serde_json::json!({
-            "event_type": "complete_trace",
-            "trace_level": "generic",
-            "statement": BASE64.encode(statement),
-            "trace_blob": BASE64.encode(&blob),
-        }),
-        blob,
-    )
-}
-
-/// A batch envelope around `events`.
-fn batch(events: Vec<serde_json::Value>) -> Vec<u8> {
-    serde_json::json!({
-        "events": events,
-        "batch_timestamp": "2026-05-01T00:00:00Z",
-        "consent_timestamp": "2025-01-01T00:00:00Z",
-        "trace_level": "generic",
-        "trace_schema_version": "2.7.0",
-    })
-    .to_string()
-    .into_bytes()
-}
-
-/// A one-trace row-form batch by `agent`.
-async fn row_batch(
-    agent: &Agent,
-    agent_id_hash: &str,
-    trace_id: &str,
-    thought_id: &str,
-    n_components: usize,
-) -> Vec<u8> {
-    let trace = trace_value(
-        agent_id_hash,
-        trace_id,
-        thought_id,
-        n_components,
-        agent.trace_at,
-        seq_data,
-    );
-    batch(vec![row_event(agent, &trace).await.0])
 }
 
 /// Every stored `trace_events` row (each scenario's backend is its own).

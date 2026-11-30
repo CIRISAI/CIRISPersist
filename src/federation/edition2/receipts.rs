@@ -70,7 +70,7 @@
 //! signed it, with no receipt and no presentation inside it, hashed as RFC
 //! 9162's `SHA-256(0x00 || leaf)`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::{self, Digest32, KeyLookup};

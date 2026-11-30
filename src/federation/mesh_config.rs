@@ -111,9 +111,8 @@
 //! [`tests::every_registered_key_is_reachable_through_the_public_fold`] holds
 //! that.
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 
-use super::attestation_query::{AttestationQuery, FOLD_PAGE};
 use super::types::Attestation;
 use super::{Error, FederationDirectory};
 
@@ -1726,11 +1725,11 @@ pub(crate) enum AuthorAuthority {
 /// reaches this door at all — which is exactly why [`fold_mesh_config`] clamps
 /// unconditionally rather than trusting that this ran.
 pub async fn record_mesh_config_row<F>(
-    directory: &F,
-    node_key_id: &str,
-    baseline: &MeshConfigBaseline,
-    row: &Attestation,
-    now: DateTime<Utc>,
+    _directory: &F,
+    _node_key_id: &str,
+    _baseline: &MeshConfigBaseline,
+    _row: &Attestation,
+    _now: DateTime<Utc>,
 ) -> Result<MeshConfigOutcome, Error>
 where
     F: FederationDirectory + ?Sized,

@@ -24,8 +24,8 @@ use uuid::Uuid;
 use super::federation_announcement::{DeliveryAttestation, TransportMedium};
 use super::service::{LegacyLedgerRow, NodeCoreService};
 use super::types::{
-    CreditsLedgerEntry, CreditsUpdate, ExpertiseLedgerEntry, ExpertiseUpdate, PromotionAttestation,
-    RoutableContributor, TargetRowKind, VoteWeight,
+    CreditsLedgerEntry, CreditsUpdate, ExpertiseLedgerEntry, ExpertiseUpdate, RoutableContributor,
+    TargetRowKind, VoteWeight,
 };
 use super::Error;
 

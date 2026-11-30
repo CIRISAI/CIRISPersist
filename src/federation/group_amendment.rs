@@ -32,8 +32,7 @@
 //!   no authority of its own.
 
 use super::edition2::fold::{self, reason, Dep};
-use super::group_supersede_admit::HeadVerdict;
-use super::types::{GroupSupersedeProof, SignedCommunity, SignedFamily};
+use super::types::{GroupSupersedeProof, SignedFamily};
 use super::{Error, FederationDirectory};
 
 /// v50.0.0 (CIRISPersist#925/#931, review) — which door a community record

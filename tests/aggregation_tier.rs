@@ -1122,17 +1122,6 @@ async fn i1152_member_commitment_unique<B: Backend>(backend: &B, suffix: &str) {
 }
 
 #[tokio::test]
-async fn i1152_member_commitment_unique_sqlite() {
-    let backend = ciris_persist::store::SqliteBackend::open_in_memory()
-        .await
-        .expect("open sqlite");
-    backend.run_migrations().await.expect("sqlite migrations");
-    // v62.0.0 (F0-cp6d) — node-local: the composites' producer is this node.
-    backend.set_node_key_id(NODE_ID);
-    i1152_member_commitment_unique(&backend, "sqlite").await;
-}
-
-#[tokio::test]
 async fn i1152_member_commitment_unique_postgres() {
     let Some(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
         eprintln!("i1152 postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
@@ -1147,20 +1136,6 @@ async fn i1152_member_commitment_unique_postgres() {
     backend.set_node_key_id(NODE_ID);
     i1152_member_commitment_unique(&backend, &suffix).await;
     eprintln!("i1152_member_commitment_unique_postgres: RAN");
-}
-
-#[tokio::test]
-async fn sqlite_aggregation_tier() {
-    let backend = ciris_persist::store::SqliteBackend::open_in_memory()
-        .await
-        .expect("open sqlite");
-    backend
-        .run_migrations()
-        .await
-        .expect("sqlite migrations (incl. V086)");
-    // v62.0.0 (F0-cp6d) — node-local: the composites' producer is this node.
-    backend.set_node_key_id(NODE_ID);
-    run_aggregation_assertions(&backend, "sqlite").await;
 }
 
 #[tokio::test]

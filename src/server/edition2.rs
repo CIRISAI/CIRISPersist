@@ -58,18 +58,15 @@
 
 use std::sync::Arc;
 
-use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::federation::attestation_apply::AttestationRefusalReason;
-use crate::federation::edition2::ingest::{
-    apply_replicated_statement, ReplicatedStatementOutcome, StatementOutcome, INGEST_TIER,
-};
+use crate::federation::edition2::ingest::StatementOutcome;
 use crate::federation::edition2::store::StatementCursor;
 use crate::federation::{Error, FederationDirectory};
 

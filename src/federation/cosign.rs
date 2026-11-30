@@ -96,9 +96,9 @@
 use chrono::{DateTime, Utc};
 
 use super::group_plane::{GroupKind, GroupPlaneFamily, GroupSigned};
-use super::key_plane::{MintedFamily, MintedPlacement, PlaneSignature};
-use super::types::{attestation_type, Attestation, RosterCosignature, ScrubSig};
-use super::{Error, FederationDirectory, StandingVerdict};
+use super::key_plane::{MintedFamily, PlaneSignature};
+use super::types::{attestation_type, Attestation, RosterCosignature};
+use super::{Error, FederationDirectory};
 
 /// The pending row's dimension (CC 3.1.3 `cosign:{state}`).
 pub const DIMENSION_PENDING: &str = "cosign:pending:v1";
@@ -638,9 +638,9 @@ pub(crate) fn check_withdraws_target(target: &Attestation) -> Result<(), Error> 
 ///
 /// The roster fold's and the principal fold's.
 pub async fn may_receive<D>(
-    dir: &D,
-    recipient: &str,
-    row: &Attestation,
+    _dir: &D,
+    _recipient: &str,
+    _row: &Attestation,
 ) -> Result<Option<super::replication_audience::Verdict>, Error>
 where
     D: FederationDirectory + ?Sized,
@@ -832,8 +832,8 @@ pub fn event_row_id(event: &super::edition2::door::AdmittedRow) -> super::editio
 /// # Errors
 /// Directory read failures.
 pub async fn edition2_voices<D>(
-    dir: &D,
-    event_row_id: &super::edition2::names::RowId,
+    _dir: &D,
+    _event_row_id: &super::edition2::names::RowId,
 ) -> Result<std::collections::BTreeSet<String>, Error>
 where
     D: FederationDirectory + ?Sized,

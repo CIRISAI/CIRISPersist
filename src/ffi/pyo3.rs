@@ -4866,7 +4866,7 @@ impl PyEngine {
     /// (`{"record": {...KeyRecord fields...}}`). The PQC fields
     /// (`pubkey_ml_dsa_65_base64`, `scrub_signature_pqc`) must be present:
     /// v62.0.0 deleted the cold-path attach. `algorithm` MUST be `"hybrid"`.
-    fn put_public_key(&self, py: Python<'_>, signed_key_record_json: &str) -> PyResult<()> {
+    fn put_public_key(&self, _py: Python<'_>, _signed_key_record_json: &str) -> PyResult<()> {
         // v62: retired (the JSON key-record door; a key record is a statement); replacement: `Engine.put_edition2_statement`
         self.ensure_usable()?;
         Err(federation_err_to_py(
@@ -4905,8 +4905,8 @@ impl PyEngine {
     /// name).
     fn register_federation_key(
         &self,
-        py: Python<'_>,
-        signed_key_record_json: &str,
+        _py: Python<'_>,
+        _signed_key_record_json: &str,
     ) -> PyResult<()> {
         // v62: retired (the JSON key-record door; a key record is a statement); replacement: `Engine.put_edition2_statement`
         self.ensure_usable()?;
@@ -10249,7 +10249,7 @@ impl PyEngine {
                 // the LocalSigner (the hybrid signer this engine has), so it
                 // replicates. An engine that cannot sign it says so rather than
                 // leaving members with bytes and no key.
-                if let Some(axis) = r.key_grant_emission.as_ref() {}
+                if let Some(_axis) = r.key_grant_emission.as_ref() {}
                 let readable_by_nobody = r.readable_by_nobody();
                 Ok(serde_json::json!({
                     "at_rest_sha256": hex::encode(r.at_rest_sha256),
@@ -16744,15 +16744,36 @@ impl PyEngine {
     /// hash-chain integrity (AV-49) + sequence monotonicity + signature.
     #[cfg(feature = "cirisaudit")]
     fn audit_record_entry(&self, py: Python<'_>, entry_json: &str) -> PyResult<()> {
-        // v62: retired (the audit chain service is deleted: the `AuditService` trait keeps no
-        // `record_entry` / `verify_chain`); replacement: none
         self.ensure_usable()?;
-        let _ = py;
-        Err(federation_err_to_py(
-            crate::federation::Error::Unsupported {
-                method: "audit_record_entry",
-            },
-        ))
+        catch_panic(|| {
+            let runtime = self.runtime.clone();
+            let entry: crate::audit::AuditEntry = serde_json::from_str(entry_json)
+                .map_err(|e| PyValueError::new_err(format!("AuditEntry decode: {e}")))?;
+            py.detach(move || match &self.backend {
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(pg) => {
+                    let backend = pg.clone();
+                    runtime.block_on(async move {
+                        use crate::audit::AuditService;
+                        backend
+                            .record_entry(entry)
+                            .await
+                            .map_err(|e| translate_error_kind(e.kind(), e.to_string()))
+                    })
+                }
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(sq) => {
+                    let backend = crate::audit::sqlite::SqliteAuditBackend::new(sq.conn_handle());
+                    runtime.block_on(async move {
+                        use crate::audit::AuditService;
+                        backend
+                            .record_entry(entry)
+                            .await
+                            .map_err(|e| translate_error_kind(e.kind(), e.to_string()))
+                    })
+                }
+            })
+        })
     }
 
     /// v0.8.1 — List audit entries scoped to one tenant. Returns
@@ -16821,15 +16842,41 @@ impl PyEngine {
         from_sequence: i64,
         to_sequence: Option<i64>,
     ) -> PyResult<String> {
-        // v62: retired (the audit chain service is deleted: the `AuditService` trait keeps no
-        // `record_entry` / `verify_chain`); replacement: none
         self.ensure_usable()?;
-        let _ = py;
-        Err(federation_err_to_py(
-            crate::federation::Error::Unsupported {
-                method: "audit_verify_chain",
-            },
-        ))
+        catch_panic(|| {
+            let runtime = self.runtime.clone();
+            let tenant_id = tenant_id.to_owned();
+            py.detach(move || match &self.backend {
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(pg) => {
+                    let backend = pg.clone();
+                    runtime.block_on(async move {
+                        use crate::audit::AuditService;
+                        let verif = backend
+                            .verify_chain(&tenant_id, from_sequence, to_sequence)
+                            .await
+                            .map_err(|e| translate_error_kind(e.kind(), e.to_string()))?;
+                        serde_json::to_string(&verif).map_err(|e| {
+                            PyRuntimeError::new_err(format!("ChainVerification encode: {e}"))
+                        })
+                    })
+                }
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(sq) => {
+                    let backend = crate::audit::sqlite::SqliteAuditBackend::new(sq.conn_handle());
+                    runtime.block_on(async move {
+                        use crate::audit::AuditService;
+                        let verif = backend
+                            .verify_chain(&tenant_id, from_sequence, to_sequence)
+                            .await
+                            .map_err(|e| translate_error_kind(e.kind(), e.to_string()))?;
+                        serde_json::to_string(&verif).map_err(|e| {
+                            PyRuntimeError::new_err(format!("ChainVerification encode: {e}"))
+                        })
+                    })
+                }
+            })
+        })
     }
 
     /// v2.0.5 — verify ALL tenants' audit chains in one call.
@@ -16839,15 +16886,37 @@ impl PyEngine {
     ///   "all_ok": bool, "breaks": [...]}`
     #[cfg(feature = "cirisaudit")]
     fn audit_verify_all_chains(&self, py: Python<'_>) -> PyResult<String> {
-        // v62: retired (the audit chain service is deleted: the `AuditService` trait keeps no
-        // `record_entry` / `verify_chain`); replacement: none
         self.ensure_usable()?;
-        let _ = py;
-        Err(federation_err_to_py(
-            crate::federation::Error::Unsupported {
-                method: "audit_verify_all_chains",
-            },
-        ))
+        catch_panic(|| {
+            let runtime = self.runtime.clone();
+            let backend = self.backend.clone();
+            py.detach(move || {
+                runtime.block_on(async move {
+                    let summary = boot_audit_self_verify(&backend)
+                        .await
+                        .map_err(|e| PyRuntimeError::new_err(format!("audit self-verify: {e}")))?;
+                    let breaks_json: Vec<serde_json::Value> = summary
+                        .breaks
+                        .iter()
+                        .map(|b| {
+                            serde_json::json!({
+                                "tenant_id": b.tenant_id,
+                                "at_sequence": b.at_sequence,
+                                "reason": b.reason,
+                            })
+                        })
+                        .collect();
+                    let result = serde_json::json!({
+                        "tenants_checked": summary.tenants_checked,
+                        "total_entries_walked": summary.total_entries_walked,
+                        "all_ok": summary.all_ok,
+                        "breaks": breaks_json,
+                    });
+                    serde_json::to_string(&result)
+                        .map_err(|e| PyRuntimeError::new_err(format!("audit summary encode: {e}")))
+                })
+            })
+        })
     }
 
     // ── v2.7.0 (CIRISPersist#104) — Epistemic Commons aggregate queries ─
@@ -30094,3 +30163,91 @@ mod wait_taxonomy_tests;
 /// and postgres.
 #[cfg(test)]
 mod capsule_names_1242_tests;
+
+/// v2.0.5 — walk every tenant's audit chain. Independent of any
+/// external registry: persist validates its own chain integrity.
+#[cfg(feature = "cirisaudit")]
+async fn boot_audit_self_verify(backend: &BackendDispatch) -> Result<BootAuditSummary, String> {
+    use crate::audit::AuditService;
+    let tenant_ids: Vec<String> = match backend {
+        #[cfg(feature = "postgres")]
+        BackendDispatch::Postgres(pg) => pg
+            .checkout()
+            .await
+            .map_err(|e| format!("pool: {e}"))?
+            // v59.1.2 — the Postgres table is `cirislens.audit_log` (V014);
+            // `cirislens_audit_log` is the SQLite spelling, so every Postgres
+            // boot logged "list tenants: db error" and checked nothing.
+            .query("SELECT DISTINCT tenant_id FROM cirislens.audit_log", &[])
+            .await
+            .map_err(|e| format!("list tenants: {e}"))?
+            .iter()
+            .map(|r| r.get::<_, String>(0))
+            .collect(),
+        #[cfg(feature = "sqlite")]
+        BackendDispatch::Sqlite(sq) => {
+            let conn = sq.conn_handle();
+            (move || {
+                let guard = conn.lock();
+                let mut stmt = guard
+                    .prepare("SELECT DISTINCT tenant_id FROM cirislens_audit_log")
+                    .map_err(|e| format!("list tenants: {e}"))?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(|e| format!("list tenants query: {e}"))?;
+                let mut ids = Vec::new();
+                for r in rows {
+                    ids.push(r.map_err(|e| format!("tenant row: {e}"))?);
+                }
+                Ok::<_, String>(ids)
+            })()?
+        }
+    };
+
+    let mut summary = BootAuditSummary {
+        tenants_checked: tenant_ids.len(),
+        total_entries_walked: 0,
+        all_ok: true,
+        breaks: Vec::new(),
+    };
+
+    for tid in &tenant_ids {
+        let verif = match backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(pg) => pg.verify_chain(tid, 1, None).await,
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(sq) => {
+                let audit = crate::audit::sqlite::SqliteAuditBackend::new(sq.conn_handle());
+                audit.verify_chain(tid, 1, None).await
+            }
+        };
+        match verif {
+            Ok(v) => {
+                summary.total_entries_walked += v.entries_walked;
+                if let crate::audit::types::ChainVerifyOutcome::Break {
+                    at_sequence,
+                    reason,
+                    detail,
+                } = v.outcome
+                {
+                    summary.all_ok = false;
+                    summary.breaks.push(BootAuditBreak {
+                        tenant_id: tid.clone(),
+                        at_sequence,
+                        reason: format!("{reason:?}: {detail}"),
+                    });
+                }
+            }
+            Err(e) => {
+                summary.all_ok = false;
+                summary.breaks.push(BootAuditBreak {
+                    tenant_id: tid.clone(),
+                    at_sequence: 0,
+                    reason: format!("verify_chain error: {e}"),
+                });
+            }
+        }
+    }
+
+    Ok(summary)
+}

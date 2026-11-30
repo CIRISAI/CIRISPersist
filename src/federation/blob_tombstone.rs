@@ -11,8 +11,7 @@
 //! consulted. A fold that trusted it, or read `None` as anything but "not
 //! retired", would turn replication into a remote-delete primitive.
 
-use crate::federation::types::attestation_type;
-use crate::federation::{Attestation, Error, FederationDirectory};
+use crate::federation::FederationDirectory;
 
 /// What the rows binding a blob say about it.
 #[derive(Debug, Clone, PartialEq, Eq)]

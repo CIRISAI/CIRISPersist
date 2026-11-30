@@ -57,12 +57,9 @@ use std::collections::BTreeSet;
 
 use ciris_verify_core::cde::Value;
 
-use super::group::{
-    group_plane_of, membership_of, roster_view, roster_view_of_statement, GroupPlane,
-};
+use super::group::{group_plane_of, membership_of, roster_view, GroupPlane};
 use super::ingest::json_of;
 use super::liveness::statement_parts;
-use super::names::{names_of, single};
 use crate::federation::types::cohort_scope as cs;
 use crate::federation::{Error, FederationDirectory};
 

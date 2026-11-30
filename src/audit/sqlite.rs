@@ -33,7 +33,7 @@ use super::types::{
     AuditCursor, AuditEntry, AuditEventRef, AuditFilter, AuditListPage, ChainBreakReason,
     ChainVerification, ChainVerifyOutcome, CorrelationQuery, CORRELATION_QUERY_MAX_LIMIT,
 };
-use super::verify::{compute_entry_hash, stored_entry_instant_ms};
+use super::verify::{compute_entry_hash, stored_entry_instant_ms, verify_entry_signature};
 use super::{Error, GENESIS_PREV_HASH};
 use crate::federation::edition2::composite_verify::now_ms;
 use crate::ClaimResult;
@@ -252,6 +252,148 @@ fn decode_entry_row(row: &rusqlite::Row<'_>) -> Result<AuditEntry, Error> {
 }
 
 impl AuditService for SqliteAuditBackend {
+    async fn record_entry(&self, entry: AuditEntry) -> Result<(), Error> {
+        if entry.sequence_number < 1 {
+            return Err(Error::InvalidArgument(
+                "sequence_number must be >= 1".into(),
+            ));
+        }
+        if entry.tenant_id.is_empty() {
+            return Err(Error::InvalidArgument("tenant_id must be non-empty".into()));
+        }
+        if entry.prev_hash.len() != 32 {
+            return Err(Error::InvalidArgument(format!(
+                "prev_hash must be 32 bytes, got {}",
+                entry.prev_hash.len()
+            )));
+        }
+        if entry.entry_hash.len() != 32 {
+            return Err(Error::InvalidArgument(format!(
+                "entry_hash must be 32 bytes, got {}",
+                entry.entry_hash.len()
+            )));
+        }
+
+        // AV-49 entry_hash re-derive.
+        let derived = compute_entry_hash(&entry)?;
+        if derived.as_slice() != entry.entry_hash.as_slice() {
+            return Err(Error::ChainIntegrity(
+                "entry_hash mismatch: caller-claimed differs from canonical-bytes derivation"
+                    .into(),
+            ));
+        }
+
+        // v62.0.0 (F0-cp8) — the entry's ONE composite, under its signer's
+        // live edition-2 key at this node's now.
+        verify_entry_signature(&self.directory(), &entry, now_ms()).await?;
+
+        let payload_str = serde_json::to_string(&entry.payload)
+            .map_err(|e| Error::Internal(format!("payload serialize: {e}")))?;
+        let recorded_at = fmt_datetime(entry.recorded_at);
+        let conn = self.conn.clone();
+        // Phase C: clone the entry up-front so the Merkle hook below
+        // can use it after the chain-commit closure consumes its
+        // copy. The clone is cheap (small AuditEntry; payload is
+        // JSON Value).
+        let entry_for_chain = entry.clone();
+        (move || -> Result<(), Error> {
+            let entry = entry_for_chain;
+            let mut guard = conn.lock();
+            // BEGIN IMMEDIATE acquires the database-level RESERVED
+            // lock — coarser than Postgres FOR UPDATE but combined
+            // with PRAGMA busy_timeout=30000 (v0.8.4) it serializes
+            // writers safely without deadlock risk.
+            let tx = guard
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| map_sqlite_error(e, "audit record begin tx"))?;
+            let tail = tx
+                .query_row(
+                    "SELECT sequence_number, entry_hash FROM cirislens_audit_log \
+                     WHERE tenant_id = ?1 \
+                     ORDER BY sequence_number DESC LIMIT 1",
+                    params![entry.tenant_id],
+                    |row| {
+                        let seq: i64 = row.get(0)?;
+                        let hash: Vec<u8> = row.get(1)?;
+                        Ok((seq, hash))
+                    },
+                )
+                .optional()
+                .map_err(|e| map_sqlite_error(e, "audit record tail read"))?;
+
+            if let Some((prev_seq, prev_hash)) = tail {
+                if entry.sequence_number != prev_seq + 1 {
+                    return Err(Error::ChainIntegrity(format!(
+                        "sequence gap: expected {} but got {}",
+                        prev_seq + 1,
+                        entry.sequence_number
+                    )));
+                }
+                if entry.prev_hash.as_slice() != prev_hash.as_slice() {
+                    return Err(Error::ChainIntegrity(format!(
+                        "prev_hash mismatch at sequence {} for tenant {}",
+                        entry.sequence_number, entry.tenant_id
+                    )));
+                }
+            } else {
+                if entry.sequence_number != 1 {
+                    return Err(Error::ChainIntegrity(format!(
+                        "first entry for tenant {} must have sequence_number=1, got {}",
+                        entry.tenant_id, entry.sequence_number
+                    )));
+                }
+                // v1.5.4 — bridge entry permitted per
+                // docs/AUDIT_CHAIN_BRIDGE.md §1 (see PG comment).
+                if entry.prev_hash.as_slice() != GENESIS_PREV_HASH.as_slice() {
+                    tracing::info!(
+                        tenant_id = %entry.tenant_id,
+                        prev_hash_hex = %hex::encode(&entry.prev_hash),
+                        "audit chain bridge entry — non-zero prev_hash on sequence_number=1"
+                    );
+                }
+            }
+
+            tx.execute(
+                "INSERT INTO cirislens_audit_log (\
+                    entry_id, sequence_number, tenant_id, actor_id, \
+                    action_type, subject_kind, subject_id, payload, \
+                    prev_hash, entry_hash, recorded_at, \
+                    signature, signing_key_id, signature_verified, persist_row_hash\
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14)",
+                params![
+                    entry.entry_id,
+                    entry.sequence_number,
+                    entry.tenant_id,
+                    entry.actor_id,
+                    entry.action_type,
+                    entry.subject_kind,
+                    entry.subject_id,
+                    payload_str,
+                    entry.prev_hash,
+                    entry.entry_hash,
+                    recorded_at,
+                    entry.signature,
+                    entry.actor_id,  // signing_key_id = actor_id (self-signed)
+                    entry.signature, // persist_row_hash placeholder
+                ],
+            )
+            .map_err(|e| map_sqlite_error(e, "audit record insert"))?;
+            tx.commit()
+                .map_err(|e| map_sqlite_error(e, "audit record commit"))?;
+            Ok(())
+        })()?;
+
+        // v1.5.0 Phase C — Merkle transparency hook (SQLite parity).
+        // Runs only when a local signer is installed; otherwise this
+        // is a no-op and chain semantics are unchanged. Same option
+        // (b) atomicity stance as PG: chain is source of truth, Merkle
+        // is projection (see `merkle_hook_sqlite` rustdoc + the PG
+        // sibling helper).
+        merkle_hook_sqlite(self, &entry, entry.sequence_number).await?;
+
+        Ok(())
+    }
+
     async fn list_entries(
         &self,
         filter: AuditFilter,
@@ -349,6 +491,404 @@ impl AuditService for SqliteAuditBackend {
             };
             Ok(AuditListPage { items, next_cursor })
         })()
+    }
+
+    async fn verify_chain(
+        &self,
+        tenant_id: &str,
+        from_sequence: i64,
+        to_sequence: Option<i64>,
+    ) -> Result<ChainVerification, Error> {
+        if tenant_id.is_empty() {
+            return Err(Error::InvalidArgument("tenant_id must be non-empty".into()));
+        }
+        if from_sequence < 1 {
+            return Err(Error::InvalidArgument("from_sequence must be >= 1".into()));
+        }
+        let conn = self.conn.clone();
+        let tenant_id = tenant_id.to_owned();
+        // v62.0.0 (F0-cp8) — the rows are read under the lock and walked
+        // after it is released: an entry's signature is verified through the
+        // directory (its signer's `key:record`), which reads the same
+        // connection. The PG walk holds the scanned rows the same way.
+        let tenant_for_read = tenant_id.clone();
+        let (to_seq_resolved, entries) = (move || -> Result<(i64, Vec<AuditEntry>), Error> {
+            let tenant_id = tenant_for_read;
+            let guard = conn.lock();
+
+            let to_seq_resolved: i64 = match to_sequence {
+                Some(n) => {
+                    if n < from_sequence {
+                        return Err(Error::InvalidArgument(format!(
+                            "to_sequence ({n}) < from_sequence ({from_sequence})"
+                        )));
+                    }
+                    n
+                }
+                None => guard
+                    .query_row(
+                        "SELECT COALESCE(MAX(sequence_number), 0) FROM cirislens_audit_log \
+                         WHERE tenant_id = ?1",
+                        params![tenant_id],
+                        |row| row.get::<_, i64>(0),
+                    )
+                    .map_err(|e| map_sqlite_error(e, "verify_chain tail probe"))?,
+            };
+
+            if to_seq_resolved < from_sequence {
+                return Ok((to_seq_resolved, Vec::new()));
+            }
+
+            let mut stmt = guard
+                .prepare(
+                    "SELECT entry_id, sequence_number, tenant_id, actor_id, \
+                            action_type, subject_kind, subject_id, payload, \
+                            prev_hash, entry_hash, recorded_at, signature \
+                     FROM cirislens_audit_log \
+                     WHERE tenant_id = ?1 \
+                       AND sequence_number BETWEEN ?2 AND ?3 \
+                     ORDER BY sequence_number ASC",
+                )
+                .map_err(|e| map_sqlite_error(e, "verify_chain prepare"))?;
+            let rows_iter = stmt
+                .query_map(params![tenant_id, from_sequence, to_seq_resolved], |row| {
+                    Ok(decode_entry_row(row))
+                })
+                .map_err(|e| map_sqlite_error(e, "verify_chain query"))?;
+            let mut entries = Vec::new();
+            for r in rows_iter {
+                entries.push(r.map_err(|e| map_sqlite_error(e, "verify_chain row"))??);
+            }
+            Ok((to_seq_resolved, entries))
+        })()?;
+
+        let directory = self.directory();
+        let brk = |walked: usize, at_sequence: i64, reason: ChainBreakReason, detail: String| {
+            ChainVerification {
+                tenant_id: tenant_id.clone(),
+                from_sequence,
+                to_sequence: to_seq_resolved,
+                entries_walked: walked,
+                outcome: ChainVerifyOutcome::Break {
+                    at_sequence,
+                    reason,
+                    detail,
+                },
+            }
+        };
+        let mut prior_hash: Option<Vec<u8>> = None;
+        let mut prior_seq: Option<i64> = None;
+        let mut walked = 0usize;
+        for entry in entries {
+            walked += 1;
+
+            match prior_seq {
+                None => {
+                    if entry.sequence_number == 1
+                        && entry.prev_hash.as_slice() != GENESIS_PREV_HASH.as_slice()
+                    {
+                        return Ok(brk(
+                            walked,
+                            1,
+                            ChainBreakReason::GenesisPrevHashNotZero,
+                            "genesis entry must have prev_hash = all zeros".into(),
+                        ));
+                    }
+                }
+                Some(prev_n) => {
+                    if entry.sequence_number != prev_n + 1 {
+                        return Ok(brk(
+                            walked,
+                            entry.sequence_number,
+                            ChainBreakReason::SequenceGap,
+                            format!("expected {} got {}", prev_n + 1, entry.sequence_number),
+                        ));
+                    }
+                    if let Some(ph) = &prior_hash {
+                        if entry.prev_hash.as_slice() != ph.as_slice() {
+                            return Ok(brk(
+                                walked,
+                                entry.sequence_number,
+                                ChainBreakReason::PrevHashMismatch,
+                                format!(
+                                    "prev_hash at seq {} did not match prior entry's entry_hash",
+                                    entry.sequence_number
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+
+            let derived = compute_entry_hash(&entry)?;
+            if derived.as_slice() != entry.entry_hash.as_slice() {
+                return Ok(brk(
+                    walked,
+                    entry.sequence_number,
+                    ChainBreakReason::EntryHashMismatch,
+                    format!(
+                        "entry_hash at seq {} does not match canonical-bytes derivation",
+                        entry.sequence_number
+                    ),
+                ));
+            }
+
+            if let Err(e) =
+                verify_entry_signature(&directory, &entry, stored_entry_instant_ms(&entry)).await
+            {
+                return Ok(brk(
+                    walked,
+                    entry.sequence_number,
+                    ChainBreakReason::SignatureFailure,
+                    format!("signature failed at seq {}: {e}", entry.sequence_number),
+                ));
+            }
+
+            prior_hash = Some(entry.entry_hash.clone());
+            prior_seq = Some(entry.sequence_number);
+        }
+
+        Ok(ChainVerification {
+            tenant_id: tenant_id.clone(),
+            from_sequence,
+            to_sequence: to_seq_resolved,
+            entries_walked: walked,
+            outcome: ChainVerifyOutcome::Ok,
+        })
+    }
+
+    async fn try_claim_event(
+        &self,
+        content_hash: [u8; 32],
+        entry: AuditEntry,
+        accessor: String,
+    ) -> Result<ClaimResult<AuditEventRef>, Error> {
+        let _ = accessor; // surfaced into tracing only; actor_id is the identity
+
+        // Same input gates as record_entry.
+        if entry.sequence_number < 1 {
+            return Err(Error::InvalidArgument(
+                "sequence_number must be >= 1".into(),
+            ));
+        }
+        if entry.tenant_id.is_empty() {
+            return Err(Error::InvalidArgument("tenant_id must be non-empty".into()));
+        }
+        if entry.prev_hash.len() != 32 {
+            return Err(Error::InvalidArgument(format!(
+                "prev_hash must be 32 bytes, got {}",
+                entry.prev_hash.len()
+            )));
+        }
+        if entry.entry_hash.len() != 32 {
+            return Err(Error::InvalidArgument(format!(
+                "entry_hash must be 32 bytes, got {}",
+                entry.entry_hash.len()
+            )));
+        }
+        let derived = compute_entry_hash(&entry)?;
+        if derived.as_slice() != entry.entry_hash.as_slice() {
+            return Err(Error::ChainIntegrity(
+                "entry_hash mismatch: caller-claimed differs from canonical-bytes derivation"
+                    .into(),
+            ));
+        }
+        // v62.0.0 (F0-cp8) — the entry's ONE composite, under its signer's
+        // live edition-2 key at this node's now.
+        verify_entry_signature(&self.directory(), &entry, now_ms()).await?;
+
+        let payload_str = serde_json::to_string(&entry.payload)
+            .map_err(|e| Error::Internal(format!("payload serialize: {e}")))?;
+        let recorded_at = fmt_datetime(entry.recorded_at);
+        let content_hash_vec = content_hash.to_vec();
+        let conn = self.conn.clone();
+        // Phase C: clone the entry so the Merkle hook below can use it
+        // after the chain-commit closure consumes its copy.
+        let entry_for_chain = entry.clone();
+        let result = (move || -> Result<ClaimResult<AuditEventRef>, Error> {
+            let entry = entry_for_chain;
+            let mut guard = conn.lock();
+            let tx = guard
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| map_sqlite_error(e, "try_claim_event begin tx"))?;
+
+            // Already-claimed lookup before chain checks — cheaper
+            // than running the full validation path when the row
+            // already exists.
+            let existing: Option<(String, String, i64)> = tx
+                .query_row(
+                    "SELECT entry_id, tenant_id, sequence_number \
+                     FROM cirislens_audit_log \
+                     WHERE content_hash = ?1",
+                    params![content_hash_vec],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|e| map_sqlite_error(e, "try_claim_event lookup"))?;
+
+            if let Some((entry_id, tenant_id, sequence_number)) = existing {
+                tx.commit()
+                    .map_err(|e| map_sqlite_error(e, "try_claim_event commit"))?;
+                return Ok(ClaimResult::AlreadyClaimed(AuditEventRef {
+                    entry_id,
+                    tenant_id,
+                    sequence_number,
+                }));
+            }
+
+            // Chain gates on first-write path.
+            let tail = tx
+                .query_row(
+                    "SELECT sequence_number, entry_hash FROM cirislens_audit_log \
+                     WHERE tenant_id = ?1 \
+                     ORDER BY sequence_number DESC LIMIT 1",
+                    params![entry.tenant_id],
+                    |row| {
+                        let seq: i64 = row.get(0)?;
+                        let hash: Vec<u8> = row.get(1)?;
+                        Ok((seq, hash))
+                    },
+                )
+                .optional()
+                .map_err(|e| map_sqlite_error(e, "try_claim_event tail read"))?;
+
+            if let Some((prev_seq, prev_hash)) = tail {
+                if entry.sequence_number != prev_seq + 1 {
+                    return Err(Error::ChainIntegrity(format!(
+                        "sequence gap: expected {} but got {}",
+                        prev_seq + 1,
+                        entry.sequence_number
+                    )));
+                }
+                if entry.prev_hash.as_slice() != prev_hash.as_slice() {
+                    return Err(Error::ChainIntegrity(format!(
+                        "prev_hash mismatch at sequence {} for tenant {}",
+                        entry.sequence_number, entry.tenant_id
+                    )));
+                }
+            } else {
+                if entry.sequence_number != 1 {
+                    return Err(Error::ChainIntegrity(format!(
+                        "first entry for tenant {} must have sequence_number=1, got {}",
+                        entry.tenant_id, entry.sequence_number
+                    )));
+                }
+                // v1.5.4 — bridge entry permitted per
+                // docs/AUDIT_CHAIN_BRIDGE.md §1 (see PG comment).
+                if entry.prev_hash.as_slice() != GENESIS_PREV_HASH.as_slice() {
+                    tracing::info!(
+                        tenant_id = %entry.tenant_id,
+                        prev_hash_hex = %hex::encode(&entry.prev_hash),
+                        "audit chain bridge entry — non-zero prev_hash on sequence_number=1"
+                    );
+                }
+            }
+
+            // Atomic INSERT OR IGNORE on content_hash. SQLite's
+            // INSERT OR IGNORE suppresses both UNIQUE failures —
+            // the content_hash one (our race-loss case) AND the
+            // (tenant_id, sequence_number) one (would happen if a
+            // racing writer claimed the same seq under a different
+            // content_hash, which is a true chain violation that
+            // we DON'T want to swallow).
+            //
+            // To distinguish: we run a SELECT by content_hash after
+            // the INSERT and check whether the entry_id matches our
+            // attempted entry_id. If it doesn't, our INSERT was
+            // suppressed by the content_hash UNIQUE (race-loss);
+            // if no row matches our content_hash at all, the
+            // suppression was for (tenant, seq) instead — surface
+            // as Conflict.
+            tx.execute(
+                "INSERT OR IGNORE INTO cirislens_audit_log (\
+                    entry_id, sequence_number, tenant_id, actor_id, \
+                    action_type, subject_kind, subject_id, payload, \
+                    prev_hash, entry_hash, recorded_at, \
+                    signature, signing_key_id, signature_verified, persist_row_hash, \
+                    content_hash\
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1, ?14, ?15)",
+                params![
+                    entry.entry_id,
+                    entry.sequence_number,
+                    entry.tenant_id,
+                    entry.actor_id,
+                    entry.action_type,
+                    entry.subject_kind,
+                    entry.subject_id,
+                    payload_str,
+                    entry.prev_hash,
+                    entry.entry_hash,
+                    recorded_at,
+                    entry.signature,
+                    entry.actor_id,
+                    entry.signature,
+                    content_hash_vec,
+                ],
+            )
+            .map_err(|e| map_sqlite_error(e, "try_claim_event insert"))?;
+
+            // Read-back to determine outcome.
+            let row = tx
+                .query_row(
+                    "SELECT entry_id, tenant_id, sequence_number \
+                     FROM cirislens_audit_log \
+                     WHERE content_hash = ?1",
+                    params![content_hash_vec],
+                    |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|e| map_sqlite_error(e, "try_claim_event read-back"))?;
+
+            let result = match row {
+                None => {
+                    // INSERT OR IGNORE swallowed a non-content_hash
+                    // constraint failure (most likely (tenant_id,
+                    // sequence_number) UNIQUE — a true chain
+                    // collision, not our atomic-claim case).
+                    return Err(Error::Conflict(
+                        "try_claim_event: (tenant_id, sequence_number) already claimed by a different content_hash".into(),
+                    ));
+                }
+                Some((entry_id, tenant_id, sequence_number)) => {
+                    let ref_ = AuditEventRef {
+                        entry_id: entry_id.clone(),
+                        tenant_id,
+                        sequence_number,
+                    };
+                    if entry_id == entry.entry_id {
+                        ClaimResult::Stored(ref_)
+                    } else {
+                        ClaimResult::AlreadyClaimed(ref_)
+                    }
+                }
+            };
+
+            tx.commit()
+                .map_err(|e| map_sqlite_error(e, "try_claim_event commit"))?;
+            Ok(result)
+        })()?;
+
+        // v1.5.0 Phase C — Merkle hook on the newly-stored path only
+        // (same gating rule as the PG impl). On `AlreadyClaimed` the
+        // existing row's Merkle leaf already landed at the original
+        // call; re-appending here would double-count.
+        if let ClaimResult::Stored(_) = &result {
+            merkle_hook_sqlite(self, &entry, entry.sequence_number).await?;
+        }
+
+        Ok(result)
     }
 
     async fn query_by_correlation_id(

@@ -1133,7 +1133,7 @@ pub use stream_sth::{
     log_id_for_stream, parse_stream_id, recompute_and_assert_root, StreamChunkLeaf,
     STREAM_LOG_ID_PREFIX,
 };
-pub(crate) use tier_ingest::{attestation_reput_verdict, community_reput_verdict};
+pub(crate) use tier_ingest::community_reput_verdict;
 pub use tier_ingest::{
     verify_federation_tier_ingest, verify_revocation_admission, verify_row_hybrid_signature,
 };
@@ -3355,7 +3355,7 @@ pub trait FederationDirectory: Send + Sync {
     /// tier 0 nothing is proven.
     async fn put_attestation(
         &self,
-        attestation: SignedAttestation,
+        _attestation: SignedAttestation,
     ) -> Result<AttestationOutcome, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -3378,7 +3378,7 @@ pub trait FederationDirectory: Send + Sync {
     /// layer directly. It is NOT safe to expose across a wire.
     async fn put_attestation_authored(
         &self,
-        attestation: SignedAttestation,
+        _attestation: SignedAttestation,
     ) -> Result<AttestationOutcome, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -3494,7 +3494,7 @@ pub trait FederationDirectory: Send + Sync {
     /// class).
     async fn apply_replicated_attestation(
         &self,
-        attestation: SignedAttestation,
+        _attestation: SignedAttestation,
     ) -> Result<attestation_apply::ReplicatedAttestationOutcome, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -6130,7 +6130,7 @@ pub trait FederationDirectory: Send + Sync {
     /// one is out. The hand-rolled "any revocation wins" spelling is gone.
     async fn list_families_for_member_active(
         &self,
-        member_identity_key_id: &str,
+        _member_identity_key_id: &str,
     ) -> Result<Vec<Family>, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -6143,7 +6143,7 @@ pub trait FederationDirectory: Send + Sync {
     /// [`Self::list_families_for_member_active`].
     async fn list_communities_for_member_active(
         &self,
-        member_identity_key_id: &str,
+        _member_identity_key_id: &str,
     ) -> Result<Vec<Community>, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -6171,7 +6171,7 @@ pub trait FederationDirectory: Send + Sync {
     /// the family is unknown.
     async fn active_family_members(
         &self,
-        family_key_id: &str,
+        _family_key_id: &str,
     ) -> Result<Vec<types::FamilyMember>, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -6385,7 +6385,7 @@ pub trait FederationDirectory: Send + Sync {
     /// [`Error::InvalidArgument`] if the community is unknown.
     async fn active_community_members(
         &self,
-        community_key_id: &str,
+        _community_key_id: &str,
     ) -> Result<Vec<types::CommunityMember>, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -6414,8 +6414,8 @@ pub trait FederationDirectory: Send + Sync {
     /// family/community `group_key_id` is unknown.
     async fn active_members(
         &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
+        _cohort: cohort::Cohort,
+        _group_key_id: &str,
     ) -> Result<Vec<cohort::RosterMember>, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -6511,8 +6511,8 @@ pub trait FederationDirectory: Send + Sync {
     /// a quorum, so this returns [`Error::InvalidArgument`] rather than skip it.
     async fn active_member_keys(
         &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
+        _cohort: cohort::Cohort,
+        _group_key_id: &str,
     ) -> Result<Vec<types::KeyRecord>, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -6538,10 +6538,10 @@ pub trait FederationDirectory: Send + Sync {
     /// used to need proof.
     async fn add_member(
         &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
-        member: cohort::RosterMember,
-        spec: &cohort::AdmitSpec,
+        _cohort: cohort::Cohort,
+        _group_key_id: &str,
+        _member: cohort::RosterMember,
+        _spec: &cohort::AdmitSpec,
     ) -> Result<bool, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -6557,10 +6557,10 @@ pub trait FederationDirectory: Send + Sync {
     /// future-dated (the member stays active until it arrives).
     async fn revoke_member(
         &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
-        removed_key_id: &str,
-        spec: cohort::RevokeSpec,
+        _cohort: cohort::Cohort,
+        _group_key_id: &str,
+        _removed_key_id: &str,
+        _spec: cohort::RevokeSpec,
     ) -> Result<(), Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -6590,12 +6590,12 @@ pub trait FederationDirectory: Send + Sync {
     /// carries the outgoing key and the grown envelope contains both.
     async fn swap_member(
         &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
-        out_key_id: &str,
-        in_member: cohort::RosterMember,
-        revoke_spec: cohort::RevokeSpec,
-        admit_spec: &cohort::AdmitSpec,
+        _cohort: cohort::Cohort,
+        _group_key_id: &str,
+        _out_key_id: &str,
+        _in_member: cohort::RosterMember,
+        _revoke_spec: cohort::RevokeSpec,
+        _admit_spec: &cohort::AdmitSpec,
     ) -> Result<bool, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -6626,8 +6626,8 @@ pub trait FederationDirectory: Send + Sync {
     /// justification recorded on the superseded prior version.
     async fn supersede_family(
         &self,
-        mut new: types::SignedFamily,
-        authorization: Option<serde_json::Value>,
+        _new: types::SignedFamily,
+        _authorization: Option<serde_json::Value>,
     ) -> Result<u32, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -6640,8 +6640,8 @@ pub trait FederationDirectory: Send + Sync {
     /// which quorum).
     async fn group_history(
         &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
+        _cohort: cohort::Cohort,
+        _group_key_id: &str,
     ) -> Result<Vec<cohort::GroupVersion>, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -6672,11 +6672,11 @@ pub trait FederationDirectory: Send + Sync {
     /// (role is cosmetic — the general gate counts role-agnostically).
     async fn build_membership_change_envelope(
         &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
-        new_member_key_ids: &[String],
-        entrenched: bool,
-        consensus_protocol: Option<&str>,
+        _cohort: cohort::Cohort,
+        _group_key_id: &str,
+        _new_member_key_ids: &[String],
+        _entrenched: bool,
+        _consensus_protocol: Option<&str>,
     ) -> Result<serde_json::Value, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -6802,7 +6802,7 @@ pub trait FederationDirectory: Send + Sync {
     async fn widen_audience(
         &self,
         prior_attestation_id: &str,
-        ci: &crossing::ContextualIntegrity,
+        _ci: &crossing::ContextualIntegrity,
         signed: SignedAttestation,
     ) -> Result<crossing::MeshCrossingOutcome, Error> {
         // v62.0.0 (wave GC7; CC 2.7.3) — the prior is the row this one
@@ -7304,7 +7304,7 @@ pub trait FederationDirectory: Send + Sync {
     /// [`Self::list_transport_destinations_for_unfolded`]).
     async fn list_transport_destinations_for(
         &self,
-        occurrence_key_id: &str,
+        _occurrence_key_id: &str,
     ) -> Result<Vec<self_at_login::TransportDestination>, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -7770,11 +7770,11 @@ pub trait FederationDirectory: Send + Sync {
     /// scope is resolved, not read as a partial view.
     async fn resolve_scoped_consent(
         &self,
-        target_key_id: &str,
-        subject_key_id: &str,
-        scope: &str,
-        qualifier: Option<&str>,
-        now: chrono::DateTime<chrono::Utc>,
+        _target_key_id: &str,
+        _subject_key_id: &str,
+        _scope: &str,
+        _qualifier: Option<&str>,
+        _now: chrono::DateTime<chrono::Utc>,
     ) -> Result<hard_case::ConsentState, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {

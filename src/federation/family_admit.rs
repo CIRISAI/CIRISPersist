@@ -14,10 +14,10 @@
 //! `effective_at` against the clock (`reject_future_dated_family_widening`,
 //! unchanged).
 
-use super::group_plane::{self, GroupPlaneStore, GroupPlaneTable, GroupRowLink, GroupSigned};
+use super::group_plane::GroupPlaneStore;
 use super::types::{
-    Family, FamilyMember, GroupSupersedeProof, RosterCosignature, SignedFamily,
-    SignedFamilyMembershipRevocation, SignedFamilyMembershipWidening,
+    Family, GroupSupersedeProof, RosterCosignature, SignedFamilyMembershipRevocation,
+    SignedFamilyMembershipWidening,
 };
 use super::{Error, FederationDirectory};
 

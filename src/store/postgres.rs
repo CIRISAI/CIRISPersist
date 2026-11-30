@@ -5972,7 +5972,7 @@ impl Backend for PostgresBackend {
 
     async fn delete_traces_for_agent_id_hash(
         &self,
-        agent_id_hash: &str,
+        _agent_id_hash: &str,
     ) -> Result<super::types::ErasureSummary, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(super::Error::Backend(
@@ -8166,7 +8166,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
     // `key_plane::apply_replicated_key_record_planned`).
     async fn apply_replicated_key_record(
         &self,
-        record: crate::federation::SignedKeyRecord,
+        _record: crate::federation::SignedKeyRecord,
     ) -> Result<crate::federation::register::ReplicatedKeyOutcome, crate::federation::Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -8194,7 +8194,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     async fn put_public_key(
         &self,
-        record: crate::federation::SignedKeyRecord,
+        _record: crate::federation::SignedKeyRecord,
     ) -> Result<(), crate::federation::Error> {
         // v60.0.0 (CIRISPersist#934 step 3) — the decision is the shared plan's.
         Ok(())
@@ -8459,7 +8459,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     async fn attestation_upsert_local(
         &self,
-        input: crate::federation::types::LocalAttestationInput,
+        _input: crate::federation::types::LocalAttestationInput,
     ) -> Result<String, crate::federation::Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -8469,7 +8469,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     async fn attestation_insert_local(
         &self,
-        input: crate::federation::types::LocalAttestationInput,
+        _input: crate::federation::types::LocalAttestationInput,
     ) -> Result<String, crate::federation::Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -9239,7 +9239,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     async fn put_revocation(
         &self,
-        revocation: crate::federation::SignedRevocation,
+        _revocation: crate::federation::SignedRevocation,
     ) -> Result<(), crate::federation::Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -9278,7 +9278,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     async fn put_identity_occurrence(
         &self,
-        occurrence: crate::federation::SignedIdentityOccurrence,
+        _occurrence: crate::federation::SignedIdentityOccurrence,
     ) -> Result<(), crate::federation::Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -9506,7 +9506,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     async fn put_family(
         &self,
-        family: crate::federation::SignedFamily,
+        _family: crate::federation::SignedFamily,
     ) -> Result<(), crate::federation::Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -9516,7 +9516,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     async fn put_family_local(
         &self,
-        row: crate::federation::types::Family,
+        _row: crate::federation::types::Family,
     ) -> Result<(), crate::federation::Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -9585,7 +9585,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     async fn put_community(
         &self,
-        community: crate::federation::SignedCommunity,
+        _community: crate::federation::SignedCommunity,
     ) -> Result<(), crate::federation::Error> {
         Ok(())
     }
@@ -10438,7 +10438,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     async fn put_family_membership_revocation(
         &self,
-        revocation: crate::federation::SignedFamilyMembershipRevocation,
+        _revocation: crate::federation::SignedFamilyMembershipRevocation,
     ) -> Result<(), crate::federation::Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -10448,7 +10448,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     async fn put_family_membership_widening(
         &self,
-        widening: crate::federation::SignedFamilyMembershipWidening,
+        _widening: crate::federation::SignedFamilyMembershipWidening,
     ) -> Result<(), crate::federation::Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -10934,7 +10934,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     async fn put_signed_transport_destination(
         &self,
-        signed: &crate::federation::SignedTransportDestination,
+        _signed: &crate::federation::SignedTransportDestination,
     ) -> Result<crate::federation::TransportDestinationApplyOutcome, crate::federation::Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -11913,8 +11913,8 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     async fn list_attestations_since(
         &self,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
+        _since: Option<(chrono::DateTime<chrono::Utc>, String)>,
+        _limit: u32,
     ) -> Result<Vec<crate::federation::ServedAttestation>, crate::federation::Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -11976,9 +11976,9 @@ impl crate::federation::FederationDirectory for PostgresBackend {
     /// its stored bytes (#507b/#646). Nothing in the signed bytes changes.
     async fn enter_mesh(
         &self,
-        attestation_id: &str,
-        ci: &crate::federation::ContextualIntegrity,
-        custody: &crate::federation::TierPromotionCustody,
+        _attestation_id: &str,
+        _ci: &crate::federation::ContextualIntegrity,
+        _custody: &crate::federation::TierPromotionCustody,
     ) -> Result<crate::federation::MeshCrossingOutcome, crate::federation::Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -11988,10 +11988,10 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     async fn list_scores(
         &self,
-        caller_occurrence_key_id: &str,
-        filter: crate::read::AttestationFilter,
-        cursor: Option<crate::read::AttestationCursor>,
-        limit: i64,
+        _caller_occurrence_key_id: &str,
+        _filter: crate::read::AttestationFilter,
+        _cursor: Option<crate::read::AttestationCursor>,
+        _limit: i64,
     ) -> Result<crate::read::ScoresPage, crate::federation::Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported {
@@ -16568,9 +16568,9 @@ impl crate::federation::BlobStorage for PostgresBackend {
 
     async fn evict_actor(
         &self,
-        attesting_key_id: &str,
-        signer: &crate::signing::LocalSigner,
-        now: chrono::DateTime<chrono::Utc>,
+        _attesting_key_id: &str,
+        _signer: &crate::signing::LocalSigner,
+        _now: chrono::DateTime<chrono::Utc>,
     ) -> Result<crate::federation::EvictActorReport, crate::federation::BlobError> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::BlobError::Backend(

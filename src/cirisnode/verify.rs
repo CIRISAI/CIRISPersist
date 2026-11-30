@@ -47,12 +47,10 @@
 
 use serde::Serialize;
 
-use crate::federation::edition2::composite_verify::{now_ms, CompositeVerifyError};
+use crate::federation::edition2::composite_verify::CompositeVerifyError;
 use crate::federation::FederationDirectory;
 use crate::verify::canonical::canonicalize_envelope_for_signing;
 
-use super::federation_announcement::DeliveryAttestation;
-use super::types::CompositeSignature;
 use super::Error;
 
 /// Produce canonical bytes for a federation-consensus envelope.

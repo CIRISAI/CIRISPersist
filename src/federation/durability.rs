@@ -34,8 +34,7 @@
 
 use std::collections::BTreeSet;
 
-use super::types::cohort_scope as cs;
-use super::{Error, FederationDirectory};
+use super::FederationDirectory;
 
 /// The shipped fountain tuple's source-symbol count `N` (CC 6.1.5 §R-policy,
 /// restating CIRISEdge `DEFAULT_N_SOURCE`). CC restates the constant; it does

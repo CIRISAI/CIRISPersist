@@ -16,11 +16,7 @@
 //! membership reply, a re-bind.
 
 use ciris_crypto::composite::CompositePublicKey;
-use ciris_verify_core::edition2::{
-    thumbprint, verify_row_statement, Digest32, KeyDirectory, KeyLookup, KeyOf, Verdict,
-};
-
-use super::liveness::statement_parts;
+use ciris_verify_core::edition2::{Digest32, KeyDirectory, KeyLookup, KeyOf};
 
 /// What the caller holds of the signer.
 #[derive(Clone, Copy, Debug)]

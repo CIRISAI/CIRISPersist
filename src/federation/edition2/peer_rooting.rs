@@ -64,7 +64,6 @@ use ciris_crypto::composite::CompositePublicKey;
 use ciris_verify_core::edition2::{identity_ref, Digest32, MissingKey};
 use serde::{Deserialize, Serialize};
 
-use super::liveness::Liveness;
 use crate::federation::{Error, FederationDirectory};
 
 /// The key a peer claims to speak with: what the reader holds for it. Every

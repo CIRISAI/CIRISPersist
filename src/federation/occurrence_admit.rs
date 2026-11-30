@@ -13,7 +13,7 @@
 //!
 //! None: the upsert is ordered by the record's own `asserted_at`.
 
-use super::types::{IdentityOccurrence, SignedIdentityOccurrence};
+use super::types::IdentityOccurrence;
 use super::{Error, FederationDirectory};
 
 /// An occurrence row the plan admitted: its hash derived and its columns

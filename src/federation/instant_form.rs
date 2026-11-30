@@ -26,8 +26,8 @@
 //! no work. It never aborts a boot; a row the door refuses is counted and
 //! logged, and the next open retries it.
 
-use super::admission::{signed_instant_form_violation, InstantFormViolation};
-use super::types::{attestation_tier, attestation_type, Attestation};
+use super::admission::InstantFormViolation;
+use super::types::{attestation_type, Attestation};
 use super::Error;
 
 /// Rows read per corpus page.

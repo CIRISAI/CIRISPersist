@@ -28,10 +28,8 @@
 //! applies the §4.3 caller gate in SQL, so a gated-out row is absent from both
 //! the returned rows AND the aggregate (no verdict-differencing).
 
-use chrono::{DateTime, Utc};
-
-use super::types::{attestation_type, Attestation};
-use crate::read::{ComposedVerdict, ConfidenceBand};
+use super::types::Attestation;
+use crate::read::ConfidenceBand;
 
 /// The CC 4.4.2 aggregation polarity for a dimension's column.
 ///

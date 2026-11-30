@@ -49,7 +49,7 @@
 //! [`revocation_payload`], [`occurrence_revocation_payload`]) are the
 //! inverse, for producers and fixtures.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::{hash_digest_value, is_identity_ref};

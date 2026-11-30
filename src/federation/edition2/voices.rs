@@ -15,7 +15,6 @@
 
 use std::collections::BTreeSet;
 
-use super::door::AdmittedRow;
 use super::liveness::statement_parts;
 use super::names::RowId;
 use super::Digest32;

@@ -880,15 +880,13 @@ where
 /// be served it ([`super::serve::servable_to`] with no requester: the
 /// commons, the key plane and signed objects).
 async fn served_anonymously<F>(
-    dir: &F,
-    held: Option<Vec<u8>>,
+    _dir: &F,
+    _held: Option<Vec<u8>>,
 ) -> Result<Option<Vec<u8>>, crate::federation::Error>
 where
     F: crate::federation::FederationDirectory + ?Sized,
 {
-    match held {
-        _ => Ok(None),
-    }
+    Ok(None)
 }
 
 /// **The statement-id wire index, filtered**: [`FederationDirectory::edition2_statement_ids_since`]

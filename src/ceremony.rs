@@ -70,12 +70,11 @@
 use std::collections::BTreeMap;
 
 use ciris_verify_core::cde::Value;
-use ciris_verify_core::edition2::family::SelectContext;
 use ciris_verify_core::edition2::genesis::{RowFault, SEAT_DEVICE_CLASS, XWING_PUBKEY_LEN};
 use ciris_verify_core::edition2::keys::KeyRecord;
 use ciris_verify_core::edition2::{identity_ref, thumbprint, KeyDirectory, KeyLookup};
 
-use crate::federation::edition2::{door, emit, genesis, halt, names::RowId, occurrence, payloads};
+use crate::federation::edition2::{door, emit, genesis, halt, names::RowId, occurrence};
 use crate::federation::{malformed_row, Error};
 
 pub use crate::federation::edition2::emit::Draft;
@@ -242,7 +241,7 @@ impl KeyDirectory for KeysInHand {
 /// statement form, Verify's verdict in its family, the key-of-issuer
 /// check, the row id, the key-record end rule (`door::admit_row`), then
 /// the family's closed payload (`payloads::check`).
-fn admit(statement: &[u8], keys: &KeysInHand) -> Result<door::AdmittedRow, Error> {
+fn admit(_statement: &[u8], _keys: &KeysInHand) -> Result<door::AdmittedRow, Error> {
     // v62: re-sourced on ask::* (was deleted code)
     Err(crate::federation::Error::Unsupported { method: "admit" })
 }

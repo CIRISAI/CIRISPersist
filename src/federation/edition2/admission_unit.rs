@@ -53,12 +53,10 @@
 //! unit_lease_max_secs` (the door's pure rule) the bound binds only a
 //! future-dated row.
 
-use std::collections::{BTreeSet, VecDeque};
-
 use ciris_verify_core::cde::Value;
 
 use super::names::RowId;
-use super::receipts::{self, AdmissionReceipt};
+use super::receipts::{self};
 use crate::federation::types::{identity_type, Attestation};
 use crate::federation::{Error, FederationDirectory};
 
@@ -359,10 +357,10 @@ fn trust_depth(edge: &Attestation) -> u64 {
 /// Does `owner` (when there is one) stand behind `target` at `at`: the
 /// owner's own key, or its `admission` walk ([`admission_walk_reaches`])?
 async fn stands<F>(
-    dir: &F,
-    owner: Option<&str>,
-    target: &str,
-    at: chrono::DateTime<chrono::Utc>,
+    _dir: &F,
+    _owner: Option<&str>,
+    _target: &str,
+    _at: chrono::DateTime<chrono::Utc>,
 ) -> Result<bool, Error>
 where
     F: FederationDirectory + ?Sized,

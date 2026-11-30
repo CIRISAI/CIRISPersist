@@ -117,11 +117,10 @@ pub const KEY_GRANT_ALGORITHM_V2_LEGACY_HYPHENATED: &str = "x25519-mlkem768-aes2
 use crate::federation::attestation_apply::ReplicatedAttestationOutcome;
 use crate::federation::attestation_query::{AttestationQuery, FOLD_PAGE};
 use crate::federation::edition2::fold as e2fold;
-use crate::federation::self_collective::speaks_for;
 use crate::federation::types::cohort_scope;
 use crate::federation::{
     Attestation, BlobError, BlobStorage, EmitAttestationInput, Error, FederationDirectory,
-    GrantWrap, SignedAttestation,
+    GrantWrap,
 };
 use serde::{Deserialize, Serialize};
 
@@ -798,8 +797,8 @@ impl AudienceSnapshot {
         D: FederationDirectory + ?Sized,
     {
         let (room, members) = audience_members(dir, scope, group).await?;
-        let mut out = Vec::with_capacity(members.len());
-        for member in members {}
+        let out = Vec::with_capacity(members.len());
+        for _member in members {}
         Ok(Self {
             scope: scope.to_owned(),
             group: group.to_owned(),
@@ -855,7 +854,7 @@ pub async fn is_active_member_at<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let Some(community) = directory.lookup_community(community_key_id).await? else {
+    let Some(_community) = directory.lookup_community(community_key_id).await? else {
         return Ok(false);
     };
     // The principals (§20.1, PR #852 review rounds two–four):
@@ -892,11 +891,9 @@ where
     // not the member-occurrence walk below (PR #852 review, round five: an
     // ownership transfer must end the old community's minting authority).
     if is_node {
-        return Ok(
-            match crate::federation::admission::owner_of(directory, signer).await? {
-                _ => false,
-            },
-        );
+        // v62: the owner read is not sourced here; a node minter has no standing.
+        crate::federation::admission::owner_of(directory, signer).await?;
+        return Ok(false);
     }
     let mut principals: Vec<String> = vec![signer.to_owned()];
     for o in &rows {
@@ -1596,12 +1593,12 @@ where
 /// author signer that is not the author; `composite_signing_unavailable`;
 /// the door's refusals.
 pub async fn publish_self_occurrence_with_local_signer<B>(
-    backend: &B,
-    signer: &crate::signing::LocalSigner,
-    identity_key_id: &str,
-    device_class: &str,
-    valid_until: Option<chrono::DateTime<chrono::Utc>>,
-    author_signer: Option<&crate::signing::LocalSigner>,
+    _backend: &B,
+    _signer: &crate::signing::LocalSigner,
+    _identity_key_id: &str,
+    _device_class: &str,
+    _valid_until: Option<chrono::DateTime<chrono::Utc>>,
+    _author_signer: Option<&crate::signing::LocalSigner>,
 ) -> Result<crate::federation::edition2::occurrence::OccurrenceBindOutcome, Error>
 where
     B: BlobStorage + FederationDirectory + Sync,

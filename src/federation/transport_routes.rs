@@ -103,7 +103,7 @@ impl<'d, F: FederationDirectory + ?Sized> Owners<'d, F> {
         }
     }
 
-    async fn of(&mut self, key_id: &str) -> Result<Option<String>, Error> {
+    async fn of(&mut self, _key_id: &str) -> Result<Option<String>, Error> {
         // v62: re-sourced on ask::* (was deleted code)
         Err(crate::federation::Error::Unsupported { method: "of" })
     }

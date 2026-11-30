@@ -5,532 +5,109 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [62.0.0] - UNRELEASED
+## [62.0.0] - 2026-11-30
 
-### Changed (v62 JSON-cut slice A: inbound doors)
+The kernel swap. Persist stores signed statements and asks; it holds no rule
+over rows. One statement's validity is CIRISVerify's. Every rule over more
+than one row is `ciris-kernel`'s. Nothing derived that encodes a verdict is
+written at admission.
 
-- **The earlier-form refusal switch** (`federation::edition2::door`; CC 2.6.1.12). `EARLIER_FORM_DOORS_SHUT` (`false` until slice F) and the one shared refusal `refuse_earlier_form(plane)` / `refuse_earlier_form_row(plane, row)` are the first line of 28 earlier-form doors (attestation put and replicated apply, key record write and replicated apply, revocation, family, community, membership, occurrence, consent, transport, accord proposal / participation / decision, accord carriage, evidence, blob, key grant, lineage cosign, steward purge). Inert while the switch is off; then each refuses `earlier_form_object` by name before it parses or verifies. A row that carries its edition-2 statement (`ceg_statement`) is the edition-2 door's mapping and passes.
-- **`ingest::apply_replicated_statement(dir, bytes, offered_id)`**: one statement a peer delivered, through `put_statement` at tier `federation`. `Admitted` / `Unchanged` / `Refused { StoreConflict }` all advance the cursor; a statement waiting on a key is the retryable `federation_attester_key_unknown` and does not.
-- **The door binds the signing key to the statement's identity** (step 3b of `admit_row`; CC 2.6.1.7, the key-chain rule, CC-READING(next-edition)). `iss` is the identity-ref of the signer's genesis key; `kid` is the key that signed. After Verify's verdict, the door requires `kid` to be a key OF `iss` (`door::require_key_of_iss`): either `kid` is `iss`'s genesis key, or `HeldKeys::key_of(kid, iss)` answers `Yes`. That holds when, for some held record row of `kid`: (1) the key's own statement over its `key:record` carries `iss`; (2) its `refs.target` names the predecessor's record; (3) a valid statement by the predecessor over the same row id carries the same `iss`, and the predecessor is itself a key of `iss`, recursively to the genesis key; (4) the named record is a held record of the predecessor covering the rotation's instant; (5) no rival rotation of the predecessor is held. A key that is not of `iss` is refused **`kid_not_of_iss`** (a new `malformed_row` reason, appended to `ALL`; Python `ValueError`). A missing link waits: the retryable `federation_attester_key_unknown`, naming the predecessor key (its identity-ref) or the record (`row:<hex>`). The binding applies wherever the door resolves a signer: every row and every counted voice (`admit_row`), each genesis bundle voice (`genesis::verify_bundle` counts a voice only under a key of its `iss`), and each `key:revocation` (`HeldKeys` honours one only when its signer's key is of the `iss` whose standing is asked). A record of a key that only other keys signed never makes it a key of another identity; it may still make the key live to sign as itself.
-- **The shape of CIRISVerify 23.3.0's `KeyDirectory::key_of`**: `liveness::KeyOwnership` (provided `key_of(kid, iss_thumbprint) -> KeyOf`, default `No`), `KeyOf { Yes, No, Waiting(Vec<ChainMissing>) }`, `ChainMissing { Kid, Record }`. A bare key map knows each key only as its own genesis key. TODO(verify-23.3-pin): at slice C's pin these become Verify's types and `HeldKeys::key_of` becomes persist's impl.
-- **`FederationDirectory::edition2_rows_naming(named, role)`** (sqlite and postgres; default empty): the held rows whose signed `refs` name a row under a role, from `ceg_row_names`. `ingest::held_keys_for_kid` uses it to load every record naming the same predecessor record, so a rival rotation is seen.
-- **The payload member lists** (`federation::edition2::payloads`; CC 2.6.1, CC 3.1.3; CC-READING(next-edition)), the source CC writes the CDDL from: for `group:roster`, `membership:{stage}`, `identity:occurrence_revocation`, `cosign:{state}`, `revocation:{entity_type}:{reason}`, `takedown_notice:{basis}`, `custody:{kind}`, `key_grant:{axis}` and `delivery_receipt:{stream_id}`, each member's name, CBOR type, presence and earlier-form source, the `refs` roles, the earlier co-signatures that are now counted voices, and the typed table. `payloads::check(family, payload)` checks a payload against its list: a new `malformed_row` reason **`edition2_payload_invalid`** (appended to `ALL`) names the member. **`docs/EDITION2_PAYLOADS.md`** is rendered from the lists (`payloads::render_markdown`).
-- **The seat arm** (CC 3.1.3, CC-READING(next-edition)): a key the accord's genesis bundle in force seats for `iss` is a key of `iss` (a recovery replaces a holder's key with no rotation record). The seats are the keys the bundle IN FORCE places (`liveness::BundleSeats`, `HeldKeys::with_seats`); with no bundle held, a key signing as an accord holder's identity that the chain does not reach waits on the bundle (`ChainMissing::Bundle`, named `ceg-genesis-bundle/2`). TODO(verify-bundle-reader): slice C fills the seats from the bundle placement; until then the store door holds none.
-- **A rival rotation counts only as the rotation path would**: it names the predecessor's valid record, and that record covers the rival's instant.
-- **Payload digests are hash digests** (`[-16, bstr .size 32]`), the form Verify's door reads.
-- **The accord halt and invocation door** (`federation::edition2::halt`; CC 4.2.1.1, CC 4.2.1.3). An invocation (`accord:invoke:{constitutional,notify,drill}:…`) is one row with ONE composite statement from a SINGLE accord holder, judged against the holders of the genesis bundle in force for its `accord_root` (`HaltRoster`, also its whole key directory; the halt names no head). `read_invocation` answers Verify 23.3.0's three ways with its tokens: `valid`; `waiting:{kid,bundle,kid+bundle}` (no bundle in force held, or a key the roster does not place; a halt is never refused while its roster is unknown); `refused:{token}` (`iss_not_holder`, `statement_invalid:*`, `family:*`, `member:*`, `wrong_row_type`, `wrong_family`, `other_accord`, `valid_until_not_after_asserted_at`). `put_invocation` keeps a valid invocation in `ceg_statements`, and a constitutional halt latches the accord's active halt (`set_active_halt(accord_root, row id)`), no count. `put_statement` routes an invocation here. New `malformed_row` reasons (appended to `ALL`): **`iss_not_holder`**, **`accord_invocation_invalid`** (the reader's token in the message). TODO(verify-bundle-reader): `halt::roster_in_force` holds no roster until slice C adopts the bundle placement, so every invocation at the store door waits on its bundle today. TODO(cut-a-halt-lifecycle): the counted `accord:lifecycle:{kind}` rows and the fuse.
-- **The invocation dedup** (CC 4.2.1.1, the store's duty): an invocation repeating the `invocation_id` or the `nonce` of a held invocation of the same accord, within that one's `valid_until`, is **`accord_invocation_replayed`** (appended to `ALL`). Read from the held statements (`edition2_statements_about`), so both backends answer alike.
-- **Composers** (`ingest::check_composer_target`; CC 2.4.1.1, CC-READING(next-edition)): a `withdraws` / `recants` / `supersedes` names its target by `refs.target`. A target this node does not hold waits (the retryable `WithdrawsTargetUnheld`); a composer whose family is not its target's is **`composer_family_mismatch`** (appended to `ALL`). The mapped row's `references_attestation_id` is the `refs.target` row id, node-computed (`ingest::REFERENCES_MEMBER`), never a peer string.
-- **The identity-set exclusion at the edition-2 key door** (`door::check_identity_set_exclusive`; CC 2.4.1.1, CC 4.5.8), the same rule and tokens as the earlier doors (`register::check_node_identity_exclusive`): `node` with `agent` or `user` is `federation_node_identity_not_exclusive`; `user` / `accord_holder` with `node` / `agent` is `federation_identity_set_mixes_person_and_machine`. Verify's end rule refuses only the person-with-machine mix. A record breaking it makes no key live (`HeldKeys`).
-- **The earlier-form refusal sits after the held settle** at the three doors that settle a byte-identical re-offer first (`put_location_proof_planned`, `put_signed_transport_destination_planned`, `put_revocation_planned`), so I235 (the settle is the first statement) holds.
-- TODO(cut-a-rotation-fork): "until a rotation names both" (CC 2.4.1.1) is not modelled; a rival rotation hands on nothing.
-
-### Tested (slice A)
-
-- **I2100** (`edition2/earlier_form_refusal_invariants.rs`, sqlite + postgres): the switch is off; forced on for a scope (`with_earlier_form_doors_shut`), `refuse_earlier_form` refuses `earlier_form_object`, the attestation door refuses a JSON row by name, and the same row carrying its statement passes; the edition-2 door stays open.
-- **I2102** (`edition2/payloads_invariants.rs`): `docs/EDITION2_PAYLOADS.md` equals the rendering of `FAMILIES` (re-render with `CIRIS_BLESS_PAYLOADS=1`); `check` admits the required members and refuses a missing member, a conditional member whose condition holds, a wrong type, a non-identity-ref, an unlisted member, an unsorted set and a missing required `refs` role; a family it does not map passes.
-- **I2103** (`edition2/halt_invariants.rs`): Verify 23.2.0's `accord_halt_v1.json`, vendored at `tests/vectors/verify_v23/accord_halt/` (SHA-256 `11d2fd2f…5df6`, pinned): the 4 invocations read `valid` with the vector's row ids, and `waiting:bundle` with no roster; the 14 refusals read the vector's tokens, `iss_not_holder` among them, except v1's `not_a_holder`, which persist answers as Verify 23.3.0's corrected `waiting:kid` (KNOWN DIVERGENCE, TODO(verify-23.3-halt)). At the store door (sqlite + postgres): one holder's halt latches the active halt; a re-put is idempotent; `iss_not_holder` is refused by name; an unplaced key waits; `put_statement` waits on the bundle. TODO(verify-23.3-pin): `accord_halt_v2.json`, `row_statements_v3.json`, `key_of_iss_v1.json`.
-- **I2104** (same file, sqlite + postgres): the same `invocation_id`, the same `nonce`, and the same id from another holder within the held one's `valid_until` are each `accord_invocation_replayed`; after it, the id is admitted.
-- **I2105** (`edition2/composer_invariants.rs`, sqlite + postgres): a `withdraws` naming an unheld row waits (`federation_withdraws_target_unheld`); one of another family than its target is `composer_family_mismatch`; one of the target's family is admitted with `references_attestation_id` = the target's row id.
-- **I2106** (`edition2/liveness_invariants.rs`): `node`+`agent` is `federation_node_identity_not_exclusive` and makes no key live; `accord_holder`+`agent` is the person-with-machine refusal; `canonical`+`node` stands. I1905's `node`+`user` case now reads the earlier doors' token, `federation_node_identity_not_exclusive`.
-- **I2101** (`edition2/key_chain_invariants.rs`, unit + sqlite + postgres): a key signs as its own identity; as another identity it is `kid_not_of_iss`; a rotated key (both voices, `refs.target`) signs as its identity; a missing predecessor statement waits naming the predecessor, an unheld named record waits naming the record, and the link arriving admits; a rotation without the new key's own statement hands on nothing; a predecessor record not covering the rotation hands on nothing; two rotations of one record hand on nothing (a one-voice rival is no rival); a record of A signed only by C never makes A a key of C; a `key:revocation` under an `iss` its key is not of is not honoured; a key the bundle in force seats for holder X signs as X, waits with no bundle held, and is `kid_not_of_iss` as holder Y; a rival whose named record does not cover its instant blocks nothing. At the store door: refused, admitted, the new key's voice first waits and lands after the predecessor's.
-
-### Changed (v62 JSON-cut slice B: producers and serving, CIRISPersist#1274)
-
-A v62 node PRODUCES only edition-2 statements on the mesh: each producer signs a row with this node's composite key (`edition2::produce::sign_row`) and admits it through the one statement door (`put_statement`), the door a peer's copy meets.
-
-- **The PQC cold path is deleted** (a composite signature is atomic): `FederationDirectory::{attach_key_pqc_signature, attach_attestation_pqc_signature, list_hybrid_pending_keys, list_hybrid_pending_attestations}`, `KeyRecordWrite::AttachPqc`, `PlannedKeyRecord::CompletePqc`, `plan_key_attach_pqc`, `admission::check_key_pqc_attachment`, `HybridPendingRow`, PyO3 `cold_path_pqc_sign`, and the v31 re-stamp migration. A from-disk gate (I1147) keeps the names gone.
-- **`register_self_federation_key(identity_type, valid_until, attestation_evidence)`** writes a self-signed `key:record` and returns the key's **identity-ref**. `identity_type` is the identity set (comma-separated); a `node` / `agent` record with no asked end ends at the 365-day window; `act` is never a payload member. A restart that states the same set and evidence signs nothing (more than 30 days left). `Engine::local_derived_key_id()` is the identity-ref on an engine with a composite signer.
-- **`composite_signing_unavailable`** (`InvalidArgument`, Python `ValueError`): a classical-only engine produces nothing on the mesh (`Engine::composite_signer`).
-- **The emit recipe** (`attestation_emit::{produce_row, emit_statement, admit_produced, mapped_row}`): `emit_attestation`, `emit_attestation_self`, `assemble_attestation_self` (the statement read as its mapped row, carrying `ceg_statement`) and `emit_with_local_signer` (so the key-grant emission and the vocabulary sweep) state rows. The payload is the envelope's members (`edition2::emit::payload_from_envelope`): instants as POSIX ms, scores ×10⁶, hash digests as `[-16, h'…']`, `author` stated on an authored family (`family_is_authored`, read with the row's leaf).
-- **Families** (`edition2::emit::family_for`): a `scores` row's is its dimension's (an open-vocabulary dimension is refused); capability / moderator / steward / guardianship delegations are `self:delegates_to`; an agent occurrence is `self:delegates_to:agent_occurrence`; an owner binding is `ownership:.relation:.target_kind:.version`, and when it binds THIS node the node's own statement over the same payload is the second voice. A composer (`withdraws` / `recants` / `supersedes`) names its target by `refs.target` (never `references_attestation_id`) and carries the TARGET's family (`CC-READING(next-edition)`).
-- **The eviction `withdraws`** and **the node's own holding claim** (`emit_holding_claim`, and the plaintext write door `put_blob_signing_at`: bytes stored, then the claim announced) are statements. `LocalSigner::federation_id()` (the memoized identity-ref) is the signer's id at every producer's identity check.
-- **Serving.** `lookup_signed_record_by_content_hash` reads the `Statement` kind by statement id and the `Row` kind by row id (the statement that admitted the row), the bytes as received; `list_wire_hashes_since("Statement", …)` is the statement-id wire index. New `FederationDirectory::{edition2_statement, edition2_statement_ids_since}` (sqlite, postgres).
-- **The serve filter** (`edition2::serve::servable_to`, `statements_served_to`; `Engine::edition2_statements_served_to(cursor, limit, requester)`): every edition-2 serve path applies the JSON listing's serve rule to the row a statement maps to (federation tier only, the row-type serve filter, the purge plane; a purge void is not granted here, so it fails closed) and the requester's audience: a commons row to anyone, a `self` / `family` / room row only to a requester party to it, asked of this node's rosters (`replication::hold::is_audience`, the requester as the party). Key-plane statements and signed objects are public; a statement whose row this node does not hold is withheld. The point read (`lookup_signed_record_by_content_hash`) and the statement-id wire index are anonymous, so they serve the commons only. The raw `edition2_statements_since` is the store's, never a serve surface.
-- **Drafts** (`edition2::emit::{Draft, draft_row, draft_from_envelope}`): a payload plus its `Sig_structure` for an external signer, `Draft::assemble(signature)` the statement. `ownership_reclaim::{draft_reclaim_petition, draft_wa_finding, draft_reclaim_withdraws}` and `steward_purge::draft_notice`.
-- `put_statement_with_origin` (`Authored` for this node's own producers); the mapping reads hash-digest members back as hex (`HASH_DIGEST_MEMBERS`, `// cut-B`, moves into `edition2::payloads` at the merge); a carried row equals its projection by canonical image (an integral real reads back as an integer at rest).
-
-### Adoption notes (CIRISEdge, CIRISServer, CIRISAgent) for slice B
-
-- **Python:** `Engine(..., pqc_sweep_on_init=...)`, `Engine.run_pqc_sweep`, `Engine.attach_attestation_pqc_signature` and `Engine.attach_key_pqc_signature` are removed. `register_self_federation_key(identity_type, valid_until=None, attestation_evidence_json=None)`: `identity_ref`, `registration_envelope_json` and `roles` are gone, and it returns an identity-ref (`urn:ietf:params:oauth:ckt:sha-256:…`). The Agent stores it opaquely (`edge_runtime.py:610`).
-- An engine needs its ML-DSA-65 half to produce: `local_pqc_key_id` / `local_pqc_key_path`, or `identity_dir` + `keystore_alias`.
-- Rows this node emits are named by their **row id** (64 hex), not a UUID; `emit_attestation*` return it.
-- Edge's fetch by `(kind, content_hash)` gains `Statement` (statement id) and `Row` (row id); `list_wire_hashes_since("Statement")` pages the statement ids.
-- Serve statements to a peer through `Engine::edition2_statements_served_to(cursor, limit, Some(peer))`, with `peer` the identity the transport authenticated; resume from the page's `next` (it advances past withheld statements). The anonymous point read serves commons rows, the key plane and signed objects only.
-- A `scores` emit with an open-vocabulary dimension (for example `identity_binding:v1`) is refused: an edition-2 row names a registered family.
-- Server's `emit_attestation(_self)` sites keep their `EmitAttestationInput`; a `withdraws` input names its target by `references_attestation_id`, which persist states as `refs.target`.
-
-### Changed (v62 slice J0: E2a, E2b and C reconciled; the edition-2 key plane's read models, CIRISPersist#1274)
-
-Slices E2b (the V300 baseline), E2a (the edition-2 door) and C (the kernel adapter) are merged. The signer FKs on `federation_attestations` stay, so an edition-2 row inserts only once its signer has a `federation_keys` row. That row is now the edition-2 key's **projection**, a read model.
-
-- **The key projection** (`federation::edition2::projection`; CC 2.4.1.1, 2.6.1.12). After every `key:record` or `key:revocation` that `put_statement` keeps, `project_key` re-derives the key's row from the held key plane (`ingest::held_keys_for_kid`, then `HeldKeys::valid_records`) and upserts it into `federation_keys`:
-  - `key_id` = `identity_ref` = the identity-ref;
-  - the composite split into `pubkey_ml_dsa_65_base64` (1952 B) and `pubkey_ed25519_base64` (32 B);
-  - `identity_type` = the record's set, comma-joined;
-  - `valid_from` = the earliest valid record's `asserted_at`, `valid_until` = the greatest end (none if any record states none);
-  - `registration_envelope` = the record mapped as a row is (`attestation_of`: the payload projection plus `ceg_statement`), with its `original_content_hash`;
-  - `scrub_signature_classical` = the composite (base64), `scrub_key_id` = the record's `iss`, `persist_row_hash` = the record's row id;
-  - `attestation_evidence` = `{hardware_class, pq_custody, chain}` from the payload, chain as hex DER, leaf first (always an object);
-  - `edition = 2`, `record_row_id`, `kid`;
-  - `pqc_completed_at` = `scrub_timestamp`: the composite carries its ML-DSA-65 half, so the earlier store's PQC sweep (`list_hybrid_pending_keys`) never offers a projection.
-
-  The record projected is the one with the greatest end. An unchanged projection writes nothing, so re-putting is byte-identical; a change sets `mutated_at`. A key id held by an earlier-form row is refused `Conflict`, never overwritten. New `FederationDirectory::upsert_edition2_key_projection`, implemented on sqlite (`write_tx`) and postgres; a directory with no edition-2 store refuses.
-- **The revocation read model.** The same projection writes each `key:revocation` that `HeldKeys` honours (`HeldKeys::honoured_revocations`: by the key itself, or by a revoker `RevokerStanding` admits) into `federation_revocations`, once (`ON CONFLICT DO NOTHING`): `revoked_key_id` = the identity-ref, `revoked_key_sha256_ed25519_raw` from the Ed25519 half, `effective_at` = `revoked_after` (or `asserted_at` when it states none), `revoked_after` kept. `revocations_for` / `revocations_for_subject` and every reader over them see it. A revoker other than the key itself has its own key row projected first (the FK target). `project_key` honours the key alone (`SelfOnly`, what the gates read); `project_key_with` takes a standing.
-- **One fold.** `HeldKeys::liveness` now reads `valid_records` and `honoured_revocations`, the same functions the projection reads. No edition-2 gate reads the projection: the door, tier 2's identity set (`carried_identity_type`) and tier 3 read `HeldKeys`.
-- **A held key-plane statement re-put is read over the records alone** (`HeldKeys::without_revocations`), so a revoke-all revocation no longer makes its own bytes, or the record it ends, refuse on the way back in (idempotence). It re-projects.
-- **`held_keys_for` also loads each revoker's records**, so a revocation by another key can be read.
-- **The cross-form refusal `earlier_form_signer_is_edition2`** (a new `malformed_row` reason, appended to `ALL`; Python `ValueError`). An earlier-form verification whose signer is an edition-2 key is refused by name. `FederationDirectory::key_edition` reads the signer's `edition` column (provided: read off the row `lookup_public_key` returns, so a proxy answers too); text that is not an identity-ref costs no read. The choke points:
-  - `tier_ingest::verify_row_hybrid_signature`, after the carried arm (a row carrying its statement passes);
-  - `register::verify_key_registration` (the record's key and its signer);
-  - `register::verify_record_signed_by`, so `verify_proof_of_possession` (pure: a record that IS a projection);
-  - `key_plane::verify_plane_row`, `group_plane::verify_plane_row`, `self_roster::verify_proposal_row`, `cosign::verify_row`, `occurrence_revocation_carrier::verify_carrier_row` (each on the row's attester and scrubber, first);
-  - `admission::verify_consent_record_transit_ingest` and `admission::verify_caller_signed_local_row`.
-- **The earlier store's own sweeps skip the read models.** The open-time key-plane rehome and its report, and the key / revocation projection-rebuild gates, read `edition = 1` keys and revocations not signed by an edition-2 key. Before this, they would have minted a `key:record:v1` row for a projection.
-- **The statement serve listing** (`FederationDirectory::edition2_statements_since(cursor, limit)`, sqlite and postgres; default empty). It returns held statements as received, in this node's admission order, after the cursor `(admitted_us, statement_id)`, at most `limit` (clamped to 1000). `ceg_statements` gains `admitted_us` (POSIX µs, after the last one handed out) and the index `ceg_statements_admitted`. **V300 is edited in place** (unshipped): the two baseline checksums in `evidence/migration_checksums.tsv` are re-pinned.
-- **The producer primitive** (`edition2::produce`): `sign_row(signer, sub, row_type, family, payload)` and `sign_object(signer, typ, payload, iat)` sign with persist's own `LocalSigner::sign_composite`, building Verify's header and `Sig_structure`. Also `signer_identity`, `composite_public_key`, `row_protected`, `object_protected`, `assemble`. `ProduceError` is `edition2_payload_invalid` or the signer's error.
-- **The test codec** (`edition2::codec`, test-only): `statement_of(&Attestation, family, key)` / `statement_of_with(…, bytes_members)` / `row_of(statement, key, tier)`, and `key_for(id)` / `kid(id)` / `rid(row)`. `key_for` is the composite `tier_ingest::test_support::local_signer(id)` signs with.
-- **The kernel adapter reads an edition-2 row by its own bytes** (slice C meets E2a). `kernel::view::row_id(row)`: a row that carries its statement is named by the row id this node computes from it (`edition2::names::RowId::of_statement`), never by `persist_row_hash` / `attestation_id`; `kernel::view::row_names(row)`: its names are the row ids of its signed `refs` (`edition2::names::of_statement_names`). `attestation_view`, the trust edge leg (`refs.target`), the owner seat and `trust_root`'s edge read use them. An earlier-form row keeps C's path (`persist_row_hash`, `references_attestation_id` resolved through held rows) until the JSON cut.
-- **Removed:** E2a's `TODO(baseline-merge)` emulation (`edition2::store::{SQLITE_DDL, POSTGRES_DDL}`, the `foreign_keys = OFF` and dropped-FK test setup). The tables come from V300.
-
-### Adoption notes (CIRISServer, CIRISEdge) for slice J0
-
-- An edition-2 key now has a `federation_keys` row (`edition = 2`), keyed by its identity-ref. `lookup_public_key` and `revocations_for` answer for it. Its signature column is the composite, and its ML-DSA-65 scrub is NULL. Do not verify an earlier-form signature against it: persist refuses that `earlier_form_signer_is_edition2`.
-- A revocation of an edition-2 key appears in `federation_revocations` once the key itself (or a revoker the host's `RevokerStanding` admits) revokes it.
-- `edition2_statements_since` is the serving cursor for statements. It is not yet on the PyO3 surface.
-
-### Tested (slice J0)
-
-- E2b's I1950–I1959 (and I1951's runner and I1822 companions) and E2a's I1900–I1912 are green after each merge on sqlite and postgres. I1906/I1909 run on the V300 baseline with the FKs on.
-- I2000–I2008 (`edition2/projection_invariants.rs`, sqlite and postgres): projection equals reading; the edition read two ways; the signer FK; the cross-form refusal at every choke point with an earlier-form control; four revocation reader classes; revocation authority; one fold; idempotence and re-derivation; the serve listing.
-- I2010–I2013 (`edition2/produce_invariants.rs`): `sign_row` equals Verify's minter byte for byte and is admitted; the codec round-trips; `sign_object` equals the genesis reader's voice and is Valid; the kernel adapter names an edition-2 row by its computed id and its refs, whatever its stored columns say.
-- Slice C's I1830–I1847 and the canary `kernel_still_needs_own_withdrawal_filter` are green after the merge (sqlite and postgres).
-- Hand mutations (`edition2::` witnesses, both backends), each run and then restored. 33 were red: the ten cross-form sites, the three refusal helpers, `put_statement`'s projection call, `valid_from` / `valid_until`, the revoker standing, `effective_at`, the re-put read over records, the upsert's idempotence (sqlite and postgres), the earlier-form `Conflict` (sqlite and postgres), the rehome report count, the key rebuild gate (sqlite and postgres), the revocation rebuild gate, the serve cursor (sqlite and postgres), and the kernel's `row_id` / `row_names`. Two survived, and they are equivalent: dropping `edition = 1` from the rehome's mint query (sqlite and postgres) mints nothing, because a projection never proves possession (`verify_record_signed_by` refuses it by name). The first round also had two survivors: the tier-ingest site, where the first plane verify refused by the same reason, and `effective_at`, whose witness used `revoked_after = asserted_at`. Both witnesses were sharpened: each site now refuses under its own plane, and the bound precedes the instant.
-- Gates on the final tree:
-  - `cargo nextest run --lib --features postgres,server,pyo3,sqlite`, four partitions against postgres: 1249 + 1248 + 1248 + 1248 = 4993 passed;
-  - the pyo3 lane (`--features postgres,pyo3,server`, `RUSTFLAGS=-D warnings`): 2946 passed;
-  - the five `axis-*-none` checks (`-D warnings`), `--all-features` clippy (`-D warnings`), `cargo deny check`, `pyi_surface.py check` (617 symbols) and `scripts/wasm_node_gate.sh` (3 `ciris:node/*` imports) all pass.
-- The merged tree had three reds, each fixed at its root. Slice C read `Utc::now()` in two production places that slice D's I1796 seam forbids. A slice-C profiling helper was dead under the pyo3 lane. A test constant named `*_FAMILY` was read as a production prefix by the family-literal gate.
-- `tests/vectors/accord_lineage/accord_lineage_v2.json` is byte-identical (sha256 `d3ace82c…`, the copy Verify vendors).
-
-### BREAKING — upgrading to v62 DELETES the node's earlier (v61) store (slice E2b: the clean install)
-
-CC 1.0-rc20, "nothing carries, clean mesh": a v62 node reads nothing from an earlier store. Eric's ruling on that store: "No just delete it, we can not store old data indefinitely and no holds exist." A node's storage layout is its own (CC 2.7.9), so edition 2 starts from a fresh schema baseline, and **the first v62 open of a v61 store deletes that store** and creates an empty edition-2 one. There is no archive and no held copy. Server, Edge and Agent each lose the node's v61 rows on upgrade: keys, attestations, communities, blobs, traces, ledgers, secrets, everything persist held.
-
-- **The schema baseline.** Edition 1's 197 SQLite and 205 PostgreSQL migrations (V001..V216) are replaced by ONE file per dialect, `migrations/{sqlite,postgres}/lens/V300__edition2_baseline.sql`. Its first part is edition 1's schema as V216 left it, object for object. SQLite gets every `sqlite_schema` row's DDL text byte for byte, with #845's portable defaults already in place. PostgreSQL gets `pg_dump --schema-only` of a V216 store with no owner and no session settings, plus V005's role guard, V081's seeded row, and `cirislens_pseudonyms` unqualified in the current schema. The rest of the file is the edition-2 additions: `store_edition_deletions` (below), slice E2a's `ceg_statements` / `ceg_row_names`, and three columns on `federation_keys` for the projection of a verified edition-2 key:record. Those are `edition` (SMALLINT, 1 or 2, default 1), `record_row_id` and `kid` (32 bytes each), plus a CHECK that an edition-2 row carries both ids. They are appended with ALTER, so edition 1's DDL text is unchanged, and every FK to `federation_keys` (the attestation signer FKs included) stays valid.
-- **Numbering.** Edition 2 starts at **V300**, so an edition-2 version can never be read as an edition-1 one: an edition-1 history holds 1..=216 only. Future migrations append as V301, V302, and so on. `store::edition_baseline::{EDITION_TWO_BASELINE, EDITION_ONE_HEAD, EDITION_TWO_ADDITIONS}`.
-- **The runner never continues edition 1.** `migration_runner::plan` refuses any history row below V300 with `MigrationError::EditionOneHistory { head }` before any other decision (I1951). It is a backstop: an open deletes an edition-1 store before the runner sees it.
-- **The upgrade, `store::edition_upgrade::delete_earlier_store(target, mode)`.** This is the one entry point, and every open reaches it. `SqliteBackend::open*` calls it for a file path before the first connection opens. `PostgresBackend::run_migrations` calls it inside the migration advisory lock, before the runner. So `Engine::with_signer*`, the PyO3 `Engine(...)`, and a consumer opening a backend directly all upgrade the same way. The steps:
-  1. **Find** the store (`StoreFinding`). It is one of four things:
-     - `Absent`;
-     - `EditionTwo`;
-     - `EditionOne`: history 1..=216 that begins with persist's own V001 (`trace_events`, its shipped checksum, pinned per dialect);
-     - `Foreign`: anything persist cannot prove it created. This is refused and never touched.
-  2. **Guard** (CC 4.5.3; C312 "law wins"). The open refuses with `Error::EarlierStore(EarlierStoreRefusal::LegalHold)` (`store_earlier_store_legal_hold`) and deletes nothing if the store holds a live legal hold on any of four planes (`LEGAL_HOLD_PLANES`):
-     - a `hard_case_events` row of kind `legal_hold…`;
-     - an attestation subject of dimension `hard_case:legal_hold…`;
-     - a community whose `policy_blob` declares the CC 4.4.3.2.8 `legal_hold` limb;
-     - a takedown under counter-notice (`counter_noticed`).
-
-     It is not expected to fire. A guard read that fails refuses the open too.
-  3. **Count** every plane's rows. Counts only, never content.
-  4. **Delete.**
-     - SQLite deletes the file and its `-wal` / `-shm` / `-journal`, with no connection open.
-     - PostgreSQL drops the five schemas persist owns, `cirislens_pseudonyms`, and the history table in the connection's current schema, all in ONE transaction. That transaction ROLLS BACK and refuses (`Foreign`) if a fingerprint of every object outside that footprint changed, which is how a cascade into a host's view or constraint is caught. Before that, a persist schema is refused when it is not owned by the connection's role, or holds a relation edition 1 never created (`EDITION_ONE_PG_RELATIONS`: the 137 tables of every edition-1 version), a loose sequence, a function or a type. A database with persist's schema names and no persist history is refused as foreign.
-  5. **Create** the fresh edition-2 store and write the **local-tier record** `store_edition_deletions`: `tier = 'local'`, the host-clock instant, edition 1's head and history length, `plane_counts` (JSON), and `rows_deleted`. Node-local: no door replicates it.
-
-  `UpgradeMode::DryRun` runs steps 1–3, reports a hold as a finding rather than an error, and changes nothing. A `SingleProcess` host (browser, UEFI) cannot delete files, so an edition-1 store there refuses the open (`store_earlier_store_single_process_host`). No such node ran v61. `SqliteBackend::last_edition_upgrade()` / `PostgresBackend::last_edition_upgrade()` return what the open found and did. `PostgresBackend::edition_upgrade(mode)` runs the flow on that database.
-- **Removed with edition 1:**
-  - the 402 migration files;
-  - their rows in `evidence/migration_checksums.tsv`, which now pins only the V300 baselines (the immutability rule stands: from v62 the baseline's bytes are its contract);
-  - the V070 checksum repair (#840) and its frozen checksums;
-  - the #845 portable-default rewrite (`repair_portable_defaults*`): the baseline carries the portable form, and the "no `subsec` in any migration" gate stays;
-  - the V196 pending count;
-  - the test seam `run_migrations_through`, and the `pre_purge_schema` flag it set (the tombstone plane is always present);
-  - the edition-1 upgrade witnesses that stepped the runner to a version, seeded an old shape, and ran the rest: about 50 tests, among them I44, I55*, I66, I221, I275, I288, I369, I532b, I546b, I592, I744/I745's replay, I769, I1144, I1148, I1173, I1181, I1409, I1489, I1497, I1542, I969, I827b, the V061/V105/V136/V141/V157 rebuilds, and `tests/trace_crypto_cardinality_migration.rs`.
-
-  The open-time data rehomes (key plane, group plane, shard keys, minter sentinel) stay. On an edition-2 store they find nothing.
-
-### Adoption notes (CIRISServer, CIRISEdge, CIRISAgent) for slice E2b
-
-- **Upgrading deletes the node's v61 store.** This holds for every consumer and every backend. The first v62 `Engine` open (or `SqliteBackend::open` / `PostgresBackend::run_migrations`) of a v61 store deletes it and starts empty. Plan the fleet's re-admission and re-sync accordingly: nothing carries, by ruling. If you want to know what will go before the upgrade, run the dry run: `ciris_persist::store::edition_upgrade::delete_earlier_store(target_of_dsn(dsn).unwrap(), UpgradeMode::DryRun)` reports the per-plane counts and the hold guard's answer, and deletes nothing. The deletion's counts are logged at WARN before the delete and recorded in the new store's `store_edition_deletions`.
-- **A refusal is an operator action, never a retry.** `Error::EarlierStore(...)` (Python: `RuntimeError` whose message leads with the token) has three tokens. `store_earlier_store_legal_hold`: resolve the hold with counsel, then open again. `store_foreign_store`: the DSN or path does not point at persist's own store, so point it there. `store_earlier_store_single_process_host`.
-- **PostgreSQL.** Persist drops only its own footprint: `cirislens`, `cirislens_derived`, `cirislens_secrets`, `cirisnode`, `cirisgraph`, plus `cirislens_pseudonyms` and `ciris_persist_schema_history` in the current schema. Anything a host keeps beside it is untouched, and the drop rolls back if it would not be. A host table INSIDE a persist schema, or a host view over a persist table, refuses the upgrade: move it first. The `cirislens_reader` role stays (it is cluster-global).
-- **Server: stores at V216 from v62-int builds are edition 1 too** and are deleted the same way.
-- **The edition-2 additions are in the baseline.** V300 creates `ceg_statements`, `ceg_row_names` (slice E2a's writer; the baseline's DDL is the source of truth, with E2a's columns, order and index names) and `store_edition_deletions`, and it adds `federation_keys.{edition, record_row_id, kid}`. There is no V301 yet.
-
-### Tested (slice E2b)
-
-- I1950: the baseline builds edition 1's schema. On top of edition 1 it adds exactly the declared tables and `federation_keys` columns (the witness applies the ALTER constants and checks them against the file's text), and the two attestation signer FKs are present. Both catalogs are compared with the frozen edition-1 catalog, `tests/fixtures/edition1_schema/{sqlite,postgres}.catalog`, read from a real V001..V216 open at `6a9e88eb` (repairs included). Before the files were removed (commit `76d8dbaa`), `e2b_i1950_pre_{sqlite,postgres}` compared a live V001..V216 store with the baseline directly: both green.
-- I1951: the runner refuses edition-1 history (unit test, SQLite and PostgreSQL).
-- I1952: from disk, each dialect begins at `V300__edition2_baseline` and has nothing below it.
-- I1953–I1959: SQLite and PostgreSQL witnesses for the fresh open (baseline only), the deletion (counts, record, nothing carries, a second open deletes nothing), the hold guard (each plane), the dry run, the foreign store and schema (host objects untouched, cascade rolled back, foreign table refused, schema without history refused), the single-process refusal, and the history classification.
-- `scripts/sqlite_portability_witness.sh` now applies the baseline on bookworm's SQLite 3.40.1.
-- Mutations, each red on its witness and reverted:
-  - the hold guard disabled reds I1955 (SQLite and PostgreSQL);
-  - the foreign-relation check disabled reds I1957(c);
-  - the dry run deleting reds I1956 (SQLite and PostgreSQL);
-  - the cascade-fingerprint rollback disabled reds I1957(b).
-- Gates:
-  - `cargo nextest run --lib --features postgres,server,pyo3,sqlite` (4 partitions, 4,930 tests) is green after re-pointing #840's divergence witnesses at V300 and dropping the V141 row from the #1238 allow-list;
-  - the pyo3 lane (`--features postgres,pyo3,server`, `-D warnings`; 2,893 tests) is green;
-  - the five `axis-*-none` checks pass under `-D warnings`;
-  - all-features clippy passes (pre-commit);
-  - `cargo deny`, `wasm_node_gate.sh`, `pyi_surface.py`, the AST gates and the evidence and mutants-scope gates pass.
-
-### Changed (v62 slice E2a: the edition-2 wire, CIRISPersist#1274)
-
-The ruling (CC rc20 `0c9e17c`, "nothing carries, clean mesh"): the edition starts from a fresh `ceg-genesis-bundle/2`. A v62 node reads only edition-2 objects. No key carries over, and everything is signed anew. This slice builds the edition-2 door and its readers beside the JSON doors. The JSON doors close at the JSON cut (`TODO(json-cut)`), together with E2b's baseline and the ceremony.
-
-- **The edition-2 door** (`federation::edition2::door::admit_row`; CC 2.6.1, 2.6.1.8, 2.6.1.12). One `COSE_Sign1` statement is judged in this order:
-  - **form.** Bytes that are not a tag-18 statement are refused `earlier_form_object`. That covers a JSON object of the earlier form and bytes in no form.
-  - **edition-1 row-refs.** A `[1, …]` row-ref anywhere in `refs` is refused `row_ref_edition_1`, whatever keys are held. Verify's reader admits both editions; persist refuses the earlier one (CC 2.6.1.3).
-  - **Verify's verdict.** Verify 23.1.3's `verify_row_in_family_with` runs under CC's vendored family model (`edition2_statement_invalid` / `edition2_family_invalid`, with Verify's reason). Waiting is the retryable `federation_attester_key_unknown`.
-  - **the row id, computed here.** SHA-256 over `CDE(["CEG-row/2", type, family, sub, author, payload])`. An offered id that differs is refused `row_id_mismatch`, so a row is never stored under a given id. An object at a row door is `edition2_not_a_row`.
-  - **the key record's end rule.** `key_record_out_of_window`, or the typed `IdentitySetMixesPersonAndMachine`. `identity_type` must be a sorted CBOR array.
-- **Row ids and names for the kernel** (`edition2::names`). `RowId` has no constructor from a peer string. `names_of(payload)` returns the `refs` row ids, edition 2 only. A row cannot name itself, since the id hashes the payload that holds the names. This closes the kernel name-cycle for edition-2 rows: slice C's adapter builds `KRow` from these.
-- **Key liveness** (`edition2::liveness::HeldKeys`, a `KeyDirectory`; CC 2.4.1.1):
-  - Only an edition-2 `key:record` makes a key live, over `[asserted_at, valid_until]`. Renewals reach the greatest end, and a renewal signed after the end revives the key.
-  - An uncovered instant is retryable, never Invalid.
-  - The three revokers: the key itself always. The owner and the seating roster go through `RevokerStanding`; the default admits none. `revoked_after` bounds the revocation.
-  - An earlier-form record files nothing.
-  - TODO(key_end): this becomes slice C's kernel conclusion.
-- **One rule set, two codecs** (`edition2::ingest`, `Engine::put_edition2_statement`):
-  - An edition-2 row is mapped onto persist's `Attestation` and meets the SAME gates as the JSON door:
-    - `attestation_id` = `persist_row_hash` = the row id;
-    - the envelope is the payload's projection: instants as RFC 3339, fixed-scale numbers as reals, bytes as hex, the `row` mirror from the statement, and the statement itself under `ceg_statement`.
-  - Tier 2 reads the signer's identity set from its live edition-2 record.
-  - Tier 3 re-verifies the carried statement and refuses a row that is not its projection (`typed_diverges_from_envelope`, `row_id_mismatch`).
-  - `check_attested_subject_admission` knows an edition-2 subject by its record.
-  - `key:record` / `key:revocation` are kept in the edition-2 store. A further voice of a held row joins its fold.
-  - Replication and tier ingest deliver statements through this one entry.
-- **The statement store** (`edition2::store`, E2b's `ceg_statements` / `ceg_row_names` shape). New `FederationDirectory` methods, implemented on sqlite and postgres: `edition2_statements_about`, `put_edition2_statement`, `edition2_voices`, `edition2_objects`, `put_edition2_object`.
-- **Genesis bundle/2, generic parts** (`edition2::genesis`; CC 2.6.1.11, 5.3.4, the settled bundle/2 rule):
-  - A counted object. Voices over other bytes are other objects.
-  - The object id is computed here. A pin roots only its object (`genesis_bundle_not_pinned`).
-  - `version` 1 if and only if there is no prev. `iat` is required and equals ⌊asserted_at/1000⌋ (`genesis_bundle_malformed`).
-  - Every holder signs the first bundle. A later one needs a strict majority of its predecessor's holders plus every added holder (`genesis_bundle_count_unmet`, which concludes nothing).
-  - A seat's X-Wing pair comes from its binding: both keys, 1216 bytes each, no shared half, no v1 pair (`genesis_bundle_seat_binding`).
-  - `put_genesis_bundle` refuses `genesis_bundle_reader_unavailable` at placement and stores nothing. Placement is Verify's bundle verdict (TODO(verify-bundle-reader)).
-  - `bundles_in_force` follows `refs.prev`, never instants; a fork gives two tips.
-  - The provisional draft `docs/GENESIS_BUNDLE_V2_DRAFT.md` is superseded by CC's proposal.
-- **Canonical by ruling C**: an edition-2 key (an identity-ref) is canonical exactly when it is in `serve_nodes` of every bundle in force (`is_canonical`, `is_canonical_effective`). The earlier store's co-scrub conferral is read only for earlier-form key ids (TODO(json-cut)).
-- **cosign `event_row_id`** (CC 3.1.3, 2.6.1.9): `cosign::event_row_id` and `cosign::edition2_voices` fold an edition-2 event's voices by `(event_row_id, attesting_key_id)`. `quorum_key` stays the earlier form's name (TODO(json-cut)).
-- **Licensure at the named head** (CC 2.7.4): an edition-2 `licensure:*` row from a quorum community is counted over the roster version whose row id is its `refs.head`, with its own voices. A head not held counts nothing yet. The earlier form keeps the signed-instant read (TODO(json-cut)).
-- **The purge selection digest, forward form** (CC 2.4.1.1, 3.3.2; the store's open encoding): SHA-256 over the CDE of a CBOR array of `"plane:id"` text strings. It is a set: unique, sorted by each element's deterministic encoding, so shorter strings sort first. It is carried as a 32-byte bstr (`selection_digest_bytes`), with hex in persist's columns. The JCS form is gone.
-- **Accord recovery, cross-checked with Verify's `accord_recovery_refusals_v2.json`** (CC 4.2.6):
-  - A spent recovery key is named `accord_recovery_key_spent` before its material is compared with the commitment in force (it was `accord_recovery_key_mismatch` for a re-listed spent commitment).
-  - A charter the lineage adopts and this node does not hold at all is `accord_recovery_lineage_incomplete`, never "no charter". A held, withdrawn charter still names nothing.
-- **Verify's row statements re-pinned at 23.1.3** (`tests/vectors/verify_v23/edition2/row_statements_v1.json`, 17 key records, 27 vendored-family cases).
-- **The fixture codec switch** (`edition2::fixture_switch`): `emit_edition2` / `with_edition2`, and `FLIP`, the 37 typed-row builder entry points the JSON cut flips. I1912 re-derives the list from disk.
-
-### Adoption notes (CIRISServer, CIRISEdge) for slice E2a
-
-- Hand an edition-2 statement to `Engine::put_edition2_statement(bytes, offered_row_id)`. Refusals are `federation_malformed_row` (Python `ValueError`) with these reasons:
-  - `earlier_form_object`;
-  - `row_ref_edition_1`;
-  - `edition2_statement_invalid`, with Verify's reason in the message;
-  - `edition2_family_invalid`;
-  - `row_id_mismatch`;
-  - `edition2_not_a_row`;
-  - `key_record_out_of_window`.
-
-  A statement waiting on a key is `federation_attester_key_unknown`: retry after the key's record arrives.
-- The id of an edition-2 row is its row id, as lowercase hex in `attestation_id` / `persist_row_hash`. Never send or expect another id.
-- Server: the bundle route serves `ceg-genesis-bundle/2` voices. Persist's genesis door refuses `genesis_bundle_reader_unavailable` until Verify ships its bundle reader. Canonical standing for an edition-2 key is membership in `serve_nodes` of the bundle in force.
-- A purge notice signs the forward selection digest (32 bytes). A notice carrying the JCS-form digest no longer matches (`purge_selection_digest_mismatch`).
-- A recovery under a spent commitment that a later charter re-lists now reads `accord_recovery_key_spent`.
-- No pyo3 surface is added in this slice.
-
-### Tested (slice E2a)
-
-- Witnesses on sqlite and postgres where a store is involved (`federation/edition2/*_invariants.rs`, `purge_digest_v2_invariants.rs`, `accord_lineage_vector.rs` I1908):
-  - I1900: the forward purge digest equals the known answers of an independent stdlib encoder (`tests/vectors/purge_selection/`). Order is length-first, and the JCS form differs.
-  - I1901: Verify 23.1.3's row statements replayed through the door. Three divergences are documented and sent to Verify:
-    - `names_earlier_form` is refused by persist (CC 2.6.1.3);
-    - `after_valid_until` is retryable at persist (CC 2.4.1.1);
-    - `second_voice` and `counted_with_refs` pass only under the vector's test family model.
-  - I1902: earlier-form and no-form bytes are refused by name.
-  - I1903: edition-1 row-refs are refused under every `refs` member, held or not.
-  - I1904: the row id equals an independent CBOR recompute; an offered id is never used; names come from refs.
-  - I1905: liveness, the end rule and the three revokers.
-  - I1906: the statement store.
-  - I1907: the genesis generic rules and ruling C.
-  - I1908: Verify's `accord_recovery_refusals_v2`. Its rows are of the earlier form and are replayed on the earlier-form store; both `expect_persist` tokens are asserted.
-  - I1909: one rule set, two codecs; forged and renamed mappings are refused.
-  - I1911: the genesis door, the bundle in force and canonical by C.
-  - I1912: the flip list.
-- Hand mutations. Each run went red, then the code was restored:
-  - the offered-id check (I1904);
-  - the edition-1 refusal (I1903);
-  - the CDE sort of the selection (I1900 ×2);
-  - the earlier-form refusal (I1902, I1907);
-  - the stranger-revoker check (I1905);
-  - the coverage lower bound (I1905);
-  - the fresh genesis's every-holder count (I1907 ×2);
-  - `verify_carried`'s envelope comparison (I1909: a forged mapping was inserted).
-- Gate tables updated for the new code:
-  - `store::parity::CALL_CLASSES` (`carried_identity_type` Gate, `put_row` Plumbing);
-  - `SQLITE_CONN_CLASSES` (the five edition-2 store fns);
-  - the sqlite write uses `write_tx` (BEGIN IMMEDIATE, #1238);
-  - test checkouts use the bounded checkout (#1166).
-  - I661 now pins the forward digest preimage.
-- Gates:
-  - the lib lane (`--features postgres,server,pyo3,sqlite`, postgres via `pg_test_db.sh`, four partitions): 1248 + 1248 + 1250 + 1249 passed on the first run. The 8 reds were the gate tables above, plus I509 (the charter-gap refusal, narrowed to the head charter). All 8 were fixed and re-run green (45/45 over the affected filter);
-  - the pyo3 lane (`--lib --features postgres,pyo3,server`): 2935 passed;
-  - the five no-backend axes (`--all-targets`, `RUSTFLAGS=-D warnings`) are clean, and so is all-features clippy `-D warnings`;
-  - `pyi_surface.py check` and `cargo deny check` (advisories, bans, licenses, sources) are ok;
-  - `scripts/wasm_node_gate.sh`: green, with 3 `ciris:node/*` imports.
-
-### Changed (v62 slice E1: CC rc20 rules on today's wire, CIRISPersist#1274)
-
-These rules come from CC 1.0-rc20 (branch `rc20`, `140fed4a`; not yet tagged). Persist adopts them on today's JSON wire and Verify pin. The edition-2 encodings are slice E2.
-
-- **The identity set rule on every door (CC 3.4.7.1, CC 2.4.1.1).** Two pairs may not share a key: `node` with `agent`, and `user` or `accord_holder` with `node` or `agent`. `node`+`agent` and `node`+`user` keep `federation_node_identity_not_exclusive`. `user`+`agent`, `accord_holder`+`node` and `accord_holder`+`agent` are refused with the new `Error::IdentitySetMixesPersonAndMachine` (`federation_identity_set_mixes_person_and_machine`, Python `ValueError`). The replicated insert now refuses a mixed set too. The review-M5 carve-out is gone, along with the `register::KeyDoor` marker it needed. The insert refusal is typed (`KeyRefusalReason::NodeIdentityFused` or the new `IdentitySetMixed`, token `identity_set_mixed`), so the replication cursor advances past it. `CLM-identity-set` now cites `register.rs#check_node_identity_exclusive`.
-- **`canonical` is a ceremony conferral, not an identity type (CC 3.4.7.1, CC 4.2.1, CC 8.11.27).** Canonical standing is now read from the accord's counted co-scrub, never from `identity_type`. `is_canonical`, `is_canonical_effective`, `list_canonical_servers` (both backends) and `verify_canonical_seeded` hold a key canonical only when its stored record presents the conferral and its stored scrub set verifies as the accord's co-scrub. The co-scrub is checked over the stored `registration_envelope` with the same roster, bar and floor the admission gate uses (`admission::{presents_canonical_conferral, holds_canonical_conferral, canonical_conferral_coscrub, canonical_servers_among, is_canonical_over_roster}`). It can be presented in two forms:
-  - the earlier form, the `canonical` name in `identity_type` or `roles` (CC 8.11.27: the name "names that conferral and is no identity type");
-  - the forward form: `identity_type` {`node`}, `roles` with `infra:serve`, and a co-scrub set.
-
-  A `canonical` left in a stored `identity_type` without a verifying co-scrub is inert. The door still refuses a record that names the conferral but cannot back it (`names_canonical_conferral`, unchanged token). The forward form is read, not gated: an unverified one is an ordinary node record.
-
-  **How a v61 canonical keeps resolving:** its stored record carries the earlier-form envelope (`"canonical,node"`, `infra:serve`) and the accord's 2-of-3 co-scrub over that envelope. That presents the conferral, and the co-scrub verifies against the genesis roster at the baked lineage's bar. No migration, re-sign or re-seed is needed. The baked genesis bundle is unchanged (it re-signs at the ceremony).
-- **`substrate_persist` confers no authority (CC 3.4.7.1).** It left `AUTHORITY_CONFERRING_IDENTITY_TYPES` (now 10 members) and declares no `ConferralMode`. It moved to the new `identity_type::SELF_REPORT_IDENTITY_TYPES`, whose self-report families (`system:` …) stay reserved to it (CC 3.1.3) and must describe their signer (#1174). The #607 ratchet's grandfathered list is now empty.
-- **Security fix to the infrastructure carve-out (CC 3.2, 4.4.3.4, 6.1.8 N1, 5.4.6).** Until now a community labelled `infrastructure` got the carve-out when its own key claimed `substrate_persist`, a type any key could self-claim (v61.4.1 never gated it). The carve-out covers the node-member steward-binding exemption, the moderator exemption, the DEK skip, the at-rest plaintext tier and the Commons replication audience. `admission::is_authorized_infrastructure_community` is now one predicate, and it never reads a key type. It requires:
-  - (i) a conformant infrastructure record (`is_conformant_infrastructure_record`): `cohort_subkind: infrastructure`, a `quorum:M/N` protocol, and at least one founder, every founder a person's key (`user` or `accord_holder`, never `node` or `agent`), judged on the record held for the id;
-  - (ii) rooted in this node's own trust set (`infrastructure_rooted_here`): the stored trust-root chain verifies to a root this node's live trust edges name, or to the shipped default when the node holds none.
-
-  The separate `is_trust_root_grade && is_rooted` leg is folded in. The exemption covers node members only: an agent member of any community needs its live steward binding. A serve seat's announced owner was already enforced at the growth gate (`serve_seat_owner_unannounced`, v61, CC 5.4.6).
-- **X-Wing transport keys (CC 3.3.6.2, 5.3.3.10, 5.4.6).** Two envelope-only members on a signed transport destination, each the standard base64 of exactly 1216 bytes (ML-KEM-768 `pk_M` 1184, then X25519 `pk_X` 32):
-  - `transit_xwing_pubkey`, beside the earlier-form `transit_kex_pubkeys`;
-  - `onion_hop_xwing_pubkey`, which replaces the earlier form's `onion_hop_pubkeys`. Persist never read, admitted or served that member (#1181), so there is no stored old form to keep reading.
-
-  New pieces:
-  - typed accessors `SignedTransportDestination::{transit_xwing_pubkey, onion_hop_xwing_pubkey}` and the `XWingPublicKey` type;
-  - `xwing_pubkey_from_envelope` and `check_xwing_halves`;
-  - in-row admission. A wrong length is refused `xwing_pubkey_wrong_length`. Each half (bytes 0..1184 and 1184..1216) may not equal the link x25519, the transport ed25519, the signer's pinned keys, the earlier pair's halves, `encryption_pubkeys`, or the other X-Wing key. The tokens are `transit_xwing_ml_kem_768_reuse`, `transit_xwing_x25519_reuse`, `onion_hop_ml_kem_768_reuse` and `onion_hop_x25519_reuse` (appended to `malformed_row::ALL`);
-  - a same-clock re-sign that changes any of the three key members is a fork (`same_transit_kex_member` became `same_envelope_key_members`).
-
-  **THE RULE:** a seated serve node's `transit_xwing_pubkey` is live only when an admitted `transport:canonical_rebind` carries exactly its live row. Resolve a peer's key with `transit_xwing_pubkey_for` and read the carried row with `transport_rebind::rebind_held_for`. A seat publishing the key alone (a v1 re-assertion) is still admitted and served, but its key is not live.
-- **Accord recovery (CC 4.2.6).**
-  - The commitment in force is the one named by the latest row of the accord's lineage that names one for that holder. The lineage is walked by `prev_head_digest` links, never by instant, and either a recovery version or a charter version can name the commitment. A spent commitment named again names none. A broken link refuses `accord_recovery_lineage_incomplete`.
-  - The next commitment must differ from the spent one and from every commitment already spent (`accord_recovery_next_commitment_not_fresh`).
-  - A recovery key is spent by id or by the commitment its material reproduces. It never becomes a seat's signing key under any id: the test is the public key material (`accord_recovery_key_as_signing_key`).
-  - A recovery naming the holder's current key as the new one refuses `accord_recovery_reuses_signing_key`. It was `accord_recovery_seat_taken` before.
-  - Persist keeps one stricter precondition: the head's charter must be a live row here.
-- **Licensure short of quorum waits (CC 2.4, 2.6.1.9).** A `licensure:{A}` row has three features: an active member of a quorum authority community signed it, it names no delegation, and it is short of the quorum. Such a row is no longer admitted as testimony. It is refused with the typed, retryable `Error::LicensureShortOfAuthorityQuorum` (`federation_licensure_short_of_authority_quorum`, Python `ValueError`). The same act re-offered with the quorum's scrub set is admitted as the authority's act. A `founder_only` authority is unchanged.
-- **Typed key-record conflicts.** The register store path's `Error::Conflict`s are now `Error::KeyRecordConflict { key_id, reason, detail }`. The reasons are `pubkey_change`, `same_key_different_record`, `anchor_scrubbed`, `claim_differs`, `not_replaceable_here` and `stored_record_verifies` (`register::KeyRecordConflictReason`). Each has its own `kind()` (`federation_key_record_conflict_{reason}`). Python `ValueError` is unchanged. A re-register of the same key with a different record (`same_key_different_record`) is now told apart from a pubkey swap. Every place that treated `Conflict` as a conflict treats this variant the same way (`is_duplicate_key`, the replication `StoreConflict`).
-- **Docs:** `scope_no_community_membership` is no longer called terminal. It means the roster held here does not name the writer: re-check when the roster changes. A revoked member is the only final case. Behaviour is unchanged.
-- **The accord lineage vector v2** (`tests/vectors/accord_lineage/accord_lineage_v2.json`, I1877; v1 stays pinned). It adds a v4 charter version whose charter re-lists the commitment v3's recovery spent. It also carries the charter rows as stored, the commitments in force at the head and the spent set.
-- The cosign fold token: CC rc20's `cosign:{state}` fold keys on `event_row_id`. On today's wire the act is named by the quorum key, and CC 8.11.18 keeps that name. Every `quorum_key` in persist is an earlier-form wire member or a V214 column, and persist holds no fold text that spells the token, so nothing is renamed (doc only, `cosign.rs`).
-
-### Adoption notes (CIRISServer, CIRISEdge) for slice E1
-
-- **Server: sign the canonical as {`node`} at the ceremony.** The forward-form canonical record is `identity_type` `node` with `roles` `["infra:serve"]` and the accord's co-scrub. Persist reads a v61 `canonical,node` record as the same conferral. Do not rely on `canonical` in `identity_type` for standing: read `is_canonical` / `list_canonical_servers`.
-- **Edge: do not treat a seat-published X-Wing key as live.** Resolve a peer's `transit_xwing_pubkey` with `transit_xwing_pubkey_for`. For a seated serve node it answers only for the row an admitted `transport:canonical_rebind` carries (`rebind_held_for`). Read `onion_hop_xwing_pubkey`, not `onion_hop_pubkeys`.
-- Key-record conflicts now carry `federation_key_record_conflict_*` kinds where they carried `federation_conflict`. A host that matched the kind string should match the prefix or the typed reason.
-- A licensure row short of its authority's quorum now raises `federation_licensure_short_of_authority_quorum`. Park it and re-offer it with the quorum's scrubs.
-- An infrastructure community is authorized only as a conformant record rooted in this node's trust set. A community that relied on a self-claimed `substrate_persist` key gets the strict path: steward bindings, the DEK cascade, and no Commons audience.
-- A `user`+`agent` or `accord_holder`+`node`/`agent` key is refused everywhere, the replicated insert included. Server's aggregate counts none such [#1274].
-
-### Tested (slice E1)
-
-- I1870–I1887 on sqlite and postgres (`federation/rc20_rules_invariants.rs`, `accord_lineage_vector.rs`, `affiliation_licence_invariants.rs` I1880 in I1214, `self_at_login.rs` `run_xwing_matrix`, `tests/xwing_rebind_1274.rs`):
-  - I1870: the identity set rule, both doors, every pair.
-  - I1871: `substrate_persist` confers nothing, and a self-claimed one opens no carve-out.
-  - I1872/I1873: the X-Wing members and the per-half reuse refusals.
-  - I1874/I1875: the committed v61 re-bind probe, and THE RULE (a seat-alone key is not live).
-  - I1877: the v2 vector, which persist produces byte for byte and which walks to its own commitments.
-  - I1878/I1879: a v61 canonical resolves by its co-scrub, a label is inert, and the forward form resolves.
-  - I1880: licensure short of quorum waits, the full set lands, and `founder_only` is unchanged.
-  - I1881–I1885: the infrastructure predicate.
-  - I1886: the recovery refusals, including the material test.
-  - I1887: typed key-record conflicts.
-- Updated, each with its CC citation:
-  - `clause_a_replicated_insert_admits_a_fused_key` became `…_refuses_…`, plus I1186 (CC 3.4.7.1 / 2.4.1.1).
-  - The set shape of the HW-gate parity (CC 3.4.7.1).
-  - I1214's lone-member leg (CC 2.4).
-  - The moderator decision table's infrastructure leg (CC 3.4.7.1 / 3.2).
-  - The infrastructure fixtures that self-claimed `substrate_persist`, which now stand up a rooted trust-root room (`canonical_community_invariants::bodies::rooted_infrastructure_room`).
-  - The `set_identity_type` canonical seam users, which now hold a real conferral (`steward_purge_invariants::bodies::confer_canonical`).
-  - The `Conflict` assertions on the key-record store path.
-- Hand mutations, each run red, then restored (I1870 ×2, I1871, I1873 ×2, I1878, I1879, I1880 ×2, I1881, I1882, I1883, I1884 ×2, I1875, I1877, I1886 ×3, I1887):
-  - the person half of the identity rule;
-  - the replicated door's check;
-  - `substrate_persist` back in the authority set;
-  - the forward-form presentation;
-  - the co-scrub on read;
-  - the X-Wing x25519 half, and the hop-vs-transit halves;
-  - the licensure wait and its quorum threshold;
-  - founder personhood, the quorum form, the rooted-here leg, and the node and agent legs of the exemption;
-  - the recovery's current-key, recovery-key-by-id and material checks, and the spent-commitment walk;
-  - the pubkey-swap reason. It first survived and gained I1887.
-- Lib lane `--features postgres,server,pyo3,sqlite`, four partitions: 4939 passed. Integration (`test-anchor`, sqlite+pg): `xwing_rebind_1274` and `test_ceremony_1106`, 7 passed. The pyo3 lane (`--lib --features postgres,pyo3,server`): 2886 passed. The five no-backend axes (`cirisaudit secrets cirisnode cirisgraph telemetry`, `--all-targets`, `RUSTFLAGS=-D warnings`) and `cargo test --features server --no-run` are clean. All-features clippy `-D warnings` is clean, and so are `pyi_surface.py check`, `evidence_tsv.py check` and `evidence_pointers.py check`.
-
-### Deferred to E2 (edition-2)
-
-- Licensure: collecting the signatures (a `cosign:pending` hold for attestation rows). Under the kernel model a counted row that waits is held and concluded by the fold, so this belongs to the kernel slice. Reading the roster at the head the row names needs the edition-2 `refs.head`.
-- The forward canonical supersede (rotation of a forward-form canonical) and re-baking the genesis bundle as {`node`}: both happen at the ceremony.
-- The `event_row_id` fold token (the edition-2 row id is a different digest, CC 2.6.1.3).
-- `transit_xwing_pubkey` / `onion_hop_xwing_pubkey` as CBOR byte strings in signed bytes, and the edition-2 quorum act that moves a seat's key without a re-bind.
-- An empty trust set on a known node reads as the shipped default. Un-trusting the default to an empty set is not modelled until the edition-2 subscription row.
-
-### Changed (v62 slice A: host seams)
-
-Persist's node code reads time, spawns, sleeps, dispatches blocking work and learns of shutdown only through one module, `ciris_persist::host` (FSD WASM_NODE §4.1, §5). A host installs its seams once (`HostSeams::install`) before it builds an Engine or a store; nothing installed is the native default, which behaves as v61 did.
-
-- **The clock seam (P3).** `host::clock::{Clock, SystemClock, FixedClock, Instant, now, monotonic_now}`. The 401 production `Utc::now()` reads in node code are `host::clock::now()`; the 30 `std::time::Instant` and 4 `SystemTime` reads are `host::clock::monotonic_now()` / `host::clock::Instant` / `host::clock::now()`. `SystemClock::now()` is `chrono::Utc::now()`, so a native node stamps the same instants, and the stores' µs truncation is untouched. `debug/mod.rs`'s panic hook (`debug-tools`) keeps its `SystemTime` read on purpose: it must not take a lock while panicking.
-- **The executor seam (P5).** `host::rt::{spawn, sleep, timeout, dispatch_blocking, try_dispatch_blocking, Executor, TokioExecutor, TaskHandle}`. `dispatch_blocking` moved here from `store::sqlite_conn_model` (same two arms, plus the single-thread profile's third: inline, always). The 16 raw `spawn_blocking` calls on the sqlite path (and the postgres ones) go through `try_dispatch_blocking`. The engine loops (eviction sweeper, re-ack sweeper, detection poll), the disk-pressure monitor, the persister and the postgres connection drivers spawn and sleep through the seam. `TokioExecutor::single_thread()` (or `HostSeams::single_thread()`) runs blocking work inline, so a current-thread runtime opens, writes and reads a store without starting a thread.
-- **The Merkle stores without sync-over-async (P8).** `SqliteMerkleStore::new(conn, tenant)` takes no runtime handle and is the synchronous `TransparencyStore` its body always was. `PgMerkleStore` is async end to end: inherent `async fn`s (`append`, `get`, `leaf_hash`, `tree_size`, `latest_sth`, `store_sth`, `all_leaf_hashes`, `root`, `inclusion_proof`, `consistency_proof`); root and proofs run as Verify's own `TransparencyStore` defaults over a read-only snapshot of the leaf hashes, so their bytes are unchanged. No `block_on` or `Handle::current` remains in `audit/merkle_store.rs`.
-- **Lifecycle is an event the host delivers (P9).** `queue::shutdown_signal` (and its crate-root re-export) is removed. The node waits on `host::Lifecycle::shutdown()`; the host calls `Lifecycle::deliver(LifecycleEvent::Shutdown)`. The native signal handling (SIGINT/SIGTERM on unix, Ctrl+C/Ctrl+Break on windows) lives in the adapter `ffi::native_host::{os_shutdown_signal, deliver_os_signals}`, so node code holds no `cfg(unix)` / `cfg(windows)`. `engine::teardown` moved to `ffi::teardown` (the native host's off-GIL teardown thread); in the single-thread profile a retirement drops inline. The persister's journal replay awaits the pipeline in place (`Journal::first_pending`) instead of bridging through a scoped thread and `Handle::current().block_on`.
-
-### Adoption notes (CIRISEdge, CIRISServer)
-
-- Clean-break renames, no aliases: `ciris_persist::shutdown_signal` → `ffi::native_host::os_shutdown_signal` (or wire `deliver_os_signals` to a `Lifecycle`); `engine::teardown::*` → `ffi::teardown::*`; `store::sqlite_conn_model::dispatch_blocking` → `host::rt::dispatch_blocking`.
-- `EvictionSweeper::stop`, `DiskPressureMonitorHandle::stop` and `PersisterHandle` now return / hold a `host::TaskHandle` (awaitable, `Result<(), host::TaskError>`) instead of a tokio `JoinHandle`.
-- `SqliteMerkleStore::new` and `PgMerkleStore::{new, from_pool}` drop their `Handle` argument. `PgMerkleStore` no longer implements `TransparencyStore`; await its inherent methods.
-- `federation::key_grant`'s `next_retry` field is a `host::clock::Instant`.
-
-### Tested
-
-- I1790–I1799 (`host/seams_invariants.rs`, `audit/host_seams_invariants.rs`, `store/host_seams_gate.rs`; sqlite and postgres): a fixed clock makes the Engine stamp exactly its instant (`register_self_federation_key`'s signed `valid_from` and `scrub_timestamp`, both backends) and the audit head carry it (I1790, I1794, I1795); the clock reads only the installed clock (I1791); the single-thread profile opens, migrates, writes and reads a file-backed sqlite store on a current-thread runtime without starting a thread, against a native control leg that must start one (I1792); dispatch runs inline or on the pool as the profile says, and a panic is a `TaskError` in both arms (I1793); the sqlite Merkle hook runs on one thread and `PgMerkleStore` on a current-thread runtime, where v61's `block_on` panicked (I1794, I1795); from disk, node code reaches time, spawn, timers, blocking dispatch, `block_on`, signals and target `cfg` only through `src/host/`, with each vetted survivor named and a stale entry red (I1796); shutdown is the host's event and a persister drains on it (I1797); single-thread teardown drops inline (I1798); the journal replay awaits in place on one thread (I1799).
-- Mutations, each red then restored: `clock::now` ignoring the installed clock (I1790 ×2, I1791, I1794, I1795); blocking never inline (I1792, I1793, I1794, I1798); a `Handle::current().block_on` back in `SqliteMerkleStore::append` (I1794), in `PgMerkleStore::append` (I1795) and in the journal replay (I1799); `Lifecycle::shutdown` not waiting (I1797); teardown not inline (I1798); `register_self`'s stamp read from `chrono::Utc::now()` (I1790 ×2, I1796); a raw `tokio::spawn` back in the disk-pressure loop (I1796).
-
-v62 runs persist as one single-threaded module on native, browser (wasm32 in a Dedicated Worker over OPFS sahpool) and UEFI. This section is slice B: the storage profile and the native wins (WASM_UEFI_READINESS P6, P7, P10, P13).
+Pins: CIRISVerify `v23.8.2`; `ciris-kernel` `kernel-v0.5.5`; Constitution
+`v1.0-rc23-pre2`. A v62 mesh is a fresh mesh: no data is migrated from v61.
 
 ### Changed
 
-- **The attestation page reads in its order (FSD §6.4, P10; the CIRISServer#575 class).** `list_attestations` with one attester (or one subject) and an exact dimension sought V137 / V180, which carry no `asserted_at`, and sorted every match before its LIMIT: on the browser node at 100k rows, about 60k rows of 11 KB in a `TEMP B-TREE`, 513 ms, to keep 1000. Unanalyzed, it walked the attester's whole history instead. New migration **V216** (both dialects) adds `(attesting_key_id, dimension, asserted_at DESC, attestation_id DESC)` and `(attested_key_id, dimension, asserted_at DESC, attestation_id DESC)` (`COLLATE "C"` on the postgres dimension, V137's reason). SQLite pins them with `INDEXED BY` (the V212 precedent). Postgres binds a single key as `=`, not `= ANY($1)`, so the planner can use the index's order. Every other keyed shape (a dimension prefix, a key set, a key alone, a dimension alone) still sorts, but on SQLite it now reads in **two phases**: phase one evaluates the whole predicate and sorts `(asserted_at, attestation_id, rowid)` keys; phase two reads the page's rows by rowid, in that order, in the same snapshot. The rows and their order are unchanged, ties included (`attestation_id` is unique, so the order is total).
-
-- **The SQLite open is a host profile (FSD §6.2, P7).** New `store::HostStoreProfile { Native, SingleProcess }`, a capability the HOST answers, never a `cfg(target_*)`. `Native` is today's open, unchanged. `SingleProcess` (a browser Dedicated Worker over OPFS sahpool, a UEFI image) makes `PRAGMA locking_mode = EXCLUSIVE` the connection's first statement, before any prepare, `select sqlite_version()` included. Then WAL and the native block's other pragmas. There is no reader pool (its `Condvar` would block the one thread forever), and no mmap, cache, cgroup or environment tuning. New doors: `SqliteBackend::open_on_host(path, host)` and `Engine::with_signer_on_host(signer, dsn, host)`, through which the Engine's open honours zero readers end to end. The readiness audit found the Engine always ended at `SqliteBackend::open` with 2 readers. `Engine::with_signer` is `with_signer_on_host(…, Native)`.
-
-- **Persist applies its own migrations (P6).** refinery's runner stamped `applied_on` with `OffsetDateTime::now_utc()` (`refinery-core-0.10.1/src/runner.rs:130`), which panics on `wasm32-unknown-unknown`. `store::migration_runner` replaces it and makes refinery's decisions: divergent and missing refuse, both aborts stay on, and migrations apply in version order up to a target. It writes refinery's history: the same `CREATE TABLE` text, `version int4`, the stem name, refinery's SipHash-1-3 checksum as decimal text, and `applied_on` in `time`'s RFC 3339 UTC form. The instant comes from a `now` argument that the Clock seam will wire. `build.rs` embeds the migration files (std only). refinery is now a dev-dependency (the oracle), and `siphasher` (already in the graph) is the one runtime addition. In the safe direction: each SQLite migration's SQL and its history row now commit in one IMMEDIATE transaction (refinery committed them separately). **Breaking (Rust API):** `migration_timing::MigrationTiming::from_run` takes a block returning the applied versions (`Vec<i32>`), not a `refinery::Report`.
-
-- **Test-only modules no longer compile into the library as empty shells (P13).** Fourteen modules have every item behind `cfg(test)` or `cfg(any(test, feature = "test-anchor"))`, and their declarations now carry the same gate: `bootstrap_admission`, `scope_classifier_invariants` and `substrate_machine` (test-anchor), and `custody_ack_invariants`, `holding_claim_invariants`, `silo_projection_invariants`, `key_plane_invariants`, `key_plane_retired_invariants`, `key_record_plan_invariants`, `key_rebind_invariants`, `attester_key_unknown_invariants`, `invalid_replace_invariants`, `envelope_bytes` and `outbound::counts_invariants` (test). The readiness audit's named drivers (`at_rest_cascade`, `chunk_dag_cascade`, `tier_ingest`, and `bootstrap_admission`'s body) were already gated inline. Its ~180 `Uuid::new_v4` / ~80 `Utc::now` "upper bound" counted lines inside those gated blocks.
-
-### Added
-
-- `benches/attestation_read.rs`: the 1000-row page at 1k / 16k / 100k rows, run by the bench workflow. Two stores are seeded alike: v62's, and v61.4.1's (V216 dropped). The door, the door's own statements raw, and the v61.4.1 statements generated from the builder (lifecycle and scope predicates included) run with one decode, and each arm's EXPLAIN QUERY PLAN is printed. I1813 also reports postgres's page-1000 timings and plans for every keyed shape, v62 against the v61.4.1 spelling.
-
-### Tested
-
-- I1810 (sqlite) / I1813 (postgres): one key with an exact dimension seeks V216 on both equalities, on page one and at a cursor, with no sort node. On sqlite this holds fresh and after ANALYZE. On postgres it holds on an analyzed corpus with the FSD's proportions (a 10k-row slice behind 200k newer rows), and a control with V216 dropped shows the sort comes back. I1811 / I1814: every read shape, walked to its end at 7 rows a page and read as one 1000-row page, equals an independent oracle's rows in order, ties included, on both backends. I1815 (sqlite): under `SingleProcess`, an authorizer armed between `Connection::open` and anything else (it runs at PREPARE time) sees `PRAGMA locking_mode = EXCLUSIVE` first, then WAL. The store is left exclusive, in WAL, with no mmap and no reader pool. I1816: the native open's pragma block, its order and its reader pool are unchanged, and it never sets `locking_mode`. I1817: an Engine on a file DSN with `SingleProcess` boots (migrations, the genesis seed, the open legs) with zero readers, exclusive and in WAL. The same DSN under `Native` gets the default pool. I1818: for every file of both dialects, the checksum, name and version equal refinery's, the embedded list equals refinery's `embed_migrations!`, and `applied_on` equals `time`'s RFC 3339 at every subsecond shape. I1819 (sqlite): refinery and persist each migrate a fresh store, and get identical history DDL, rows, storage classes and schema. I1820 (sqlite) / I1822 (postgres): a store refinery migrated through V215 (v61.4.1) is continued with exactly the newer files, every earlier row byte-identical, nothing re-applied, and refinery reads it back with nothing to do. I1821 / I1822: an edited checksum, an edited name, a missing row or a row with no file refuses as refinery does, with refinery's text, and writes nothing. I1812 (sqlite): over 11 KB envelopes, the v61.4.1 statement's sqlite heap high-water holds the candidates' envelopes; the two-phase read's stays under 10% of them.
-
-### Changed (v62 slice D: CIRISVerify 23.1.3 and the browser build)
-
-Persist moves to CIRISVerify's edition-2 major and builds as a WASM node: its node feature set links into a `wasm32-unknown-unknown` module whose only imports are `ciris:node/*` (FSD WASM_NODE §4.1).
-
-- **CIRISVerify v23.1.3** (readiness P1). `ciris-keyring`, `ciris-verify-core`, `ciris-crypto` and the new `ciris-host-abi` are pinned together at tag `v23.1.3`, version `"23"`; the wheel requires `ciris-verify>=23.1.3,<24`. The node profile is verify-core `default-features = false, features = ["std", "pqc"]` (the custody verifiers persist's admission calls are in the std tier) and a slim keyring (`default-features = false, features = ["software", "pqc-ml-dsa"]`, no `fs`). The Linux keyring target table is gone; the iOS / Android ones remain host-only.
-- **The composite cut: composites only** (CC 2.6.1.7; CC rc20 0c9e17c, "nothing carries, clean mesh"). Verify 23's `SignedTreeHead` / `WitnessSignature` carry one signature byte field, the 3373-byte composite. A v62 node starts at its edition-2 genesis, writes only composites and reads only composites (`federation::sth_form`): the audit log, the trust-grant receipts and the stream logs sign every head with `sth_form::sign_sth` (the composite), and verify heads and cosignatures under the PINNED composite key (`mldsaPK ‖ ed25519PK` from the `federation_keys` row). A head or cosignature in the EARLIER (bound-hybrid `HybridSignature`) form is refused at the door by name (`sth_signature_earlier_form`), never verified; bytes in no form are `sth_signature_unrecognized`. An earlier-form head this node's own store holds from before the upgrade is refused by name on read (`latest_sth`, `current_sth`, `audit_chain_proof`, `latest_stream_sth`), never served (`TODO(archive-ruling)`: the operator ruling on the pre-v62 store, recommended kept as an archive and never read, is open).
-- **Witness quorum.** `sth_form::count_valid_witnesses` / `witness_quorum_met` count each cosignature under its witness's PINNED composite key (`PinnedWitness`): a repeated `witness_id` counts once, an untrusted witness or an undecodable pinned key does not count, the §10.3.1 consistency proof must chain to the head, and an earlier-form cosignature never counts. `put_stream_sth` verifies the producer and every witness; a duplicate, unknown, forged or earlier-form witness refuses the whole put.
-- **`LocalSigner::sign_composite`.** The CC 2.6.1.7 composite composed from Verify's public pieces, with no seed read by persist: `M' = composite::message_representative`, the ML-DSA half by the keyring's FIPS 204 context-sign (`PqcSigner::sign_with_context(LABEL, M')`), the Ed25519 half by the classical signer (a hardware key signs in its hardware), checked by `composite::assemble_composite`. A PQC signer without context-sign is `LocalSignerError::CompositeUnavailable` (`composite_signing_unavailable`).
-- **§19 objects: composites only** (`verify::sig19`). The wholeness witness, aggregation-meta and storage-contention gates verify the composite through Verify 23's verifiers; the earlier bound-hybrid pair is refused by name (`sig19_earlier_form`, `aggregation_meta_earlier_form`, `storage_contention_earlier_form`). The forward builders (`witness::sign_wholeness_witness`, `storage_contention::sign_{storage_budget,corpus_want}_wire`, the wheel's `build_storage_budget_v1` / `build_corpus_want_v1`) sign the composite. `aggregation` follows Verify 23: `member_commitment` / `mass_commitment` refuse a repeated id, the dominance gate is Verify's integer `2·n_eff ≥ source_count` on version-3 tiers, and a wholeness witness's leaves are deduplicated before the root (CC 6.1.1). Delivery receipts keep their hybrid signature (the edition-2 wire slice owns them).
-- **Persist owns what Verify 23 removed.** The generic group membership change (`federation::group_membership_change::{build_membership_change, validate_membership_change_structure}`, v22.2's envelope and refusals byte for byte) behind the family and community supersede doors; `federation::key_grant::KEY_GRANT_ALGORITHM_V2_LEGACY_HYPHENATED`, still refused by name. `transit_kex` (CTKX v1) had no persist caller: persist stores and serves the v1 `transit_kex_pubkeys` pair and runs no exchange, unchanged.
-- **The node / host split** (P2). `default` and `sqlite` are the node. New features: `host` (tokio `rt-multi-thread` + `signal`, fs4, Verify's `host` tier, the keyring's file-backed defaults; implied by `postgres`, `server`, `queue`, `secrets-client` and the PyO3 shapes), `queue` (the persister and its redb journal), `host-abi` (`host::abi::{AbiClock, AbiFreeBytes}` over `ciris:node/clock` and `storage.free-bytes`). tokio's base features are `rt, sync, macros, time`; fs4, redb, libc and the direct getrandom are optional. Without `host`: `StatvfsFreeBytes` / `DiskPressureMonitor::new` are absent (pass a `FreeBytesSource` to `with_source`), the Android generation-custody chain walk refuses by name (`android_chain_walk_unavailable`, Verify's `device_attestation` is host-tier), a seed-file ML-DSA identity is refused (a node's keys are in its seal), and the secrets hardware master reports "not hardware-backed".
-- **Randomness and time without JS** (P4). uuid `rng-getrandom`; chrono without its default (`wasmbind`); rusqlite without its `chrono` feature (it turns on `wasmbind` on wasm32; persist binds no chrono type through rusqlite). The clock seam's native default reads `std::time::SystemTime` (the instant `chrono::Utc::now()` reads), so a node module links no JS `Date`. Persist defines no getrandom symbol; the top-level node crate enables `ciris-host-abi/getrandom-backend` and builds with `--cfg getrandom_backend="custom"` (docs/WASM_NODE_BUILD.md).
-- **The named-key derivation on a node.** Verify 23 moved `derive_symmetric_key` to its `host` tier; persist carries it byte for byte as `verify::named_key::derive_symmetric_key` (HKDF-SHA256, salt `CIRIS-named-key-derive-v1`) for the secrets master and the MLS-state store, pinned equal to Verify's on a host build (I1859).
-- **encrypted-kv on a node** (P11). `Engine::open_encrypted_kv(path, root)`: the store in its own database file (the Engine's own file is refused, `encrypted_kv_shares_the_engine_database`), keyed by the root its caller supplies (a node unwraps it from its seal), opened through the host's blocking dispatch.
-- **The CI gate** (P12). `scripts/wasm_node_gate.sh` (job `wasm-node-gate`): the node graph pulls no host-only or JS-shaped crate or feature; the probe node module (`tools/wasm_node_probe`) links; every import is a `ciris:node/*` function (measured: `clock.wall-ms`, `clock.monotonic-us`, `random.fill`; 10.7 MB raw, 3.6 MB gzip). One accepted upstream item, printed on every run: referencing 0.46 (via jsonschema) forces getrandom 0.3 `wasm_js` on wasm32, bringing the wasm-bindgen crate into the graph; the custom backend cfg keeps it unlinked. The from-disk target-cfg gate (I1796) covers every target predicate form and the manifest's target tables (I1852).
-- **deny.** The fourteen hickory-proto advisory ignores are gone (Verify 23 drops hickory-resolver).
-
-### Adoption notes (CIRISEdge, CIRISServer, CIRISAgent)
-
-- **Features.** A native consumer that builds `ciris-persist` on `sqlite` alone and wants v61's surface adds `host` (the OS signal adapter `ffi::native_host`, `StatvfsFreeBytes`, `DiskPressureMonitor::new`, the keyring's file-backed signers, the Android chain walk). `postgres`, `server` and the PyO3 shapes already imply it. The persister (`spawn_persister`, `Journal`) needs `queue` (`server` implies it). A WASM node builds `--no-default-features --features sqlite,host-abi`; see docs/WASM_NODE_BUILD.md.
-- **Verify 23 is a major.** Every consumer flips its four verify pins with persist's (tag `v23.1.3`). Removed with no alias: `ciris_crypto::transit_kex` (use `ciris_crypto::transit`, CTKX v2), `substrate::BoundHybridSig`, `KEY_GRANT_ALGORITHM_V2_LEGACY_HYPHENATED` (persist's copy is `federation::key_grant::…`), `accord_genesis::validate_membership_change_structure` (persist's copy is `federation::group_membership_change`).
-- **Heads.** `SignedTreeHead.signature` is the 3373-byte composite; Verify's `SignedTreeHead::verify(&CompositePublicKey)` verifies a persist head. In JSON (`current_sth`, `audit_chain_proof`, `trust_grant_inclusion_proof`, `latest_stream_sth`) the signature is a base64 string. `put_stream_sth` refuses a v22 head (the `HybridSignature` object) with `sth_signature_earlier_form`. A node upgraded from v61 refuses its own stored v61 heads by name on read until the archive ruling lands: the first append after the upgrade writes a composite head over the same tree.
-- **Signers.** Every head and §19 object is a composite, so the Engine's PQC signer must implement `PqcSigner::sign_with_context` (the keyring's software, sealed and USB-wrapped ML-DSA-65 signers do, from Verify 23.1.2); a custom `PqcSigner` without it fails every audit append with `composite_signing_unavailable`.
-- **§19 wire.** PyO3 `put_wholeness_witness_json(witness_json, signature, *, ed25519_pubkey_b64, mldsa65_pubkey_b64, leaves_b64_json=None)`: ONE `signature`, the base64 composite (an object is refused, `sig19_earlier_form`); the pre-62 positional shape raises `TypeError` naming the change. `FederationDirectory::put_wholeness_witness` takes a `&verify::sig19::Sig19`. The aggregation-meta and storage-contention wires carry `sig_composite_b64` / `signature_composite_base64` (required); a wire still carrying the earlier pair is refused by name. `storage_contention::assemble_{storage_budget,corpus_want}_wire(payload, sig_composite_b64)` take the composite.
-- `LocalSignerError` gains `CompositeUnavailable`; `StorageContentionError` gains `Signer` and `EarlierForm`; `AggregationMetaError` gains `EarlierForm`; `sth_form::SthFormRefusal` and `sig19::Sig19Error` are new. A match naming every variant adds them.
-
-### Tested (v62 slice D)
-
-- I1850–I1859 (sqlite and postgres where a backend is involved): Verify 23.0.0's four vectors are the pinned bytes (sha256) with their case counts (I1850), and the independent substrate composite vector verifies through persist's §19 verifier, every refusal refused (I1851); the target-cfg gate sees every predicate form and the manifest's target tables are host-only and vetted (I1852); witness counting over a head from each of the three logs (audit, trust-grant receipt, stream): a repeat counts once, untrusted / undecodable-key / unchained / other-bytes / other-key / earlier-form cosignatures do not count (I1853); heads are composites byte-equal to Verify's `CompositeSigningKey`, the earlier form and bytes in no form are refused by name, a signer without context-sign refuses by name (I1854); the stream door verifies composite producers and witnesses, refuses duplicate / unknown / forged / earlier-form ones and stores nothing refused (I1855); the manifest keeps host crates off the node (I1856); §19 objects (wholeness witness, corpus-want wire) are composites from the node's signer and the earlier pair is refused by name (I1857); `Engine::open_encrypted_kv` refuses the Engine's own file, opens its own under the caller's root, refuses a wrong root (I1858); persist's named-key derivation equals Verify's (I1859). I1564–I1567 restated for the composite (a stored v61 head is refused by name).
-- Mutations: cargo-mutants over `sth_form` (`classify`, `verify_sth_signature{,_via_directory}`, `count_valid_witnesses`, `witness_quorum_met`): 14/14 caught. By hand in `count_valid_witnesses`, each red then restored: the duplicate check removed, the trust lookup removed, the consistency proof skipped, the signature unchecked (I1853 ×3 logs each); the earlier form accepted by `classify` (I1854, I1855).
-- `scripts/wasm_node_gate.sh --with-cfg-gate`: green, imports `ciris:node/clock@0.1.0` `wall-ms` / `monotonic-us`, `ciris:node/random@0.1.0` `fill`; `cargo check --target wasm32-unknown-unknown` of `sqlite,host-abi,encrypted-kv,secrets,cirisaudit` green.
-- The five no-backend axes plus `sqlite,cirisaudit` (`RUSTFLAGS=-D warnings`), the hook's clippy set and `--all-features` clippy (`-D warnings`), `cargo nextest run --lib --features postgres,server,pyo3,sqlite` in four partitions against postgres, the pyo3 lane (`postgres,pyo3,server`, 2882 passed), `pyi_surface.py check`, `cargo deny check` (advisories, bans, licenses, sources ok).
-
-### Changed — slice C, the kernel adapter
-
-- **Persist's decisions begin to answer through `ciris-kernel`** (CIRISKernel `crates/ciris-kernel`, tag `kernel-v0.2.2`): a `no_std`, zero-dependency crate of pure functions whose rules the Constitution states and has modelled (CC 2.7). New module `ciris_persist::kernel`: the row view (`KRow`: id = the `persist_row_hash` bytes, `names()` = the digests a row's signed bytes name, signer = `attesting_key_id`, with the seat, window and key-end readings), the tables (`SeatLaw` over the closed CC 4.4.3.6 vocabulary, a `WindowSpec` per two-path row of the vendored `governance_policy.json`), and the adapters for the consensus count, the owner seat, the trust edge leg and a group's head. Every answer carries the rows it rests on and the kernel rule that gave it (`kernel::Answer`).
-- **`consensus::evaluate` answers through the kernel's seat rule**: `seat::group_count`, the seat rule's own `Conf::Group` arm, over the members the ballot resolved at the change (each leaving before it already folded). The ballot presented as rows and walked by `seat::seat_rule` is the test-build witness: every call is answered both ways and must agree (I1844). Persist keeps the protocol string's shape and the account of a short ballot (`ConsensusShortfall`). Three CC-cited departures:
-  - `reverse_quorum:*` is refused as a membership protocol (`Verdict::Unevaluable`). CC 3.2: "Not a membership rule: reverse quorum. … It admits no one and confers no consent on anyone's behalf." The objection fold (`federation::reverse_quorum`) is unchanged.
-  - `custom:*` is refused (`Verdict::Unevaluable`). CC 4.4.3.6's protocol table has six arms and no `custom:`. `consensus::MAX_CUSTOM_DEPTH` is gone from the public API.
-  - A `weighted:` rubric reads whole numbers only: a fractional weight or threshold, or `threshold_fraction`, is `Verdict::Unevaluable`. CC 3.3.4: "Each weight and the threshold is a whole number carried on the group's signed record."
-  - A removal that its subject alone signs is the member's own resignation (CC 3.3.4 `membership:resignation`), under every protocol.
-- **`owner_of` answers through the kernel's `owner` seat over the node's key.** CC 3.2, *The first binding (MUST)*: "an owner-binding counts toward ownership only when the node's own key cosigned it, or the node's genesis record carries it" (C557, ruled). A binding whose verified signatures do not include the node's key names no owner. The cosignature is an `additional_scrubs` entry by the node over the same bytes: the crossing door's `TierPromotionCustody::NodeCoScrub`, or, new, `Engine::grant_delegation` / `steward_bind` with `delegation_purpose = "responsible_for"` binding **this engine's own node key**, which now co-scrubs the row before it is stored. A node's own retraction of its owner binding withdraws no seat (CC 3.2: a node cannot outrun its owner); the ownerless-lock reclaim (rule 5) still ends it. `AmbiguousNodeOwner` is unchanged. Everything that reads `owner_of` follows (`admission_identity_for_writer`, `may_act_through`, `nodes_owned_by`, `announced_owner_state`).
-- **`trust_root_valid`'s edge leg answers through the kernel**: the user's acceptance edges are concluded (a `supersedes` is an edge only when it rotates the signer's own grant, CC 3.2 T2), their composers folded by the CC 3.5.1 default (`derived::fold_default`, one signer's chain), and the root reached by the one-hop walk (`trust::reaches`). The edge leg's expiry bound reads the edges the kernel read.
-- **No `delegates_to` is refused for closing a cycle.** `check_delegation_cycle_admission` admits every row: CC 4.4.3.34, "Cycles are visited once" (`trust::reaches`; KERNEL.md 5). CC 4.1.1's anti-pattern row still reads "reject the cycle-closing emission"; persist's `CLM-anti-pattern-delegation` evidence row is withdrawn (`tsv_excluded`) until the CC session rules the row. `Error::DelegationCycle` (`federation_delegation_cycle`) is no longer raised.
-
-### Adoption notes (CIRISEdge, CIRISServer, CIRISAgent) for slice C
-
-- **Owner bindings need the node's cosignature (wire- and Python-visible).** An owner binding written by a person alone stops naming an owner: `owner_of` / `PyEngine.owner_of_json` return `None`, a node's writes stop lifting to its owner's principal, and `may_act_through` fails closed. Write it on the node's own engine (`steward_bind(person_signer, <this node's key>, …, Some("responsible_for"))` now co-scrubs it), or cross it with `TierPromotionCustody::NodeCoScrub`. Existing stored bindings without the node's co-scrub need re-issuing.
-- **`consensus_protocol`**: a group whose protocol is `reverse_quorum:*` or `custom:*` admits no membership change (`Unevaluable`, Python `ValueError` kind unchanged); move such groups to one of the six arms. A `weighted:` rubric must use whole numbers and `threshold`.
-- **`federation_delegation_cycle`** is no longer raised; a host that retried or surfaced it can drop the branch.
-- Python surface and `.pyi`: no signature changes.
-
-### Tested (slice C)
-
-- I1830–I1835, I1837, I1839 (`kernel::*`): the row view, the rc20 reference forms, the seat law, the window tables, the owner seat and its withdrawals, the head reading, and DIFFERENCES.md's minimal case of each class through the adapter.
-- I1838 (`kernel::differential`): the differential witness. Every call of `consensus::evaluate`, `owner_of`, the trust edge leg, the cycle gate and the held-head check is answered twice, by persist's former function and by the kernel over the same held rows, in every lib test on both backends; a disagreement outside the named departures fails the test that reached it. `CIRIS_KERNEL_DIFF_LOG` + `scripts/kernel_diff_counts.py` count a run.
-- I1840–I1843 (`kernel_adapter_invariants.rs`, sqlite and postgres): the cosignature rule, the admitted cycle, the kernel's edge leg, and a sibling fork of a held head (persist still refuses it; the kernel holds it as a tip, CC 2.7.8 — witnessed, not switched).
-- `delegation_cycle_invariants` (I590, I597, I608, I609), I602, the plan-instants witness and the topology cycle test: each refusal turned into an admission with its CC sentence, the walk's reading still asserted. Tests of `reverse_quorum` and `custom:` membership changes (consensus unit tests, I181, I182, I1492, I1505, P3, the #574 parity witness's step 7, the quorum-supersede protocol test) turned into refusals, CC sentences cited. The single-owner admission gate still reads persist's own incumbent fold (left for the slice that removes the door gates).
-- I1844 (every test call): the count over the resolved head equals the seat rule walked over the ballot's rows. I1845 (sqlite, postgres): a `unanimous` widening after a member's removal counts only those remaining. I1846 (pure; sqlite, postgres): two rows whose references name each other's peer-chosen id never hang a walk and conclude nothing — every adapter path runs the kernel's door (`layers::kept`) before building a graph; a mutant without it hangs and the witness fails on its time bound.
-- Benches `consensus_eval` and `kernel_paths` ported from `bench-pre-kernel`, plus `kernel_paths` group `ab_switched`: the switched paths against persist's former ones in one binary, answers asserted identical.
-
-### Performance (slice C)
-
-- Interleaved A/B against the pre-kernel binary (the host is shared; reach_* on unchanged code moved 0.77–1.46×, the noise band): `consensus::evaluate` admit path 0.65–1.14×, refusal path 0.86–1.47× (it adds the arm's shortfall account), `reverse_quorum` 0.36–0.54×. Same-binary: `owner_of` 0.94–1.07× (`no_owner` 0.45×: it now stops when the node has no owner binding), the trust edge leg 0.88–1.0× (one outlier). The cycle gate no longer reads (~75 ns).
-
-## [61.4.4] - 2026-11-22
-
-Persist's LTS line moves to CIRISVerify v22.2.4. Nothing in persist's own code changes. A host that pins persist 61.4.x and wants Verify's 22.2.x fixes needs this release: Cargo treats a different git tag as a different source, so a host on Verify 22.2.4 beside a persist pinned at 22.2.0 would build two copies of Verify.
-
-### Changed
-
-- **`ciris-keyring`, `ciris-verify-core` and `ciris-crypto` are pinned at tag `v22.2.4`, were `v22.2.0`** (all seven pin lines in `Cargo.toml`, moved together). What that brings, in Verify's words:
-  - 22.2.1 drops `hickory-resolver` and takes the `rustix` and `quinn-udp` advisory fixes.
-  - 22.2.2 signs `valid_until` with millisecond precision, as `.sssZ` (CIRISPersist#659).
-  - 22.2.3 makes self-verification find Verify's module by address, and adds two serde-defaulted fields to `SelfVerificationResult`.
-  - 22.2.4 takes `url` 2.5.9.
-- **`url` is 2.5.9 in the lock, was 2.5.8** (RUSTSEC-2026-0592).
+- **The statement door** (`ask::admit`). A size cap, one-row checks, one call
+  to Verify's row and family check, then the statement, its names, receipts
+  and instants are stored. `Engine::put_edition2_statement` and
+  `Engine::apply_replicated_statement` reach it; their signatures are
+  unchanged.
+  - A statement that waits on a key record, a covering record, a named row or
+    a voice is KEPT and answered `Pending`. It reads kept once what it waits
+    on is held; no second offer is needed. (Before: refused
+    `federation_attester_key_unknown` and not kept.)
+  - A statement dated more than 300 seconds ahead of the receiving node's
+    clock is refused, `federation_clock_skew_violation`, every family
+    (CC 2.6.7).
+  - A device's own key record is held until the kernel concludes its add
+    (`ask::concluded`); an error reads "not concluded".
+  - The door gives Verify no revocation: whether a row counts after its key
+    ended is a read-time answer of the kernel's key view.
+  - The earlier door's own holds are gone (`community_no_moderator`,
+    `policy_row_unreadable`, `act_names_no_head`, `end_names_old_head`,
+    `count_short`). There is no `Voice` outcome.
+- **The presentation layer** (`present::*`): persist's held rows presented
+  through the kernel's traits (seat, window, key, content, audience, root,
+  route). It maps wire members to accessors and decides nothing.
+- **The answer layer** (`ask::*`), each read taking the store handle and
+  returning the kernel's answer over held rows, or `Waiting` / `Undecided`,
+  never an answer over an incomplete set:
+  - `ask::seats`: `room_member`, `wrap_set`, `roster_change`,
+    `room_removals`, `person_keys`, `person_at`, `devices_of`,
+    `person_of_key`, `rooms_of`, `group_view`, `roster_heads`, `pending_of`,
+    `row_concluded`, `occurrence_concluded`, `owner_reading`.
+  - `ask::root::in_force`: the genesis in force, from Verify's lineage reader
+    and the kernel's root.
+  - `ask::route_read`: `route_of_node`, `nodes_at`, `key_state_of`;
+    `ask::reads`: `node_routes`, `node_routes_changed_since`, `feed_item`
+    (row id and serving class).
+  - `ask::audience`: `may_receive`, `may_receive_many`, `AudienceContext`.
+    `Yes` only where the kernel places the row at commons. A missing scope is
+    never read as the widest one.
+  - `ask::accord::accord_set`: the bundles that count on this node, the key
+    records and seat binding they cite, and the accord rows, in serving
+    order, bounded by the caller.
+  - `ask::hello`: `route_admission_set` (what a stranger needs to admit this
+    node's route), `owner_binding_set`.
+  - `ask::held`: a public key from a key record the door reads as kept; a
+    held row in the earlier attestation shape, without the fields that were
+    verdicts.
+- **Row producers** (`ask::produce`), each a draft the host signs: key
+  record, owner binding, occurrence (a node's route row; a device add),
+  accept root, room founding, acceptance, counted removal, resignation,
+  widening, a further voice, key grant, content row with edit, withdraw and
+  recant, eviction of a device or room key. A room row states its placement
+  from a required input or its target; a private-room row names exactly one
+  voice head; a key grant and a content row name the roster head.
+- **A root acceptance** carries no scope and names its head as a digest
+  (Verify refuses the earlier shape).
+- **Indexed reads over held statements**: by family, subject, signer, issuer,
+  named row under any role, keys named in a payload, descendants.
 
 ### Removed
 
-- **Seventeen advisory exemptions in `deny.toml`.** They covered `hickory-proto`, which reached persist only through Verify's resolver. No hickory crate is in the dependency graph now, so `cargo deny` reported that each exemption matched nothing.
+- Persist's own rule code: the earlier statement door and its plane doors,
+  the folds and held reasons, the `ciris-kernel` 0.2.2 adapter and that
+  dependency, consensus counting, the retraction fold, the trust-root walk,
+  the canonical-community code, the reverse-quorum fold, the earlier key
+  registration gate, ownership reclaim, the substrate state machine, the wire
+  index, per-community key epochs (a device mints its own), quarantine,
+  cohort and public-room surfaces, trust scoring at admission, and the
+  in-source tests of all of them.
+- The derived tables' writers. Reads of the earlier keys table, attestation
+  rows, family and community tables and the occurrence read model have no
+  source for statements admitted by this release.
+- The Python surface is cut to the storage methods the Agent calls (tasks,
+  thoughts, tickets, correlations, deferrals, graph, telemetry, audit,
+  secrets, certificates, token revocation, incidents, maintenance, signing).
 
-### Adoption notes (CIRISEdge, CIRISServer)
+### Adoption notes
 
-- Move persist to 61.4.4 and Verify to tag `v22.2.4` in the same change. Either one alone gives two Verify source trees.
-- No persist API, schema or stored format changes. No migration runs.
-- `SelfVerificationResult` gains two fields that default when absent. A consumer that builds one with a struct literal needs them; one that reads fields does not.
-
-### Tested
-
-- The full certify suite on sqlite and postgres, against the new pins.
-- `cargo deny --all-features check`: advisories, bans, licenses and sources all pass with the seventeen exemptions removed.
-
-## [61.4.3] - 2026-11-21
-
-Read telemetry can name more callers. A host credits its reads to a caller label so that workload can be attributed and shed in an emergency; the label set held 32, CIRISEdge names 26 of them, and that left CIRISServer about 5. Reads past the cap are counted under `other`, so on a busy node most of the server's reads could not be told apart.
-
-### Changed
-
-- **`MAX_CALLER_LABELS` is 128, was 32** (`src/observe/mod.rs`). The per-caller table is a fixed static: 2 backends × 19 doors × 129 slots × 24 bytes, about 118 KB (was about 30 KB). The read path is unchanged: one atomic add per read made under a caller scope.
-
-### Added
-
-- **`caller_label_refusals`** on `TelemetrySnapshot`, and as a key of `Engine.telemetry_snapshot()` in Python. It is how many times a caller label that was not yet interned was refused a slot because the set was full. Those reads are counted under `other`.
-  - It counts refusals, not distinct labels: persist keeps no record of a refused label's name. A host that makes each `Caller` once and reuses it sees one per refused label; one that re-makes an overflowed label sees one per re-make.
-  - A host naming `other` itself, and a label already interned, are not counted.
-
-### Adoption notes (CIRISEdge, CIRISServer)
-
-- A snapshot can now list up to 128 caller labels plus `other` and `unattributed` for each `(backend, door)`, where it listed up to 32. Only rows that counted a read are listed.
-- `TelemetrySnapshot` gains a field. A consumer that builds one with a struct literal needs it; one that reads fields does not. The Python dict gains a key.
-- A label still holds its slot for the life of the process, and persist does not check what a label means: do not use a peer id, a key id or any other unbounded value as a label.
+See `FSD/v62_release/ADOPTION_62.md` for the list of host calls that are
+retired or return `Unsupported` in 62.0.0, each with its replacement, and for
+the named limits of this release.
 
 ### Tested
 
-- I1583 (the cap, now read from the constant) and I1586 (the snapshot's keys) carry the new count: a refusal is counted for each new label that finds the set full, a repeat of an overflowed label included; a re-made interned label and the host's own `other` are not.
+- The minted kernel cases (seats, key view, persons, voices) replay through
+  the door and agree with Verify's expected verdict per statement.
+- The kernel's own fixtures replay through the presentation: seat law, person
+  keys, routes, audience placement.
+- The 2026-11-21 genesis replays valid; a first bundle short of any holder's
+  valid voice is not in force; with no anchor or a wrong one nothing is
+  stored.
+- Two-engine carries through the public put: a node's key record and route;
+  the hello's admission set.
 
 ## [61.4.2] - 2026-11-19
 

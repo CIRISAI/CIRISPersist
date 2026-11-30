@@ -291,3 +291,26 @@ and each mint names the head of the membership rows the writer held"):
 
 The crate's mint test reads the head a mint names, so the producer must
 write it. Kernel re-emits the room-key grant case with both.
+
+## 33. File rows and the blob plane (CC, 2026-11-30; for v62.1)
+
+From CC 3.3.13 and CC 5.3.3.8, as CC answered Server and Persist.
+
+- The clear address member is `digest`, beside `size`; both required. A
+  private-room `file:v1` body is `epoch`, `minter`, `sealed`, `digest`,
+  `size`. Name, format and codec stay inside `sealed`.
+- One address per row, never a list. An inline file is one blob and the row
+  carries `digest`. A chunked file is a stream: id `file-` + 64 hex over
+  `ciris:file-stream:v1`, the producer and a 32-byte random nonce; its
+  `stream:head` row carries the tree size and the RFC 6962 root over the
+  sealed chunks. Derived by CC, the owner may overturn: the row then carries
+  `stream_id` in clear in place of `digest`, exactly one of the two.
+  `size` is the whole file's size in both shapes.
+- Digest form `sha256:<hex>` over the bytes as stored and forwarded, so over
+  ciphertext in a private room. No clear `content_digest` on a private-room
+  row. A chunked file's id is not content-derived: do not dedupe by content.
+- A public-room row carries `digest` (over the stored plaintext), `size`,
+  `format`, `name`, `codec` where required; no `sealed`, `epoch`, `minter`.
+- Withdrawal at the bytes: inline, cut the blob at `digest`; chunked, cut
+  every chunk whose 48-byte header carries that stream id, and its head rows.
+- The bytes follow the row's audience. The inline threshold is not ruled.

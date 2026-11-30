@@ -24,8 +24,6 @@
 //! smallest attestation id; no grant means no consent. Capture resumes only
 //! on a FRESH grant asserted after `R`.
 
-use super::attestation_query::{AttestationQuery, FOLD_PAGE};
-use super::types::attestation_type;
 use super::{Attestation, Error, FederationDirectory};
 
 /// The canonical leaf (CC 3.1.7 R1 catalogue row).
@@ -96,8 +94,8 @@ async fn owners_at(
 /// `community_trust_consent_json`: the standing capture grant for `node`, if
 /// any. Reads the rows about the node and folds them; never a stored verdict.
 pub async fn community_trust_consent_for(
-    directory: &dyn FederationDirectory,
-    node: &str,
+    _directory: &dyn FederationDirectory,
+    _node: &str,
 ) -> Result<Option<Attestation>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
     Err(crate::federation::Error::Unsupported {

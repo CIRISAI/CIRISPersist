@@ -130,8 +130,8 @@ pub enum AdmissionError {
 /// which only exists when a `postgres`/`sqlite` backend is compiled in.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub async fn build_caller_admission(
-    engine: &Engine,
-    occurrence_key_id: &KeyId,
+    _engine: &Engine,
+    _occurrence_key_id: &KeyId,
 ) -> Result<CallerAdmission, AdmissionError> {
     // v62: re-sourced on ask::* (was deleted code)
     Err(AdmissionError::Resolution(

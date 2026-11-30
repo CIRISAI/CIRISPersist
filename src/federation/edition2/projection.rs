@@ -28,19 +28,15 @@
 //! projected row is a read model, never a key an earlier-form signature can
 //! be checked against (CC 2.6.1.12).
 
-use std::sync::Arc;
-
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ciris_verify_core::cde::Value;
-use ciris_verify_core::edition2::family::SelectContext;
-use ciris_verify_core::edition2::{identity_ref, is_identity_ref, Digest32};
+use ciris_verify_core::edition2::{is_identity_ref, Digest32};
 use sha2::Digest as _;
 
 use super::door::PLANE;
-use super::ingest::{attestation_of, held_keys_for_kid, STATEMENT_MEMBER};
-use super::liveness::{HeldKeys, HonouredRevocation, RevokerStanding, SelfOnly, ValidRecord};
-use crate::federation::types::attestation_tier;
+use super::ingest::STATEMENT_MEMBER;
+use super::liveness::{RevokerStanding, ValidRecord};
 use crate::federation::{malformed_row, Error, FederationDirectory};
 
 /// The `federation_keys.edition` of an edition-2 projection.

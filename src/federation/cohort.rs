@@ -4,8 +4,6 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::types;
-
 /// One of the four rostered-group kinds. Serializes to the wire scope token
 /// (`"self"` / `"family"` / `"community"` / `"affiliations"`) so the cohort
 /// dispatch is portable over FFI / JSON.

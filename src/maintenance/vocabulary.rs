@@ -66,12 +66,10 @@
 //! `superseded == 0`. (The withhold-ledger inversion, CIRISEdge#433: silence
 //! is not evidence of a no-op.)
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-
-use crate::federation::types::attestation_type;
 
 /// Rows pulled per [`crate::federation::FederationDirectory::list_attestations_since`]
 /// page during the scan.

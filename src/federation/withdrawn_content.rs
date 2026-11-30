@@ -36,7 +36,7 @@
 //! withdrawal it holds itself.
 
 use super::steward_purge::{self as sp, BytesEvictor, PurgePlane};
-use super::types::{attestation_type, Attestation};
+use super::types::Attestation;
 use super::{Error, FederationDirectory};
 
 /// v62.0.0 (WD-fix1) — **the ONE rule → descends table**: which admitting

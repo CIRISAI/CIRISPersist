@@ -35,7 +35,7 @@ use std::collections::HashSet;
 
 use crate::federation::replication::disk_pressure::DiskPressureSnapshot;
 use crate::federation::types::cohort_scope::{self as cs, CryptoTier};
-use crate::federation::{BlobError, Error, FederationDirectory};
+use crate::federation::{BlobError, FederationDirectory};
 
 /// #846 (§6.1) — what a caller declares about a sealed blob it received:
 /// the facts the holder plane keeps or evicts on, read off the referencing

@@ -12,10 +12,7 @@
 //! two-field shape and is refused by the composite verify
 //! (`verify_composite_invalid`).
 
-use crate::federation::edition2::composite_verify::{now_ms, CompositeVerifyError};
-use crate::federation::FederationDirectory;
-
-use super::types::CalibrationBundle;
+use crate::federation::edition2::composite_verify::CompositeVerifyError;
 
 /// Why a calibration bundle's signature was refused: the composite check's
 /// refusal, its token leading the message.

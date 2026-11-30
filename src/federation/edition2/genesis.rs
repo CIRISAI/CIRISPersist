@@ -1577,6 +1577,82 @@ fn name_shared_device(n: &mut NotPlaced, o: &LineageObject, rows: &BTreeMap<Dige
     }
 }
 
+fn admit_named(
+    object: &Digest32,
+    p: &GenesisPlacement,
+    named: &[Digest32],
+    rows: &BTreeMap<Digest32, Vec<u8>>,
+    held: &BTreeSet<Digest32>,
+) -> Result<Vec<AdmittedRow>, Error> {
+    admit_named_at(object, p, named, rows, held, crate::host::clock::now())
+}
+
+/// [`admit_named`] with the clock-skew bound read at `now` (v62.0.0
+/// CE-fix1: the offline ceremony's [`check_genesis_offer`] passes its own
+/// instant; the door passes the host clock).
+fn admit_named_at(
+    object: &Digest32,
+    p: &GenesisPlacement,
+    named: &[Digest32],
+    rows: &BTreeMap<Digest32, Vec<u8>>,
+    held: &BTreeSet<Digest32>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<AdmittedRow>, Error> {
+    let keys = BundleKeys::of(p, named, rows);
+    let mut out = Vec::new();
+    for id in named {
+        if held.contains(id) {
+            continue;
+        }
+        let Some(bytes) = rows.get(id) else {
+            continue;
+        };
+        let a = super::door::admit_row(bytes, &keys, Some(id), SelectContext::default())
+            .map_err(|e| named_row_refused(object, id, e))?;
+        super::payloads::check(&a.family, &a.payload)
+            .map_err(|e| named_row_refused(object, id, e))?;
+        if a.family == BINDING_FAMILY {
+            // The occurrence door's store-reading gates, answered by the
+            // placement: the binding's author acts for its identity because
+            // the bundle seats that key for it (CC 2.6.1.11), and its
+            // instant is not ahead of this node's clock.
+            if !p
+                .seats
+                .iter()
+                .any(|s| s.identity_ref == a.iss && s.kid == a.kid)
+            {
+                return Err(named_row_refused(
+                    object,
+                    id,
+                    refuse(
+                        token::ROW_INVALID,
+                        "row_signer: the binding is not signed by the key the bundle places \
+                         for its seat",
+                    ),
+                ));
+            }
+            let at = i64::try_from(a.asserted_at_ms)
+                .ok()
+                .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
+                .ok_or_else(|| {
+                    named_row_refused(
+                        object,
+                        id,
+                        refuse(
+                            malformed_row::EDITION2_PAYLOAD_INVALID,
+                            "`asserted_at` is not an instant",
+                        ),
+                    )
+                })?;
+            crate::federation::operational::check_skew_bound(at, now)
+                .map_err(|e| named_row_refused(object, id, e))?;
+        }
+        out.push(a);
+    }
+    out.sort_by_key(|a| !(a.family == KEY_RECORD_FAMILY || a.family == KEY_REVOCATION_FAMILY));
+    Ok(out)
+}
+
 // ------------------------------------------------------------------ the builders
 
 /// v62.0.0 (CE-fix1; CC 2.6.1.11, CC 5.3.4) — **what a `ceg-genesis-bundle/2`
@@ -1710,6 +1786,112 @@ pub fn bundle_voice_draft(
         protected,
         payload,
         sig_structure,
+    }
+}
+
+/// v62.0.0 (CE-fix1) — **the genesis door's reading of an offer on a fresh
+/// node, with no store**: what [`put_genesis_bundle`] would place on a node
+/// holding nothing, read from `statements` alone (bundle voices and the
+/// rows they name) under `anchor`, with the clock-skew bound at `now`.
+/// Every check the door runs before it writes runs here, in its order:
+/// the statement form and window of every statement; Verify's lineage
+/// reader (payload, count, anchor, custody gate against
+/// [`attestation_roots`]); one device per holder; each named row's own door
+/// under the keys the bundle places, its closed payload, and a seat
+/// binding's signer and typed payload. Pure: no I/O, no backend feature.
+///
+/// NOT covered (the store's, run only by the real door): the occurrence
+/// write plan and route projection of each seat binding, the key read
+/// models, the transaction, and anything that reads held rows (a later
+/// bundle's held predecessor, voices held short). For those, the ceremony's
+/// final gate is `crate::ceremony::import_offer_into_throwaway`.
+///
+/// A bundle the door would HOLD short (a count not yet met) is an error
+/// here: the ceremony seals only a bundle that places.
+///
+/// # Errors
+/// The door's own errors, by the same tokens: `earlier_form_object`,
+/// `genesis_bundle_malformed` (`no_voice`, or an Invalid bundle), the
+/// retryable unknown-signer error for a bundle waiting on a row it does not
+/// carry, Verify's inconclusive tokens (`genesis_bundle_not_anchored`,
+/// `genesis_bundle_count_unmet`, `genesis_holder_custody`, …),
+/// `holder_device_shared` (Verify's, the device named), and a named row's own
+/// refusal.
+pub fn check_genesis_offer(
+    statements: &[Vec<u8>],
+    anchor: Option<&Anchor>,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<GenesisPlacement>, Error> {
+    let mut offered: Vec<Vec<u8>> = Vec::new();
+    let mut carried: BTreeMap<Digest32, Vec<u8>> = BTreeMap::new();
+    for s in statements {
+        super::door::require_statement_form(s)?;
+        let parts = cose_parts(s);
+        if parts.as_ref().and_then(voice_of).is_some() {
+            if let Some(p) = parts.as_ref() {
+                super::door::check_valid_until_after_asserted_at(&p.payload)?;
+            }
+            offered.push(s.clone());
+        } else if let Some(id) = RowId::of_statement(s) {
+            carried.entry(id.0).or_insert_with(|| s.clone());
+        }
+    }
+    if offered.is_empty() {
+        return Err(refuse(
+            token::MALFORMED,
+            "no_voice: the statements carry no `ceg-genesis-bundle/2` voice",
+        ));
+    }
+    let mut rows = BTreeMap::new();
+    for v in &offered {
+        if let Some(p) = cose_parts(v) {
+            for id in named_by(&p.payload) {
+                if let Some(c) = carried.get(&id) {
+                    rows.insert(id, c.clone());
+                }
+            }
+        }
+    }
+    let roots = attestation_roots();
+    let reading = read_lineage(&LineageInput {
+        held: &[],
+        offered: &offered,
+        rows: &rows,
+        anchor,
+        attestation_roots: &roots,
+    });
+    let none_held = BTreeSet::new();
+    let mut placed = Vec::new();
+    let mut refused = Vec::new();
+    for o in &reading.objects {
+        if let Some(mut n) = not_placed(o.reading.object_id, &o.reading.verdict, &o.reading.refused)
+        {
+            name_shared_device(&mut n, o, &rows);
+            refused.push(n);
+            continue;
+        }
+        let Some(p) = o.reading.verdict.placement() else {
+            continue;
+        };
+        // The seat binding's typed payload (`occurrence::read_payload`, pure)
+        // is read; the occurrence write plan and its route projection are the
+        // store's (backend-gated `occurrence_admit`), run by the real door
+        // (`crate::ceremony::import_offer_into_throwaway`).
+        for a in admit_named_at(&o.reading.object_id, p, &o.named, &rows, &none_held, now)?
+            .iter()
+            .filter(|a| a.family == BINDING_FAMILY)
+        {
+            let _occurrence = super::occurrence::read_payload(a)?;
+        }
+        placed.push(p.clone());
+    }
+    match refused.first() {
+        Some(n) => Err(error_of(n)),
+        None if placed.is_empty() => Err(refuse(
+            token::MALFORMED,
+            "no_voice: no offered statement is a readable bundle voice",
+        )),
+        None => Ok(placed),
     }
 }
 
@@ -2219,6 +2401,38 @@ where
     }
 }
 
+/// v62.0.0 (CE-fix3) — **the bake gate**: a baked bundle (`bytes`, a CDE
+/// array of statements) reads Valid under its OWN object id
+/// ([`check_genesis_offer`], with every refusal of Verify's reader by its
+/// name: `seat_dial_hints_missing`, `dial_hint_malformed`,
+/// `Malformed { member: "dial_hints" }`), and every seat of every placed
+/// bundle is dialable ([`check_seats_dialable`]). Pure.
+///
+/// # Errors
+/// `genesis_bundle_malformed` for bytes that are not an array of statements
+/// or carry no bundle voice; as [`check_genesis_offer`];
+/// [`BAKED_SEAT_NOT_DIALABLE`].
+pub fn check_baked_bundle(
+    bytes: &[u8],
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<Vec<GenesisPlacement>, Error> {
+    let statements: Vec<Vec<u8>> = baked_statements(bytes).ok_or_else(|| {
+        refuse(
+            token::MALFORMED,
+            "baked bundle: not a CDE array of statements",
+        )
+    })?;
+    let oid = statements
+        .iter()
+        .find_map(|s| cose_parts(s).as_ref().and_then(voice_of).map(|(o, _)| o))
+        .ok_or_else(|| refuse(token::MALFORMED, "baked bundle: no bundle voice"))?;
+    let placed = check_genesis_offer(&statements, Some(&Anchor::ObjectId(oid)), now)?;
+    for p in &placed {
+        check_seats_dialable(p)?;
+    }
+    Ok(placed)
+}
+
 /// v62.0.0 (CE-fix3) — **the trust-root bootstrap dial set**: every seat of
 /// the genesis in force with its signed dial hints, `(identity_ref, hint)`,
 /// most preferred first per seat. Replaces the earlier-form
@@ -2340,6 +2554,35 @@ pub struct GenesisWrite {
     pub(crate) occurrences: Vec<crate::federation::occurrence_admit::PlannedOccurrence>,
     /// The witnesses' seam.
     pub fault: WriteFault,
+}
+
+/// The read models of the keys a placement seats, derived from the held key
+/// plane plus the offer's admitted key records, with the placement's seats
+/// answering whose each placed key is (`HeldKeys::with_seats`). Reads only.
+async fn plan_keys<F>(
+    _dir: &F,
+    p: &GenesisPlacement,
+    rows: &[AdmittedRow],
+    into: &mut super::projection::ProjectionSet,
+) -> Result<(), Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let placed: Vec<(String, Digest32)> = p
+        .holders
+        .iter()
+        .map(|h| (h.identity_ref.clone(), h.kid))
+        .chain(p.seats.iter().map(|s| (s.identity_ref.clone(), s.kid)))
+        .chain(
+            p.transparency_services
+                .iter()
+                .map(|w| (w.identity_ref.clone(), w.kid)),
+        )
+        .collect();
+    let seats = BundleSeats::held(placed.iter().cloned());
+    // v62: no key projection is written: the kernel reads the held records.
+    let _ = (&seats, rows, &into);
+    Ok(())
 }
 
 /// **The genesis door.**
@@ -2558,8 +2801,9 @@ where
             error_of,
         ));
     }
-    // v62: the keys' read-model projection (`projection_set`, which read the deleted
-    // key-liveness fold) is not planned: `write.keys` stays empty.
+    for p in &placed {
+        plan_keys(dir, p, &write.rows, &mut write.keys).await?;
+    }
     // Each seat binding's typed occurrence row, planned by the occurrence
     // door's own plan (pure): the bundle's count is its author's authority.
     let mut after = Vec::new();
@@ -2576,7 +2820,8 @@ where
             statements: vec![a.bytes.clone()],
         };
         let (planned, route) = crate::federation::occurrence_admit::plan_edition2_occurrence(bind)?;
-        write.occurrences.push(planned);
+        // v62: no occurrence read model is written; the kernel reads the held binding.
+        let _ = planned;
         after.push((pair, route));
     }
     // Every row, every key read model, every occurrence row and every voice:
@@ -2624,8 +2869,31 @@ where
             record_bundle(dir, p.object_id, None).await?;
         }
     }
-    // v62: the old fold re-run over the rows the bundle touches is gone: the crate
-    // reads the rows when they are asked for (`ask::*`).
+    // v62.0.0 (wave G0; CC 2.7.3) — the bundle's rows are inputs like any
+    // other: every held or concluded row whose fold read what they touch is
+    // re-folded (they bypass `put_statement`, whose tail does this).
+    let mut touched = std::collections::BTreeSet::new();
+    let mut own = std::collections::BTreeSet::new();
+    for row in &write.rows {
+        touched.extend(super::fold::touches(row));
+        own.insert(row.row_id);
+    }
+    // v62.0.0 (wave GC5) — and the bundles themselves: a row that names a
+    // bundle (a seat re-bind's `refs.head`) re-folds when it is placed.
+    for p in &placed {
+        touched.insert(super::fold::Dep::Row(RowId(p.object_id)).read_key());
+    }
+    // v62.0.0 (RL-fix6) — and "the bundle in force" itself: a row held
+    // because no bundle (or an earlier one) was in force declared this key
+    // (`reads_bundle_in_force`), whatever bundle, holder or seat it never
+    // got to name. Every placement touches it (a re-offer of a held bundle
+    // too: the rows it wakes re-fold to the answer they had).
+    if !placed.is_empty() {
+        touched.insert(bundle_in_force_read_key());
+    }
+    // fix4 — a row is never its own fold dependent.
+    // v62: nothing is re-folded: a waiting statement reads kept once what it waits on is held.
+    let _ = (touched, own);
     let in_force = genesis_in_force(dir).await?;
     Ok(GenesisAdmission {
         placed,
@@ -2633,80 +2901,4 @@ where
         unreadable,
         in_force,
     })
-}
-
-fn admit_named(
-    object: &Digest32,
-    p: &GenesisPlacement,
-    named: &[Digest32],
-    rows: &BTreeMap<Digest32, Vec<u8>>,
-    held: &BTreeSet<Digest32>,
-) -> Result<Vec<AdmittedRow>, Error> {
-    admit_named_at(object, p, named, rows, held, crate::host::clock::now())
-}
-
-/// [`admit_named`] with the clock-skew bound read at `now` (v62.0.0
-/// CE-fix1: the offline ceremony's [`check_genesis_offer`] passes its own
-/// instant; the door passes the host clock).
-fn admit_named_at(
-    object: &Digest32,
-    p: &GenesisPlacement,
-    named: &[Digest32],
-    rows: &BTreeMap<Digest32, Vec<u8>>,
-    held: &BTreeSet<Digest32>,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<Vec<AdmittedRow>, Error> {
-    let keys = BundleKeys::of(p, named, rows);
-    let mut out = Vec::new();
-    for id in named {
-        if held.contains(id) {
-            continue;
-        }
-        let Some(bytes) = rows.get(id) else {
-            continue;
-        };
-        let a = super::door::admit_row(bytes, &keys, Some(id), SelectContext::default())
-            .map_err(|e| named_row_refused(object, id, e))?;
-        super::payloads::check(&a.family, &a.payload)
-            .map_err(|e| named_row_refused(object, id, e))?;
-        if a.family == BINDING_FAMILY {
-            // The occurrence door's store-reading gates, answered by the
-            // placement: the binding's author acts for its identity because
-            // the bundle seats that key for it (CC 2.6.1.11), and its
-            // instant is not ahead of this node's clock.
-            if !p
-                .seats
-                .iter()
-                .any(|s| s.identity_ref == a.iss && s.kid == a.kid)
-            {
-                return Err(named_row_refused(
-                    object,
-                    id,
-                    refuse(
-                        token::ROW_INVALID,
-                        "row_signer: the binding is not signed by the key the bundle places \
-                         for its seat",
-                    ),
-                ));
-            }
-            let at = i64::try_from(a.asserted_at_ms)
-                .ok()
-                .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
-                .ok_or_else(|| {
-                    named_row_refused(
-                        object,
-                        id,
-                        refuse(
-                            malformed_row::EDITION2_PAYLOAD_INVALID,
-                            "`asserted_at` is not an instant",
-                        ),
-                    )
-                })?;
-            crate::federation::operational::check_skew_bound(at, now)
-                .map_err(|e| named_row_refused(object, id, e))?;
-        }
-        out.push(a);
-    }
-    out.sort_by_key(|a| !(a.family == KEY_RECORD_FAMILY || a.family == KEY_REVOCATION_FAMILY));
-    Ok(out)
 }

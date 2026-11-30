@@ -116,13 +116,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::names::{names_of, single};
 use ciris_crypto::composite::CompositePublicKey;
 use ciris_verify_core::cde::{self, Value};
-use ciris_verify_core::edition2::keys::{check_key_record, KeyRecord, KEY_RECORD_FAMILY};
+use ciris_verify_core::edition2::keys::{check_key_record, KeyRecord};
 use ciris_verify_core::edition2::{
-    identity_ref, verify_row_statement, Digest32, KeyDirectory, KeyLookup, KeyOf as VerifyKeyOf,
-    MissingKey, Verdict,
+    Digest32, KeyDirectory, KeyLookup, KeyOf as VerifyKeyOf, MissingKey,
 };
 
 /// The family of a key revocation (CC 3.1.3, `key:revocation:v1`'s family id).

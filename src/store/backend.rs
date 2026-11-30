@@ -16,7 +16,7 @@
 
 use std::future::Future;
 
-use super::types::{DeleteSummary, ErasureSummary, TraceEventRow, TraceLlmCallRow};
+use super::types::{ErasureSummary, TraceEventRow, TraceLlmCallRow};
 use super::Error;
 
 /// Persistence Backend trait — the load-bearing abstraction.

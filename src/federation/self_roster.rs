@@ -81,8 +81,7 @@ use std::collections::BTreeSet;
 use chrono::{DateTime, Utc};
 
 use super::two_path::{
-    self, Answers, LandingPath, Proposal, ProposalKind, TwoPathDecision, TwoPathPolicy,
-    TwoPathRefusal,
+    Answers, LandingPath, Proposal, ProposalKind, TwoPathDecision, TwoPathPolicy,
 };
 use super::types::{attestation_type, identity_type, Attestation, SignedIdentityOccurrence};
 use super::{Error, FederationDirectory};
@@ -293,12 +292,12 @@ where
     D: FederationDirectory + ?Sized,
 {
     let mut roster = BTreeSet::new();
-    let now = roster_clock();
+    let _now = roster_clock();
     // v62.0.0 (wave O1) — an occurrence past its `valid_until` is not a
     // roster key: its window is half-open (`kernel::key_end::within_record`),
     // not only its revocation ends it (CC 3.3.6.4: "A roster key's occurrence
     // MAY state an end").
-    let ms = |t: DateTime<Utc>| u64::try_from(t.timestamp_millis()).unwrap_or(0);
+    let _ms = |t: DateTime<Utc>| u64::try_from(t.timestamp_millis()).unwrap_or(0);
     for o in dir.list_identity_occurrences_active(identity).await? {
         if o.occurrence_key_id != identity && is_user_key(dir, &o.occurrence_key_id).await? {
             roster.insert(o.occurrence_key_id);
@@ -393,7 +392,7 @@ pub fn outside_past_freshness_window(asserted_at: DateTime<Utc>, now: DateTime<U
 /// The self `key` signs as at `at`: the one user-role identity other than
 /// `key` whose roster holds `key` at `at` ([`acts_as_steward_at`]), else `key`
 /// itself (no such identity, or more than one: no single self to name).
-pub async fn self_of_at<D>(dir: &D, key: &str, at: DateTime<Utc>) -> Result<String, Error>
+pub async fn self_of_at<D>(_dir: &D, _key: &str, _at: DateTime<Utc>) -> Result<String, Error>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -550,7 +549,7 @@ fn malformed(row: &Attestation, what: &str) -> Error {
 /// The object a proposal row carries, read back. The withdraws carrier's
 /// self and target are re-derived from the held occurrence row the
 /// `withdraws` names, never taken from the object.
-pub async fn carried_of_row<D>(dir: &D, row: &Attestation) -> Result<Carried, Error>
+pub async fn carried_of_row<D>(_dir: &D, row: &Attestation) -> Result<Carried, Error>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -645,7 +644,7 @@ fn proposal_of(carried: &Carried, id: &str, received_at: DateTime<Utc>) -> Propo
 
 /// **Every open proposal of `identity`, decided now** — what a host shows the
 /// self's devices so they can answer.
-pub async fn standing<D>(dir: &D, identity: &str) -> Result<Vec<Standing>, Error>
+pub async fn standing<D>(_dir: &D, _identity: &str) -> Result<Vec<Standing>, Error>
 where
     D: FederationDirectory + ?Sized,
 {

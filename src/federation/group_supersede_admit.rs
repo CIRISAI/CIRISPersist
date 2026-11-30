@@ -32,7 +32,7 @@
 //! matter of one row's shape, before the kernel; CIRISKernel
 //! `DIFFERENCES.md` row 8).
 
-use super::group_plane::{self, GroupKind, GroupRowLink, GroupSigned};
+use super::group_plane::{self};
 use super::types::{GroupSupersedeProof, SignedCommunity, SignedFamily};
 use super::{Error, FederationDirectory};
 
