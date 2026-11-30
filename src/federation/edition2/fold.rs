@@ -2136,6 +2136,7 @@ where
 /// only a CHANGE (concluded / unconcluded) enqueues dependents, and one pass
 /// stops at [`MAX_REFOLD_STEPS`].
 #[must_use]
+#[allow(dead_code)] // v62 switch: unreachable, deleted in the next step
 pub(crate) fn pending_refold_keys(outcome: &StatementOutcome) -> Option<BTreeSet<String>> {
     match outcome {
         StatementOutcome::Pending { row_id, new: true } => {
@@ -2153,6 +2154,7 @@ pub(crate) fn pending_refold_keys(outcome: &StatementOutcome) -> Option<BTreeSet
 ///
 /// # Errors
 /// Storage failures (the statement itself is already kept).
+#[allow(dead_code)] // v62 switch: unreachable, deleted in the next step
 pub(crate) async fn after_statement<F>(
     dir: &F,
     admitted: &AdmittedRow,

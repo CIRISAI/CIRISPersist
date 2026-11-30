@@ -941,86 +941,25 @@ pub async fn put_statement_with_origin<F>(
 where
     F: FederationDirectory + ?Sized,
 {
-    // v62.0.0 (wave P1c, AV-76) — the pure gates (form, size, decode, not an
-    // object, no edition-1 name) run BEFORE the first directory read below
-    // (the accord's roster, the signer's key plane): a statement that can
-    // never be admitted buys no read. They need no key; an empty key set
-    // only names a decode fault, which no key changes.
-    super::door::pure_statement_gates(bytes, &HeldKeys::new())?;
-    // v62.0.0 (wave O1; CC 4.2.6) — a recovery key signs no row: refused
-    // finally by its key material, nothing held. A directory read: it runs
-    // AFTER the pure statement gates (P1c's `pure_statement_gates` replaces
-    // the form check above) and BEFORE the halt roster read and every key
-    // lookup.
-    Box::pin(super::recovery_signer::refuse_recovery_key_signer(
-        dir, bytes,
-    ))
+    // v62 switch: the statement door is `ask::admit` (Verify judges one
+    // statement; persist's own one-row checks; store the bytes, index the
+    // names). No fold, plane door, projection or descent runs after it. The
+    // clock is read ONCE here and handed to the door. `tier` and `origin`
+    // are unused until the next step removes them.
+    let _ = (tier, origin);
+    let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+    let admitted = crate::ask::admit::admit(
+        dir,
+        bytes,
+        offered_id,
+        &crate::ask::admit::NothingConcluded,
+        now_ms,
+    )
     .await?;
-    // v62.0.0 (JSON-cut slice A) — an accord invocation is judged against
-    // the holders of the bundle in force for its accord, never the key
-    // plane (`edition2::halt`).
-    if super::halt::is_invocation(bytes) {
-        let accord = super::halt::named_accord_root(bytes).unwrap_or_default();
-        let roster = super::halt::roster_in_force(dir, &accord).await?;
-        let out = super::halt::put_invocation(dir, bytes, roster.as_ref()).await?;
-        let row_id = super::names::RowId(*out.invocation.row_id());
-        // v62.0.0 (wave GC4; CC 2.7.3) — a replayed invocation is kept and
-        // concludes nothing (`edition2::halt`): the held outcome.
-        return Ok(if out.held {
-            StatementOutcome::Pending {
-                row_id,
-                new: out.new,
-            }
-        } else {
-            StatementOutcome::Row {
-                row_id,
-                new: out.new,
-            }
-        });
-    }
-    // v62.0.0 (C2-fix, ceremony gap 8; CC 4.2.1.3) — a counted accord
-    // lifecycle row (`confirmed`, `active`) is judged against the holders of
-    // the bundle its `refs.head` names, never the key plane
-    // (`edition2::halt::put_lifecycle`).
-    if super::halt::is_lifecycle(bytes) {
-        return Ok(match super::halt::put_lifecycle(dir, bytes).await? {
-            super::halt::LifecycleOutcome::Pending { row_id, new } => {
-                StatementOutcome::Pending { row_id, new }
-            }
-            super::halt::LifecycleOutcome::Applied { row_id, new, .. }
-            | super::halt::LifecycleOutcome::Unchanged { row_id, new } => {
-                StatementOutcome::Row { row_id, new }
-            }
-        });
-    }
-    let mut keys = held_keys_for(dir, bytes).await?;
-    // v62.0.0 (slice J0) — a key-plane statement already held was judged when
-    // it arrived. Its re-put is read over the records alone, so a revoke-all
-    // revocation does not make its own bytes unreadable on the way back in
-    // (idempotence); it then re-projects.
-    let already_held = keys.holds(bytes);
-    // A key record is signed by its own key (CC 2.4.1.1: "Each key's own
-    // holder signs its record"): offered, it is its own key source. It gives
-    // liveness only through its own verification.
-    keys.insert_record(bytes.to_vec());
-    // v62.0.0 (T2-fix1) — the context a family's authorship cell reads
-    // (`identity`, `group`, `seats`; CC 3.1.3), supplied by the door so a
-    // family whose cell reads it is never `authorship_undetermined`.
-    let ctx = super::typed::family_context(dir, bytes).await?;
-    let admitted = if already_held {
-        admit_row(bytes, &keys.without_revocations(), offered_id, ctx)?
-    } else {
-        admit_row(bytes, &keys, offered_id, ctx)?
-    };
-    // v62.0.0 (wave P1e) — an admission row's signer is a person.
-    require_admission_signer_is_person(&keys, &admitted)?;
-    let out = put_admitted_row(dir, &admitted, tier, offered_id.is_some(), origin).await?;
-    // v62.0.0 (wave G0; CC 2.7.3) — the fold: a plane's hold is recorded with
-    // its reason, and every held or concluded row whose fold read what this
-    // statement touches is re-folded, so the concluded set never depends on
-    // arrival order (`edition2::fold`).
-    Box::pin(super::fold::after_statement(dir, &admitted, tier, &out)).await?;
-    Ok(out)
+    let family = super::emit::family_of_statement(bytes)
+        .map(|(f, _)| f)
+        .unwrap_or_default();
+    Ok(crate::ask::admit::statement_outcome(&admitted, &family))
 }
 
 /// v62.0.0 (slice C1; CC ruling (a): "a row is the same row inside a bundle
@@ -1597,6 +1536,7 @@ where
 /// The row stands whatever happens here: a failed read or re-wrap is logged
 /// and left to the pending-`KeyGrant` sweep, as on the typed door. The row is
 /// read back only for a `delegates_to` statement, so no other row pays a read.
+#[allow(dead_code)] // v62 switch: unreachable, deleted in the next step
 async fn rewrap_for_a_received_owner_binding<F>(dir: &F, bytes: &[u8], out: &StatementOutcome)
 where
     F: FederationDirectory + ?Sized,
@@ -1680,19 +1620,12 @@ where
     F: FederationDirectory + ?Sized,
 {
     use crate::federation::attestation_apply::AttestationRefusalReason;
-    // v62.0.0 (RL-fix1, lead ruling (B); CC 5.4: a node "carries none it
-    // cannot verify") — an accord row at a node holding no genesis bundle is
-    // not kept and does not hold the sender's cursor: a bundle never arrives
-    // down a feed. `apply_replicated_statement_at_feed` records where the
-    // feed skipped it, for the re-pull once a bundle is in force.
-    if Box::pin(super::accord_rescan::accord_root_not_held(dir, bytes)).await? {
-        return Ok(ReplicatedStatementOutcome::Refused {
-            reason: AttestationRefusalReason::AccordRootNotHeld,
-        });
-    }
+    // v62 switch: dropped here: the accord-root pre-check
+    // (`accord_rescan::accord_root_not_held`, refusal `AccordRootNotHeld`) and
+    // the owner-binding re-wrap after a received delegation
+    // (`rewrap_for_a_received_owner_binding`, #916): both read derived tables.
     match put_statement_with_origin(dir, bytes, Some(offered_id), INGEST_TIER, origin).await {
         Ok(out) => {
-            rewrap_for_a_received_owner_binding(dir, bytes, &out).await;
             let new = match &out {
                 StatementOutcome::KeyPlane { new, .. }
                 | StatementOutcome::Voice { new, .. }
