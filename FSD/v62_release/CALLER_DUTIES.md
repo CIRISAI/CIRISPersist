@@ -234,3 +234,60 @@ an occurrence following its owner bindings by key. Until the crate answers,
 persist answers Undecided and never reads a missing scope as commons. The
 consequence meanwhile: no key record crosses between nodes except those a
 bundle cites.
+
+## Six answers on the path to the v62.0 tag (the Constitution, 2026-11-30)
+
+Eric asked that these be put to the Constitution. It answered and reports
+them to him; 2 and 3 touch the host surface he reserved and he may overturn
+them. Nothing is cut on 2 or 3 until Server and Edge have confirmed.
+
+1. v62.0 is tagged on KERNEL 0.5.3. A node that cannot learn another's key
+   record cannot verify a third party's row (CC 3.1.3). MUST close before
+   the tag: the crate's three placement readings (a key record by `room`; a
+   bundle and the rows it cites; an occurrence following its owner binding).
+   MAY ship as named limits: retracted rows of non-content families still
+   served; consent ended only under the named key; a further room key cannot
+   leave by its own withdrawal; routes not replicated if the third reading
+   slips. To close before AGENTS join rooms, not before the tag: an agent's
+   voice counting in a private room's count.
+2. REMOVING A HOST METHOD. Remove in v62.0 when (a) its answer was a rule
+   over rows persist no longer holds, or it emits a row the pinned Verify
+   refuses or the text retired, AND (b) Server and Edge have each confirmed
+   in writing that they do not call it or hold the replacement, AND (c) the
+   full list, each with its replacement or "none: retired", is in the
+   adoption note BEFORE the tag. Nothing silent, no alias, no deprecation
+   period.
+3. THE BUNDLE CALL RETURNS FOUR OUTCOMES: `Counted` (valid and its count
+   met); `Held { waiting_on }` (a named row, predecessor or voice not yet
+   held, or the count not yet met; more statements may still arrive);
+   `Refused { reason }` (invalid by its own bytes); `AlreadyHeld`.
+4. A FUTURE-DATED ROW (CC 2.6.7): a statement whose `asserted_at` is more
+   than 300 seconds ahead of the RECEIVING node's own clock is refused at the
+   door (`clock_skew_tolerance_secs` = 300; the text's name is
+   `CLOCK_SKEW_VIOLATION`). Every family; a signed object's instant the
+   same. It converges: the row is admitted once that instant is within the
+   tolerance. The new door carries the general check, so no read ever sees a
+   future-dated row.
+5. THE HELLO IS the node's key record and its route row. It does NOT carry
+   the owner binding: an occurrence never binds a node or agent key under a
+   person (CC 2.6.1.7). The owner binding states its own scope and reaches a
+   peer by ordinary replication after the link is up. `owner_binding_set`
+   stays as a read.
+6. STATEMENTS WAITING ON A KEY NO ONE HOLDS: a named availability limit of
+   v62.0. The cap stays; at the cap the door refuses NEW waiting statements
+   by name and evicts nothing. A per-link quota is a later release and needs
+   the transport to pass a link identity into the admit call.
+
+## Each write and each mint names the roster head (correction, 2026-11-30)
+
+The Constitution, corrected against the family model (CC 2.7.8: "Each write
+and each mint names the head of the membership rows the writer held"):
+
+- A `key_grant:epoch:v1` carries `refs.head` = the room's roster head the
+  minter held, in EVERY room; in a private room also `refs.also.voice`. The
+  earlier "`also.voice` and no other row" is withdrawn.
+- A content row (`chat:*`, `file:*`) likewise names the roster head in
+  `refs.head`, beside its other refs and, in a private room, `also.voice`.
+
+The crate's mint test reads the head a mint names, so the producer must
+write it. Kernel re-emits the room-key grant case with both.

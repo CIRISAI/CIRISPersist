@@ -620,3 +620,119 @@ private room an agent's voice counts as a voice in a count. Ruled: an
 agent's voice is seated and speaks and is in no count; the 0.5.2 crate does
 not yet leave it out, so an agent's room key votes on admissions and
 removals of that room. First in 0.5.3. Persist writes no filter for it.
+
+## 29. Third correction to section 20: each writing device mints its own epochs (2026-11-30)
+
+Relayed by Server as the Constitution's correction "back to the text, and the
+text governs" (CC 3.3.2, CC 2.7.8, CC 4.4.3.10, CC 4.4.3.22). It replaces the
+sealing rules of sections 20, 23 and 27 where they differ.
+
+- The MINTER is the WRITING DEVICE: on the epoch axis the sealer is the
+  minter, an active member occurrence (its room key in a private room).
+- Each writing device has its OWN epoch: the count of that writer's mint
+  rows. A content body's `minter` is the writing device's own occurrence and
+  its `epoch` is that device's own count.
+- A device mints before its first sealed write in a room and wraps to every
+  entitled device.
+- On an ADMISSION, each minter grants its CURRENT key to the joiner's
+  devices.
+- After a REMOVAL, a RESIGNATION, or a DEVICE REVOKED from a member who
+  stays, each minter whose current key reached a departed device rotates
+  before its next sealed write.
+- A writer always seals under its own current mint: there is no key choice
+  and no concurrency rule.
+
+For persist: the grant producer's inputs are unchanged. The concluded-change
+signal to the host covers resignations and device revocations as well as
+removals and admissions.
+
+## 30. Kernel's answers after the 0.5.2 tag (2026-11-30)
+
+- A `key:revocation`'s `sub` is the revoked key's own reference; persist's
+  mapping (`revocation()` = (`sub`, revoked_after)) is right. The minted case
+  `persons.keys_device_revoked` named the person instead (an emitter fault,
+  fixed at Kernel 119f94f); Verify re-mints the persons set.
+- `Graph::new` keeps only the first row of an id, so a wire row presented as
+  several crate rows loses the later copies. How such a row is presented is
+  being established by Kernel; until then persist answers Undecided for a
+  roster where a wire row would split.
+- The voices set gains `room_resignation` and `room_key_grant`, minted with a
+  real room wrap. A resignation is presented as a withdrawal of the member's
+  own acceptance (for a founding voice, of the founding record); the member
+  is the payload's `member` (the voice); the signer is the kid. A room-key
+  grant is read by the seat lane as Other.
+- A LIMIT of 0.5.x: the crate concludes a voice's resignation only when it
+  is signed under the voice's FIRST room key; one signed under a further
+  room key concludes nothing. Presented plainly; persist writes no filter. In
+  the 0.5.3 room-key group.
+- NOT in 0.5.2, started for 0.5.3: the placement of a key record, of a
+  bundle and the rows it cites, and of an occurrence by its owner bindings.
+
+## 31. Kernel's answers from the code at kernel-v0.5.2 (2026-11-30)
+
+FIRM.
+
+1. THE HELD RECORD. Drop from `names()` of an `identity:occurrence` that
+   seats a key ONLY the `refs.also.cites` entries that are a `key:record`
+   whose key equals that row's `occurrence_key_id`. The same for a person's
+   device add. On an occurrence revocation the proof cites may stay or go.
+   NEVER drop head, further heads, prev, target, answers, ack, under,
+   stands_on or voice, nor any other cite. (The crate's rows are closed under
+   `layers::kept`; a row naming an unheld id waits.)
+2. A NODE'S ROOM KEY. The wire fact is the record's `identity_type`
+   containing `node`: an Offer of scope `registered` over `Obj::Key`,
+   `Conf::Own`, signer and `to` the key, never its own row as object. `user`
+   or `agent` founds a voice; `node` founds nothing.
+3. THE ROUTE. `concludes()` matters only on a withdrawal whose signer is not
+   a voice of the binding it targets; the route lane does not compute it; it
+   comes from the seat lane's conclusion of the eviction, and never causes
+   Undecided. A superseding row is one of TYPE `supersedes` carrying
+   `refs.target`; keep the target in `names()`. A read before `asserted_at`
+   answering InForce is intended: only `valid_until` is read, and a
+   future-dated row is the door's clock check.
+4. A RESIGNATION OVER TWO TIPS is ONE crate row: a Withdraw, signer the kid,
+   target the member's own acceptance of the stay at `refs.head`. The crate
+   reads a member's own end at the level of the person within the room, so
+   one withdrawal ends the stay on every tip. Persist's splitting of a
+   resignation is unneeded; the wire map's "one per stay" is wrong.
+
+GAPS (held as Undecided where they bite; not worked around).
+
+5. A self-roster eviction leaves the evicted occurrence's route in force,
+   because an evicted key's state is Live (only its own revocation is
+   Revoked). Kernel's reading (a concluded eviction presented as a withdrawal
+   of each binding) is derived, still marked as a guess, and is with the
+   Constitution.
+6. A receipt (`act:ack`) over several acts: the seat and head lanes keep
+   only the first. Kernel 0.5.3 (a plural accessor).
+7. Several scope tokens on one row: the seat lane keeps the first, the root
+   lane the last. Kernel 0.5.3.
+8. THE POLICY WORD on a counted community admission is material and the
+   crate cannot choose it: `community_invite` counts at least two thirds of
+   the standing roster; `cosigned_act` counts under the room's declared
+   protocol. No wire member states it. With the Constitution. Persist answers
+   Undecided on a widening until it rules.
+
+## 32. The policy word comes from the row's shape (the Constitution via Kernel, 2026-11-30)
+
+1. No store states a word in the end; a coming Kernel 0.5.x resolves it
+   itself. UNTIL THEN the presentation maps by the row's SHAPE:
+   a COUNTED widening or a COUNTED removal (no author, several statements
+   over one payload) with NO window landing is counted under the room's
+   declared `consensus_protocol` (CC 3.1.3.2): `policy()` = `cosigned_act`.
+   A widening that lands through a WINDOW (a member's proposal held, then a
+   `window:landed`) is the `community_invite` path; persist holds the
+   one-proposer window path shut in v62.0 and never presents that word.
+   The crate's fixtures that state `community_invite` on a counted offer are
+   wrong by this ruling and are being corrected.
+2. A concluded eviction ends every binding of that (identity, occurrence)
+   key that does not have the eviction in its past. It becomes the crate's
+   own reading; persist derives nothing. Until then an evicted occurrence's
+   route may still answer InForce: a named limit.
+3. The multi-act receipt and the several-scope-token row are crate fixes in
+   a coming 0.5.x. A resignation needs no split.
+
+Kernel's release plan: 0.5.3 = the placement readings (a key record and a
+bundle first), tagged as soon as green because it gates any two-node mesh.
+Then: the policy word from shape, the eviction reading, the plural receipt
+and scope accessors, an agent's voice out of counts.
