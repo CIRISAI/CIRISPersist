@@ -549,65 +549,6 @@ pub fn draft_detection(
         .map_err(|e| crate::federation::edition2::emit::produce_error("detection", e))
 }
 
-/// v62.0.0 (v62 P8; CC 3.4.8, CC 4.4.3.34) — **state a detection on the
-/// clean mesh**: [`detection_statement_parts`] signed by the detector's
-/// composite key (`edition2::produce::sign_row`) and admitted through the
-/// statement door (`put_statement`, federation tier). Its standing is the
-/// conferral plane's (`infra:detect` by a delegation from a root this node
-/// trusts, P4), never the key's type. A detection naming a trace a steward
-/// purge tombstoned is refused first. Returns the node-computed row id.
-///
-/// # Errors
-/// `InvalidArgument` for a signer that is not the event's detector;
-/// `composite_signing_unavailable`; the purge refusal; the door's and the
-/// gates' refusals (`ReservedPrefixEmitterMismatch` without the conferral).
-pub(crate) async fn state_detection<D>(
-    dir: &D,
-    signer: &crate::signing::LocalSigner,
-    event: &DetectionEvent,
-) -> Result<String, crate::federation::Error>
-where
-    D: crate::federation::attestation_admit::AttestationStore,
-{
-    let iss = signer.federation_id().await;
-    if iss != event.signing_key_id {
-        return Err(crate::federation::Error::InvalidArgument(format!(
-            "detection: the signer {iss} is not the detector {}",
-            event.signing_key_id
-        )));
-    }
-    crate::federation::steward_purge::refuse_if_tombstoned_trace(dir, &event.trace_id).await?;
-    // The scored agent's subject, resolved from the trace as the earlier door
-    // resolved it (`attestation_admit::detection_subject`).
-    let subject =
-        crate::federation::attestation_admit::detection_subject(dir, Some(&event.trace_id)).await?;
-    let (sub, family, payload) = detection_statement_parts(event, subject.as_deref())?;
-    // v62.0.0 (HEAD-1; CC 2.4.1.1) — a duty row names the standing it is
-    // exercised under: the detector node's owner binding, or a delegate's
-    // delegation (`edition2::head_rule::state_head`).
-    let payload =
-        crate::federation::edition2::head_rule::state_head(dir, "scores", &family, &iss, payload)
-            .await?;
-    let statement =
-        crate::federation::edition2::produce::sign_row(signer, &sub, "scores", &family, &payload)
-            .await
-            .map_err(|e| crate::federation::edition2::emit::produce_error("detection", e))?;
-    let outcome = crate::federation::edition2::ingest::put_statement(
-        dir,
-        &statement,
-        None,
-        crate::federation::edition2::ingest::INGEST_TIER,
-    )
-    .await?;
-    use crate::federation::edition2::ingest::StatementOutcome as O;
-    Ok(match outcome {
-        O::Row { row_id, .. }
-        | O::Voice { row_id, .. }
-        | O::KeyPlane { row_id, .. }
-        | O::Pending { row_id, .. } => row_id.hex(),
-    })
-}
-
 /// v57.0.0 (CIRISPersist#988 item 3; lead ruling 5) — **the projection of a
 /// row the purge door tombstoned.** A signed row is immutable bytes; its
 /// erasure goes through the one tombstone mechanism, the purge door

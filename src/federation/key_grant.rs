@@ -934,18 +934,6 @@ where
             Err(Error::InvalidArgument(_)) => Vec::new(),
             Err(e) => return Err(e),
         },
-        _ if room => match dir.lookup_community(group).await? {
-            Some(c) => crate::federation::authorized_community_roster_at(
-                dir,
-                &c,
-                crate::host::clock::now(),
-            )
-            .await?
-            .into_iter()
-            .map(|m| m.key_id)
-            .collect(),
-            None => Vec::new(),
-        },
         _ => Vec::new(),
     };
     Ok((room, members))
@@ -1033,8 +1021,6 @@ where
     // v48.0.0 (CIRISPersist#860) — the roster AS OF `as_of` is the one fold
     // (record + widenings − revocations), never the record alone.
     // v49.0.0 (#908): only events whose signer has standing count.
-    let roster =
-        crate::federation::authorized_community_roster_at(directory, &community, as_of).await?;
     // A NODE minter has exactly ONE principal — its live owner — and no
     // fallback: not the key itself, not a stale row under a former owner,
     // not the member-occurrence walk below (PR #852 review, round five: an
@@ -1042,9 +1028,6 @@ where
     if is_node {
         return Ok(
             match crate::federation::admission::owner_of(directory, signer).await? {
-                Some(owner) if !revoked_under.contains(&owner) => {
-                    roster.iter().any(|m| m.key_id == owner)
-                }
                 _ => false,
             },
         );
@@ -1053,27 +1036,6 @@ where
     for o in &rows {
         if !revoked_under.contains(&o.identity_key_id) {
             principals.push(o.identity_key_id.clone());
-        }
-    }
-    for member in &roster {
-        if principals.contains(&member.key_id) {
-            return Ok(true);
-        }
-        // Folded at `as_of`, not at the wall clock: a row emitted while its
-        // minter occurrence was active, delivered after that occurrence was
-        // revoked, is a valid historical row (CIRISPersist#850 review).
-        let revs = directory
-            .list_identity_occurrence_revocations_for(&member.key_id)
-            .await?;
-        let occurrences = directory
-            .list_identity_occurrences_for(&member.key_id)
-            .await?;
-        if occurrences
-            .iter()
-            .filter(|o| !revs.iter().any(|r| r.revokes(o, as_of)))
-            .any(|o| o.occurrence_key_id == signer)
-        {
-            return Ok(true);
         }
     }
     Ok(false)
@@ -2061,109 +2023,6 @@ where
     }))
 }
 
-/// §14 — emit the rows for `axis` signed by `signer` through the attestation
-/// store. The PyO3 doors' and the witnesses' emitter (its hybrid signer is the
-/// `LocalSigner`); the Engine's is
-/// [`Engine::emit_key_grant`](crate::engine::Engine::emit_key_grant).
-pub async fn emit_key_grant_axis_with_local_signer<B>(
-    backend: &B,
-    signer: &crate::signing::LocalSigner,
-    axis: &KeyGrantAxis,
-) -> Result<Option<KeyGrantEmission>, Error>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    let me = signer.federation_id().await;
-    emit_planned(backend, &me, axis, |row, at_ms| async move {
-        state_key_grant_row(backend, signer, &row, at_ms).await
-    })
-    .await
-}
-
-/// v62.0.0 (v62 P8 triage 2) — **one key-grant row, stated**: its
-/// `key_grant:{axis}` payload (`edition2::typed::key_grant_payload`, the
-/// family's own members) about the recipient (`sub`), signed by `signer`'s
-/// composite key (`edition2::produce::sign_row`) and admitted through the
-/// statement door (`put_statement`, federation tier, `Authored`), which runs
-/// T2's typed key-grant door. Returns the row id (hex).
-///
-/// # Errors
-/// `composite_signing_unavailable`; the payload's and the door's refusals
-/// (`CommunityHasNoModerator` passes through for `emission_outcome`).
-pub async fn state_key_grant_row<B>(
-    backend: &B,
-    signer: &crate::signing::LocalSigner,
-    row: &KeyGrantRow,
-    asserted_at_ms: u64,
-) -> Result<String, Error>
-where
-    B: FederationDirectory + ?Sized,
-{
-    use crate::federation::edition2::ingest::StatementOutcome as O;
-    let producer = "key_grant";
-    let iss = signer.federation_id().await;
-    let payload = crate::federation::edition2::typed::key_grant_payload(&iss, row, asserted_at_ms)?;
-    // v62.0.0 (HEAD-1; Constitution: "key grant → the room's roster version
-    // if the asset is in a room, else none") — a hand builder states its
-    // head as the one builder does (`edition2::head_rule::state_head`).
-    let payload = crate::federation::edition2::head_rule::state_head(
-        backend,
-        crate::federation::types::attestation_type::SCORES,
-        &ciris_verify_core::namespace_match::family_id(
-            crate::federation::edition2::typed::KEY_GRANT_PREFIX,
-        ),
-        &iss,
-        payload,
-    )
-    .await?;
-    let statement = crate::federation::edition2::produce::sign_row(
-        signer,
-        &row.wrap.recipient_key_id,
-        crate::federation::types::attestation_type::SCORES,
-        &ciris_verify_core::namespace_match::family_id(
-            crate::federation::edition2::typed::KEY_GRANT_PREFIX,
-        ),
-        &payload,
-    )
-    .await
-    .map_err(|e| crate::federation::edition2::emit::produce_error(producer, e))?;
-    let outcome = crate::federation::edition2::ingest::put_statement_with_origin(
-        backend,
-        &statement,
-        None,
-        crate::federation::types::attestation_tier::FEDERATION,
-        crate::federation::replication::admission::WriteOrigin::Authored,
-    )
-    .await?;
-    Ok(match outcome {
-        O::Row { row_id, .. }
-        | O::Voice { row_id, .. }
-        | O::KeyPlane { row_id, .. }
-        | O::Pending { row_id, .. } => row_id.hex(),
-    })
-}
-
-/// §14 (V146) — **every dirty axis `signer` owes, emitted** ([`dirty_axes`]
-/// under the signer's derived key): the PyO3 init sweep's and
-/// `emit_pending_key_grants`' loop, and after V192 the legacy re-emit. One
-/// axis that cannot be emitted is logged and left dirty; it does not hold
-/// back the others. Returns the rows emitted.
-pub async fn emit_dirty_with_local_signer<B>(
-    backend: &B,
-    signer: &crate::signing::LocalSigner,
-) -> Result<usize, Error>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    let me = signer.federation_id().await;
-    let axes = dirty_axes(backend, &me).await?;
-    Ok(emit_dirty_axes(&me, axes, |axis| async move {
-        emit_key_grant_axis_with_local_signer(backend, signer, &axis).await
-    })
-    .await
-    .emitted)
-}
-
 /// v55.0.0 (CIRISEdge v55 adopt) — how long a MIS-BUILT axis
 /// ([`KeyGrantEmissionPlan::misbuilt`]) waits before the dirty loop plans it
 /// again, and the interval its log is throttled to. A mis-built axis stays
@@ -2309,45 +2168,6 @@ where
     report
 }
 
-/// §14 — the epoch-axis rows for `(community, M, epoch)` where M is
-/// `signer`'s derived key. `Ok(None)` when this node holds no wrap for it.
-pub async fn emit_epoch_key_grant_with_local_signer<B>(
-    backend: &B,
-    signer: &crate::signing::LocalSigner,
-    community_key_id: &str,
-    epoch: u64,
-) -> Result<Option<KeyGrantEmission>, Error>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    let axis = KeyGrantAxis::Epoch {
-        community_key_id: community_key_id.to_owned(),
-        minter_key_id: signer.federation_id().await,
-        epoch,
-    };
-    emit_key_grant_axis_with_local_signer(backend, signer, &axis).await
-}
-
-/// §14 — the content-axis rows for one self/family blob sealed by `signer`.
-/// `Ok(None)` when the blob has no recipient grant.
-pub async fn emit_content_key_grant_with_local_signer<B>(
-    backend: &B,
-    signer: &crate::signing::LocalSigner,
-    at_rest_sha256: &[u8; 32],
-    scope: &str,
-    owner_key_id: &str,
-) -> Result<Option<KeyGrantEmission>, Error>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    let axis = KeyGrantAxis::Content {
-        at_rest_sha256: hex::encode(at_rest_sha256),
-        cohort_scope: scope.to_owned(),
-        owner_key_id: owner_key_id.to_owned(),
-    };
-    emit_key_grant_axis_with_local_signer(backend, signer, &axis).await
-}
-
 /// §14 — the Engine's emitter: the same plan, each row through
 /// `emit_attestation_self`-shaped `emit_one`.
 pub async fn emit_key_grant_axis_with<B, F, Fut>(
@@ -2395,54 +2215,8 @@ pub async fn publish_self_occurrence_with_local_signer<B>(
 where
     B: BlobStorage + FederationDirectory + Sync,
 {
-    use crate::federation::edition2::occurrence::{
-        bind_author, current_roster_heads, publish_bind, BindTerms,
-    };
-    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-    let me = signer.federation_id().await;
-    let ms = |t: chrono::DateTime<chrono::Utc>| u64::try_from(t.timestamp_millis()).unwrap_or(0);
-    let asserted_at_ms = ms(crate::host::clock::now());
-    let author = bind_author(backend, identity_key_id, asserted_at_ms).await?;
-    if author == me && identity_key_id != me {
-        return Err(Error::InvalidArgument(format!(
-            "publish_self_occurrence: the bind of {identity_key_id} would be authored by this \
-             node ({me}); an occurrence is authored by its identity (or an agent's owner), \
-             never by the node alone (CC 3.3.6)"
-        )));
-    }
-    // CC rc21: `refs.head` (+ `refs.further_heads`), the identity's current
-    // self-roster tips (O1's `current_roster_heads`).
-    let (head, further_heads) = current_roster_heads(backend, identity_key_id)
-        .await?
-        .map_or((None, Vec::new()), |(h, f)| (Some(h), f));
-    let kem = backend
-        .load_or_init_content_kem_identity()
-        .await
-        .map_err(map_blob_err)?;
-    let decode = |what: &str, b64: &str| {
-        B64.decode(b64)
-            .map_err(|e| Error::Backend(format!("publish_self_occurrence: {what}: {e}")))
-    };
-    let terms = BindTerms {
-        author,
-        identity_key_id: identity_key_id.to_owned(),
-        occurrence_key_id: me,
-        device_class: device_class.to_owned(),
-        asserted_at_ms,
-        valid_until_ms: valid_until.map(ms),
-        hardware_attestation: None,
-        encryption_pubkeys: Some((
-            decode("x25519", &kem.x25519_pubkey_b64)?,
-            decode("ml_kem_768", &kem.ml_kem_768_pubkey_b64)?,
-        )),
-        transport: None,
-        head,
-        further_heads,
-        cites: Vec::new(),
-        // CE-fix3: a self-occurrence bind carries no dial hints.
-        dial_hints: Vec::new(),
-    };
-    publish_bind(backend, Some(signer), author_signer, &terms).await
+    // v62: re-sourced on ask::* (was deleted code)
+    unimplemented!("v62: publish_self_occurrence_with_local_signer re-sourced on ask::*")
 }
 
 /// v44.5.0 (§21.3, CIRISPersist#856) — **the one producer of the content-only
@@ -2667,143 +2441,6 @@ pub enum KeyGrantProjection {
     NotAuthor,
 }
 
-/// §13 — **project one admitted key-grant row into this node's grant
-/// tables**: the union write for its axis. A content-axis row whose bytes
-/// this node does not hold is put in the pending index (V146) and projected
-/// by the adopt, and the race with an adopt that lands meanwhile is closed by
-/// re-reading the author after the index row is written (PR #850 review).
-///
-/// Called by the sqlite / postgres hook
-/// ([`FederationDirectory::project_key_grant_row`]) after either typed
-/// attestation door admitted the row, and by [`admit_replicated_key_grant`].
-/// Idempotent.
-pub async fn project_key_grant_row<B>(
-    backend: &B,
-    row: &Attestation,
-) -> Result<KeyGrantProjection, Error>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    let parsed = KeyGrantRow::from_attestation(row)?;
-    let signer = row.attesting_key_id.as_str();
-    let wraps = std::slice::from_ref(&parsed.wrap);
-    let written = match &parsed.axis {
-        KeyGrantAxis::Epoch {
-            community_key_id,
-            minter_key_id,
-            epoch,
-        } => {
-            let n = backend
-                .community_dek_put_member_grants(community_key_id, minter_key_id, *epoch, wraps)
-                .await
-                .map_err(map_blob_err)?;
-            // v46.0.0 (CIRISPersist#876, `FSD/EPOCH_MINTER.md` §3) — THE
-            // REPAIR. This row is proof of who minted `(community, epoch)`.
-            // Any blob binding at that community and epoch whose recorded
-            // minter holds neither DEK state nor a grant is stranded —
-            // written before the key arrived, or under the pre-v46 premise
-            // that the row's AUTHOR minted it — and can never authorize
-            // anyone. Rebind it here, because nobody re-sends bytes to fix a
-            // key column. A binding whose minter does hold state is left
-            // exactly as it is.
-            let rebound = backend
-                .rebind_stranded_blob_epochs(community_key_id, minter_key_id, *epoch)
-                .await
-                .map_err(map_blob_err)?;
-            if rebound > 0 {
-                tracing::info!(
-                    community = %community_key_id,
-                    minter = %minter_key_id,
-                    epoch = *epoch,
-                    rebound,
-                    "key_grant admission rebound stranded blob epoch bindings (#876)"
-                );
-            }
-            n
-        }
-        KeyGrantAxis::Content {
-            at_rest_sha256,
-            cohort_scope,
-            ..
-        } => {
-            let sha = sha_of(at_rest_sha256)?;
-            let author = backend
-                .blob_provenance(&sha)
-                .await
-                .map_err(map_blob_err)?
-                .and_then(|p| p.author_key_id);
-            if author.is_none() {
-                // V146 — the pending index the adopt takes by (sha, scope).
-                backend
-                    .key_grant_pending_put(&sha, cohort_scope, &row.attestation_id, signer)
-                    .await
-                    .map_err(map_blob_err)?;
-                // The race double-check (PR #850 review): an adopt that stored
-                // the row and took the pending index between the first look
-                // and the index write would leave this row unprojected
-                // forever. Re-read now that the index row is written.
-                let author = backend
-                    .blob_provenance(&sha)
-                    .await
-                    .map_err(map_blob_err)?
-                    .and_then(|p| p.author_key_id);
-                if author.is_none() {
-                    return Ok(KeyGrantProjection::Pending);
-                }
-                // The bytes arrived meanwhile: hand the row to the adopt's
-                // own projection (one body decides the author verdict).
-                let n = project_pending_content_grants(
-                    backend,
-                    &sha,
-                    cohort_scope,
-                    author.as_deref().unwrap_or_default(),
-                )
-                .await?;
-                return Ok(KeyGrantProjection::Projected { written: n });
-            }
-            // Codex r3 on #1065 — the blob-arrival race: a row admitted while
-            // the bytes were absent passed the admission rule without an
-            // author to judge it by. The author is known NOW, so the signer is
-            // re-judged against it before any wrap is written, as the pending
-            // projection judges it: an unrelated signer must not take the
-            // first-write-wins `(at_rest_sha256, recipient)` row ahead of the
-            // author's own wrap.
-            let author = author.unwrap_or_default();
-            if !may_issue_grant_for(
-                backend,
-                signer,
-                &author,
-                crate::federation::admission::grant_chain_instant(row),
-            )
-            .await?
-            {
-                tracing::warn!(
-                    signer,
-                    author = %author,
-                    at_rest_sha256 = %at_rest_sha256,
-                    "content key_grant row projects nothing: its signer does not speak for the \
-                     author of the bytes now held (CIRISPersist#1065 r3)"
-                );
-                return Ok(KeyGrantProjection::NotAuthor);
-            }
-            backend
-                .put_at_rest_grants(&sha, cohort_scope, wraps)
-                .await
-                .map_err(map_blob_err)?
-        }
-        KeyGrantAxis::Stream {
-            stream_id,
-            epoch,
-            cohort_scope,
-            ..
-        } => backend
-            .stream_dek_put_grants(stream_id, *epoch, signer, cohort_scope, wraps)
-            .await
-            .map_err(map_blob_err)?,
-    };
-    Ok(KeyGrantProjection::Projected { written })
-}
-
 /// The sqlite / postgres body of
 /// [`FederationDirectory::key_grant_held_owner`]: the held blob's author
 /// (content), the recorded owner of the held stream (stream), else `None`.
@@ -2824,18 +2461,6 @@ where
             .map_err(map_blob_err)?
             .owner_key_id),
     }
-}
-
-/// The sqlite / postgres body of [`FederationDirectory::project_key_grant_row`]:
-/// [`project_key_grant_row`] for a key-grant row, nothing for any other.
-pub async fn project_if_key_grant_row<B>(backend: &B, row: &Attestation) -> Result<(), Error>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    if is_key_grant_row(row) {
-        project_key_grant_row(backend, row).await?;
-    }
-    Ok(())
 }
 
 /// Is `row`'s wrap in this node's grant tables?
@@ -2867,143 +2492,6 @@ where
             .iter()
             .any(|g| g.recipient_key_id == r),
     })
-}
-
-/// §12–§13 — **admit one replicated key-grant row and project its wrap.**
-///
-/// 1. The key-grant rule ([`check_key_grant_row_admission`]) answers first,
-///    in its own tokens; then the row goes through the attestation plane's
-///    own admission
-///    ([`apply_replicated_attestation`](FederationDirectory::apply_replicated_attestation)),
-///    which runs the hybrid-Strict federation-tier ingest gate against THIS
-///    node's directory and asks the same rule again.
-///    `Inserted` / `Unchanged` / `Deduplicated` /
-///    `Refused { AlreadyPresentIdentical }` proceed; any other refusal is
-///    `attestation_refused`.
-/// 2. The projection ([`project_key_grant_row`]) — the plane's own hook ran
-///    it on insert; it runs again here so a row stored earlier without its
-///    wrap (a crash between the two transactions) is repaired by a re-offer.
-///    A union, so the second run writes nothing.
-pub async fn admit_replicated_key_grant<B>(
-    backend: &B,
-    signed: SignedKeyGrantRow,
-) -> Result<KeyGrantAdmission, Error>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    super::edition2::door::refuse_earlier_form("key_grant")?;
-    use crate::federation::attestation_apply::AttestationRefusalReason;
-
-    let row = signed.attestation;
-    // The typed refusals first, before the plane: a row that is not a
-    // key-grant row is never handed to this door's projection, and the
-    // key-grant rule answers in its own tokens whichever plane gate the
-    // backend asks first. The plane asks the same rule again (one function).
-    let parsed = KeyGrantRow::from_attestation(&row)?;
-    check_key_grant_row_admission(backend.as_dyn_directory(), &row).await?;
-    let outcome = backend
-        .apply_replicated_attestation(SignedAttestation {
-            attestation: row.clone(),
-        })
-        .await?;
-    match &outcome {
-        ReplicatedAttestationOutcome::Inserted
-        | ReplicatedAttestationOutcome::Unchanged
-        | ReplicatedAttestationOutcome::Deduplicated
-        | ReplicatedAttestationOutcome::HeldEquivalent
-        | ReplicatedAttestationOutcome::Refused {
-            reason: AttestationRefusalReason::AlreadyPresentIdentical,
-        } => {}
-        ReplicatedAttestationOutcome::Refused { reason } => {
-            // v61.0.1 (CIRISPersist#1184) — the plane's refusal rides TYPED;
-            // the detail keeps its words for a reader.
-            return Err(Error::KeyGrantRefused {
-                reason: KeyGrantRefusalReason::AttestationRefused.as_str(),
-                detail: format!("the attestation plane refused the row: {reason:?}"),
-                attestation_reason: Some(*reason),
-            });
-        }
-    }
-    let projection = project_key_grant_row(backend, &row).await?;
-    let pending = projection == KeyGrantProjection::Pending;
-    let projected = !pending && wrap_is_projected(backend, &parsed, &row.attesting_key_id).await?;
-    Ok(KeyGrantAdmission {
-        recipient_key_id: parsed.wrap.recipient_key_id.clone(),
-        axis: parsed.axis,
-        attestation: outcome,
-        projected,
-        pending,
-    })
-}
-
-/// §13 — **project the content-axis rows that were admitted before their
-/// bytes.** Called by the adopt path the moment a blob row exists with its
-/// author known: the pending index rows for `(sha, scope)` are listed (V146 —
-/// an adopt reads its own rows, never an author's attestations), each is
-/// retired only once its verdict is final, and each stored
-/// `key_grant:content:v1` row among them *whose signer speaks for
-/// `author_key_id`* is projected as a union; a row signed by anyone else
-/// grants nothing (the same `signer_not_author` verdict admission gives when
-/// the blob is held). Idempotent — `ON CONFLICT DO NOTHING` under it.
-/// Returns the wraps written.
-pub async fn project_pending_content_grants<B>(
-    backend: &B,
-    sha256: &[u8; 32],
-    cohort_scope: &str,
-    author_key_id: &str,
-) -> Result<usize, Error>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    let want = hex::encode(sha256);
-    let mut written = 0usize;
-    for (attestation_id, signer) in backend
-        .key_grant_pending_list(sha256, cohort_scope)
-        .await
-        .map_err(map_blob_err)?
-    {
-        // A definitive non-author verdict retires the row; anything that
-        // fails or is not yet resolvable leaves it pending for the next
-        // adopt (PR #850 review, round three). v46.3.0 (#884, §4.1): the
-        // author's own active occurrence — the node that sealed the bytes —
-        // speaks for the author.
-        let Some(row) = backend.get_attestation(&attestation_id).await? else {
-            continue;
-        };
-        if !may_issue_grant_for(
-            backend,
-            &signer,
-            author_key_id,
-            crate::federation::admission::grant_chain_instant(&row),
-        )
-        .await?
-        {
-            backend
-                .key_grant_pending_delete(sha256, cohort_scope, &attestation_id)
-                .await
-                .map_err(map_blob_err)?;
-            continue;
-        }
-        let projectable = KeyGrantRow::from_attestation(&row).ok().filter(|parsed| {
-            row.attesting_key_id == signer
-                && matches!(&parsed.axis, KeyGrantAxis::Content { at_rest_sha256, cohort_scope: s, .. }
-                    if *at_rest_sha256 == want && s == cohort_scope)
-                && check_wrap_algorithm(&parsed.wrap).is_ok()
-        });
-        if let Some(parsed) = projectable {
-            written += backend
-                .put_at_rest_grants(sha256, cohort_scope, std::slice::from_ref(&parsed.wrap))
-                .await
-                .map_err(map_blob_err)?;
-        }
-        // Projected, or a row that can never project (malformed / wrong
-        // axis / non-v2): either way the verdict is final.
-        backend
-            .key_grant_pending_delete(sha256, cohort_scope, &attestation_id)
-            .await
-            .map_err(map_blob_err)?;
-    }
-    Ok(written)
 }
 
 #[cfg(test)]

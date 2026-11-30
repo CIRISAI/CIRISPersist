@@ -101,45 +101,6 @@ impl SqliteNodeCoreBackend {
 }
 
 impl NodeCoreService for SqliteNodeCoreBackend {
-    async fn put_promotion_attestation(&self, att: PromotionAttestation) -> Result<(), Error> {
-        super::verify::verify_envelope_signed(
-            &self.directory(),
-            &att,
-            &att.signature,
-            &att.attested_by,
-        )
-        .await?;
-        let attestation_id = parse_id(&att.attestation_id)?.to_string();
-        super::rows::check_promotion_targets(&self.directory(), att.target_kind, &att.target_ids)
-            .await?;
-        let target_ids_json = serde_json::to_string(&att.target_ids)
-            .map_err(|e| Error::Internal(format!("target_ids serialize: {e}")))?;
-        let aggregate_evidence = serde_json::to_string(&att.aggregate_evidence)
-            .map_err(|e| Error::Internal(format!("aggregate_evidence serialize: {e}")))?;
-        let guard = self.conn.lock();
-        guard
-            .execute(
-                "INSERT INTO cirisnode_promotion_attestations (\
-                    attestation_id, target_kind, target_ids, attested_by, \
-                    aggregate_evidence, attested_at, signature, signing_key_id, \
-                    signature_verified, persist_row_hash\
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9)",
-                params![
-                    attestation_id,
-                    target_kind_str(att.target_kind),
-                    target_ids_json,
-                    att.attested_by,
-                    aggregate_evidence,
-                    fmt_datetime(att.attested_at),
-                    att.signature.composite,
-                    att.attested_by,
-                    att.signature.composite,
-                ],
-            )
-            .map_err(|e| map_sqlite_error(e, "put_promotion_attestation"))?;
-        Ok(())
-    }
-
     async fn routable_contributors(
         &self,
         domain: &str,
@@ -355,50 +316,6 @@ impl NodeCoreService for SqliteNodeCoreBackend {
     }
 
     // ── Federation delivery attestations (v2.1, CIRISPersist#101) ──
-
-    async fn put_delivery_attestation(
-        &self,
-        attestation: DeliveryAttestation,
-    ) -> Result<(), Error> {
-        let canonical_hash = attestation.canonical_hash_bytes()?;
-        let directory = self.directory();
-        super::rows::check_announcement_held(&directory, &attestation.announcement_id).await?;
-        // v62.0.0 (F0-cp5) — ONE composite under the peer's LIVE edition-2
-        // key, the shared check both backends call.
-        let sig_composite =
-            super::verify::verify_delivery_attestation(&directory, &attestation).await?;
-        let persist_row_hash = crate::federation::types::compute_persist_row_hash(&attestation)
-            .map_err(|e| Error::Internal(format!("persist_row_hash: {e}")))?;
-        let guard = self.conn.lock();
-        // `INSERT OR IGNORE` collapses the (announcement_id, peer_key_id) PK
-        // conflict to a no-op — the idempotent replay path per FSD §3.2.1.
-        guard
-            .execute(
-                "INSERT OR IGNORE INTO cirisnode_federation_delivery_attestations (\
-                    announcement_id, announcement_canonical_hash, peer_key_id, \
-                    received_at, transport_id, \
-                    signature_composite, signature_verified, persist_row_hash\
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, ?7)",
-                params![
-                    attestation.announcement_id,
-                    canonical_hash.as_slice(),
-                    attestation.peer_key_id,
-                    fmt_datetime(attestation.received_at),
-                    attestation.transport_id.as_str(),
-                    sig_composite.as_slice(),
-                    persist_row_hash,
-                ],
-            )
-            .map_err(|e| {
-                if let rusqlite::Error::SqliteFailure(err, _) = &e {
-                    if matches!(err.code, rusqlite::ErrorCode::ConstraintViolation) {
-                        return Error::InvalidArgument(format!("put_delivery_attestation: {e}"));
-                    }
-                }
-                Error::Backend(format!("put_delivery_attestation: {e}"))
-            })?;
-        Ok(())
-    }
 
     async fn list_delivery_attestations(
         &self,

@@ -163,33 +163,6 @@ pub enum LineageCosignOutcome {
     },
 }
 
-/// v62.0.0 (wave GC3; CC 2.7, rc21 item 15) — **is `lineage`'s held head
-/// lagging its roster at `at`, with witnessed mode on?** The one predicate
-/// the door and the witnessed-head fold share. With witnessed mode off the
-/// lag is only reported, never counted against a cosign.
-pub async fn head_lags_roster_at<F>(
-    directory: &F,
-    lineage: &str,
-    at: chrono::DateTime<chrono::Utc>,
-) -> Result<bool, crate::federation::Error>
-where
-    F: crate::federation::FederationDirectory + ?Sized,
-{
-    let quorum = declared_witness_quorum(
-        crate::federation::canonical_community::charter_members_for(directory, lineage)
-            .await?
-            .and_then(|c| c.witness_quorum),
-    );
-    if !witnessed_mode_on(quorum) {
-        return Ok(false);
-    }
-    Ok(
-        crate::federation::roster_head::roster_lag(directory, lineage, at)
-            .await?
-            .is_some(),
-    )
-}
-
 /// The witness's standing at an instant (PR #943 review).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WitnessStanding {
@@ -281,66 +254,6 @@ pub struct EffectiveCosign {
     pub witness_key_id: String,
     /// The witness's instant.
     pub signed_at: chrono::DateTime<chrono::Utc>,
-}
-
-/// Filter `cosigns` to the ones that count, against the versions this node
-/// holds (`known`: digest and signer-stamped instant, oldest first).
-pub async fn effective_cosigns<F>(
-    directory: &F,
-    cosigns: &[LineageHeadCosign],
-    known: &[(String, chrono::DateTime<chrono::Utc>)],
-) -> Result<Vec<EffectiveCosign>, crate::federation::Error>
-where
-    F: crate::federation::FederationDirectory + ?Sized,
-{
-    let parse = |s: &str| {
-        chrono::DateTime::parse_from_rfc3339(s)
-            .ok()
-            .map(|t| t.with_timezone(&chrono::Utc))
-    };
-    let mut out = Vec::new();
-    for c in cosigns {
-        let (Some(signed_at), Some(head_at)) = (parse(&c.signed_at), parse(&c.head_asserted_at))
-        else {
-            continue;
-        };
-        let WitnessStanding::Counts { principal } =
-            witness_standing_at(directory, &c.witness_key_id, signed_at).await?
-        else {
-            continue;
-        };
-        if let Some(pos) = known
-            .iter()
-            .position(|(d, _)| d == &c.head_digest_sha256_hex)
-        {
-            if known[pos].1 != head_at {
-                continue;
-            }
-            if let Some(p) = &c.prior_head_digest_sha256_hex {
-                if let Some(pp) = known.iter().position(|(d, _)| d == p) {
-                    if pp >= pos {
-                        continue;
-                    }
-                }
-            }
-            // v62.0.0 (wave GC3; CC 2.7, rc21 item 15) — a cosign on the held
-            // head that lagged its roster at the witness's instant is kept and
-            // does not count (the door's `HeadLagsRoster`, now a reason).
-            if pos + 1 == known.len()
-                && head_lags_roster_at(directory, &c.lineage_key_id, signed_at).await?
-            {
-                continue;
-            }
-        }
-        out.push(EffectiveCosign {
-            head_digest: c.head_digest_sha256_hex.clone(),
-            prior: c.prior_head_digest_sha256_hex.clone(),
-            principal,
-            witness_key_id: c.witness_key_id.clone(),
-            signed_at,
-        });
-    }
-    Ok(out)
 }
 
 /// `witnessed(head)` — at least `quorum` effective cosigns for `head_digest`

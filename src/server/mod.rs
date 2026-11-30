@@ -108,50 +108,6 @@ where
 /// this is defense-in-depth at the crate level.
 pub const MAX_INGEST_BODY_BYTES: usize = 8 * 1024 * 1024;
 
-/// Build the axum router with the Phase-1 endpoints. Caller is
-/// responsible for binding the listener and serving.
-///
-/// v1.1.0 (CIRISPersist#33 part 3) — generic over `F: FederationDirectory`
-/// so the `POST /api/v1/pipeline/ingest` route can verify the edge
-/// signature against whichever concrete backend the deployment composed
-/// (memory / postgres / sqlite). See [`AppState`] for the rationale.
-///
-/// # Secrets routes composition
-///
-/// When the `secrets-server` feature is on, the federated secrets
-/// CRUD surface lives in [`secrets::router`]. The
-/// [`SecretsService`](crate::secrets::SecretsService) trait uses
-/// RPITIT (`impl Future + Send` return-position syntax) and is
-/// therefore NOT object-safe; we can't fold a
-/// `secrets_service: Arc<dyn SecretsService>` into [`AppState`].
-/// Callers compose the two routers explicitly:
-///
-/// ```ignore
-/// let app = ciris_persist::server::router(app_state)
-///     .merge(ciris_persist::server::secrets::router(secrets_state));
-/// ```
-///
-/// This mirrors the v1.1.0 part-3 pipeline-ingest pattern: each
-/// route family parameterizes over the concrete backend it needs,
-/// and the deployment composes them at boot.
-pub fn router<F>(state: AppState<F>) -> Router
-where
-    F: FederationDirectory + Backend + 'static,
-{
-    Router::new()
-        .route("/api/v1/accord/events", post(post_events::<F>))
-        .route(
-            "/api/v1/pipeline/ingest",
-            post(pipeline::post_pipeline_ingest::<F>),
-        )
-        .route("/health", get(get_health::<F>))
-        // v50.0.0 (CIRISPersist#926) — CC 5.3.4: one handler, two paths.
-        .route(TRUST_ROOT_BUNDLE_PATH, get(get_trust_root_bundle::<F>))
-        .route(STEWARD_KEY_ALIAS_PATH, get(get_trust_root_bundle::<F>))
-        .layer(DefaultBodyLimit::max(MAX_INGEST_BODY_BYTES))
-        .with_state(state)
-}
-
 /// CC 5.3.4 — the GenesisBundle route.
 pub const TRUST_ROOT_BUNDLE_PATH: &str = "/v1/trust-root/bundle";
 /// CC 5.3.4 — the kept alias of [`TRUST_ROOT_BUNDLE_PATH`]; same body.

@@ -173,40 +173,6 @@ pub fn verify_sth_signature(
         .map_err(|e| FormVerifyError::Invalid(e.to_string()))
 }
 
-/// Verify `sig` over `sth`'s signing bytes under `key_id`'s **LIVE** key.
-///
-/// v62.0.0 (E6-fix6, F0-cp6c §3) — the key is resolved through the edition-2
-/// key plane ([`verify_composite_via_directory`](super::edition2::composite_verify::verify_composite_via_directory):
-/// `held_keys_for_kid`, then liveness at NOW), never the projected
-/// `federation_keys` row (`lookup_public_key`), which carries no revocation
-/// and no record window. Storing a transparency head is a live act (CC
-/// 2.6.1.7; CC 2.4.1.1: a key's rows count only while a record of it is live
-/// and unrevoked), so a revoked, not-covered, waiting or unknown signer is
-/// refused by name. The instant is this node's clock, never the head's own
-/// timestamp (a signer-chosen instant).
-///
-/// # Errors
-/// [`FormVerifyError::Form`] for an earlier-form or unrecognized signature
-/// (before any key is read); [`FormVerifyError::Live`] for the key plane's
-/// refusal or a composite that does not verify under the live key.
-pub async fn verify_sth_signature_via_directory<F>(
-    directory: &F,
-    sth: &SignedTreeHead,
-    key_id: &str,
-    sig: &[u8],
-) -> Result<(), FormVerifyError>
-where
-    F: super::FederationDirectory + ?Sized,
-{
-    use super::edition2::composite_verify::{now_ms, verify_composite_via_directory};
-    // The form first: an earlier-form object is refused by name before any
-    // key is looked up.
-    classify(sig)?;
-    verify_composite_via_directory(directory, &sth.signing_bytes_of(), key_id, sig, now_ms())
-        .await?;
-    Ok(())
-}
-
 /// A witness this verifier trusts, with its pinned keys (the persist
 /// counterpart of Verify's `TrustedWitness`, resolved from `federation_keys`
 /// halves).

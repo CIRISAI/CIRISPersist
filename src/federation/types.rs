@@ -1075,80 +1075,6 @@ pub mod delegation_scope {
     /// the duty walk matches it under the same policy.
     pub const SCOPE_SLASH: &str = crate::federation::admission::DELEGATION_SCOPE_SLASH;
 
-    /// v30.11.0 (CIRISPersist#636) — `owner_binding_recovery`, aliasing
-    /// [`crate::federation::ownership_reclaim::DELEGATION_SCOPE_OWNER_BINDING_RECOVERY`]
-    /// by value: CC 3.2's recovery-delegation token, the standing to file the
-    /// gated `withdraws` on a key's behalf when its owner is gone.
-    ///
-    /// A member of [`ALL`] but deliberately NOT of [`MODERATION`] — see
-    /// [`RECOVERY`]. Minted in `ownership_reclaim`, it was the second scope
-    /// the classification gate could not see.
-    pub const SCOPE_OWNER_BINDING_RECOVERY: &str =
-        crate::federation::ownership_reclaim::DELEGATION_SCOPE_OWNER_BINDING_RECOVERY;
-
-    /// v30.7.0 (CIRISPersist#625) — **every value a `scope` entry may hold, and
-    /// nothing else.** For operator pickers: no free-form entry, so the list a
-    /// human chooses from must come from here.
-    ///
-    /// CURATED, not globbed, and this module is exactly why. It holds THREE
-    /// vocabularies:
-    ///
-    ///  1. the capability scopes below (`infra:*` + `agency:*`),
-    ///  2. the moderation scopes re-exported from `admission` (`SCOPE_*`),
-    ///  3. **two PREFIX constants that are not values at all** — `INFRA_PREFIX`
-    ///     (`"infra:"`) and `AGENCY_PREFIX` (`"agency:"`).
-    ///
-    /// A client enumerating this module mechanically would offer a human
-    /// **"infra:"** as a selectable scope. `LEGACY_AGENCY_KINDS` is likewise a
-    /// set, not a member. Only this repo knows which is which, which is the
-    /// whole reason the set is curated here rather than derived downstream.
-    ///
-    /// Kept honest by [`tests::every_delegation_scope_const_is_classified`]: a
-    /// newly minted scope that is not placed in this list — or explicitly named
-    /// as a non-member — fails the build. Four scopes were minted in v30.2.0 –
-    /// v30.4.0 alone, so "remember to update the list" is not a plan.
-    pub const ALL: &[&str] = &[
-        // infra:* — what a node may do as infrastructure.
-        INFRA_SERVE,
-        INFRA_STORE,
-        INFRA_TRANSPORT,
-        INFRA_ATTEST,
-        INFRA_NETWORK_PRESENCE,
-        INFRA_HOLD_COMMUNITY_MEMBERSHIP,
-        INFRA_HOLD_FAMILY_MEMBERSHIP,
-        INFRA_ATTEST_ASSURANCE,
-        INFRA_DETECT,
-        INFRA_RECORD_HARD_CASE,
-        INFRA_PUBLISH_RATING,
-        INFRA_CLASSIFY_CONTENT,
-        // agency:* — what an agent may do on someone's behalf.
-        AGENCY_ACT_ON_BEHALF,
-        AGENCY_MESSAGE_IO,
-        AGENCY_REASON,
-        AGENCY_DECIDE,
-        // moderation / admin ladder, re-exported from `admission`.
-        SCOPE_CONSENT_REVOCATION,
-        SCOPE_MODERATE,
-        SCOPE_TAKEDOWN,
-        SCOPE_REVIEW,
-        SCOPE_SLASH,
-        // issuance axis (v42.0.0, CIRISPersist#814 part 4).
-        SCOPE_LICENSE,
-        SCOPE_GRANT,
-        // recovery / succession standing, re-exported from `ownership_reclaim`.
-        SCOPE_OWNER_BINDING_RECOVERY,
-        // v60.1.0 (CIRISPersist#1119) — APPENDED, never inserted: a consumer
-        // mirrors this list by position.
-        INFRA_RELAY,
-        // v62.0.0 (P6) — the secrets API's three capabilities, APPENDED in
-        // tier order. See [`SECRETS`].
-        SECRETS_READER,
-        SECRETS_WRITER,
-        SECRETS_ADMIN,
-        // v62.0.0 (F0-cp5b) — APPENDED, never inserted (pinned by position).
-        INFRA_PIPELINE_WRITER,
-    ];
-
     /// v62.0.0 (P6; RULINGS "Planes": the secrets API is LOCAL) —
     /// `secrets:reader`: call the secrets API's read routes (list, retrieve,
     /// filter config read, stats, access logs).
@@ -1263,18 +1189,6 @@ pub mod delegation_scope {
     /// CAPABILITY plane against the asking node's own trust root. See
     /// [`INFRA_CLASSIFY_CONTENT`] for the three-part axis test.
     pub const MODERATION: &[&str] = crate::federation::admission::DELEGATED_DUTY_SCOPES;
-
-    /// v30.11.0 (CIRISPersist#636) — the recovery / succession axis: standing
-    /// to act on a key's OWN behalf when its holder cannot, rather than
-    /// authority ABOUT another party ([`MODERATION`]) or capability of the
-    /// holder ([`INFRA`] / [`AGENCY`]).
-    ///
-    /// Its own axis rather than a fifth moderation rung on purpose: a picker
-    /// offering `owner_binding_recovery` beside `slash` would present
-    /// succession standing as a moderation action, and they answer different
-    /// questions — "who speaks for this key now" versus "what may be done
-    /// about this party".
-    pub const RECOVERY: &[&str] = &[SCOPE_OWNER_BINDING_RECOVERY];
 
     /// The constants in this module that are deliberately **NOT** members of
     /// [`ALL`], with the reason. Read by
@@ -2968,45 +2882,6 @@ pub mod consensus_protocol {
     #[must_use]
     pub fn founders_hold_authority(s: &str) -> bool {
         matches!(s, FOUNDER_ONLY | OPEN_SELF_ADMIT)
-    }
-
-    /// True iff `s` parses into one of the canonical-kinds shapes:
-    /// the three bare forms (`founder_only`, `unanimous`, `majority`), the
-    /// open form [`OPEN_SELF_ADMIT`] (exactly that string),
-    /// one of the three prefixed forms with a non-empty tail
-    /// (`quorum:{m}/{n}` where m, n parse as integers; `weighted:rubric`;
-    /// `custom:id`), or the v24.3.0 objection form
-    /// (`reverse_quorum:{m}/{n}:{window_secs}`). Returns false for empty
-    /// strings, unprefixed names not in the bare set, and `quorum:` strings
-    /// whose tail is not `{int}/{int}`.
-    pub fn is_canonical_form(s: &str) -> bool {
-        if matches!(s, FOUNDER_ONLY | UNANIMOUS | MAJORITY | OPEN_SELF_ADMIT) {
-            return true;
-        }
-        if s.starts_with(REVERSE_QUORUM_PREFIX) {
-            // One parse door: the shape gate and the fold read the SAME
-            // parser, so a string this function admits is a string
-            // `reverse_quorum` can actually evaluate (rule #9 — one
-            // predicate, one implementation).
-            return crate::federation::reverse_quorum::ReverseQuorumPolicy::parse(s).is_some();
-        }
-        if let Some(tail) = s.strip_prefix(QUORUM_PREFIX) {
-            // tail must be `{m}/{n}` with both as non-negative ints,
-            // m <= n, n > 0 (a 0-of-0 quorum is meaningless).
-            if let Some((m_s, n_s)) = tail.split_once('/') {
-                if let (Ok(m), Ok(n)) = (m_s.parse::<u32>(), n_s.parse::<u32>()) {
-                    return n > 0 && m <= n;
-                }
-            }
-            return false;
-        }
-        if let Some(tail) = s.strip_prefix(WEIGHTED_PREFIX) {
-            return !tail.is_empty();
-        }
-        if let Some(tail) = s.strip_prefix(CUSTOM_PREFIX) {
-            return !tail.is_empty();
-        }
-        false
     }
 }
 

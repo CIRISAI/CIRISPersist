@@ -177,69 +177,6 @@ pub fn stored_entry_instant_ms(entry: &AuditEntry) -> u64 {
     u64::try_from(entry.recorded_at.timestamp_millis()).unwrap_or(0)
 }
 
-/// **Verify an audit entry's ONE composite signature** (v62.0.0, F0-cp8; CC
-/// 6.1.3, CC 2.6.1.7: composite signatures only): `signature` is the base64
-/// ML-DSA-65-Ed25519 composite (3373 bytes) over
-/// [`entry_signing_preimage`], verified under the live edition-2 `key:record`
-/// of the signer `actor_id` names (an identity-ref) at `at_ms`, through the
-/// one directory-backed verifier
-/// ([`verify_composite_via_directory`](crate::federation::edition2::composite_verify::verify_composite_via_directory)).
-///
-/// In order, each refused by name:
-/// - an empty `signature` (`signature missing`) or `actor_id`;
-/// - an `entry_hash` that is not the entry's own ([`compute_entry_hash`]);
-/// - a signature that is not standard base64;
-/// - a lone Ed25519 (64 bytes) or ML-DSA-65 half: `verify_component_signature`
-///   (the earlier entry form, a lone Ed25519 under an `actor_id` that was the
-///   pubkey, is this refusal), any other length `verify_composite_invalid`;
-/// - an `actor_id` that is not an identity-ref: `verify_not_identity_ref`;
-/// - the signer's key plane at `at_ms`: `verify_unknown_key`,
-///   `verify_signer_revoked`, `verify_signer_not_covered`,
-///   `verify_signer_waiting`;
-/// - a composite that does not verify: `verify_composite_invalid`.
-///
-/// Each is [`Error::Signature`] whose message leads with the token, except a
-/// failed directory read, which is [`Error::Backend`] (`verify_directory`).
-///
-/// Before v62 an entry carried an inner Ed25519 signature under an `actor_id`
-/// that was the pubkey, kept classical because no other node verified it (CC
-/// 1.13.4). F0-cp8: the entry is signed under the signer's identity-ref, like
-/// every other object a key signs, and the one deliberate classical verify
-/// is gone.
-///
-/// # Errors
-/// As above.
-pub async fn verify_entry_signature<F>(dir: &F, entry: &AuditEntry, at_ms: u64) -> Result<(), Error>
-where
-    F: crate::federation::FederationDirectory + ?Sized,
-{
-    use crate::federation::edition2::composite_verify::{
-        verify_composite_via_directory, CompositeVerifyError,
-    };
-    if entry.signature.is_empty() {
-        return Err(Error::Signature("signature missing".into()));
-    }
-    if entry.actor_id.is_empty() {
-        return Err(Error::InvalidArgument("actor_id missing".into()));
-    }
-    let derived = compute_entry_hash(entry)?;
-    if derived.as_slice() != entry.entry_hash.as_slice() {
-        return Err(Error::ChainIntegrity(
-            "entry_hash mismatch: the signed preimage binds the entry's own hash".into(),
-        ));
-    }
-    use base64::Engine as _;
-    let sig = base64::engine::general_purpose::STANDARD
-        .decode(&entry.signature)
-        .map_err(|e| Error::Signature(format!("signature base64: {e}")))?;
-    let preimage = entry_signing_preimage(entry)?;
-    match verify_composite_via_directory(dir, &preimage, &entry.actor_id, &sig, at_ms).await {
-        Ok(_) => Ok(()),
-        Err(e @ CompositeVerifyError::Directory(_)) => Err(Error::Backend(e.to_string())),
-        Err(e) => Err(Error::Signature(e.to_string())),
-    }
-}
-
 /// v62.0.0 (F0-cp8) — **seal an audit entry with `signer`'s composite key**:
 /// the persist-side producer of the form [`verify_entry_signature`] admits.
 ///

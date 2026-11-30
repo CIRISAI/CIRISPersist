@@ -53,22 +53,6 @@ pub struct ChainPosition {
 /// tenant-scoped), verify (end-to-end chain walk with typed break
 /// diagnostic).
 pub trait AuditService: Send + Sync {
-    /// Verify-and-insert an audit entry. Persist:
-    /// 1. Re-derives `entry_hash` from canonical bytes; rejects on
-    ///    mismatch with caller-claimed value (AV-49).
-    /// 2. Verifies the ONE composite signature under the live
-    ///    edition-2 `key:record` of the identity-ref `actor_id` names
-    ///    (v62.0.0, F0-cp8; a lone Ed25519 is refused by name).
-    /// 3. Asserts `sequence_number = (prior entry's seq) + 1` for
-    ///    the tenant; sequence_number=1 must have
-    ///    `prev_hash = GENESIS_PREV_HASH`.
-    /// 4. Asserts `prev_hash` matches the prior entry's
-    ///    `entry_hash` (or zeros for genesis).
-    /// 5. INSERTs with `signature_verified=TRUE`.
-    ///
-    /// Duplicate `(tenant_id, sequence_number)` → `Error::Conflict`.
-    fn record_entry(&self, entry: AuditEntry) -> impl Future<Output = Result<(), Error>> + Send;
-
     /// Cursor-paged listing scoped to one tenant (AV-51). Newest-
     /// first by `recorded_at`.
     fn list_entries(
@@ -77,20 +61,6 @@ pub trait AuditService: Send + Sync {
         cursor: Option<AuditCursor>,
         limit: i64,
     ) -> impl Future<Output = Result<AuditListPage, Error>> + Send;
-
-    /// AV-50: walk the chain end-to-end for one tenant from
-    /// `from_sequence` to `to_sequence` (inclusive), returning the
-    /// first break + reason if any. Re-verifies entry_hash,
-    /// prev_hash chain, sequence continuity, and signature on
-    /// every entry walked.
-    ///
-    /// `to_sequence = None` means "walk to the current tail".
-    fn verify_chain(
-        &self,
-        tenant_id: &str,
-        from_sequence: i64,
-        to_sequence: Option<i64>,
-    ) -> impl Future<Output = Result<ChainVerification, Error>> + Send;
 
     /// Atomic-claim variant of [`AuditService::record_entry`]
     /// (v1.0.0; CIRISAgent#756 concern #2).

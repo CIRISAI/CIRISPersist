@@ -296,50 +296,6 @@ fn unevaluable(reason: impl Into<String>) -> Verdict {
     }
 }
 
-/// **The evaluator.** v62.0.0 (slice C) — the count is the kernel's: the
-/// ballot is presented as rows ([`crate::kernel::consensus`]) and admitted iff
-/// the counted row concludes under `ciris_kernel::seat::seat_rule`, over the
-/// head it names. Persist keeps the protocol string's shape (a malformed
-/// form is [`Verdict::Unevaluable`]) and the account of a short ballot
-/// ([`Verdict::Insufficient`] with its [`ConsensusShortfall`], counted by the
-/// arm that refused).
-///
-/// The CC-cited departures (CIRISKernel `DIFFERENCES.md`):
-///
-/// - `reverse_quorum:*` is no membership protocol — CC 3.2: "Not a
-///   membership rule: reverse quorum. … It admits no one and confers no
-///   consent on anyone's behalf." [`Verdict::Unevaluable`];
-/// - `custom:*` is no protocol — CC 4.4.3.6's protocol table has six arms
-///   and no `custom:`. [`Verdict::Unevaluable`];
-/// - a `weighted:` rubric reads whole numbers only — CC 3.3.4: "Each weight
-///   and the threshold is a whole number carried on the group's signed
-///   record." A fractional weight or `threshold_fraction` is
-///   [`Verdict::Unevaluable`].
-pub fn evaluate(b: &Ballot<'_>) -> Verdict {
-    use crate::kernel::consensus::{admits_over, NoCell};
-    // the eligible persons, resolved once for the kernel's count and, on a
-    // refusal, the arm's account of it
-    let elig = eligible(b);
-    let v = match admits_over(b, &elig) {
-        Ok(true) => Verdict::Admit,
-        Ok(false) => explain_refusal(b, &elig),
-        Err(NoCell::ReverseQuorum) => unevaluable(format!(
-            "{:?}: reverse_quorum is not a membership rule; it admits no one (CC 3.2)",
-            b.protocol
-        )),
-        Err(NoCell::Custom) => unevaluable(format!(
-            "{:?}: custom: is not a consensus_protocol; CC 4.4.3.6 names six arms",
-            b.protocol
-        )),
-        Err(NoCell::NotWhole(reason) | NoCell::Malformed(reason)) => unevaluable(reason),
-    };
-    // v62.0.0 (slice C, I1838) — the differential witness: persist's own
-    // evaluator over the same ballot, every disagreement a named departure.
-    #[cfg(test)]
-    crate::kernel::differential::consensus(b, &evaluate_reference(b));
-    v
-}
-
 /// A ballot the kernel refused, as the arm that counts it accounts for it:
 /// what was needed, what was counted, who else may sign
 /// (CIRISPersist#1250). The kernel decided; this only explains.
@@ -787,39 +743,6 @@ pub fn quorum_need(m: usize, n: usize, high_water: Option<usize>, subkind: Optio
         Some(hw) if hw < m && n < m && subkind != Some("infrastructure") => n.max(1),
         _ => absolute,
     }
-}
-
-///
-/// CIRISPersist#1201 — `quorum:M/N` reads absolute `M` here; a caller that
-/// folded the lineage asks [`required_signatures_at`], which agrees with
-/// [`evaluate`] through [`quorum_need`].
-pub fn required_signatures(protocol: &str, roster_size: usize) -> Option<usize> {
-    required_signatures_at(protocol, roster_size, None)
-}
-
-/// [`required_signatures`] with the lineage's high-water roster size
-/// (CIRISPersist#1201, CC 4.4.3.4.2.1): the same count [`evaluate`] asks of a
-/// `quorum:M/N` ballot carrying `high_water`.
-pub fn required_signatures_at(
-    protocol: &str,
-    roster_size: usize,
-    high_water: Option<usize>,
-) -> Option<usize> {
-    if protocol == cp::UNANIMOUS {
-        return Some(roster_size.max(1));
-    }
-    if protocol == cp::MAJORITY {
-        return Some(super::admission::strict_majority(roster_size));
-    }
-    if protocol.starts_with(cp::REVERSE_QUORUM_PREFIX) {
-        return super::reverse_quorum::ReverseQuorumPolicy::parse(protocol)
-            .map(|p| p.dismissal_threshold(roster_size));
-    }
-    if let Some(tail) = protocol.strip_prefix(cp::QUORUM_PREFIX) {
-        return parse_quorum_tail(tail)
-            .map(|(m, _)| quorum_need(m as usize, roster_size, high_water, None));
-    }
-    None
 }
 
 #[cfg(test)]

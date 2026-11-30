@@ -1718,40 +1718,6 @@ where
     dir.put_fold_record(&rec).await
 }
 
-/// v4 — the boot hook: a re-fold interrupted between taking a row out of
-/// its typed table and recording why (`refolding`) is repaired by
-/// [`refold_all`]. One indexed probe when none is.
-///
-/// # Errors
-/// Storage failures; the re-fold's.
-pub async fn repair_at_open<F>(dir: &F) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    if dir.fold_any_refolding().await? {
-        // v62.0.0 (BF22, pass 4m4) — the re-fold's future TYPE ends here.
-        // Every host awaits this through a store open (`run_migrations` on
-        // both backends), and an `async fn` future carries its whole callee
-        // tree in its type: once the fold's admission walks grew past the
-        // default recursion depth (the slashing countersign paths, pass
-        // 4m4), proving an open `Send` overflowed (E0275) in persist AND in
-        // any host crate that `tokio::spawn`s it. A `dyn Future + Send` is
-        // proved once, here, and the open path's type stops at the box, so
-        // deeper folds behind it do not reach a host's Send proof.
-        let refold: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<RefoldReport, Error>> + Send + '_>,
-        > = Box::pin(refold_all(dir));
-        let report = refold.await?;
-        tracing::info!(
-            steps = report.steps,
-            concluded = report.concluded.len(),
-            unconcluded = report.unconcluded.len(),
-            "fold: repaired an interrupted re-fold at open"
-        );
-    }
-    Ok(())
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 //  The reason API
 // ─────────────────────────────────────────────────────────────────────────
@@ -2145,55 +2111,6 @@ pub(crate) fn pending_refold_keys(outcome: &StatementOutcome) -> Option<BTreeSet
     }
 }
 
-/// **After `put_statement` stored a statement**: every held or concluded
-/// row whose fold read what it touches is re-folded ([`refold_touched`]).
-/// (v4: the hold/conclusion bookkeeping moved into the door,
-/// `ingest::put_admitted_row`, where the arrival is known.) This runs on a
-/// re-offer too, so a caller that retries after a failed re-fold heals it.
-///
-/// # Errors
-/// Storage failures (the statement itself is already kept).
-pub(crate) async fn after_statement<F>(
-    dir: &F,
-    admitted: &AdmittedRow,
-    tier: &str,
-    outcome: &StatementOutcome,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let _ = tier;
-    match outcome {
-        // v62.0.0 (KR-fix33; CC 2.7.3 "either order converges") — a row KEPT
-        // short of its count is still a held row that others name: a row
-        // already held waiting for it (`link_unheld`: the proposer's
-        // withdrawal of an open self-roster proposal that arrived FIRST)
-        // re-folds now that it is held. Only the readers of the row ITSELF
-        // (`Dep::Row`): what else it touches has not changed while it
-        // concludes nothing.
-        StatementOutcome::Pending { .. } => match pending_refold_keys(outcome) {
-            Some(touched) => {
-                let me: BTreeSet<RowId> = [admitted.row_id].into_iter().collect();
-                refold_touched_excluding(dir, touched, &me)
-                    .await
-                    .map(|_| ())
-            }
-            None => Ok(()),
-        },
-        StatementOutcome::Row { .. }
-        | StatementOutcome::Voice { .. }
-        | StatementOutcome::KeyPlane { .. } => {
-            let touched = touched_by(dir, admitted).await?;
-            // fix4 — a row is never its own fold dependent: the door just
-            // judged it, so re-folding it here could only strand it.
-            let me: BTreeSet<RowId> = [admitted.row_id].into_iter().collect();
-            refold_touched_excluding(dir, touched, &me)
-                .await
-                .map(|_| ())
-        }
-    }
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 //  The planes: how a concluded row leaves its typed table
 // ─────────────────────────────────────────────────────────────────────────
@@ -2236,17 +2153,6 @@ pub trait Plane: Send + Sync {
         let _ = (dir, row);
         None
     }
-
-    /// Take the projection of `row`'s slot out of the plane's typed tables.
-    /// Its statements stay held.
-    ///
-    /// # Errors
-    /// Storage failures.
-    async fn unconclude(
-        &self,
-        dir: &dyn FederationDirectory,
-        row: &AdmittedRow,
-    ) -> Result<(), Error>;
 }
 
 /// The attestation plane (and T2's attestation-backed families).
@@ -2269,16 +2175,6 @@ impl Plane for AttestationPlane {
             Err(e) => Some(Err(e)),
         }
     }
-
-    async fn unconclude(
-        &self,
-        dir: &dyn FederationDirectory,
-        row: &AdmittedRow,
-    ) -> Result<(), Error> {
-        dir.unconclude_attestation(&row.row_id.hex())
-            .await
-            .map(|_| ())
-    }
 }
 
 /// T2's trust edges: the attestation row, then the v1.3 trust rows of the
@@ -2298,23 +2194,6 @@ impl Plane for TrustPlane {
     ) -> Option<Result<(), Error>> {
         AttestationPlane(plane::TRUST).recheck(dir, row).await
     }
-
-    async fn unconclude(
-        &self,
-        dir: &dyn FederationDirectory,
-        row: &AdmittedRow,
-    ) -> Result<(), Error> {
-        let ends = dir
-            .get_attestation(&row.row_id.hex())
-            .await?
-            .map(|a| (a.attesting_key_id, a.attested_key_id));
-        dir.unconclude_attestation(&row.row_id.hex()).await?;
-        if let Some((from, to)) = ends {
-            Box::pin(super::typed::project_trust_for(dir, &from)).await?;
-            Box::pin(super::typed::project_trust_for(dir, &to)).await?;
-        }
-        Ok(())
-    }
 }
 
 /// The key plane: its read model is re-derived from the key statements not
@@ -2326,15 +2205,6 @@ struct KeyPlane;
 impl Plane for KeyPlane {
     fn name(&self) -> &'static str {
         plane::KEY
-    }
-
-    async fn unconclude(
-        &self,
-        dir: &dyn FederationDirectory,
-        row: &AdmittedRow,
-    ) -> Result<(), Error> {
-        let _ = (dir, row);
-        Ok(())
     }
 }
 
@@ -2349,15 +2219,6 @@ impl Plane for FinalPlane {
 
     fn is_final(&self) -> bool {
         true
-    }
-
-    async fn unconclude(
-        &self,
-        dir: &dyn FederationDirectory,
-        row: &AdmittedRow,
-    ) -> Result<(), Error> {
-        let _ = (dir, row);
-        Ok(())
     }
 }
 
@@ -2428,314 +2289,6 @@ enum Change {
     Dropped,
 }
 
-/// The voice that projects a held row: the author's own voice for an
-/// authored row, else the first held voice (statement-id order) still
-/// admitted under the key plane as it stands. `None` when no held voice
-/// admits.
-async fn held_primary<F>(dir: &F, row_id: &RowId) -> Result<Option<AdmittedRow>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let mut first = None;
-    for st in dir.edition2_voices(row_id).await? {
-        if RowId::of_statement(&st) != Some(*row_id) {
-            continue;
-        }
-        let mut keys = super::ingest::held_keys_for(dir, &st).await?;
-        // P4 fix1 (adopted) — a `key:record` is its own key source, as at
-        // `ingest::put_statement` (CC 2.4.1.1: "Each key's own holder signs
-        // its record"). A no-op for any other statement.
-        // P4 fix1 — a `key:record` is its own key source, as at
-        // `ingest::put_statement_with_origin` (CC 2.4.1.1: "Each key's own
-        // holder signs its record"). The key plane's reader skips a held-back
-        // statement (`ingest::held_keys_for_kid`), and `refold_row` marks the
-        // row `refolding` BEFORE it re-concludes it, so without this a key
-        // record re-folded by its own statement's `after_statement` (it reads
-        // the key it records) cannot verify against itself, is skipped here,
-        // and stays held back for good: every row its key signs then waits
-        // as `federation_attester_key_unknown`. A no-op for any other
-        // statement (`insert_record` reads only a `key:record`'s `key`).
-        if super::ingest::is_key_record(&st) {
-            keys.insert_record(st.clone());
-        }
-        // v62.0.0 (PIN-fix2; CIRISVerify 23.4.1) — a composer is re-admitted
-        // with its held target (`SelectContext.target`), as the put door
-        // admits it; without it Verify waits on the target and the row could
-        // never re-fold.
-        let ctx = ciris_verify_core::edition2::family::SelectContext {
-            target: super::typed::held_target_row(dir, &st).await?,
-            ..Default::default()
-        };
-        let Ok(a) = super::door::admit_row(&st, &keys, Some(&row_id.0), ctx) else {
-            continue;
-        };
-        if a.author.as_deref() == Some(a.iss.as_str()) {
-            return Ok(Some(a));
-        }
-        if first.is_none() {
-            first = Some(a);
-        }
-    }
-    Ok(first)
-}
-
-/// Re-run the door for a held or concluded row under its own stored
-/// arrival (v4).
-async fn reconclude<F>(
-    dir: &F,
-    primary: &AdmittedRow,
-    state: &FoldState,
-) -> Result<StatementOutcome, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    // X2 build fix: a re-conclusion re-judges a row this node already holds
-    // (metered at its first receipt), so it writes as the node's own act.
-    Box::pin(super::ingest::put_admitted_row(
-        dir,
-        primary,
-        &state.tier,
-        state.replicated,
-        crate::federation::replication::admission::WriteOrigin::Authored,
-    ))
-    .await
-}
-
-/// Re-fold one row.
-async fn refold_row<F>(dir: &F, row_id: &RowId) -> Result<Change, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let Some(state) = dir.fold_state(row_id).await? else {
-        return Ok(Change::Unchanged);
-    };
-    // fix3 — a `key:record` is the signer's own key plane, a DOOR input: the
-    // fold never re-folds it. Re-folding it once marked it `refolding`,
-    // which the key-plane reader then skipped, so it could not re-verify
-    // against itself (P4's root cause).
-    if state.family == ciris_verify_core::edition2::keys::KEY_RECORD_FAMILY {
-        return Ok(Change::Unchanged);
-    }
-    // v4 — a byte executor's row has no statement to re-run: its own door
-    // re-checks it (`release_bytes`).
-    if state.plane == plane::BYTES {
-        return Ok(if state.held.is_some() {
-            Change::StillHeld
-        } else {
-            Change::Unchanged
-        });
-    }
-    // v4 (GC4) — an accord invocation is judged by the halt door
-    // (`put_statement`'s intercept), never by `put_admitted_row`: a held
-    // invocation (a replay) is not re-run here.
-    if dir
-        .edition2_voices(row_id)
-        .await?
-        .iter()
-        .any(|st| super::halt::is_invocation(st))
-    {
-        return Ok(if state.held.is_some() {
-            Change::StillHeld
-        } else {
-            Change::Unchanged
-        });
-    }
-    let Some(primary) = held_primary(dir, row_id).await? else {
-        return Ok(if state.held.is_some() {
-            Change::StillHeld
-        } else {
-            Change::Unchanged
-        });
-    };
-    // Held: re-run the door under the row's own arrival.
-    if state.held.is_some() {
-        return match reconclude(dir, &primary, &state).await {
-            Ok(StatementOutcome::Pending { .. }) => Ok(Change::StillHeld),
-            Ok(_) => Ok(Change::Concluded(touched_by(dir, &primary).await?)),
-            // v62.0.0 (KR-fix20) — the door re-run refused it by a refusal no
-            // later row changes and dropped it; recording `refold_refused`
-            // here would re-create the record of a row no longer held.
-            Err(e) if never_retracts(&e) => Ok(Change::Dropped),
-            Err(e) => {
-                let mut reads = BTreeSet::new();
-                reads.insert(Dep::Row(*row_id).read_key());
-                record(
-                    dir,
-                    *row_id,
-                    &state.family,
-                    &state.tier,
-                    Some((reason::REFOLD_REFUSED.to_owned(), e.to_string())),
-                    reads,
-                )
-                .await?;
-                Ok(Change::StillHeld)
-            }
-        };
-    }
-    // Concluded.
-    let pl = plane_for(&state.plane);
-    if pl.is_final() {
-        // v62.0.0 (VD-step1c, F8) — "no hold" is not "concluded": a kept
-        // voice whose hold fix3 CLEARED (a lone occurrence-key statement once
-        // its owner binding landed) concluded nothing, so it is re-run like a
-        // held row when what it read changes (the binding withdrawn), and
-        // its door records the hold again. Concluded is the one verdict's
-        // (`verdict::row_state`). The re-bind plane keeps its stored state
-        // (the fold acts on it; KR-fix2 rev 5).
-        if state.plane != plane::REBIND
-            && !super::verdict::row_state(dir, row_id).await?.is_concluded()
-        {
-            return match reconclude(dir, &primary, &state).await {
-                Ok(StatementOutcome::Row { .. } | StatementOutcome::KeyPlane { .. }) => {
-                    Ok(Change::Concluded(touched_by(dir, &primary).await?))
-                }
-                Ok(StatementOutcome::Pending { .. }) => Ok(Change::StillHeld),
-                Ok(StatementOutcome::Voice { .. }) => Ok(Change::Unchanged),
-                // KR-fix20 — a refusal no later row changes, after which the
-                // door DROPPED the row (`put_admitted_row`'s `(Err, None)` arm),
-                // is reported as the held branch reports it. That arm drops
-                // only a row that WAS held, and this one has no hold, so the
-                // drop is read back, never assumed: the row is `Dropped` only
-                // when its fold state is gone. BELIEVED unreachable: this arm
-                // re-runs only a FINAL-plane kept voice, and a
-                // never-retracting refusal answers a withdrawal (the
-                // attestation plane, or an occurrence-family withdraws, which
-                // the door never keeps as a voice).
-                Err(e) => {
-                    if never_retracts(&e) && dir.fold_state(row_id).await?.is_none() {
-                        return Ok(Change::Dropped);
-                    }
-                    let mut reads = BTreeSet::new();
-                    reads.insert(Dep::Row(*row_id).read_key());
-                    record(
-                        dir,
-                        *row_id,
-                        &state.family,
-                        &state.tier,
-                        Some((reason::REFOLD_REFUSED.to_owned(), e.to_string())),
-                        reads,
-                    )
-                    .await?;
-                    Ok(Change::StillHeld)
-                }
-            };
-        }
-        return Ok(Change::Unchanged);
-    }
-    let ddir = dir.as_dyn_directory();
-    let (checked, att) = attempt(*row_id, None, pl.recheck(ddir, &primary)).await;
-    if let Some(out) = checked {
-        return match (out, att.held) {
-            (Ok(()), _) => {
-                record(dir, *row_id, &state.family, &state.tier, None, att.reads).await?;
-                Ok(Change::Unchanged)
-            }
-            (Err(e), Some((r, d))) => {
-                let d = if d.is_empty() { e.to_string() } else { d };
-                // The marker first (fix4: the reason alone; the row's reads,
-                // plane and slot stay): a crash between it and the final
-                // record leaves a row `refolding`, which the boot hook
-                // repairs.
-                dir.put_fold_reason(row_id, Some((reason::REFOLDING.to_owned(), d.clone())))
-                    .await?;
-                // What the projection touched, read before it leaves.
-                let touched = touched_by(dir, &primary).await?;
-                if let Err(e) = pl.unconclude(ddir, &primary).await {
-                    // fix4 — never strand: the prior state comes back.
-                    dir.put_fold_reason(row_id, prior_held(&state)).await?;
-                    return Err(e);
-                }
-                record(
-                    dir,
-                    *row_id,
-                    &state.family,
-                    &state.tier,
-                    Some((r, d)),
-                    att.reads,
-                )
-                .await?;
-                Ok(Change::Unconcluded(touched))
-            }
-            (Err(e), None) => {
-                // A refusal no gate marked: not a fold condition. The row
-                // keeps its conclusion (CC: never refused retroactively).
-                tracing::warn!(
-                    row_id = %row_id.hex(),
-                    error = %e,
-                    "fold re-check met an unmarked refusal; the row stays concluded"
-                );
-                Ok(Change::Unchanged)
-            }
-        };
-    }
-    // No dry re-check: take the slot out, then re-conclude every concluded
-    // row of it, this one included, each under its own arrival.
-    //
-    // fix4 — DECIDE FIRST. Every row of the slot must be re-admissible
-    // (its primary voice verifies under the key plane as it stands) before
-    // anything is taken out. A row that cannot be re-admitted now (its
-    // signer's key waits) leaves the whole slot exactly as it was.
-    let mut slot: BTreeSet<RowId> = dir.fold_slot_rows(&state.slot).await?.into_iter().collect();
-    slot.insert(*row_id);
-    let mut plan = Vec::new();
-    for id in &slot {
-        let (Some(st), Some(p)) = (dir.fold_state(id).await?, held_primary(dir, id).await?) else {
-            tracing::debug!(
-                row_id = %id.hex(),
-                "fold: a slot row cannot be re-admitted now; the slot is left as it was"
-            );
-            return Ok(Change::Unchanged);
-        };
-        plan.push((*id, st, p));
-    }
-    dir.put_fold_reason(row_id, Some((reason::REFOLDING.to_owned(), String::new())))
-        .await?;
-    let touched = touched_by(dir, &primary).await?;
-    if let Err(e) = pl.unconclude(ddir, &primary).await {
-        dir.put_fold_reason(row_id, prior_held(&state)).await?;
-        return Err(e);
-    }
-    for (id, st, p) in &plan {
-        match reconclude(dir, p, st).await {
-            Ok(_) => {}
-            Err(e) if id == row_id => {
-                record(
-                    dir,
-                    *id,
-                    &st.family,
-                    &st.tier,
-                    Some((reason::REFOLD_REFUSED.to_owned(), e.to_string())),
-                    [Dep::Row(*id).read_key()].into_iter().collect(),
-                )
-                .await?;
-            }
-            Err(e) => {
-                tracing::warn!(
-                    row_id = %id.hex(),
-                    error = %e,
-                    "fold: a slot sibling did not re-conclude"
-                );
-            }
-        }
-    }
-    // fix4 — never strand: a door that answered without recording (a
-    // `Voice`, say) leaves the marker; the prior state comes back.
-    let now = dir.fold_state(row_id).await?;
-    if now
-        .as_ref()
-        .and_then(|s| s.held.as_ref())
-        .is_some_and(|h| h.reason == reason::REFOLDING)
-    {
-        dir.put_fold_reason(row_id, prior_held(&state)).await?;
-    }
-    let held_now = dir.fold_held(row_id).await?.is_some();
-    Ok(if held_now && state.held.is_none() {
-        Change::Unconcluded(touched)
-    } else {
-        Change::Unchanged
-    })
-}
-
 /// The `(reason, detail)` a state had, to restore it.
 fn prior_held(state: &FoldState) -> Option<(String, String)> {
     state
@@ -2754,112 +2307,6 @@ where
     }
     let keys: Vec<String> = touched.iter().cloned().collect();
     Ok(dir.fold_dependents(&keys).await?.into_iter().collect())
-}
-
-/// The worklist: re-fold in row-id order, cascading each change.
-async fn run<F>(dir: &F, mut queue: BTreeSet<RowId>) -> Result<RefoldReport, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let mut report = RefoldReport::default();
-    while let Some(id) = queue.pop_first() {
-        if report.steps >= MAX_REFOLD_STEPS {
-            tracing::warn!(
-                remaining = queue.len() + 1,
-                "fold re-fold pass reached MAX_REFOLD_STEPS; the rest re-folds on the next touch"
-            );
-            break;
-        }
-        report.steps += 1;
-        match Box::pin(refold_row(dir, &id)).await? {
-            Change::Concluded(t) => {
-                report.concluded.push(id);
-                let mut next = dependents(dir, &t).await?;
-                next.remove(&id);
-                queue.extend(next);
-            }
-            Change::Unconcluded(t) => {
-                report.unconcluded.push(id);
-                let mut next = dependents(dir, &t).await?;
-                next.remove(&id);
-                queue.extend(next);
-            }
-            Change::StillHeld => report.still_held.push(id),
-            Change::Dropped => report.dropped.push(id),
-            Change::Unchanged => {}
-        }
-    }
-    Ok(report)
-}
-
-/// **The re-fold hook.** Re-fold every row whose fold read any of
-/// `touched`, then every row those changes touch, until nothing changes.
-///
-/// # Errors
-/// Storage failures.
-pub async fn refold_touched<F>(dir: &F, touched: BTreeSet<String>) -> Result<RefoldReport, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    refold_touched_excluding(dir, touched, &BTreeSet::new()).await
-}
-
-/// fix4 — [`refold_touched`], never re-folding the rows in `except` (the
-/// rows whose own arrival touched these keys: a row is never its own fold
-/// dependent).
-///
-/// # Errors
-/// Storage failures.
-pub async fn refold_touched_excluding<F>(
-    dir: &F,
-    touched: BTreeSet<String>,
-    except: &BTreeSet<RowId>,
-) -> Result<RefoldReport, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let mut queue = dependents(dir, &touched).await?;
-    queue.retain(|r| !except.contains(r));
-    if queue.is_empty() {
-        return Ok(RefoldReport::default());
-    }
-    run(dir, queue).await
-}
-
-/// Re-fold exactly `rows`, and cascade.
-///
-/// # Errors
-/// Storage failures.
-pub async fn refold_rows<F>(dir: &F, rows: BTreeSet<RowId>) -> Result<RefoldReport, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    run(dir, rows).await
-}
-
-/// Re-fold every held row: the repair sweep (a crash mid-refold, a rule
-/// change).
-///
-/// # Errors
-/// Storage failures.
-pub async fn refold_all<F>(dir: &F) -> Result<RefoldReport, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let mut rows = BTreeSet::new();
-    let mut after: Option<RowId> = None;
-    loop {
-        let page = dir.fold_held_page(after.as_ref(), MAX_HELD_PAGE).await?;
-        let Some(last) = page.last().map(|h| h.row_id) else {
-            break;
-        };
-        rows.extend(page.iter().map(|h| h.row_id));
-        if page.len() < MAX_HELD_PAGE as usize {
-            break;
-        }
-        after = Some(last);
-    }
-    run(dir, rows).await
 }
 
 // ─────────────────────────────────────────────────────────────────────────

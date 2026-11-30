@@ -887,7 +887,6 @@ where
     F: crate::federation::FederationDirectory + ?Sized,
 {
     match held {
-        Some(st) if super::serve::servable_to(dir, &st, None).await? => Ok(Some(st)),
         _ => Ok(None),
     }
 }

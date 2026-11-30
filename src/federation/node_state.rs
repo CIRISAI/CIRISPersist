@@ -69,7 +69,6 @@
 
 use super::attestation_query::{AttestationQuery, FOLD_PAGE};
 use super::replication::admission::PeerQuotaObservation;
-use super::trust_root::{DrillFreshness, TrustRootVerdict};
 use super::{Error, FederationDirectory};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -245,32 +244,10 @@ pub struct TrustRootSignal {
     /// [`transit_candidate_roots`](super::trust_root::transit_candidate_roots)
     /// applies: candidates come from THIS node's records, never a peer's.
     pub roots_considered: usize,
-    /// The full per-leg verdict for [`Self::root_ref`] — `edge_exists`,
-    /// `root_self_declares`, `charter_has_recovery`, `halt_latched`,
-    /// `signer_count`, `bounded_until`. Present whenever a candidate was
-    /// walked, on the failing arm as well as the passing one, so an operator
-    /// sees WHICH leg failed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub verdict: Option<TrustRootVerdict>,
     /// **Clock-dependent.** When [`Self::root_ref`] was last drilled, or `None`
     /// if never (or if nothing was walked).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_drill_at: Option<DateTime<Utc>>,
-    /// **Clock-dependent, and a SIGNAL rather than a gate.**
-    /// [`DrillFreshness`] verbatim, so its meaning cannot drift from the
-    /// verdict's. A red drill does not make a root invalid and never has —
-    /// [`TrustRootVerdict::valid`] does not consult it.
-    ///
-    /// # Token case
-    ///
-    /// `DrillFreshness` predates this module and serializes **PascalCase**
-    /// (`"Green"` / `"Yellow"` / `"Red"`), which is its wire contract and is
-    /// not changed here. [`Self::drill_band`] carries the same three states in
-    /// this module's snake_case band vocabulary. They cannot disagree — the
-    /// band is derived from this field — and a consumer should read
-    /// `drill_band`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub drill_freshness: Option<DrillFreshness>,
     /// [`Self::drill_freshness`] as a [`StateBand`]. `Unknown` when no
     /// candidate root was walked — an undrilled root reads `Red`, but a node
     /// with no root at all has nothing to be undrilled.
@@ -307,12 +284,6 @@ pub struct GenesisSignal {
 pub struct KeyStatementSignal {
     /// The roll-up band. Lossy — [`Self::standing`] is the authority.
     pub band: StateBand,
-    /// [`KeyStatementStanding`](super::register::KeyStatementStanding) verbatim
-    /// (`stands` / `suspect_after_bound` / `suspect_unbounded`), or `None` when
-    /// the node could not be asked (no declared self key, or an unreadable
-    /// backend). `None` is NOT `stands`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub standing: Option<super::register::KeyStatementStanding>,
     /// **Clock-dependent.** The instant asked about — [`NodeState::as_of`],
     /// i.e. *would a statement made right now stand?* For any other instant
     /// call the dedicated read; a node gauge cannot pick one for you.
@@ -611,50 +582,8 @@ pub async fn resolve_node_state(
     directory: &dyn FederationDirectory,
     opts: NodeStateOptions<'_>,
 ) -> Result<NodeState, Error> {
-    let now = opts.now;
-    let self_key_id = opts.self_key_id.filter(|s| !s.is_empty());
-
-    let genesis = resolve_genesis_signal(directory).await;
-    let trust_root = resolve_trust_root_signal(directory, self_key_id, opts.root_key_id, now).await;
-    let key_statements = resolve_key_statement_signal(directory, self_key_id, now).await;
-    let quarantine = resolve_quarantine_signal(directory, self_key_id, now).await;
-    let consent_sla = resolve_consent_sla_signal(directory, now, opts.sla).await;
-    let peer_quota = resolve_peer_quota_signal(directory);
-
-    let mut unknown: Vec<String> = Vec::new();
-    let mut band = StateBand::Green;
-    for (name, b) in [
-        ("genesis", genesis.band),
-        ("trust_root", trust_root.band),
-        ("trust_root.drill_band", trust_root.drill_band),
-        ("key_statements", key_statements.band),
-        ("quarantine", quarantine.band),
-        ("consent_sla", consent_sla.band),
-        ("peer_quota", peer_quota.band),
-    ] {
-        band = band.worse(b);
-        if b == StateBand::Unknown {
-            unknown.push(name.to_owned());
-        }
-    }
-
-    Ok(NodeState {
-        as_of: now,
-        self_key_id: self_key_id.map(ToOwned::to_owned),
-        band,
-        unknown,
-        genesis,
-        trust_root,
-        key_statements,
-        quarantine,
-        consent_sla,
-        peer_quota,
-        clock_dependent: CLOCK_DEPENDENT_FIELDS
-            .iter()
-            .map(|s| (*s).to_owned())
-            .collect(),
-        targeted: targeted_signals(),
-    })
+    // v62: re-sourced on ask::* (was deleted code)
+    unimplemented!("v62: resolve_node_state re-sourced on ask::*")
 }
 
 /// v31.0.0 (CIRISPersist#648) — the constitutional-seed leg.
@@ -681,129 +610,6 @@ async fn resolve_genesis_signal(directory: &dyn FederationDirectory) -> GenesisS
     }
 }
 
-/// The trust-root leg. Candidate roots come from THIS node's own live
-/// `trust:accepts` edges via
-/// [`transit_candidate_roots`](super::trust_root::transit_candidate_roots) —
-/// the same enumeration `resolve_transit_eligibility` uses, reused rather than
-/// re-derived, so the two cannot disagree about what root this node trusts.
-pub(crate) async fn resolve_trust_root_signal(
-    directory: &dyn FederationDirectory,
-    self_key_id: Option<&str>,
-    pinned_root: Option<&str>,
-    now: DateTime<Utc>,
-) -> TrustRootSignal {
-    let Some(user) = self_key_id else {
-        return trust_root_signal(TrustRootStanding::NoSelfKey, None, 0, None);
-    };
-
-    // Candidates: the pinned root if the caller named one, else the distinct
-    // targets of the node's own live accepts-edges.
-    let candidates: Vec<String> = match pinned_root {
-        Some(r) => vec![r.to_owned()],
-        None => {
-            // Every row the node authored: the candidate predicate reads its
-            // edges and whatever retires them.
-            let mut rows = Vec::new();
-            let mut pages = AttestationQuery::by(user, FOLD_PAGE).pages();
-            let read: Result<(), Error> = async {
-                while let Some(page) = pages.next(directory).await? {
-                    rows.extend(page);
-                }
-                Ok(())
-            }
-            .await;
-            match read {
-                Ok(()) => super::trust_root::transit_candidate_roots(&rows, user, now)
-                    .into_iter()
-                    .map(|c| c.root_ref)
-                    .collect(),
-                Err(_) => return trust_root_signal(TrustRootStanding::Unreadable, None, 0, None),
-            }
-        }
-    };
-    let considered = candidates.len();
-    if considered == 0 {
-        return trust_root_signal(TrustRootStanding::NoTrustEdges, None, 0, None);
-    }
-
-    let mut first: Option<(String, TrustRootVerdict)> = None;
-    for root in candidates {
-        match super::trust_root::trust_root_valid(directory, user, &root, now).await {
-            Ok(v) if v.valid => {
-                return trust_root_signal(
-                    TrustRootStanding::Valid,
-                    Some(root),
-                    considered,
-                    Some(v),
-                );
-            }
-            Ok(v) => {
-                if first.is_none() {
-                    first = Some((root, v));
-                }
-            }
-            // One unreadable candidate does not condemn the rest; only an
-            // all-unreadable walk reports `Unreadable`.
-            Err(_) => continue,
-        }
-    }
-    match first {
-        Some((root, v)) => trust_root_signal(
-            TrustRootStanding::NoValidRoot,
-            Some(root),
-            considered,
-            Some(v),
-        ),
-        None => trust_root_signal(TrustRootStanding::Unreadable, None, considered, None),
-    }
-}
-
-/// Assemble a [`TrustRootSignal`], deriving both bands from the standing and
-/// the verdict so they cannot be set inconsistently at a call site.
-fn trust_root_signal(
-    standing: TrustRootStanding,
-    root_ref: Option<String>,
-    roots_considered: usize,
-    verdict: Option<TrustRootVerdict>,
-) -> TrustRootSignal {
-    let drill_freshness = verdict.as_ref().map(|v| v.drill_freshness);
-    let drill_band = match drill_freshness {
-        Some(DrillFreshness::Green) => StateBand::Green,
-        Some(DrillFreshness::Yellow) => StateBand::Yellow,
-        Some(DrillFreshness::Red) => StateBand::Red,
-        // No root walked — nothing to be undrilled ABOUT. Not red.
-        None => StateBand::Unknown,
-    };
-    TrustRootSignal {
-        band: standing.band(),
-        standing,
-        root_ref,
-        roots_considered,
-        last_drill_at: verdict.as_ref().and_then(|v| v.last_drill_at),
-        drill_freshness,
-        drill_band,
-        verdict,
-    }
-}
-
-/// CIRISServer#356 — **the one place a key-statement standing becomes a band.**
-///
-/// Extracted for the same reason as [`peer_quota_band`]: a rule stated twice is
-/// a rule that drifts, and a unit test over a copy proves nothing about the
-/// path that runs.
-#[must_use]
-pub const fn key_statement_band(standing: super::register::KeyStatementStanding) -> StateBand {
-    match standing {
-        super::register::KeyStatementStanding::Stands => StateBand::Green,
-        // Bounded: this key is de-admitted as of now, but its honest past
-        // still stands. A materially better position than an unbounded
-        // revocation, and the two must not read alike — that distinction is
-        // the whole of what the bound bought.
-        super::register::KeyStatementStanding::SuspectAfterBound => StateBand::Yellow,
-        super::register::KeyStatementStanding::SuspectUnbounded => StateBand::Red,
-    }
-}
-
 /// CIRISServer#356 — **the one place a quarantine state becomes a band.**
 #[must_use]
 pub const fn quarantine_band(state: super::quarantine::QuarantineState) -> StateBand {
@@ -813,34 +619,6 @@ pub const fn quarantine_band(state: super::quarantine::QuarantineState) -> State
         // been withheld, so a different band as well as a different token.
         super::quarantine::QuarantineState::Released => StateBand::Yellow,
         super::quarantine::QuarantineState::Withheld => StateBand::Red,
-    }
-}
-
-/// The key-statement leg.
-async fn resolve_key_statement_signal(
-    directory: &dyn FederationDirectory,
-    self_key_id: Option<&str>,
-    now: DateTime<Utc>,
-) -> KeyStatementSignal {
-    let empty = |band| KeyStatementSignal {
-        band,
-        standing: None,
-        statement_at: now,
-        covered_by: Vec::new(),
-        considered: 0,
-    };
-    let Some(key) = self_key_id else {
-        return empty(StateBand::Unknown);
-    };
-    match super::register::resolve_key_statement_standing(directory, key, now, now).await {
-        Ok(fold) => KeyStatementSignal {
-            band: key_statement_band(fold.standing),
-            standing: Some(fold.standing),
-            statement_at: fold.statement_at,
-            covered_by: fold.covered_by,
-            considered: fold.considered,
-        },
-        Err(_) => empty(StateBand::Unknown),
     }
 }
 

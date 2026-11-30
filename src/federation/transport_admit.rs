@@ -138,13 +138,6 @@ pub(crate) trait TransportStore: FederationDirectory + Sized {
     /// row and on one advances only `last_seen_at` (#515, #541).
     async fn store_planned_destination(&self, planned: PlannedDestination<'_>)
         -> Result<(), Error>;
-
-    /// Read the held row, apply [`held_destination_verdict`], write the
-    /// signed row at a fresh serve position when it says so, then index it.
-    async fn store_planned_signed_destination(
-        &self,
-        planned: PlannedSignedDestination<'_>,
-    ) -> Result<Outcome, Error>;
 }
 
 fn stored_epoch(epoch: u64) -> Result<i64, Error> {
@@ -163,56 +156,6 @@ pub(crate) async fn put_transport_destination_planned<D: TransportStore>(
     dir.store_planned_destination(PlannedDestination {
         destination,
         epoch_i64,
-    })
-    .await
-}
-
-/// The door: every backend's `put_signed_transport_destination`.
-pub(crate) async fn put_signed_transport_destination_planned<D: TransportStore>(
-    dir: &D,
-    signed: &SignedTransportDestination,
-) -> Result<Outcome, Error> {
-    // v52.0.0 (CIRISPersist#672) — a re-offer of a held record settles here,
-    // before any verification.
-    if super::replication_policy::settle_if_held(
-        dir,
-        super::replication_policy::EnvelopeKind::TransportDestination,
-        signed,
-    )
-    .await?
-    {
-        return Ok(Outcome::Unchanged);
-    }
-    // v62.0.0 (JSON-cut slice A) — after the held settle (I235), the
-    // earlier-form refusal.
-    super::edition2::door::refuse_earlier_form("transport_destination")?;
-    // #443 — the admission gate BEFORE any write: hybrid 1-of-1 over
-    // JCS(signed_envelope) against the pinned key of attesting_key_id, typed
-    // projection ≡ envelope, signer_acts_for.
-    super::admission::verify_signed_transport_destination(dir, signed).await?;
-    // v62.0.0 (C5-fix1; ceremony gap 1): the earlier serve-rotation rule
-    // (a seated serve node's bundle-pinned transit pair rotates by holder
-    // quorum) is deleted with the baked v4 bundle it read. A seat's transit
-    // key is the ingested bundle/2 binding or an edition-2 counted re-bind
-    // (`edition2::transport_rebind`), never this earlier-form row.
-    let d = &signed.transport_destination;
-    let envelope_json = serde_json::to_string(&signed.signed_envelope)
-        .map_err(|e| Error::Backend(format!("signed_envelope: {e}")))?;
-    let signature_json = serde_json::to_string(&signed.signature)
-        .map_err(|e| Error::Backend(format!("signature: {e}")))?;
-    let epoch_i64 = stored_epoch(d.epoch)?;
-    // v21.1.0 (CIRISPersist#507b) — the stored row is byte-identical to
-    // `signed`, so `signed` IS the value the signed read re-serializes.
-    let wire_index_key = super::wire_index::record_key(&[
-        ("occurrence_key_id", &d.occurrence_key_id),
-        ("transport_kind", &d.transport_kind),
-    ]);
-    dir.store_planned_signed_destination(PlannedSignedDestination {
-        signed,
-        envelope_json,
-        signature_json,
-        epoch_i64,
-        wire_index_key,
     })
     .await
 }

@@ -40,41 +40,6 @@ where
     D: FederationDirectory + ?Sized,
 {
     let mut out = dir.active_identities_for_occurrence(k).await?;
-    match super::admission::owner_of_unmarked(dir, k).await {
-        Ok(Some(owner)) => {
-            // PR #889 review (P1) — a REVOKED occurrence does not get its
-            // owner back through the owner binding. An occurrence
-            // revocation is the owner's signed "k no longer acts for me"; a
-            // live `delegates_to(owner → k)` beside it is the lost device's
-            // shape, not a second vote. `k` bound to `owner` at some time and
-            // not active now ⇒ the owner is not k's principal. A node the
-            // owner never bound as an occurrence (KEM-less) keeps its owner:
-            // ownership is then the only fact, and it is a live one.
-            //
-            // v59.1.1 — the clause asks for the REVOCATION, not for a row.
-            // A held `{identity: owner, occurrence: k}` row the occurrence
-            // never agreed to (#932 H1: the owner's login-ceremony row,
-            // replicated, signed by the identity alone) resolves nothing in
-            // `active_identities_for_occurrence` — it is no evidence either
-            // way, not a revocation. Testing "a row exists" dropped the owner
-            // of every such node, and a pair-room invitation addressed to it
-            // was NotInAudience on the creator. Only an effective revocation
-            // naming `(owner, k)` stops the owner binding from lifting `k`; an
-            // occurrence re-established after it (agreed, asserted later) is
-            // already in `out` through the active fold.
-            let now = crate::host::clock::now();
-            let revoked = dir
-                .list_identity_occurrence_revocations_for(&owner)
-                .await?
-                .iter()
-                .any(|r| r.occurrence_key_id == k && r.effective_at <= now);
-            if !revoked {
-                out.push(owner);
-            }
-        }
-        Ok(None) | Err(Error::AmbiguousNodeOwner { .. }) => {}
-        Err(e) => return Err(e),
-    }
     if let Some(rec) = dir.lookup_public_key(k).await? {
         if super::types::identity_type::set_contains(
             &rec.identity_type,

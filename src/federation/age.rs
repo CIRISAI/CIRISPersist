@@ -282,53 +282,6 @@ fn same_instant_tie_replaces(
     candidate.attestation_id < current.attestation_id
 }
 
-/// v62.0.0 (K2-fix20; CC 5.4.6 as ruled for rc22, CC 3.4.13 Q5) — **may the
-/// producing node publish a federation-scope `rendezvous:route` for
-/// `key`?** The route's own key is a fresh per-period rendezvous key,
-/// unlinkable to its person by design (CC 3.1.4), so no receiver can check
-/// this and none needs to: publishing is the producing node's own present
-/// act, judged against the rows it holds at publish time. It MUST NOT
-/// publish one for a person a held row places in a minor band. `key` is the
-/// person, a key that acts for them, or their node: the person is `key`,
-/// its active identity, and (for a node) its RAW owner seat
-/// (`kernel_owner_selves`, not `owner_of`, which already drops a minor
-/// owner). Each is read with [`age_band_held`] (class 2: the held rows, no
-/// instant, no expiry). A person with no age row may publish.
-///
-/// AUTHORING SIDE ONLY. There is no receive-side gate, and persist has no
-/// local authoring door for route rows: the host (Edge) MUST call this
-/// before it publishes (Engine `may_publish_federation_rendezvous`, PyO3
-/// `may_publish_federation_rendezvous`, capsule
-/// `DirectoryOp::MayPublishFederationRendezvous`).
-///
-/// # Errors
-/// [`Error::WriteScopeRefused`]`(`[`crate::scope::ScopeRefusalReason::MinorRendezvousAtFederation`]`)`
-/// (`scope_minor_rendezvous_at_federation`); directory reads.
-pub async fn may_publish_federation_rendezvous(
-    directory: &dyn FederationDirectory,
-    key: &str,
-) -> Result<(), Error> {
-    let mut persons: std::collections::BTreeSet<String> =
-        std::collections::BTreeSet::from([key.to_owned()]);
-    persons.insert(directory.active_identity_for_occurrence(key).await?);
-    persons.extend(
-        super::admission::kernel_owner_selves(
-            directory,
-            key,
-            crate::kernel::owner::Cosign::Required,
-        )
-        .await?,
-    );
-    for p in &persons {
-        if age_band_held(directory, p).await? == AgeBand::Minor {
-            return Err(Error::WriteScopeRefused(
-                crate::scope::ScopeRefusalReason::MinorRendezvousAtFederation,
-            ));
-        }
-    }
-    Ok(())
-}
-
 /// v62.0.0 (K2-fix17; CC 5.4.6, CC 3.2 l.961, CC 3.4.13 Q5) — **the
 /// HELD-ROW band**, for a STANDING PROTECTION keyed to a minor band (class 2
 /// of the three, K2-fix17.md): judged against the rows HELD NOW, for as long

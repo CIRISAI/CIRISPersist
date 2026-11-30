@@ -788,63 +788,6 @@ pub fn draft_from_envelope(
     )
 }
 
-/// v62.0.0 (SL-fix3c; CC 4.4.3.12) — **[`draft_from_envelope`] against the
-/// directory**: a floor family's act (a quarantine marker, a slashing verdict,
-/// a takedown notice) is drafted COUNTED (no `author`: the seat's voice, to
-/// be countersigned) exactly when [`floor_counted`] finds the one-seat
-/// affiliation it is taken in at the draft's own instant, and AUTHORED
-/// otherwise. Every other family is [`draft_from_envelope`]'s.
-///
-/// # Errors
-/// As [`draft_from_envelope`]; directory reads.
-#[allow(clippy::too_many_arguments)]
-pub async fn draft_from_envelope_in<F>(
-    dir: &F,
-    kid: &Digest32,
-    iss: &str,
-    sub: &str,
-    row_type: &str,
-    envelope: &serde_json::Value,
-    asserted_at_ms: u64,
-    target: Option<(&Digest32, &str)>,
-) -> Result<Draft, Error>
-where
-    F: crate::federation::FederationDirectory + ?Sized,
-{
-    let family = family_for(row_type, target.map(|(_, f)| f), envelope, None)?;
-    // v62.0.0 (PIN-fix9c; the Constitution's ruling of 2026-11-21, CC 2.4.1)
-    // — only a retraction skips the floor reading: a `supersedes` of a floor
-    // act IS the act again, drafted counted exactly when the act would be.
-    let counted = if carries_no_dimension(row_type) {
-        None
-    } else {
-        floor_counted(dir, &family, envelope, iss, asserted_at_ms).await?
-    };
-    let (family, payload) = draft_payload_as(
-        row_type,
-        envelope,
-        asserted_at_ms,
-        iss,
-        target,
-        counted.map(|c| !c),
-    )?;
-    // v62.0.0 (HEAD-1; CC 2.4.1.1, "an act names its head") — the head the
-    // drafted act is at, resolved against this directory before the first
-    // voice signs (`head_rule::state_head`); a head the envelope names is
-    // kept. The undirected [`draft_from_envelope`] resolves none.
-    let payload = super::head_rule::state_head(dir, row_type, &family, iss, payload).await?;
-    // v62.0.0 (HEAD-3) — a drafted `withdraws` names the head it acts from,
-    // read from its target (`head_rule::state_end_head`); the root's counted
-    // withdrawal already names its bundle and keeps it.
-    let payload = match target {
-        Some((t, _)) if row_type == crate::federation::types::attestation_type::WITHDRAWS => {
-            super::head_rule::state_end_head(dir, &super::names::RowId(*t), None, payload).await?
-        }
-        _ => payload,
-    };
-    draft_row(kid, iss, sub, row_type, &family, &payload).map_err(|e| produce_error("draft", e))
-}
-
 /// v62.0.0 (HEAD-3; CC 2.4.1.1) — [`draft_from_envelope`] naming `head` in
 /// `refs.head` (joined, never replacing one the envelope names): for a sync
 /// drafter that already knows the head it acts from (an end whose record is
@@ -867,65 +810,6 @@ pub fn draft_from_envelope_naming_head(
         draft_payload_as(row_type, envelope, asserted_at_ms, iss, target, None)?;
     let payload = super::head_rule::with_head(payload, head)?;
     draft_row(kid, iss, sub, row_type, &family, &payload).map_err(|e| produce_error("draft", e))
-}
-
-/// v62.0.0 (SL-fix3c; CC 4.4.3.12) — **is a floor family's act COUNTED
-/// here?** `Some(true)` when `affiliation_config::floor_affiliation` finds the
-/// one-seat affiliation the act named by `envelope` (its `community_id`, or a
-/// takedown's `content_sha256` and `claimant_key_id`) is taken in, by `iss`,
-/// at `asserted_at_ms`; `Some(false)` for a floor family it does not;
-/// `None` for any other family (its cell is the vendored one). The same
-/// function the door's authorship context and the countersign gates ask.
-///
-/// # Errors
-/// Directory reads.
-pub async fn floor_counted<F>(
-    dir: &F,
-    family: &str,
-    envelope: &serde_json::Value,
-    iss: &str,
-    asserted_at_ms: u64,
-) -> Result<Option<bool>, Error>
-where
-    F: crate::federation::FederationDirectory + ?Sized,
-{
-    use crate::federation::affiliation_config::{floor_affiliation, FloorAct};
-    if !super::typed::is_floor_family(family) {
-        return Ok(None);
-    }
-    let text = |k: &str| {
-        envelope
-            .get(k)
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-    };
-    let at = i64::try_from(asserted_at_ms)
-        .ok()
-        .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
-        .unwrap_or_else(crate::host::clock::now);
-    let (act, actor) =
-        if family == ciris_verify_core::namespace_match::family_id(super::typed::TAKEDOWN_PREFIX) {
-            let claimant = match text("claimant_key_id") {
-                "" => iss,
-                c => c,
-            };
-            (
-                FloorAct::Takedown {
-                    content_sha256: text("content_sha256"),
-                },
-                claimant,
-            )
-        } else {
-            (
-                FloorAct::Slash {
-                    community_id: text(crate::federation::quarantine::field::COMMUNITY_ID),
-                },
-                iss,
-            )
-        };
-    Ok(Some(
-        floor_affiliation(dir, act, actor, at).await?.is_some(),
-    ))
 }
 
 /// v62.0.0 (KR-fix6; CC 2.6.1.3 "a member that names a row stands in `refs`")

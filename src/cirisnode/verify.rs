@@ -47,9 +47,7 @@
 
 use serde::Serialize;
 
-use crate::federation::edition2::composite_verify::{
-    now_ms, verify_composite_via_directory, CompositeVerifyError,
-};
+use crate::federation::edition2::composite_verify::{now_ms, CompositeVerifyError};
 use crate::federation::FederationDirectory;
 use crate::verify::canonical::canonicalize_envelope_for_signing;
 
@@ -77,68 +75,6 @@ fn refusal(e: CompositeVerifyError) -> Error {
         CompositeVerifyError::Directory(inner) => Error::Backend(format!("key read: {inner}")),
         other => Error::Signature(format!("{other}")),
     }
-}
-
-/// Verify a federation-consensus envelope's ONE composite signature under
-/// the LIVE edition-2 key of `signer_identity_ref` (v62.0.0, F0-cp5).
-///
-/// Caller passes:
-/// - `dir`: the directory the signer's key plane is read from;
-/// - `envelope`: the typed envelope (Serialize impl), whose `signature`
-///   field is stripped before canonicalising;
-/// - `sig`: the envelope's [`CompositeSignature`];
-/// - `signer_identity_ref`: the signer field (e.g. `attested_by`).
-///
-/// # Errors
-/// [`Error::Signature`] led by the refusal's token
-/// (`verify_not_identity_ref`, `verify_unknown_key`,
-/// `verify_component_signature`, …); [`Error::Backend`] for a failed read.
-pub async fn verify_envelope_signed<T, F>(
-    dir: &F,
-    envelope: &T,
-    sig: &CompositeSignature,
-    signer_identity_ref: &str,
-) -> Result<(), Error>
-where
-    T: Serialize,
-    F: FederationDirectory + ?Sized,
-{
-    let raw = base64::Engine::decode(
-        &base64::engine::general_purpose::STANDARD,
-        sig.composite.trim(),
-    )
-    .map_err(|e| Error::Signature(format!("signature.composite is not base64: {e}")))?;
-    let canonical = canonical_bytes_for_envelope(envelope)?;
-    verify_composite_via_directory(dir, &canonical, signer_identity_ref, &raw, now_ms())
-        .await
-        .map_err(refusal)?;
-    Ok(())
-}
-
-/// Verify a [`DeliveryAttestation`]'s ONE composite over
-/// [`DeliveryAttestation::canonical_bytes`] under `peer_key_id`'s LIVE
-/// edition-2 key. Both backends' `put_delivery_attestation` call this, so
-/// the accepted set cannot depend on the backend. Returns the composite's
-/// raw bytes (what the row stores).
-///
-/// # Errors
-/// As [`verify_envelope_signed`]; [`Error::InvalidArgument`] for a
-/// signature that is not base64.
-pub async fn verify_delivery_attestation<F>(
-    dir: &F,
-    attestation: &DeliveryAttestation,
-) -> Result<Vec<u8>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let sig = attestation.signature_composite_bytes()?;
-    let canonical = attestation
-        .canonical_bytes()
-        .map_err(|e| Error::Signature(format!("canonical_bytes: {e}")))?;
-    verify_composite_via_directory(dir, &canonical, &attestation.peer_key_id, &sig, now_ms())
-        .await
-        .map_err(refusal)?;
-    Ok(sig)
 }
 
 // v62.0.0 (F0-cp5) — the earlier pubkey-literal tests (round trip,

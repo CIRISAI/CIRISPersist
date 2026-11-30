@@ -169,16 +169,6 @@ pub(crate) struct PlannedAggregation<'a> {
 /// The `Backend` doors' executor. Storage only.
 #[async_trait::async_trait]
 pub(crate) trait BackendStore: AttestationStore {
-    /// In ONE transaction: collect the scope's traces, tombstone their
-    /// pre-v57 detections, store the plan's new `withdraws` and erase its
-    /// cited rows, delete the LLM calls and the trace events (the scope's
-    /// federation rows, or the orphaned thought signatures), then write
-    /// [`PlannedTraceErasure::audit_event`] when it is `Some`, and commit.
-    async fn store_planned_trace_erasure(
-        &self,
-        planned: &PlannedTraceErasure,
-    ) -> Result<ErasedTraces, Error>;
-
     /// In ONE transaction: insert the manifest (idempotent on
     /// `(content_id, corpus_kind)`), upsert its symbols, and insert the
     /// aggregation row when there is one (idempotent on its id).
@@ -186,80 +176,6 @@ pub(crate) trait BackendStore: AttestationStore {
         &self,
         planned: PlannedFountainContent<'_>,
     ) -> Result<(), Error>;
-}
-
-/// The plan both erasure doors share: the attester gate (a node that cannot
-/// attest its audit row erases nothing, CIRISPersist#988) and the
-/// row-backed detections the erasure reaches (#1094 item 2). (v62.0.0: the
-/// pre-v57 detection rehome it ran first is deleted; a V300 store holds no
-/// earlier row.)
-async fn plan_trace_erasure<D: BackendStore>(
-    dir: &D,
-    agent_id_hash: &str,
-    scope: TraceErasureScope,
-    received_at: DateTime<Utc>,
-) -> Result<PlannedTraceErasure, Error> {
-    let attester = attestation_admit::hard_case_attester(dir)
-        .await
-        .map_err(Error::from_hard_case_attester)?;
-    let key = match &scope {
-        TraceErasureScope::OneKey {
-            signature_key_id, ..
-        } => Some(signature_key_id.as_str()),
-        TraceErasureScope::Full => None,
-    };
-    let plan = subject_erasure::plan_store_erasure(dir, agent_id_hash, key, received_at)
-        .await
-        .map_err(|e| Error::Backend(format!("erasure plan: {e}")))?;
-    Ok(PlannedTraceErasure {
-        agent_id_hash: agent_id_hash.to_owned(),
-        scope,
-        attester,
-        plan,
-        received_at,
-    })
-}
-
-/// The door: every backend's `delete_traces_for_agent`.
-pub(crate) async fn delete_traces_for_agent_planned<D: BackendStore>(
-    dir: &D,
-    agent_id_hash: &str,
-    signature_key_id: &str,
-    include_federation_key: bool,
-) -> Result<DeleteSummary, Error> {
-    let scope = TraceErasureScope::OneKey {
-        signature_key_id: signature_key_id.to_owned(),
-        include_federation_key,
-    };
-    let planned = plan_trace_erasure(dir, agent_id_hash, scope, crate::host::clock::now()).await?;
-    let erased = dir.store_planned_trace_erasure(&planned).await?;
-    Ok(DeleteSummary {
-        trace_events_deleted: erased.trace_events,
-        trace_llm_calls_deleted: erased.trace_llm_calls,
-        federation_keys_deleted: erased.federation_keys,
-        federation_attestations_deleted: erased.federation_attestations,
-        federation_revocations_deleted: erased.federation_revocations,
-        detection_rows_refused: planned.plan.refused,
-        deleted_at: crate::host::clock::now(),
-    })
-}
-
-/// The door: every backend's `delete_traces_for_agent_id_hash`.
-pub(crate) async fn delete_traces_for_agent_id_hash_planned<D: BackendStore>(
-    dir: &D,
-    agent_id_hash: &str,
-) -> Result<ErasureSummary, Error> {
-    let erased_at = crate::host::clock::now();
-    let planned =
-        plan_trace_erasure(dir, agent_id_hash, TraceErasureScope::Full, erased_at).await?;
-    let erased = dir.store_planned_trace_erasure(&planned).await?;
-    Ok(ErasureSummary {
-        trace_events: erased.trace_events,
-        trace_llm_calls: erased.trace_llm_calls,
-        detection_events_tombstoned: erased.detection_rows_erased,
-        detection_rows_refused: planned.plan.refused,
-        erased_at,
-    })
 }
 
 /// The manifest's columns as stored: the admission gate (AV-9,

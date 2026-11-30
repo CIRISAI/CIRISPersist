@@ -134,7 +134,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 207 delegations, generated. Every one: fault first, then delegate.
+// 200 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -1587,43 +1587,11 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.purge_trace_row_counts(trace_ids).await
     }
-    async fn put_attestation_with_origin(
-        &self,
-        attestation: SignedAttestation,
-        origin: replication::admission::WriteOrigin,
-    ) -> Result<AttestationOutcome, Error> {
-        if let Some(e) = self.faulted("put_attestation_with_origin") {
-            return Err(e);
-        }
-        self.inner
-            .put_attestation_with_origin(attestation, origin)
-            .await
-    }
     async fn put_community(&self, community: SignedCommunity) -> Result<(), Error> {
         if let Some(e) = self.faulted("put_community") {
             return Err(e);
         }
         self.inner.put_community(community).await
-    }
-    async fn put_community_membership_revocation(
-        &self,
-        revocation: SignedCommunityMembershipRevocation,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("put_community_membership_revocation") {
-            return Err(e);
-        }
-        self.inner
-            .put_community_membership_revocation(revocation)
-            .await
-    }
-    async fn put_community_membership_widening(
-        &self,
-        widening: SignedCommunityMembershipWidening,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("put_community_membership_widening") {
-            return Err(e);
-        }
-        self.inner.put_community_membership_widening(widening).await
     }
     async fn put_delivery_receipt_edition2(
         &self,
@@ -1756,12 +1724,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .put_identity_occurrence_revocation_edition2(revocation, door)
             .await
-    }
-    async fn put_location_proof(&self, proof: SignedLocationProof) -> Result<(), Error> {
-        if let Some(e) = self.faulted("put_location_proof") {
-            return Err(e);
-        }
-        self.inner.put_location_proof(proof).await
     }
     async fn put_public_key(&self, record: SignedKeyRecord) -> Result<(), Error> {
         if let Some(e) = self.faulted("put_public_key") {
@@ -1975,16 +1937,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             .set_active_halt(family_key_id, active_halt_id, latch_json)
             .await
     }
-    async fn set_consent_role(
-        &self,
-        key_id: &str,
-        consent_role: Option<&str>,
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("set_consent_role") {
-            return Err(e);
-        }
-        self.inner.set_consent_role(key_id, consent_role).await
-    }
     async fn settle_cosign_receipt(
         &self,
         quorum_key: &str,
@@ -2048,19 +2000,6 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.store_rebound_key_record(record).await
     }
-    async fn supersede_group_row(
-        &self,
-        cohort: cohort::Cohort,
-        new_snapshot: serde_json::Value,
-        authorization: Option<serde_json::Value>,
-    ) -> Result<u32, Error> {
-        if let Some(e) = self.faulted("supersede_group_row") {
-            return Err(e);
-        }
-        self.inner
-            .supersede_group_row(cohort, new_snapshot, authorization)
-            .await
-    }
     #[cfg(test)]
     async fn test_seam_put_identity_occurrence(
         &self,
@@ -2081,9 +2020,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.trust_direction_held_among(attestation_ids).await
-    }
-    fn trust_root_standing_cache(&self) -> Option<&canonical_community::StandingCache> {
-        self.inner.trust_root_standing_cache()
     }
     async fn unconclude_attestation(&self, attestation_id: &str) -> Result<bool, Error> {
         if let Some(e) = self.faulted("unconclude_attestation") {

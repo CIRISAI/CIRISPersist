@@ -95,35 +95,6 @@ pub(crate) trait ReadPlanStore: FederationDirectory + Sized {
         limit: i64,
     ) -> Result<QueryRows, Error>;
 
-    /// One page of the rows naming `subject_key_id` under exactly
-    /// `dimension` (#1225): the V106 `attestation_subjects_seek` seek,
-    /// federation tier, served as `list_attestations_since` serves (no
-    /// unregistered type under enforcement, no tombstoned row the tombstone
-    /// is not void for), after `cursor`, newest first, at most `fetch` rows.
-    async fn read_naming_page(
-        &self,
-        subject_key_id: &str,
-        dimension: &str,
-        cursor: Option<&AttestationCursor>,
-        fetch: i64,
-    ) -> Result<QueryRows, Error>;
-
-    /// v61.1.0 (#1190, #1163) — one page of the attestation serve stream
-    /// that `narrowing` selects: federation tier, served as
-    /// `list_attestations_since` serves (no unregistered type under
-    /// enforcement, no tombstoned row the tombstone is not void for), after
-    /// `since` (exclusive), oldest serve position first, at most `fetch`
-    /// rows; and the stream's head (its greatest serve position over every
-    /// held row), read BEFORE the page, with the commit-safe watermark
-    /// ([`serve_settled_before`]) read before the head. The SQL is
-    /// [`serve_stream_statement`] and [`serve_stream_head_statement`].
-    async fn read_serve_stream_page(
-        &self,
-        narrowing: ServeNarrowing<'_>,
-        since: Option<&ServePosition>,
-        fetch: i64,
-    ) -> Result<ServedRows, Error>;
-
     /// The key's registration history rows, oldest first.
     async fn read_key_registration_history(
         &self,
@@ -235,45 +206,6 @@ pub(crate) async fn resolve_scores_planned(
     ))
 }
 
-/// The read: every backend's `list_attestation_log`.
-pub(crate) async fn list_attestation_log_planned(
-    dir: &impl ReadPlanStore,
-    subject_key_id: Option<&str>,
-    cursor: Option<AttestationCursor>,
-    limit: i64,
-) -> Result<ScoresPage, Error> {
-    check_page_limit(limit)?;
-    check_cursor_version(cursor.as_ref())?;
-    let QueryRows {
-        rows,
-        bytes,
-        backend,
-    } = dir
-        .read_attestation_log_page(subject_key_id, cursor.as_ref(), limit)
-        .await?;
-    // The cursor is taken from the SQL page BEFORE the serve consult: it must
-    // advance over the rows that exist, or a fully withheld page would stall
-    // the walk. Pages may come back short.
-    let next_cursor = trailing_cursor(&rows, limit);
-    // v25.1.0 (CIRISPersist#570 ask 5) — THE SERVE CONSULT: this is the relay
-    // read a peer's rows leave through, so rows authored by a withheld key are
-    // dropped here (retained locally, reversible).
-    let items =
-        super::quarantine::filter_withheld_rows(dir, rows, crate::host::clock::now()).await?;
-    // v62.0.0 (RL-fix2; CC 5.3.4, lead ruling (A): one rule, every serve
-    // path) — a node not rooted withholds federation-tier rows from this
-    // relay read as the statement serve does (`edition2::serve`).
-    let items = Box::pin(super::edition2::serve::withhold_waiting_rows(dir, items)).await?;
-    crate::observe::record_read(
-        backend,
-        crate::observe::Door::ListAttestationLog,
-        subject_key_id.unwrap_or("*"),
-        &items,
-        bytes,
-    );
-    Ok(ScoresPage { items, next_cursor })
-}
-
 /// v61.1.0 (review D6) — **the one-past-the-page cut** every read that
 /// fetches `limit + 1` rows makes: refuse an executor that returned more
 /// than one row past the page (it dropped its LIMIT, and its read was as wide
@@ -291,45 +223,6 @@ pub(crate) fn cut_one_past<T>(rows: &mut Vec<T>, limit: i64, door: &str) -> Resu
     let more = rows.len() > page;
     rows.truncate(page);
     Ok(more)
-}
-
-/// The read: every backend's `list_attestations_naming_by_dimension`
-/// (v61.0.5, CIRISPersist#1225). The executor fetches one row past the page,
-/// so `next_cursor` is `Some` exactly when another row exists.
-pub(crate) async fn list_attestations_naming_by_dimension_planned(
-    dir: &impl ReadPlanStore,
-    subject_key_id: &str,
-    dimension: &str,
-    cursor: Option<AttestationCursor>,
-    limit: i64,
-) -> Result<ScoresPage, Error> {
-    check_page_limit(limit)?;
-    check_cursor_version(cursor.as_ref())?;
-    let QueryRows {
-        mut rows,
-        bytes,
-        backend,
-    } = dir
-        .read_naming_page(subject_key_id, dimension, cursor.as_ref(), limit + 1)
-        .await?;
-    let more = cut_one_past(&mut rows, limit, "list_attestations_naming_by_dimension")?;
-    let next_cursor = if more {
-        rows.last()
-            .map(|a| AttestationCursor::from_trailing(a.asserted_at, a.attestation_id.clone()))
-    } else {
-        None
-    };
-    crate::observe::record_read(
-        backend,
-        crate::observe::Door::ListAttestationsNamingByDimension,
-        subject_key_id,
-        &rows,
-        bytes,
-    );
-    Ok(ScoresPage {
-        items: rows,
-        next_cursor,
-    })
 }
 
 /// v61.1.0 (#1190) — the most family prefixes one narrowed serve read takes.
@@ -790,47 +683,6 @@ pub(crate) fn cut_serve_page(
     Ok((None, high_water))
 }
 
-/// The read: every backend's `list_attestations_since_by_prefixes` (v61.1.0,
-/// CIRISPersist#1190). The executor fetches one row past the page, so
-/// `next_cursor` is `Some` exactly when another matching row exists.
-pub(crate) async fn list_attestations_since_by_prefixes_planned(
-    dir: &impl ReadPlanStore,
-    since: Option<ServePosition>,
-    family_prefixes: &[String],
-    limit: i64,
-) -> Result<ServePage<ServedAttestation>, Error> {
-    let door = "list_attestations_since_by_prefixes";
-    check_serve_limit(door, limit, MAX_SERVE_PAGE)?;
-    check_serve_prefixes(family_prefixes)?;
-    let ServedRows {
-        mut rows,
-        head,
-        settled_before,
-        bytes,
-        backend,
-    } = dir
-        .read_serve_stream_page(
-            ServeNarrowing::Families { family_prefixes },
-            since.as_ref(),
-            limit + 1,
-        )
-        .await?;
-    let (next_cursor, high_water) =
-        cut_serve_page(&mut rows, limit, since.as_ref(), head, settled_before, door)?;
-    crate::observe::record_read(
-        backend,
-        crate::observe::Door::ListAttestationsSinceByPrefixes,
-        "*",
-        &rows,
-        bytes,
-    );
-    Ok(ServePage {
-        items: rows,
-        next_cursor,
-        high_water,
-    })
-}
-
 /// v61.1.0 (#1163 review M5) — the owner-binding feed's items: each node the
 /// page's `rows` touch, at its LAST row in the page, in that order, with
 /// `fold`'s answer for it. A fold that fails for a node is that node's item
@@ -868,53 +720,6 @@ where
         });
     }
     items
-}
-
-/// The read: every backend's `list_owner_bindings_since` (v61.1.0,
-/// CIRISPersist#1163, CC 5.4.6). The page is the stream's candidate rows
-/// ([`ServeNarrowing::OwnerBindingChanges`]), at most
-/// [`MAX_OWNER_FEED_PAGE`]; each node they touch is folded once, NOW, by
-/// [`super::admission::announced_owner_state`], and reported at its last row
-/// in the page ([`owner_binding_items`]). The fold is the verdict: the SQL
-/// only says which nodes to ask about.
-pub(crate) async fn list_owner_bindings_since_planned(
-    dir: &impl ReadPlanStore,
-    since: Option<ServePosition>,
-    limit: i64,
-) -> Result<ServePage<OwnerBindingChange>, Error> {
-    let door = "list_owner_bindings_since";
-    check_serve_limit(door, limit, MAX_OWNER_FEED_PAGE)?;
-    let ServedRows {
-        mut rows,
-        head,
-        settled_before,
-        bytes,
-        backend,
-    } = dir
-        .read_serve_stream_page(
-            ServeNarrowing::OwnerBindingChanges,
-            since.as_ref(),
-            limit + 1,
-        )
-        .await?;
-    let (next_cursor, high_water) =
-        cut_serve_page(&mut rows, limit, since.as_ref(), head, settled_before, door)?;
-    crate::observe::record_read(
-        backend,
-        crate::observe::Door::ListOwnerBindingsSince,
-        "*",
-        &rows,
-        bytes,
-    );
-    let items = owner_binding_items(&rows, |node| {
-        super::admission::announced_owner_state(dir, node)
-    })
-    .await;
-    Ok(ServePage {
-        items,
-        next_cursor,
-        high_water,
-    })
 }
 
 /// The read: every backend's `list_key_registration_history`. A stored

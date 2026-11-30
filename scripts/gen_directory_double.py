@@ -83,13 +83,6 @@ DELEGATED_DEFAULTS = (
     # sqlite / postgres backends override (the held content's author); it
     # composes no trait method.
     "key_grant_held_owner",
-    # v50.0.0 (PR #921 review, F1) — defaulted `None`, overridden by every
-    # backend. A SYNC accessor (emitted by name in `render`): the double hands
-    # out the INNER backend's cache, so a verdict read through the double is
-    # cached where the backend caches it, while every input the cache key
-    # reads still goes through this double's fault table. Without it a fault
-    # injected here could never meet a cached verdict.
-    "trust_root_standing_cache",
     # #973 (CC 3.2 T4a) — defaulted "none held", overridden by every backend;
     # the trust-root reads ask it for every unlabelled `delegates_to`, so
     # through the double it must reach the backend's held set.

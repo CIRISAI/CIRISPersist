@@ -68,8 +68,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::federation::attestation_apply::AttestationRefusalReason;
 use crate::federation::edition2::ingest::{
-    apply_replicated_statement, put_statement, ReplicatedStatementOutcome, StatementOutcome,
-    INGEST_TIER,
+    apply_replicated_statement, ReplicatedStatementOutcome, StatementOutcome, INGEST_TIER,
 };
 use crate::federation::edition2::store::StatementCursor;
 use crate::federation::{Error, FederationDirectory};
@@ -125,18 +124,6 @@ where
             serve_listing_unfiltered: self.serve_listing_unfiltered,
         }
     }
-}
-
-/// The ingest route and the bundles-in-force read. See the module docs.
-pub fn router<F>(state: Edition2State<F>) -> Router
-where
-    F: FederationDirectory + ?Sized + 'static,
-{
-    Router::new()
-        .route(STATEMENTS_PATH, post(post_statement::<F>))
-        .route(BUNDLES_IN_FORCE_PATH, get(get_bundles_in_force::<F>))
-        .layer(DefaultBodyLimit::max(MAX_STATEMENT_BODY_BYTES))
-        .with_state(state)
 }
 
 /// The serve listing: OFF unless [`Edition2State::serve_listing_unfiltered`]
@@ -439,53 +426,6 @@ fn is_new(o: &StatementOutcome) -> bool {
         | StatementOutcome::Voice { new, .. }
         | StatementOutcome::Row { new, .. }
         | StatementOutcome::Pending { new, .. } => *new,
-    }
-}
-
-/// `POST` [`STATEMENTS_PATH`]: one `COSE_Sign1` statement as the body.
-async fn post_statement<F>(
-    State(state): State<Edition2State<F>>,
-    Query(q): Query<IngestQuery>,
-    body: Bytes,
-) -> Response
-where
-    F: FederationDirectory + ?Sized + 'static,
-{
-    let dir: &F = &state.directory;
-    match q.row_id.as_deref() {
-        Some(text) => {
-            let Some(offered) = parse_digest(text) else {
-                return bad_request("row_id: 64 hex characters");
-            };
-            match Box::pin(apply_replicated_statement(dir, &body, &offered)).await {
-                Ok(ReplicatedStatementOutcome::Admitted(o)) => {
-                    (StatusCode::OK, Json(kept_held(dir, "admitted", &o).await)).into_response()
-                }
-                Ok(ReplicatedStatementOutcome::Unchanged(o)) => {
-                    (StatusCode::OK, Json(kept_held(dir, "unchanged", &o).await)).into_response()
-                }
-                Ok(ReplicatedStatementOutcome::Refused { reason }) => (
-                    StatusCode::OK,
-                    Json(StatementResponse {
-                        outcome: "refused".to_owned(),
-                        plane: None,
-                        row_id: None,
-                        new: None,
-                        reason: Some(reason),
-                        held_reason: None,
-                    }),
-                )
-                    .into_response(),
-                Err(e) => error_response(&e),
-            }
-        }
-        None => match Box::pin(put_statement(dir, &body, None, INGEST_TIER)).await {
-            Ok(o) => {
-                let outcome = if is_new(&o) { "admitted" } else { "unchanged" };
-                (StatusCode::OK, Json(kept_held(dir, outcome, &o).await)).into_response()
-            }
-            Err(e) => error_response(&e),
-        },
     }
 }
 

@@ -30,7 +30,7 @@
 
 use sha2::{Digest as _, Sha256};
 
-use super::composite_verify::{verify_composite_via_directory, CompositeVerifyError, LiveSigner};
+use super::composite_verify::{CompositeVerifyError, LiveSigner};
 use crate::federation::{Error, FederationDirectory};
 
 /// The framing tag every domain preimage opens with.
@@ -167,36 +167,6 @@ pub fn domain_preimage(domain: SigningDomain, message: &[u8]) -> Vec<u8> {
     buf
 }
 
-/// **Verify a domain's composite under the live edition-2 key of
-/// `identity_ref`** at `at_ms`: [`verify_composite_via_directory`] over
-/// [`domain_preimage`]. It asks about the signer's key only; a role the
-/// artefact needs (a holder, a seat) is the caller's, or a domain verify
-/// that names it ([`verify_accord_manifest_v2`]).
-///
-/// # Errors
-/// [`CompositeVerifyError`], each by its token.
-#[allow(clippy::result_large_err)] // the error type is composite_verify's
-pub async fn verify_domain_composite_via_directory<F>(
-    dir: &F,
-    domain: SigningDomain,
-    message: &[u8],
-    identity_ref: &str,
-    composite_sig: &[u8],
-    at_ms: u64,
-) -> Result<LiveSigner, CompositeVerifyError>
-where
-    F: FederationDirectory + ?Sized,
-{
-    verify_composite_via_directory(
-        dir,
-        &domain_preimage(domain, message),
-        identity_ref,
-        composite_sig,
-        at_ms,
-    )
-    .await
-}
-
 /// v62.0.0 (CE-fix1) — **verify a domain's composite under a key in hand**:
 /// ONE composite over [`domain_preimage`]`(domain, message)` under `key`.
 /// Pure: no directory, no clock.
@@ -269,59 +239,6 @@ pub fn accord_manifest_v2_message(
     Ok(Sha256::digest(&jcs).into())
 }
 
-/// **Verify an accord manifest signature (v2)**: `signer_identity` must be a
-/// holder of the genesis bundle in force
-/// ([`GenesisInForce::is_holder`](super::genesis::GenesisInForce::is_holder)),
-/// and `composite_sig` ONE composite over
-/// [`domain_preimage`]`(AccordManifest, `[`accord_manifest_v2_message`]`)`
-/// under that holder's live edition-2 key at `at_ms`. The holder check is
-/// here, in the verify: the manifest's authority is the role.
-///
-/// # Errors
-/// [`Error::InvalidArgument`] for a malformed statement;
-/// [`Error::MalformedRow`] leading with [`ACCORD_MANIFEST_SIGNER_NOT_HOLDER`]
-/// for a signer that is not a holder; a composite refusal as
-/// [`Error::SignatureInvalid`] leading with its token; a directory failure as
-/// itself.
-pub async fn verify_accord_manifest_v2<F>(
-    dir: &F,
-    manifest_sha256_hex: &str,
-    manifest_size: u64,
-    signer_identity: &str,
-    composite_sig: &[u8],
-    at_ms: u64,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let message = accord_manifest_v2_message(manifest_sha256_hex, manifest_size, signer_identity)?;
-    let in_force = super::genesis::genesis_in_force(dir).await?;
-    if !in_force.is_holder(signer_identity) {
-        return Err(Error::malformed_row(
-            "accord_manifest",
-            ACCORD_MANIFEST_SIGNER_NOT_HOLDER,
-            format!(
-                "{signer_identity} is not an accord holder of the genesis bundle in force; \
-                 the accord manifest is signed by a holder"
-            ),
-        ));
-    }
-    match verify_domain_composite_via_directory(
-        dir,
-        SigningDomain::AccordManifest,
-        &message,
-        signer_identity,
-        composite_sig,
-        at_ms,
-    )
-    .await
-    {
-        Ok(_) => Ok(()),
-        Err(CompositeVerifyError::Directory(e)) => Err(e),
-        Err(e) => Err(Error::SignatureInvalid(e.to_string())),
-    }
-}
-
 /// v62.0.0 (BH-fix3) — the length of an identity template's statement
 /// digest, the message its holder signs.
 pub const IDENTITY_TEMPLATE_DIGEST_LEN: usize = 32;
@@ -368,73 +285,6 @@ pub fn identity_template_v1_message(
     Ok(Sha256::digest(&jcs).into())
 }
 
-/// v62.0.0 (BH-fix3) — **verify an identity template signature (v1)**, as
-/// [`verify_accord_manifest_v2`] verifies the accord manifest: the message is
-/// the caller's 32-byte statement digest ([`identity_template_v1_message`]);
-/// `signer_identity` must be a holder of the genesis bundle in force
-/// ([`GenesisInForce::is_holder`](super::genesis::GenesisInForce::is_holder)),
-/// checked HERE, in the verify; and `composite_sig` must be ONE composite over
-/// [`domain_preimage`]`(IdentityTemplate, digest)` under that holder's live
-/// edition-2 key at `at_ms`, resolved by identity-ref through the directory.
-/// The tokens are the accord manifest's.
-///
-/// # Errors
-/// [`Error::InvalidArgument`] for a digest that is not
-/// [`IDENTITY_TEMPLATE_DIGEST_LEN`] bytes or an empty signer;
-/// [`Error::MalformedRow`] leading with [`ACCORD_MANIFEST_SIGNER_NOT_HOLDER`]
-/// (plane `identity_template`) for a signer that is not a holder; a composite
-/// refusal (another domain's signature, another signer's, other bytes) as
-/// [`Error::SignatureInvalid`] leading with its token; a directory failure as
-/// itself.
-pub async fn verify_identity_template_v1<F>(
-    dir: &F,
-    statement_digest: &[u8],
-    signer_identity: &str,
-    composite_sig: &[u8],
-    at_ms: u64,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    if statement_digest.len() != IDENTITY_TEMPLATE_DIGEST_LEN {
-        return Err(Error::InvalidArgument(format!(
-            "identity template: the statement digest must be {IDENTITY_TEMPLATE_DIGEST_LEN} \
-             bytes, got {}",
-            statement_digest.len()
-        )));
-    }
-    if signer_identity.is_empty() {
-        return Err(Error::InvalidArgument(
-            "identity template: signer_identity is empty".into(),
-        ));
-    }
-    let in_force = super::genesis::genesis_in_force(dir).await?;
-    if !in_force.is_holder(signer_identity) {
-        return Err(Error::malformed_row(
-            "identity_template",
-            ACCORD_MANIFEST_SIGNER_NOT_HOLDER,
-            format!(
-                "{signer_identity} is not an accord holder of the genesis bundle in force; \
-                 an identity template is signed by a holder"
-            ),
-        ));
-    }
-    match verify_domain_composite_via_directory(
-        dir,
-        SigningDomain::IdentityTemplate,
-        statement_digest,
-        signer_identity,
-        composite_sig,
-        at_ms,
-    )
-    .await
-    {
-        Ok(_) => Ok(()),
-        Err(CompositeVerifyError::Directory(e)) => Err(e),
-        Err(e) => Err(Error::SignatureInvalid(e.to_string())),
-    }
-}
-
 /// v62.0.0 (F0-cp10; ruling: authority from standing, not a key list) —
 /// **what standing a signer has over an agent**, the check an emergency
 /// shutdown needs after its composite verifies
@@ -466,70 +316,6 @@ impl SignerStanding {
             Self::Owner => "owner",
             Self::None => "none",
         }
-    }
-}
-
-/// **The signer's standing over `agent_ref`, at `at_ms`** — built on the
-/// existing reads, no new rule, first match wins:
-///
-/// 1. [`SignerStanding::Root`] — `identity_ref` is a holder of the genesis
-///    bundle in force
-///    ([`genesis_in_force`](super::genesis::genesis_in_force) +
-///    [`GenesisInForce::is_holder`](super::genesis::GenesisInForce::is_holder));
-/// 2. [`SignerStanding::WiseAuthority`] — `wa_body` names a WA body (a family;
-///    never the accord's own roster), `identity_ref` is one of its ACTIVE
-///    members ([`FederationDirectory::active_family_members`], the conferred
-///    seat), and its key read model carries the `wise_authority` card
-///    ([`FederationDirectory::lookup_public_key`]): the same two reads
-///    ownership reclaim counts a WA by (`ownership_reclaim::wa_quorum_over_body`).
-///    With no `wa_body`, nobody is a Wise Authority: the card is self-declared
-///    at registration and is never standing by itself;
-/// 3. [`SignerStanding::Owner`] — `identity_ref` is the agent's one counted
-///    owner ([`agent_owner_of`](crate::federation::admission::agent_owner_of)
-///    at `at_ms`); two counted owners resolve fail-closed to no owner;
-/// 4. [`SignerStanding::None`].
-///
-/// It reads standing only: the caller verifies the signature first.
-///
-/// # Errors
-/// Directory reads.
-pub async fn signer_standing<F>(
-    dir: &F,
-    identity_ref: &str,
-    agent_ref: &str,
-    wa_body: Option<&str>,
-    at_ms: u64,
-) -> Result<SignerStanding, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    use crate::federation::types::identity_type;
-    if super::genesis::genesis_in_force(dir)
-        .await?
-        .is_holder(identity_ref)
-    {
-        return Ok(SignerStanding::Root);
-    }
-    if let Some(body) = wa_body.filter(|b| {
-        !b.trim().is_empty()
-            && *b != ciris_verify_core::accord_genesis::HUMANITY_ACCORD_FAMILY_KEY_ID
-    }) {
-        let seated = match dir.active_family_members(body).await {
-            Ok(members) => members.iter().any(|m| m.key_id == identity_ref),
-            Err(e) => return Err(e),
-        };
-        if seated {
-            if let Some(rec) = dir.lookup_public_key(identity_ref).await? {
-                if identity_type::set_contains(&rec.identity_type, identity_type::WISE_AUTHORITY) {
-                    return Ok(SignerStanding::WiseAuthority);
-                }
-            }
-        }
-    }
-    match crate::federation::admission::agent_owner_of(dir, agent_ref, at_ms).await {
-        Ok(Some(owner)) if owner == identity_ref => Ok(SignerStanding::Owner),
-        Ok(_) | Err(Error::AmbiguousNodeOwner { .. }) => Ok(SignerStanding::None),
-        Err(e) => Err(e),
     }
 }
 
@@ -665,4 +451,30 @@ mod tests {
             other => panic!("I2060: a retired tag is refused by name: {other:?}"),
         }
     }
+}
+
+/// v62: re-sourced on ask::* (see ).
+///
+/// # Errors
+/// [], each by its token.
+#[allow(clippy::result_large_err)] // the error type is composite_verify's
+pub async fn verify_domain_composite_via_directory<F>(
+    dir: &F,
+    domain: SigningDomain,
+    message: &[u8],
+    identity_ref: &str,
+    composite_sig: &[u8],
+    at_ms: u64,
+) -> Result<LiveSigner, CompositeVerifyError>
+where
+    F: FederationDirectory + ?Sized,
+{
+    super::composite_verify::verify_composite_via_directory(
+        dir,
+        &domain_preimage(domain, message),
+        identity_ref,
+        composite_sig,
+        at_ms,
+    )
+    .await
 }

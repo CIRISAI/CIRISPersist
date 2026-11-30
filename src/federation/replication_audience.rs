@@ -775,112 +775,6 @@ where
     Ok(out)
 }
 
-/// **Is `group` a public group** (CC 5.4.6 / 4.4.3.2.1, CIRISEdge#761)? An
-/// authority-gated `infrastructure` community, a ROOTED trust-root community
-/// (keyless: rooted by its accord birth chain), the accord family, a family
-/// holding a live `trust:charter:v1` (a conferring family), or the
-/// deployment's WA family (`ReclaimPolicy::WA_FAMILY_ENV`). Config- and
-/// state-derived ids only; never a name match.
-pub async fn is_public_group<D>(dir: &D, group: &str) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    crate::observe::fold(
-        crate::observe::Fold::IsPublicGroup,
-        is_public_group_body(dir, group),
-    )
-    .await
-}
-
-/// [`is_public_group`]'s walk, run inside its [`crate::observe::fold`].
-async fn is_public_group_body<D>(dir: &D, group: &str) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    if group == super::canonical_community::accord_family_key_id() {
-        return Ok(true);
-    }
-    if super::ownership_reclaim::ReclaimPolicy::from_deployment_pin()
-        .is_some_and(|p| p.wa_family_key_id == group)
-    {
-        return Ok(true);
-    }
-    match dir.lookup_community(group).await {
-        Ok(Some(c)) => {
-            if super::admission::is_authorized_infrastructure_community(dir, &c).await? {
-                return Ok(true);
-            }
-            // v55.0.0 (CC 3.2; Codex r2 on #1065) — a held `public` room is a
-            // public group: its rows fan out to everyone, the subjectless
-            // standing proposal a non-member needs to join included. The ONE
-            // predicate the tier decisions ask, never a re-derivation.
-            if super::public_room::is_public_community(&c) {
-                return Ok(true);
-            }
-            // v62.0.0 (CC rc20 3.2, #1274) — a rooted trust-root community
-            // (`ciris-canonical` included) is public ONLY through the one
-            // infrastructure predicate above, which roots it in THIS node's
-            // trust set. The separate `stored_standing(..) == Rooted` leg that
-            // stood here (v53.0.0) is folded into it: on a re-rooted node an
-            // accord-rooted community is not a Commons audience.
-        }
-        Ok(None) => {}
-        Err(e) => return Err(e),
-    }
-    // Codex on #978 (CC 3.2 T6, v53 R2a): for a root that holds a lineage
-    // record, the charter in force is the one its HEAD names — a charter row
-    // stored ahead of the version that adopts it confers nothing, so it must
-    // not widen the audience either. A key root has no head, so for it every
-    // live charter-shaped row still stands (the pre-R2a reading).
-    use super::canonical_community::{charter_in_force, HeadCharter};
-    // A head that names a charter: that row, and only that row, counts —
-    // and it must be a live, labelled charter row attested to the group (a
-    // head naming a digest no held row carries confers nothing).
-    let named = match charter_in_force(dir, group).await?.1 {
-        HeadCharter::Named(digest) => Some(digest),
-        HeadCharter::KeyRoot => None,
-        _ => return Ok(false),
-    };
-    // v53.1.5 — the charter-shaped rows about the group (V178's
-    // attested+dimension seek), not every row about it; then the composers
-    // attested to the group that reference exactly those (V178's
-    // attested+type+reference seek). `retired_ids` over that pair answers
-    // "retired" for each candidate exactly as it did over the whole slice:
-    // a composer that retires a row about the group is itself attested to
-    // the group, its entitlement is decided against the target row alone,
-    // and the §6.1 winner is chosen among the composers naming that target.
-    let mut charters = Vec::new();
-    let mut pages = AttestationQuery::to(group, FOLD_PAGE)
-        .dimension_prefix(super::trust_root::TRUST_CHARTER_DIMENSION)
-        .pages();
-    while let Some(page) = pages.next(dir).await? {
-        charters.extend(page);
-    }
-    let candidates: Vec<Attestation> = charters
-        .into_iter()
-        .filter(|a| {
-            a.attestation_type == super::types::attestation_type::DELEGATES_TO
-                && a.attested_key_id == group
-                && super::admission::envelope_dimension(&a.attestation_envelope)
-                    == Some(super::trust_root::TRUST_CHARTER_DIMENSION)
-                && named.as_deref().is_none_or(|d| a.persist_row_hash == d)
-        })
-        .collect();
-    if candidates.is_empty() {
-        return Ok(false);
-    }
-    let ids: Vec<String> = candidates
-        .iter()
-        .map(|a| a.attestation_id.clone())
-        .collect();
-    let composers = dir
-        .list_composers_referencing_any(&ids, Some(group), None)
-        .await?;
-    let refs: Vec<&Attestation> = candidates.iter().chain(composers.iter()).collect();
-    let dead = super::precedence::retired_ids(&refs);
-    Ok(candidates.iter().any(|a| !dead.contains(&a.attestation_id)))
-}
-
 /// Who a placed row's content reaches.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Audience {
@@ -937,9 +831,6 @@ where
                     .into_iter()
                     .collect(),
             ));
-        }
-        cs::Placement::Targeted(_) if is_public_group(dir, target).await? => {
-            return Ok(Audience::Everyone);
         }
         cs::Placement::Targeted(cs::TargetPlane::Family) => {
             match dir.active_family_members(target).await {
@@ -1280,9 +1171,6 @@ pub async fn may_receive_group_plane<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    if is_public_group(dir, group).await? {
-        return Ok(Verdict::Yes(Reason::Public));
-    }
     // v59.1.1 — the SAME principal fold as the proposal branch and the send
     // set: `principals_of` (active occurrences, the node's owner unless an
     // effective revocation says otherwise, a user key itself). Reading only

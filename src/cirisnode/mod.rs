@@ -53,8 +53,6 @@ pub use rows::{
     ReconsiderationRulingInput, RowPage, SlashingInput, VoteInput,
 };
 pub use service::{LegacyLedgerRow, NodeCoreService};
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub use takedown_handler::process_takedown_admission;
 // v1.3.0 (CIRISPersist#47): convenience re-export of the
 // FederationDirectory trait so NodeCore consumers can use either
 // `ciris_persist::federation::FederationDirectory` (canonical) or

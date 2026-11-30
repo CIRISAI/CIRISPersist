@@ -107,7 +107,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::admission::{self, check_promotion_admission};
+use super::admission::{self};
 use super::envelope::{paths, row_paths};
 use super::namespace::{attestation_family, AttestationFamily};
 use super::precedence::references_attestation_id_from_envelope;
@@ -595,111 +595,6 @@ pub struct EnterPlan {
     pub row: Attestation,
     /// What the caller gets back once the write lands.
     pub crossing: MeshCrossing,
-}
-
-/// Compute the [`EnterPlan`] for a tier crossing, or `Ok(None)` when the row is
-/// already federation-tier (idempotent). Verify-before-mutation: this reads and
-/// verifies; it writes nothing. The backend's only job afterwards is the
-/// single UPDATE.
-///
-/// Order, cheapest refusal first: tier check → custody shape (pure) →
-/// canonical bytes + preimage identity (pure) → signature verification
-/// (directory reads + crypto) → the promotion admission stack → the nine-axis
-/// cross-check → hash.
-pub async fn plan_enter_mesh(
-    dir: &dyn FederationDirectory,
-    current: &Attestation,
-    ci: &ContextualIntegrity,
-    custody: &TierPromotionCustody,
-    self_key_id: Option<&str>,
-) -> Result<Option<EnterPlan>, Error> {
-    if current.tier == attestation_tier::FEDERATION {
-        return Ok(None);
-    }
-    // v62.0.0 (wave P7; CC ruling) — an unsigned trace stays local: a
-    // `trace:*` row with no edition-2 statement never crosses.
-    crate::ingest::refuse_unsigned_trace_crossing(current)?;
-    // Deterministic on every backend: the signer's own instant, never a clock
-    // read inside the storage layer. See `TierPromotionCustody::crossing_at`.
-    let now = custody.crossing_at()?;
-    // v62.0.0 (v62 P8) — an edition-2 row crosses on its own statement, never
-    // through the JCS arms below; a JCS custody offered for one is refused.
-    if super::edition2::emit::carried_statement(current).is_some()
-        != matches!(custody, TierPromotionCustody::Statement(_))
-    {
-        return Err(Error::InvalidArgument(format!(
-            "attestation {}: an edition-2 row crosses on its own statement \
-             (TierPromotionCustody::Statement), and only an edition-2 row does",
-            current.attestation_id
-        )));
-    }
-    if let TierPromotionCustody::Statement(c) = custody {
-        return plan_statement_crossing(dir, current, ci, c, self_key_id, now).await;
-    }
-    // v62.0.0 (v62 P8-fix13; CC 2.6.1.12, E3's round-6 finding) — the JCS
-    // arms below (an actor's reseal, the node's co-scrub over a JCS image) are
-    // the earlier form: once its doors are shut they would mint a
-    // federation-tier row no edition-2 peer can verify (the bound-hybrid
-    // verify is gone, F0-cp7). The Engine never reaches them (it restates an
-    // earlier-form local row, `Engine::restate_local_row`); a directory
-    // caller offering a JCS custody is refused here, by name, on every
-    // backend.
-    super::edition2::door::refuse_earlier_form("enter_mesh")?;
-    // v62.0.0 (F0-cp9) — the JCS arms themselves are deleted with their
-    // bound-hybrid verify: every JCS custody is refused by name.
-    let _ = ci;
-    Err(super::edition2::door::earlier_form_signature("enter_mesh"))
-}
-
-/// v62.0.0 (v62 P8) — **the [`EnterPlan`] of an edition-2 row**: the row's
-/// own statement, re-admitted now through the edition-2 door against the keys
-/// this node holds ([`super::attestation_emit::mapped_row`]: the key-of-issuer
-/// check, liveness at the signed instant, the payload rules), must name THIS
-/// row (its row id and attester); then the promotion admission stack and the
-/// nine axes run as for any crossing. The signed bytes, the envelope (the
-/// mapping's), `original_content_hash` and `persist_row_hash` (the row id)
-/// are the row's as admitted: only `tier`, `promoted_at` and
-/// `pqc_completed_at` move. Nothing is signed here.
-async fn plan_statement_crossing(
-    dir: &dyn FederationDirectory,
-    current: &Attestation,
-    ci: &ContextualIntegrity,
-    custody: &StatementCustody,
-    self_key_id: Option<&str>,
-    now: DateTime<Utc>,
-) -> Result<Option<EnterPlan>, Error> {
-    use sha2::{Digest, Sha256};
-    let held = super::edition2::emit::carried_statement(current).ok_or_else(|| {
-        Error::InvalidArgument(format!(
-            "attestation {}: no edition-2 statement to cross on",
-            current.attestation_id
-        ))
-    })?;
-    if held != custody.statement {
-        return Err(Error::PromotionMovedThePreimage {
-            attestation_id: current.attestation_id.clone(),
-            stored_hash: hex::encode(Sha256::digest(&held)),
-            offered_hash: hex::encode(Sha256::digest(&custody.statement)),
-        });
-    }
-    let readmitted = super::attestation_emit::mapped_row(dir, &custody.statement).await?;
-    if readmitted.attestation_id != current.attestation_id
-        || readmitted.attesting_key_id != current.attesting_key_id
-    {
-        return Err(Error::CustodyIsNotTheActor {
-            attestation_id: current.attestation_id.clone(),
-            attesting_key_id: current.attesting_key_id.clone(),
-            scrub_key_id: readmitted.attesting_key_id,
-        });
-    }
-    let mut row = current.clone();
-    row.tier = attestation_tier::FEDERATION.to_owned();
-    row.promoted_at = Some(now);
-    row.pqc_completed_at = Some(now);
-    check_promotion_admission(dir, &row, self_key_id).await?;
-    check_contextual_integrity(dir, &row, &row, ci, &row.cohort_scope.clone(), false, now).await?;
-    let crossing = report(&row, Custody::ActorSigned, now);
-    Ok(Some(EnterPlan { row, crossing }))
 }
 
 /// The [`MeshCrossing`] for a row now on the wire.
@@ -1735,74 +1630,4 @@ pub fn restatement_input(
     input.expires_at = row.expires_at;
     input.weight = row.weight;
     Ok(input)
-}
-
-/// v62.0.0 (v62 P8) — **widen an edition-2 row by restating it, signed by
-/// `signer`** (the prior's actor; the caller decides who that is): the
-/// restatement ([`restate_at_audience`]) signed through
-/// `edition2::produce::sign_row`, read back through the edition-2 door
-/// (`attestation_emit::mapped_row`), held to [`check_restated_widening`]
-/// and the nine axes ([`check_contextual_integrity`], the prior as the
-/// claim), then admitted through the statement door (`put_statement`,
-/// `Authored`, federation tier). The same restatement again is
-/// `AlreadyWidened` (the same row id). The prior is untouched. Usable with a
-/// directory and a signer alone (no Engine).
-///
-/// # Errors
-/// [`restate_at_audience`]'s and [`check_restated_widening`]'s refusals;
-/// `composite_signing_unavailable`; the door's and the gates' refusals.
-pub async fn widen_by_restatement<D>(
-    dir: &D,
-    prior: &Attestation,
-    ci: &ContextualIntegrity,
-    signer: &crate::signing::LocalSigner,
-    strip: &[String],
-) -> Result<MeshCrossingOutcome, Error>
-where
-    D: FederationDirectory + Sync + ?Sized,
-{
-    let restated = restate_at_audience(prior, &ci.recipient_see, strip)?;
-    let statement = super::edition2::produce::sign_row(
-        signer,
-        &prior.attested_key_id,
-        &restated.row_type,
-        &restated.family,
-        &restated.payload,
-    )
-    .await
-    .map_err(|e| super::edition2::emit::produce_error("widen_audience", e))?;
-    let signed = super::attestation_emit::mapped_row(dir, &statement).await?;
-    check_restated_widening(prior, &signed, strip)?;
-    let now = crate::host::clock::now();
-    check_contextual_integrity(dir, &signed, prior, ci, &signed.cohort_scope, true, now).await?;
-    // Idempotent per audience: the same restatement is the same row id.
-    if dir.get_attestation(&signed.attestation_id).await?.is_some() {
-        return Ok(MeshCrossingOutcome::AlreadyWidened {
-            prior_attestation_id: prior.attestation_id.clone(),
-        });
-    }
-    let outcome = super::edition2::ingest::put_statement_with_origin(
-        dir,
-        &statement,
-        None,
-        attestation_tier::FEDERATION,
-        super::replication::admission::WriteOrigin::Authored,
-    )
-    .await?;
-    // v62.0.0 (v62 P8-fix5; E7's finding) — a HELD restatement did not
-    // cross: report it held, never `Crossed`.
-    if let super::edition2::ingest::StatementOutcome::Pending { row_id, .. } = outcome {
-        let held = super::edition2::fold::why_held(dir, &row_id).await?;
-        return Ok(MeshCrossingOutcome::Held {
-            attestation_id: row_id.hex(),
-            prior_attestation_id: prior.attestation_id.clone(),
-            reason: held.as_ref().map(|h| h.reason.clone()).unwrap_or_default(),
-            detail: held.map(|h| h.detail).unwrap_or_default(),
-        });
-    }
-    Ok(MeshCrossingOutcome::Crossed(report(
-        &signed,
-        Custody::ActorSigned,
-        now,
-    )))
 }

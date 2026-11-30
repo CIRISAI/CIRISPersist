@@ -78,9 +78,6 @@ pub(crate) trait OccurrenceStore: FederationDirectory + Sized {
     async fn store_planned_local_occurrence(&self, planned: PlannedOccurrence)
         -> Result<(), Error>;
 
-    /// The wire-index entry of the pair's `identity:occurrence:v1` row.
-    async fn index_occurrence_row(&self, row_id: Option<&str>) -> Result<(), Error>;
-
     /// v62.0.0 (wave O1) — in ONE transaction: an edition-2 bind's
     /// last-signed-wins upsert (strictly newer `asserted_at` only, at a fresh
     /// serve position), `attesting_key_id` and `signed_envelope` from
@@ -140,79 +137,6 @@ fn plan_occurrence(
         },
         projected_route,
     ))
-}
-
-/// The door: every backend's `put_identity_occurrence`.
-pub(crate) async fn put_identity_occurrence_planned<D: OccurrenceStore>(
-    dir: &D,
-    occurrence: SignedIdentityOccurrence,
-) -> Result<(), Error> {
-    // v62.0.0 (WD-fix7) — refused by name, pointing at the edition-2 path:
-    // a device joins or leaves a self's roster only by its edition-2
-    // statement (the earlier-form roster gate and its proposal row are
-    // retired).
-    super::edition2::door::refuse_earlier_form("identity_occurrence").map_err(|_| {
-        Error::malformed_row(
-            "identity_occurrence",
-            super::edition2::token::EARLIER_FORM_OBJECT,
-            "a signed identity_occurrence object (the earlier form, CC 8.11): a node of this \
-             form binds or evicts a device only by its edition-2 statement, an \
-             `identity:occurrence` bind or an `identity:occurrence_revocation`, put through \
-             the statement door (`Engine::put_edition2_statement`, or a hardware signer's \
-             `Engine::statement_draft` + `Engine::submit_voice`); CC 2.6.1.12, 3.3.6.4"
-                .to_owned(),
-        )
-    })?;
-    // v62.0.0 (wave O1) — the identity-set exclusion on every occurrence
-    // door: no machine key under a person, no person key under a machine
-    // (`occurrence_mixes_person_and_machine`), as the edition-2 door.
-    super::edition2::occurrence::check_identity_set_exclusion(
-        dir,
-        &occurrence.identity_occurrence.identity_key_id,
-        &occurrence.identity_occurrence.occurrence_key_id,
-        &occurrence.identity_occurrence.device_class,
-    )
-    .await?;
-    // v14.0.0 (CIRISPersist#418) — the hybrid signature over the exact
-    // producer envelope, the signer's authority and §5.6.8.8.2 C4 key
-    // separation, BEFORE any write. One gate for HTTP and the wire.
-    super::admission::verify_signed_identity_occurrence(dir, &occurrence).await?;
-    // v62.0.0 (WD-fix7) — the earlier-form roster gate is retired with the
-    // door above it: a roster change is an edition-2 `identity:occurrence`
-    // bind (`self_roster::gate_edition2`).
-    let SignedIdentityOccurrence {
-        identity_occurrence: row,
-        attesting_key_id,
-        signed_envelope,
-        signature,
-    } = occurrence;
-    // v50.0.0 (CIRISPersist#916) — who, through what, for the re-wrap below.
-    let rewrap_for = (row.identity_key_id.clone(), row.occurrence_key_id.clone());
-    let signature_json =
-        serde_json::to_string(&signature).map_err(|e| Error::Backend(format!("signature: {e}")))?;
-    let (planned, projected_route) = plan_occurrence(
-        row,
-        Some(PlannedOccurrenceSignature {
-            attesting_key_id,
-            signed_envelope,
-            signature_json,
-        }),
-    )?;
-    let written = dir.store_planned_occurrence(planned).await?;
-    if written.applied {
-        if let Some(route) = &projected_route {
-            super::transport_routes::project_occurrence_route(dir, route).await?;
-        }
-        // v58.0.0 (#991) — the pair's row is a wire-index entry too.
-        dir.index_occurrence_row(written.row_id.as_deref()).await?;
-    }
-    // v50.0.0 (CIRISPersist#916) — a member's device occurrence arriving: this
-    // node re-wraps its own epochs to it. The row stands whatever the re-wrap
-    // does.
-    if rewrap_for.0 != rewrap_for.1 {
-        super::rewrap_after_admission(dir, &rewrap_for.0, &rewrap_for.1).await;
-    }
-    Ok(())
 }
 
 /// The storage of every backend's `test_seam_put_identity_occurrence`

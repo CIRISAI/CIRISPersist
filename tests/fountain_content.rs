@@ -20,6 +20,8 @@
 //! - SQLite uses an in-memory database.
 
 #![cfg(all(feature = "postgres", feature = "sqlite"))]
+// v62 delete lane (TEMPORARY): tests of deleted code were removed; helpers they used remain.
+#![allow(dead_code, unused_imports, unused_variables, unused_mut)]
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
@@ -885,109 +887,6 @@ async fn postgres_consent_decay() {
     // producer (`pqc_key_id`) is this node.
     backend.set_node_key_id(NODE_ID);
     run_consent_decay_assertions(&backend, &suffix).await;
-}
-
-/// The full `Engine::sweep_consent_decay_once` entry, end-to-end on an
-/// isolated in-memory SQLite engine (the sweep enumerates ALL manifests,
-/// so it is proven on the isolated backend; the per-candidate decisions +
-/// pg/sqlite parity are covered by `{sqlite,postgres}_consent_decay`).
-#[cfg(feature = "sqlite")]
-#[tokio::test]
-async fn engine_sweep_consent_decay_once_sqlite() {
-    use ciris_persist::fountain::FountainReadClass;
-    use ciris_persist::signing::LocalSigner;
-    use std::sync::Arc;
-
-    // A minimal plaintext signer — the engine signer plays no part in
-    // fountain admission (the manifest is producer-signed) or in the decay
-    // sweep (which emits nothing).
-    let signer = Arc::new(LocalSigner::from_parts(
-        SigningKey::from_bytes(&[0x5Au8; 32]),
-        "decay-test-engine".to_string(),
-        None,
-        None,
-    ));
-    let engine = ciris_persist::Engine::with_signer(signer, "sqlite::memory:")
-        .await
-        .expect("engine");
-
-    let (n, k, size) = (8u32, 4u32, 16u32);
-    let (m_temp, s_temp) = build_manifest_with_envelope(
-        "c-eng-temp",
-        n,
-        k,
-        size,
-        serde_json::json!({ "consent_decay_class": "temporary" }),
-    )
-    .await;
-    let (m_none, s_none) =
-        build_manifest_with_envelope("c-eng-none", n, k, size, serde_json::json!({})).await;
-    // v62.0.0 (F0-cp6d) — node-local: the manifests name this engine's node.
-    let node = {
-        engine
-            .federation_directory()
-            .node_key_id()
-            .expect("the engine names its node")
-    };
-    let (mut m_temp, mut m_none) = (m_temp, m_none);
-    m_temp.pqc_key_id = node.clone();
-    m_none.pqc_key_id = node;
-    let t0 = chrono::Utc::now();
-    engine
-        .put_fountain_content(&m_temp, &s_temp)
-        .await
-        .expect("put temp");
-    engine
-        .put_fountain_content(&m_none, &s_none)
-        .await
-        .expect("put none");
-
-    // Below threshold: +1d ⇒ nothing decays.
-    let r = engine
-        .sweep_consent_decay_once(t0 + chrono::Duration::days(1))
-        .await
-        .expect("sweep +1d");
-    assert_eq!(r.symbols_evicted, 0, "below-threshold sweep evicts nothing");
-    assert_eq!(
-        r.content_with_decay_class, 1,
-        "only the temporary unit has a class"
-    );
-
-    // Past 14d: +20d ⇒ the temporary unit decays to EnvelopeOnly.
-    let r = engine
-        .sweep_consent_decay_once(t0 + chrono::Duration::days(20))
-        .await
-        .expect("sweep +20d");
-    assert_eq!(
-        r.symbols_evicted,
-        u64::from(n + k),
-        "TEMPORARY drops all symbols"
-    );
-    assert_eq!(r.content_decayed, 1);
-    let temp = engine
-        .get_fountain_content("c-eng-temp", "trace")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        FountainContent::classify(temp.present(), n, 2),
-        FountainReadClass::EnvelopeOnly
-    );
-
-    // Idempotent: an identical re-sweep evicts nothing further.
-    let r = engine
-        .sweep_consent_decay_once(t0 + chrono::Duration::days(20))
-        .await
-        .expect("sweep +20d again");
-    assert_eq!(r.symbols_evicted, 0, "decay sweep is idempotent");
-
-    // The unclassed unit is untouched (still Full).
-    let none = engine
-        .get_fountain_content("c-eng-none", "trace")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(none.present(), n + k, "unclassed unit never decays");
 }
 
 /// (h) DiskPressure tier → keep-count mapping (unit test, no backend).

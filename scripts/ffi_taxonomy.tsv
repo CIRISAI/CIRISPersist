@@ -145,13 +145,8 @@ Engine	__init__	structural
 Engine	accord_threshold	deontic	
 Engine	active_community_members_json	empirical	
 Engine	active_family_members_json	empirical	
-Engine	add_community_member	deontic	
-Engine	add_moderator	deontic	
 Engine	add_peer_record_json	deontic	
 Engine	admission_cache_stats	empirical	
-Engine	adopt_sealed_blob_json	deontic	
-Engine	adopt_sealed_chunk_json	deontic	
-Engine	adopt_sealed_chunks_json	deontic	
 Engine	age_band_fine_json	epistemic	
 Engine	age_band_json	epistemic	
 Engine	aggregate_audit_chain	axiotic	
@@ -162,7 +157,6 @@ Engine	aggregate_scoring_factors_stream	axiotic
 Engine	aggregate_scrub_stats	axiotic	
 Engine	apply_replicated_accord_evidence	deontic
 Engine	apply_replicated_attestation	deontic
-Engine	apply_replicated_key_grant	deontic
 Engine	apply_replicated_key_record	deontic
 Engine	apply_replicated_statement	deontic	
 # v62.0.0 (RL-fix1) — the replicated door with a feed position is DEONTIC like the door;
@@ -173,16 +167,11 @@ Engine	ack_accord_rescan	procedural
 # v62.0.0 (RL-fix2) — the contact path. The two checked doors are DEONTIC: a wrong one
 # stores a key or a route a node did not sign. The dial hint is PRAGMATIC: it changes an
 # address to try, never a key, a pair or a permission; its reads are PRAGMATIC too.
-Engine	admit_pre_seal_answer	deontic	
-Engine	admit_contact_owner_rows	deontic	
 # v62.0.0 (RL-fix2c) — the serve-standing read is EMPIRICAL: a re-derivable fact about this
 # store (its node key and its own standing), permitting nothing.
-Engine	serve_standing_json	empirical	
-Engine	record_dial_hints	pragmatic	
 Engine	dial_hints_for_json	pragmatic	
 Engine	list_dial_hints_json	pragmatic	
 Engine	remove_dial_hints	pragmatic	
-Engine	held_rows_for	empirical	
 Engine	detection_draft	procedural	
 Engine	put_edition2_statement	deontic	
 Engine	attestation_insert_local	empirical	
@@ -221,10 +210,8 @@ Engine	amendment_standings_json	deontic
 Engine	rebind_held_for_json	deontic	
 # v62.0.0 (KR-fix2) — the read of a key's counted grants from the root is DEONTIC:
 # a wrong `confers` names a CI worker as holding infra:attest the bundle's holders never counted.
-Engine	root_grants_for	deontic	
 # v62.0.0 (PR-fix1) — the peer verdict is DEONTIC: a wrong Rooted serves the
 # federation tier to a peer whose standing never reached this node's root (CC 3.2 T8).
-Engine	peer_rooting_json	deontic	
 Engine	build_corpus_want_v1	deontic	
 Engine	build_storage_budget_v1	deontic	
 Engine	cache_budget_bytes	epistemic	
@@ -238,7 +225,6 @@ Engine	ceremony_get	empirical
 Engine	ceremony_list	empirical	
 Engine	ceremony_record	empirical	
 Engine	ceremony_update_status	empirical	
-Engine	check_no_moderator_federate_json	deontic	
 Engine	cirisgraph_count_edges	empirical	
 Engine	cirisgraph_count_nodes	empirical	
 Engine	cirisgraph_count_nodes_by_type	empirical	
@@ -260,12 +246,9 @@ Engine	cirisnode_list_delivery_attestations	empirical
 Engine	cirisnode_list_goals_json	empirical	
 Engine	cirisnode_list_takedowns_for_filtered_json	empirical	
 Engine	cirisnode_list_votes	empirical	
-Engine	cirisnode_process_takedown_admission_json	deontic	
 Engine	cirisnode_put_contribution	empirical	
-Engine	cirisnode_put_delivery_attestation	testimonial	delivery_event
 Engine	cirisnode_put_goal_json	empirical	
 Engine	cirisnode_put_moderation_event	deontic	
-Engine	cirisnode_put_promotion_attestation	deontic	
 Engine	cirisnode_put_reconsideration_attestation	deontic	
 Engine	cirisnode_put_reconsideration_request	deontic	
 Engine	cirisnode_put_slashing_attestation	deontic	
@@ -289,8 +272,6 @@ Engine	cohort_groups_of_json	empirical
 Engine	cohort_lookup_group_json	empirical	
 Engine	cohort_revoke_member	deontic	
 Engine	cohort_scope_crypto_tier	nomological	
-Engine	cohort_supersede_group	deontic	
-Engine	cohort_supersede_group_with_quorum	deontic	
 Engine	cohort_swap_member	deontic	
 Engine	community_dek_set_key_state	deontic	
 Engine	community_dek_set_retain_past_epochs	deontic	
@@ -319,32 +300,21 @@ Engine	deferral_record	empirical
 Engine	deferral_resolve	empirical	
 Engine	delegates_to_graph	empirical	
 Engine	delegations_to_json	empirical	
-Engine	delete_traces_for_agent	testimonial	erasure_effect
 Engine	delete_traces_for_agent_id_hash	testimonial	erasure_effect
 Engine	deregister_consumer	structural	
 Engine	deregister_federation_key	deontic	
 Engine	deregister_occurrence	ontological	
 Engine	descend_aggregated_sources	testimonial	erasure_effect
 Engine	describe_crossing	epistemic	
-Engine	directory_ops_capsule	structural	
 Engine	disk_pressure_state	epistemic	
-Engine	duty_holders_for_community_json	empirical	
-Engine	duty_holders_for_content_json	empirical	
-Engine	emit_attestation	deontic	
 Engine	emit_attestation_self	deontic	
-Engine	emit_key_grant	deontic
-Engine	emit_pending_key_grants	deontic
 Engine	edition2_statements_since	empirical	
 Engine	edition2_held_reason	empirical	
 # v62.0.0 (P10; CC 2.7.11) — the receipt leg is DEONTIC: a wrong answer runs
 # admitted code no trusted Transparency Service registered.
-Engine	admission_unit_runnable	deontic	
 # v62.0.0 (AU-fix2; CC 2.7.11) — the live admission read is DEONTIC: a held
 # or withdrawn row listed as live is code a host loads without an admission.
-Engine	admission_unit_rows	deontic	
 Engine	edition2_held_rows	empirical	
-Engine	licences_issued_under_json	deontic	
-Engine	licensure_status_set	deontic	
 Engine	list_key_registration_history	empirical	
 Engine	publish_self_occurrence	deontic
 Engine	engine_handle	structural	
@@ -371,14 +341,11 @@ Engine	feedback_list	empirical
 Engine	feedback_list_for_thought	empirical	
 Engine	feedback_record	empirical	
 Engine	fetch_trace_events_page	empirical	
-Engine	file_moderation	deontic	
 Engine	get_accord_decision_json	empirical	
 Engine	get_accord_proposal_json	empirical	
 Engine	get_active_halt_json	empirical	
 Engine	get_aggregation	axiotic	
 Engine	get_blob_for_viewer	deontic	
-Engine	get_blob_json	empirical	
-Engine	get_blob_range	pragmatic	
 Engine	get_calibration_bundle_by_version	empirical	
 Engine	get_classifications	empirical	
 Engine	get_current_calibration_bundle	empirical	
@@ -392,12 +359,10 @@ Engine	get_retention	empirical
 Engine	get_scope_blob	empirical	
 Engine	get_trace_detail	empirical	
 Engine	get_trace_summary	empirical	
-Engine	grant_delegation	deontic	
 Engine	has_accord_conferred_role	deontic	
 Engine	has_blob_json	empirical	
 Engine	hash_chain_gaps	testimonial	self_audit
 Engine	heartbeat_occurrence	ontological	
-Engine	hold_breadth	procedural	
 Engine	incident_correlate	empirical	
 Engine	incident_list	empirical	
 Engine	incident_record	empirical	
@@ -408,8 +373,6 @@ Engine	install_storage_budget_v1	deontic
 Engine	is_canonical	nomological	
 Engine	is_closed	structural	
 Engine	is_load_bearing_json	deontic	
-Engine	is_named_moderator_json	deontic	
-Engine	is_steward_bound_json	deontic	
 Engine	keyring_path	ontological	
 Engine	keyring_signer_capsule	structural	
 Engine	keyring_storage_kind	ontological	
@@ -451,10 +414,7 @@ Engine	list_families_for_member_active_json	empirical
 Engine	list_families_for_member_json	empirical	
 Engine	list_family_membership_revocations_for_json	empirical	
 Engine	list_federation_keys	empirical	
-Engine	list_held_by_json	empirical	
 Engine	list_held_fountain_content	empirical	
-Engine	list_holders_json	empirical	
-Engine	list_holders_sized_json	empirical	
 # v46.0.0 (#876) — `blob_provenance_from_attestation_json` is EMPIRICAL: it
 # READS the signed row and reports the provenance that row already states
 # (BLOB_REPLICATION.md §5). It permits nothing, stores nothing, and refuses
@@ -468,15 +428,12 @@ Engine	send_set_for_json	empirical
 Engine	minter_of_blob_json	empirical	
 Engine	rekey_self_occurrence_add_json	deontic	
 Engine	rekey_family_member_add_json	deontic	
-Engine	rekey_community_member_device_add_json	deontic	
-Engine	rewrap_own_epochs_to_member_devices_json	deontic	
 # v61.4.0 (CC C559) — the seat door is DEONTIC: it wraps the epoch DEK to a
 # newcomer (or rotates and mints) and emits the rows; a wrong stub grants a key.
 Engine	seat_community_member_json	deontic	
 Engine	list_identity_occurrences_for_json	ontological	
 Engine	list_live_occurrences	ontological	
 Engine	list_llm_calls	empirical	
-Engine	list_local_holders_json	empirical	
 Engine	list_outbound	empirical	
 Engine	list_owner_bindings_since	empirical	
 Engine	list_retention	empirical	
@@ -516,12 +473,10 @@ Engine	maintenance_tighten_vocabulary	nomological
 Engine	maintenance_vacuum	procedural	
 Engine	mark_ack_received	procedural	
 Engine	mark_replay_resolved	procedural	
-Engine	may_publish_federation_rendezvous	deontic	
 Engine	mark_transport_delivered	procedural	
 Engine	mark_transport_failed	procedural	
 Engine	match_ack_to_outbound	procedural	
 Engine	may_release_copy_json	deontic	
-Engine	moderators_of_json	empirical	
 Engine	next_sequence	testimonial	self_audit
 Engine	node_state_json	epistemic	
 Engine	nodes_stewarded_by_json	empirical	
@@ -538,15 +493,7 @@ Engine	public_key_b64	ontological
 Engine	publish_change	structural	
 Engine	put_aggregated_tier	axiotic	
 Engine	put_attestation	deontic	
-Engine	put_blob_chunk	empirical	
-Engine	put_blob_chunk_scoped	deontic	
-Engine	put_blob_chunks_json	empirical	
-Engine	put_blob_encrypted_community	deontic	
-Engine	put_blob_encrypted_self_family	deontic	
-Engine	put_blob	deontic	
 Engine	put_blob_scoped	deontic	
-Engine	put_blob_signing	deontic	
-Engine	put_calibration_bundle	empirical	
 Engine	put_community_json	deontic	
 Engine	put_delivery_receipt	testimonial	delivery_event
 Engine	put_edge_detection_event	deontic	
@@ -556,22 +503,9 @@ Engine	put_identity_occurrence_json	deontic
 Engine	put_public_key	deontic	
 Engine	put_revocation	deontic	
 Engine	put_scope_blob	deontic	
-Engine	put_stream_sth	testimonial	log_commitment
 Engine	put_wholeness_witness_json	testimonial	equivocation_evidence
 Engine	reachable_under_scope	deontic	
 Engine	reachable_under_scope_with_reasons	deontic	
-Engine	read_blob_as	deontic	
-Engine	read_blob_for_community_viewer	deontic	
-Engine	read_blob_range_as	deontic	
-Engine	lineage_head_json	epistemic	
-Engine	seal_descriptor_for_blob	deontic	
-Engine	open_descriptor_for_blob	deontic	
-Engine	blob_custody_json	epistemic	
-Engine	custody_view_json	epistemic	
-Engine	durability_deficit_json	epistemic	
-Engine	put_custody_ack	testimonial	self_audit
-Engine	read_stream_chunk_as	deontic	
-Engine	rebind_key_record	deontic	
 Engine	rebuild_signed_wire_index	testimonial	upstream_attestation
 Engine	receive_and_persist	testimonial	upstream_attestation
 Engine	register_consumer	structural	
@@ -579,25 +513,16 @@ Engine	register_federation_key	deontic
 Engine	register_occurrence	ontological	
 Engine	register_public_key	deontic	
 Engine	register_self_federation_key	ontological	
-Engine	register_stream_epoch_dek	deontic	
 Engine	rematerialize_role_withdrawals	deontic
-Engine	remove_moderator	deontic	
 Engine	remove_peer_record	deontic	
 Engine	replay_abandoned	procedural	
-Engine	resolve_key_statement_standing_json	deontic	
-Engine	resolve_mesh_config_json	deontic	
 Engine	resolve_quarantine_json	deontic	
-Engine	resolve_reverse_quorum_json	deontic	
-Engine	resolve_scoped_stance_by_principals	deontic	
 Engine	resolve_scores	axiotic	
-Engine	resolve_transit_eligibility_json	deontic	
 Engine	respond_classical_kex_b64	ontological	
 Engine	respond_hybrid_kex_b64	ontological	
 Engine	revocations_for	empirical	
-Engine	revoke_delegation	deontic	
 Engine	row_type_report_json	empirical	
 Engine	run_consent_expiry_sweep_json	procedural	
-Engine	run_deletion_window_watch_json	procedural	
 Engine	run_legacy_graph_migration	procedural	
 Engine	run_retention	testimonial	erasure_effect
 Engine	runtime_handle_capsule	structural	
@@ -605,7 +530,6 @@ Engine	scheduled_task_list_due	procedural
 Engine	scheduled_task_update_after_trigger	procedural	
 Engine	scheduled_task_upsert	procedural	
 Engine	seal_stream	testimonial	log_commitment
-Engine	seal_stream_scoped	deontic	
 Engine	secrets_decapsulate	deontic	
 Engine	secrets_decrypt	deontic	
 Engine	secrets_encrypt	pragmatic	
@@ -627,49 +551,33 @@ Engine	secrets_test_encryption	epistemic
 Engine	secrets_update_filter_config	deontic	
 Engine	self_enc_pubkeys	ontological	
 Engine	self_key_id	ontological	
-Engine	serve_blob_to_peer_json	deontic	
 Engine	serve_seat_owner_announced	deontic	
 Engine	service_token_revocation_check	deontic	
 Engine	service_token_revocation_list	empirical	
 Engine	service_token_revocation_record	deontic	
 Engine	set_active_halt	deontic	
 Engine	set_classifications	empirical	
-Engine	set_consent_role	deontic	
 Engine	set_features	empirical	
 Engine	set_perceptual_hash_matcher	structural	
 Engine	set_retention	deontic	
 Engine	set_self_key_id	ontological	
-Engine	set_storage_budget_bytes	deontic	
 Engine	set_trust_threshold	deontic	
 Engine	sign_draft	procedural	
 Engine	sign_composite	ontological	
-Engine	verify_accord_manifest_v2	deontic	
-Engine	signer_standing	deontic	
 Engine	accord_manifest_v2_message	nomological	
-Engine	verify_identity_template_v1	deontic	
 Engine	identity_template_v1_message	nomological	
 Engine	audit_seal_entry	procedural	
 Engine	signer_ops_capsule	structural	
-Engine	steward_bind	deontic	
-Engine	steward_bind_incapacity	deontic	
 Engine	steward_binding_chain_json	empirical	
 Engine	steward_bindings_of_json	empirical	
 Engine	storage_budget_supersedes	deontic	
-Engine	store_blob_local_json	empirical	
-Engine	store_plaintext_local	deontic	
 Engine	stream_chunks_json	testimonial	log_commitment
 Engine	stream_consistency_proof	testimonial	log_commitment
 Engine	stream_inclusion_proof	testimonial	log_commitment
-Engine	submit_voice	deontic	
 Engine	subscribe	structural	
 Engine	subscription_count	structural	
 Engine	substrate_owner	structural	
 Engine	sweep_ack_timeouts	procedural	
-Engine	sweep_all_communities	procedural	
-Engine	sweep_community_epochs	procedural	
-Engine	reack_holding_claims_once	procedural	
-Engine	sweep_consent_decay_once	procedural	
-Engine	sweep_evictions_once	procedural	
 Engine	sweep_expired_claims	procedural	
 Engine	sweep_ttl_expired	testimonial	erasure_effect
 Engine	task_delete	empirical	
@@ -696,7 +604,6 @@ Engine	ticket_list	empirical
 Engine	ticket_update_status	empirical	
 Engine	ticket_upsert	empirical	
 Engine	trace_summary_extraction	nomological	
-Engine	trust_root_verdict_json	deontic	
 Engine	trust_scoring_capsule	structural	
 Engine	tsdb_consolidate_audit	procedural	
 Engine	tsdb_consolidate_conversations	procedural	
@@ -725,8 +632,6 @@ Engine	verify_trace	epistemic
 Engine	voice_draft	procedural	
 # v62.0.0 (AU-fix2) — the host-side draft of a new statement: PROCEDURAL, as
 # voice_draft (it signs nothing and admits nothing; the door judges the result).
-Engine	statement_draft	procedural	
-Engine	voice_held_row	deontic	
 Engine	voice_status	epistemic	
 Engine	wa_cert_get	empirical	
 Engine	wa_cert_get_by_kid	empirical	
@@ -766,30 +671,20 @@ ScoringFactorStream	summary	epistemic
 Engine	consent_peers_by_principals	deontic	
 Engine	execute_self_roster_due	deontic	
 Engine	self_roster_standing	deontic	
-Engine	self_roster_vote_envelope	deontic	
 Engine	resolve_scoped_consent_by_principals	deontic	
 # v53.1.8 (CIRISPersist#1013) — `capacity_consent_stance` is DEONTIC: it is the
 # consent-before-scoring gate's own fold; a wrong answer admits or refuses a score.
-Engine	capacity_consent_stance	deontic	
 # v54.1.0 (CIRISPersist#1041) — the same fold WITH the rows it rests on: deontic
 # for the same reason; the basis a scorer records is what the gate decides on.
-Engine	capacity_consent_stance_with_basis	deontic	
 # v50.0.0 (CIRISPersist#926) — `resolve_community_json` is DEONTIC: a wrong
 # entry names the founders a consumer trusts, which is a security finding
 # (v62.0.0, C5-fix1: `pin_trust_from_bundle_response_json` is deleted).
 # `trust_root_bundle_response_json` is EMPIRICAL: it
 # serves this node's stored state, re-derivable by re-reading it.
-Engine	resolve_community_json	deontic	
 Engine	trust_root_bundle_response_json	empirical	
-Engine	open_sealed_manifest_json	deontic	
-Engine	promote_adopted_manifest_to_dag_json	deontic	
-Engine	open_sealed_manifest_page_json	deontic	
-Engine	adopt_sealed_manifest_child_json	deontic	
 Engine	abandon_stream_json	deontic	
-Engine	put_blob_chunks_signing_json	deontic	
 Engine	sign_stream_sth_json	deontic	
 Engine	community_trust_consent_json	deontic	
-Engine	sealed_dag_readiness_json	empirical	
 Engine	chunks_of_manifest_json	epistemic	
 Engine	dag_contains_chunk	epistemic	
 # v54.0.0 (#996) — a count of rows by status: a read, like list_outbound.
@@ -805,8 +700,6 @@ Engine	outbound_counts	empirical
 # cosignatures make it byte-exact. The signing payload is NOMOLOGICAL: a
 # derivation rule (JCS bytes, their hash), like `ledger_derive_id`.
 Engine	purge_rows_json	deontic
-Engine	purge_finalize_json	deontic
-Engine	apply_replicated_purge_json	deontic
 Engine	purge_dry_run_json	empirical
 Engine	purge_status_json	empirical
 Engine	purge_ledger_tsv	empirical
@@ -816,8 +709,6 @@ Engine	purge_notice_signing_payload_json	nomological
 # Both are DEONTIC like `put_blob_chunks_signing_json`: the chunk door decides
 # what this node stores (the WILL decision, the per-chunk hash and size), and
 # the finalize decides when a DAG is whole enough to be held and claimed.
-Engine	put_plaintext_dag_chunk	deontic
-Engine	finalize_blob_chunks_signing_json	deontic
 # v61 (CC 2.6.2) — the open-time instant-form pass on demand, beside
 # the (since-deleted) run_pqc_sweep: a maintenance pass that re-signs this node's own rows; what
 # stands is decided by the pass, not by calling it.
@@ -825,5 +716,3 @@ Engine	settle_instant_forms_json	procedural
 # v61.3.0 (CIRISPersist#1252) — the cosign sweep acts (lands, expires, ends a
 # hold): deontic, as execute_self_roster_due. The wire ref is a derivation
 # rule (the act's bytes, their hash): nomological, as ledger_derive_id.
-Engine	execute_cosign_due	deontic	
-MODULE	attestation_wire_hash	nomological	

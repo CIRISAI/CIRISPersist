@@ -197,81 +197,8 @@ pub async fn resolve_scoped_consent_by_principals(
     qualifier: Option<&str>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<ConsentState, Error> {
-    Ok(resolve_scoped_stance_by_principals(
-        directory,
-        target_key_id,
-        subject_key_id,
-        scope,
-        qualifier,
-        now,
-    )
-    .await?
-    .state)
-}
-
-/// v53.1.8 (CIRISPersist#1013) — **may `attester` emit a `family` score about
-/// `subject`?** The ONE fold the consent-before-scoring gate
-/// ([`check_capacity_consent_admission`](super::admission::check_capacity_consent_admission))
-/// asks, and the one a scorer's precheck asks before it emits, so the two
-/// cannot disagree.
-///
-/// It walks the principals ([`resolve_scoped_consent_by_principals`]: the
-/// subject's own rows, and each steward's rows that name the subject in
-/// [`FOR_KEY_ID`]) and asks the family-narrowed scope `analyze:<family>`
-/// (#866 C1): a bare `analyze` grant covers it, a grant narrowed to this
-/// family covers it, a grant narrowed to another family does not. Before this
-/// cut the gate folded only the subject's own rows and a precheck asked bare
-/// `analyze`; a steward's grant for the machine passed the precheck and was
-/// refused at emit.
-///
-/// v54.1.0 (CIRISPersist#1041) — kept for one release as a thin wrapper over
-/// [`capacity_consent_stance_with_basis`], which the gate asks and which also
-/// names the rows the stance rests on.
-pub async fn capacity_consent_stance(
-    directory: &dyn FederationDirectory,
-    attester_key_id: &str,
-    subject_key_id: &str,
-    family: super::admission::ConsentGatedFamily,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<ConsentState, Error> {
-    Ok(
-        capacity_consent_stance_with_basis(directory, attester_key_id, subject_key_id, family, now)
-            .await?
-            .0,
-    )
-}
-
-/// v54.1.0 (CIRISPersist#1041) — [`capacity_consent_stance`] WITH its
-/// [`ConsentBasis`]: the consent rows the stance rests on at `now`, each with
-/// the principal that authored it and the path that principal stands behind
-/// the subject by. The one fold the consent-before-scoring gate asks; a
-/// scorer that records the basis in its capacity envelope records what the
-/// gate will decide on, because the gate runs this same function.
-pub async fn capacity_consent_stance_with_basis(
-    directory: &dyn FederationDirectory,
-    attester_key_id: &str,
-    subject_key_id: &str,
-    family: super::admission::ConsentGatedFamily,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<(ConsentState, ConsentBasis), Error> {
-    let scope = family.analyze_scope();
-    crate::observe::fold(
-        crate::observe::Fold::ResolveScopedStanceByPrincipals,
-        async {
-            let folded = per_principal_stances(
-                directory,
-                attester_key_id, // the consent edge points AT the attester
-                subject_key_id,  // and is authored by the subject or a steward naming it
-                &scope,
-                None,
-                now,
-            )
-            .await?;
-            let state = combine_per_principal(&folded).0.state;
-            Ok((state, ConsentBasis::of(state, &folded)))
-        },
-    )
-    .await
+    // v62: re-sourced on ask::* (was deleted code)
+    unimplemented!("v62: resolve_scoped_consent_by_principals re-sourced on ask::*")
 }
 
 /// v54.1.0 (CIRISPersist#1041) — how a consent row's author stands behind the
@@ -364,56 +291,6 @@ impl ConsentBasis {
     }
 }
 
-/// v44.8.0 (CIRISPersist#866 C1b) — [`resolve_scoped_consent_by_principals`]
-/// WITH its bound ([`super::consent::ScopedStance`]): the stance combined by
-/// [`combine_principal_stances`], and `retain_until` the **tightest** window
-/// any principal signed — a human's `retain:30d` for this machine bounds the
-/// machine's own `retain:90d`, never the other way. The one body both doors
-/// run.
-pub async fn resolve_scoped_stance_by_principals(
-    directory: &dyn FederationDirectory,
-    target_key_id: &str,
-    subject_key_id: &str,
-    scope: &str,
-    qualifier: Option<&str>,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<super::consent::ScopedStance, Error> {
-    crate::observe::fold(
-        crate::observe::Fold::ResolveScopedStanceByPrincipals,
-        resolve_scoped_stance_by_principals_body(
-            directory,
-            target_key_id,
-            subject_key_id,
-            scope,
-            qualifier,
-            now,
-        ),
-    )
-    .await
-}
-
-/// [`resolve_scoped_stance_by_principals`]'s fold, run inside its
-/// [`crate::observe::fold`].
-async fn resolve_scoped_stance_by_principals_body(
-    directory: &dyn FederationDirectory,
-    target_key_id: &str,
-    subject_key_id: &str,
-    scope: &str,
-    qualifier: Option<&str>,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<super::consent::ScopedStance, Error> {
-    let folded = per_principal_stances(
-        directory,
-        target_key_id,
-        subject_key_id,
-        scope,
-        qualifier,
-        now,
-    )
-    .await?;
-    Ok(combine_per_principal(&folded).0)
-}
-
 /// One principal's fold for the subject: its stance, the row that decided
 /// it, and how the principal stands behind the subject.
 struct PrincipalFold {
@@ -421,88 +298,6 @@ struct PrincipalFold {
     paths: Vec<ConsentPrincipalPath>,
     stance: super::consent::ScopedStance,
     governing: Option<String>,
-}
-
-/// The stance each principal folds to, the subject first, with the row that
-/// decided it and the principal's path (v54.1.0, #1041). The ONE walk [`resolve_scoped_stance_by_principals`] and
-/// [`retain_bound_by_principals`] both combine, so "whose rows count for
-/// this machine" cannot drift between the consent door and the sweeps.
-async fn per_principal_stances(
-    directory: &dyn FederationDirectory,
-    target_key_id: &str,
-    subject_key_id: &str,
-    scope: &str,
-    qualifier: Option<&str>,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<Vec<PrincipalFold>, Error> {
-    // v53.1.5 — ONE bounded read for every principal (the subject and each
-    // steward), shared by the subject's own fold and the per-steward folds;
-    // before this cut the target's whole slice was read twice per call (the
-    // default `resolve_scoped_stance`, then again here) and cloned once per
-    // steward. The subject's stance is the same body the default
-    // `resolve_scoped_stance` runs, over the same rows.
-    let stewards = super::admission::steward_binding_paths_of(directory, subject_key_id).await?;
-    let mut principals: Vec<&str> = vec![subject_key_id];
-    principals.extend(
-        stewards
-            .keys()
-            .map(String::as_str)
-            .filter(|p| *p != subject_key_id),
-    );
-    let rows = super::consent::scoped_fold_rows(directory, target_key_id, &principals).await?;
-    let refs: Vec<&super::Attestation> = rows.iter().collect();
-    let fold_of = |principal: &str,
-                   paths: Vec<ConsentPrincipalPath>,
-                   universe: &[&super::Attestation]|
-     -> PrincipalFold {
-        let (stance, winner) = super::consent::fold_scoped_stance_refs_with_winner(
-            universe, principal, now, scope, qualifier,
-        );
-        PrincipalFold {
-            principal: principal.to_owned(),
-            paths,
-            stance,
-            governing: winner.map(|w| w.attestation_id.clone()),
-        }
-    };
-    let mut folded = vec![fold_of(
-        subject_key_id,
-        vec![ConsentPrincipalPath::Subject],
-        &refs,
-    )];
-    // The steward's universe for `k`: only the rows that name `k`. Rows
-    // that do not are removed from the universe, not merely out-sorted,
-    // so a human's blanket-looking row never governs a machine it did not
-    // name. Composers (withdraws/recants/supersedes) are kept: they carry
-    // no `for_key_id` and the fold reads them for retraction only.
-    for (p, steward_paths) in &stewards {
-        if p == subject_key_id {
-            continue;
-        }
-        let universe: Vec<&super::Attestation> = rows
-            .iter()
-            .filter(|a| {
-                a.attesting_key_id != *p
-                    || super::precedence::is_structural_composer(&a.attestation_type)
-                    || for_key_id_of(&a.attestation_envelope) == Some(subject_key_id)
-            })
-            .collect();
-        let paths = steward_paths
-            .iter()
-            .filter_map(|sp| match sp {
-                super::admission::StewardPath::OccurrenceOf => {
-                    Some(ConsentPrincipalPath::OccurrenceOf)
-                }
-                super::admission::StewardPath::DelegatesTo => {
-                    Some(ConsentPrincipalPath::DelegatesTo)
-                }
-                // Clause (1) names `k` itself, which is the subject's own fold.
-                super::admission::StewardPath::SelfUser => None,
-            })
-            .collect();
-        folded.push(fold_of(p, paths, &universe));
-    }
-    Ok(folded)
 }
 
 /// Combine per-principal stances: the state by [`combine_principal_stances`],
@@ -538,44 +333,6 @@ pub struct RetainBound {
     /// subject itself, or a steward on a row naming the subject in
     /// [`FOR_KEY_ID`]. `None` when no window bounds the retention.
     pub governed_by: Option<String>,
-}
-
-/// v54.0.0 (CIRISPersist#1015, ruled 2026-10-09) — **the bound a retention
-/// sweep asks before it keeps or evicts**: the subject's own `retain` rows and
-/// each steward's `retain` rows naming the subject (`for_key_id`), folded per
-/// principal by the same walk the consent door runs, with the MINIMUM live
-/// window. A steward's `retain:30d` for this machine bounds the machine's own
-/// `retain:90d`: the data is deleted at the shorter window. A steward row that
-/// has expired (its signed `expires_at` passed), or that names another
-/// machine, bounds nothing. Through v53 both sweeps (the fountain eviction
-/// door and the deletion-window watch) folded the subject's rows alone and
-/// kept content past a human's window.
-pub async fn retain_bound_by_principals(
-    directory: &dyn FederationDirectory,
-    holder_key_id: &str,
-    subject_key_id: &str,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<RetainBound, Error> {
-    crate::observe::fold(
-        crate::observe::Fold::ResolveScopedStanceByPrincipals,
-        async {
-            let folded = per_principal_stances(
-                directory,
-                holder_key_id,
-                subject_key_id,
-                super::types::transmission_principle::RETAIN,
-                None,
-                now,
-            )
-            .await?;
-            let (stance, governed_by) = combine_per_principal(&folded);
-            Ok(RetainBound {
-                stance,
-                governed_by,
-            })
-        },
-    )
-    .await
 }
 
 #[cfg(test)]

@@ -720,37 +720,6 @@ pub struct HeadAsk<'a> {
     pub asserted_at_ms: u64,
 }
 
-/// **The head of `kind`, as this node holds it.** `Ok(None)` for a kind
-/// that names none, or when this node holds no such record (an unowned node,
-/// a room whose roster it does not hold, no live delegation): the row is
-/// then stated with no head, and the door says whether that is refused.
-///
-/// # Errors
-/// Directory reads.
-pub async fn resolve<F>(dir: &F, kind: HeadKind, ask: &HeadAsk<'_>) -> Result<Option<RowId>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    match kind {
-        HeadKind::NoHead | HeadKind::Open => Ok(None),
-        HeadKind::Roster => match ask.group {
-            Some(g) => roster_head_row(dir, g).await,
-            None => Ok(None),
-        },
-        HeadKind::Bundle => Ok(super::genesis::bundle_head_in_force(dir).await?.map(RowId)),
-        HeadKind::OwnerBinding => {
-            owner_binding_row(
-                dir,
-                ask.iss,
-                ask.capacity == SignerCapacity::Agent,
-                ask.asserted_at_ms,
-            )
-            .await
-        }
-        HeadKind::Delegation => delegation_row(dir, ask.iss).await,
-    }
-}
-
 /// **The roster version this node holds as `group`'s head**: the row id of
 /// the `group:roster` statement whose typed record is the one the group
 /// table holds (`federation_families` / `federation_communities`). `None`
@@ -804,61 +773,6 @@ fn statement_iss(statement: &[u8]) -> Option<String> {
         .get_int(1)?
         .as_text()
         .map(str::to_owned)
-}
-
-/// **The owner binding a node or agent acts under**: the lowest row id
-/// among the `ownership:*` rows about `key` signed (or authored) by its
-/// counted owner, or one of the owner's occurrences. `None` for an unowned
-/// key, and for an ambiguous owner (two counted owners is "no principal",
-/// `admission::owner_of`).
-///
-/// # Errors
-/// Directory reads.
-pub async fn owner_binding_row<F>(
-    dir: &F,
-    key: &str,
-    agent: bool,
-    at_ms: u64,
-) -> Result<Option<RowId>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let owner = if agent {
-        crate::federation::admission::agent_owner_of(dir, key, at_ms).await?
-    } else {
-        match crate::federation::admission::owner_of_unmarked(dir, key).await {
-            Ok(o) => o,
-            Err(Error::AmbiguousNodeOwner { .. }) => None,
-            Err(e) => return Err(e),
-        }
-    };
-    let Some(owner) = owner else {
-        return Ok(None);
-    };
-    let family = namespace_match::family_id("ownership:{relation}:{target_kind}:{version}");
-    let mut best: Option<RowId> = None;
-    for st in dir.edition2_statements_about(&family, key).await? {
-        let Some(id) = RowId::of_statement(&st) else {
-            continue;
-        };
-        let author = super::liveness::statement_parts(&st).and_then(|(_, p)| {
-            p.get_text("author")
-                .and_then(Value::as_text)
-                .map(str::to_owned)
-        });
-        let iss = statement_iss(&st);
-        let mut by_owner =
-            author.as_deref() == Some(owner.as_str()) || iss.as_deref() == Some(owner.as_str());
-        if !by_owner {
-            if let Some(i) = iss.as_deref() {
-                by_owner = dir.active_identity_for_occurrence(i).await? == owner;
-            }
-        }
-        if by_owner {
-            best = Some(best.map_or(id, |b| b.min(id)));
-        }
-    }
-    Ok(best)
 }
 
 /// **The delegation a delegate acts under**: the lowest row id among the
@@ -938,128 +852,12 @@ where
         .unwrap_or_default())
 }
 
-/// **The ONE producer step: state the head a row names** (CC 2.4.1.1, "an
-/// act names its head"). For a row that acts ([`row_type_acts`]) and does
-/// not already name a head, [`head_kind`] over its family, leaf, placement
-/// and the signer's capacity, then [`resolve`]; the head found is joined
-/// into `refs` ([`with_head`]). A head the payload already names (a counted
-/// row's roster or bundle, a roster version's predecessor) is kept as is.
-///
-/// Called by the one payload builder's two paths
-/// (`attestation_emit::produce_row`, `emit::draft_from_envelope_in`) and by
-/// the hand builders, always BEFORE the first voice is signed: a further
-/// voice signs the payload as stated and is never re-resolved.
-///
-/// # Errors
-/// Directory reads; `edition2_payload_invalid` for a malformed `refs`.
-pub async fn state_head<F>(
-    dir: &F,
-    row_type: &str,
-    family_id: &str,
-    iss: &str,
-    payload: Value,
-) -> Result<Value, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    if !row_type_acts(row_type) || names_a_head(&payload) {
-        return Ok(payload);
-    }
-    let dimension = payload
-        .get_text("dimension")
-        .and_then(Value::as_text)
-        .map(str::to_owned);
-    let leaf = super::payloads::leaf_of(family_id, &payload).map(str::to_owned);
-    let placement = Placement::of_payload(&payload);
-    let counted = payload.get_text("author").is_none();
-    let types = held_identity_types(dir, iss).await?;
-    let capacity = capacity_of(&types, family_id, dimension.as_deref(), counted);
-    let kind = head_kind(family_id, leaf.as_deref(), placement, capacity);
-    if !kind.requires_a_head() {
-        return Ok(payload);
-    }
-    let group = group_of(&payload);
-    let ask = HeadAsk {
-        iss,
-        capacity,
-        group: group.as_deref(),
-        asserted_at_ms: payload
-            .get_text("asserted_at")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-    };
-    match resolve(dir, kind, &ask).await? {
-        Some(head) => with_head(payload, &head),
-        None => Ok(payload),
-    }
-}
-
 /// Families whose own gate already refuses a COUNTED row that names no
 /// bundle, by its own token (the trust plane's `root_grant_refused`;
 /// `transport:canonical_rebind`'s required `refs.head`): the head rule leaves
 /// a bundle-headed row of these to that gate.
 const BUNDLE_HEAD_GATED_ELSEWHERE: &[&str] =
     &["trust:{job}:{version}", "transport:canonical_rebind"];
-
-/// **THE door's half of the head rule** (HEAD-2, HEAD-4.rev2; CC 2.4.1.1, "A
-/// row that exercises a standing and names no head concludes nothing,
-/// `act_names_no_head`"), judged FROM THE ROW ALONE (Constitution, head
-/// cases (5); the lead's ruling (a)): the family, its leaf, the placement,
-/// and whether the signer's KEY RECORD is a node's or an agent's
-/// ([`capacity_of`] over the live record the door holds; without it the row
-/// is already Waiting). No owner binding, delegation or roster is read, so
-/// the answer does not depend on what has arrived. A row that acts
-/// ([`row_type_acts`]) and names no `refs.head` is refused when
-/// [`head_kind`] names a roster, an owner binding, a delegation, or a bundle
-/// (outside [`BUNDLE_HEAD_GATED_ELSEWHERE`]). So an UNOWNED node's
-/// self-report is refused like an owned one's: Constitution (head cases (3))
-/// rules that an unowned node signs only possession rows (its key record,
-/// its own `identity:occurrence`, the pre-seal route exchange), whose cells
-/// name none.
-///
-/// It runs at THE funnel, `ingest::put_admitted_row`, for a row this node
-/// holds no fold state for (its first arrival, by any door that reaches the
-/// funnel); a re-fold or a further voice of a held row is not re-judged, so
-/// rows kept from before the rule stay as they concluded.
-///
-/// # Errors
-/// `act_names_no_head`; the key-plane read.
-pub async fn require_head_named<F>(dir: &F, row: &super::door::AdmittedRow) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    if !row_type_acts(&row.row_type) || single(&row.names, "head").is_some() {
-        return Ok(());
-    }
-    let types = super::ingest::machine_kind_at(dir, &row.kid, Some(row.asserted_at_ms))
-        .await?
-        .map(|k| k.0)
-        .unwrap_or_default();
-    let dimension = row.payload.get_text("dimension").and_then(Value::as_text);
-    let capacity = capacity_of(&types, &row.family, dimension, row.author.is_none());
-    let leaf = super::payloads::leaf_of(&row.family, &row.payload);
-    let placement = Placement::of_payload(&row.payload);
-    let kind = head_kind(&row.family, leaf, placement, capacity);
-    let refused = match kind {
-        HeadKind::Roster | HeadKind::OwnerBinding | HeadKind::Delegation => true,
-        HeadKind::Bundle => !listed(BUNDLE_HEAD_GATED_ELSEWHERE, &row.family),
-        HeadKind::NoHead | HeadKind::Open => false,
-    };
-    if !refused {
-        return Ok(());
-    }
-    Err(Error::malformed_row(
-        super::door::PLANE,
-        crate::federation::malformed_row::ACT_NAMES_NO_HEAD,
-        format!(
-            "{} {} by {} exercises a standing ({kind:?}, signed as {capacity:?}, placed \
-             {placement:?}) and names no refs.head: an act names the head it is at (CC 2.4.1.1)",
-            row.row_type,
-            row.row_id.hex(),
-            row.iss
-        ),
-    ))
-}
 
 // ------------------------------------------------------------ the ends (HEAD-3)
 

@@ -118,9 +118,7 @@ pub use crate::ingest::SealedTrace;
 // v62.0.0 (F0-cp5; RULINGS "composite signatures only") — the one
 // directory-backed composite verifier: ONE composite signature under the
 // signer's LIVE edition-2 key, named by its identity-ref.
-pub use crate::federation::edition2::composite_verify::{
-    verify_composite_via_directory, CompositeVerifyError, LiveSigner,
-};
+pub use crate::federation::edition2::composite_verify::{CompositeVerifyError, LiveSigner};
 
 // Outbound queue types — federation peers building dispatcher
 // loops compose against these.

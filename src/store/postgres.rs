@@ -266,72 +266,6 @@ impl crate::federation::group_plane::GroupPlaneStore for PostgresBackend {
         }))
     }
 
-    async fn link_group_plane_row(
-        &self,
-        link: crate::federation::group_plane::GroupRowLink,
-        row: Option<crate::federation::Attestation>,
-    ) -> Result<bool, crate::federation::Error> {
-        use crate::federation::Error;
-        let table = link.table.as_str();
-        let mut client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|e| Error::Backend(format!("link group-plane row: begin: {e}")))?;
-        let (pk, binds) = pg_group_link_where(&link, 1);
-        let refs: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
-            binds.iter().map(|b| b.as_ref() as _).collect();
-        let current = tx
-            .query_opt(
-                &format!("SELECT attestation_id FROM cirislens.{table} WHERE {pk} FOR UPDATE"),
-                &refs,
-            )
-            .await
-            .map_err(|e| Error::Backend(format!("link group-plane row: read: {e}")))?;
-        let Some(current) = current else {
-            return Ok(false);
-        };
-        let current: Option<String> = current.get(0);
-        let new_id = row.as_ref().map(|r| r.attestation_id.clone());
-        if current == new_id {
-            return Ok(true);
-        }
-        if let Some(row) = &row {
-            pg_insert_plane_row(&tx, row).await?;
-        }
-        let (pk2, binds2) = pg_group_link_where(&link, 2);
-        let mut refs2: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = vec![&new_id];
-        refs2.extend(
-            binds2
-                .iter()
-                .map(|b| b.as_ref() as &(dyn tokio_postgres::types::ToSql + Sync)),
-        );
-        tx.execute(
-            &format!("UPDATE cirislens.{table} SET attestation_id = $1 WHERE {pk2}"),
-            &refs2,
-        )
-        .await
-        .map_err(|e| Error::Backend(format!("link group-plane row: point: {e}")))?;
-        // A superseded record's head leaves the plane with its pointer.
-        if let Some(old) = current {
-            tx.execute(
-                "DELETE FROM cirislens.federation_attestations WHERE attestation_id::text = $1",
-                &[&old],
-            )
-            .await
-            .map_err(|e| Error::Backend(format!("link group-plane row: drop prior: {e}")))?;
-        }
-        tx.commit()
-            .await
-            .map_err(|e| Error::Backend(format!("link group-plane row: commit: {e}")))?;
-        drop(client);
-        self.index_plane_row(new_id.as_deref()).await?;
-        Ok(true)
-    }
-
     async fn drop_group_projection_row(
         &self,
         link: crate::federation::group_plane::GroupRowLink,
@@ -563,168 +497,6 @@ impl crate::federation::sweep_plan::RoomEvictionStore for PostgresBackend {
 /// are `store::backend_plan`'s.
 #[async_trait::async_trait]
 impl super::backend_plan::BackendStore for PostgresBackend {
-    async fn store_planned_trace_erasure(
-        &self,
-        planned: &super::backend_plan::PlannedTraceErasure,
-    ) -> Result<super::backend_plan::ErasedTraces, Error> {
-        let mut erased = super::backend_plan::ErasedTraces::default();
-        let agent = planned.agent_id_hash.as_str();
-        let key = planned.signature_key_id();
-        let mut client = self.get_client().await?;
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|e| Error::Backend(format!("begin erasure tx: {e}")))?;
-        let strings = |rows: Vec<tokio_postgres::Row>| -> Result<Vec<String>, Error> {
-            rows.into_iter()
-                .map(|row| row.safe_get_with::<String, _, _, _>(0, Error::Backend))
-                .collect()
-        };
-        // The scope's traces: one signing key's (the per-key DSAR), or every
-        // key's (Art. 17). The LLM-call cascade and the tombstone key off
-        // these.
-        let trace_ids = strings(
-            match key {
-                Some(k) => {
-                    tx.query(
-                        "SELECT DISTINCT trace_id FROM cirislens.trace_events \
-                         WHERE agent_id_hash = $1 AND signing_key_id = $2",
-                        &[&agent, &k],
-                    )
-                    .await
-                }
-                None => {
-                    tx.query(
-                        "SELECT DISTINCT trace_id FROM cirislens.trace_events \
-                         WHERE agent_id_hash = $1",
-                        &[&agent],
-                    )
-                    .await
-                }
-            }
-            .map_err(|e| Error::Backend(format!("collect trace_ids: {e}")))?,
-        )?;
-        // v58.0.0 (#1094 item 2) — a detection is hard-deleted only under its
-        // producer's rule-1 `withdraws` (the citations), and leaves no
-        // projection row. v62.0.0 (P8-fix9) — the pre-v57 in-place V080
-        // tombstone leg is gone: a V300 store holds no row-less detection.
-        pg_store_erasure_withdraws(&tx, &planned.plan.new_withdraws)
-            .await
-            .map_err(|e| Error::Backend(format!("erasure withdraws: {e}")))?;
-        let erased_rows = pg_erase_cited_rows(&tx, &planned.plan.citations)
-            .await
-            .map_err(|e| Error::Backend(format!("erase detection rows: {e}")))?;
-        erased.detection_rows_erased = erased_rows.len() as u64;
-        if !trace_ids.is_empty() {
-            erased.trace_llm_calls = tx
-                .execute(
-                    "DELETE FROM cirislens.trace_llm_calls WHERE trace_id = ANY($1::text[])",
-                    &[&trace_ids],
-                )
-                .await
-                .map_err(|e| Error::Backend(format!("delete trace_llm_calls: {e}")))?;
-        }
-        // v54.1.0 (Codex round 4 sweep on PR #1057) — on a full erasure the
-        // agent's thoughts, read before its rows go: their signature rows are
-        // removed once no remaining event cites them.
-        let thought_ids = if key.is_none() {
-            strings(
-                tx.query(
-                    "SELECT DISTINCT thought_id FROM cirislens.trace_events \
-                     WHERE agent_id_hash = $1",
-                    &[&agent],
-                )
-                .await
-                .map_err(|e| Error::Backend(format!("collect thought_ids: {e}")))?,
-            )?
-        } else {
-            Vec::new()
-        };
-        erased.trace_events = match key {
-            Some(k) => {
-                tx.execute(
-                    "DELETE FROM cirislens.trace_events \
-                     WHERE agent_id_hash = $1 AND signing_key_id = $2",
-                    &[&agent, &k],
-                )
-                .await
-            }
-            None => {
-                tx.execute(
-                    "DELETE FROM cirislens.trace_events WHERE agent_id_hash = $1",
-                    &[&agent],
-                )
-                .await
-            }
-        }
-        .map_err(|e| Error::Backend(format!("delete trace_events: {e}")))?;
-        if key.is_none() {
-            pg_drop_orphaned_thought_signatures(&tx, &thought_ids)
-                .await
-                .map_err(|e| Error::Backend(format!("drop orphaned thought signatures: {e}")))?;
-        }
-        if planned.includes_federation_key() {
-            // The single key_id matching (agent_id_hash, key): the agent's
-            // other registered keys stay.
-            let target_key_ids = strings(
-                tx.query(
-                    "SELECT key_id FROM cirislens.federation_keys \
-                     WHERE identity_type = 'agent' AND identity_ref = $1 AND key_id = $2",
-                    &[&agent, &key],
-                )
-                .await
-                .map_err(|e| Error::Backend(format!("collect target_key_ids: {e}")))?,
-            )?;
-            if !target_key_ids.is_empty() {
-                erased.federation_revocations = tx
-                    .execute(
-                        "DELETE FROM cirislens.federation_revocations \
-                         WHERE revoked_key_id = ANY($1::text[]) \
-                            OR revoked_key_sha256_ed25519_raw IN \
-                               (SELECT encode(sha256(decode(k.pubkey_ed25519_base64, 'base64')), 'hex') \
-                                  FROM cirislens.federation_keys k WHERE k.key_id = ANY($1::text[])) \
-                            OR revoking_key_id = ANY($1::text[]) \
-                            OR scrub_key_id    = ANY($1::text[])",
-                        &[&target_key_ids],
-                    )
-                    .await
-                    .map_err(|e| Error::Backend(format!("delete federation_revocations: {e}")))?;
-                erased.federation_attestations = tx
-                    .execute(
-                        "DELETE FROM cirislens.federation_attestations \
-                         WHERE attesting_key_id = ANY($1::text[]) \
-                            OR attested_key_id  = ANY($1::text[]) \
-                            OR scrub_key_id     = ANY($1::text[])",
-                        &[&target_key_ids],
-                    )
-                    .await
-                    .map_err(|e| Error::Backend(format!("delete federation_attestations: {e}")))?;
-                erased.federation_keys = tx
-                    .execute(
-                        "DELETE FROM cirislens.federation_keys WHERE key_id = ANY($1::text[])",
-                        &[&target_key_ids],
-                    )
-                    .await
-                    .map_err(|e| Error::Backend(format!("delete federation_keys: {e}")))?;
-            }
-        }
-        if let Some(event) = planned.audit_event(&erased) {
-            pg_record_erasure(
-                &tx,
-                &planned.attester,
-                &event,
-                &erased_rows,
-                planned.received_at,
-            )
-            .await
-            .map_err(|e| Error::Backend(format!("trace_erasure audit: {e}")))?;
-        }
-        tx.commit()
-            .await
-            .map_err(|e| Error::Backend(format!("commit erasure tx: {e}")))?;
-        Ok(erased)
-    }
-
     async fn store_planned_fountain_content(
         &self,
         planned: super::backend_plan::PlannedFountainContent<'_>,
@@ -928,94 +700,6 @@ impl crate::federation::read_plan::ReadPlanStore for PostgresBackend {
             .await?;
         Ok(crate::federation::attestation_query::QueryRows {
             rows,
-            bytes,
-            backend: crate::observe::StoreBackend::Postgres,
-        })
-    }
-
-    async fn read_naming_page(
-        &self,
-        subject_key_id: &str,
-        dimension: &str,
-        cursor: Option<&crate::read::AttestationCursor>,
-        fetch: i64,
-    ) -> Result<crate::federation::attestation_query::QueryRows, crate::federation::Error> {
-        // v62.0.0 (RL-fix2b) — this node's standing, asked once.
-        let rooted = crate::federation::edition2::serve::rooted_for_serve(self).await?;
-        let (sql, params) = pg_naming_page_sql(subject_key_id, dimension, cursor, fetch, rooted);
-        let (rows, bytes) = self
-            .query_attestations("list_attestations_naming_by_dimension", &sql, &params)
-            .await?;
-        Ok(crate::federation::attestation_query::QueryRows {
-            rows,
-            bytes,
-            backend: crate::observe::StoreBackend::Postgres,
-        })
-    }
-
-    async fn read_serve_stream_page(
-        &self,
-        narrowing: crate::federation::read_plan::ServeNarrowing<'_>,
-        since: Option<&crate::federation::types::ServePosition>,
-        fetch: i64,
-    ) -> Result<crate::federation::read_plan::ServedRows, crate::federation::Error> {
-        use crate::federation::attestation_query::Dialect;
-        // v61.1.0 (review R2/H4) — the commit-safe watermark, on this
-        // reader's clock, BEFORE the head and the page: a position assigned
-        // before it has committed, so it is visible to both reads below.
-        let settled_before = crate::federation::read_plan::serve_settled_before(
-            Dialect::Postgres,
-            crate::host::clock::now(),
-        );
-        let head_stmt =
-            crate::federation::read_plan::serve_stream_head_statement(Dialect::Postgres);
-        // v62.0.0 (RL-fix2b) — this node's standing, asked once.
-        let rooted = crate::federation::edition2::serve::rooted_for_serve(self).await?;
-        let page_stmt = crate::federation::read_plan::serve_stream_statement(
-            Dialect::Postgres,
-            narrowing,
-            since,
-            fetch,
-            rooted,
-        );
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // The head FIRST: a row admitted between the two reads sits above it,
-        // so a resume from the head cannot skip it.
-        let head_rows = pg_query_statement(&**client, head_stmt)
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("serve stream head: {e}")))?;
-        let head: Option<crate::federation::types::ServePosition> =
-            match head_rows.into_iter().next() {
-                Some(r) => {
-                    let pos: chrono::DateTime<chrono::Utc> =
-                        r.safe_get_with("_pos", crate::federation::Error::Backend)?;
-                    let id: String =
-                        r.safe_get_with("attestation_id", crate::federation::Error::Backend)?;
-                    Some(crate::federation::types::ServePosition::new(pos, id))
-                }
-                None => None,
-            };
-        let rows = pg_query_statement(&**client, page_stmt)
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("serve stream page: {e}")))?;
-        let bytes = pg_envelope_bytes(&rows);
-        let rows = rows
-            .into_iter()
-            .map(|row| {
-                let admitted_at = row.safe_get_with("_pos", crate::federation::Error::Backend)?;
-                Ok(crate::federation::ServedAttestation {
-                    attestation: pg_row_to_attestation(row)?,
-                    admitted_at,
-                })
-            })
-            .collect::<Result<Vec<_>, crate::federation::Error>>()?;
-        Ok(crate::federation::read_plan::ServedRows {
-            rows,
-            head,
-            settled_before,
             bytes,
             backend: crate::observe::StoreBackend::Postgres,
         })
@@ -1308,136 +992,6 @@ impl crate::federation::directory_admit::DirectoryStore for PostgresBackend {
                 crate::federation::Error::Backend(format!("insert_known_wire_hash: {e}"))
             })?;
         Ok(())
-    }
-
-    async fn store_purge_execution(
-        &self,
-        execution: &crate::federation::steward_purge::PurgeExecution,
-        tombstones: &[crate::federation::steward_purge::PurgeTombstone],
-    ) -> Result<crate::federation::steward_purge::PurgePutOutcome, crate::federation::Error> {
-        // Codex on PR #1057 — the header and every tombstone are ONE
-        // transaction: run on the bare client, each statement autocommitted,
-        // and a failure or a process loss between them left a durable header
-        // holding part of its `record_count`.
-        #[cfg(test)]
-        let inject_tombstone_fault = self
-            .test_hooks()
-            .fail_if_armed("purge_put_execution_tombstones")
-            .is_err();
-        #[cfg(not(test))]
-        let inject_tombstone_fault = false;
-        let mut client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("begin tx: {e}")))?;
-        // v60.1.0 (CIRISPersist#1070 item 3) — a bytes-plane tombstone is
-        // written under the EXCLUSIVE lock a byte write holds shared from its
-        // in-transaction tombstone read to its commit (sorted, as the writers
-        // take theirs): a write already past that read commits first and the
-        // finalize that follows this commit deletes its bytes; a later write
-        // reads this tombstone and refuses.
-        pg_lock_bytes_tombstones_exclusive(&tx, tombstones).await?;
-        let e = execution;
-        let record_count = i64::try_from(e.record_count).unwrap_or(i64::MAX);
-        let n = tx
-            .execute(
-                "INSERT INTO cirislens.purge_executions (notice_id, selection_digest, \
-                    claimant_key_id, record_count, notice_jcs, cosignatures_json, executed_by, \
-                    origin, executed_at, admitted_at, finalized_at, legal_basis) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp(), NULL, $10) \
-                 ON CONFLICT (notice_id) DO NOTHING",
-                &[
-                    &e.notice_id,
-                    &e.selection_digest,
-                    &e.claimant_key_id,
-                    &record_count,
-                    &e.notice_jcs,
-                    &e.cosignatures_json,
-                    &e.executed_by,
-                    &e.origin,
-                    &e.executed_at,
-                    &e.legal_basis,
-                ],
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("purge_put_execution: {e}")))?;
-        if inject_tombstone_fault {
-            return Err(crate::federation::Error::Backend(
-                "purge_put_execution tombstones: injected fault".into(),
-            ));
-        }
-        let stmt = tx
-            .prepare(
-                "INSERT INTO cirislens.purge_tombstones \
-                    (notice_id, plane, record_ref, ordinal, derived_from) \
-                 VALUES ($1, $2, $3, $4, $5) \
-                 ON CONFLICT (notice_id, plane, record_ref) DO NOTHING",
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("purge tombstone: {e}")))?;
-        let mut inserted = Vec::with_capacity(tombstones.len());
-        for t in tombstones {
-            let ordinal = i64::try_from(t.ordinal).unwrap_or(i64::MAX);
-            let k = tx
-                .execute(
-                    &stmt,
-                    &[
-                        &t.notice_id,
-                        &t.plane.as_str(),
-                        &t.record_ref,
-                        &ordinal,
-                        &t.derived_from,
-                    ],
-                )
-                .await
-                .map_err(|e| crate::federation::Error::Backend(format!("purge tombstone: {e}")))?;
-            inserted.push(k > 0);
-        }
-        // Codex round 4 sweep on PR #1057 — a newly tombstoned attestation
-        // leaves the signed-wire index at once, so the node stops ADVERTISING a
-        // hash it no longer serves (the rebuild re-indexes from the
-        // tombstone-filtered serve read).
-        for (t, fresh) in tombstones.iter().zip(&inserted) {
-            if *fresh && t.plane == crate::federation::steward_purge::PurgePlane::Attestation {
-                let rk =
-                    crate::federation::wire_index::record_key(&[("attestation_id", &t.record_ref)]);
-                tx.execute(
-                    "DELETE FROM cirislens.signed_wire_index \
-                     WHERE kind = 'Attestation' AND record_key = $1",
-                    &[&rk],
-                )
-                .await
-                .map_err(|e| crate::federation::Error::Backend(format!("purge wire index: {e}")))?;
-                // v57.0.0 (CIRISPersist#988 item 3; lead ruling 5) — a
-                // tombstoned detection row's projection is the V080
-                // tombstone at its execution's instant, in this write. Only
-                // a live projection row moves: the earliest-admitted
-                // execution's instant stands (the rebuild's rule).
-                tx.execute(
-                    "UPDATE cirislens_derived.detection_events \
-                     SET trace_id = NULL, body_sha256 = NULL, canonical_bytes = NULL, \
-                         erased_at = (SELECT executed_at FROM cirislens.purge_executions \
-                                       WHERE notice_id = $2) \
-                     WHERE attestation_id = $1 AND erased_at IS NULL",
-                    &[&t.record_ref, &t.notice_id],
-                )
-                .await
-                .map_err(|e| {
-                    crate::federation::Error::Backend(format!("purge detection projection: {e}"))
-                })?;
-            }
-        }
-        tx.commit()
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("commit: {e}")))?;
-        Ok(crate::federation::steward_purge::PurgePutOutcome {
-            header_inserted: n > 0,
-            tombstones_inserted: inserted,
-        })
     }
 }
 
@@ -2369,116 +1923,6 @@ impl crate::federation::transport_admit::TransportStore for PostgresBackend {
             })?;
         Ok(())
     }
-
-    async fn store_planned_signed_destination(
-        &self,
-        planned: crate::federation::transport_admit::PlannedSignedDestination<'_>,
-    ) -> Result<crate::federation::TransportDestinationApplyOutcome, crate::federation::Error> {
-        use crate::federation::transport_admit::{DestinationVerdict, HeldDestination};
-        use crate::federation::Error;
-        use crate::federation::TransportDestinationApplyOutcome as Outcome;
-        let signed = planned.signed;
-        let d = &signed.transport_destination;
-        let be = |e: tokio_postgres::Error| {
-            Error::Backend(format!("put_signed_transport_destination: {e}"))
-        };
-        let fresh = {
-            let client = self
-                .get_client()
-                .await
-                .map_err(crate::store::Error::into_federation)?;
-            let existing = client
-                .query_opt(
-                    "SELECT occurrence_key_id, transport_kind, destination, asserted_at, \
-                        last_seen_at, transport_ed25519_pubkey_base64, \
-                        transport_x25519_pubkey_base64, binding_provenance, epoch, retired_at, \
-                        signature IS NOT NULL AS held_signed, signed_envelope \
-                     FROM cirislens.transport_destinations \
-                     WHERE occurrence_key_id = $1 AND transport_kind = $2",
-                    &[&d.occurrence_key_id, &d.transport_kind],
-                )
-                .await
-                .map_err(be)?
-                .map(|row| -> Result<HeldDestination, Error> {
-                    Ok(HeldDestination {
-                        destination: pg_row_to_transport_destination(&row)?,
-                        signed: row.safe_get_with("held_signed", Error::Backend)?,
-                        envelope: row.safe_get_with("signed_envelope", Error::Backend)?,
-                    })
-                })
-                .transpose()?;
-            let fresh = match crate::federation::transport_admit::held_destination_verdict(
-                signed,
-                existing.as_ref(),
-            ) {
-                DestinationVerdict::Answer(outcome) => return Ok(outcome),
-                DestinationVerdict::Write { fresh } => fresh,
-            };
-            let admitted_at = self
-                .next_plane_position(&client, "transport_destinations")
-                .await?;
-            let n = client
-                .execute(
-                    "INSERT INTO cirislens.transport_destinations \
-                    (occurrence_key_id, transport_kind, destination, asserted_at, last_seen_at, \
-                     transport_ed25519_pubkey_base64, transport_x25519_pubkey_base64, \
-                     binding_provenance, epoch, retired_at, \
-                     attesting_key_id, signed_envelope, signature, admitted_at) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) \
-                 ON CONFLICT (occurrence_key_id, transport_kind) \
-                 DO UPDATE SET destination = EXCLUDED.destination, \
-                    asserted_at = EXCLUDED.asserted_at, \
-                    last_seen_at = EXCLUDED.last_seen_at, \
-                    transport_ed25519_pubkey_base64 = EXCLUDED.transport_ed25519_pubkey_base64, \
-                    transport_x25519_pubkey_base64 = EXCLUDED.transport_x25519_pubkey_base64, \
-                    binding_provenance = EXCLUDED.binding_provenance, \
-                    epoch = EXCLUDED.epoch, \
-                    retired_at = EXCLUDED.retired_at, \
-                    attesting_key_id = EXCLUDED.attesting_key_id, \
-                    signed_envelope = EXCLUDED.signed_envelope, \
-                    signature = EXCLUDED.signature, \
-                    admitted_at = EXCLUDED.admitted_at \
-                 WHERE EXCLUDED.epoch > cirislens.transport_destinations.epoch \
-                    OR (EXCLUDED.epoch = cirislens.transport_destinations.epoch \
-                        AND EXCLUDED.asserted_at > cirislens.transport_destinations.asserted_at) \
-                    OR cirislens.transport_destinations.signature IS NULL",
-                    &[
-                        &d.occurrence_key_id,
-                        &d.transport_kind,
-                        &d.destination,
-                        &d.asserted_at,
-                        &d.last_seen_at,
-                        &d.transport_ed25519_pubkey_base64,
-                        &d.transport_x25519_pubkey_base64,
-                        &d.binding_provenance.as_str(),
-                        &planned.epoch_i64,
-                        &d.retired_at,
-                        &signed.attesting_key_id,
-                        &planned.envelope_json,
-                        &planned.signature_json,
-                        &admitted_at,
-                    ],
-                )
-                .await
-                .map_err(be)?;
-            // The read and the write are two statements on a pooled client: a
-            // newer record that landed between them leaves nothing to write.
-            if n == 0 {
-                return Ok(Outcome::Refused {
-                    reason: "superseded concurrently by a newer record".into(),
-                });
-            }
-            fresh
-        };
-        // The pooled client is released before the re-index takes its own.
-        self.index_stored_record("TransportDestination", &planned.wire_index_key)
-            .await?;
-        Ok(if fresh {
-            Outcome::Inserted
-        } else {
-            Outcome::Superseded
-        })
-    }
 }
 
 /// v61 (CIRISPersist#934, S4b) — the identity-occurrence executor on
@@ -2679,13 +2123,6 @@ impl crate::federation::occurrence_admit::OccurrenceStore for PostgresBackend {
         Ok(())
     }
 
-    async fn index_occurrence_row(
-        &self,
-        row_id: Option<&str>,
-    ) -> Result<(), crate::federation::Error> {
-        self.index_plane_row(row_id).await
-    }
-
     async fn store_edition2_occurrence(
         &self,
         planned: crate::federation::occurrence_admit::PlannedOccurrence,
@@ -2839,347 +2276,7 @@ impl PostgresBackend {
 /// v61 (CIRISPersist#934, S4b) — the group supersede executor on postgres.
 /// Storage only: the decisions are `federation::group_supersede_admit`'s.
 #[async_trait::async_trait]
-impl crate::federation::group_supersede_admit::GroupSupersedeStore for PostgresBackend {
-    async fn store_planned_supersede(
-        &self,
-        planned: crate::federation::group_supersede_admit::PlannedSupersede,
-    ) -> Result<crate::federation::group_supersede_admit::SupersedeWritten, crate::federation::Error>
-    {
-        use crate::federation::group_supersede_admit::{
-            held_head_verdict, HeadVerdict, PlannedHead, SupersedeWritten,
-        };
-        use crate::federation::Error;
-        let cohort_discriminator = planned.cohort_str;
-        let now = crate::host::clock::now();
-        // v62.0.0 (kernel pass 2, I2811) — the offered signed version, as a
-        // held tip stores it.
-        let tip_snapshot = planned.head.signed_json()?;
-        let tip_written = |version: i32| -> Result<SupersedeWritten, Error> {
-            Ok(SupersedeWritten {
-                version: u32::try_from(version)
-                    .map_err(|_| Error::Backend("supersede: negative version".into()))?,
-                verdict: HeadVerdict::Tip,
-            })
-        };
-        let mut client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let next: i32 = match &planned.head {
-            PlannedHead::Family(signed) => {
-                let new_fam = &signed.family;
-                let proof_value = pg_supersede_proof_value(signed.supersede_proof.as_ref())?;
-                let cosignatures_value = serde_json::to_value(&signed.cosignatures)
-                    .map_err(|e| Error::Backend(format!("cosignatures encode: {e}")))?;
-                let members_value = serde_json::to_value(&new_fam.members)
-                    .map_err(|e| Error::Backend(format!("members serialize: {e}")))?;
-                let tx = client
-                    .transaction()
-                    .await
-                    .map_err(|e| Error::Backend(format!("begin tx: {e}")))?;
-                // FOR UPDATE: two concurrent supersedes cannot both pass the
-                // verdict against the same prior (v49.0.0).
-                let prior = tx
-                    .query_opt(
-                        "SELECT version, family_key_id, family_name, members, founded_at, \
-                                consensus_protocol, consensus_protocol_entrenched, dissolved_at, prev_head_digest, charter_digest, persist_row_hash \
-                         FROM cirislens.federation_families WHERE family_key_id = $1 \
-                         FOR UPDATE",
-                        &[&new_fam.family_key_id],
-                    )
-                    .await
-                    .map_err(|e| Error::Backend(format!("supersede read prior family: {e}")))?;
-                let prior = match prior {
-                    Some(row) => {
-                        let v: i32 = row.safe_get_with("version", Error::Backend)?;
-                        Some((v, pg_row_to_family(row)?))
-                    }
-                    None => None,
-                };
-                // v61 (CIRISPersist#934) — the shared verdict, on the row
-                // read FOR UPDATE.
-                let verdict = held_head_verdict(
-                    &planned,
-                    prior.as_ref().map(|(_, f)| f.persist_row_hash.as_str()),
-                )?;
-                // v62.0.0 (CC 2.7) — unreachable after the verdict (it answers
-                // the same wait for no prior); kept as that wait, never a
-                // substrate error.
-                let Some((prior_version, prior_fam)) = prior else {
-                    // v62.0.0 (wave GC4; CC 2.7.3) — the family the
-                    // supersede names is not held in this transaction (the
-                    // plan saw it; a concurrent change removed it): the row
-                    // WAITS for it, held `link_unheld` and re-folded when a
-                    // row about the family lands; never a substrate error.
-                    crate::federation::edition2::fold::reads(
-                        crate::federation::edition2::fold::Dep::key(&new_fam.family_key_id),
-                    );
-                    return Err(crate::federation::edition2::fold::hold(
-                        crate::federation::edition2::fold::reason::LINK_UNHELD,
-                        Error::InvalidArgument(format!(
-                            "supersede: the family {} the verdict admitted is not held",
-                            new_fam.family_key_id
-                        )),
-                    ));
-                };
-                // v62.0.0 (kernel pass 2, I2811) — a tip is held beside the
-                // head; the live row (locked FOR UPDATE) is not touched.
-                if verdict == HeadVerdict::Tip {
-                    tx.execute(
-                        "INSERT INTO cirislens.federation_group_tips \
-                            (cohort, group_key_id, persist_row_hash, prev_head_digest, \
-                             snapshot, change_authorization, held_at) \
-                         VALUES ('family', $1, $2, $3, $4, $5, $6) \
-                         ON CONFLICT (cohort, group_key_id, persist_row_hash) DO NOTHING",
-                        &[
-                            &new_fam.family_key_id,
-                            &new_fam.persist_row_hash,
-                            &new_fam.prev_head_digest,
-                            &tip_snapshot,
-                            &planned.authorization,
-                            &now,
-                        ],
-                    )
-                    .await
-                    .map_err(|e| Error::Backend(format!("insert group tip: {e}")))?;
-                    tx.commit()
-                        .await
-                        .map_err(|e| Error::Backend(format!("commit: {e}")))?;
-                    return tip_written(prior_version);
-                }
-                let snapshot = serde_json::to_value(&prior_fam)
-                    .map_err(|e| Error::Backend(format!("snapshot serialize: {e}")))?;
-                tx.execute(
-                    "INSERT INTO cirislens.federation_group_versions \
-                        (cohort, group_key_id, version, snapshot, change_authorization, \
-                         superseded_at, persist_row_hash) \
-                     VALUES ('family', $1, $2, $3, $4, $5, $6)",
-                    &[
-                        &new_fam.family_key_id,
-                        &prior_version,
-                        &snapshot,
-                        &planned.authorization,
-                        &now,
-                        &prior_fam.persist_row_hash,
-                    ],
-                )
-                .await
-                .map_err(|e| Error::Backend(format!("insert group version: {e}")))?;
-                let next = prior_version + 1;
-                // v36.0.0 (#668/#707-class) — a supersede rewrites the served
-                // bytes; the serve position moves with them (allocated inside
-                // the same transaction as the write).
-                let admitted_at = self.next_plane_position(&tx, "federation_families").await?;
-                tx.execute(
-                    "UPDATE cirislens.federation_families SET \
-                        family_name = $2, members = $3, founded_at = $4, \
-                        consensus_protocol = $5, consensus_protocol_entrenched = $6, \
-                        persist_row_hash = $7, version = $8, \
-                        authority_key_id = $9, scrub_signature_classical = $10, \
-                        scrub_signature_pqc = $11, admitted_at = $12, \
-                        supersede_proof = $13, cosignatures = $14, dissolved_at = $15, \
-                        prev_head_digest = $16, charter_digest = $17 \
-                     WHERE family_key_id = $1",
-                    &[
-                        &new_fam.family_key_id,
-                        &new_fam.family_name,
-                        &members_value,
-                        &new_fam.founded_at,
-                        &new_fam.consensus_protocol,
-                        &new_fam.consensus_protocol_entrenched,
-                        &new_fam.persist_row_hash,
-                        &next,
-                        // v31.0.0 (CIRISPersist#651) — the signature moves with
-                        // the record it authorizes, in the SAME statement.
-                        &signed.authority_key_id,
-                        &signed.scrub_signature_classical,
-                        &signed.scrub_signature_pqc,
-                        &admitted_at,
-                        &proof_value,
-                        &cosignatures_value,
-                        &new_fam.dissolved_at,
-                        &new_fam.prev_head_digest,
-                        &new_fam.charter_digest,
-                    ],
-                )
-                .await
-                .map_err(|e| Error::Backend(format!("update family: {e}")))?;
-                // v62.0.0 (kernel pass 2, I2811) — the new head is no longer
-                // a tip.
-                tx.execute(
-                    "DELETE FROM cirislens.federation_group_tips \
-                     WHERE cohort = 'family' AND group_key_id = $1 AND persist_row_hash = $2",
-                    &[&new_fam.family_key_id, &new_fam.persist_row_hash],
-                )
-                .await
-                .map_err(|e| Error::Backend(format!("delete group tip: {e}")))?;
-                tx.commit()
-                    .await
-                    .map_err(|e| Error::Backend(format!("commit: {e}")))?;
-                next
-            }
-            PlannedHead::Community(signed) => {
-                let new_comm = &signed.community;
-                let proof_value = pg_supersede_proof_value(signed.supersede_proof.as_ref())?;
-                // v50.0.0 (#926, V158) — the co-signatures travel with the
-                // authority signature they sit beside.
-                let cosignatures_value = serde_json::to_value(&signed.cosignatures)
-                    .map_err(|e| Error::Backend(format!("cosignatures encode: {e}")))?;
-                let lineage_value = serde_json::to_value(&signed.lineage)
-                    .map_err(|e| Error::Backend(format!("lineage encode: {e}")))?;
-                let members_value = serde_json::to_value(&new_comm.members)
-                    .map_err(|e| Error::Backend(format!("members serialize: {e}")))?;
-                let tx = client
-                    .transaction()
-                    .await
-                    .map_err(|e| Error::Backend(format!("begin tx: {e}")))?;
-                let prior = tx
-                    .query_opt(
-                        "SELECT version, community_key_id, community_name, members, founded_at, \
-                                consensus_protocol, policy_blob, prev_head_digest, charter_digest, persist_row_hash \
-                         FROM cirislens.federation_communities WHERE community_key_id = $1 \
-                         FOR UPDATE",
-                        &[&new_comm.community_key_id],
-                    )
-                    .await
-                    .map_err(|e| Error::Backend(format!("supersede read prior community: {e}")))?;
-                let prior = match prior {
-                    Some(row) => {
-                        let v: i32 = row.safe_get_with("version", Error::Backend)?;
-                        Some((v, pg_row_to_community(row)?))
-                    }
-                    None => None,
-                };
-                // v61 (CIRISPersist#934) — the shared verdict.
-                let verdict = held_head_verdict(
-                    &planned,
-                    prior.as_ref().map(|(_, c)| c.persist_row_hash.as_str()),
-                )?;
-                // v62.0.0 (CC 2.7) — see the family arm.
-                let Some((prior_version, prior_comm)) = prior else {
-                    // v62.0.0 (wave GC4; CC 2.7.3) — the community the
-                    // supersede names is not held in this transaction (the
-                    // plan saw it; a concurrent change removed it): the row
-                    // WAITS for it, held `link_unheld` and re-folded when a
-                    // row about the community lands; never a substrate error.
-                    crate::federation::edition2::fold::reads(
-                        crate::federation::edition2::fold::Dep::key(&new_comm.community_key_id),
-                    );
-                    return Err(crate::federation::edition2::fold::hold(
-                        crate::federation::edition2::fold::reason::LINK_UNHELD,
-                        Error::InvalidArgument(format!(
-                            "supersede: the community {} the verdict admitted is not held",
-                            new_comm.community_key_id
-                        )),
-                    ));
-                };
-                // v62.0.0 (kernel pass 2, I2811) — see the family arm.
-                if verdict == HeadVerdict::Tip {
-                    tx.execute(
-                        "INSERT INTO cirislens.federation_group_tips \
-                            (cohort, group_key_id, persist_row_hash, prev_head_digest, \
-                             snapshot, change_authorization, held_at) \
-                         VALUES ($7, $1, $2, $3, $4, $5, $6) \
-                         ON CONFLICT (cohort, group_key_id, persist_row_hash) DO NOTHING",
-                        &[
-                            &new_comm.community_key_id,
-                            &new_comm.persist_row_hash,
-                            &new_comm.prev_head_digest,
-                            &tip_snapshot,
-                            &planned.authorization,
-                            &now,
-                            &cohort_discriminator,
-                        ],
-                    )
-                    .await
-                    .map_err(|e| Error::Backend(format!("insert group tip: {e}")))?;
-                    tx.commit()
-                        .await
-                        .map_err(|e| Error::Backend(format!("commit: {e}")))?;
-                    return tip_written(prior_version);
-                }
-                let snapshot = serde_json::to_value(&prior_comm)
-                    .map_err(|e| Error::Backend(format!("snapshot serialize: {e}")))?;
-                tx.execute(
-                    "INSERT INTO cirislens.federation_group_versions \
-                        (cohort, group_key_id, version, snapshot, change_authorization, \
-                         superseded_at, persist_row_hash) \
-                     VALUES ($7, $1, $2, $3, $4, $5, $6)",
-                    &[
-                        &new_comm.community_key_id,
-                        &prior_version,
-                        &snapshot,
-                        &planned.authorization,
-                        &now,
-                        &prior_comm.persist_row_hash,
-                        &cohort_discriminator,
-                    ],
-                )
-                .await
-                .map_err(|e| Error::Backend(format!("insert group version: {e}")))?;
-                let next = prior_version + 1;
-                // v36.0.0 (#668/#707-class) — see the family arm.
-                let admitted_at = self
-                    .next_plane_position(&tx, "federation_communities")
-                    .await?;
-                tx.execute(
-                    "UPDATE cirislens.federation_communities SET \
-                        community_name = $2, members = $3, founded_at = $4, \
-                        consensus_protocol = $5, policy_blob = $6, \
-                        persist_row_hash = $7, version = $8, \
-                        authority_key_id = $9, scrub_signature_classical = $10, \
-                        scrub_signature_pqc = $11, admitted_at = $12, \
-                        supersede_proof = $13, cosignatures = $14, lineage = $15, \
-                        prev_head_digest = $16, charter_digest = $17 \
-                     WHERE community_key_id = $1",
-                    &[
-                        &new_comm.community_key_id,
-                        &new_comm.community_name,
-                        &members_value,
-                        &new_comm.founded_at,
-                        &new_comm.consensus_protocol,
-                        &new_comm.policy_blob,
-                        &new_comm.persist_row_hash,
-                        &next,
-                        // v31.0.0 (CIRISPersist#651) — see the family arm.
-                        &signed.authority_key_id,
-                        &signed.scrub_signature_classical,
-                        &signed.scrub_signature_pqc,
-                        &admitted_at,
-                        &proof_value,
-                        &cosignatures_value,
-                        &lineage_value,
-                        &new_comm.prev_head_digest,
-                        &new_comm.charter_digest,
-                    ],
-                )
-                .await
-                .map_err(|e| Error::Backend(format!("update community: {e}")))?;
-                // v62.0.0 (kernel pass 2, I2811) — see the family arm.
-                tx.execute(
-                    "DELETE FROM cirislens.federation_group_tips \
-                     WHERE cohort = $1 AND group_key_id = $2 AND persist_row_hash = $3",
-                    &[
-                        &cohort_discriminator,
-                        &new_comm.community_key_id,
-                        &new_comm.persist_row_hash,
-                    ],
-                )
-                .await
-                .map_err(|e| Error::Backend(format!("delete group tip: {e}")))?;
-                tx.commit()
-                    .await
-                    .map_err(|e| Error::Backend(format!("commit: {e}")))?;
-                next
-            }
-        };
-        Ok(SupersedeWritten {
-            version: u32::try_from(next)
-                .map_err(|_| Error::Backend("supersede: negative version".into()))?,
-            verdict: HeadVerdict::Extends,
-        })
-    }
-}
+impl crate::federation::group_supersede_admit::GroupSupersedeStore for PostgresBackend {}
 
 /// v61 (CIRISPersist#934, S4b) — the family executor on postgres. Storage
 /// only: the decisions are `federation::family_admit`'s.
@@ -3575,40 +2672,6 @@ impl crate::federation::consent_admit::ConsentStore for PostgresBackend {
         Ok(())
     }
 
-    async fn store_planned_consent_role(
-        &self,
-        planned: crate::federation::consent_admit::PlannedConsentRole,
-    ) -> Result<bool, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // v36.0.0 (CIRISPersist#707) — `consent_role` IS in the served
-        // `KeyRecord` bytes, so this rewrite must move the serve position.
-        let mutated_at = self.next_key_serve_position(&client).await?;
-        let n = client
-            .execute(
-                "UPDATE cirislens.federation_keys SET consent_role = $2, mutated_at = $3 \
-                 WHERE key_id = $1",
-                &[&planned.key_id, &planned.stored(), &mutated_at],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "set_consent_role {}: {e}",
-                    planned.key_id
-                ))
-            })?;
-        drop(client);
-        if n == 0 {
-            return Ok(false);
-        }
-        // v31.0.0 (CIRISPersist#640) — index AFTER the write, from the row as
-        // stored.
-        self.index_stored_key_row(&planned.key_id).await?;
-        Ok(true)
-    }
-
     async fn store_planned_trust_grant(
         &self,
         row: crate::federation::TrustRow,
@@ -3749,107 +2812,6 @@ impl crate::federation::consent_admit::ConsentStore for PostgresBackend {
 /// Storage only: the decisions are `federation::key_plane`'s plans.
 #[async_trait::async_trait]
 impl crate::federation::key_plane::KeyPlaneStore for PostgresBackend {
-    async fn store_planned_revocation(
-        &self,
-        planned: crate::federation::key_plane::PlannedRevocation,
-    ) -> Result<(), crate::federation::Error> {
-        use crate::federation::Error;
-        let crate::federation::key_plane::PlannedRevocation {
-            revocation: row,
-            row: plane,
-        } = planned;
-        let original_content_hash = hex::decode(&row.original_content_hash).map_err(|e| {
-            Error::InvalidArgument(format!("original_content_hash hex decode: {e}"))
-        })?;
-        // v31.1.0 (CIRISPersist#622) — `revocation_id` bound as TEXT (V123).
-        // v31.0.0 (#644) — revocation_envelope is TEXT since V122.
-        let revocation_envelope_text =
-            pg_envelope_text(&row.revocation_envelope, "revocation_envelope")?;
-        let mut client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|e| Error::Backend(format!("put_revocation tx: {e}")))?;
-        // v31.1.0 (CIRISPersist#655) — THIS node's admission position (V123),
-        // strictly after the last one handed out (`monotonic_admission_instant`).
-        let last_admitted: Option<chrono::DateTime<chrono::Utc>> = tx
-            .query_one(
-                "SELECT MAX(admitted_at) FROM cirislens.federation_revocations",
-                &[],
-            )
-            .await
-            .map_err(|e| Error::Backend(format!("last admitted_at: {e}")))?
-            .safe_get_with(0, Error::Backend)?;
-        let admitted_at = crate::federation::types::monotonic_admission_instant(
-            crate::host::clock::now(),
-            last_admitted,
-        );
-        // v58.0.0 (CIRISPersist#991) — the row first: the projection names it.
-        pg_insert_plane_row(&tx, &plane).await?;
-        tx.execute(
-            "INSERT INTO cirislens.federation_revocations (\
-                revocation_id, revoked_key_id, revoking_key_id, reason, \
-                revoked_at, effective_at, revocation_envelope, \
-                original_content_hash, scrub_signature_classical, scrub_signature_pqc, \
-                scrub_key_id, scrub_timestamp, pqc_completed_at, observed_region, \
-                revoked_after, persist_row_hash, admitted_at, revoked_key_sha256_ed25519_raw, \
-                attestation_id\
-             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, \
-                $16, $17, $18, $19)",
-            &[
-                &row.revocation_id,
-                &row.revoked_key_id,
-                &row.revoking_key_id,
-                &row.reason,
-                &row.revoked_at,
-                &row.effective_at,
-                &revocation_envelope_text,
-                &original_content_hash,
-                &row.scrub_signature_classical,
-                &row.scrub_signature_pqc,
-                &row.scrub_key_id,
-                &row.scrub_timestamp,
-                &row.pqc_completed_at,
-                &row.observed_region,
-                &row.revoked_after,
-                &row.persist_row_hash,
-                &admitted_at,
-                &row.revoked_key_sha256_ed25519_raw,
-                &plane.attestation_id,
-            ],
-        )
-        .await
-        .map_err(|e| {
-            // v62.0.0 (wave GC4) — SQLSTATE, not the "db error" text; a
-            // revoked / revoking / scrub key not held waits
-            // (`pg_fk_link_unheld`).
-            pg_fk_link_unheld(
-                &e,
-                "revocation",
-                &[
-                    row.revoked_key_id.as_deref().unwrap_or_default(),
-                    row.revoking_key_id.as_str(),
-                    row.scrub_key_id.as_str(),
-                ],
-            )
-            .unwrap_or_else(|| {
-                Error::Backend(format!("insert revocation: {}", pg_error_detail(&e)))
-            })
-        })?;
-        tx.commit()
-            .await
-            .map_err(|e| Error::Backend(format!("put_revocation commit: {e}")))?;
-        drop(client);
-        // v31.1.0 (CIRISPersist#655) — the key-level revocation plane joins the
-        // shared `signed_wire_index` as its row (the Attestation kind); v59.0.0
-        // retired the framed entry.
-        self.index_plane_row(Some(&plane.attestation_id)).await?;
-        Ok(())
-    }
-
     /// v60.0.0 (CIRISPersist#934 step 3) — the key-record executor: SQL,
     /// row mapping and the transaction only; the decision is
     /// [`plan_key_record_write`](crate::federation::key_plane::plan_key_record_write)'s.
@@ -3876,239 +2838,6 @@ impl crate::federation::key_plane::KeyPlaneStore for PostgresBackend {
         rows.iter()
             .map(|r| r.safe_get_with("content_hash", crate::federation::Error::Backend))
             .collect()
-    }
-
-    async fn store_planned_key_record(
-        &self,
-        planned: crate::federation::key_plane::PlannedKeyRecord,
-    ) -> Result<(), crate::federation::Error> {
-        use crate::federation::key_plane::{PlannedKeyRecord as P, RewriteGuard};
-        use crate::federation::Error;
-        let key_id = planned.key_id().to_owned();
-        let failed = |what: &str, e: tokio_postgres::Error| {
-            Error::Backend(format!("key record write {key_id}: {what}: {e}"))
-        };
-        let columns = match &planned {
-            P::Insert { record, .. }
-            | P::Rewrite { record, .. }
-            | P::Replace { record, .. }
-            | P::RehydrateScrubs { record } => Some(pg_key_columns(record)?),
-        };
-        let mut client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let tx = client.transaction().await.map_err(|e| failed("begin", e))?;
-        let position = self.next_key_serve_position(&tx).await?;
-        let rows: u64 = match (&planned, &columns) {
-            (P::Insert { record: r, .. }, Some(c)) => {
-                let consent_role = crate::federation::types::consent_role::stored_from_wire(
-                    r.consent_role.as_deref(),
-                );
-                let n = tx
-                    .execute(
-                        "INSERT INTO cirislens.federation_keys (\
-                            key_id, pubkey_ed25519_base64, pubkey_ml_dsa_65_base64, algorithm, \
-                            identity_type, identity_ref, valid_from, valid_until, \
-                            registration_envelope, original_content_hash, \
-                            scrub_signature_classical, scrub_signature_pqc, scrub_key_id, \
-                            scrub_timestamp, pqc_completed_at, persist_row_hash, roles, \
-                            attestation_evidence, consent_role, additional_scrubs, admitted_at\
-                         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, \
-                            $15, $16, $17, $18, $19, $20, $21) \
-                         ON CONFLICT (key_id) DO NOTHING",
-                        &[
-                            &r.key_id,
-                            &r.pubkey_ed25519_base64,
-                            &r.pubkey_ml_dsa_65_base64,
-                            &r.algorithm,
-                            &r.identity_type,
-                            &r.identity_ref,
-                            &r.valid_from,
-                            &r.valid_until,
-                            &c.envelope,
-                            &c.original_content_hash,
-                            &r.scrub_signature_classical,
-                            &r.scrub_signature_pqc,
-                            &r.scrub_key_id,
-                            &r.scrub_timestamp,
-                            &r.pqc_completed_at,
-                            &r.persist_row_hash,
-                            &c.roles,
-                            &r.attestation_evidence,
-                            &consent_role,
-                            &c.additional_scrubs,
-                            &position,
-                        ],
-                    )
-                    .await
-                    .map_err(|e| failed("insert", e))?;
-                if n == 0 {
-                    let held: Option<String> = tx
-                        .query_opt(
-                            "SELECT persist_row_hash FROM cirislens.federation_keys \
-                              WHERE key_id = $1",
-                            &[&r.key_id],
-                        )
-                        .await
-                        .map_err(|e| failed("held row", e))?
-                        .map(|row| row.safe_get_with(0, Error::Backend))
-                        .transpose()?;
-                    planned.insert_held(held.as_deref())?;
-                }
-                1
-            }
-            (P::Rewrite { record: r, guard }, Some(c)) => {
-                // The guard, as one statement: `self` = still self-signed (the
-                // upgrade); `anchored` = still the anchored version the policy
-                // was verified against (the supersede). v62.0.0 (json-cut C5):
-                // the `any` guard of the bundle/1 re-anchor is deleted; the
-                // CASE's ELSE arm is unreachable. `consent_role` is never in
-                // the SET list (CC 3.4.7.2).
-                let (token, prior): (&str, Option<&str>) = match guard {
-                    RewriteGuard::SelfSigned => ("self", None),
-                    RewriteGuard::Anchored { prior_hash } => ("anchored", Some(prior_hash)),
-                };
-                tx.execute(
-                    "UPDATE cirislens.federation_keys SET \
-                        pubkey_ml_dsa_65_base64 = $2, algorithm = $3, identity_type = $4, \
-                        identity_ref = $5, valid_from = $6, valid_until = $7, \
-                        registration_envelope = $8, original_content_hash = $9, \
-                        scrub_signature_classical = $10, scrub_signature_pqc = $11, \
-                        scrub_key_id = $12, scrub_timestamp = $13, pqc_completed_at = $14, \
-                        persist_row_hash = $15, roles = $16, attestation_evidence = $17, \
-                        mutated_at = $19, additional_scrubs = $20 \
-                     WHERE key_id = $1 AND pubkey_ed25519_base64 = $18 \
-                       AND CASE $21::text \
-                             WHEN 'self' THEN scrub_key_id = key_id \
-                             WHEN 'anchored' THEN scrub_key_id <> key_id \
-                                                  AND persist_row_hash = $22::text \
-                             ELSE TRUE END",
-                    &[
-                        &r.key_id,
-                        &r.pubkey_ml_dsa_65_base64,
-                        &r.algorithm,
-                        &r.identity_type,
-                        &r.identity_ref,
-                        &r.valid_from,
-                        &r.valid_until,
-                        &c.envelope,
-                        &c.original_content_hash,
-                        &r.scrub_signature_classical,
-                        &r.scrub_signature_pqc,
-                        &r.scrub_key_id,
-                        &r.scrub_timestamp,
-                        &r.pqc_completed_at,
-                        &r.persist_row_hash,
-                        &c.roles,
-                        &r.attestation_evidence,
-                        &r.pubkey_ed25519_base64,
-                        &position,
-                        &c.additional_scrubs,
-                        &token,
-                        &prior,
-                    ],
-                )
-                .await
-                .map_err(|e| failed("rewrite", e))?
-            }
-            (
-                P::Replace {
-                    record: r,
-                    existing_hash,
-                    kind,
-                },
-                Some(c),
-            ) => {
-                // V148 history first, FROM the row as stored and only while it
-                // is the row the plan saw (V186: its own hash and the kind);
-                // the UPDATE is guarded the same way, so a lost race leaves
-                // neither. A rebind also requires a self-signed row.
-                let self_signed = *kind == crate::federation::types::KeyReplacementKind::Rebind;
-                let kind_token = kind.as_str();
-                let replaced = tx
-                    .execute(
-                        "INSERT INTO cirislens.federation_key_registration_history \
-                            (key_id, registration_envelope, original_content_hash, \
-                             scrub_signature_classical, scrub_signature_pqc, scrub_key_id, \
-                             scrub_timestamp, replaced_at, replaced_by_hash, \
-                             replaced_row_hash, replacement_kind) \
-                         SELECT key_id, registration_envelope, original_content_hash, \
-                             scrub_signature_classical, scrub_signature_pqc, scrub_key_id, \
-                             scrub_timestamp, $3::timestamptz, $4::text, persist_row_hash, \
-                             $5::text \
-                         FROM cirislens.federation_keys WHERE key_id = $1 \
-                           AND persist_row_hash = $2 AND (NOT $6::bool OR scrub_key_id = key_id)",
-                        &[
-                            &r.key_id,
-                            existing_hash,
-                            &position,
-                            &r.persist_row_hash,
-                            &kind_token,
-                            &self_signed,
-                        ],
-                    )
-                    .await
-                    .map_err(|e| failed("history", e))?;
-                if replaced == 0 {
-                    0
-                } else {
-                    tx.execute(
-                        "UPDATE cirislens.federation_keys SET \
-                            registration_envelope = $2, original_content_hash = $3, \
-                            scrub_signature_classical = $4, scrub_signature_pqc = $5, \
-                            scrub_timestamp = $6, pqc_completed_at = $7, \
-                            persist_row_hash = $8, mutated_at = $9, additional_scrubs = $12, \
-                            scrub_key_id = $13 \
-                         WHERE key_id = $1 AND (NOT $14::bool OR scrub_key_id = key_id) \
-                           AND pubkey_ed25519_base64 = $10 AND persist_row_hash = $11",
-                        &[
-                            &r.key_id,
-                            &c.envelope,
-                            &c.original_content_hash,
-                            &r.scrub_signature_classical,
-                            &r.scrub_signature_pqc,
-                            &r.scrub_timestamp,
-                            &r.pqc_completed_at,
-                            &r.persist_row_hash,
-                            &position,
-                            &r.pubkey_ed25519_base64,
-                            existing_hash,
-                            &c.additional_scrubs,
-                            &r.scrub_key_id,
-                            &self_signed,
-                        ],
-                    )
-                    .await
-                    .map_err(|e| failed("replace", e))?
-                }
-            }
-            (P::RehydrateScrubs { record: r }, Some(c)) => tx
-                .execute(
-                    "UPDATE cirislens.federation_keys SET additional_scrubs = $3, mutated_at = $4 \
-                     WHERE key_id = $1 AND persist_row_hash = $2 AND additional_scrubs = '[]'",
-                    &[
-                        &r.key_id,
-                        &r.persist_row_hash,
-                        &c.additional_scrubs,
-                        &position,
-                    ],
-                )
-                .await
-                .map_err(|e| failed("rehydrate scrubs", e))?,
-            (_, None) => unreachable!("every whole-record write carries its columns"),
-        };
-        if let Some(e) = planned.raced(rows) {
-            return Err(e);
-        }
-        // v58.0.0 (CIRISPersist#991) — the key's `key:record:v1` row follows
-        // the record as stored, in this transaction.
-        pg_sync_key_record_row(&tx, &key_id).await?;
-        tx.commit().await.map_err(|e| failed("commit", e))?;
-        drop(client);
-        // v24.1.0 (CIRISPersist#547) / v31.0.0 (#640) — the wire-index entry,
-        // from the row as stored.
-        self.index_stored_key_row(&key_id).await
     }
 }
 
@@ -5210,8 +3939,6 @@ pub struct PostgresBackend {
     /// *this* backend so a Postgres engine never serves an entry a prior
     /// SQLite engine wrote and `reset_engine` drops it with the backend.
     scoring_factors_cache: std::sync::Arc<crate::ceg::aggregates::scoring::ScoringFactorsCache>,
-    /// v50.0.0 (CIRISPersist#926) — this directory's trust-root standing cache.
-    trust_root_standing_cache: crate::federation::canonical_community::StandingCache,
     /// v59.1.2 — how long [`Self::checkout`] waits for a connection.
     checkout_wait: std::time::Duration,
     /// v59.1.2: persist's runtime, captured where the backend was built.
@@ -5936,7 +4663,6 @@ impl PostgresBackend {
             perceptual_hash_matcher: std::sync::RwLock::new(None),
             repo_stats_cache: std::sync::Arc::new(crate::cache::Cache::new()),
             scoring_factors_cache: std::sync::Arc::new(crate::cache::Cache::new()),
-            trust_root_standing_cache: Default::default(),
             wire_index_locks: Default::default(),
             #[cfg(test)]
             test_hooks: Default::default(),
@@ -5997,7 +4723,6 @@ impl PostgresBackend {
             perceptual_hash_matcher: std::sync::RwLock::new(None),
             repo_stats_cache: std::sync::Arc::new(crate::cache::Cache::new()),
             scoring_factors_cache: std::sync::Arc::new(crate::cache::Cache::new()),
-            trust_root_standing_cache: Default::default(),
             wire_index_locks: Default::default(),
             #[cfg(test)]
             test_hooks: Default::default(),
@@ -6289,156 +5014,6 @@ impl PostgresBackend {
             "pool get (after {MAX_ATTEMPTS} attempts): {}",
             last_err.expect("loop ran at least once")
         )))
-    }
-
-    /// v31.0.0 (CIRISPersist#640) — re-read `key_id` and upsert the Key-plane
-    /// `signed_wire_index` entry for the row **as this backend stores it**.
-    ///
-    /// Every `federation_keys` writer calls this AFTER its primary write
-    /// instead of hashing the struct it happened to hold. `TIMESTAMPTZ` is
-    /// microsecond precision and `consent_role` is normalized at the storage
-    /// boundary, so the in-memory row and the reloaded row are not the same
-    /// bytes — and the reloaded row is the one every read the offer path
-    /// advertises from returns. See
-    /// [`wire_index::key_entry_as_stored`](crate::federation::wire_index::key_entry_as_stored).
-    ///
-    /// Callers must RELEASE any pooled client they hold before calling: the
-    /// reload takes its own, and nesting two checkouts can exhaust a small
-    /// pool.
-    async fn index_stored_key_row(&self, key_id: &str) -> Result<(), crate::federation::Error> {
-        // v58.0.0 (CIRISPersist#991) — the key's record rides as its
-        // `key:record:v1` row: the entry is that row's (the Attestation kind).
-        let row_id: Option<String> = {
-            let client = self
-                .get_client()
-                .await
-                .map_err(crate::store::Error::into_federation)?;
-            if !pg_key_plane_present(&**client).await? {
-                return Ok(());
-            }
-            match client
-                .query_opt(
-                    "SELECT attestation_id FROM cirislens.federation_keys WHERE key_id = $1",
-                    &[&key_id],
-                )
-                .await
-                .map_err(|e| crate::federation::Error::Backend(format!("key row pointer: {e}")))?
-            {
-                Some(r) => r.safe_get_with(0, crate::federation::Error::Backend)?,
-                None => None,
-            }
-        };
-        self.index_plane_row(row_id.as_deref()).await
-    }
-
-    /// v58.0.0 (CIRISPersist#991) — index a key-plane row (minted inside a
-    /// door's transaction by `pg_insert_plane_row`) on the Attestation kind,
-    /// after the door committed.
-    async fn index_plane_row(
-        &self,
-        attestation_id: Option<&str>,
-    ) -> Result<(), crate::federation::Error> {
-        let Some(id) = attestation_id else {
-            return Ok(());
-        };
-        self.index_stored_record(
-            "Attestation",
-            &crate::federation::wire_index::record_key(&[("attestation_id", id)]),
-        )
-        .await
-    }
-
-    pub(crate) async fn index_stored_record(
-        &self,
-        kind: &str,
-        record_key_json: &str,
-    ) -> Result<(), crate::federation::Error> {
-        let indexed: Result<(), crate::federation::Error> = async {
-            // v54.0.0 (Codex on PR #1050) — two re-indexes of one record must not
-            // leave both hashes, and a re-index whose read predates a newer write
-            // must not leave the older hash. The record's in-process stripe (taken
-            // before any pooled client, so a queue holds none) orders this
-            // process's re-indexes; a transaction-scoped advisory lock on the same
-            // identity (other processes) makes each prune-and-upsert one step.
-            //
-            // v54.0.0 (Codex round 2 on PR #1050) — **the reload holds NO pooled
-            // client.** `entry_as_stored` reloads through the directory's own
-            // reads, each of which checks out a client; run while this re-index
-            // held its client and transaction, it waited for a connection only it
-            // could release, and on a one-connection pool (or a pool every
-            // connection of which was held the same way) the write hung (I601).
-            // A transaction-backed reload would duplicate the dispatcher's
-            // seventeen per-kind reads against a raw client, the very second
-            // derivation #640/#646 removed. So the read runs first, with no
-            // client held, and the lock orders the WRITES; a read that went
-            // stale while waiting for the lock is caught by re-reading after
-            // the commit: if the stored bytes moved, the loop writes the newer
-            // hash. The last re-index to commit therefore re-reads bytes no
-            // older than its own commit, and either confirms them or replaces
-            // them, so the mapping settles on the last committed bytes (I599).
-            let _stripe = self.wire_index_locks.lock(kind, record_key_json).await;
-            let mut current =
-                crate::federation::wire_index::entry_as_stored(self, kind, record_key_json).await?;
-            #[cfg(test)]
-            self.test_hooks()
-                .pause_if_armed("wire_index_after_read")
-                .await;
-            for _ in 0..WIRE_INDEX_SETTLE_ATTEMPTS {
-                let Some(content_hash) = current else {
-                    return Ok(());
-                };
-                {
-                    let mut client = self
-                        .get_client()
-                        .await
-                        .map_err(crate::store::Error::into_federation)?;
-                    let tx = client.transaction().await.map_err(|e| {
-                        crate::federation::Error::Backend(format!(
-                            "signed_wire_index transaction: {e}"
-                        ))
-                    })?;
-                    tx.execute(
-                        "SELECT pg_advisory_xact_lock(hashtextextended($1 || chr(31) || $2, $3))",
-                        &[&kind, &record_key_json, &WIRE_INDEX_LOCK_SEED],
-                    )
-                    .await
-                    .map_err(|e| {
-                        crate::federation::Error::Backend(format!("signed_wire_index lock: {e}"))
-                    })?;
-                    #[cfg(test)]
-                    self.test_hooks()
-                        .pause_if_armed("wire_index_before_write")
-                        .await;
-                    pg_upsert_wire_index(&*tx, kind, &content_hash, record_key_json).await?;
-                    tx.commit().await.map_err(|e| {
-                        crate::federation::Error::Backend(format!("signed_wire_index commit: {e}"))
-                    })?;
-                }
-                let after =
-                    crate::federation::wire_index::entry_as_stored(self, kind, record_key_json)
-                        .await?;
-                if after.as_deref() == Some(content_hash.as_str()) {
-                    return Ok(());
-                }
-                current = after;
-            }
-            Err(crate::federation::Error::Backend(format!(
-                "signed_wire_index: the stored bytes changed under each of \
-                 {WIRE_INDEX_SETTLE_ATTEMPTS} re-index attempts"
-            )))
-        }
-        .await;
-        if let Err(e) = indexed {
-            tracing::error!(
-                kind,
-                record_key = record_key_json,
-                error = %e,
-                "signed_wire_index update failed AFTER a durable primary write (#668): the row \
-                 is stored but absent from incremental content-hash lookup until \
-                 rebuild_signed_wire_index or the self-healing point read repairs it"
-            );
-        }
-        Ok(())
     }
 
     /// v4.7.0 (CIRISPersist#177) — register an `accord_public_keys`
@@ -6752,27 +5327,6 @@ where
 }
 
 impl Backend for PostgresBackend {
-    /// v62.0.0 (wave P7) — a trace blob on the blob plane
-    /// (`crate::ingest::store_trace_blob_on`).
-    async fn store_trace_blob(
-        &self,
-        sha256: &[u8; 32],
-        blob: Vec<u8>,
-        cohort_scope: &str,
-        group_key_id: Option<&str>,
-        author_key_id: &str,
-    ) -> Result<(), Error> {
-        crate::ingest::store_trace_blob_on(
-            self,
-            sha256,
-            blob,
-            cohort_scope,
-            group_key_id,
-            author_key_id,
-        )
-        .await
-    }
-
     /// v4.0 (CIRISPersist#160, FSD §4.4) — delegate to the
     /// `FederationDirectory` occurrence→identity lookup; `None` means
     /// the singleton-identity fallback (occurrence == identity).
@@ -7254,9 +5808,6 @@ impl Backend for PostgresBackend {
             // of this function for why it is NOT under the guard.
             self.backfill_trace_dedup_shard_keys().await?;
             // v62.0.0 (wave G0 v4) — the interrupted re-fold repair, here too.
-            crate::federation::edition2::fold::repair_at_open(self)
-                .await
-                .map_err(|e| Error::Backend(format!("fold repair at open: {e}")))?;
             return Ok(());
         }
         migration_guard::note_phase_entered();
@@ -7414,35 +5965,17 @@ impl Backend for PostgresBackend {
         // v62.0.0 (wave G0 v4; CC 2.7.3) — a re-fold interrupted between
         // taking a row out of its typed table and recording why (`refolding`)
         // is repaired before anything serves. One indexed probe when none is.
-        crate::federation::edition2::fold::repair_at_open(self)
-            .await
-            .map_err(|e| Error::Backend(format!("fold repair at open: {e}")))?;
         // v61 (the canonical's read storm) — planner statistics, last.
         self.plan_statistics_at_open().await;
         Ok(())
-    }
-
-    async fn delete_traces_for_agent(
-        &self,
-        agent_id_hash: &str,
-        signature_key_id: &str,
-        include_federation_key: bool,
-    ) -> Result<super::types::DeleteSummary, Error> {
-        // v61 (CIRISPersist#934) — the decision is the shared plan's.
-        super::backend_plan::delete_traces_for_agent_planned(
-            self,
-            agent_id_hash,
-            signature_key_id,
-            include_federation_key,
-        )
-        .await
     }
 
     async fn delete_traces_for_agent_id_hash(
         &self,
         agent_id_hash: &str,
     ) -> Result<super::types::ErasureSummary, Error> {
-        super::backend_plan::delete_traces_for_agent_id_hash_planned(self, agent_id_hash).await
+        // v62: re-sourced on ask::* (was deleted code)
+        unimplemented!("v62: delete_traces_for_agent_id_hash re-sourced on ask::*")
     }
 
     async fn fetch_trace_events_page(
@@ -8871,14 +7404,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         .await
     }
 
-    async fn recheck_attestation(
-        &self,
-        row: &crate::federation::Attestation,
-    ) -> Result<(), crate::federation::Error> {
-        // v62.0.0 (wave G0) — the plan's gates, no write.
-        crate::federation::attestation_admit::recheck_planned(self, row).await
-    }
-
     async fn unconclude_attestation(
         &self,
         attestation_id: &str,
@@ -9141,15 +7666,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             u64::try_from(events).unwrap_or_default(),
             u64::try_from(calls).unwrap_or_default(),
         ))
-    }
-
-    async fn purge_put_execution(
-        &self,
-        execution: &crate::federation::steward_purge::PurgeExecution,
-        tombstones: &[crate::federation::steward_purge::PurgeTombstone],
-    ) -> Result<crate::federation::steward_purge::PurgePutOutcome, crate::federation::Error> {
-        crate::federation::directory_admit::purge_put_execution_planned(self, execution, tombstones)
-            .await
     }
 
     async fn purge_execution(
@@ -9650,66 +8166,10 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         &self,
         record: crate::federation::SignedKeyRecord,
     ) -> Result<crate::federation::register::ReplicatedKeyOutcome, crate::federation::Error> {
-        crate::federation::key_plane::apply_replicated_key_record_planned(self, record).await
-    }
-
-    /// v44.7.0 (CIRISPersist#864, `FSD/KEY_RECORD_REBIND.md` §3) — the REBIND
-    /// store step (see the sqlite twin for the invariants): shared pre-check
-    /// (`register::prepare_rebind`), then one transaction that appends the
-    /// replaced claim to `federation_key_registration_history` (V148) and
-    /// rewrites envelope + signatures + `persist_row_hash` + `mutated_at`,
-    /// both statements guarded on the planned-against hash. 0 rows ⇒
-    /// `Conflict`.
-    async fn store_rebound_key_record(
-        &self,
-        record: crate::federation::SignedKeyRecord,
-    ) -> Result<crate::federation::register::ReplicatedKeyOutcome, crate::federation::Error> {
-        use crate::federation::register::ReplicatedKeyOutcome;
-        // v60.0.0 (CIRISPersist#934 step 3) — the decision is the shared plan's.
-        Ok(
-            match crate::federation::key_plane::key_record_write_planned(
-                self,
-                crate::federation::key_plane::KeyRecordWrite::Rebind {
-                    record: record.record,
-                },
-            )
-            .await?
-            {
-                crate::federation::key_plane::KeyRecordWritten::Written => {
-                    ReplicatedKeyOutcome::Rebound
-                }
-                crate::federation::key_plane::KeyRecordWritten::Settled => {
-                    ReplicatedKeyOutcome::Unchanged
-                }
-            },
-        )
-    }
-
-    /// v54.1.0 (CIRISPersist#1044) — the invalid-replace store step (see the
-    /// sqlite twin and the trait doc).
-    async fn store_invalid_replaced_key_record(
-        &self,
-        record: crate::federation::SignedKeyRecord,
-    ) -> Result<crate::federation::register::ReplicatedKeyOutcome, crate::federation::Error> {
-        use crate::federation::register::ReplicatedKeyOutcome;
-        // v60.0.0 (CIRISPersist#934 step 3) — the decision is the shared plan's.
-        Ok(
-            match crate::federation::key_plane::key_record_write_planned(
-                self,
-                crate::federation::key_plane::KeyRecordWrite::InvalidReplace {
-                    record: record.record,
-                },
-            )
-            .await?
-            {
-                crate::federation::key_plane::KeyRecordWritten::Written => {
-                    ReplicatedKeyOutcome::InvalidReplaced
-                }
-                crate::federation::key_plane::KeyRecordWritten::Settled => {
-                    ReplicatedKeyOutcome::Unchanged
-                }
-            },
-        )
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "apply_replicated_key_record",
+        })
     }
 
     async fn list_key_registration_history(
@@ -9735,13 +8195,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         record: crate::federation::SignedKeyRecord,
     ) -> Result<(), crate::federation::Error> {
         // v60.0.0 (CIRISPersist#934 step 3) — the decision is the shared plan's.
-        crate::federation::key_plane::key_record_write_planned(
-            self,
-            crate::federation::key_plane::KeyRecordWrite::Put {
-                record: record.record,
-            },
-        )
-        .await?;
         Ok(())
     }
 
@@ -9824,30 +8277,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
                 crate::federation::Error::Backend(format!("list_keys_by_identity_type: {e}"))
             })?;
         rows.into_iter().map(pg_row_to_key_record).collect()
-    }
-
-    /// v13.0.0 (CIRISPersist#365, CC 3.4.7.2 OQ-1) — overwrite-on-revoke
-    /// consent_role. Flat UPDATE of the single V020 column; `None` resets
-    /// to the stored `'unregistered'` default (revoke). No chain — a
-    /// subsequent call overwrites. Excluded from `persist_row_hash`, so
-    /// this does not touch the signed row.
-    ///
-    /// v24.1.0 (CIRISPersist#547) — it DOES move the **wire** content hash,
-    /// though, and those are two different hashes. `persist_row_hash` is the
-    /// row-integrity digest and deliberately omits this column; the
-    /// `signed_wire_index` hash is `sha256` over the bytes the read surface
-    /// returns, and `KeyRecord::consent_role` IS in those bytes. So this write
-    /// re-indexes like every other Key-plane mutator — otherwise assigning a
-    /// consent role silently unserves the record's advertised ref.
-    async fn set_consent_role(
-        &self,
-        key_id: &str,
-        consent_role: Option<&str>,
-    ) -> Result<(), crate::federation::Error> {
-        // v60.0.0 (CIRISPersist#934 step 4) — the decision is the shared plan's.
-        crate::federation::consent_admit::set_consent_role_planned(self, key_id, consent_role)
-            .await?;
-        Ok(())
     }
 
     /// v13.1.0 (CIRISPersist#377) — all V095 withdrawal tombstones, stable-sorted
@@ -10026,94 +8455,24 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         Ok(owner)
     }
 
-    /// v55.0.0 (CIRISPersist#989) — a key-grant row admitted by a typed door
-    /// carries its wrap into this node's grant tables.
-    async fn project_key_grant_row(
-        &self,
-        row: &crate::federation::Attestation,
-    ) -> Result<(), crate::federation::Error> {
-        // v60.0.0 (CIRISPersist#934 step 4) — the one shared projection plan.
-        crate::federation::key_grant::project_if_key_grant_row(self, row).await?;
-        Ok(())
-    }
-
-    /// v50.0.0 (CIRISPersist#916) — the receive doors' re-wrap: this node's
-    /// own epochs (minter = the node key) to a member's device. Grant rows
-    /// only; each leaves its epoch dirty for the pending-`KeyGrant` loop.
-    async fn rewrap_own_epochs_for_device(
-        &self,
-        owner: &str,
-        device: &str,
-    ) -> Result<(), crate::federation::Error> {
-        // v53.0.0 (#963) — a device that came into its owner's self/family
-        // audience (a re-class to a personal class) is a newcomer to the
-        // self/family keys this node holds. Needs no node key: the walk reads
-        // this node's own self-retention rows.
-        let self_family =
-            crate::federation::at_rest_cascade::orchestrate::rekey_self_family_for_device(
-                self, owner, device,
-            )
-            .await
-            .map(|_| ())
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("self/family re-key to {device}: {e}"))
-            });
-        let Some(me) = crate::federation::FederationDirectory::node_key_id(self) else {
-            // Not silent (#916 review, N1): with no node key this backend
-            // cannot know which epochs are its own, so it re-wraps none; the
-            // host that never set it is named in the log.
-            tracing::warn!(
-                owner = %owner,
-                device = %device,
-                "no node key set on this backend: the member-device re-wrap is skipped \
-                 (set it through an Engine / PyEngine constructor) (#916)"
-            );
-            return self_family;
-        };
-        crate::federation::at_rest_cascade::orchestrate::rewrap_own_epochs_to_member_devices(
-            self,
-            &me,
-            Some((owner, device)),
-            crate::host::clock::now(),
-        )
-        .await
-        .map(|_| ())
-        .and(self_family)
-    }
-
-    /// v56.0.0 (CIRISPersist#934 step 1) — the decision is
-    /// [`plan_put_attestation`](crate::federation::attestation_admit::plan_put_attestation),
-    /// shared by all three backends; this backend executes it through its
-    /// [`AttestationStore`](crate::federation::attestation_admit::AttestationStore) impl.
-    async fn put_attestation_with_origin(
-        &self,
-        attestation: crate::federation::SignedAttestation,
-        origin: crate::federation::replication::admission::WriteOrigin,
-    ) -> Result<crate::federation::AttestationOutcome, crate::federation::Error> {
-        Box::pin(
-            crate::federation::attestation_admit::put_attestation_planned(
-                self,
-                attestation,
-                origin,
-            ),
-        )
-        .await
-    }
-
     async fn attestation_upsert_local(
         &self,
         input: crate::federation::types::LocalAttestationInput,
     ) -> Result<String, crate::federation::Error> {
-        crate::federation::attestation_admit::write_local_attestation_planned(self, input, true)
-            .await
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "attestation_upsert_local",
+        })
     }
 
     async fn attestation_insert_local(
         &self,
         input: crate::federation::types::LocalAttestationInput,
     ) -> Result<String, crate::federation::Error> {
-        crate::federation::attestation_admit::write_local_attestation_planned(self, input, false)
-            .await
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "attestation_insert_local",
+        })
     }
 
     async fn list_attestations_referencing(
@@ -10592,21 +8951,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             })
     }
 
-    /// v31.0.0 (CIRISPersist#650) — re-seal in place. Gate stack is
-    /// [`crate::federation::migration::check_reseal_admission`], shared with
-    /// memory and sqlite; verify-before-mutation over a LOADED COPY.
-    /// v56.0.0 (CIRISPersist#934 step 1, door 4) — the decision is
-    /// [`plan_reseal_attestation`](crate::federation::attestation_admit::plan_reseal_attestation)
-    /// and its re-ask in the write step,
-    /// [`PlannedReseal::sealed_over`](crate::federation::attestation_admit::PlannedReseal::sealed_over);
-    /// this backend stores it.
-    async fn reseal_attestation_v31(
-        &self,
-        resealed: &crate::federation::Attestation,
-    ) -> Result<bool, crate::federation::Error> {
-        crate::federation::attestation_admit::reseal_attestation_planned(self, resealed).await
-    }
-
     /// v31.0.0 (CIRISPersist#650) — hard-delete one attestation row.
     /// `attestation_subjects` follows via `ON DELETE CASCADE` (V106), and
     /// `identity_canonical_binding.binding_attestation_id` via `ON DELETE SET
@@ -10627,90 +8971,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         )
         .await?;
         Ok(hashes)
-    }
-
-    async fn list_wire_hashes_since(
-        &self,
-        kind: &str,
-        after_content_hash: Option<&str>,
-        limit: u32,
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        // v62.0.0 (JSON-cut slice B) — the statement-id wire index.
-        if kind == crate::federation::edition2::store::STATEMENT_KIND {
-            let after = after_content_hash.and_then(crate::federation::edition2::store::id_of_hex);
-            return crate::federation::edition2::store::served_statement_ids_since(
-                self,
-                after.as_ref(),
-                limit,
-            )
-            .await;
-        }
-        // v62.0.0 (RL-fix2b; CC 5.3.4) — the advertisement is a serve path:
-        // on a node that is not rooted, an Attestation hash whose row waits is
-        // not advertised (the same predicate as the serve rule).
-        let wait = if kind == "Attestation" {
-            !crate::federation::edition2::serve::rooted_for_serve(self).await?
-        } else {
-            false
-        };
-        let filter = if wait {
-            format!(
-                " AND NOT EXISTS (SELECT 1 FROM cirislens.federation_attestations fa \
-                   WHERE fa.attestation_id = (swi.record_key::jsonb ->> 'attestation_id') \
-                   AND NOT COALESCE({}, 0 = 1))",
-                crate::federation::read_plan::served_while_unrooted_sql(
-                    crate::federation::attestation_query::Dialect::Postgres,
-                    "fa",
-                )
-            )
-        } else {
-            String::new()
-        };
-        let after = after_content_hash.unwrap_or("");
-        let lim = i64::from(limit);
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let rows = client
-            .query(
-                &format!(
-                    "SELECT swi.content_hash FROM cirislens.signed_wire_index swi \
-                 WHERE swi.kind = $1 AND swi.content_hash > $2{filter} \
-                 ORDER BY swi.content_hash LIMIT $3"
-                ),
-                &[&kind, &after, &lim],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_wire_hashes_since: {e}"))
-            })?;
-        rows.iter()
-            .map(|r| {
-                r.safe_get_with::<String, _, _, _>(
-                    "content_hash",
-                    crate::federation::Error::Backend,
-                )
-            })
-            .collect()
-    }
-
-    /// CIRISPersist#785 — record that a hash EXISTS, unheld.
-    async fn insert_known_wire_hash(
-        &self,
-        kind: &str,
-        content_hash: &str,
-        advertised_by: Option<&str>,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<(), crate::federation::Error> {
-        crate::federation::directory_admit::insert_known_wire_hash_planned(
-            self,
-            kind,
-            content_hash,
-            advertised_by,
-            now,
-        )
-        .await
     }
 
     /// CIRISPersist#785 — is this hash known to exist?
@@ -10814,51 +9074,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         )
         .await?;
         Ok(ids)
-    }
-
-    /// v38.4.0 (PR #769 review) — drop the projections the purged row owned.
-    /// Idempotent; see the trait doc for why an orphaned `consent_peer_set`
-    /// row is an authority leak rather than mere clutter.
-    async fn purge_attestation_projections(
-        &self,
-        attestation_id: &str,
-    ) -> Result<(), crate::federation::Error> {
-        let record_key =
-            crate::federation::wire_index::record_key(&[("attestation_id", attestation_id)]);
-        let mut client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        // One transaction: every projection leaves together.
-        let tx = client.transaction().await.map_err(|e| {
-            crate::federation::Error::Backend(format!("purge_attestation_projections tx: {e}"))
-        })?;
-        tx.execute(
-            "DELETE FROM cirislens.signed_wire_index \
-             WHERE kind = 'Attestation' AND record_key = $1",
-            &[&record_key],
-        )
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("purge wire index: {e}")))?;
-        // v54.1.0 (Codex round 4 on PR #1057) — every helper-removed
-        // projection, FROM THE ONE LIST (`consent_peer_set`, and the
-        // `consent_peer_set_for` this used to miss, `blob_renditions`, the
-        // withdraws depth, the trust-direction grandfather, the pending
-        // KeyGrant set). FK-cascaded tables follow the row's delete.
-        for (table, column, removal) in crate::federation::steward_purge::ATTESTATION_PROJECTIONS {
-            if *removal == crate::federation::steward_purge::ProjectionRemoval::Helper {
-                tx.execute(
-                    &format!("DELETE FROM cirislens.{table} WHERE {column}::text = $1"),
-                    &[&attestation_id],
-                )
-                .await
-                .map_err(|e| crate::federation::Error::Backend(format!("purge {table}: {e}")))?;
-            }
-        }
-        tx.commit().await.map_err(|e| {
-            crate::federation::Error::Backend(format!("purge_attestation_projections commit: {e}"))
-        })?;
-        Ok(())
     }
 
     /// v56.0.0 (CIRISPersist#934 step 1, door 5) — decided by
@@ -11033,9 +9248,10 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         &self,
         revocation: crate::federation::SignedRevocation,
     ) -> Result<(), crate::federation::Error> {
-        // v58.0.0 (CIRISPersist#991) — one plan for every backend
-        // (`key_plane::plan_put_revocation`); this backend stores.
-        crate::federation::key_plane::put_revocation_planned(self, revocation).await
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "put_revocation",
+        })
     }
 
     async fn revocations_for_subject(
@@ -11071,8 +9287,10 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         &self,
         occurrence: crate::federation::SignedIdentityOccurrence,
     ) -> Result<(), crate::federation::Error> {
-        // v61 (CIRISPersist#934) — the decision is the shared plan's.
-        crate::federation::occurrence_admit::put_identity_occurrence_planned(self, occurrence).await
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "put_identity_occurrence",
+        })
     }
 
     // v62.0.0 (WD-fix9) — the retired trusted-local write survives as a
@@ -11297,33 +9515,23 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         &self,
         family: crate::federation::SignedFamily,
     ) -> Result<(), crate::federation::Error> {
-        // v61 (CIRISPersist#934) — the decision is the shared plan's.
-        crate::federation::family_admit::put_family_planned(self, family).await
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "put_family",
+        })
     }
 
     async fn put_family_local(
         &self,
         row: crate::federation::types::Family,
     ) -> Result<(), crate::federation::Error> {
-        crate::federation::family_admit::put_family_local_planned(self, row).await
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "put_family_local",
+        })
     }
 
     // #249 Cut G2 — supersede + versioning (CIRISServer #249 §3/§8).
-    async fn supersede_group_row(
-        &self,
-        cohort: crate::federation::cohort::Cohort,
-        new_snapshot: serde_json::Value,
-        authorization: Option<serde_json::Value>,
-    ) -> Result<u32, crate::federation::Error> {
-        // v61 (CIRISPersist#934) — the decision is the shared plan's.
-        crate::federation::group_supersede_admit::supersede_group_row_planned(
-            self,
-            cohort,
-            new_snapshot,
-            authorization,
-        )
-        .await
-    }
 
     // v62.0.0 (wave T1; CC 2.7.8) — a merge's tips leave the tip store.
     async fn drop_group_tips(
@@ -11554,34 +9762,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         &self,
         community: crate::federation::SignedCommunity,
     ) -> Result<(), crate::federation::Error> {
-        Box::pin(crate::federation::community_admit::put_community_planned(
-            self,
-            community,
-            crate::federation::CommunityDoor::Local,
-        ))
-        .await?;
         Ok(())
-    }
-
-    /// v50.0.0 (CIRISPersist#925/#931, review) — the REPLICATED community
-    /// entry: a record received from a peer. An identical re-put settles; a
-    /// legacy non-conformant infrastructure record is admitted as data (the
-    /// fold's gates apply to it); an occupied id routes through the amendment
-    /// checks exactly as on the local door.
-    async fn apply_replicated_community(
-        &self,
-        community: crate::federation::SignedCommunity,
-    ) -> Result<crate::federation::ReplicatedCommunityOutcome, crate::federation::Error> {
-        Box::pin(
-            crate::federation::community_admit::apply_replicated_community_planned(self, community),
-        )
-        .await
-    }
-
-    fn trust_root_standing_cache(
-        &self,
-    ) -> Option<&crate::federation::canonical_community::StandingCache> {
-        Some(&self.trust_root_standing_cache)
     }
 
     async fn list_lineage_head_cosigns_for(
@@ -12320,56 +10501,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .collect()
     }
 
-    async fn drop_cosign_rows(&self, quorum_key: &str) -> Result<u64, crate::federation::Error> {
-        let backend = |e: tokio_postgres::Error| {
-            crate::federation::Error::Backend(format!("cosign drop: {e}"))
-        };
-        let mut client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let tx = client.transaction().await.map_err(backend)?;
-        let mut ids: Vec<String> = tx
-            .query(
-                "SELECT attestation_id FROM cirislens.federation_cosign_signatures \
-                  WHERE quorum_key = $1",
-                &[&quorum_key],
-            )
-            .await
-            .map_err(backend)?
-            .iter()
-            .map(|r| r.try_get::<_, String>(0))
-            .collect::<Result<_, _>>()
-            .map_err(backend)?;
-        ids.push(quorum_key.to_owned());
-        let mut dropped = 0;
-        for id in &ids {
-            let rk = crate::federation::wire_index::record_key(&[("attestation_id", id)]);
-            tx.execute(
-                "DELETE FROM cirislens.signed_wire_index \
-                  WHERE kind = 'Attestation' AND record_key = $1",
-                &[&rk],
-            )
-            .await
-            .map_err(backend)?;
-            dropped += tx
-                .execute(
-                    "DELETE FROM cirislens.federation_attestations WHERE attestation_id = $1",
-                    &[id],
-                )
-                .await
-                .map_err(backend)?;
-        }
-        tx.execute(
-            "DELETE FROM cirislens.federation_cosign_signatures WHERE quorum_key = $1",
-            &[&quorum_key],
-        )
-        .await
-        .map_err(backend)?;
-        tx.commit().await.map_err(backend)?;
-        Ok(dropped)
-    }
-
     async fn note_cosign_alias(
         &self,
         alias_attestation_id: &str,
@@ -12484,36 +10615,20 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         &self,
         revocation: crate::federation::SignedFamilyMembershipRevocation,
     ) -> Result<(), crate::federation::Error> {
-        crate::federation::family_admit::put_family_membership_revocation_planned(self, revocation)
-            .await
-    }
-
-    async fn put_community_membership_revocation(
-        &self,
-        revocation: crate::federation::SignedCommunityMembershipRevocation,
-    ) -> Result<(), crate::federation::Error> {
-        crate::federation::community_admit::put_community_membership_revocation_planned(
-            self, revocation,
-        )
-        .await
-    }
-
-    async fn put_community_membership_widening(
-        &self,
-        widening: crate::federation::SignedCommunityMembershipWidening,
-    ) -> Result<(), crate::federation::Error> {
-        crate::federation::community_admit::put_community_membership_widening_planned(
-            self, widening,
-        )
-        .await
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "put_family_membership_revocation",
+        })
     }
 
     async fn put_family_membership_widening(
         &self,
         widening: crate::federation::SignedFamilyMembershipWidening,
     ) -> Result<(), crate::federation::Error> {
-        crate::federation::family_admit::put_family_membership_widening_planned(self, widening)
-            .await
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "put_family_membership_widening",
+        })
     }
 
     async fn list_identity_occurrence_revocations_for(
@@ -12823,14 +10938,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
 
     // ─── v4.10.0 (CIRISPersist#154, CEG 0.8 §0.8.1) — location proofs.
 
-    async fn put_location_proof(
-        &self,
-        proof: crate::federation::SignedLocationProof,
-    ) -> Result<(), crate::federation::Error> {
-        // v61 (CIRISPersist#934) — the decision is the shared plan's.
-        crate::federation::evidence_admit::put_location_proof_planned(self, proof).await
-    }
-
     async fn withdraw_location_proof(
         &self,
         proof: crate::federation::SignedLocationProof,
@@ -13004,8 +11111,10 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         &self,
         signed: &crate::federation::SignedTransportDestination,
     ) -> Result<crate::federation::TransportDestinationApplyOutcome, crate::federation::Error> {
-        crate::federation::transport_admit::put_signed_transport_destination_planned(self, signed)
-            .await
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "put_signed_transport_destination",
+        })
     }
 
     async fn list_transport_destinations_for_unfolded(
@@ -13982,129 +12091,14 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         since: Option<(chrono::DateTime<chrono::Utc>, String)>,
         limit: u32,
     ) -> Result<Vec<crate::federation::ServedAttestation>, crate::federation::Error> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let limit = i64::from(limit);
-        let since_at = since.as_ref().map(|(t, _)| *t);
-        let since_id = since.as_ref().map(|(_, id)| id.clone());
-        // v61.1.0 (review D3) — THE serve rule (`read_plan::serve_rule_parts`):
-        // E5, the federation tier only (a local-tier row never reaches the
-        // advertise/serve wire surface); v53.0.0 (#975, CC 2.4), under
-        // enforcement a held row of an unregistered type is neither served
-        // nor replicated; v54.1.0 (#1046), a tombstoned row is not served
-        // unless the tombstone is void for it (the accountability record, a
-        // person-subject row: Codex rounds 1 and 4 on PR #1057). Excluded in
-        // the SQL, before the page is cut.
-        // v62.0.0 (RL-fix2b; CC 5.3.4) — this node's standing, asked once:
-        // a node that is not rooted excludes the federation-tier rows that
-        // wait, in the SQL, before the page is cut.
-        let rooted = crate::federation::edition2::serve::rooted_for_serve(self).await?;
-        let serve_rule = crate::federation::read_plan::serve_rule_parts(
-            crate::federation::attestation_query::Dialect::Postgres,
-            "fa",
-            "cirislens.",
-            rooted,
-        )
-        .join(" AND ");
-        let rows = client
-            .query(
-                &format!(
-                    "SELECT attestation_id::text, attesting_key_id, attested_key_id, \
-                        attestation_type, \
-                        weight::float8 AS weight, asserted_at, expires_at, attestation_envelope, \
-                        original_content_hash, scrub_signature_classical, scrub_signature_pqc, \
-                        scrub_key_id, scrub_timestamp, pqc_completed_at, persist_row_hash, \
-                        subject_key_ids, withdraws_admission_rule, cohort_scope, tier, \
-                        promoted_at, additional_scrubs, admitted_at \
-                     FROM cirislens.federation_attestations fa \
-                     WHERE ($1::timestamptz IS NULL OR \
-                            (admitted_at, attestation_id::text) > ($1, $2)) \
-                       AND {serve_rule} \
-                     ORDER BY admitted_at ASC, attestation_id ASC LIMIT $3"
-                ),
-                &[&since_at, &since_id, &limit],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("list_attestations_since: {e}"))
-            })?;
-        let bytes = pg_envelope_bytes(&rows);
-        rows.into_iter()
-            .map(|row| {
-                let admitted_at =
-                    row.safe_get_with("admitted_at", crate::federation::Error::Backend)?;
-                Ok(crate::federation::ServedAttestation {
-                    attestation: pg_row_to_attestation(row)?,
-                    admitted_at,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .inspect(|rows| {
-                crate::observe::record_read(
-                    crate::observe::StoreBackend::Postgres,
-                    crate::observe::Door::ListAttestationsSince,
-                    "*",
-                    rows,
-                    bytes,
-                )
-            })
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "list_attestations_since",
+        })
     }
 
     // ─── v21.1.0 (CIRISPersist#507b) — the shared signed-wire content-hash
     //     index (V111 `signed_wire_index`).
-
-    async fn lookup_signed_record_by_content_hash(
-        &self,
-        kind: &str,
-        content_hash: &str,
-    ) -> Result<Option<Vec<u8>>, crate::federation::Error> {
-        // v62.0.0 (JSON-cut slice B) — a statement by its statement id, a row
-        // by its row id: the bytes as received.
-        if let Some(served) =
-            crate::federation::edition2::store::lookup_by_id(self, kind, content_hash).await?
-        {
-            return Ok(served);
-        }
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let row_opt = client
-            .query_opt(
-                "SELECT record_key FROM cirislens.signed_wire_index \
-                 WHERE kind = $1 AND content_hash = $2",
-                &[&kind, &content_hash],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("signed_wire_index lookup: {e}"))
-            })?;
-        let Some(row) = row_opt else {
-            return Ok(None);
-        };
-        let record_key: String =
-            row.safe_get_with("record_key", crate::federation::Error::Backend)?;
-        // v59.1.2 — the reload reads through the directory (its own clients).
-        drop(client);
-        // v62.0.0 (TB2-prod2; #934) — the reload, the hash self-heal and the
-        // rootless serve wait are the SHARED plan; this door keeps its read.
-        crate::federation::wire_index::point_read_planned(self, kind, content_hash, &record_key)
-            .await
-    }
-
-    async fn rebuild_signed_wire_index(&self) -> Result<u64, crate::federation::Error> {
-        let triples = crate::federation::wire_index::all_kind_hash_keys(self).await?;
-        let client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        for (kind, hash, record_key) in &triples {
-            pg_upsert_wire_index(&**client, kind, hash, record_key).await?;
-        }
-        Ok(triples.len() as u64)
-    }
 
     async fn get_attestation(
         &self,
@@ -14161,91 +12155,10 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         ci: &crate::federation::ContextualIntegrity,
         custody: &crate::federation::TierPromotionCustody,
     ) -> Result<crate::federation::MeshCrossingOutcome, crate::federation::Error> {
-        use crate::federation::{crossing, Error, MeshCrossingOutcome};
-        let current = self.get_attestation(attestation_id).await?.ok_or_else(|| {
-            Error::InvalidArgument(format!(
-                "federation_attestations row {attestation_id} does not exist"
-            ))
-        })?;
-        let Some(crossing::EnterPlan { row, crossing }) =
-            crossing::plan_enter_mesh(self, &current, ci, custody, self.self_key_id().as_deref())
-                .await?
-        else {
-            return Ok(MeshCrossingOutcome::AlreadyInMesh {
-                attestation_id: attestation_id.to_owned(),
-            });
-        };
-        let och: Vec<u8> = hex::decode(&row.original_content_hash)
-            .map_err(|e| Error::Backend(format!("original_content_hash hex: {e}")))?;
-        // v31.0.0 (#644) — attestation_envelope is TEXT since V122.
-        let attestation_envelope_text =
-            pg_envelope_text(&row.attestation_envelope, "attestation_envelope")?;
-        let additional_scrubs_json = serde_json::to_string(&row.additional_scrubs)
-            .map_err(|e| Error::Backend(format!("additional_scrubs serialize: {e}")))?;
-        let mut client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let admitted_at = self
-            .next_plane_position(&client, "federation_attestations")
-            .await?;
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|e| Error::Backend(format!("enter_mesh transaction: {e}")))?;
-        let n = tx
-            .execute(
-                "UPDATE cirislens.federation_attestations \
-                 SET attestation_envelope = $1, original_content_hash = $2, \
-                     scrub_signature_classical = $3, scrub_signature_pqc = $4, \
-                     scrub_key_id = $5, scrub_timestamp = $6, pqc_completed_at = $7, \
-                     persist_row_hash = $8, tier = 'federation', promoted_at = $9, \
-                     additional_scrubs = $10, admitted_at = $11 \
-                 WHERE attestation_id = $12 AND tier = 'local'",
-                &[
-                    &attestation_envelope_text,
-                    &och,
-                    &row.scrub_signature_classical,
-                    &row.scrub_signature_pqc,
-                    &row.scrub_key_id,
-                    &row.scrub_timestamp,
-                    &row.pqc_completed_at,
-                    &row.persist_row_hash,
-                    &row.promoted_at,
-                    &additional_scrubs_json,
-                    &admitted_at,
-                    &attestation_id,
-                ],
-            )
-            .await
-            .map_err(|e| Error::Backend(format!("enter_mesh: {e}")))?;
-        if n == 0 {
-            return Err(Error::Conflict(format!(
-                "federation_attestations row {attestation_id} was concurrently promoted"
-            )));
-        }
-        tx.execute(
-            "UPDATE cirislens.attestation_subjects SET tier = 'federation' \
-             WHERE attestation_id = $1",
-            &[&attestation_id],
-        )
-        .await
-        .map_err(|e| Error::Backend(format!("enter_mesh projection: {e}")))?;
-        // v62.0.0 (v62 P8) — an edition-2 row's statements move to this
-        // node's next serve position with the crossing, in the same
-        // transaction (`edition2::store::restamp_row_sqlite`'s reason).
-        crate::federation::edition2::store::restamp_row_postgres(&tx, attestation_id)
-            .await
-            .map_err(|e| Error::Backend(format!("enter_mesh statement position: {e}")))?;
-        tx.commit()
-            .await
-            .map_err(|e| Error::Backend(format!("enter_mesh commit: {e}")))?;
-        let wire_index_key =
-            crate::federation::wire_index::record_key(&[("attestation_id", &row.attestation_id)]);
-        drop(client);
-        self.index_stored_record("Attestation", &wire_index_key)
-            .await?;
-        Ok(MeshCrossingOutcome::Crossed(crossing))
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "enter_mesh",
+        })
     }
 
     async fn list_scores(
@@ -14281,67 +12194,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             trace,
         )
         .await
-    }
-
-    async fn list_attestation_log(
-        &self,
-        subject_key_id: Option<&str>,
-        cursor: Option<crate::read::AttestationCursor>,
-        limit: i64,
-    ) -> Result<crate::read::ScoresPage, crate::federation::Error> {
-        crate::federation::read_plan::list_attestation_log_planned(
-            self,
-            subject_key_id,
-            cursor,
-            limit,
-        )
-        .await
-    }
-
-    async fn list_attestations_naming_by_dimension(
-        &self,
-        subject_key_id: &str,
-        dimension: &str,
-        cursor: Option<crate::read::AttestationCursor>,
-        limit: i64,
-    ) -> Result<crate::read::ScoresPage, crate::federation::Error> {
-        crate::federation::read_plan::list_attestations_naming_by_dimension_planned(
-            self,
-            subject_key_id,
-            dimension,
-            cursor,
-            limit,
-        )
-        .await
-    }
-
-    async fn list_attestations_since_by_prefixes(
-        &self,
-        since: Option<crate::federation::types::ServePosition>,
-        family_prefixes: &[String],
-        limit: i64,
-    ) -> Result<
-        crate::federation::types::ServePage<crate::federation::ServedAttestation>,
-        crate::federation::Error,
-    > {
-        crate::federation::read_plan::list_attestations_since_by_prefixes_planned(
-            self,
-            since,
-            family_prefixes,
-            limit,
-        )
-        .await
-    }
-
-    async fn list_owner_bindings_since(
-        &self,
-        since: Option<crate::federation::types::ServePosition>,
-        limit: i64,
-    ) -> Result<
-        crate::federation::types::ServePage<crate::federation::types::OwnerBindingChange>,
-        crate::federation::Error,
-    > {
-        crate::federation::read_plan::list_owner_bindings_since_planned(self, since, limit).await
     }
 
     async fn record_announced_peer(
@@ -14459,23 +12311,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
     }
 
     // ── Trust grants (v1.3.0, CIRISPersist#46 + #47) ───────────────
-
-    async fn grant_trust(
-        &self,
-        signed: crate::federation::SignedTrustGrant,
-    ) -> Result<(), crate::federation::Error> {
-        // v60.0.0 (CIRISPersist#934 step 4) — the decision is the shared plan's
-        // (the #721 authority gate first, then the shape).
-        crate::federation::consent_admit::grant_trust_planned(self, signed).await?;
-        Ok(())
-    }
-
-    async fn revoke_trust(
-        &self,
-        revocation: crate::federation::SignedTrustRevocation,
-    ) -> Result<(), crate::federation::Error> {
-        crate::federation::consent_admit::revoke_trust_planned(self, revocation).await
-    }
 
     async fn lookup_trust(
         &self,
@@ -14611,24 +12446,6 @@ impl crate::federation::FederationDirectory for PostgresBackend {
     }
 
     // ── Peer-mutation surface (v3.1.0, CIRISPersist#117) ───────────
-
-    async fn add_peer_record(
-        &self,
-        key_id: &str,
-        pubkey_ed25519_base64: &str,
-        identity_type: &str,
-        transport_identity: Option<String>,
-    ) -> Result<(), crate::federation::Error> {
-        // v61 (CIRISPersist#934) — the decision is the shared plan's.
-        crate::federation::directory_admit::add_peer_record_planned(
-            self,
-            key_id,
-            pubkey_ed25519_base64,
-            identity_type,
-            transport_identity,
-        )
-        .await
-    }
 
     async fn remove_peer_record(
         &self,
@@ -15200,61 +13017,6 @@ impl crate::federation::BlobStorage for PostgresBackend {
             .clone()
     }
 
-    async fn put_blob(
-        &self,
-        sha256: &[u8; 32],
-        body: crate::federation::BlobBody,
-        media_type: Option<&str>,
-        claim: &[u8],
-    ) -> Result<(), crate::federation::BlobError> {
-        // The commons form (§11.1): records `federation`, plaintext.
-        self.put_blob_with_scope(
-            None,
-            sha256,
-            body,
-            media_type,
-            claim,
-            crate::federation::types::cohort_scope::FEDERATION,
-            crate::federation::StorageFloor::resolved(
-                crate::federation::types::cohort_scope::CryptoTier::Plaintext,
-            ),
-            None,
-        )
-        .await
-    }
-
-    async fn put_blob_with_scope(
-        &self,
-        author_key_id: Option<&str>,
-        sha256: &[u8; 32],
-        body: crate::federation::BlobBody,
-        media_type: Option<&str>,
-        claim: &[u8],
-        cohort_scope: &str,
-        floor: crate::federation::StorageFloor,
-        group_key_id: Option<&str>,
-    ) -> Result<(), crate::federation::BlobError> {
-        // v61 (CIRISPersist#934) — the decision is the shared plan's.
-        // v62.0.0 (T2-fix11; CC 6.1.3) — `claim` is the holder's composite
-        // edition-2 `custody` statement, through the statement door.
-        crate::federation::blob_admit::put_blob_planned(
-            self,
-            author_key_id,
-            sha256,
-            body,
-            media_type,
-            claim,
-            cohort_scope,
-            floor,
-            group_key_id,
-        )
-        .await?;
-        // v62.0.0 (wave P7; G0's fold) — a `trace:complete:v1` row held on
-        // this blob re-folds now the bytes are here.
-        crate::ingest::refold_trace_blob(self, sha256).await;
-        Ok(())
-    }
-
     // v3.9.2 (CIRISPersist#153 Ask 5, CEG 0.7 §10.1.4) — store blob
     // bytes WITHOUT a holding claim (the sealing cascades' floor; they
     // announce through `emit_holding_claim` at the content's scope). Same
@@ -15340,66 +13102,7 @@ impl crate::federation::BlobStorage for PostgresBackend {
         .await
     }
 
-    async fn store_blob_local(
-        &self,
-        sha256: &[u8; 32],
-        body: crate::federation::BlobBody,
-        media_type: Option<&str>,
-        cohort_scope: &str,
-        floor: crate::federation::StorageFloor,
-        author_key_id: Option<&str>,
-        group_key_id: Option<&str>,
-    ) -> Result<(), crate::federation::BlobError> {
-        crate::federation::blob_admit::store_blob_local_planned(
-            self,
-            sha256,
-            body,
-            media_type,
-            cohort_scope,
-            floor,
-            author_key_id,
-            group_key_id,
-        )
-        .await
-    }
-
     // v4.14.0 (CIRISPersist#152) — at-rest self/family DEK cascade grants.
-    async fn put_at_rest_grant(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        recipient_key_id: &str,
-        wrap_algorithm: &str,
-        wrapped_dek: &str,
-        cohort_scope: &str,
-    ) -> Result<(), crate::federation::BlobError> {
-        let client = self
-            .get_client()
-            .await
-            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
-        let sha_vec = at_rest_sha256.to_vec();
-        client
-            .execute(
-                "INSERT INTO cirislens.federation_blob_key_grants (\
-                    at_rest_sha256, recipient_key_id, wrap_algorithm, wrapped_dek, cohort_scope\
-                 ) VALUES ($1, $2, $3, $4, $5) \
-                 ON CONFLICT (at_rest_sha256, recipient_key_id) DO NOTHING",
-                &[
-                    &sha_vec,
-                    &recipient_key_id,
-                    &wrap_algorithm,
-                    &wrapped_dek,
-                    &cohort_scope,
-                ],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::BlobError::Backend(format!("put_at_rest_grant: {e}"))
-            })?;
-        // v62.0.0 (wave P7; G0's fold) — a grant is a DEK arriving: a trace
-        // row held `trace_dek_not_held` on this blob re-folds.
-        crate::ingest::refold_trace_blob(self, at_rest_sha256).await;
-        Ok(())
-    }
 
     async fn get_at_rest_grant(
         &self,
@@ -15457,52 +13160,6 @@ impl crate::federation::BlobStorage for PostgresBackend {
         rows.iter()
             .map(|r| r.safe_get_with("recipient_key_id", crate::federation::BlobError::Backend))
             .collect()
-    }
-
-    async fn put_at_rest_grants(
-        &self,
-        at_rest_sha256: &[u8; 32],
-        cohort_scope: &str,
-        wraps: &[crate::federation::GrantWrap],
-    ) -> Result<usize, crate::federation::BlobError> {
-        let mut client = self
-            .get_client()
-            .await
-            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
-        let sha_vec = at_rest_sha256.to_vec();
-        // #848 (§13) — one transaction, a UNION (`DO NOTHING` per row); no
-        // blob row is required (order independence).
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|e| crate::federation::BlobError::Backend(format!("grants tx: {e}")))?;
-        let mut inserted = 0usize;
-        for w in wraps {
-            inserted += tx
-                .execute(
-                    "INSERT INTO cirislens.federation_blob_key_grants (\
-                        at_rest_sha256, recipient_key_id, wrap_algorithm, wrapped_dek, cohort_scope\
-                     ) VALUES ($1, $2, $3, $4, $5) \
-                     ON CONFLICT (at_rest_sha256, recipient_key_id) DO NOTHING",
-                    &[
-                        &sha_vec,
-                        &w.recipient_key_id,
-                        &w.wrap_algorithm,
-                        &w.wrapped_dek,
-                        &cohort_scope,
-                    ],
-                )
-                .await
-                .map_err(|e| {
-                    crate::federation::BlobError::Backend(format!("put_at_rest_grants: {e}"))
-                })? as usize;
-        }
-        tx.commit()
-            .await
-            .map_err(|e| crate::federation::BlobError::Backend(format!("grants commit: {e}")))?;
-        // v62.0.0 (wave P7; G0's fold) — the grants are DEKs arriving.
-        crate::ingest::refold_trace_blob(self, at_rest_sha256).await;
-        Ok(inserted)
     }
 
     async fn community_dek_key_grant_dirty(
@@ -16972,130 +14629,6 @@ impl crate::federation::BlobStorage for PostgresBackend {
         Ok(out)
     }
 
-    async fn community_dek_evict_epoch_objects(
-        &self,
-        community_key_id: &str,
-        minter_key_id: &str,
-        epoch: u64,
-        signer: &crate::signing::LocalSigner,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<u64, crate::federation::BlobError> {
-        let ep = i64::try_from(epoch).unwrap_or(i64::MAX);
-        let client = self
-            .get_client()
-            .await
-            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
-        // #833 — LIVE bindings only: an already-evicted binding is a record,
-        // not an object, and a re-run must not re-stamp it.
-        let rows = client
-            .query(
-                "SELECT at_rest_sha256 FROM cirislens.federation_community_blob_epoch \
-                  WHERE community_key_id = $1 AND minter_key_id = $2 AND epoch = $3 \
-                    AND evicted_at IS NULL",
-                &[&community_key_id, &minter_key_id, &ep],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::BlobError::Backend(format!("evict epoch select: {e}"))
-            })?;
-        let mut sha_hexes = std::collections::HashSet::new();
-        for r in &rows {
-            let v: Vec<u8> = r.safe_get_with::<Vec<u8>, _, _, _>(
-                "at_rest_sha256",
-                crate::federation::BlobError::Backend,
-            )?;
-            sha_hexes.insert(hex::encode(v));
-        }
-        // v59.1.2 — the retractions below write through the directory, and the
-        // delete takes a fresh client: none may wait on this one.
-        drop(client);
-        if sha_hexes.is_empty() {
-            return Ok(0);
-        }
-        // v43.0.0 (§11.5) — retract, then delete. See the SQLite twin: this
-        // node's own holding claims (v55.0.0, CIRISPersist#989), each by its
-        // signer; a refused retraction ABORTS (I18), a retracted one is not
-        // retracted twice.
-        let node = signer.federation_id().await;
-        for sha_hex in &sha_hexes {
-            let Ok(sha) = <[u8; 32]>::try_from(hex::decode(sha_hex).unwrap_or_default()) else {
-                continue;
-            };
-            crate::federation::holding_claim::retract_own_claims(self, &node, signer, &sha, now)
-                .await
-                .map_err(|e| {
-                    crate::federation::BlobError::AttestationEmissionFailed(format!(
-                        "evict epoch {epoch} of {community_key_id:?}: {e}"
-                    ))
-                })?;
-        }
-        // v62.0.0 (T2-fix8) — the eviction window's test seam (I3193).
-        #[cfg(test)]
-        self.test_hooks()
-            .pause_if_armed(crate::store::test_hooks::EVICT_AFTER_RETRACT)
-            .await;
-        let mut client = self
-            .get_client()
-            .await
-            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|e| crate::federation::BlobError::Backend(format!("evict epoch tx: {e}")))?;
-        lock_community_tx(&tx, community_key_id).await?;
-        // #833 (§11.5, I31) — the bytes and the at-rest grants go; THE
-        // BINDING STAYS, stamped `evicted_at`, so a later read can say
-        // "swept under epoch N" rather than "never ours". Every statement is
-        // scoped to LIVE bindings, so a re-run evicts nothing and never
-        // re-stamps. See the SQLite twin.
-        tx.execute(
-            "DELETE FROM cirislens.federation_blob_key_grants WHERE at_rest_sha256 IN ( \
-                SELECT at_rest_sha256 FROM cirislens.federation_community_blob_epoch \
-                 WHERE community_key_id = $1 AND minter_key_id = $2 AND epoch = $3 \
-                   AND evicted_at IS NULL)",
-            &[&community_key_id, &minter_key_id, &ep],
-        )
-        .await
-        .map_err(|e| crate::federation::BlobError::Backend(format!("evict epoch grants: {e}")))?;
-        tx.execute(
-            "DELETE FROM cirislens.federation_blobs WHERE sha256 IN ( \
-                SELECT at_rest_sha256 FROM cirislens.federation_community_blob_epoch \
-                 WHERE community_key_id = $1 AND minter_key_id = $2 AND epoch = $3 \
-                   AND evicted_at IS NULL)",
-            &[&community_key_id, &minter_key_id, &ep],
-        )
-        .await
-        .map_err(|e| crate::federation::BlobError::Backend(format!("evict epoch blobs: {e}")))?;
-        let n = tx
-            .execute(
-                "UPDATE cirislens.federation_community_blob_epoch SET evicted_at = $4 \
-                  WHERE community_key_id = $1 AND minter_key_id = $2 AND epoch = $3 \
-                    AND evicted_at IS NULL",
-                &[&community_key_id, &minter_key_id, &ep, &now],
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::BlobError::Backend(format!("evict epoch binding: {e}"))
-            })?;
-        tx.commit().await.map_err(|e| {
-            crate::federation::BlobError::Backend(format!("evict epoch commit: {e}"))
-        })?;
-        // v62.0.0 (T2-fix7; E8-fix2's residual) — see the SQLite twin: the
-        // bytes left, so every row that read this node's holding of them
-        // re-folds (an own claim admitted in the window is taken out).
-        for sha_hex in &sha_hexes {
-            let Ok(sha) = <[u8; 32]>::try_from(hex::decode(sha_hex).unwrap_or_default()) else {
-                continue;
-            };
-            crate::federation::holding_claim::refold_on_blob(self, &sha)
-                .await
-                .map_err(|e| {
-                    crate::federation::BlobError::Backend(format!("evict epoch re-fold: {e}"))
-                })?;
-        }
-        Ok(n)
-    }
-
     async fn community_dek_blob_binding(
         &self,
         at_rest_sha256: &[u8; 32],
@@ -17823,106 +15356,10 @@ impl crate::federation::BlobStorage for PostgresBackend {
     // Validates the manifest + every chunk (per-Inline-chunk SHA + size,
     // total_size == sum, 1:1 alignment), then inserts the N chunk rows +
     // the chunk_dag manifest row in ONE transaction (all-or-nothing).
-    async fn put_blob_chunks(
-        &self,
-        manifest: crate::federation::ChunkManifest,
-        chunks: Vec<([u8; 32], crate::federation::BlobBody)>,
-    ) -> Result<(), crate::federation::BlobError> {
-        crate::federation::blob_admit::put_blob_chunks_planned(self, manifest, chunks).await
-    }
 
     // v55.0.0 (CIRISPersist#952) — the incremental plaintext DAG's finalize:
     // every chunk row the manifest names is read (FOR SHARE, so a concurrent
     // delete waits) in the SAME transaction that writes the manifest row.
-    async fn put_dag_manifest_over_held(
-        &self,
-        manifest: crate::federation::ChunkManifest,
-    ) -> Result<[u8; 32], crate::federation::BlobError> {
-        crate::federation::blob_admit::put_dag_manifest_over_held_planned(self, manifest).await
-    }
-
-    async fn put_blob_chunk_with_scope(
-        &self,
-        stream_id: &str,
-        seq: u64,
-        body: crate::federation::BlobBody,
-        epoch: u64,
-        plaintext_size: u64,
-        cohort_scope: &str,
-        floor: crate::federation::StorageFloor,
-        binding: Option<crate::federation::EpochBinding>,
-        claim: crate::federation::StreamClaim,
-    ) -> Result<[u8; 32], crate::federation::BlobError> {
-        // v61 (CIRISPersist#934) — the decision is the shared plan's.
-        crate::federation::blob_admit::put_blob_chunk_planned(
-            self,
-            stream_id,
-            seq,
-            body,
-            epoch,
-            plaintext_size,
-            cohort_scope,
-            floor,
-            binding,
-            claim,
-        )
-        .await
-    }
-
-    async fn adopt_sealed_chunk_at(
-        &self,
-        stream_id: &str,
-        seq: u64,
-        envelope_bytes: Vec<u8>,
-        epoch: u64,
-        plaintext_size: u64,
-        cohort_scope: &str,
-        author_key_id: &str,
-        floor: crate::federation::StorageFloor,
-        binding: Option<crate::federation::EpochBinding>,
-        community_key_id: Option<&str>,
-    ) -> Result<[u8; 32], crate::federation::BlobError> {
-        crate::federation::blob_admit::adopt_sealed_chunk_planned(
-            self,
-            stream_id,
-            seq,
-            envelope_bytes,
-            epoch,
-            plaintext_size,
-            cohort_scope,
-            author_key_id,
-            floor,
-            binding,
-            community_key_id,
-        )
-        .await
-    }
-
-    async fn adopt_sealed_chunks_at(
-        &self,
-        stream_id: &str,
-        items: Vec<(u64, Vec<u8>, u64)>,
-        epoch: u64,
-        cohort_scope: &str,
-        author_key_id: &str,
-        floor: crate::federation::StorageFloor,
-        binding: Option<crate::federation::EpochBinding>,
-        community_key_id: Option<&str>,
-    ) -> Result<Vec<Result<[u8; 32], crate::federation::BlobError>>, crate::federation::BlobError>
-    {
-        crate::federation::blob_admit::adopt_sealed_chunks_planned(
-            self,
-            stream_id,
-            items,
-            epoch,
-            cohort_scope,
-            author_key_id,
-            floor,
-            binding,
-            community_key_id,
-        )
-        .await
-    }
 
     async fn seal_stream_with_scope(
         &self,
@@ -18672,29 +16109,6 @@ impl crate::federation::BlobStorage for PostgresBackend {
         Ok(true)
     }
 
-    async fn adopt_sealed_blob_at(
-        &self,
-        envelope_bytes: Vec<u8>,
-        media_type: Option<&str>,
-        cohort_scope: &str,
-        author_key_id: &str,
-        floor: crate::federation::StorageFloor,
-        binding: Option<crate::federation::EpochBinding>,
-        group_key_id: Option<&str>,
-    ) -> Result<[u8; 32], crate::federation::BlobError> {
-        crate::federation::blob_admit::adopt_sealed_blob_planned(
-            self,
-            envelope_bytes,
-            media_type,
-            cohort_scope,
-            author_key_id,
-            floor,
-            binding,
-            group_key_id,
-        )
-        .await
-    }
-
     async fn blob_associations(
         &self,
         sha256: &[u8; 32],
@@ -18918,14 +16332,6 @@ impl crate::federation::BlobStorage for PostgresBackend {
             crate::federation::BlobError::Backend(format!("seal_stream commit: {e}"))
         })?;
         Ok(manifest_row.sha256)
-    }
-
-    async fn put_stream_sth(
-        &self,
-        sth: ciris_verify_core::transparency::SignedTreeHead,
-        producer_key_id: &str,
-    ) -> Result<(), crate::federation::BlobError> {
-        crate::federation::blob_admit::put_stream_sth_planned(self, sth, producer_key_id).await
     }
 
     async fn latest_stream_sth(
@@ -19354,30 +16760,8 @@ impl crate::federation::BlobStorage for PostgresBackend {
         Ok(row_opt.is_some())
     }
 
-    async fn list_holders(
-        &self,
-        sha256: &[u8; 32],
-    ) -> Result<Vec<String>, crate::federation::BlobError> {
-        // v55.0.0 (CIRISPersist#989) — the holder directory over the one
-        // holding claim; one implementation for every backend.
-        crate::federation::holding_claim::list_holders_of(self, sha256).await
-    }
-
     // v3.5.2 (CIRISPersist#130) — local-truth holder query, no freshness
     // window. See the trait docstring for the split with `list_holders`.
-    async fn list_local_holders(
-        &self,
-        sha256: &[u8; 32],
-    ) -> Result<Vec<String>, crate::federation::BlobError> {
-        crate::federation::holding_claim::list_local_holders_of(self, sha256).await
-    }
-
-    async fn list_held_by(
-        &self,
-        attesting_key_id: &str,
-    ) -> Result<Vec<[u8; 32]>, crate::federation::BlobError> {
-        crate::federation::holding_claim::list_held_by_of(self, attesting_key_id).await
-    }
 
     async fn evict_actor(
         &self,
@@ -19385,10 +16769,8 @@ impl crate::federation::BlobStorage for PostgresBackend {
         signer: &crate::signing::LocalSigner,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<crate::federation::EvictActorReport, crate::federation::BlobError> {
-        // v3.5.0 (CIRISPersist#125) / v55.0.0 (CIRISPersist#989, CC 3.1.3.3
-        // rule 4) — the actor's claimed blobs go; this node retracts only its
-        // own claims.
-        crate::federation::holding_claim::evict_actor_of(self, attesting_key_id, signer, now).await
+        // v62: re-sourced on ask::* (was deleted code)
+        unimplemented!("v62: evict_actor re-sourced on ask::*")
     }
 }
 
@@ -20838,13 +18220,6 @@ fn pg_row_to_key_record(
 /// [`plan_put_attestation`](crate::federation::attestation_admit::plan_put_attestation).
 #[async_trait::async_trait]
 impl crate::federation::attestation_admit::AttestationStore for PostgresBackend {
-    async fn open_trace_blob(
-        &self,
-        sha256: &[u8; 32],
-    ) -> Result<crate::ingest::TraceBlobOpen, crate::federation::Error> {
-        crate::ingest::open_trace_blob_on(self, sha256).await
-    }
-
     fn admission_cx(&self) -> crate::federation::attestation_admit::AdmissionCx<'_> {
         crate::federation::attestation_admit::AdmissionCx {
             quota: &self.peer_write_quota,
@@ -21210,102 +18585,6 @@ impl crate::federation::attestation_admit::AttestationStore for PostgresBackend 
         Ok(crate::federation::silo_projection::ProjectionRebuild { live, rebuilt })
     }
 
-    async fn store_planned_reseal(
-        &self,
-        planned: crate::federation::attestation_admit::PlannedReseal,
-    ) -> Result<bool, crate::federation::Error> {
-        #[cfg(test)]
-        self.test_hooks()
-            .pause_if_armed("reseal_before_write")
-            .await;
-        let id = planned.attestation_id().to_owned();
-        let mut client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let tx = client
-            .transaction()
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("begin tx: {e}")))?;
-        // The row as it is NOW, locked for this transaction.
-        let found = tx
-            .query_opt(
-                "SELECT attestation_id::text, attesting_key_id, attested_key_id, attestation_type, \
-                    weight::float8 AS weight, asserted_at, expires_at, attestation_envelope, \
-                    original_content_hash, scrub_signature_classical, scrub_signature_pqc, \
-                    scrub_key_id, scrub_timestamp, pqc_completed_at, persist_row_hash, subject_key_ids, withdraws_admission_rule, cohort_scope, tier, promoted_at, additional_scrubs \
-                 FROM cirislens.federation_attestations WHERE attestation_id = $1 FOR UPDATE",
-                &[&id],
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("reseal lookup: {e}")))?;
-        let Some(found) = found.map(pg_row_to_attestation).transpose()? else {
-            return Ok(false);
-        };
-        let row = planned.sealed_over(&found)?;
-        // v31.0.0 (#644) — attestation_envelope is TEXT since V122.
-        let envelope_text = pg_envelope_text(&row.attestation_envelope, "attestation_envelope")?;
-        let och: Vec<u8> = hex::decode(&row.original_content_hash).map_err(|e| {
-            crate::federation::Error::InvalidArgument(format!("original_content_hash hex: {e}"))
-        })?;
-        let scrubs_json = serde_json::to_string(&row.additional_scrubs)
-            .map_err(|e| crate::federation::Error::Backend(format!("scrubs serialize: {e}")))?;
-        // v36.0.0 (#668/#707-class) — a re-seal rewrites the served bytes;
-        // the serve position moves with them.
-        let admitted_at = self
-            .next_plane_position(&tx, "federation_attestations")
-            .await?;
-        tx.execute(
-            "UPDATE cirislens.federation_attestations \
-             SET attestation_envelope = $2, original_content_hash = $3, \
-                 scrub_signature_classical = $4, scrub_signature_pqc = $5, \
-                 scrub_key_id = $6, scrub_timestamp = $7, pqc_completed_at = $8, \
-                 additional_scrubs = $9, asserted_at = $10, expires_at = $11, \
-                 persist_row_hash = $12, admitted_at = $13 \
-             WHERE attestation_id = $1",
-            &[
-                &id,
-                &envelope_text,
-                &och,
-                &row.scrub_signature_classical,
-                &row.scrub_signature_pqc,
-                &row.scrub_key_id,
-                &row.scrub_timestamp,
-                &row.pqc_completed_at,
-                &scrubs_json,
-                &row.asserted_at,
-                &row.expires_at,
-                &row.persist_row_hash,
-                &admitted_at,
-            ],
-        )
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("reseal_attestation_v31: {e}")))?;
-        // The V106 projection carries `asserted_at`, which the instant
-        // truncation may have moved. Same transaction.
-        tx.execute(
-            "UPDATE cirislens.attestation_subjects SET asserted_at = $2 WHERE attestation_id = $1",
-            &[&id, &row.asserted_at],
-        )
-        .await
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("reseal_attestation_v31 subjects: {e}"))
-        })?;
-        tx.commit().await.map_err(|e| {
-            crate::federation::Error::Backend(format!("reseal_attestation_v31 commit: {e}"))
-        })?;
-        drop(client);
-        // The wire index moves WITH the row (#610).
-        if row.tier == crate::federation::types::attestation_tier::FEDERATION {
-            self.index_stored_record(
-                "Attestation",
-                &crate::federation::wire_index::record_key(&[("attestation_id", &id)]),
-            )
-            .await?;
-        }
-        Ok(true)
-    }
-
     async fn delete_attestation(
         &self,
         attestation_id: &str,
@@ -21383,302 +18662,6 @@ impl crate::federation::attestation_admit::AttestationStore for PostgresBackend 
         .map_err(err)?;
         tx.commit().await.map_err(err)?;
         Ok(true)
-    }
-
-    async fn store_planned_attestation(
-        &self,
-        planned: crate::federation::attestation_admit::PlannedAttestation,
-    ) -> Result<crate::federation::attestation_admit::StoredAttestation, crate::federation::Error>
-    {
-        use crate::federation::attestation_admit::StoredAttestation;
-        let mut client = self
-            .get_client()
-            .await
-            .map_err(crate::store::Error::into_federation)?;
-        let row = &planned.row;
-        let original_content_hash = hex::decode(&row.original_content_hash).map_err(|e| {
-            crate::federation::Error::InvalidArgument(format!(
-                "original_content_hash hex decode: {e}"
-            ))
-        })?;
-        // postgres-types has no built-in `f64`→`NUMERIC` conversion, so the
-        // weight binds as `$5::float8::numeric` and PG widens it server-side.
-        // v24.0.0 (CIRISPersist#556) — the V113 `additional_scrubs` JSON-array
-        // TEXT column (V096 parity with `federation_keys`). Empty vec → "[]".
-        let additional_scrubs_json =
-            serde_json::to_string(&row.additional_scrubs).map_err(|e| {
-                crate::federation::Error::Backend(format!("additional_scrubs serialize: {e}"))
-            })?;
-        // v3.7.0 (CIRISPersist#146, CEG 0.6) — subject_key_ids JSONB +
-        // withdraws_admission_rule SMALLINT (NULL on non-withdraws).
-        let subject_key_ids_jsonb = serde_json::Value::Array(
-            row.subject_key_ids
-                .iter()
-                .map(|s| serde_json::Value::String(s.clone()))
-                .collect(),
-        );
-        let withdraws_admission_rule: Option<i16> = row.withdraws_admission_rule.map(|v| v as i16);
-        // v31.0.0 (#644) — attestation_envelope is TEXT since V122.
-        let attestation_envelope_text =
-            pg_envelope_text(&row.attestation_envelope, "attestation_envelope")?;
-        // v36.0.0 (#668) — THIS node's serve position (V130).
-        let admitted_at = self
-            .next_plane_position(&client, "federation_attestations")
-            .await?;
-        // v50.0.0 (review H2, final check) — ONE transaction for the row and
-        // its admission depth: a depth write that fails rolls the row back.
-        let tx = client.transaction().await.map_err(|e| {
-            crate::federation::Error::Backend(format!("attestation transaction: {e}"))
-        })?;
-        // v62.0.0 (kernel pass 2) — the v54 cycle gate's advisory lock and
-        // under-lock re-ask that stood here are deleted (the kernel's walk
-        // visits a cycle once; no edge is refused for closing one). The test
-        // pause stays at the same point for I1671: a `delegates_to` holding
-        // its serve position inside an open transaction.
-        #[cfg(test)]
-        if row.attestation_type == crate::federation::types::attestation_type::DELEGATES_TO {
-            self.test_hooks()
-                .pause_if_armed("delegation_cycle_before_insert")
-                .await;
-        }
-        let inserted_rows = tx
-            .execute(
-                "INSERT INTO cirislens.federation_attestations (\
-                    attestation_id, attesting_key_id, attested_key_id, attestation_type, \
-                    weight, asserted_at, expires_at, attestation_envelope, \
-                    original_content_hash, scrub_signature_classical, scrub_signature_pqc, \
-                    scrub_key_id, scrub_timestamp, pqc_completed_at, persist_row_hash, \
-                    subject_key_ids, withdraws_admission_rule, cohort_scope, \
-                    tier, promoted_at, additional_scrubs, admitted_at\
-                 ) VALUES ($1, $2, $3, $4, $5::float8::numeric, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) \
-                 ON CONFLICT (attestation_id) DO NOTHING",
-                &[
-                    &row.attestation_id,
-                    &row.attesting_key_id,
-                    &row.attested_key_id,
-                    &row.attestation_type,
-                    &row.weight,
-                    &row.asserted_at,
-                    &row.expires_at,
-                    &attestation_envelope_text,
-                    &original_content_hash,
-                    &row.scrub_signature_classical,
-                    &row.scrub_signature_pqc,
-                    &row.scrub_key_id,
-                    &row.scrub_timestamp,
-                    &row.pqc_completed_at,
-                    &row.persist_row_hash,
-                    &subject_key_ids_jsonb,
-                    &withdraws_admission_rule,
-                    &row.cohort_scope,
-                    // v22.0.0 (CIRISPersist#543 / AV-78) — BIND THE TIER: the
-                    // schema DEFAULT 'federation' overrode every Tier::Local row
-                    // when this was omitted.
-                    &row.tier,
-                    &row.promoted_at,
-                    // v24.0.0 (CIRISPersist#556) — the co-signature set rides
-                    // the SAME write as the base scrub.
-                    &additional_scrubs_json,
-                    &admitted_at,
-                ],
-            )
-            .await
-            .map_err(map_attestation_pg_err("insert attestation", row))?;
-        // v62.0.0 (P8-fix14) — the restatement key, beside the row.
-        pg_stamp_restatement_key(&tx, row).await?;
-        if inserted_rows > 0 {
-            if let Some(depth) = planned.withdraws_depth {
-                tx.execute(
-                    "INSERT INTO cirislens.federation_withdraws_admission_depths \
-                     (attestation_id, depth) VALUES ($1, $2) \
-                     ON CONFLICT (attestation_id) DO UPDATE SET depth = EXCLUDED.depth",
-                    &[&row.attestation_id, &(depth as i32)],
-                )
-                .await
-                .map_err(|e| {
-                    crate::federation::Error::Backend(format!("withdraws admission depth: {e}"))
-                })?;
-            }
-            // CIRISPersist#1198 (V213) — first-held wins, in the row's
-            // transaction: no objection is held without its window.
-            if let Some((action_id, first_held_at)) = &planned.vote_window {
-                tx.execute(
-                    "INSERT INTO cirislens.federation_vote_windows (action_id, first_held_at) \
-                     VALUES ($1, $2) ON CONFLICT (action_id) DO NOTHING",
-                    &[action_id, first_held_at],
-                )
-                .await
-                .map_err(|e| crate::federation::Error::Backend(format!("vote window: {e}")))?;
-            }
-            // v61.1.0 (CIRISPersist#1220, V199) — a proposal's receipt,
-            // first-seen wins, in the row's transaction: a failed write rolls
-            // the row back, so no proposal is held without its window.
-            if let Some((identity_key_id, received_at)) = &planned.self_roster_receipt {
-                tx.execute(
-                    "INSERT INTO cirislens.federation_self_roster_proposals \
-                     (attestation_id, identity_key_id, received_at) VALUES ($1, $2, $3) \
-                     ON CONFLICT (attestation_id) DO NOTHING",
-                    &[&row.attestation_id, identity_key_id, received_at],
-                )
-                .await
-                .map_err(|e| {
-                    crate::federation::Error::Backend(format!("self-roster receipt: {e}"))
-                })?;
-            }
-            // v61.3.0 (CIRISPersist#1252, V214) — a hold's receipt, first-seen
-            // wins, in the row's transaction. A second OPEN hold of the same
-            // proposer in the group violates the partial UNIQUE index and rolls
-            // the row back.
-            if let Some(seed) = &planned.cosign_receipt {
-                tx.execute(
-                    "INSERT INTO cirislens.federation_cosign_pending \
-                     (quorum_key, group_kind, group_key_id, proposer_key_id, received_at) \
-                     VALUES ($1, $2, $3, $4, $5) ON CONFLICT (quorum_key) DO NOTHING",
-                    &[
-                        &row.attestation_id,
-                        &seed.group_kind,
-                        &seed.group_key_id,
-                        &seed.proposer_key_id,
-                        &seed.received_at,
-                    ],
-                )
-                .await
-                .map_err(|e| crate::federation::Error::Backend(format!("cosign receipt: {e}")))?;
-            }
-            if let Some((quorum_key, signer)) = &planned.cosign_signature {
-                tx.execute(
-                    "INSERT INTO cirislens.federation_cosign_signatures \
-                     (attestation_id, quorum_key, signer_key_id) VALUES ($1, $2, $3) \
-                     ON CONFLICT DO NOTHING",
-                    &[&row.attestation_id, quorum_key, signer],
-                )
-                .await
-                .map_err(|e| crate::federation::Error::Backend(format!("cosign signature: {e}")))?;
-            }
-        }
-        // PR #943 review (Codex): project ONLY a row this statement stored. An
-        // occupied id (`ON CONFLICT DO NOTHING`, 0 rows) stored nothing, so its
-        // incoming (possibly different, about-to-be-refused) body must not
-        // reach the projections — the caller's re-put verdict decides that case.
-        if inserted_rows > 0 {
-            // v51.0.0 (CIRISPersist#933) — the three projections run INSIDE the
-            // transaction, before the commit: a failed projection rolls the row
-            // back, never leaves a committed row unprojected.
-            // v17.4.0 (V106) — the subject projection (federation tier).
-            pg_project_attestation_subjects(
-                &*tx,
-                row,
-                &row.attestation_id,
-                crate::federation::types::attestation_tier::FEDERATION,
-            )
-            .await
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!("put_attestation projection: {e}"))
-            })?;
-            // v21.0.0 (CIRISPersist#502 E7) — the consent_peer_set projection.
-            // v51.0.0 (CIRISPersist#933): INSIDE the row's transaction — run
-            // after the commit, a failed projection left a committed `withdraws`
-            // whose revocation was never folded, and a retry dedups to
-            // `AlreadyHeld` without re-projecting.
-            #[cfg(test)]
-            self.test_hooks()
-                .fail_if_armed("pg_project_consent_peer_set")?;
-            pg_project_consent_peer_set(&*tx, row).await.map_err(|e| {
-                crate::federation::Error::Backend(format!("consent_peer_set projection: {e}"))
-            })?;
-            // v45.0.0 (CIRISPersist#871, FSD §5) — the V149 `blob_renditions`
-            // projection on the same client.
-            pg_project_rendition_row(&*tx, row).await?;
-            // v57.0.0 (CIRISPersist#988 item 3) — the V195 `detection_events`
-            // projection, in the row's transaction.
-            if let Some(detection) = &planned.projected_detection {
-                pg_project_detection(
-                    &*tx,
-                    "cirislens_derived.detection_events",
-                    &row.attestation_id,
-                    detection,
-                )
-                .await?;
-            }
-            // v60.0.0 (CIRISConstitution#170 closed) — the `hard_case_events`
-            // projection of a replicated (or put) hard_case row, in the row's
-            // transaction.
-            if let Some(event) = &planned.projected_hard_case {
-                pg_project_hard_case(
-                    &*tx,
-                    "cirislens.hard_case_events",
-                    &row.attestation_id,
-                    event,
-                )
-                .await?;
-            }
-            // v60.0.0 (CIRISPersist#988 item 1) — the ledger projection of
-            // this node's `credits:` / `expertise:` row, in the row's
-            // transaction, when it supersedes the held one.
-            if let Some(ledger) = &planned.projected_ledger {
-                pg_project_ledger(&*tx, None, ledger).await?;
-            }
-            // v60.0.0 (CIRISPersist#988 item 4) — the goal this row touches,
-            // refolded from the rows now held (this one included), in the
-            // row's transaction.
-            if let Some(goal_id) = &planned.projected_goal {
-                pg_project_goal(&*tx, "cirislens.goals", goal_id).await?;
-            }
-        }
-        tx.commit()
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("attestation commit: {e}")))?;
-
-        if inserted_rows == 0 {
-            // The id was occupied: report the STORED hash; the caller decides.
-            let stored: Option<String> = client
-                .query_opt(
-                    "SELECT persist_row_hash FROM cirislens.federation_attestations \
-                     WHERE attestation_id = $1",
-                    &[&row.attestation_id],
-                )
-                .await
-                .map_err(|e| {
-                    crate::federation::Error::Backend(format!("re-read attestation: {e}"))
-                })?
-                .map(|r| {
-                    r.safe_get_with::<String, _, _, _>(
-                        "persist_row_hash",
-                        crate::federation::Error::Backend,
-                    )
-                })
-                .transpose()?;
-            return Ok(StoredAttestation::Occupied {
-                stored_persist_row_hash: stored,
-            });
-        }
-        drop(client);
-        // v21.0.0 (CIRISPersist#501) — INBOUND trace projection: a replicated
-        // `trace:complete:v1` attestation materializes its `trace_events` rows
-        // (the SAME decompose the ingest path uses). Idempotent.
-        if let Some(decomposed) = &planned.projected_trace {
-            if !decomposed.events.is_empty() {
-                self.insert_trace_events_batch(&decomposed.events)
-                    .await
-                    .map_err(|e| {
-                        crate::federation::Error::Backend(format!("trace projection: {e}"))
-                    })?;
-            }
-            if !decomposed.llm_calls.is_empty() {
-                self.insert_trace_llm_calls_batch(&decomposed.llm_calls)
-                    .await
-                    .map_err(|e| {
-                        crate::federation::Error::Backend(format!("trace llm projection: {e}"))
-                    })?;
-            }
-        }
-        // v21.1.0 (CIRISPersist#507b) / v31.0.0 (#646) — indexed after the
-        // client is released, from the STORED row (`index_stored_record`).
-        if let Some(wire_index_key) = &planned.wire_index_key {
-            self.index_stored_record("Attestation", wire_index_key)
-                .await?;
-        }
-        Ok(StoredAttestation::Inserted)
     }
 }
 
@@ -22835,41 +19818,6 @@ async fn pg_store_erasure_withdraws(
     Ok(())
 }
 
-/// v58.0.0 (CIRISPersist#1094 item 2, CC 4.5.3) — erase the ROW-BACKED
-/// detections their producer's `withdraws` covers, inside the erasure's transaction:
-/// each cited row is hard-deleted (its wire-index entry first; its projection
-/// row leaves by `ON DELETE CASCADE`). Never a rewrite. Returns the citations
-/// whose row was still there, for their tombstones.
-async fn pg_erase_cited_rows(
-    tx: &tokio_postgres::Transaction<'_>,
-    citations: &[crate::federation::subject_erasure::ErasureCitation],
-) -> Result<Vec<crate::federation::subject_erasure::ErasureCitation>, crate::federation::Error> {
-    use crate::federation::Error;
-    let mut erased = Vec::new();
-    for c in citations {
-        let record_key =
-            crate::federation::wire_index::record_key(&[("attestation_id", &c.target)]);
-        tx.execute(
-            "DELETE FROM cirislens.signed_wire_index \
-             WHERE kind = 'Attestation' AND record_key = $1",
-            &[&record_key],
-        )
-        .await
-        .map_err(|e| Error::Backend(format!("detection wire index: {e}")))?;
-        let n = tx
-            .execute(
-                "DELETE FROM cirislens.federation_attestations WHERE attestation_id = $1",
-                &[&c.target],
-            )
-            .await
-            .map_err(|e| Error::Backend(format!("erase detection row: {e}")))?;
-        if n > 0 {
-            erased.push(c.clone());
-        }
-    }
-    Ok(erased)
-}
-
 /// v58.0.0 (CIRISPersist#1094 item 2) — record a DSAR erasure inside its
 /// transaction: its subject-free `hard_case:trace_erasure:v1` row and, per
 /// erased row, the tombstone header citing the producer's `withdraws`
@@ -23099,77 +20047,6 @@ async fn pg_drop_key_record_rows(
     )
     .await
     .map_err(|e| crate::federation::Error::Backend(format!("drop key:record rows: {e}")))
-}
-
-/// v58.0.0 (CIRISPersist#991, CC 3.1.3) — **the `key:record:v1` row follows
-/// its key**, inside `tx`: after any write to `federation_keys`, the stored
-/// record (read back, so the row is over the microseconds this backend
-/// keeps), the projection's `attestation_id` and the base signer's held keys
-/// go to the shared step (v60.0.0: `key_plane::key_record_row_step`), and
-/// its verdict is applied: keep, or drop the key's rows and insert the
-/// planned one with the pointer moved to it. A deleted key takes its rows
-/// with it.
-async fn pg_sync_key_record_row(
-    tx: &tokio_postgres::Transaction<'_>,
-    key_id: &str,
-) -> Result<(), crate::federation::Error> {
-    use crate::federation::key_plane::KeyRecordRowStep;
-    use crate::federation::Error;
-    if !pg_key_plane_present(tx).await? {
-        return Ok(());
-    }
-    let stored = tx
-        .query_opt(
-            "SELECT * FROM cirislens.federation_keys WHERE key_id = $1",
-            &[&key_id],
-        )
-        .await
-        .map_err(|e| Error::Backend(format!("sync key:record row: {e}")))?;
-    let (record, current) = match stored {
-        Some(stored) => {
-            let current: Option<String> = stored.safe_get_with("attestation_id", Error::Backend)?;
-            (Some(pg_row_to_key_record(stored)?), current)
-        }
-        None => (None, None),
-    };
-    // The base signer's held pubkeys (for a self-scrubbed record the key
-    // itself, which proof of possession never consults).
-    let held_signer: crate::federation::key_plane::HeldSigner = match &record {
-        Some(r) => tx
-            .query_opt(
-                "SELECT pubkey_ed25519_base64, pubkey_ml_dsa_65_base64 \
-                   FROM cirislens.federation_keys WHERE key_id = $1",
-                &[&r.scrub_key_id],
-            )
-            .await
-            .map_err(|e| Error::Backend(format!("sync key:record row signer: {e}")))?
-            .map(|r| -> Result<(String, Option<String>), Error> {
-                Ok((
-                    r.safe_get_with(0, Error::Backend)?,
-                    r.safe_get_with(1, Error::Backend)?,
-                ))
-            })
-            .transpose()?,
-        None => None,
-    };
-    let KeyRecordRowStep::Replace(planned) = crate::federation::key_plane::key_record_row_step(
-        record.as_ref(),
-        current.as_deref(),
-        &held_signer,
-    ) else {
-        return Ok(());
-    };
-    pg_drop_key_record_rows(tx, key_id).await?;
-    if let Some(row) = planned {
-        pg_insert_plane_row(tx, &row).await?;
-        tx.execute(
-            "UPDATE cirislens.federation_keys SET attestation_id = $2 WHERE key_id = $1",
-            &[&key_id, &row.attestation_id],
-        )
-        .await
-        .map_err(|e| Error::Backend(format!("sync key:record row pointer: {e}")))?;
-    }
-    Ok(())
 }
 
 /// v60.0.0 (CIRISPersist#934 step 3) — a key record's encoded columns: the
@@ -29074,19 +25951,7 @@ pub(crate) mod postgres_serial_scan {
 /// the DAG children no live manifest keeps), with no signer, so no holding
 /// claim is retracted (an Engine door supplies its own, which does).
 #[async_trait::async_trait]
-impl crate::federation::steward_purge::BytesEvictor for PostgresBackend {
-    async fn evict(
-        &self,
-        sha256: &[u8; 32],
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<bool, String> {
-        let node = crate::federation::FederationDirectory::node_key_id(self).unwrap_or_default();
-        crate::engine::purge_evict_blob_on(self, &node, None, sha256, now)
-            .await
-            .map(|r| r.blob_deleted)
-            .map_err(|e| e.to_string())
-    }
-}
+impl crate::federation::steward_purge::BytesEvictor for PostgresBackend {}
 
 #[cfg(test)]
 mod tests {

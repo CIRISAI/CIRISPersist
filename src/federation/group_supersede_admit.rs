@@ -126,45 +126,6 @@ pub(crate) fn unheld_group(planned: &PlannedSupersede) -> Error {
     )
 }
 
-/// **The supersede's verdict against the held head**, asked by the executor
-/// inside the transaction that replaces it. `held_row_hash` is the held live
-/// row's `persist_row_hash`, `None` when no row is held.
-///
-/// - an unheld group has nothing to supersede yet: the WAIT
-///   [`unheld_group`] (v62.0.0, CC 2.7; `InvalidArgument` before);
-/// - v49.0.0 (#910.5) — a proof names the version it replaces; v62.0.0
-///   (kernel pass 2): the version's own `prev_head_digest` is that version,
-///   so a proof naming another is a contradiction inside one row;
-/// - v53.0.0 (CC 3.2 T6) — the version names the head it succeeds, and
-///   becomes the head; v62.0.0 (kernel pass 2, I2811): a version that names
-///   another is held as a tip ([`HeadVerdict::Tip`]), never refused.
-pub(crate) fn held_head_verdict(
-    planned: &PlannedSupersede,
-    held_row_hash: Option<&str>,
-) -> Result<HeadVerdict, Error> {
-    let key = planned.head.group_key_id();
-    let Some(held) = held_row_hash else {
-        return Err(unheld_group(planned));
-    };
-    let proof = planned.head.supersede_proof();
-    if let Some(p) = proof {
-        super::group_amendment::check_proof_names_versions_prior(
-            planned.cohort_str,
-            key,
-            p,
-            planned.head.prev_head_digest(),
-            held,
-        )?;
-    }
-    super::group_amendment::check_prev_head_names_held(
-        planned.cohort_str,
-        key,
-        planned.head.prev_head_digest(),
-        held,
-        planned.authorization.as_ref(),
-    )
-}
-
 /// The versioned cohorts: `self` is not versioned (occurrences are managed
 /// individually). Returns the version-history discriminator.
 pub(crate) fn check_supersede_cohort(cohort: Cohort) -> Result<&'static str, Error> {
@@ -209,18 +170,6 @@ pub(crate) fn decode_planned_head(
 pub(crate) trait GroupSupersedeStore:
     FederationDirectory + group_plane::GroupPlaneStore + super::community_admit::CommunityStore + Sized
 {
-    /// In ONE transaction: read the held head, ask [`held_head_verdict`];
-    /// on [`HeadVerdict::Extends`], snapshot the prior into
-    /// `federation_group_versions`, rewrite the live row (the signature with
-    /// the record it authorizes, #651) at a fresh serve position, bump
-    /// `version`, and drop the new head from `federation_group_tips`; on
-    /// [`HeadVerdict::Tip`] (v62.0.0, kernel pass 2), hold the offered
-    /// signed version in `federation_group_tips` (idempotent on its
-    /// `persist_row_hash`) and leave the live row as it is.
-    async fn store_planned_supersede(
-        &self,
-        planned: PlannedSupersede,
-    ) -> Result<SupersedeWritten, Error>;
 }
 
 impl PlannedHead {
@@ -232,85 +181,4 @@ impl PlannedHead {
         }
         .map_err(|e| Error::Backend(format!("tip snapshot serialize: {e}")))
     }
-}
-
-/// The door: every backend's `supersede_group_row`.
-pub(crate) async fn supersede_group_row_planned<D: GroupSupersedeStore>(
-    dir: &D,
-    cohort: Cohort,
-    new_snapshot: serde_json::Value,
-    authorization: Option<serde_json::Value>,
-) -> Result<u32, Error> {
-    // v62.0.0 (JSON-cut slice F) — the one shared earlier-form refusal,
-    // before any parse or verify (CC 2.6.1.12).
-    super::edition2::door::refuse_earlier_form("group_roster")?;
-    // v61 (CIRISPersist#991) — the new head as its signer signed it, for its
-    // `group:roster:v1` row.
-    let offered_head = match cohort {
-        Cohort::Family => serde_json::from_value::<SignedFamily>(new_snapshot.clone())
-            .ok()
-            .map(GroupSigned::Family),
-        Cohort::Community | Cohort::Affiliations => {
-            serde_json::from_value::<SignedCommunity>(new_snapshot.clone())
-                .ok()
-                .map(GroupSigned::Community)
-        }
-        Cohort::SelfId => None,
-    };
-    // Test-only (PR #921 review, F3): a rival supersede of the same community
-    // lands here, before this one re-checks its prior.
-    #[cfg(test)]
-    if matches!(cohort, Cohort::Community) {
-        dir.rival_community_write_at(crate::store::test_hooks::RivalPoint::BeforeSupersede)
-            .await?;
-    }
-    let cohort_str = check_supersede_cohort(cohort)?;
-    let group_key_id = super::group_amendment::snapshot_group_key_id(cohort, &new_snapshot);
-    let head = decode_planned_head(cohort, new_snapshot)?;
-    let planned = PlannedSupersede {
-        cohort_str,
-        head,
-        authorization,
-    };
-    // v62.0.0 (wave GC5; CC 2.7.3) — the head verdict once on THIS task,
-    // ahead of the executor's transaction: its fold conditions (a stale
-    // proof, a `prev_head_digest` naming no held head) read the held head,
-    // and mark the fold attempt here. Inside the executor the verdict runs
-    // on the backend's writer (sqlite's blocking connection), where no
-    // attempt is in scope, so a mark there would be lost and the two
-    // backends would answer differently. The executor still re-asks it
-    // under its lock (the race guard).
-    let held_hash = match cohort {
-        Cohort::Family => dir
-            .lookup_family(&group_key_id)
-            .await?
-            .map(|f| f.persist_row_hash),
-        _ => dir
-            .lookup_community(&group_key_id)
-            .await?
-            .map(|c| c.persist_row_hash),
-    };
-    held_head_verdict(&planned, held_hash.as_deref())?;
-    let written = dir.store_planned_supersede(planned).await?;
-    let version = written.version;
-    // v62.0.0 (kernel pass 2, I2811) — a tip is held beside the head: the
-    // head's `group:roster:v1` row stays the head's.
-    if written.verdict == HeadVerdict::Tip {
-        return Ok(version);
-    }
-    // v61 (CIRISPersist#991) — the new head's `group:roster:v1` row replaces
-    // the prior head's.
-    group_plane::sync_group_row_offered(
-        dir,
-        GroupRowLink::record(
-            match cohort {
-                Cohort::Family => GroupKind::Family,
-                _ => GroupKind::Community,
-            },
-            &group_key_id,
-        ),
-        offered_head.as_ref(),
-    )
-    .await?;
-    Ok(version)
 }

@@ -132,19 +132,6 @@ pub enum LegacyLedgerRow {
 /// The cirisnode track's own storage: ledger reads, promotion records,
 /// delivery attestations. Every claim is a row (`super::rows`).
 pub trait NodeCoreService: Send + Sync {
-    /// v0.7.2 (CIRISPersist#32) → v60.0.0 — verify-and-insert a
-    /// [`PromotionAttestation`] (local bookkeeping). Every named target must
-    /// be a row THIS node holds on the target kind's family
-    /// ([`super::rows::promotion_target_family`]); a target not held, or held
-    /// on another family, refuses the whole record with
-    /// [`Error::InvalidArgument`] and nothing is written. The pre-v60
-    /// `is_canonical` flip is gone with the typed tables: a row is promoted
-    /// when a promotion record names it.
-    fn put_promotion_attestation(
-        &self,
-        att: PromotionAttestation,
-    ) -> impl Future<Output = Result<(), Error>> + Send;
-
     /// List contributors with non-zero Expertise in `(domain, language)`,
     /// filtered to Active tier, from the expertise projection.
     fn routable_contributors(
@@ -187,24 +174,6 @@ pub trait NodeCoreService: Send + Sync {
     ) -> impl Future<Output = Result<Vec<LegacyLedgerRow>, Error>> + Send;
 
     // ── Federation delivery attestations (v2.1, CIRISPersist#101) ──
-
-    /// Verify-and-insert a [`DeliveryAttestation`]. INSERTs idempotently on
-    /// `(announcement_id, peer_key_id)` — a duplicate write returns `Ok(())`
-    /// (replay-safe per FSD §3.2.1).
-    ///
-    /// Pre-insert verification:
-    /// 1. shape: a 32-byte canonical hash ([`Error::InvalidArgument`]);
-    /// 2. v60.0.0 — the announcement is a `contribution:federation_announcement`
-    ///    row THIS node holds (the V046 foreign key's rule, now that the
-    ///    announcement is a row; [`Error::InvalidArgument`]);
-    /// 3. v62.0.0 (F0-cp5) — ONE composite signature over
-    ///    [`DeliveryAttestation::canonical_bytes`] under `peer_key_id`'s LIVE
-    ///    edition-2 key ([`super::verify::verify_delivery_attestation`];
-    ///    [`Error::Signature`] led by the refusal's token).
-    fn put_delivery_attestation(
-        &self,
-        attestation: DeliveryAttestation,
-    ) -> impl Future<Output = Result<(), Error>> + Send;
 
     /// All attestations for `announcement_id`, `received_at DESC`.
     fn list_delivery_attestations(

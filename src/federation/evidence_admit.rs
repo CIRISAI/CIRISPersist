@@ -95,34 +95,6 @@ pub(crate) trait EvidenceStore: FederationDirectory + Sized {
     async fn store_planned_witness(&self, planned: PlannedWitness) -> Result<(), Error>;
 }
 
-/// The door: every backend's `put_location_proof`.
-pub(crate) async fn put_location_proof_planned<D: EvidenceStore>(
-    dir: &D,
-    proof: SignedLocationProof,
-) -> Result<(), Error> {
-    // v52.0.0 (CIRISPersist#672) — a re-offer of a held record settles here,
-    // before any verification.
-    if super::replication_policy::settle_if_held(
-        dir,
-        super::replication_policy::EnvelopeKind::LocationProof,
-        &proof,
-    )
-    .await?
-    {
-        return Ok(());
-    }
-    // v62.0.0 (JSON-cut slice A) — after the held settle (I235), the
-    // earlier-form refusal.
-    super::edition2::door::refuse_earlier_form("location_proof")?;
-    // v62.0.0 (F0-cp9) — the earlier-form location proof (a bound-hybrid
-    // authority signature) is deleted with its verify: an edition-2
-    // `location_proof:{version}` statement is read through the voices, not
-    // stored here.
-    Err(super::edition2::door::earlier_form_signature(
-        "location_proof",
-    ))
-}
-
 /// The door: every backend's `withdraw_location_proof`.
 pub(crate) async fn withdraw_location_proof_planned<D: EvidenceStore>(
     dir: &D,

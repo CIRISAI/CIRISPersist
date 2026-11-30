@@ -1128,21 +1128,6 @@ impl crate::Engine {
         }
         Ok(n)
     }
-
-    /// v60.0.0 — **execute a takedown**: the notice row `notice_attestation_id`
-    /// (held here) through the tombstone door
-    /// ([`Engine::takedown_tombstone`](crate::Engine::takedown_tombstone)).
-    ///
-    /// # Errors
-    ///
-    /// `takedown_unauthorised` when no such notice row is held; the door's.
-    pub async fn cirisnode_process_takedown_admission(
-        &self,
-        notice_attestation_id: &str,
-    ) -> Result<crate::federation::takedown_tombstone::TakedownReport, crate::federation::Error>
-    {
-        super::takedown_handler::process_takedown_admission(self, notice_attestation_id).await
-    }
 }
 
 #[cfg(test)]

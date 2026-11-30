@@ -1178,34 +1178,6 @@ pub fn check_reseal_admission(
 // Roots, signer, driver.
 // ─────────────────────────────────────────────────────────────────────────
 
-/// The roots of the recursive walk — **the owner claim**.
-///
-/// #650: *"for us every node starts with an owner claim"*. Concretely that is
-/// the live owner-binding `delegates_to(U → node)` edge
-/// ([`super::admission::owner_of`]), so the anchor is the pair *(this node's
-/// key record, its owner's key record)*. The walk then expands both through
-/// the authorship / subject / delegation edges.
-///
-/// An UNOWNED node (no owner-binding, or an ambiguous one) still gets its own
-/// key record as a root — the closure is smaller but the walk is not skipped,
-/// and a smaller closure only makes the `ProvablyInert` arm harder to reach,
-/// which is the safe direction.
-pub async fn owner_roots(
-    directory: &dyn FederationDirectory,
-    self_key_id: &str,
-) -> Result<Vec<ObjectRef>, Error> {
-    let mut roots = vec![ObjectRef::KeyRecord {
-        key_id: self_key_id.to_owned(),
-    }];
-    // An ambiguous owner is `Error::AmbiguousNodeOwner`, which is a real
-    // finding but not a reason to refuse to migrate; the node's own key record
-    // still anchors the walk.
-    if let Ok(Some(owner)) = super::admission::owner_of_unmarked(directory, self_key_id).await {
-        roots.push(ObjectRef::KeyRecord { key_id: owner });
-    }
-    Ok(roots)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

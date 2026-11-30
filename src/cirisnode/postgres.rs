@@ -68,40 +68,6 @@ impl PostgresBackend {
 // ─── NodeCoreService impl ───────────────────────────────────────────
 
 impl NodeCoreService for PostgresBackend {
-    async fn put_promotion_attestation(&self, att: PromotionAttestation) -> Result<(), Error> {
-        super::verify::verify_envelope_signed(self, &att, &att.signature, &att.attested_by).await?;
-        let attestation_id = parse_id(&att.attestation_id)?;
-        let target_uuids = att
-            .target_ids
-            .iter()
-            .map(|s| parse_id(s))
-            .collect::<Result<Vec<Uuid>, _>>()?;
-        super::rows::check_promotion_targets(self, att.target_kind, &att.target_ids).await?;
-        let client = self.cirisnode_client().await?;
-        client
-            .execute(
-                "INSERT INTO cirisnode.promotion_attestations (\
-                    attestation_id, target_kind, target_ids, attested_by, \
-                    aggregate_evidence, attested_at, signature, signing_key_id, \
-                    signature_verified, persist_row_hash\
-                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9)",
-                &[
-                    &attestation_id,
-                    &target_kind_str(att.target_kind),
-                    &target_uuids,
-                    &att.attested_by,
-                    &att.aggregate_evidence,
-                    &att.attested_at,
-                    &att.signature.composite,
-                    &att.attested_by,
-                    &att.signature.composite,
-                ],
-            )
-            .await
-            .map_err(|e| map_pg_error(e, "put_promotion_attestation"))?;
-        Ok(())
-    }
-
     async fn routable_contributors(
         &self,
         domain: &str,
@@ -282,42 +248,6 @@ impl NodeCoreService for PostgresBackend {
     }
 
     // ── Federation delivery attestations (v2.1, CIRISPersist#101) ──
-
-    async fn put_delivery_attestation(
-        &self,
-        attestation: DeliveryAttestation,
-    ) -> Result<(), Error> {
-        let canonical_hash = attestation.canonical_hash_bytes()?;
-        super::rows::check_announcement_held(self, &attestation.announcement_id).await?;
-        // v62.0.0 (F0-cp5) — ONE composite under the peer's LIVE edition-2
-        // key, the shared check both backends call.
-        let sig_composite = super::verify::verify_delivery_attestation(self, &attestation).await?;
-        let persist_row_hash = crate::federation::types::compute_persist_row_hash(&attestation)
-            .map_err(|e| Error::Internal(format!("persist_row_hash: {e}")))?;
-        let client = self.cirisnode_client().await?;
-        // ON CONFLICT DO NOTHING — the idempotent replay path per FSD §3.2.1.
-        client
-            .execute(
-                "INSERT INTO cirisnode.federation_delivery_attestations (\
-                    announcement_id, announcement_canonical_hash, peer_key_id, \
-                    received_at, transport_id, \
-                    signature_composite, signature_verified, persist_row_hash\
-                 ) VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7) \
-                 ON CONFLICT (announcement_id, peer_key_id) DO NOTHING",
-                &[
-                    &attestation.announcement_id,
-                    &canonical_hash.as_slice(),
-                    &attestation.peer_key_id,
-                    &attestation.received_at,
-                    &attestation.transport_id.as_str(),
-                    &sig_composite.as_slice(),
-                    &persist_row_hash,
-                ],
-            )
-            .await
-            .map_err(|e| map_pg_error(e, "put_delivery_attestation"))?;
-        Ok(())
-    }
 
     async fn list_delivery_attestations(
         &self,

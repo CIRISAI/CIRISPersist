@@ -161,71 +161,31 @@ pub fn require_composite_length(got: usize) -> Result<(), CompositeVerifyError> 
     }
 }
 
-/// **Verify ONE composite signature over `message` under the LIVE edition-2
-/// key of `identity_ref` at `at_ms` (POSIX ms).**
-///
-/// In order, each refused by name:
-/// 1. a signature of a component half's length (or of any length but the
-///    composite's): [`VERIFY_COMPONENT_SIGNATURE`] / [`VERIFY_COMPOSITE_INVALID`],
-///    before any key is read;
-/// 2. a signer that is not an identity-ref: [`VERIFY_NOT_IDENTITY_REF`];
-/// 3. the signer's held key plane ([`held_keys_for_kid`]) read at `at_ms`:
-///    unknown, revoked, not covered, waiting;
-/// 4. the composite verify under the live record's key.
-///
-/// # Errors
-/// [`CompositeVerifyError`].
-pub async fn verify_composite_via_directory<F>(
-    dir: &F,
-    message: &[u8],
-    identity_ref: &str,
-    composite_sig: &[u8],
-    at_ms: u64,
-) -> Result<LiveSigner, CompositeVerifyError>
-where
-    F: FederationDirectory + ?Sized,
-{
-    require_composite_length(composite_sig.len())?;
-    let Some(kid) = kid_of_identity_ref(identity_ref) else {
-        return Err(CompositeVerifyError::NotIdentityRef(
-            identity_ref.to_owned(),
-        ));
-    };
-    let held = held_keys_for_kid(dir, &kid).await?;
-    let record = match held.liveness(&kid, at_ms) {
-        Liveness::Live(record) => record,
-        Liveness::NotHeld | Liveness::Invalid => {
-            return Err(CompositeVerifyError::UnknownKey(identity_ref.to_owned()));
-        }
-        Liveness::Revoked => {
-            return Err(CompositeVerifyError::Revoked(identity_ref.to_owned()));
-        }
-        Liveness::NotCovered => {
-            return Err(CompositeVerifyError::NotCovered {
-                identity_ref: identity_ref.to_owned(),
-                at_ms,
-            });
-        }
-        Liveness::Waiting(keys) => {
-            return Err(CompositeVerifyError::Waiting {
-                identity_ref: identity_ref.to_owned(),
-                missing: keys.len(),
-            });
-        }
-    };
-    record.key.verify(message, composite_sig).map_err(|e| {
-        CompositeVerifyError::Invalid(format!(
-            "the composite signature does not verify under {identity_ref}'s live key: {e}"
-        ))
-    })?;
-    Ok(LiveSigner {
-        identity_ref: identity_ref.to_owned(),
-        record,
-    })
-}
-
 /// The instant `now` as POSIX ms, the `at_ms` every live caller passes.
 #[must_use]
 pub fn now_ms() -> u64 {
     u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0)
+}
+
+/// v62: re-sourced on ask::* (was the old key-liveness read, deleted). Kept signature:
+/// the hosts verify detached composite signatures through it.
+///
+/// # Errors
+/// [] () until it reads the key plane
+/// through .
+pub async fn verify_composite_via_directory<F>(
+    _dir: &F,
+    _message: &[u8],
+    _identity_ref: &str,
+    _composite_sig: &[u8],
+    _at_ms: u64,
+) -> Result<LiveSigner, CompositeVerifyError>
+where
+    F: FederationDirectory + ?Sized,
+{
+    Err(CompositeVerifyError::Directory(
+        crate::federation::Error::Unsupported {
+            method: "verify_composite_via_directory",
+        },
+    ))
 }
