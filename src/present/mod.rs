@@ -29,6 +29,7 @@ pub mod content;
 pub mod keys;
 pub mod kind;
 pub mod root;
+pub mod route;
 pub mod row;
 pub mod seat;
 pub mod standing;

@@ -10,7 +10,7 @@
 
 use ciris_persist::ask::reads::{
     feed_class_of, feed_item, node_at, node_route, node_routes, node_routes_changed_since,
-    FeedClass, ReadError, RouteAnswer, FEED_CLASSES,
+    FeedClass, KeyState, NodesAt, ReadError, RouteAnswer, RouteContext, FEED_CLASSES,
 };
 use ciris_persist::ask::route::RouteChange;
 use ciris_persist::ask::rows::decode_statement;
@@ -27,7 +27,6 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 const NODE: &str = "urn:ietf:params:oauth:ckt:sha-256:node-one";
-const NODE2: &str = "urn:ietf:params:oauth:ckt:sha-256:node-two";
 const IDENT: &str = "urn:ietf:params:oauth:ckt:sha-256:identity";
 const OCC: &str = "identity:occurrence";
 const HEAD: [u8; 32] = [9; 32];
@@ -62,9 +61,26 @@ fn td(h: u8) -> Value {
     ])
 }
 
+/// An occurrence payload carrying a route to `[h; 16]` on `head`, naming
+/// `target` where given.
+fn route_payload_h(node: &str, h: u8, at: u64, head: [u8; 32], target: &[[u8; 32]]) -> Value {
+    let refs: Vec<(&str, [u8; 32])> = target.iter().map(|t| ("target", *t)).collect();
+    route_payload_on(node, h, at, head, &refs)
+}
+
 /// An occurrence payload carrying a route to `[h; 16]`, naming `refs`.
 fn route_payload(node: &str, h: u8, at: u64, refs: &[(&str, [u8; 32])]) -> Value {
-    let mut r = vec![("head", row_ref(&HEAD))];
+    route_payload_on(node, h, at, HEAD, refs)
+}
+
+fn route_payload_on(
+    node: &str,
+    h: u8,
+    at: u64,
+    head: [u8; 32],
+    refs: &[(&str, [u8; 32])],
+) -> Value {
+    let mut r = vec![("head", row_ref(&head))];
     for (role, id) in refs {
         r.push((role, row_ref(id)));
     }
@@ -113,151 +129,358 @@ async fn put(d: &dyn FederationDirectory, bytes: &[u8]) -> RowId {
     a.row_id
 }
 
-fn one(a: RouteAnswer) -> ciris_persist::ask::reads::HeldRoute {
+// ---- the route in force, through the store ----------------------------------
+
+/// The identity reference of the key signing with `seed`: a node key's own
+/// statement must be among a binding's voices, so the node key id IS the
+/// signing key's reference.
+fn key_ref(seed: u8) -> String {
+    let bytes = sign(
+        seed,
+        IDENT,
+        NODE,
+        "scores",
+        "device:label",
+        &plain_payload(1),
+    );
+    ciris_verify_core::edition2::identity_ref(&decode_statement(&bytes).unwrap().kid)
+}
+
+const SEED_A: u8 = 0x61;
+const SEED_B: u8 = 0x62;
+
+struct B<'a> {
+    seed: u8,
+    node: &'a str,
+    row_type: &'a str,
+    dest: u8,
+    at: u64,
+    head: [u8; 32],
+    valid_until: Option<u64>,
+    target: Option<[u8; 32]>,
+}
+
+/// Put a binding with BOTH voices (the author's, and the node key's own),
+/// returning its row id.
+async fn bind(d: &dyn FederationDirectory, b: &B<'_>) -> RowId {
+    let mut p = route_payload_h(b.node, b.dest, b.at, b.head, b.target.as_slice());
+    if let (Some(u), Value::Map(m)) = (b.valid_until, &mut p) {
+        m.push((t("valid_until"), Value::Uint(u)));
+    }
+    let author = occ(b.node, b.row_type, &p);
+    let own = sign(b.seed, b.node, b.node, b.row_type, OCC, &p);
+    let id = put(d, &author).await;
+    assert_eq!(id, put(d, &own).await);
+    id
+}
+
+/// A held plain row to stand as a self-roster head.
+async fn head(d: &dyn FederationDirectory, n: u64) -> [u8; 32] {
+    put(
+        d,
+        &sign(
+            0x22,
+            IDENT,
+            NODE,
+            "scores",
+            "device:label",
+            &plain_payload(n),
+        ),
+    )
+    .await
+    .0
+}
+
+fn bnd<'a>(node: &'a str, dest: u8, at: u64, h: [u8; 32]) -> B<'a> {
+    B {
+        seed: SEED_A,
+        node,
+        row_type: "scores",
+        dest,
+        at,
+        head: h,
+        valid_until: None,
+        target: None,
+    }
+}
+
+async fn route(
+    d: &dyn FederationDirectory,
+    node: &str,
+    st: KeyState,
+    pinned: Option<&RowId>,
+    now: i64,
+) -> RouteAnswer {
+    let none = BTreeSet::new();
+    let ctx = RouteContext {
+        now_ms: now,
+        concluding: &none,
+        past_limit: 10_000,
+    };
+    node_route(d, node, st, pinned, &ctx).await.unwrap()
+}
+
+fn in_force(a: RouteAnswer) -> (RowId, Box<ciris_persist::ask::route::NodeRoute>) {
     match a {
-        RouteAnswer::One(h) => *h,
-        other => panic!("expected One, got {other:?}"),
+        RouteAnswer::InForce(r, n) => (r, n),
+        other => panic!("expected InForce, got {other:?}"),
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn one_route_is_one() {
+async fn one_route_is_in_force() {
     let eng = engine().await;
     let d = eng.federation_directory();
-    let a = put(
-        d.as_ref(),
-        &occ(NODE, "scores", &route_payload(NODE, 1, 1_000, &[])),
-    )
-    .await;
-    let h = one(node_route(d.as_ref(), NODE).await.unwrap());
-    assert_eq!(h.row, a);
-    assert_eq!(h.route.destination_hash, [1; 16]);
-    assert!(h.replaced_by.is_empty() && h.withdrawn_by.is_empty());
-    assert_eq!(node_routes(d.as_ref(), NODE).await.unwrap().len(), 1);
-    // Another node key reads nothing.
+    let n = key_ref(SEED_A);
+    let h = head(d.as_ref(), 10).await;
+    let a = bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
+    let (id, r) = in_force(route(d.as_ref(), &n, KeyState::Live, None, 5_000).await);
+    assert_eq!(id, a);
+    assert_eq!(r.destination_hash, [1; 16]);
+    // The facts read agrees, and carries no verdict.
+    let facts = node_routes(d.as_ref(), &n).await.unwrap();
+    assert_eq!(facts.len(), 1);
+    assert!(facts[0].replaced_by.is_empty() && facts[0].withdrawn_by.is_empty());
+    // No binding for another key.
+    let other = key_ref(SEED_B);
     assert_eq!(
-        node_route(d.as_ref(), NODE2).await.unwrap(),
+        route(d.as_ref(), &other, KeyState::Live, None, 5_000).await,
         RouteAnswer::None
     );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn two_unrelated_routes_are_several_and_none_is_picked() {
+async fn a_superseded_route_is_replaced() {
     let eng = engine().await;
     let d = eng.federation_directory();
-    let a = put(
+    let n = key_ref(SEED_A);
+    let h = head(d.as_ref(), 10).await;
+    let a = bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
+    let c = bind(
         d.as_ref(),
-        &occ(NODE, "scores", &route_payload(NODE, 1, 1_000, &[])),
+        &B {
+            row_type: "supersedes",
+            target: Some(a.0),
+            ..bnd(&n, 3, 2_000, h)
+        },
     )
     .await;
-    // Later asserted, different destination: nothing names the first.
-    let b = put(
-        d.as_ref(),
-        &occ(NODE, "scores", &route_payload(NODE, 2, 9_000, &[])),
-    )
-    .await;
-    match node_route(d.as_ref(), NODE).await.unwrap() {
-        RouteAnswer::Several(v) => {
-            let ids: BTreeSet<RowId> = v.iter().map(|h| h.row).collect();
-            assert_eq!(ids, BTreeSet::from([a, b]));
-        }
-        other => panic!("expected Several, got {other:?}"),
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_superseding_row_replaces_the_first() {
-    let eng = engine().await;
-    let d = eng.federation_directory();
-    let a = put(
-        d.as_ref(),
-        &occ(NODE, "scores", &route_payload(NODE, 1, 1_000, &[])),
-    )
-    .await;
-    let c = put(
-        d.as_ref(),
-        &occ(
-            NODE,
-            "supersedes",
-            &route_payload(NODE, 3, 2_000, &[("target", a.0)]),
-        ),
-    )
-    .await;
-    let h = one(node_route(d.as_ref(), NODE).await.unwrap());
-    assert_eq!(h.row, c);
-    assert!(h.replaced_by.is_empty());
-    let all = node_routes(d.as_ref(), NODE).await.unwrap();
-    assert_eq!(all.len(), 2);
-    let old = all.iter().find(|h| h.row == a).expect("old row listed");
+    let (id, r) = in_force(route(d.as_ref(), &n, KeyState::Live, None, 5_000).await);
+    assert_eq!(id, c);
+    assert_eq!(r.destination_hash, [3; 16]);
+    let facts = node_routes(d.as_ref(), &n).await.unwrap();
+    let old = facts.iter().find(|f| f.row == a).expect("old row listed");
     assert_eq!(old.replaced_by, vec![c]);
-    assert!(old.withdrawn_by.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_withdrawal_leaves_none() {
+async fn a_withdrawn_route_is_gone() {
     let eng = engine().await;
     let d = eng.federation_directory();
-    let a = put(
-        d.as_ref(),
-        &occ(NODE, "scores", &route_payload(NODE, 1, 1_000, &[])),
-    )
-    .await;
+    let n = key_ref(SEED_A);
+    let h = head(d.as_ref(), 10).await;
+    let a = bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
     let w = put(
         d.as_ref(),
-        &occ(NODE, "withdraws", &withdraw_payload(2_000, a.0)),
+        &occ(&n, "withdraws", &withdraw_payload(2_000, a.0)),
     )
     .await;
     assert_eq!(
-        node_route(d.as_ref(), NODE).await.unwrap(),
+        route(d.as_ref(), &n, KeyState::Live, None, 5_000).await,
         RouteAnswer::None
     );
-    let all = node_routes(d.as_ref(), NODE).await.unwrap();
-    assert_eq!(all.len(), 1, "the withdraws row is not itself a route");
-    assert_eq!(all[0].row, a);
-    assert_eq!(all[0].withdrawn_by, vec![w]);
+    let facts = node_routes(d.as_ref(), &n).await.unwrap();
+    assert_eq!(facts[0].withdrawn_by, vec![w]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn node_at_one_claimant_and_two() {
+async fn two_unreplaced_bindings_are_contested_and_none_is_usable() {
     let eng = engine().await;
     let d = eng.federation_directory();
-    let a = put(
+    let n = key_ref(SEED_A);
+    let h = head(d.as_ref(), 10).await;
+    let a = bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
+    // Later asserted, another destination, nothing names the first.
+    let b = bind(d.as_ref(), &bnd(&n, 2, 9_000, h)).await;
+    match route(d.as_ref(), &n, KeyState::Live, None, 20_000).await {
+        RouteAnswer::Contested(set) => assert_eq!(set, BTreeSet::from([a, b])),
+        other => panic!("expected Contested, got {other:?}"),
+    }
+    // A binding that names only the first leaves the second unreplaced.
+    let c = bind(
         d.as_ref(),
-        &occ(NODE, "scores", &route_payload(NODE, 1, 1_000, &[])),
+        &B {
+            row_type: "supersedes",
+            target: Some(a.0),
+            ..bnd(&n, 4, 10_000, h)
+        },
     )
     .await;
-    let h = one(node_at(d.as_ref(), [1; 16]).await.unwrap());
-    assert_eq!(h.row, a);
-    assert_eq!(h.route.node_key, NODE);
+    match route(d.as_ref(), &n, KeyState::Live, None, 20_000).await {
+        RouteAnswer::Contested(set) => assert_eq!(set, BTreeSet::from([b, c])),
+        other => panic!("expected Contested, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_pinned_binding_is_the_answer_whatever_else_is_held() {
+    let eng = engine().await;
+    let d = eng.federation_directory();
+    let n = key_ref(SEED_A);
+    let h = head(d.as_ref(), 10).await;
+    let a = bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
+    let c = bind(
+        d.as_ref(),
+        &B {
+            row_type: "supersedes",
+            target: Some(a.0),
+            ..bnd(&n, 3, 2_000, h)
+        },
+    )
+    .await;
+    match route(d.as_ref(), &n, KeyState::Live, Some(&a), 5_000).await {
+        RouteAnswer::Pinned(id, r) => {
+            assert_eq!(id, a, "the replaced row, as the bundle cites it");
+            assert_eq!(r.destination_hash, [1; 16]);
+        }
+        other => panic!("expected Pinned, got {other:?}"),
+    }
+    // A lapsed key keeps its pinned seat; a revoked one has no route.
+    assert!(matches!(
+        route(d.as_ref(), &n, KeyState::Lapsed, Some(&c), 5_000).await,
+        RouteAnswer::Pinned(..)
+    ));
     assert_eq!(
-        node_at(d.as_ref(), [7; 16]).await.unwrap(),
+        route(d.as_ref(), &n, KeyState::Revoked, Some(&c), 5_000).await,
         RouteAnswer::None
     );
-    // A second node states the same destination: two claimants.
-    let b = put(
+    // A pinned row not held: wait for it.
+    let missing = RowId([0xCD; 32]);
+    assert_eq!(
+        route(d.as_ref(), &n, KeyState::Live, Some(&missing), 5_000).await,
+        RouteAnswer::Undecided(missing)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn key_state_and_expiry_are_the_callers_inputs() {
+    let eng = engine().await;
+    let d = eng.federation_directory();
+    let n = key_ref(SEED_A);
+    let h = head(d.as_ref(), 10).await;
+    let a = bind(
         d.as_ref(),
-        &occ(NODE2, "scores", &route_payload(NODE2, 1, 1_500, &[])),
+        &B {
+            valid_until: Some(2_000),
+            ..bnd(&n, 1, 1_000, h)
+        },
     )
     .await;
-    match node_at(d.as_ref(), [1; 16]).await.unwrap() {
-        RouteAnswer::Several(v) => {
-            let ids: BTreeSet<RowId> = v.iter().map(|h| h.row).collect();
-            assert_eq!(ids, BTreeSet::from([a, b]));
-        }
-        other => panic!("expected Several, got {other:?}"),
+    assert_eq!(
+        in_force(route(d.as_ref(), &n, KeyState::Live, None, 1_500).await).0,
+        a
+    );
+    // At or past its own end, at the instant the caller states.
+    assert_eq!(
+        route(d.as_ref(), &n, KeyState::Live, None, 2_000).await,
+        RouteAnswer::None
+    );
+    for st in [KeyState::Lapsed, KeyState::Revoked] {
+        assert_eq!(
+            route(d.as_ref(), &n, st, None, 1_500).await,
+            RouteAnswer::None
+        );
     }
-    // A superseding row at another destination frees the first one.
-    let c = put(
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_past_the_store_cannot_tell_names_the_row_to_fetch() {
+    let eng = engine().await;
+    let d = eng.federation_directory();
+    let n = key_ref(SEED_A);
+    let h = head(d.as_ref(), 10).await;
+    // `b` stands on a head that is not held: whether it names `a` is unknown.
+    let unheld = [0xAB; 32];
+    bind(d.as_ref(), &bnd(&n, 1, 1_000, h)).await;
+    bind(d.as_ref(), &bnd(&n, 2, 2_000, unheld)).await;
+    assert_eq!(
+        route(d.as_ref(), &n, KeyState::Live, None, 5_000).await,
+        RouteAnswer::Undecided(RowId(unheld))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_binding_without_the_nodes_own_statement_binds_nothing() {
+    let eng = engine().await;
+    let d = eng.federation_directory();
+    let n = key_ref(SEED_A);
+    let h = head(d.as_ref(), 10).await;
+    // Only the author's statement: the node key never signed it (Q4).
+    let p = route_payload_h(&n, 1, 1_000, h, &[]);
+    put(d.as_ref(), &occ(&n, "scores", &p)).await;
+    assert_eq!(
+        route(d.as_ref(), &n, KeyState::Live, None, 5_000).await,
+        RouteAnswer::None
+    );
+}
+
+fn at_hash(a: &NodesAt) -> BTreeSet<String> {
+    a.in_force.iter().map(|h| h.node_key.clone()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn node_at_returns_every_node_in_force_at_the_destination() {
+    let eng = engine().await;
+    let d = eng.federation_directory();
+    let (n1, n2) = (key_ref(SEED_A), key_ref(SEED_B));
+    let h = head(d.as_ref(), 10).await;
+    let a = bind(d.as_ref(), &bnd(&n1, 1, 1_000, h)).await;
+    let none = BTreeSet::new();
+    let ctx = RouteContext {
+        now_ms: 5_000,
+        concluding: &none,
+        past_limit: 10_000,
+    };
+    let live = |_: &String| KeyState::Live;
+    let unpinned = |_: &String| -> Option<RowId> { None };
+    let one = node_at(d.as_ref(), [1; 16], &live, &unpinned, &ctx)
+        .await
+        .unwrap();
+    assert_eq!(one.in_force.len(), 1);
+    assert_eq!(one.in_force[0].row, a);
+    assert_eq!(one.in_force[0].node_key, n1);
+    assert!(
+        node_at(d.as_ref(), [7; 16], &live, &unpinned, &ctx)
+            .await
+            .unwrap()
+            == NodesAt::default()
+    );
+    // A second node states the same destination: both are returned, none
+    // is chosen.
+    bind(
         d.as_ref(),
-        &occ(
-            NODE2,
-            "supersedes",
-            &route_payload(NODE2, 2, 2_000, &[("target", b.0)]),
-        ),
+        &B {
+            seed: SEED_B,
+            ..bnd(&n2, 1, 1_500, h)
+        },
     )
     .await;
-    assert_eq!(one(node_at(d.as_ref(), [1; 16]).await.unwrap()).row, a);
-    assert_eq!(one(node_at(d.as_ref(), [2; 16]).await.unwrap()).row, c);
+    let two = node_at(d.as_ref(), [1; 16], &live, &unpinned, &ctx)
+        .await
+        .unwrap();
+    assert_eq!(at_hash(&two), BTreeSet::from([n1.clone(), n2.clone()]));
+    // A revoked key is not usable at its destination.
+    let revoke_n2 = |k: &String| {
+        if *k == n2 {
+            KeyState::Revoked
+        } else {
+            KeyState::Live
+        }
+    };
+    let rest = node_at(d.as_ref(), [1; 16], &revoke_n2, &unpinned, &ctx)
+        .await
+        .unwrap();
+    assert_eq!(at_hash(&rest), BTreeSet::from([n1]));
 }
 
 /// Every statement the feed holds, counted by paging `edition2_statements_since`

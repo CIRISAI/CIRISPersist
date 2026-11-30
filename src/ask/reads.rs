@@ -11,8 +11,12 @@ use crate::federation::edition2::names::RowId;
 use crate::federation::edition2::occurrence::OCCURRENCE_FAMILY;
 use crate::federation::edition2::store::StatementCursor;
 use crate::federation::FederationDirectory;
+use crate::present::route::PRoute;
+use crate::present::Key;
 use crate::present::PresentError;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub use crate::present::k5::route::KeyState;
 
 /// Why a read could not be answered.
 #[derive(Debug, thiserror::Error)]
@@ -89,30 +93,23 @@ pub struct HeldRoute {
     pub withdrawn_by: Vec<RowId>,
 }
 
-/// What [`node_route`] and [`node_at`] answer.
+/// What [`node_route`] answers: the crate's `route::Answer`, one to one, with
+/// the route read off the row where the answer names one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RouteAnswer {
-    /// No held route row stands unreplaced and unwithdrawn.
+    /// No binding of the key is in force.
     None,
-    /// Exactly one.
-    One(Box<HeldRoute>),
-    /// More than one. The caller must not pick: never by date, arrival or
-    /// row id.
-    Several(Vec<HeldRoute>),
-}
-
-fn answer(held: Vec<HeldRoute>) -> RouteAnswer {
-    let mut open: Vec<HeldRoute> = held
-        .into_iter()
-        .filter(|h| h.replaced_by.is_empty() && h.withdrawn_by.is_empty())
-        .collect();
-    match open.len() {
-        0 => RouteAnswer::None,
-        1 => open
-            .pop()
-            .map_or(RouteAnswer::None, |h| RouteAnswer::One(Box::new(h))),
-        _ => RouteAnswer::Several(open),
-    }
+    /// This binding is in force.
+    InForce(RowId, Box<NodeRoute>),
+    /// The key holds a pinned seat, and this is its binding (the caller's
+    /// `pinned`, held and a binding of the key).
+    Pinned(RowId, Box<NodeRoute>),
+    /// These bindings, two or more, none in the past of another, are each
+    /// unreplaced: NONE is usable until a binding of the key names them all.
+    /// Do not dial or seal to any of them.
+    Contested(BTreeSet<RowId>),
+    /// The answer cannot be told until the caller holds this row.
+    Undecided(RowId),
 }
 
 /// The occurrence family of a held row, from its first held statement;
@@ -224,59 +221,276 @@ where
     Ok(out)
 }
 
-/// The route of `node_key`: among [`node_routes`], the rows with no held
-/// replacing row and no held withdrawing row. None, one, or several.
-///
-/// Whether a replacing or withdrawing row is itself in force is the rule
-/// crate's answer and is NOT checked here: a replacing row that is not in
-/// force still hides the row it names, so this can answer `None` or `One`
-/// where the rule crate would answer otherwise.
-// NEEDS A RULE(lead): which held replacing / withdrawing rows are in force.
-///
-/// A signer-stated instant (`asserted_at`, `valid_until`) is never used to
-/// pick among routes, nor are arrival order or row id: several open rows are
-/// all returned, for the caller to put to the rule crate.
-///
-/// # Errors
-/// As [`node_routes`].
-pub async fn node_route<D>(dir: &D, node_key: &str) -> Result<RouteAnswer, ReadError>
+/// The causal past, as the crate's `Past` asks it: built beforehand from the
+/// store (the crate's question is synchronous), one walk of the names per row.
+struct PastOracle {
+    /// Every id reached from each row by names, the row itself left out.
+    reached: BTreeMap<RowId, BTreeSet<RowId>>,
+    /// The ids a walk from each row reached that are not held.
+    lacking: BTreeMap<RowId, BTreeSet<RowId>>,
+}
+
+impl crate::present::k5::conferral::Past<RowId> for PastOracle {
+    fn in_past(&self, a: &RowId, b: &RowId) -> Result<bool, RowId> {
+        let Some(reached) = self.reached.get(b) else {
+            return Err(*b);
+        };
+        if reached.contains(a) {
+            return Ok(true);
+        }
+        // A row not held may name `a`: the walk cannot tell.
+        match self.lacking.get(b).and_then(|l| l.iter().next()) {
+            Some(missing) => Err(*missing),
+            None => Ok(false),
+        }
+    }
+}
+
+/// The rows that bear on one node key's route, presented, and the past
+/// between them.
+struct Gathered {
+    rows: Vec<PRoute>,
+    oracle: PastOracle,
+}
+
+/// The caller's inputs to a route read that are not per node key.
+#[derive(Clone, Copy, Debug)]
+pub struct RouteContext<'a> {
+    /// The instant `expired` reads, POSIX ms, STATED by the caller (never the
+    /// host clock).
+    pub now_ms: i64,
+    /// Withdrawals the caller says are admitted and concluded though signed by
+    /// no voice of their target (an eviction under the self roster's count).
+    // NEEDS A RULE(lead): no producing function identified.
+    pub concluding: &'a BTreeSet<RowId>,
+    /// The most rows one causal-past walk reads.
+    pub past_limit: usize,
+}
+
+async fn gather<D>(
+    dir: &D,
+    node_key: &str,
+    pinned: Option<&RowId>,
+    ctx: &RouteContext<'_>,
+) -> Result<Gathered, ReadError>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(answer(node_routes(dir, node_key).await?))
+    // The key's own occurrence-family rows, then every occurrence-family row
+    // that names one of those as its `refs.target`, and so on.
+    let mut ids: BTreeSet<RowId> = rows::rows_about_in_family(dir, OCCURRENCE_FAMILY, node_key)
+        .await?
+        .into_iter()
+        .collect();
+    ids.extend(pinned.copied());
+    let mut rows_out: BTreeMap<RowId, PRoute> = BTreeMap::new();
+    let mut todo: Vec<RowId> = ids.iter().copied().collect();
+    while let Some(id) = todo.pop() {
+        if rows_out.contains_key(&id) {
+            continue;
+        }
+        // A pinned row that is not held is the crate's `Undecided`.
+        if pinned == Some(&id) && matches!(load_row(dir, &id).await?, Loaded::Absent) {
+            continue;
+        }
+        let row = presented(dir, &id).await?;
+        let pr = PRoute::new(row, ctx.now_ms, ctx.concluding.contains(&id))
+            .map_err(|e| ReadError::Route(id, e))?;
+        if pr.route().is_some() {
+            for n in dir.edition2_rows_naming(&id, "target").await? {
+                if !rows_out.contains_key(&n) && is_occurrence_row(dir, &n).await? {
+                    todo.push(n);
+                }
+            }
+        }
+        rows_out.insert(id, pr);
+    }
+    let mut oracle = PastOracle {
+        reached: BTreeMap::new(),
+        lacking: BTreeMap::new(),
+    };
+    for id in rows_out.keys() {
+        let past = rows::past_of(dir, id, ctx.past_limit).await?;
+        let mut reached: BTreeSet<RowId> = past.rows.keys().copied().collect();
+        reached.extend(past.objects.iter().copied());
+        reached.extend(past.not_presentable.iter().map(|(i, _)| *i));
+        reached.extend(past.lacks.iter().copied());
+        reached.remove(id);
+        oracle.lacking.insert(*id, past.lacks);
+        oracle.reached.insert(*id, reached);
+    }
+    Ok(Gathered {
+        rows: rows_out.into_values().collect(),
+        oracle,
+    })
 }
 
-/// The nodes at one destination: the held route rows whose
-/// `transport_destination.destination_hash` is `destination_hash`, with no held
-/// replacing row and no held withdrawing row. The hash is compared as stated
-/// on the row; none is derived. Two claimants are `Several`, whatever node key
-/// each names.
+fn answer_of(
+    g: &Gathered,
+    node_key: &Key,
+    key_state: KeyState,
+    pinned: Option<&RowId>,
+) -> Result<RouteAnswer, ReadError> {
+    use crate::present::k5::route::{in_force, Answer};
+    let refs: Vec<&PRoute> = g.rows.iter().collect();
+    let route_of_id = |id: &RowId| -> Result<Box<NodeRoute>, ReadError> {
+        g.rows
+            .iter()
+            .find(|r| r.row().id == *id)
+            .and_then(|r| r.route().cloned())
+            .map(Box::new)
+            .ok_or(ReadError::Undecodable {
+                row: Some(*id),
+                statement: None,
+                why: "answer_row_without_route",
+            })
+    };
+    Ok(
+        match in_force(&refs, node_key, key_state, pinned, &g.oracle) {
+            Answer::None => RouteAnswer::None,
+            Answer::InForce(id) => RouteAnswer::InForce(id, route_of_id(&id)?),
+            Answer::Pinned(id) => RouteAnswer::Pinned(id, route_of_id(&id)?),
+            Answer::Contested(set) => RouteAnswer::Contested(set),
+            Answer::Undecided(id) => RouteAnswer::Undecided(id),
+        },
+    )
+}
+
+/// The route row in force for `node_key`, as the rule crate answers it
+/// (`route::in_force`) over the node key's occurrence-family rows, the rows
+/// that name them as `refs.target`, and the causal past between them. Which
+/// row is in force is the crate's answer and is mapped one to one; nothing
+/// here replaces, withdraws or picks a row, and a signer-stated instant,
+/// arrival order or row id never decides.
 ///
-/// As [`node_route`]: whether a replacing or withdrawing row is itself in
-/// force is the rule crate's answer and is not checked here.
-// NEEDS A RULE(lead): which held replacing / withdrawing rows are in force.
-// SLOW(lead): reads every held statement (see the report, MISSING READS).
+/// Inputs the CALLER supplies (none is computed here):
+/// - `key_state`: how the node key stands now, from the key lane: `Revoked`
+///   where the key's own `key:revocation` is held, else `Lapsed` where
+///   `key_end::live` is false, else `Live` (`key_end`, WIRE_MAP 7.14).
+/// - `pinned`: the binding of the key's seat that the bundle in force cites
+///   under `refs.also.cites`, replaced by the newest `transport:canonical_rebind`
+///   that concluded over that bundle's holders; from `root::Root::in_force`.
+///   `None` where the key holds no seat.
+/// - `ctx`: the instant `expired` reads, the withdrawals the caller says
+///   conclude, and the walk bound ([`RouteContext`]).
+///
+/// A usable route is `InForce` or `Pinned`. `Contested` and `None` give none.
 ///
 /// # Errors
-/// As [`node_routes`], and [`ReadError::Gather`] for a scan past its bound.
-pub async fn node_at<D>(dir: &D, destination_hash: [u8; 16]) -> Result<RouteAnswer, ReadError>
+/// [`ReadError`]: a held row that is not presentable, or whose route does not
+/// read, is an error naming the row; it is never skipped.
+pub async fn node_route<D>(
+    dir: &D,
+    node_key: &str,
+    key_state: KeyState,
+    pinned: Option<&RowId>,
+    ctx: &RouteContext<'_>,
+) -> Result<RouteAnswer, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let g = gather(dir, node_key, pinned, ctx).await?;
+    answer_of(&g, &node_key.to_owned(), key_state, pinned)
+}
+
+/// One node in force (or pinned) at a destination.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeAtHit {
+    /// The node key.
+    pub node_key: Key,
+    /// The binding.
+    pub row: RowId,
+    /// The route it states.
+    pub route: Box<NodeRoute>,
+    /// The binding is the key's pinned seat.
+    pub pinned: bool,
+}
+
+/// What [`node_at`] answers: every node key whose route is usable at the
+/// destination, and the nodes that are not yet decided there.
+///
+/// More than one entry in `in_force` means more than one node states the same
+/// destination. The route rule is per node key; the crate has no answer for
+/// which node wins a destination, and none is chosen here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodesAt {
+    /// Nodes whose route in force (or pinned) has the destination.
+    pub in_force: Vec<NodeAtHit>,
+    /// Nodes whose contested bindings include one at the destination: no
+    /// route of theirs is usable.
+    pub contested: Vec<(Key, BTreeSet<RowId>)>,
+    /// Nodes whose answer waits on a row, and that hold a binding at the
+    /// destination.
+    pub undecided: Vec<(Key, RowId)>,
+}
+
+/// The nodes at one destination: for each node key with an occurrence row
+/// held, [`node_route`], keeping the nodes whose answer has a binding whose
+/// `destination_hash` is `destination_hash` (compared as stated on the row;
+/// none is derived).
+///
+/// `key_state` and `pinned` are the caller's inputs of [`node_route`], asked
+/// per node key.
+// SLOW(lead): reads every held statement to find the node keys (see the
+// report, MISSING READS).
+///
+/// # Errors
+/// As [`node_route`], and [`ReadError::Gather`] for a scan past its bound.
+pub async fn node_at<D>(
+    dir: &D,
+    destination_hash: [u8; 16],
+    key_state: &(dyn Fn(&Key) -> KeyState + Sync),
+    pinned: &(dyn Fn(&Key) -> Option<RowId> + Sync),
+    ctx: &RouteContext<'_>,
+) -> Result<NodesAt, ReadError>
 where
     D: FederationDirectory + ?Sized,
 {
     let scan = Scan::of(dir).await?;
-    let mut held = Vec::new();
-    for (id, r) in &scan.rows {
-        if r.family != OCCURRENCE_FAMILY {
-            continue;
-        }
-        let row = presented(dir, id).await?;
-        if let Some(route) = route_of(&row).map_err(|e| ReadError::Route(*id, e))? {
-            if route.destination_hash == destination_hash {
-                held.push(held_route(dir, *id, route).await?);
+    let nodes: BTreeSet<Key> = scan
+        .rows
+        .values()
+        .filter(|r| r.family == OCCURRENCE_FAMILY)
+        .map(|r| r.sub.clone())
+        .collect();
+    let mut out = NodesAt::default();
+    for node in nodes {
+        let pin = pinned(&node);
+        let g = gather(dir, &node, pin.as_ref(), ctx).await?;
+        let at_dest = |id: &RowId| {
+            g.rows
+                .iter()
+                .find(|r| r.row().id == *id)
+                .and_then(|r| r.route())
+                .is_some_and(|r| r.destination_hash == destination_hash)
+        };
+        match answer_of(&g, &node, key_state(&node), pin.as_ref())? {
+            RouteAnswer::InForce(row, route) if route.destination_hash == destination_hash => {
+                out.in_force.push(NodeAtHit {
+                    node_key: node,
+                    row,
+                    route,
+                    pinned: false,
+                });
             }
+            RouteAnswer::Pinned(row, route) if route.destination_hash == destination_hash => {
+                out.in_force.push(NodeAtHit {
+                    node_key: node,
+                    row,
+                    route,
+                    pinned: true,
+                });
+            }
+            RouteAnswer::Contested(set) if set.iter().any(at_dest) => {
+                out.contested.push((node, set));
+            }
+            RouteAnswer::Undecided(row) if g.rows.iter().any(|r| at_dest(&r.row().id)) => {
+                out.undecided.push((node, row));
+            }
+            _ => {}
         }
     }
-    Ok(answer(held))
+    Ok(out)
 }
 
 // ---- route changes since a cursor ------------------------------------------
