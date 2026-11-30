@@ -383,3 +383,128 @@ window, 86400 s, two-path). Rows to present:
 The opener alone ends nothing. Residuals Kernel states: a stolen key that
 objects blocks its own eviction; two live keys can stalemate; a key can also
 end by its own revocation.
+
+## 22. Which statement presents a row with several voices
+
+Kernel, 2026-11-29 (WIRE_MAP section 1 and gap G2). Computable from the
+statements' own bytes; no role is stored.
+
+COUNTED row (no `author`): one crate row per row id. `signer` = the kid of
+the verified statement with the LEAST STATEMENT ID bytewise; `cosigners` =
+the kid of every other verified statement over the payload; no signing key.
+Never look for "the statement whose iss is the author" on a counted row. No
+rule reads `signer()` apart from `cosigners()` on a counted row, so the
+answer does not depend on the pick; a row that answers differently on a swap
+is a crate bug to send to Kernel.
+
+AUTHORED row with second consents (an acceptance, an owner binding):
+`signer` = the kid of the author's statement (iss = author); `cosigners` =
+the second-consent statements. Where two statements have iss = author under
+different kids, take the least statement id among them as signer and the
+rest as cosigners. `AmbiguousAuthor` is not an answer.
+
+CONTENT rows are authored, one statement. Two statements by two keys of the
+author should not arise; if one does, the same pick, and tell Kernel.
+
+The key lane's `cosigned_by()` and the window lane follow the counted rule.
+
+## 23. Correction to section 20: when a new epoch is minted
+
+Relayed by Server from the Constitution, 2026-11-29: "a mint follows every
+roster change" is WITHDRAWN. CC 4.4.3.10: a member gains the epoch's key when
+a minter's roster gains them, and no earlier epoch's; the epoch rotates
+because of a removal and never because of an admission. Removals are
+coalesced in a 2-second window (CC 5.1).
+
+- The founder mints epoch 1.
+- On an ADMISSION: the CURRENT epoch's key is wrapped to the joiner's
+  devices, one `key_grant:epoch:v1` per device. No new epoch.
+- On a REMOVAL: the next epoch is minted and wrapped to the remaining
+  members.
+- The sealing test of section 20 narrows to "every held REMOVAL".
+
+For persist: the concluded-change signal to the host says which kind of
+change concluded (admission or removal) and carries the joiner's or the
+removed member's identity. Persist still mints, wraps and picks nothing; the
+coalescing window is the host's.
+
+## 24. Who decides a floor-family row (takedown, quarantine, slashing)
+
+Kernel, 2026-11-29: exists at 0.5.1. The duties are seats in the seat law
+(`law_from_tables`: moderate, review, slash, takedown). The keys that may
+decide are `Seats::holders(duty, &obj, root)`: duty "takedown" for a takedown
+notice, "review" for a reconsideration, "slash" for a slashing, "moderate"
+for a moderation act; `obj` is the affiliation's object; over the concluded
+set asked at. `Seats::stands` answers one key; `holders_at` / `stands_at`
+take a stated instant. The acts are crate rows: present the notice, marker
+or verdict as `SeatKind::TakedownNotice` / `Quarantine` / `Slashing` /
+`Reconsideration` and the crate says whether it stands.
+
+So the DOOR needs no affiliation fold: it admits and holds such a row, and
+whether it stands is asked of the crate at read. Kernel has not traced
+quarantine's deciding scope; a real row where `holders("moderate", ..)`
+disagrees with the old fold goes to Kernel.
+
+Kernel 0.5.2 (asked for through the Constitution): retraction by a named
+party; "retracted" for every family; the route row in force; the kind and
+member of a concluded roster change; the next epoch and the removal-past
+test. 0.5.3: the accord rows beyond the halt. Owed with no release: the
+mapping and minted cases for room-key rows.
+
+Addition to section 22 (Kernel, same day): on a `key:record` the wire fact
+kid = `sub` picks the signer: the presenting statement is the one signed by
+the key the record is of, and the predecessor's statement is in
+`cosigned_by()`. This holds in the key lane and in the seat lane's view of
+the same row. On an `identity:occurrence` where one voice is the occurrence
+key itself the plain counted rule stands.
+
+## 25. Room keys: a voice's key roster (scope `key`)
+
+Kernel, 2026-11-29/30, with the Constitution's rulings on its open readings.
+Kernel branch `k052-roomkey-map` (WIRE_MAP section 6.4; vector set
+`voices.json`, to reach persist through Verify's mint). A voice's key roster
+is shaped like a self roster: object = its founding row (`Obj::Row`), scope
+`key` (scope `self` is the self roster's). The earlier reading `Obj::Key` is
+withdrawn. Tell `key` from `self` by the FOUNDING RECORD (it carries `room`),
+never by a member of the occurrence.
+
+1. A voice's FIRST room key's `key:record` (carries `room`; `iss` = `kid`; no
+   `refs.target`; no earlier record of that key): ONE crate row. Key lane:
+   `record()` with no `valid_until`. Seat lane: an Offer of scope `key`, obj
+   its own row id, `Conf::Own`, signer and `to` the key. No `registered`
+   Offer for it.
+2. A FURTHER room key: the same ORDER as adding a device. Its own
+   `key:record` (iss = the voice) is HELD and unpresented; the occurrence that
+   adds it is presented with the voice's counted statements AND the new key's
+   own statement (iss = its own key reference, kid its thumbprint); the add
+   concludes; only then is the record admitted and the key a key of the voice.
+   The occurrence cites the held record under `refs.also.cites`. A
+   `key:record` names no voice head.
+3. An `identity:occurrence` seating a room key: walk `refs.head` back to the
+   founding record; if it carries `room`, an Offer of scope `key` over that
+   founding row, `Conf::Group`, policy `self_roster_add`, `to` the
+   occurrence key. Heads = `refs.head` plus further heads. Signer and
+   cosigners = the kids of all statements.
+4. An `identity:occurrence_revocation` over a voice's roster: an Unseat of
+   scope `key`, `Conf::Group`, policy `self_roster_evict`, `to` the
+   occurrence key; also that key's roster end. Evicting a voice's first key
+   is written (voice, voice).
+5. A room key's own end: its own `withdraws` of its own `key:record`, signed
+   by that key. A `key:revocation` of a room key: the key's own Unseat of
+   scope `registered` over `Obj::Key`, and `revocation()` in the key lane.
+6. Every other row of the room: `signer` is the kid (the room key); the
+   `refs.also.voice` head stays in `names()`. A voice roster's OWN rows carry
+   no `also.voice`: they name the head in `refs.head`.
+7. An AGENT's room key founds a voice of ONE key, counted in the room, that
+   can never add another. A NODE's room key founds nothing: neither voice nor
+   member, owned through the in-room owner binding, never counted.
+
+Placement of every room-key row: the room's scope and group id, never
+`self`. `device_class`: the device's own class from the closed set.
+
+An evicted or ended room key is NEVER seated again in its voice (a voice
+roster only, not a person's self roster). NOT CHECKED against the 0.5.1
+crate by Kernel: that finality for scope `key`, and the one-key agent voice
+that cannot add. Until Kernel reports, do not rely on the crate to refuse a
+re-seat of an ended room key. Items 1, 3, 4, 5, 6 are firm against the
+crate's cases; the rest follow the rulings.
