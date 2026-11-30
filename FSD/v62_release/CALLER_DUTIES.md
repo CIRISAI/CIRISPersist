@@ -66,3 +66,28 @@ PINNED TAG is the authority. Updated by the lead as answers land.
 - ROOM-CRYPTO ARTIFACTS AND CONTENT ROWS (Kernel's reading at v1.0-rc23-pre2, confirmed by the Constitution, 2026-11-29): the MLS Commit, Welcome and KeyPackage are TRANSPORT (Edge's), not rows: persist admits and stores none and needs no door. Row-side facts are `key_grant:{axis}` (payload `wrapped_dek`, `wrap_algorithm`, `community`, `minter`, `epoch`...; no refs; authored by the sealer; sub the recipient), `mls:leaf_vouch`, and the group roster. After a removal (`membership:removal:v1`) what follows on rows is the new epoch's `key_grant:epoch:v1` wraps, one per remaining recipient; there is NO "commit row".
 - `chat:*` and `file:{version}` rows ride the GENERAL row payload: `author`, `dimension`, `refs`, `asserted_at` and `body`, an OPEN MAP (CC 2.6.1.10). The sealed ciphertext, its epoch or key reference and a file's digest are members of `body`, NAMED BY THE PRODUCERS (Server and Client). Persist stores the wire bytes, checks the envelope and reads NO member of `body`; the kernel reads none. `refs`: `prev` / `further_prev` (the author's series), `answers` (a reply), `target` (supersedes / withdraws / recants), `also.voice` in a private room. The tie from a content row to the grant or epoch that opens it is not a rule in v62.
 - CIRISVerify v23.8.0 bug (fixed in v23.8.1, prepared; tag needs Eric): family shape rules run on a `withdraws` / `recants` of four families: ownership, `mls:leaf_vouch`, `window:{state}`, `act:ack`. Chat and membership withdrawals are NOT affected. A Verify re-pin must be one step for persist, Edge and Server together.
+
+## What a store holds of the directory (2026-11-29)
+
+Relayed by Edge as the Constitution's ruling (not read in a tagged text):
+
+- A node's route row is placed where its owner's bindings are placed:
+  federation when announced, narrower otherwise, `self` at the least. An
+  announced node resolves from any store; an unannounced one only for those
+  in its audience, by intent.
+- A member resolves a group destination from the rows its own audiences give
+  it, never by asking the network.
+- There is NO completeness guarantee and none is to be built: a copy is
+  eventual by ordinary replication, an incomplete copy answers an honest
+  miss. No query, no group-scoped announce, no full commons sync on first
+  contact. Persist never serves a row outside its audience to fill a
+  directory.
+
+## The accord set for a first frame (owed to Edge, not built)
+
+`accord_set()`: the statements a stranger must be handed, as bytes with row
+ids, in verification order (bundles and the holders' key records, then the
+accord rows). The caller passes its bounds (statement count, bytes); the read
+truncates in order and says it truncated. Which accord rows are in force is
+the rule crate's answer; kinds the crate does not conclude are returned as
+held rows in ancestry order and named as not concluded.

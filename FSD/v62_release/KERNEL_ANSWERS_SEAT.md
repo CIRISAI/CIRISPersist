@@ -358,3 +358,28 @@ THE CALL ROW. A `chat:call:v1` row IS room content: present it as
 and the room's roster rules apply to it. Its inner names are the server's and
 persist reads none of them. A ring is a transient sealed message, never a row;
 a call ending or a participant leaving is not a row.
+
+## 21. Evicting a device from a self roster of two keys
+
+Kernel, 2026-11-29 (from the crate's documented rule and the policy row; not
+re-run as a case): on a self roster of TWO keys an eviction signed by one key
+alone does NOT conclude by the count (`self_roster_evict`, CC 3.3.6.4: more
+than half of the others; the evicted key is no voice of its own eviction).
+With three or more keys the count can evict (a second device cosigning).
+
+The two-key case ends by the LONE PATH (CC 4.5.13: the `self_roster_evict`
+window, 86400 s, two-path). Rows to present:
+
+1. The opener: the `identity:occurrence_revocation` signed by the one key,
+   naming the roster head it reads. Seat lane: its target as
+   `SeatRow::evicts`, the row as the window's opener through
+   `SeatRow::landing`. Window lane: kind `Open`, spec from
+   `window::spec_from_policy`.
+2. The outcome: `window:landed:v1` (or `window:refused:v1` if the target
+   spoke), as `window::outcome` decides. A landing concluded `landed` IS the
+   counted change and is a head a later count names.
+3. Every row the target signs inside the window, as the objection.
+
+The opener alone ends nothing. Residuals Kernel states: a stolen key that
+objects blocks its own eviction; two live keys can stalemate; a key can also
+end by its own revocation.
