@@ -3539,10 +3539,12 @@ mod tests {
         job: &str,
         extra: &[(&str, serde_json::Value)],
     ) -> Attestation {
-        let mut envelope = serde_json::json!({
-            "dimension": job,
-            "scope": ["infra:attest", "infra:serve"],
-        });
+        let mut envelope = serde_json::json!({ "dimension": job });
+        // A `trust:accepts` edge carries no `scope` (CDDL `trust-accepts`; Verify
+        // refuses it `malformed:scope`); a charter or a conferral does.
+        if job != crate::federation::trust_root::TRUST_ACCEPTS_DIMENSION {
+            envelope["scope"] = serde_json::json!(["infra:attest", "infra:serve"]);
+        }
         for (k, v) in extra {
             envelope[*k] = v.clone();
         }

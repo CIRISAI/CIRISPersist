@@ -199,8 +199,8 @@ async fn held_root_head(d: &dyn FederationDirectory) -> String {
 /// given, as the consumer's edition-2 statement.
 fn acceptance_edge(consumer: &str, head: Option<&str>) -> Vec<u8> {
     let mut env = serde_json::json!({
+        // A `trust:accepts` edge carries no `scope` (CDDL `trust-accepts`).
         "dimension": crate::federation::trust_root::TRUST_ACCEPTS_DIMENSION,
-        "scope": [crate::federation::trust_root::INFRA_SERVE_SCOPE],
     });
     if let Some(h) = head {
         env["attached_head_digest"] = serde_json::Value::String(h.to_owned());
