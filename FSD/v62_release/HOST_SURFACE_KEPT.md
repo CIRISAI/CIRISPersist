@@ -8,7 +8,7 @@ Marks: READ = I read the lines; BELIEVED = inferred from names, docs or the scri
 
 1. **The Server's directory-trait calls are not in its file.** Its file lists `Engine::federation_directory` in 42 files and one trait method (`list_consent_peers`); everything it does through that handle is invisible. I filled the gap with a name-based `git grep` of the Server tree (A2): it calls 48 trait methods in production (55 in tests), and most are DERIVED-table methods (`lookup_public_key` 16 files, `list_identity_occurrences_for`, `put_family`, `put_attestation`, `put_public_key`, `put_identity_occurrence`, `add_member`, `supersede_family` and so on). Those writes and reads are NOT in the Server's own "droppable" list. Settles it: the Server regenerates its list with trait method names, or confirms mine.
 2. **Server items that do not exist at HEAD or at `76ec0c57`** (A1, 'NOT FOUND'): `federation::genesis::{accord_holder_genesis_records, authorization_digest, install_test_ceremony_outputs_json, test_anchor_mldsa_seed, mint_test_*, test_ceremony_*, bundle_delegation_plane_v31_shaped, test_serve_transport_destination}`. Only some are marked PLACEHOLDER by the Server. BELIEVED: they come from the Server's own `src/gone/` shim, not from persist. Also two path rows (`E`, `Eng`) are artifacts of the Server script cutting a path. Settles it: the Server says which names are its stubs.
-3. **Agent: pending** (section AGENT in A). Whether the Agent calls any of the 605 PyO3 methods or the capsule surfaces is unknown.
+3. **Agent list is for today's code only** (CIRISAgent v2.24.1-stable, wheel 0.5.254); Agent 3.0 has not started and the list must be re-scanned before it. Its call sites on `receiver.method` were found by the Agent's own AST scan; I did not re-check them. Capsule surfaces (`src/ffi/directory_capsule.rs` etc.) are not in its list.
 4. **Reachability (section D) is name-based, not a call graph.** 'NOT REACHED' means no traced root reached it within six name-hops; it does not prove the module is dead (trait-object calls stop at `dyn FederationDirectory`; backend bodies in `src/store/` are reached only through direct names; macros are not expanded; PyO3, capsule and `server` module callers inside persist are not counted). Settles it: a rust-analyzer call hierarchy (the LSP tool) from each kept root, or deleting a module on a scratch branch and compiling (needs cargo; I was told not to).
 5. **Bodies I did not read.** The backend implementations (`src/store/sqlite.rs`, `postgres.rs`) of the kept directory methods and of `self_key_id`, `storage_summary_*`, `list_canonical_servers`, `ceg::ReadEngine::list_attestations`, `evict_actor`; `statement_draft`/`second_signer_voice::*`; `acceptance_edge_envelope`; `self_roster::standing` internals; `evict_actor_of`; the boot hooks `settle_instant_forms_at_boot`, `sweep_agent_routes_at_boot`, `checkpoint_halt_latch_at_open`, `descend_withdrawn_content_at_open`; `open_mls_state_with`; `with_own_bytes`. Each is marked BELIEVED in B.
 6. **Every replacement named NEW in B is a one-line guess at a spec**, not checked against the Kernel's API. The one place I looked: persist already runs the Kernel's owner rule in `kernel::owner`, but over attestation rows (`admission.rs` `kernel_owner_selves`), so `owner_of`'s INPUT is the derived table, not its rule. Whether the Kernel's `seat::Seats::holders` can be fed straight from held statements through `ask::rows` is for the Kernel or `ask-seats` owner to say.
@@ -25,6 +25,8 @@ Marks: READ = I read the lines; BELIEVED = inferred from names, docs or the scri
 - The READ-NEEDS-REPLACEMENT group is the real remaining work for the new design, and it collapses to FIVE new reads: (1) the genesis in force (seats, holders, `is_canonical`) from the Kernel's `root::Root::in_force`; (2) `owner_of` and its reverse, fed from held statements; (3) the self roster per device with windows (`self_roster_standing`, `roster_now`, `self_of_at`; partly `ask::seats::person_keys/person_at`); (4) a held row's reason token (`edition2_held_reason`); (5) the caller's rooms / admission scope (`build_caller_admission`). The retraction/precedence and trust-root predicates (`precedence_winner`, `retired_ids`, `trust_root_valid`, `trusted_roots_of`, `has_accord_conferred_role`) also take derived rows as input and need Kernel-fed forms.
 - **Key-record, owner-binding and occurrence/route producers have NO `ask::produce` function** (`register_self_federation_key`, `owner_binding_draft`, `key_record_draft`, `publish_bind`). They still put through the old door.
 - **`genesis_in_force` reads the fold state** (`held_voices` calls `fold::why_held` to split concluded from short voices), so a bundle admitted by the new door and read by `canonical_bootstrap_hints`, `genesis_posture`, `is_canonical` will read as short.
+
+- **Agent (Python):** 98 production methods; 75 are UNRELATED storage (tasks, thoughts, tickets, correlations, deferrals, graph, telemetry, audit, secrets, wa_cert, token revocation, incidents, maintenance, local signing), confirmed from the backend each body builds. 15 reach derived tables or the old door: READS DERIVED 9 (`lookup_public_key`, `list_attestations`, `list_scores`, `list_consent_peers`, `consent_peers_by_principals`, `resolve_scoped_consent_by_principals`, `community_trust_consent_json`, `describe_crossing`, `list_canonical_servers`), WRITES DERIVED 3 (`attestation_upsert_local`, `attestation_insert_local`, `register_public_key`), WRITES DERIVED + OLD PRODUCER 2 (`enter_mesh`, `widen_audience`), PRODUCER 1 (`register_self_federation_key`), READ-NEEDS-REPLACEMENT 2 (`canonical_bootstrap_hints`, `owner_of_json`). **6 of the 98 do not exist at HEAD** (`local_sign`, `local_pqc_sign`, `local_sign_hybrid`, `verify_hybrid`, `audit_canonicalize_for_signing`, `resolve_scoped_consent`): v62 removed the lone-half signing verbs, so the Agent's signing path (`substrate_signing.py`) needs `sign_composite` and `verify_composite_via_directory`. 512 of 605 pymethods and 14 of 15 pyfunctions are not called by the Agent.
 
 ## A1. THE KEPT SET (production): everything Server (sections A and B) or Edge (production) names
 
@@ -617,9 +619,115 @@ Edge test-only rows (verbatim):
 | `ask::produce::{content_row, ContentFacts, GroupKind, Pen, RoomVoice}` | a class 2 row draft |
 | `federation::edition2::produce::signer_identity` | the drafting signer's identity |
 
-## AGENT: pending
+## AGENT (Python surface): the Agent's items
 
-The Agent's Python call list is not in. Nothing in this file counts Python calls. Section C counts the Python surface and says only that Server and Edge call none of it.
+Source: `/home/emoore/agent-persist-surface/AGENT_PERSIST_SURFACE.txt` (generated by script; scripts beside it). CIRISAgent `origin/main` `baeca7ae46c3` (v2.24.1-stable), probed against the `ciris-server` 0.5.254 wheel. **This is the list for the code that ships today; Agent 3.0 has not started and the list will be re-scanned before it.** The Agent imports persist only through the `ciris_server` wheel (`_substrate.py`), never the standalone `ciris_persist` module (one legacy tool aside). Caller below = `Agent (Python)`. Stated need = the one-word need from that file. `Marked` = the Agent's own droppable list (DROPPABLE) or 'ALREADY GONE'.
+
+| Python name | Need | Agent prod call sites | Marked by the Agent | Also named by | Wheel 0.5.254 | pyo3.rs at HEAD |
+|---|---|---|---|---|---|---|
+| `attestation_insert_local` | consent | 1 | - | Server (directory) | yes | present (line 8483) |
+| `attestation_upsert_local` | consent | 4 | - | Server (directory) | yes | present (line 8474) |
+| `audit_canonicalize_for_hash` | audit | 1 | DROPPABLE: droppable if verify jcs_canonicalize is the named replacement | - | yes | present (line 22909) |
+| `audit_canonicalize_for_signing` | audit | 1 | DROPPABLE: same as audit_canonicalize_for_hash | - | yes | GONE |
+| `audit_list_entries` | audit | 4 | - | - | yes | present (line 23038) |
+| `audit_record_entry` | audit | 1 | - | - | yes | present (line 23002) |
+| `audit_verify_all_chains` | audit | 1 | - | - | yes | present (line 23144) |
+| `audit_verify_chain` | audit | 1 | - | - | yes | present (line 23094) |
+| `canonical_bootstrap_hints` | federation | 1 | - | Server | yes | present (line 8145) |
+| `ceremony_record` | identity | 1 | - | - | yes | present (line 28056) |
+| `cirisgraph_count_edges` | graph | 1 | - | - | yes | present (line 22807) |
+| `cirisgraph_count_nodes` | graph | 3 | - | - | yes | present (line 22771) |
+| `cirisgraph_count_nodes_by_type` | graph | 1 | - | - | yes | present (line 22844) |
+| `cirisgraph_delete_node` | graph | 1 | - | - | yes | present (line 22506) |
+| `cirisgraph_get_edges_for_node` | graph | 1 | - | - | yes | present (line 22605) |
+| `cirisgraph_get_node` | graph | 2 | - | - | yes | present (line 22549) |
+| `cirisgraph_query_nodes` | graph | 5 | - | - | yes | present (line 22715) |
+| `cirisgraph_upsert_edge` | graph | 1 | - | - | yes | present (line 22465) |
+| `cirisgraph_upsert_node` | graph | 1 | - | - | yes | present (line 22419) |
+| `close` | teardown | 1 | - | - | yes | present (line 2755) |
+| `community_trust_consent_json` | consent | 1 | - | Server (as `community_trust_consent_for`) | yes | present (line 15242) |
+| `consent_peers_by_principals` | consent | 1 | - | Server | yes | present (line 24498) |
+| `correlation_get` | correlations | 4 | - | - | yes | present (line 26960) |
+| `correlation_query` | correlations | 2 | - | - | yes | present (line 27072) |
+| `correlation_record` | correlations | 2 | - | - | yes | present (line 26916) |
+| `correlation_update_status` | correlations | 1 | - | - | yes | present (line 27014) |
+| `deferral_get` | deferrals | 1 | - | - | yes | present (line 27698) |
+| `deferral_record` | deferrals | 1 | - | - | yes | present (line 27653) |
+| `describe_crossing` | audience | 2 | - | - | yes | present (line 8589) |
+| `enter_mesh` | audience | 1 | - | - | yes | present (line 8518) |
+| `incident_list` | incidents | 1 | - | - | yes | present (line 26215) |
+| `incident_record` | incidents | 1 | - | - | yes | present (line 26142) |
+| `list_attestations` | consent | 1 | - | Server | yes | present (line 19855) |
+| `list_canonical_servers` | federation | 3 | - | Server | yes | present (line 8107) |
+| `list_consent_peers` | consent | 1 | DROPPABLE: fallback only; drop once consent_peers_by_principals is guaranteed | Server (directory) | yes | present (line 9391) |
+| `list_scores` | scores | 1 | - | - | yes | present (line 19928) |
+| `local_derived_key_id` | signing | 18 | - | Server | yes | present (line 4888) |
+| `local_identity_aggregate` | signing | 1 | - | Server | yes | present (line 5230) |
+| `local_key_id` | signing | 1 | DROPPABLE: droppable if local_derived_key_id covers it | - | yes | present (line 4849) |
+| `local_pqc_public_key_b64` | signing | 2 | - | - | yes | present (line 5162) |
+| `local_pqc_sign` | signing | 2 | - | - | yes | GONE |
+| `local_public_key_b64` | signing | 7 | - | - | yes | present (line 4813) |
+| `local_sign` | signing | 1 | DROPPABLE: Ed25519-only; droppable if local_sign_hybrid is the only path (100% PQC) | - | yes | GONE |
+| `local_sign_hybrid` | signing | 2 | - | - | yes | GONE |
+| `lookup_public_key` | directory | 4 | - | Server (directory) | yes | present (line 8288) |
+| `maintain` | maintenance | 1 | - | - | yes | present (line 30515) |
+| `maintenance_prune_audit_chain` | retention | 1 | - | - | yes | present (line 30396) |
+| `owner_of_json` | ownership | 2 | - | Server (as `owner_of`) | yes | present (line 24840) |
+| `register_public_key` | directory | 1 | - | - | yes | present (line 5600) |
+| `register_self_federation_key` | federation | 1 | - | Server | yes | present (line 8243) |
+| `resolve_scoped_consent` | consent | 1 | DROPPABLE: fallback only, probed by getattr; NOT on the current wheel already | - | NO | GONE |
+| `resolve_scoped_consent_by_principals` | consent | 1 | - | Server tests | yes | present (line 24595) |
+| `run_legacy_graph_migration` | migration | 2 | DROPPABLE: one-time SQLite->persist migration; drop in 3.0 (fresh mesh) | - | yes | present (line 30239) |
+| `secrets_decapsulate` | secrets | 1 | - | - | yes | present (line 21344) |
+| `secrets_decrypt` | secrets | 2 | - | - | yes | present (line 21431) |
+| `secrets_encrypt` | secrets | 2 | - | - | yes | present (line 21396) |
+| `secrets_forget_secret` | secrets | 1 | - | - | yes | present (line 21124) |
+| `secrets_get_filter_config` | secrets | 2 | - | - | yes | present (line 21467) |
+| `secrets_get_service_stats` | secrets | 2 | - | - | yes | present (line 21557) |
+| `secrets_list_stored` | secrets | 2 | - | - | yes | present (line 21075) |
+| `secrets_migrate_to_hardware_key` | secrets | 1 | - | - | yes | present (line 21822) |
+| `secrets_process_incoming_text` | secrets | 1 | - | - | yes | present (line 21196) |
+| `secrets_recall_secret` | secrets | 2 | - | - | yes | present (line 21018) |
+| `secrets_reencrypt_all` | secrets | 1 | - | - | yes | present (line 21679) |
+| `secrets_rotate_master_key` | secrets | 3 | - | - | yes | present (line 21730) |
+| `secrets_store_detected_secret` | secrets | 1 | - | - | yes | present (line 21289) |
+| `secrets_test_encryption` | secrets | 2 | - | - | yes | present (line 21786) |
+| `secrets_update_filter_config` | secrets | 1 | - | - | yes | present (line 21508) |
+| `service_token_revocation_check` | revocation | 1 | - | - | yes | present (line 29858) |
+| `service_token_revocation_list` | revocation | 1 | - | - | yes | present (line 29809) |
+| `service_token_revocation_record` | revocation | 1 | - | - | yes | present (line 29761) |
+| `task_delete` | tasks | 1 | - | - | yes | present (line 26578) |
+| `task_get` | tasks | 19 | - | - | yes | present (line 26374) |
+| `task_list` | tasks | 6 | - | - | yes | present (line 26421) |
+| `task_try_claim_shared` | tasks | 1 | - | - | yes | present (line 26531) |
+| `task_update_status` | tasks | 1 | - | - | yes | present (line 26479) |
+| `task_upsert` | tasks | 16 | - | - | yes | present (line 26331) |
+| `thought_delete` | thoughts | 1 | - | - | yes | present (line 26824) |
+| `thought_get` | thoughts | 4 | - | - | yes | present (line 26660) |
+| `thought_get_descendants` | thoughts | 1 | - | - | yes | present (line 26862) |
+| `thought_list` | thoughts | 3 | - | - | yes | present (line 26708) |
+| `thought_update_status` | thoughts | 1 | - | - | yes | present (line 26767) |
+| `thought_upsert` | thoughts | 3 | - | - | yes | present (line 26623) |
+| `ticket_get` | tickets | 4 | - | - | yes | present (line 27383) |
+| `ticket_list` | tickets | 1 | - | - | yes | present (line 27435) |
+| `ticket_update_status` | tickets | 2 | - | - | yes | present (line 27562) |
+| `ticket_upsert` | tickets | 3 | - | - | yes | present (line 27348) |
+| `tsdb_prune_summaries` | telemetry | 2 | - | - | yes | present (line 25765) |
+| `tsdb_query_summary_nodes` | telemetry | 1 | - | - | yes | present (line 26017) |
+| `verify_hybrid` | verification | 2 | - | - | yes | GONE |
+| `wa_cert_get` | auth | 4 | - | - | yes | present (line 29455) |
+| `wa_cert_get_by_kid` | auth | 1 | - | - | yes | present (line 29504) |
+| `wa_cert_get_by_oauth` | auth | 1 | - | - | yes | present (line 29554) |
+| `wa_cert_list_by_role` | auth | 2 | - | - | yes | present (line 29611) |
+| `wa_cert_set_active` | auth | 1 | - | - | yes | present (line 29658) |
+| `wa_cert_update_last_login` | auth | 1 | - | - | yes | present (line 29695) |
+| `wa_cert_upsert` | auth | 2 | - | - | yes | present (line 29418) |
+| `widen_audience` | audience | 1 | - | - | yes | present (line 8552) |
+| `register_federation_key` (TEST ONLY) | federation | 1 test site | - | Server tests | yes | present |
+
+Constructor forms: `Engine(dsn, signing_key_id, scrubber=, identity_dir=, keystore_alias=, create_identity_if_missing=)` and the two-positional form (core.py:643, :735).
+
+Module-level names the Agent uses from the wheel that are persist's: `Engine`, `NotFound`, `reset_engine` (a persist `#[pyfunction]`, present), `init_tracing`, `consent_disclosure`, `egress_scrub`, `verify_ffi_path` (the last four are not persist `#[pyfunction]`s at HEAD; BELIEVED they are the Server wheel's own). Test-only: `analyze_consent_stance`, `author_federation_consent`. Exceptions: `NotFound` is caught; no other persist exception class or constant is matched by name. The non-persist names it lists (`cli`, `desktop_launcher`, `upgrade`, `LensClient`, `resolve_bearer`, ...) are not persist and are not counted.
 
 ## B. FOR EACH KEPT ENGINE METHOD AND FREE FUNCTION (production only): what it reaches and what it needs
 
@@ -765,6 +873,115 @@ Class `OLD` = old-door or old-producer names seen on the way (`ingest::`, `attes
 | `trust_root_valid@src/federation/trust_root.rs` | - | active_family_members, get_active_halt, get_attestation, list_attestations_referencing, list_composers_referencing_any, lookup_community, lookup_family, lookup_public_key, trust_direction_held_among, trust_root_standing_cache | hardware_attestation_policy | fold::reads |
 | `trusted_roots_of@src/federation/trust_root.rs` | - | get_attestation, list_attestations_referencing, list_composers_referencing_any, trust_direction_held_among | - | - |
 
+### B4. The Agent's 98 production Python methods, classified (same scheme as B1)
+
+How: each name is looked up in the `#[pymethods]` blocks of `src/ffi/pyo3.rs` (`agent_py.py`, line numbers in the table in A) and its body read by script for crate paths and directory calls; the UNRELATED ones I confirmed from the backend type each body constructs (every one builds its own `<Thing>Backend::new(..)` on the shared pool and calls it: that is the one-line confirmation). Two Engine-method classes beyond B1's: WRITES DERIVED / READS DERIVED (a Python verb that reads or writes a derived table and has no Engine method of its own) and GONE AT HEAD (no such `fn` in pyo3.rs at HEAD; the Agent will fail or fall back).
+
+| Python method (pyo3.rs line) | Class | What it reaches (body) | Note | Basis |
+|---|---|---|---|---|
+| `attestation_insert_local` (8483) | WRITES DERIVED | same, insert form (`attestation_insert_local`) | same | READ body |
+| `attestation_upsert_local` (8474) | WRITES DERIVED | `local_attestation_write` -> backend `attestation_upsert_local` (the attestation row table, local tier); no statement is made | RETIRE-class: writes a derived row the new design does not store | READ body |
+| `audit_canonicalize_for_hash` (22909) | UNRELATED | pure canonicalization (`audit::verify::canonical_bytes_for_entry`) | - | READ body |
+| `audit_canonicalize_for_signing` (-) | GONE AT HEAD | no such method; `audit_signing_preimage` exists (BELIEVED the replacement; Agent's own droppable list says use Verify's `jcs_canonicalize`) | - | READ (grep of the file) |
+| `audit_list_entries` (23038) | UNRELATED | the hash-chained audit log (`audit::sqlite` / `audit::verify`) | - | READ body |
+| `audit_record_entry` (23002) | UNRELATED | the hash-chained audit log (`audit::sqlite` / `audit::verify`) | - | READ body |
+| `audit_verify_all_chains` (23144) | UNRELATED | the hash-chained audit log (`audit::sqlite` / `audit::verify`) | - | READ body |
+| `audit_verify_chain` (23094) | UNRELATED | the hash-chained audit log (`audit::sqlite` / `audit::verify`) | - | READ body |
+| `canonical_bootstrap_hints` (8145) | READ-NEEDS-REPLACEMENT | `edition2::genesis::genesis_in_force` -> `bootstrap_hints` (statement store + fold state) | same NEW genesis-in-force read as B1 | READ body |
+| `ceremony_record` (28056) | UNRELATED | the creation-ceremonies table (`creation_ceremonies::sqlite`) | - | READ body |
+| `cirisgraph_count_edges` (22807) | UNRELATED | the graph tables (`graph::sqlite::SqliteGraphBackend`) | - | READ body |
+| `cirisgraph_count_nodes` (22771) | UNRELATED | the graph tables (`graph::sqlite::SqliteGraphBackend`) | - | READ body |
+| `cirisgraph_count_nodes_by_type` (22844) | UNRELATED | the graph tables (`graph::sqlite::SqliteGraphBackend`) | - | READ body |
+| `cirisgraph_delete_node` (22506) | UNRELATED | the graph tables (`graph::sqlite::SqliteGraphBackend`) | - | READ body |
+| `cirisgraph_get_edges_for_node` (22605) | UNRELATED | the graph tables (`graph::sqlite::SqliteGraphBackend`) | - | READ body |
+| `cirisgraph_get_node` (22549) | UNRELATED | the graph tables (`graph::sqlite::SqliteGraphBackend`) | - | READ body |
+| `cirisgraph_query_nodes` (22715) | UNRELATED | the graph tables (`graph::sqlite::SqliteGraphBackend`) | - | READ body |
+| `cirisgraph_upsert_edge` (22465) | UNRELATED | the graph tables (`graph::sqlite::SqliteGraphBackend`) | - | READ body |
+| `cirisgraph_upsert_node` (22419) | UNRELATED | the graph tables (`graph::sqlite::SqliteGraphBackend`) | - | READ body |
+| `close` (2755) | UNRELATED | engine teardown (`ffi::teardown::retire_payload`) | - | READ body |
+| `community_trust_consent_json` (15242) | READS DERIVED | `community_trust_consent_for` (attestation rows via `list_composers_referencing_any`) | Server marks droppable | READ body |
+| `consent_peers_by_principals` (24498) | READS DERIVED | `Engine::consent_peers_by_principals` (consent tables, attestation rows, steward bindings) | Server marks droppable | READ body |
+| `correlation_get` (26960) | UNRELATED | the correlations table (`correlations::sqlite`) | - | READ body |
+| `correlation_query` (27072) | UNRELATED | the correlations table (`correlations::sqlite`) | - | READ body |
+| `correlation_record` (26916) | UNRELATED | the correlations table (`correlations::sqlite`) | - | READ body |
+| `correlation_update_status` (27014) | UNRELATED | the correlations table (`correlations::sqlite`) | - | READ body |
+| `deferral_get` (27698) | UNRELATED | the deferral reports table (`deferral_reports::sqlite`) | - | READ body |
+| `deferral_record` (27653) | UNRELATED | the deferral reports table (`deferral_reports::sqlite`) | - | READ body |
+| `describe_crossing` (8589) | READS DERIVED | `federation::crossing::describe` + directory `get_attestation` | audience change preview | READ the head of the body; BELIEVED the callee |
+| `enter_mesh` (8518) | WRITES DERIVED + OLD PRODUCER | directory `enter_mesh`: crosses a local attestation row to the federation tier and signs it (crossing.rs; the switch map lists `crossing.rs:1784` among callers of the old door) | BELIEVED: the old door | READ the head of the body; BELIEVED the callee |
+| `incident_list` (26215) | UNRELATED | the incidents table (`incident::sqlite`) | - | READ body |
+| `incident_record` (26142) | UNRELATED | the incidents table (`incident::sqlite`) | - | READ body |
+| `list_attestations` (19855) | READS DERIVED | `ceg::ReadEngine::list_attestations` over the attestation table | Server also marks droppable | READ body |
+| `list_canonical_servers` (8107) | READS DERIVED | backend `list_canonical_servers` (keys projection filtered) | Server marks droppable | READ body |
+| `list_consent_peers` (9391) | READS DERIVED | directory `list_consent_peers` (consent tables) | Agent: fallback only; droppable | READ body |
+| `list_scores` (19928) | READS DERIVED | directory `list_scores` (attestation rows of type `scores`) | feeds my_data export | READ body |
+| `local_derived_key_id` (4888) | UNRELATED | the local signer's key material (`self.local_signer`; no store read) | - | READ body |
+| `local_identity_aggregate` (5230) | UNRELATED | signer public keys plus the backend's content KEM identity (same as `Engine::local_identity_aggregate`); no directory read | Server also marks droppable | READ body |
+| `local_key_id` (4849) | UNRELATED | the local signer's key material (`self.local_signer`; no store read) | - | READ body |
+| `local_pqc_public_key_b64` (5162) | UNRELATED | the local signer's key material (`self.local_signer`; no store read) | - | READ body |
+| `local_pqc_sign` (-) | GONE AT HEAD | removed in v62 (pyo3.rs:833: 'the lone-half verbs `sign`, `local_sign` and `local_pqc_sign` are removed'); replaced by `sign_composite(domain, message)` | Agent calls it at substrate_signing.py:67-68 | READ (grep of the file) |
+| `local_public_key_b64` (4813) | UNRELATED | the local signer's key material (`self.local_signer`; no store read) | - | READ body |
+| `local_sign` (-) | GONE AT HEAD | removed in v62 (pyo3.rs:833: 'the lone-half verbs `sign`, `local_sign` and `local_pqc_sign` are removed'); replaced by `sign_composite(domain, message)` | Agent calls it at substrate_signing.py:67-68 | READ (grep of the file) |
+| `local_sign_hybrid` (-) | GONE AT HEAD | no such method; `sign_composite` is the v62 verb (BELIEVED the replacement) | Agent calls it at substrate_signing.py:57-58 (getattr) | READ (grep of the file) |
+| `lookup_public_key` (8288) | READS DERIVED | directory `lookup_public_key` (the keys projection `federation_keys`) | 122 call sites inside persist; the projection is not written by the new door | READ body |
+| `maintain` (30515) | UNRELATED | the maintenance tables (`maintenance::{sqlite,postgres}`) | - | READ body |
+| `maintenance_prune_audit_chain` (30396) | UNRELATED | the maintenance tables (`maintenance::{sqlite,postgres}`) | - | READ body |
+| `owner_of_json` (24840) | READ-NEEDS-REPLACEMENT | `federation::admission::owner_of` (attestation rows into the Kernel owner rule) | same NEW owner read as B1 | READ body |
+| `register_public_key` (5600) | WRITES DERIVED | `register_accord_public_key` (verifies, then writes the keys projection) | BELIEVED from the first lines; same projection as `Engine::register_federation_key`, which the Server marks droppable | READ the head of the body; BELIEVED the callee |
+| `register_self_federation_key` (8243) | PRODUCER | `Engine::register_self_federation_key` via `shared_view` (builds, signs and puts the node's `key:record` through `put_statement_with_origin`) | no `ask::produce` equivalent | READ body |
+| `resolve_scoped_consent` (-) | GONE AT HEAD | no such method (also absent from the 0.5.254 wheel; the Agent probes it with getattr and falls back) | - | READ (grep of the file) |
+| `resolve_scoped_consent_by_principals` (24595) | READS DERIVED | `resolve_scoped_consent_by_principals` (consent fold over attestation rows) | not in the Server's list | READ body |
+| `run_legacy_graph_migration` (30239) | UNRELATED | the legacy SQLite-to-persist graph migration (`legacy_migration::sqlite`) | - | READ body |
+| `secrets_decapsulate` (21344) | UNRELATED | the secrets table (`secrets::sqlite::SqliteSecretsBackend`) | - | READ body |
+| `secrets_decrypt` (21431) | UNRELATED | the secrets table (`secrets::sqlite::SqliteSecretsBackend`) | - | READ body |
+| `secrets_encrypt` (21396) | UNRELATED | the secrets table (`secrets::sqlite::SqliteSecretsBackend`) | - | READ body |
+| `secrets_forget_secret` (21124) | UNRELATED | the secrets table (`secrets::sqlite::SqliteSecretsBackend`) | - | READ body |
+| `secrets_get_filter_config` (21467) | UNRELATED | the secrets table (`secrets::sqlite::SqliteSecretsBackend`) | - | READ body |
+| `secrets_get_service_stats` (21557) | UNRELATED | the secrets table (`secrets::sqlite::SqliteSecretsBackend`) | - | READ body |
+| `secrets_list_stored` (21075) | UNRELATED | the secrets table (`secrets::sqlite::SqliteSecretsBackend`) | - | READ body |
+| `secrets_migrate_to_hardware_key` (21822) | UNRELATED | the secrets table (`secrets::sqlite::SqliteSecretsBackend`) | - | READ body |
+| `secrets_process_incoming_text` (21196) | UNRELATED | the secrets table (`secrets::sqlite::SqliteSecretsBackend`) | - | READ body |
+| `secrets_recall_secret` (21018) | UNRELATED | the secrets table (`secrets::sqlite::SqliteSecretsBackend`) | - | READ body |
+| `secrets_reencrypt_all` (21679) | UNRELATED | the secrets table (`secrets::sqlite::SqliteSecretsBackend`) | - | READ body |
+| `secrets_rotate_master_key` (21730) | UNRELATED | the secrets table (`secrets::sqlite::SqliteSecretsBackend`) | - | READ body |
+| `secrets_store_detected_secret` (21289) | UNRELATED | the secrets table (`secrets::sqlite::SqliteSecretsBackend`) | - | READ body |
+| `secrets_test_encryption` (21786) | UNRELATED | the secrets table (`secrets::sqlite::SqliteSecretsBackend`) | - | READ body |
+| `secrets_update_filter_config` (21508) | UNRELATED | the secrets table (`secrets::sqlite::SqliteSecretsBackend`) | - | READ body |
+| `service_token_revocation_check` (29858) | UNRELATED | the token revocation table (`service_token_revocation::sqlite`) | - | READ body |
+| `service_token_revocation_list` (29809) | UNRELATED | the token revocation table (`service_token_revocation::sqlite`) | - | READ body |
+| `service_token_revocation_record` (29761) | UNRELATED | the token revocation table (`service_token_revocation::sqlite`) | - | READ body |
+| `task_delete` (26578) | UNRELATED | the tasks table (`tasks::sqlite`) | - | READ body |
+| `task_get` (26374) | UNRELATED | the tasks table (`tasks::sqlite`) | - | READ body |
+| `task_list` (26421) | UNRELATED | the tasks table (`tasks::sqlite`) | - | READ body |
+| `task_try_claim_shared` (26531) | UNRELATED | the tasks table (`tasks::sqlite`) | - | READ body |
+| `task_update_status` (26479) | UNRELATED | the tasks table (`tasks::sqlite`) | - | READ body |
+| `task_upsert` (26331) | UNRELATED | the tasks table (`tasks::sqlite`) | - | READ body |
+| `thought_delete` (26824) | UNRELATED | the thoughts table (`thoughts::sqlite`) | - | READ body |
+| `thought_get` (26660) | UNRELATED | the thoughts table (`thoughts::sqlite`) | - | READ body |
+| `thought_get_descendants` (26862) | UNRELATED | the thoughts table (`thoughts::sqlite`) | - | READ body |
+| `thought_list` (26708) | UNRELATED | the thoughts table (`thoughts::sqlite`) | - | READ body |
+| `thought_update_status` (26767) | UNRELATED | the thoughts table (`thoughts::sqlite`) | - | READ body |
+| `thought_upsert` (26623) | UNRELATED | the thoughts table (`thoughts::sqlite`) | - | READ body |
+| `ticket_get` (27383) | UNRELATED | the tickets table (`tickets::sqlite`) | - | READ body |
+| `ticket_list` (27435) | UNRELATED | the tickets table (`tickets::sqlite`) | - | READ body |
+| `ticket_update_status` (27562) | UNRELATED | the tickets table (`tickets::sqlite`) | - | READ body |
+| `ticket_upsert` (27348) | UNRELATED | the tickets table (`tickets::sqlite`) | - | READ body |
+| `tsdb_prune_summaries` (25765) | UNRELATED | the telemetry summaries (`telemetry::sqlite`) | - | READ body |
+| `tsdb_query_summary_nodes` (26017) | UNRELATED | the telemetry summaries (`telemetry::sqlite`) | - | READ body |
+| `verify_hybrid` (-) | GONE AT HEAD | no such method in pyo3.rs (Server's file also lists `verify_hybrid` as PLACEHOLDER); `verify_composite_via_directory` exists (BELIEVED the replacement) | Agent: substrate_signing.py:120-123 | READ (grep of the file) |
+| `wa_cert_get` (29455) | UNRELATED | the Agent's wa_cert table (`wa_cert::sqlite`) | - | READ body |
+| `wa_cert_get_by_kid` (29504) | UNRELATED | the Agent's wa_cert table (`wa_cert::sqlite`) | - | READ body |
+| `wa_cert_get_by_oauth` (29554) | UNRELATED | the Agent's wa_cert table (`wa_cert::sqlite`) | - | READ body |
+| `wa_cert_list_by_role` (29611) | UNRELATED | the Agent's wa_cert table (`wa_cert::sqlite`) | - | READ body |
+| `wa_cert_set_active` (29658) | UNRELATED | the Agent's wa_cert table (`wa_cert::sqlite`) | - | READ body |
+| `wa_cert_update_last_login` (29695) | UNRELATED | the Agent's wa_cert table (`wa_cert::sqlite`) | - | READ body |
+| `wa_cert_upsert` (29418) | UNRELATED | the Agent's wa_cert table (`wa_cert::sqlite`) | - | READ body |
+| `widen_audience` (8552) | WRITES DERIVED + OLD PRODUCER | directory `widen_audience`: re-states a row with a wider audience (`widen_by_restatement` -> `put_statement_with_origin`) | BELIEVED: the old door | READ the head of the body; BELIEVED the callee |
+
+Totals by class: UNRELATED 75, READS DERIVED 9, GONE AT HEAD 6, WRITES DERIVED 3, READ-NEEDS-REPLACEMENT 2, WRITES DERIVED + OLD PRODUCER 2, PRODUCER 1 (of 98).
+
+**Flagged (reach a DERIVED TABLE, the OLD door or old producers, or are gone):** `attestation_insert_local`, `attestation_upsert_local`, `audit_canonicalize_for_signing`, `canonical_bootstrap_hints`, `community_trust_consent_json`, `consent_peers_by_principals`, `describe_crossing`, `enter_mesh`, `list_attestations`, `list_canonical_servers`, `list_consent_peers`, `list_scores`, `local_pqc_sign`, `local_sign`, `local_sign_hybrid`, `lookup_public_key`, `owner_of_json`, `register_public_key`, `register_self_federation_key`, `resolve_scoped_consent`, `resolve_scoped_consent_by_principals`, `verify_hybrid`, `widen_audience`.
+
 ## C. DELETE CANDIDATES
 
 `Engine` has 300 `pub`/`pub(crate)` methods across the three `impl Engine` blocks (src/engine.rs: 286, src/federation/goal.rs: 4, src/cirisnode/rows.rs: 10). Kept by the hosts in production: 45. Kept only by host tests: 20. NOT named by either host: 235. Grouping below is a guess from the NAME alone (first matching rule wins; rules are in `build_doc2.py`); it is not a classification of what the method does.
@@ -803,8 +1020,15 @@ Output of `pyo3_count.py` (counts `#[pyfunction]` fns and the `fn`s directly ins
 
 Of the 605 pymethods names, 131 share a name with an `Engine` method (a wrapper by name; name-based). Of those, 22 are names of kept production Engine methods and 11 of test-only ones; the rest are wrappers of methods in the delete list above.
 
-NONE of the pyo3 surface is called by Server or Edge: the Server file says the Server has no Python surface (its pyo3 feature and module were deleted in rev 2); Edge's persist use is two Rust files (`src/store_port/persist.rs` and `.../live_tests.rs`) and its feature list (A3) has no `pyo3`. The Agent's list is pending, so whether the Agent calls some of the 605 is NOT known. The other FFI files under `src/ffi/` (directory_capsule.rs 16389 lines, executor_capsule.rs, signer_capsule.rs, outbound_queue_capsule.rs, wheel_*.rs, native_host.rs, teardown.rs) are not counted here and not traced: neither host names them.
+None of the pyo3 surface is called by Server or Edge (only by the Agent, C3): the Server file says the Server has no Python surface (its pyo3 feature and module were deleted in rev 2); Edge's persist use is two Rust files (`src/store_port/persist.rs` and `.../live_tests.rs`) and its feature list (A3) has no `pyo3`. The Agent's list is in (C3 below): it calls 93 of the 605 pymethods. The other FFI files under `src/ffi/` (directory_capsule.rs 16389 lines, executor_capsule.rs, signer_capsule.rs, outbound_queue_capsule.rs, wheel_*.rs, native_host.rs, teardown.rs) are not counted here and not traced: neither host names them.
 
+### C3. The Python side, counted against the Agent's list
+
+`#[pymethods]` methods in `src/ffi/pyo3.rs`: 605 (599 + 6). The Agent's production list names 98 methods; 6 of those have no `fn` of that name at HEAD (`audit_canonicalize_for_signing`, `local_pqc_sign`, `local_sign`, `local_sign_hybrid`, `resolve_scoped_consent`, `verify_hybrid`); 92 resolve. Counting the one test-only method (`register_federation_key`, present) the Agent uses 93 distinct pymethods. So **512 of 605 pymethods are not called by the Agent** (and not by Server or Edge): the Python-side delete candidates, before the Agent 3.0 re-scan.
+
+`#[pyfunction]`s: 15 at HEAD; the Agent uses `reset_engine` (1); 14 are not called by it (`_test_inject_panic`, `engine_teardown_wait`, `set_caller_scope`, `engine_teardowns_in_flight`, `persist_field_conformance`, `namespace_manifest_version`, `transform_algebra_hash`, `accord_threshold_for`, `earlier_form_doors_shut`, `key_grant_refusal_is_retryable`, `dimension_rejection_is_retryable`, `attestation_wire_hash`, `panic_count`, `install_panic_logger`). The Agent's `consent_disclosure`, `egress_scrub`, `init_tracing`, `verify_ffi_path` are not among persist's 15 (BELIEVED the Server wheel's).
+
+Among the pymethods the Agent does not call, the ones that wrap kept production Engine methods are only those the Server or Edge keep; the rest are the 235 Engine delete candidates' wrappers plus Python-only verbs. The other FFI files (`directory_capsule.rs` and the rest of `src/ffi/`) are not part of the Agent's list.
 ## D. MODULES
 
 HOW THIS WAS MEASURED, and its limit. Roots: the 93 kept items I traced (the kept production Engine methods of section B and the production free functions of section B2 that resolved to one definition). From each root `trace2.py` follows calls by NAME: a call `a::b::f(` or `.m(` resolves as below, then repeats from those bodies. `<=3` scans the bodies of functions up to three hops from the root (`trace2.py ... 4`); `<=6` up to six hops (`trace2.py ... 7`). Resolution rules (precision over recall): a path-qualified call resolves only to a definition in a file or directory named by its module segment; `self.X` only to the Engine impl files; a `Type::f` call or a bare call only to the same file (or, for a bare call, to at most two definitions in the same directory subtree). This is a name-based over-approximation in one way (a same-named function in the matched module is followed) and an under-approximation in others (many) (trait-object calls through `dyn FederationDirectory` stop at the trait; the backends' bodies in src/store/ are reached only when a call names a backend function directly; ambiguous names are dropped; macros are not expanded). It is NOT a full call graph. 'NOT REACHED' means: not reached within six name-hops by these roots; a delete candidate only after a real call-graph check (`cargo`-based, which I was told not to run). Lines are `wc -l` of the files (a directory is the sum of its `.rs` files). TEST CODE = file or dir name contains `invariants`, ends `_tests`, or is a test gate file.
@@ -818,13 +1042,13 @@ HOW THIS WAS MEASURED, and its limit. Roots: the 93 kept items I traced (the kep
 | `src/ffi/` | 59615 | NOT REACHED | 0 | 0 |  |  |
 | `src/engine.rs` | 25128 | REACHED BY KEPT SURFACE | 46 | 46 | apply_replicated_statement, build_caller_admission, canonical_bootstrap_hints, community_trust_consent_for, composite_signer, consent_peers_by_principals, delete_traces_for_agent_id_hash, edition2_held_reason ... | Engine |
 | `src/secrets/` | 8220 | NOT REACHED | 0 | 0 |  |  |
-| `src/ask/` | 7996 | NEW DESIGN (the K/S side) | 8 | 8 | accord_set, feed_item, may_receive, node_routes_changed_since, nodes_at, route_admission_set, route_of_node, self_at_login | AccordError, AccordKind, AccordSet, AdmissionSet, AudienceError, HelloError ... |
+| `src/ask/` | 8124 | NEW DESIGN (the K/S side) | 8 | 8 | accord_set, feed_item, may_receive, node_routes_changed_since, nodes_at, route_admission_set, route_of_node, self_at_login | AccordError, AccordKind, AccordSet, AdmissionSet, AudienceError, HelloError ... |
 | `src/audit/` | 7405 | NOT REACHED | 0 | 0 |  |  |
 | `src/pipeline/` | 6100 | REACHED BY KEPT SURFACE | 1 | 1 | scrub_trace | scrub, scrub_trace |
 | `src/cirisnode/` | 5710 | NOT REACHED | 0 | 0 |  |  |
 | `src/server/` | 5574 | NOT REACHED | 0 | 0 |  |  |
 | `src/telemetry/` | 5398 | NOT REACHED | 0 | 0 |  |  |
-| `src/present/` | 4781 | NEW DESIGN (the K/S side) | 0 | 0 |  |  |
+| `src/present/` | 4880 | NEW DESIGN (the K/S side) | 0 | 0 |  |  |
 | `src/ceg/` | 4706 | NO TRACED FN REACHES IT, but a host-named type/const/fn is defined here | 0 | 0 |  | AttestationFilter, ReadEngine |
 | `src/kernel/` | 4116 | NEW DESIGN (the K/S side) | 5 | 14 | nodes_owned_by, owner_of, roster_now, self_at_login, trust_root_valid |  |
 | `src/ledgers/` | 3964 | NOT REACHED | 0 | 0 |  |  |
@@ -1308,7 +1532,7 @@ HOW THIS WAS MEASURED, and its limit. Roots: the 93 kept items I traced (the kep
 
 ## SCRIPTS (everything above that is not hand-read can be regenerated)
 
-Order: `engine_methods.py ROOT > engine_methods.tsv`; `dirtrait.py ROOT > dirtrait.txt`; `hostcalls.py` (imported by the others; reads the two host files); `server_dir_calls.py /home/emoore/CIRISServer-06 c7ca1de4 dirtrait.txt > server_dir_calls.tsv`; `trace2.py ROOT roots.txt 4 reach3.tsv > trace_h3.tsv` and `trace2.py ROOT roots.txt 7 reach6.tsv`; `freefns.py ROOT > freefns.tsv`; `pyo3_count.py ROOT`; `build_doc.py ROOT part_A.md`; `build_doc2.py ROOT part_CD.md`; `assemble.py OUT`. `roots.txt` = the 45 production Engine method names plus `name@path` for each free function in `freefns.tsv` whose sections include A or E and whose resolution is exact (48 of them). `show.py ROOT NAME [path] [maxlines]` prints a function body with comments dropped (used for reading). Hand-read inputs: `b_engine.md`, `b_free.md`, `head.md`. Run everything with `python3 -I` (no cargo, nothing written under the persist tree).
+Order: `engine_methods.py ROOT > engine_methods.tsv`; `dirtrait.py ROOT > dirtrait.txt`; `hostcalls.py` (imported by the others; reads the two host files); `server_dir_calls.py /home/emoore/CIRISServer-06 c7ca1de4 dirtrait.txt > server_dir_calls.tsv`; `trace2.py ROOT roots.txt 4 reach3.tsv > trace_h3.tsv` and `trace2.py ROOT roots.txt 7 reach6.tsv`; `freefns.py ROOT > freefns.tsv`; `pyo3_count.py ROOT`; `agent_py.py ROOT > agent_py.tsv`; `agent_section.py`; `build_doc.py ROOT part_A.md`; `build_doc2.py ROOT part_CD.md`; `assemble.py OUT`. `roots.txt` = the 45 production Engine method names plus `name@path` for each free function in `freefns.tsv` whose sections include A or E and whose resolution is exact (48 of them). `show.py ROOT NAME [path] [maxlines]` prints a function body with comments dropped (used for reading). Hand-read inputs: `b_engine.md`, `b_free.md`, `head.md`. Run everything with `python3 -I` (no cargo, nothing written under the persist tree).
 
 ### `engine_methods.py`
 
@@ -1514,6 +1738,164 @@ for l in out.splitlines():
 print("method\tprod_files\ttest_files\tprod_file_list")
 for n in sorted(set(prod) | set(test)):
     print(f"{n}\t{len(prod[n])}\t{len(test[n])}\t{';'.join(sorted(prod[n]))[:200]}")
+```
+
+### `agent_py.py`
+
+```python
+#!/usr/bin/env python3 -I
+"""For each Agent-called Python method (names from AGENT_PERSIST_SURFACE.txt, production section), find the fn in the pymethods
+blocks of src/ffi/pyo3.rs and list: line, body lines, crate paths called (`crate::a::b::f(`), FederationDirectory trait methods
+called (`.name(`), other backend methods (`.name(` that is a backend/trait method name in src/store), and Engine fns."""
+import re, sys, os
+D = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, D)
+from _em import strip_mask, match_brace
+from classify import classify
+ROOT = sys.argv[1]; AG = "/home/emoore/agent-persist-surface/AGENT_PERSIST_SURFACE.txt"
+names = []; sec = None
+for l in open(AG):
+    if l.startswith("## "): sec = l; continue
+    if sec and "ENGINE METHODS - production" in sec and "|" in l and not l.startswith("#"): names.append(l.split("|")[0].strip())
+TRAIT = set(open(D + "/dirtrait.txt").read().split())
+s = open(ROOT + "/src/ffi/pyo3.rs").read(); m = strip_mask(s)
+blocks = []
+for pm in re.finditer(r'#\[pymethods\]', m):
+    ib = m.find("{", pm.end()); blocks.append((ib, match_brace(m, ib)))
+print("name\tline\tbody\tcrate_paths\tdirectory_methods(class)\tother")
+for n in names:
+    found = False
+    for ib, ie in blocks:
+        for fm in re.finditer(r'^    (?:pub\s+)?fn\s+' + re.escape(n) + r'\b', m[ib:ie], re.M):
+            st = ib + fm.start(); bs = m.find("{", st)
+            # skip signature braces: first '{' after the ')' ... fine for these
+            be = match_brace(m, bs); body = m[bs:be]
+            paths = sorted({p for p in re.findall(r'crate::((?:\w+::)+\w+)\s*\(', body)})
+            dm = sorted({x for x in re.findall(r'\.(\w+)\s*\(', body) if x in TRAIT})
+            eng = sorted({x for x in re.findall(r'(?:engine|inner)\.(\w+)\s*\(', body)})
+            print(f"{n}\t{s.count(chr(10),0,st)+1}\t{s.count(chr(10),bs,be)+1}\t{';'.join(paths)[:230]}\t{';'.join(x+'('+classify(x)+')' for x in dm)}\t{';'.join(eng)}")
+            found = True; break
+        if found: break
+    if not found: print(f"{n}\tNOT IN pymethods\t\t\t\t")
+```
+
+### `agent_section.py`
+
+```python
+#!/usr/bin/env python3 -I
+"""agent_section.py: reads /home/emoore/agent-persist-surface/AGENT_PERSIST_SURFACE.txt and agent_py.tsv (agent_py.py output);
+writes agent_A.md (table A5: the Agent's items) and agent_B.md (B4: each of the 98 classified) and agent_C.md (C3: Python items not called)."""
+import re, os, collections
+D = os.path.dirname(os.path.abspath(__file__))
+AG = "/home/emoore/agent-persist-surface/AGENT_PERSIST_SURFACE.txt"
+prod = []; test = []; sec = ""; mod = []; modt = []; drop = {}
+for l in open(AG):
+    l = l.rstrip("\n")
+    if l.startswith("## "): sec = l; continue
+    if not l or l.startswith("#") or l.startswith("("): continue
+    if "ENGINE METHODS - production" in sec: prod.append([x.strip() for x in l.split("|")])
+    elif "ENGINE METHODS - test-only" in sec: test.append([x.strip() for x in l.split("|")])
+    elif "MODULE-LEVEL (ciris_server" in sec: mod.append([x.strip() for x in l.split("|")])
+    elif "MODULE-LEVEL - test-only" in sec: modt.append([x.strip() for x in l.split("|")])
+    elif "DROPPABLE" in sec: drop[l.split("|")[0].strip()] = l.split("|", 1)[1].strip()
+py = {}
+for i, l in enumerate(open(D + "/agent_py.tsv")):
+    if i == 0: continue
+    c = l.rstrip("\n").split("\t"); py[c[0]] = c
+GONE = {"audit_canonicalize_for_signing", "local_pqc_sign", "local_sign", "local_sign_hybrid", "verify_hybrid", "resolve_scoped_consent"}
+U = "UNRELATED"; RN = "READ-NEEDS-REPLACEMENT"; PR = "PRODUCER"
+cls = {}
+def own(prefix_desc, names, c=U, note=""):
+    for n in names: cls[n] = (c, prefix_desc, note)
+for n in py:
+    for pre, d in [("secrets_", "the secrets table (`secrets::sqlite::SqliteSecretsBackend`)"), ("task_", "the tasks table (`tasks::sqlite`)"), ("thought_", "the thoughts table (`thoughts::sqlite`)"),
+                   ("ticket_", "the tickets table (`tickets::sqlite`)"), ("correlation_", "the correlations table (`correlations::sqlite`)"), ("deferral_", "the deferral reports table (`deferral_reports::sqlite`)"),
+                   ("incident_", "the incidents table (`incident::sqlite`)"), ("cirisgraph_", "the graph tables (`graph::sqlite::SqliteGraphBackend`)"), ("tsdb_", "the telemetry summaries (`telemetry::sqlite`)"),
+                   ("wa_cert_", "the Agent's wa_cert table (`wa_cert::sqlite`)"), ("service_token_revocation_", "the token revocation table (`service_token_revocation::sqlite`)"),
+                   ("audit_", "the hash-chained audit log (`audit::sqlite` / `audit::verify`)")]:
+        if n.startswith(pre): cls[n] = (U, d, "")
+cls["audit_signing_preimage"] = None
+own("pure canonicalization (`audit::verify::canonical_bytes_for_entry`)", ["audit_canonicalize_for_hash"])
+own("the maintenance tables (`maintenance::{sqlite,postgres}`)", ["maintain", "maintenance_prune_audit_chain"])
+own("the legacy SQLite-to-persist graph migration (`legacy_migration::sqlite`)", ["run_legacy_graph_migration"])
+own("the creation-ceremonies table (`creation_ceremonies::sqlite`)", ["ceremony_record"])
+own("engine teardown (`ffi::teardown::retire_payload`)", ["close"])
+own("the local signer's key material (`self.local_signer`; no store read)", ["local_key_id", "local_public_key_b64", "local_pqc_public_key_b64", "local_derived_key_id"])
+own("signer public keys plus the backend's content KEM identity (same as `Engine::local_identity_aggregate`); no directory read", ["local_identity_aggregate"], U, "Server also marks droppable")
+cls["attestation_upsert_local"] = ("WRITES DERIVED", "`local_attestation_write` -> backend `attestation_upsert_local` (the attestation row table, local tier); no statement is made", "RETIRE-class: writes a derived row the new design does not store")
+cls["attestation_insert_local"] = ("WRITES DERIVED", "same, insert form (`attestation_insert_local`)", "same")
+cls["list_attestations"] = ("READS DERIVED", "`ceg::ReadEngine::list_attestations` over the attestation table", "Server also marks droppable")
+cls["list_scores"] = ("READS DERIVED", "directory `list_scores` (attestation rows of type `scores`)", "feeds my_data export")
+cls["list_consent_peers"] = ("READS DERIVED", "directory `list_consent_peers` (consent tables)", "Agent: fallback only; droppable")
+cls["consent_peers_by_principals"] = ("READS DERIVED", "`Engine::consent_peers_by_principals` (consent tables, attestation rows, steward bindings)", "Server marks droppable")
+cls["resolve_scoped_consent_by_principals"] = ("READS DERIVED", "`resolve_scoped_consent_by_principals` (consent fold over attestation rows)", "not in the Server's list")
+cls["community_trust_consent_json"] = ("READS DERIVED", "`community_trust_consent_for` (attestation rows via `list_composers_referencing_any`)", "Server marks droppable")
+cls["describe_crossing"] = ("READS DERIVED", "`federation::crossing::describe` + directory `get_attestation`", "audience change preview")
+cls["enter_mesh"] = ("WRITES DERIVED + OLD PRODUCER", "directory `enter_mesh`: crosses a local attestation row to the federation tier and signs it (crossing.rs; the switch map lists `crossing.rs:1784` among callers of the old door)", "BELIEVED: the old door")
+cls["widen_audience"] = ("WRITES DERIVED + OLD PRODUCER", "directory `widen_audience`: re-states a row with a wider audience (`widen_by_restatement` -> `put_statement_with_origin`)", "BELIEVED: the old door")
+cls["lookup_public_key"] = ("READS DERIVED", "directory `lookup_public_key` (the keys projection `federation_keys`)", "122 call sites inside persist; the projection is not written by the new door")
+cls["register_public_key"] = ("WRITES DERIVED", "`register_accord_public_key` (verifies, then writes the keys projection)", "BELIEVED from the first lines; same projection as `Engine::register_federation_key`, which the Server marks droppable")
+cls["register_self_federation_key"] = (PR, "`Engine::register_self_federation_key` via `shared_view` (builds, signs and puts the node's `key:record` through `put_statement_with_origin`)", "no `ask::produce` equivalent")
+cls["list_canonical_servers"] = ("READS DERIVED", "backend `list_canonical_servers` (keys projection filtered)", "Server marks droppable")
+cls["canonical_bootstrap_hints"] = (RN, "`edition2::genesis::genesis_in_force` -> `bootstrap_hints` (statement store + fold state)", "same NEW genesis-in-force read as B1")
+cls["owner_of_json"] = (RN, "`federation::admission::owner_of` (attestation rows into the Kernel owner rule)", "same NEW owner read as B1")
+for n in GONE: cls[n] = ("GONE AT HEAD", "no `fn` of that name in `src/ffi/pyo3.rs`", "")
+cls["local_sign"] = cls["local_pqc_sign"] = ("GONE AT HEAD", "removed in v62 (pyo3.rs:833: 'the lone-half verbs `sign`, `local_sign` and `local_pqc_sign` are removed'); replaced by `sign_composite(domain, message)`", "Agent calls it at substrate_signing.py:67-68")
+cls["local_sign_hybrid"] = ("GONE AT HEAD", "no such method; `sign_composite` is the v62 verb (BELIEVED the replacement)", "Agent calls it at substrate_signing.py:57-58 (getattr)")
+cls["verify_hybrid"] = ("GONE AT HEAD", "no such method in pyo3.rs (Server's file also lists `verify_hybrid` as PLACEHOLDER); `verify_composite_via_directory` exists (BELIEVED the replacement)", "Agent: substrate_signing.py:120-123")
+cls["audit_canonicalize_for_signing"] = ("GONE AT HEAD", "no such method; `audit_signing_preimage` exists (BELIEVED the replacement; Agent's own droppable list says use Verify's `jcs_canonicalize`)", "")
+cls["resolve_scoped_consent"] = ("GONE AT HEAD", "no such method (also absent from the 0.5.254 wheel; the Agent probes it with getattr and falls back)", "")
+w = []; P = w.append
+# A5
+A = []; a = A.append
+a("## AGENT (Python surface): the Agent's items\n")
+a("Source: `/home/emoore/agent-persist-surface/AGENT_PERSIST_SURFACE.txt` (generated by script; scripts beside it). CIRISAgent `origin/main` `baeca7ae46c3` (v2.24.1-stable), probed against the `ciris-server` 0.5.254 wheel. **This is the list for the code that ships today; Agent 3.0 has not started and the list will be re-scanned before it.** The Agent imports persist only through the `ciris_server` wheel (`_substrate.py`), never the standalone `ciris_persist` module (one legacy tool aside). Caller below = `Agent (Python)`. Stated need = the one-word need from that file. `Marked` = the Agent's own droppable list (DROPPABLE) or 'ALREADY GONE'.\n")
+a("| Python name | Need | Agent prod call sites | Marked by the Agent | Also named by | Wheel 0.5.254 | pyo3.rs at HEAD |"); a("|---|---|---|---|---|---|---|")
+srv_drop = {"canonical_bootstrap_hints": "Server", "list_canonical_servers": "Server", "consent_peers_by_principals": "Server", "list_attestations": "Server", "local_derived_key_id": "Server", "local_identity_aggregate": "Server", "register_self_federation_key": "Server", "register_federation_key": "Server", "owner_of_json": "Server (as `owner_of`)", "community_trust_consent_json": "Server (as `community_trust_consent_for`)", "lookup_public_key": "Server (directory)", "list_consent_peers": "Server (directory)", "attestation_upsert_local": "Server (directory)", "attestation_insert_local": "Server (directory)", "resolve_scoped_consent_by_principals": "Server tests"}
+for r in prod:
+    n = r[0]; sites = r[3] if len(r) > 3 else ""
+    mk = ("DROPPABLE: " + drop[n]) if n in drop else ("ALREADY GONE" if n == "resolve_scoped_consent" else "-")
+    a(f"| `{n}` | {r[1]} | {sites} | {mk} | {srv_drop.get(n, '-')} | {r[2]} | {'GONE' if n in GONE else 'present (line ' + py[n][1] + ')'} |")
+for r in test: a(f"| `{r[0]}` (TEST ONLY) | {r[1]} | {r[3]} test site | - | Server tests | {r[2]} | present |")
+a("")
+a("Constructor forms: `Engine(dsn, signing_key_id, scrubber=, identity_dir=, keystore_alias=, create_identity_if_missing=)` and the two-positional form (core.py:643, :735).")
+a("")
+a("Module-level names the Agent uses from the wheel that are persist's: `Engine`, `NotFound`, `reset_engine` (a persist `#[pyfunction]`, present), `init_tracing`, `consent_disclosure`, `egress_scrub`, `verify_ffi_path` (the last four are not persist `#[pyfunction]`s at HEAD; BELIEVED they are the Server wheel's own). Test-only: `analyze_consent_stance`, `author_federation_consent`. Exceptions: `NotFound` is caught; no other persist exception class or constant is matched by name. The non-persist names it lists (`cli`, `desktop_launcher`, `upgrade`, `LensClient`, `resolve_bearer`, ...) are not persist and are not counted.")
+a("")
+open(D + "/agent_A.md", "w").write("\n".join(A) + "\n")
+# B4
+B = []; b = B.append
+b("### B4. The Agent's 98 production Python methods, classified (same scheme as B1)\n")
+b("How: each name is looked up in the `#[pymethods]` blocks of `src/ffi/pyo3.rs` (`agent_py.py`, line numbers in the table in A) and its body read by script for crate paths and directory calls; the UNRELATED ones I confirmed from the backend type each body constructs (every one builds its own `<Thing>Backend::new(..)` on the shared pool and calls it: that is the one-line confirmation). Two Engine-method classes beyond B1's: WRITES DERIVED / READS DERIVED (a Python verb that reads or writes a derived table and has no Engine method of its own) and GONE AT HEAD (no such `fn` in pyo3.rs at HEAD; the Agent will fail or fall back).\n")
+b("| Python method (pyo3.rs line) | Class | What it reaches (body) | Note | Basis |"); b("|---|---|---|---|---|")
+counts = collections.Counter()
+for r in prod:
+    n = r[0]; c = cls.get(n)
+    if c is None: c = (U, "(unclassified)", "")
+    counts[c[0]] += 1
+    line = py[n][1] if n in py and py[n][1].isdigit() else "-"
+    basis = "READ body" if c[0] not in ("GONE AT HEAD",) else "READ (grep of the file)"
+    if n in ("register_public_key", "enter_mesh", "widen_audience", "describe_crossing"): basis = "READ the head of the body; BELIEVED the callee"
+    b(f"| `{n}` ({line}) | {c[0]} | {c[1]} | {c[2] or '-'} | {basis} |")
+b("")
+b("Totals by class: " + ", ".join(f"{k} {v}" for k, v in sorted(counts.items(), key=lambda x: -x[1])) + f" (of {len(prod)}).")
+b("")
+fl = [n for n, c in cls.items() if c and c[0] not in (U,) and n in {r[0] for r in prod}]
+b("**Flagged (reach a DERIVED TABLE, the OLD door or old producers, or are gone):** " + ", ".join(f"`{n}`" for n in sorted(fl)) + ".")
+b("")
+open(D + "/agent_B.md", "w").write("\n".join(B) + "\n")
+# C3
+tot = 605
+found = sum(1 for r in prod if r[0] not in GONE) + sum(1 for r in test if r[0] not in GONE)
+C = []; c_ = C.append
+c_("### C3. The Python side, counted against the Agent's list\n")
+c_(f"`#[pymethods]` methods in `src/ffi/pyo3.rs`: {tot} (599 + 6). The Agent's production list names {len(prod)} methods; {len(GONE & {r[0] for r in prod})} of those have no `fn` of that name at HEAD (`{'`, `'.join(sorted(GONE))}`); {len(prod) - len(GONE & {r[0] for r in prod})} resolve. Counting the one test-only method (`register_federation_key`, present) the Agent uses {found} distinct pymethods. So **{tot - found} of {tot} pymethods are not called by the Agent** (and not by Server or Edge): the Python-side delete candidates, before the Agent 3.0 re-scan.")
+c_("")
+c_("`#[pyfunction]`s: 15 at HEAD; the Agent uses `reset_engine` (1); 14 are not called by it (`_test_inject_panic`, `engine_teardown_wait`, `set_caller_scope`, `engine_teardowns_in_flight`, `persist_field_conformance`, `namespace_manifest_version`, `transform_algebra_hash`, `accord_threshold_for`, `earlier_form_doors_shut`, `key_grant_refusal_is_retryable`, `dimension_rejection_is_retryable`, `attestation_wire_hash`, `panic_count`, `install_panic_logger`). The Agent's `consent_disclosure`, `egress_scrub`, `init_tracing`, `verify_ffi_path` are not among persist's 15 (BELIEVED the Server wheel's).")
+c_("")
+c_("Among the pymethods the Agent does not call, the ones that wrap kept production Engine methods are only those the Server or Edge keep; the rest are the 235 Engine delete candidates' wrappers plus Python-only verbs. The other FFI files (`directory_capsule.rs` and the rest of `src/ffi/`) are not part of the Agent's list.")
+c_("")
+open(D + "/agent_C.md", "w").write("\n".join(C) + "\n")
+print(counts, found)
 ```
 
 ### `trace2.py`
@@ -1994,7 +2376,7 @@ eng_names = {r["name"] for r in rows}
 both = sorted(pym & eng_names)
 P(f"Of the 605 pymethods names, {len(both)} share a name with an `Engine` method (a wrapper by name; name-based). Of those, {len([n for n in both if n in prod])} are names of kept production Engine methods and {len([n for n in both if n in test])} of test-only ones; the rest are wrappers of methods in the delete list above.")
 P()
-P("NONE of the pyo3 surface is called by Server or Edge: the Server file says the Server has no Python surface (its pyo3 feature and module were deleted in rev 2); Edge's persist use is two Rust files (`src/store_port/persist.rs` and `.../live_tests.rs`) and its feature list (A3) has no `pyo3`. The Agent's list is pending, so whether the Agent calls some of the 605 is NOT known. The other FFI files under `src/ffi/` (directory_capsule.rs 16389 lines, executor_capsule.rs, signer_capsule.rs, outbound_queue_capsule.rs, wheel_*.rs, native_host.rs, teardown.rs) are not counted here and not traced: neither host names them.")
+P("None of the pyo3 surface is called by Server or Edge (only by the Agent, C3): the Server file says the Server has no Python surface (its pyo3 feature and module were deleted in rev 2); Edge's persist use is two Rust files (`src/store_port/persist.rs` and `.../live_tests.rs`) and its feature list (A3) has no `pyo3`. The Agent's list is in (C3 below): it calls 93 of the 605 pymethods. The other FFI files under `src/ffi/` (directory_capsule.rs 16389 lines, executor_capsule.rs, signer_capsule.rs, outbound_queue_capsule.rs, wheel_*.rs, native_host.rs, teardown.rs) are not counted here and not traced: neither host names them.")
 P()
 # ---------------- D
 reach3 = collections.defaultdict(set); reach6 = collections.defaultdict(set)
@@ -2092,7 +2474,9 @@ D = os.path.dirname(os.path.abspath(__file__)); OUT = sys.argv[1]
 def rd(f): return open(os.path.join(D, f)).read().rstrip("\n") + "\n"
 w = []
 w.append(rd("head.md"))
-w.append(rd("part_A.md"))
+pa = rd("part_A.md")
+i = pa.index("## AGENT: pending")
+w.append(pa[:i] + rd("agent_A.md"))
 w.append("## B. FOR EACH KEPT ENGINE METHOD AND FREE FUNCTION (production only): what it reaches and what it needs\n\nHow I traced: I READ each Engine method body in src/engine.rs (lines in the table), then the helper it delegates to (usually in src/federation/), one or two levels down, as the basis column says. The script trace (appendix B3) is a name-based cross-check, not the source of the table. 'Old door' means `ingest::put_statement*`, `put_statement_with_origin`, `attestation_emit::*`, `emit_*`, `state_*`, the plane doors, `fold::*`. Directory-method classes S / D / U as in A2.\n")
 w.append("### B1. Engine methods\n")
 w.append(rd("b_engine.md"))
@@ -2109,11 +2493,14 @@ for m in sorted(d):
     c = d[m]
     t.append(f"| `{m}` | {', '.join(sorted(c['S'])) or '-'} | {', '.join(sorted(c['D'])) or '-'} | {', '.join(sorted(c['U'])) or '-'} | {', '.join(sorted(c['OLD']))[:300] or '-'} |")
 w.append("\n".join(t) + "\n")
-w.append(rd("part_CD.md"))
+pc = rd("part_CD.md")
+j = pc.index("## D. MODULES")
+w.append("### B4 (Python surface)\n\nSee B4 below the scripts' note is not needed; the Agent table follows.\n" if False else rd("agent_B.md"))
+w.append(pc[:j] + rd("agent_C.md") + pc[j:])
 # scripts
 w.append("## SCRIPTS (everything above that is not hand-read can be regenerated)\n")
-w.append("Order: `engine_methods.py ROOT > engine_methods.tsv`; `dirtrait.py ROOT > dirtrait.txt`; `hostcalls.py` (imported by the others; reads the two host files); `server_dir_calls.py /home/emoore/CIRISServer-06 c7ca1de4 dirtrait.txt > server_dir_calls.tsv`; `trace2.py ROOT roots.txt 4 reach3.tsv > trace_h3.tsv` and `trace2.py ROOT roots.txt 7 reach6.tsv`; `freefns.py ROOT > freefns.tsv`; `pyo3_count.py ROOT`; `build_doc.py ROOT part_A.md`; `build_doc2.py ROOT part_CD.md`; `assemble.py OUT`. `roots.txt` = the 45 production Engine method names plus `name@path` for each free function in `freefns.tsv` whose sections include A or E and whose resolution is exact (48 of them). `show.py ROOT NAME [path] [maxlines]` prints a function body with comments dropped (used for reading). Hand-read inputs: `b_engine.md`, `b_free.md`, `head.md`. Run everything with `python3 -I` (no cargo, nothing written under the persist tree).\n")
-for f in ["engine_methods.py", "_em.py", "dirtrait.py", "hostcalls.py", "classify.py", "server_dir_calls.py", "trace2.py", "freefns.py", "pyo3_count.py", "show.py", "build_doc.py", "build_doc2.py", "assemble.py"]:
+w.append("Order: `engine_methods.py ROOT > engine_methods.tsv`; `dirtrait.py ROOT > dirtrait.txt`; `hostcalls.py` (imported by the others; reads the two host files); `server_dir_calls.py /home/emoore/CIRISServer-06 c7ca1de4 dirtrait.txt > server_dir_calls.tsv`; `trace2.py ROOT roots.txt 4 reach3.tsv > trace_h3.tsv` and `trace2.py ROOT roots.txt 7 reach6.tsv`; `freefns.py ROOT > freefns.tsv`; `pyo3_count.py ROOT`; `agent_py.py ROOT > agent_py.tsv`; `agent_section.py`; `build_doc.py ROOT part_A.md`; `build_doc2.py ROOT part_CD.md`; `assemble.py OUT`. `roots.txt` = the 45 production Engine method names plus `name@path` for each free function in `freefns.tsv` whose sections include A or E and whose resolution is exact (48 of them). `show.py ROOT NAME [path] [maxlines]` prints a function body with comments dropped (used for reading). Hand-read inputs: `b_engine.md`, `b_free.md`, `head.md`. Run everything with `python3 -I` (no cargo, nothing written under the persist tree).\n")
+for f in ["engine_methods.py", "_em.py", "dirtrait.py", "hostcalls.py", "classify.py", "server_dir_calls.py", "agent_py.py", "agent_section.py", "trace2.py", "freefns.py", "pyo3_count.py", "show.py", "build_doc.py", "build_doc2.py", "assemble.py"]:
     w.append(f"### `{f}`\n\n```python\n{open(os.path.join(D, f)).read().rstrip()}\n```\n")
 open(OUT, "w").write("\n".join(w))
 ```
