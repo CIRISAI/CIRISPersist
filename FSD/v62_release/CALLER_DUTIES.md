@@ -215,3 +215,22 @@ DAY ONE, with no rule in persist:
   by replication.
 - Private rooms are unaffected: their wraps go to room keys, whose records
   are placed in the room and state it.
+
+## Where a key record is placed (the Constitution, 2026-11-30)
+
+A key record's payload has NO `cohort_scope` member; it has `room`, present
+iff the key is a room key (CC 2.6.1; `signed_object_v2.cddl`). CC 3.1.3: "A
+key record is placed at federation scope, and a room key's record is placed
+in its room." So the placement follows the PRESENCE OF `room`: a key record
+carrying `room` is placed at that room and served to its audience only;
+every other key record is at commons and served to anyone. Persist's
+producer is right: it writes no scope.
+
+The Constitution's placement cell has the two right values and lacks this
+selector, so the crate reads a scope word that is not there and answers
+"scope unknown". Three readings are asked of Kernel as one change to
+`audience::place`: this one, a bundle and the rows it cites at commons, and
+an occurrence following its owner bindings by key. Until the crate answers,
+persist answers Undecided and never reads a missing scope as commons. The
+consequence meanwhile: no key record crosses between nodes except those a
+bundle cites.
