@@ -108,3 +108,19 @@ Relayed by the Constitution with Kernel's answer.
 - At Kernel 0.5.1 the content lane reads only the member's OWN retraction. A
   `withdraws` of a content row by anyone else is admitted and held and
   retracts nothing in v62.0 (the Constitution states this limit).
+
+## Detection rows (new for the v62 final, 2026-11-29)
+
+Relayed by the Constitution from the steward: probe detection is required,
+built in Server over its telemetry. Persist owes a PRODUCER for a detection
+row, signed as the node, the caller stating the placement.
+
+- The row is `detection:probe_pattern` with its version. The Constitution
+  rules the name: `detection:{detector}` is closed at three detectors in the
+  text and `probe_pattern` is the fourth. It is NOT in the registry at the
+  vendored pin, so a store refuses it today; it arrives with a re-vendor
+  after the wave. Persist does not add it to its vendored files by hand.
+- Server sends the members.
+- The family has a sole-evidence bar (CC 3.1.8.2, CC 3.4.8): nothing may act
+  against a person on a detection row alone. Persist adds no fold over
+  detection rows.
