@@ -6,8 +6,13 @@
 //! which accord rows stand is the rule crate's answer and is not asked here;
 //! the set is every held object and row of three types:
 //!
-//! 1. every held signed object of typ `ceg-genesis-bundle/2` (all held
-//!    bundles of the lineage);
+//! 1. every held signed object of typ `ceg-genesis-bundle/2` that COUNTS on
+//!    this node (all counted bundles of the lineage). "Counts" is Verify's
+//!    reading, not judged here: the object id is among
+//!    `edition2::genesis::genesis_in_force(dir).valid`. A held bundle that is
+//!    not (its count is not met: the bundle is held and concludes nothing) is
+//!    left out with its voices, and so are the rows only it cites; its object
+//!    id is listed in `AccordSet::uncounted`;
 //! 2. each key record and each seat binding a held bundle cites under
 //!    `refs.also.cites` (the holders' and the seats' records, the seat's
 //!    binding: a cited row of the family `key:record` is a record, a cited
@@ -42,6 +47,7 @@
 
 use crate::ask::route_read::held_object;
 use crate::ask::rows::{self, Loaded};
+use crate::federation::edition2::genesis::genesis_in_force;
 use crate::federation::edition2::names::{names_of, RowId};
 use crate::federation::edition2::receipts::statement_id_of;
 use crate::federation::FederationDirectory;
@@ -116,6 +122,10 @@ pub struct AccordSet {
     pub not_included: Vec<NotIncluded>,
     /// The length of `not_included`.
     pub not_included_count: usize,
+    /// Held bundle objects that do NOT count on this node (their count is
+    /// not met), by object id. Their voices, and the rows only they cite, are
+    /// not in `items`.
+    pub uncounted: Vec<RowId>,
     /// Each held row a held bundle cites that is NEITHER a key record NOR a
     /// route binding. Not in `items`: the ruling names only the records and
     /// the binding. Listed so nothing is dropped silently.
@@ -268,12 +278,24 @@ where
     // 1. the held bundles, by object id.
     let mut bundles: BTreeMap<RowId, Vec<(crate::federation::edition2::store::HeldObject, Value)>> =
         BTreeMap::new();
+    // Only a bundle Verify reads as counted on this node is served: a held
+    // bundle whose count is not met concludes nothing (CC 2.6.1.11).
+    let counted: BTreeSet<RowId> = genesis_in_force(dir)
+        .await?
+        .valid
+        .iter()
+        .map(|p| RowId(p.object_id))
+        .collect();
     for v in dir.edition2_objects(BUNDLE_TYP).await? {
         let (h, payload) = held_object(&v).map_err(|e| AccordError::Present {
             id: None,
             why: e.to_string(),
         })?;
-        bundles.entry(h.object_id).or_default().push((h, payload));
+        if counted.contains(&h.object_id) {
+            bundles.entry(h.object_id).or_default().push((h, payload));
+        } else if !out.uncounted.contains(&h.object_id) {
+            out.uncounted.push(h.object_id);
+        }
     }
     let mut prevs: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
     for (oid, g) in &bundles {
