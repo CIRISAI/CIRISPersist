@@ -337,10 +337,20 @@ fn the_vendored_tables_give_the_seat_law() {
         Ok(l) => l,
         Err(r) => panic!("law_from_tables refused: {r:?}"),
     };
-    assert_eq!(
-        law.policy.get("default_content"),
-        Some(&Policy::AtLeast(2, 3))
-    );
+    // The expected row is read from the crate's own fixture (vendored at the
+    // pinned tag), so it follows the crate (0.5.4: every two-thirds is strict).
+    let fx: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/kernel/seat.json")).expect("fixture");
+    let row = fx["law"]["policy"]["default_content"]
+        .as_array()
+        .expect("a policy row");
+    let (n, d) = (row[1].as_u64().unwrap(), row[2].as_u64().unwrap());
+    let want = match row[0].as_str().unwrap() {
+        "strict" => Policy::Strict(n, d),
+        "atleast" => Policy::AtLeast(n, d),
+        other => panic!("a policy word this test does not read: {other}"),
+    };
+    assert_eq!(law.policy.get("default_content"), Some(&want));
     assert_eq!(law.policy.get("moderation_overturn"), Some(&Policy::Lift));
     assert_eq!(law.policy.get("accord_halt"), Some(&Policy::Strict(1, 2)));
     assert_eq!(

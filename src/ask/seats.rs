@@ -1159,7 +1159,8 @@ fn unproven_devices(rows: &[PRow], law: &SeatLaw) -> BTreeSet<RowId> {
 }
 
 /// KERNEL_ANSWERS_SEAT section 31 item 1 (RULED): from `names()` of an
-/// `identity:occurrence` that seats a key, drop ONLY the `refs.also.cites`
+/// `identity:occurrence` that seats a key (and, as the ruling allows, from an
+/// `identity:occurrence_revocation`, whose proof cites may stay or go), drop ONLY the `refs.also.cites`
 /// entries that are a held, unpresented `key:record` whose key equals that
 /// row's `occurrence_key_id`. Never a head, further head, prev, target,
 /// answers, ack, under, stands_on, voice, nor any other cite: such a name
@@ -1173,14 +1174,26 @@ fn drop_held_record_cites(rows: &mut [PRow], unproven: &BTreeSet<RowId>) {
         .filter(|r| unproven.contains(&r.id))
         .map(|r| (r.id, r.sub.clone()))
         .collect();
-    for r in rows.iter_mut().filter(|r| fam(r, P_OCCURRENCE)) {
+    for r in rows
+        .iter_mut()
+        .filter(|r| fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION))
+    {
         let Some(k) = text_member(r, "occurrence_key_id") else {
             continue;
         };
+        // An add drops the cite of the record of the key it seats; an eviction
+        // (`identity:occurrence_revocation`) cites proof records of other keys
+        // too, and section 31 item 1 lets those cites stay or go.
+        let revocation = fam(r, P_OCCURRENCE_REVOCATION);
         let drop: Vec<RowId> = r
             .refs
             .iter()
-            .filter(|n| n.role == ROLE_CITES && record_key.get(&n.row) == Some(&k))
+            .filter(|n| {
+                n.role == ROLE_CITES
+                    && record_key
+                        .get(&n.row)
+                        .is_some_and(|rk| revocation || *rk == k)
+            })
             // named under no other member too
             .filter(|n| {
                 r.refs
@@ -1812,11 +1825,22 @@ where
     };
     let p = present_for(dir, &seed).await?;
     let law = p.law;
-    let mut cands: BTreeSet<Key> = BTreeSet::from([key.clone()]);
-    for r in p.rows().iter().filter(|r| fam(r, P_OCCURRENCE)) {
+    // The identities the key's occurrence rows (an add or its revocation) name.
+    // A key that is named as no one's device is its own identity; a key that
+    // IS a device (even an evicted one) is never counted as its own identity:
+    // `person_keys` of an evicted key reads it as a bare key of its own.
+    let mut cands: BTreeSet<Key> = BTreeSet::new();
+    for r in p
+        .rows()
+        .iter()
+        .filter(|r| fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION))
+    {
         if text_member(r, "occurrence_key_id").as_deref() == Some(key.as_str()) {
             cands.extend(text_member(r, "identity_key_id"));
         }
+    }
+    if cands.is_empty() {
+        cands.insert(key.clone());
     }
     let hit: Vec<Key> = p.read(|sc, spec| {
         cands
@@ -2061,5 +2085,82 @@ where
                 )
             })
             .collect()
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// The owner reading (CC 3.2), for an occurrence's placement (0.5.4)
+// ---------------------------------------------------------------------------
+
+/// What the seat lane says of a node key's owner bindings.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnerReading {
+    /// `Seats::owner(node)`: the one owner, `None` for none or for two live
+    /// owners.
+    pub owner: Option<Key>,
+    /// The asked binding rows the lane keeps live: concluded offers of the
+    /// `owner` seat over the node, held by the one owner. A withdrawn,
+    /// re-bound or rival binding is not here.
+    pub live: Vec<RowId>,
+    /// `seat::nodes_of` of every key the gathered rows name or are signed by:
+    /// the node keys each owns.
+    pub nodes_of: BTreeMap<Key, BTreeSet<Key>>,
+}
+
+/// The owner reading of `node` over its held owner-binding rows `bindings`
+/// (the caller finds them by key: `rows_about_in_family` over the ownership
+/// family) and the key lane of the keys they name. The crate answers; nothing
+/// here decides which binding is live.
+///
+/// # Errors
+/// As [`person_keys`]: an incomplete set (a binding held in one voice, a named
+/// row not held) is [`AskError::Waiting`], never an empty answer.
+pub async fn owner_reading<D>(
+    dir: &D,
+    node: &Key,
+    bindings: &[RowId],
+) -> Result<OwnerReading, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let seed = Seed {
+        rows: bindings.to_vec(),
+        keys: vec![node.clone()],
+        ..Seed::default()
+    };
+    let p = present_for(dir, &seed).await?;
+    let law = p.law;
+    Ok(p.read(|sc, spec| {
+        let owner = Seats::new(sc, law, spec, None).owner(node);
+        let live: Vec<RowId> = p
+            .rows()
+            .iter()
+            .filter(|r| {
+                bindings.contains(&r.id)
+                    && r.seat.kind == SeatKind::Offer
+                    && r.seat.obj == Some(Obj::Key(node.clone()))
+                    && sc.concluded_id(&r.id)
+                    && owner.as_ref().is_some_and(|o| r.seat.to.contains(o))
+            })
+            .map(|r| r.id)
+            .collect();
+        let mut keys: BTreeSet<Key> = BTreeSet::new();
+        for r in p.rows() {
+            keys.extend(r.voices.iter().map(|v| v.key.clone()));
+            keys.insert(r.sub.clone());
+            keys.extend(r.seat.to.iter().cloned());
+        }
+        let nodes_of = keys
+            .into_iter()
+            .map(|k| {
+                let n = seat::nodes_of(sc, law, spec, &k);
+                (k, n)
+            })
+            .collect();
+        OwnerReading {
+            owner,
+            live,
+            nodes_of,
+        }
     }))
 }

@@ -3415,6 +3415,134 @@ impl Engine {
         Ok(self.put_and_status(&signed).await?.1)
     }
 
+    /// v62 — **draft a row from its JSON members** for a signer whose key is
+    /// not in this process: `sig_structure` is signed elsewhere and
+    /// `Draft::assemble` makes the statement. `target_row_id_hex` names the row a
+    /// composer answers (it must be held here). Drafted without the held-room
+    /// context the deleted rule layer read.
+    ///
+    /// # Errors
+    /// `InvalidArgument` for a kid that is not 32 bytes of hex or a target not
+    /// held; the draft's refusals.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn statement_draft(
+        &self,
+        row_type: &str,
+        envelope: &serde_json::Value,
+        signer_iss: &str,
+        signer_kid_hex: &str,
+        sub: &str,
+        asserted_at_ms: u64,
+        target_row_id_hex: Option<&str>,
+    ) -> Result<crate::federation::edition2::emit::Draft, crate::federation::Error> {
+        let bad = |what: &str| {
+            crate::federation::Error::InvalidArgument(format!("statement_draft: {what}"))
+        };
+        let kid: ciris_verify_core::edition2::Digest32 = hex::decode(signer_kid_hex)
+            .ok()
+            .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+            .ok_or_else(|| bad("signer_kid_hex is not 32 bytes of hex"))?;
+        let target = match target_row_id_hex {
+            None => None,
+            Some(t) => {
+                let rid = Self::voice_row_id(t)?;
+                let st = crate::federation::edition2::second_signer_voice::held_statement(
+                    &*self.federation_directory(),
+                    &rid,
+                )
+                .await?
+                .ok_or_else(|| bad(&format!("no statement of the target {t} is held")))?;
+                let (family, _) = crate::federation::edition2::emit::family_of_statement(&st)
+                    .ok_or_else(|| bad("the held target is not a row statement"))?;
+                Some((rid.0, family))
+            }
+        };
+        crate::federation::edition2::emit::draft_from_envelope(
+            &kid,
+            signer_iss,
+            sub,
+            row_type,
+            envelope,
+            asserted_at_ms,
+            target.as_ref().map(|(r, f)| (r, f.as_str())),
+        )
+    }
+
+    /// v62 — **put one signed statement (a further voice, a drafted
+    /// statement) through the statement door** and read the row's state back.
+    /// It never adds a voice of its own.
+    ///
+    /// # Errors
+    /// The door's refusals.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn submit_voice(
+        &self,
+        statement: &[u8],
+    ) -> Result<
+        crate::federation::edition2::second_signer_voice::VoiceOutcome,
+        crate::federation::Error,
+    > {
+        Ok(self.put_and_status(statement).await?.1)
+    }
+
+    /// v62 — **voice a held row**: this node's composite key (or `signer`)
+    /// states a further voice over the held row's payload
+    /// (`ask::produce::further_voice`) and the door takes it.
+    ///
+    /// # Errors
+    /// No statement of the row held; `composite_signing_unavailable`; the
+    /// door's refusals.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn voice_held_row(
+        &self,
+        row_id_hex: &str,
+        signer: Option<&crate::signing::LocalSigner>,
+    ) -> Result<
+        crate::federation::edition2::second_signer_voice::VoiceOutcome,
+        crate::federation::Error,
+    > {
+        let rid = Self::voice_row_id(row_id_hex)?;
+        let held = crate::federation::edition2::second_signer_voice::held_statement(
+            &*self.federation_directory(),
+            &rid,
+        )
+        .await?
+        .ok_or_else(|| {
+            crate::federation::Error::InvalidArgument(format!(
+                "voice_held_row: no statement of row {row_id_hex} is held"
+            ))
+        })?;
+        let signed = match signer {
+            None => {
+                let pen = self.own_pen("voice_held_row").await?;
+                let draft = crate::ask::produce::further_voice(&held, &pen)?;
+                self.sign_draft(&draft).await.map_err(|e| {
+                    crate::federation::Error::Backend(format!("voice_held_row: {e}"))
+                })?
+            }
+            Some(s) => {
+                let (kid, iss) = crate::federation::edition2::produce::signer_identity(s)
+                    .await
+                    .map_err(|e| {
+                        crate::federation::edition2::emit::composite_signing_unavailable(
+                            "voice_held_row",
+                            &e.to_string(),
+                        )
+                    })?;
+                let draft = crate::ask::produce::further_voice(
+                    &held,
+                    &crate::ask::produce::Pen { kid, iss },
+                )?;
+                let sig = s.sign_composite(&draft.sig_structure).await.map_err(|e| {
+                    crate::federation::Error::Backend(format!("voice_held_row: {e}"))
+                })?;
+                draft.assemble(sig)
+            }
+        };
+        Ok(self.put_and_status(&signed).await?.1)
+    }
+
     /// The row id (64 hex) a voice surface names, as a [`RowId`].
     ///
     /// [`RowId`]: crate::federation::edition2::names::RowId

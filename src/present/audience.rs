@@ -49,6 +49,11 @@ pub struct AudFacts {
     pub key_room: Option<KeyRoomFact>,
     /// The row is cited by a held bundle (0.5.3), filled by [`derive_key`].
     pub cited_by_bundle: bool,
+    /// On an owner binding (0.5.4): the key of the OWNER's statement, the
+    /// one whose `iss` is the payload `author` (the node key's statement is
+    /// the presented `signer`). `None` on every other row, and where the
+    /// owner's statement is not held or not one.
+    pub binding_owner: Option<Key>,
 }
 
 /// What a key row says of its room, owned (the crate's `KeyRoom` borrows).
@@ -174,6 +179,19 @@ fn follows_family(family_id: &str) -> bool {
 
 const KEY_PREFIX: &str = "urn:ietf:params:oauth:ckt:sha-256:";
 
+/// The key of the owner's statement on an owner binding (WIRE_MAP 7.7
+/// `binding_owner`, 0.5.4): the ONE voice whose `iss` is the author, as
+/// `PRow::from_voices` identifies it. `None` on any other row.
+fn binding_owner(r: &PRow) -> Option<Key> {
+    if !super::k5::seat::owner_binding(&registry_pattern(&r.family)) {
+        return None;
+    }
+    let author = r.author.as_deref()?;
+    let mut by_author = r.voices.iter().filter(|v| v.iss == author);
+    let one = by_author.next()?;
+    by_author.next().is_none().then(|| one.key.clone())
+}
+
 /// Fill `row.aud` from its own bytes and `ctx`. Reads nothing else.
 /// # Errors
 /// [`ContentError::RoomUnresolved`] where the row names a room (or a seat
@@ -247,6 +265,7 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
         history_on_join: text(r, "history_on_join").and_then(History::from_word),
         key_room: None,
         cited_by_bundle: false,
+        binding_owner: binding_owner(r),
     };
     row.aud = facts;
     Ok(())
@@ -313,6 +332,9 @@ impl super::k5::audience::AudienceRow for PRow {
     }
     fn cited_by_bundle(&self) -> bool {
         self.aud.cited_by_bundle
+    }
+    fn binding_owner(&self) -> Option<&Key> {
+        self.aud.binding_owner.as_ref()
     }
 }
 

@@ -507,20 +507,18 @@ async fn every_unanswered_case_is_refused_and_never_answered_over_fewer_rows() {
         let d = eng.federation_directory();
         let (mut refused, mut unsupported, mut answered) = (0, 0, 0);
         for q in &c.questions {
-            for _ in 0..1 {
-                match ask(d.as_ref(), &c, q).await {
-                    Outcome::Refused(_) => refused += 1,
-                    Outcome::Unsupported(_) => unsupported += 1,
-                    Outcome::Answer(_) => answered += 1,
-                }
+            match ask(d.as_ref(), &c, q).await {
+                Outcome::Refused(_) => refused += 1,
+                Outcome::Unsupported(_) => unsupported += 1,
+                Outcome::Answer(_) => answered += 1,
             }
         }
         println!("{id}: refused {refused}, no ask {unsupported}, answered {answered} ({why})");
         if id.starts_with("persons.nodes_") {
             assert_eq!(
                 unsupported,
-                2 * c.questions.len(),
-                "{id}: no ask is built for the node set"
+                c.questions.len(),
+                "{id}: no ask is built for the node set (each question is asked once)"
             );
         } else {
             assert_eq!(answered, 0, "{id}: nothing is answered over fewer rows");

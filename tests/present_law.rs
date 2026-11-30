@@ -5,10 +5,11 @@
 //!
 //! The fixture `tests/fixtures/kernel/seat.json` is a vendored copy of
 //! `crates/ciris-kernel/tests/fixtures/seat.json` at ciris-kernel
-//! `7ef837c` (tag kernel-v0.5.1; the same bytes as at kernel-v0.5.0 and efc4089), sha256
-//! `2cff8509ffe3d62cd71fdb2c7f597e3eca856a0b9b116f9939b252bdfd5606cf`.
+//! `93c6a81` (tag kernel-v0.5.5; 0.5.4 makes every two-thirds enact fraction
+//! strict), sha256
+//! `a6ed743174a9e6f2ff8a48f24929e1ba94e6db543f760bceba5a5caabc523968`.
 //! The sibling `key_person.json` (same tag) has sha256
-//! `b637c919c2a31ace1e1c838cd5eb4d5da509374b33e8f71357593ecb38908787` (7ef837c).
+//! `a1b0f30cdedf7d7621c17d221714910133619e5759701e82274a225e4dcc770b` (93c6a81).
 
 use ciris_persist::present::k5::seat::{
     Act, ActRule, Choice, CommunityKind, Over, Policy, ScopeClass, SeatLaw,

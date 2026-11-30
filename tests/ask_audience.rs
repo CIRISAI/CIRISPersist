@@ -418,39 +418,53 @@ async fn a_revocation_is_placed_with_its_keys_record() {
     );
 }
 
-/// Another node's route row (a `publish_bind` row no bundle cites) states no
-/// scope: STILL Undecided (Kernel's stated limit for 0.5.3).
-#[tokio::test(flavor = "multi_thread")]
-async fn another_nodes_route_row_is_still_undecided() {
+struct World {
+    eng: Engine,
+    signer: Arc<LocalSigner>,
+    iref: String,
+}
+
+async fn world(seed: u8) -> World {
+    let pq_id = format!("audience-mldsa-{seed}");
+    let pq = ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(
+        &[seed.wrapping_add(100); 32],
+        &pq_id,
+    )
+    .expect("ml-dsa seed");
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&[seed; 32]),
+        format!("audience-{seed}"),
+        Some(Arc::new(pq) as Arc<dyn ciris_keyring::PqcSigner>),
+        Some(pq_id),
+    ));
+    let eng = Engine::with_signer(signer.clone(), "sqlite::memory:")
+        .await
+        .expect("engine");
+    let iref = signer.federation_id().await;
+    World { eng, signer, iref }
+}
+
+/// A node prepared by `register_self_federation_key` and `publish_bind`,
+/// nothing else: its key record and its (scope-less) route row.
+async fn node_with_route(seed: u8) -> (World, RowId) {
     use ciris_persist::federation::edition2::occurrence::{
         current_roster_heads, publish_bind, BindTerms, BindTransport,
     };
-    let pq_id = "audience-mldsa-node";
-    let pq = ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(&[0x91; 32], pq_id)
-        .expect("ml-dsa seed");
-    let signer = Arc::new(LocalSigner::from_parts(
-        SigningKey::from_bytes(&[0x42; 32]),
-        "audience-node".into(),
-        Some(Arc::new(pq) as Arc<dyn ciris_keyring::PqcSigner>),
-        Some(pq_id.into()),
-    ));
-    let e = Engine::with_signer(signer.clone(), "sqlite::memory:")
-        .await
-        .expect("engine");
-    e.register_self_federation_key("node", None, None)
+    let n = world(seed).await;
+    n.eng
+        .register_self_federation_key("node", None, None)
         .await
         .expect("register");
-    let d = e.federation_directory();
-    let iref = signer.federation_id().await;
-    let (head, _) = current_roster_heads(d.as_ref(), &iref)
+    let d = n.eng.federation_directory();
+    let (head, _) = current_roster_heads(d.as_ref(), &n.iref)
         .await
         .unwrap()
         .expect("a head");
     let xw = |m: u32, a: u32| -> Vec<u8> { (0..1216u32).map(|i| (i * m + a) as u8).collect() };
     let terms = BindTerms {
-        author: iref.clone(),
-        identity_key_id: iref.clone(),
-        occurrence_key_id: iref.clone(),
+        author: n.iref.clone(),
+        identity_key_id: n.iref.clone(),
+        occurrence_key_id: n.iref.clone(),
         device_class: "server".into(),
         asserted_at_ms: u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap(),
         transport: Some(BindTransport {
@@ -464,18 +478,195 @@ async fn another_nodes_route_row_is_still_undecided() {
         head: Some(head),
         ..Default::default()
     };
-    let out = publish_bind(d.as_ref(), Some(&signer), None, &terms)
+    let out = publish_bind(d.as_ref(), Some(&n.signer), None, &terms)
         .await
         .expect("publish_bind");
     let route = RowId(hex::decode(&out.row_id).unwrap().try_into().unwrap());
+    (n, route)
+}
+
+/// 0.5.4: an UNOWNED node's route row (no owner binding held, the seat lane
+/// complete) is the commons: Yes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unowned_nodes_route_row_is_commons() {
+    use ciris_persist::ask::audience::occurrence_placement_of;
+    use ciris_persist::present::k5::audience::OccurrencePlaced;
+    let (n, route) = node_with_route(0x42).await;
+    let d = n.eng.federation_directory();
     assert_eq!(
-        placement_of(d.as_ref(), &route).await.unwrap(),
-        Placed::Refused(Refusal::ScopeUnknown)
+        occurrence_placement_of(d.as_ref(), &route).await.unwrap(),
+        Some(OccurrencePlaced::Unowned)
     );
     assert_eq!(
         may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
-        MayReceive::Undecided { why: ONLY_COMMONS }
+        MayReceive::Yes
     );
+}
+
+/// An owner binding of `node` by a `user` identity, signed by the owner and
+/// voiced by the node; `scope` overrides the binding's `cohort_scope` (the
+/// producer's own is `federation`). For `federation` the producer's
+/// `submit_owner_binding` takes it; for any other scope the door's
+/// owner-binding check refuses that call, so the owner's statement is put
+/// through the statement door and the node voices the held row.
+async fn own_it(node: &World, owner: &World, scope: &str) -> RowId {
+    let r_owner = {
+        owner
+            .eng
+            .register_self_federation_key("user", None, None)
+            .await
+            .expect("register owner");
+        let od = owner.eng.federation_directory();
+        ciris_persist::ask::rows::rows_about_in_family(od.as_ref(), "key:record", &owner.iref)
+            .await
+            .unwrap()[0]
+    };
+    let od = owner.eng.federation_directory();
+    for st in od.edition2_voices(&r_owner).await.unwrap() {
+        node.eng.put_edition2_statement(&st, None).await.unwrap();
+    }
+    let mut envelope = ciris_persist::federation::self_at_login::owner_binding_draft_envelope(
+        &node.iref,
+        &["infra:serve".to_owned()],
+    )
+    .expect("envelope");
+    envelope["cohort_scope"] = serde_json::Value::String(scope.to_owned());
+    let kid = hex::encode(
+        ciris_verify_core::edition2::identity_ref_thumbprint(&owner.iref).expect("an identity-ref"),
+    );
+    let at = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
+    let draft = node
+        .eng
+        .statement_draft(
+            "delegates_to",
+            &envelope,
+            &owner.iref,
+            &kid,
+            &node.iref,
+            at,
+            None,
+        )
+        .await
+        .unwrap_or_else(|e| panic!("statement_draft: {e}"));
+    let st = owner.eng.sign_draft(&draft).await.expect("owner signs");
+    let row = RowId::of_statement(&st).expect("a row statement");
+    if scope == "federation" {
+        let out = node.eng.submit_owner_binding(&st).await;
+        println!("submit_owner_binding({scope}) -> {out:?}");
+        out.expect("the owner binding lands");
+    } else {
+        let put = node.eng.put_edition2_statement(&st, None).await;
+        println!("owner's statement at {scope}: {put:?}");
+        let voiced = node.eng.voice_held_row(&row.hex(), None).await;
+        println!("node's voice at {scope}: {voiced:?}");
+        voiced.expect("the node voices the held binding");
+    }
+    row
+}
+
+/// The same node with an owner binding at `federation` by a person: the
+/// binding's cohort is the commons, so the route row is served to everyone.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owned_node_announced_at_federation_is_commons() {
+    use ciris_persist::ask::audience::occurrence_placement_of;
+    use ciris_persist::present::k5::audience::OccurrencePlaced;
+    let (n, route) = node_with_route(0x42).await;
+    let owner = world(0x43).await;
+    own_it(&n, &owner, "federation").await;
+    let d = n.eng.federation_directory();
+    let op = occurrence_placement_of(d.as_ref(), &route)
+        .await
+        .unwrap()
+        .expect("an occurrence");
+    println!("cohorts: {op:?}");
+    match &op {
+        OccurrencePlaced::Cohorts { cohorts, left_out } => {
+            assert!(left_out.is_empty());
+            assert!(cohorts.contains(&(Placement::Commons, Audience::Everyone)));
+        }
+        OccurrencePlaced::Unowned => panic!("the node is owned"),
+    }
+    assert_eq!(
+        may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
+        MayReceive::Yes
+    );
+}
+
+/// The binding at `self` is the owner's self: not the commons, not Yes.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_owned_node_at_self_is_not_commons() {
+    use ciris_persist::ask::audience::occurrence_placement_of;
+    use ciris_persist::present::k5::audience::OccurrencePlaced;
+    let (n, route) = node_with_route(0x42).await;
+    let owner = world(0x43).await;
+    own_it(&n, &owner, "self").await;
+    let d = n.eng.federation_directory();
+    let op = occurrence_placement_of(d.as_ref(), &route)
+        .await
+        .unwrap()
+        .expect("an occurrence");
+    println!("cohorts: {op:?}");
+    match &op {
+        OccurrencePlaced::Cohorts { cohorts, .. } => {
+            assert!(cohorts.iter().all(|(p, _)| *p == Placement::SelfCollective));
+        }
+        OccurrencePlaced::Unowned => panic!("the node is owned"),
+    }
+    assert_ne!(
+        may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
+        MayReceive::Yes
+    );
+}
+
+/// A binding held in ONE statement (the node's voice missing) is not counted:
+/// the seat lane's set is incomplete, so the answer waits; never `Unowned`,
+/// never Yes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_binding_missing_its_second_statement_waits() {
+    let (n, route) = node_with_route(0x42).await;
+    let owner = world(0x43).await;
+    owner
+        .eng
+        .register_self_federation_key("user", None, None)
+        .await
+        .expect("register owner");
+    let od = owner.eng.federation_directory();
+    let r_owner =
+        ciris_persist::ask::rows::rows_about_in_family(od.as_ref(), "key:record", &owner.iref)
+            .await
+            .unwrap()[0];
+    let nd = n.eng.federation_directory();
+    for st in od.edition2_voices(&r_owner).await.unwrap() {
+        n.eng.put_edition2_statement(&st, None).await.unwrap();
+    }
+    let envelope = ciris_persist::federation::self_at_login::owner_binding_draft_envelope(
+        &n.iref,
+        &["infra:serve".to_owned()],
+    )
+    .unwrap();
+    let kid =
+        hex::encode(ciris_verify_core::edition2::identity_ref_thumbprint(&owner.iref).unwrap());
+    let draft = n
+        .eng
+        .statement_draft(
+            "delegates_to",
+            &envelope,
+            &owner.iref,
+            &kid,
+            &n.iref,
+            u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap(),
+            None,
+        )
+        .await
+        .unwrap();
+    let st = owner.eng.sign_draft(&draft).await.unwrap();
+    // the store-level write: the owner's statement alone, no door
+    let a = decode_statement(&st).unwrap();
+    nd.put_edition2_statement(&a).await.unwrap();
+    match may_receive(nd.as_ref(), &route, &peer()).await.unwrap() {
+        MayReceive::Waiting { .. } => {}
+        other => panic!("expected Waiting, got {other:?}"),
+    }
 }
 
 // ---- the crate's oracle --------------------------------------------------------
@@ -683,4 +874,36 @@ fn may_receive_future_is_send(
     fn assert_send<T: Send>(_: T) {}
     assert_send(ciris_persist::ask::audience::may_receive(dir, row, peer));
     assert_send(ciris_persist::ask::audience::placement_of(dir, row));
+}
+
+/// `may_receive_many` over a mixed batch equals the per-row answers; the
+/// timing of 50 rows each way is printed, not asserted.
+#[tokio::test(flavor = "multi_thread")]
+async fn may_receive_many_equals_the_per_row_answers() {
+    use ciris_persist::ask::audience::may_receive_many;
+    let e = engine().await;
+    let d = e.federation_directory();
+    let seat = RowId(hex::decode(SEAT_ROUTE_ROW).unwrap().try_into().unwrap());
+    let bundle = RowId(hex::decode(BUNDLE_OID).unwrap().try_into().unwrap());
+    let rec = key_record(d.as_ref(), SEED_A, None).await;
+    let selfroute = route_row(d.as_ref(), "self").await;
+    let absent = RowId([0xAB; 32]);
+    let rows = vec![seat, bundle, rec, selfroute, absent];
+    let many = may_receive_many(d.as_ref(), &rows, &peer()).await.unwrap();
+    for (id, got) in &many {
+        assert_eq!(*got, may_receive(d.as_ref(), id, &peer()).await.unwrap());
+    }
+    assert_eq!(many.len(), rows.len());
+    let fifty: Vec<RowId> = rows.iter().cycle().take(50).copied().collect();
+    let t0 = std::time::Instant::now();
+    for r in &fifty {
+        may_receive(d.as_ref(), r, &peer()).await.unwrap();
+    }
+    let single = t0.elapsed();
+    let t1 = std::time::Instant::now();
+    may_receive_many(d.as_ref(), &fifty, &peer()).await.unwrap();
+    println!(
+        "50 rows: may_receive {single:?}, may_receive_many {:?}",
+        t1.elapsed()
+    );
 }

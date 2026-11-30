@@ -65,6 +65,12 @@ fn audience_reads(
     assert_send(audience::placement_of(dir, row));
     assert_send(audience::placement_of_resolving(dir, row, resolve));
     assert_send(audience::may_receive(dir, row, peer));
+    let ctx: &'static audience::AudienceContext = Box::leak(Box::default());
+    let rows: &'static [RowId] = &[];
+    assert_send(audience::AudienceContext::load(dir));
+    assert_send(audience::placement_of_in(dir, ctx, row));
+    assert_send(audience::may_receive_in(dir, ctx, row, peer));
+    assert_send(audience::may_receive_many(dir, rows, peer));
 }
 
 #[allow(dead_code)]
