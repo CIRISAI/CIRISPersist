@@ -248,3 +248,20 @@ The real halt row: `typ` ceg-row/2, family `accord:invoke:constitutional:.halt_i
 - NOT READ by the crate: a halt by a holder key revoked WITH a bound still
   fires; the halt's own term (`valid_until`, `exp`) is read by nothing in
   `halt_in_force`. Whose the term is, is with the Constitution.
+
+## 17. Root-lane keys, and a halt's term (confirmed)
+
+- In the root lane a statement's key is ALWAYS `identity_ref(kid)` (the signing
+  key's reference): a bundle's voices, a grant's voices, a halt's signer. Never
+  `iss`. ONE EXCEPTION: a RECOVERY bundle's own one statement is presented
+  under the predecessor's recovery COMMITMENT string for that holder
+  (root.rs:542-543).
+- A halt's term: CIRISVerify v23.8.0's row verifier reads NO clock and never
+  refuses a statement for a passed `valid_until` / `exp`; an expired halt
+  verifies Valid whenever it is received. The time reading is the LATCH's,
+  node-local, at apply time: `HaltLatch::apply_forward(row, MonotonicReading,
+  received_wall_ms, fuse)` (a halt received after its `valid_until` and named
+  by a `lifecycle:active` does not fire; with an unknown wall instant it reads
+  as within its term). So the halt row is always admitted and held; whether it
+  is fired is `Root::halt_in_force` plus the node's latch. The Constitution's
+  lean agrees (not yet a ruling).
