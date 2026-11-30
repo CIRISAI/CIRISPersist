@@ -645,3 +645,25 @@ sealing rules of sections 20, 23 and 27 where they differ.
 For persist: the grant producer's inputs are unchanged. The concluded-change
 signal to the host covers resignations and device revocations as well as
 removals and admissions.
+
+## 30. Kernel's answers after the 0.5.2 tag (2026-11-30)
+
+- A `key:revocation`'s `sub` is the revoked key's own reference; persist's
+  mapping (`revocation()` = (`sub`, revoked_after)) is right. The minted case
+  `persons.keys_device_revoked` named the person instead (an emitter fault,
+  fixed at Kernel 119f94f); Verify re-mints the persons set.
+- `Graph::new` keeps only the first row of an id, so a wire row presented as
+  several crate rows loses the later copies. How such a row is presented is
+  being established by Kernel; until then persist answers Undecided for a
+  roster where a wire row would split.
+- The voices set gains `room_resignation` and `room_key_grant`, minted with a
+  real room wrap. A resignation is presented as a withdrawal of the member's
+  own acceptance (for a founding voice, of the founding record); the member
+  is the payload's `member` (the voice); the signer is the kid. A room-key
+  grant is read by the seat lane as Other.
+- A LIMIT of 0.5.x: the crate concludes a voice's resignation only when it
+  is signed under the voice's FIRST room key; one signed under a further
+  room key concludes nothing. Presented plainly; persist writes no filter. In
+  the 0.5.3 room-key group.
+- NOT in 0.5.2, started for 0.5.3: the placement of a key record, of a
+  bundle and the rows it cites, and of an occurrence by its owner bindings.
