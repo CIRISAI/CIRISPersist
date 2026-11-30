@@ -480,6 +480,58 @@ Persist moves to CIRISVerify's edition-2 major and builds as a WASM node: its no
 
 - Interleaved A/B against the pre-kernel binary (the host is shared; reach_* on unchanged code moved 0.77–1.46×, the noise band): `consensus::evaluate` admit path 0.65–1.14×, refusal path 0.86–1.47× (it adds the arm's shortfall account), `reverse_quorum` 0.36–0.54×. Same-binary: `owner_of` 0.94–1.07× (`no_owner` 0.45×: it now stops when the node has no owner binding), the trust edge leg 0.88–1.0× (one outlier). The cycle gate no longer reads (~75 ns).
 
+## [61.4.4] - 2026-11-22
+
+Persist's LTS line moves to CIRISVerify v22.2.4. Nothing in persist's own code changes. A host that pins persist 61.4.x and wants Verify's 22.2.x fixes needs this release: Cargo treats a different git tag as a different source, so a host on Verify 22.2.4 beside a persist pinned at 22.2.0 would build two copies of Verify.
+
+### Changed
+
+- **`ciris-keyring`, `ciris-verify-core` and `ciris-crypto` are pinned at tag `v22.2.4`, were `v22.2.0`** (all seven pin lines in `Cargo.toml`, moved together). What that brings, in Verify's words:
+  - 22.2.1 drops `hickory-resolver` and takes the `rustix` and `quinn-udp` advisory fixes.
+  - 22.2.2 signs `valid_until` with millisecond precision, as `.sssZ` (CIRISPersist#659).
+  - 22.2.3 makes self-verification find Verify's module by address, and adds two serde-defaulted fields to `SelfVerificationResult`.
+  - 22.2.4 takes `url` 2.5.9.
+- **`url` is 2.5.9 in the lock, was 2.5.8** (RUSTSEC-2026-0592).
+
+### Removed
+
+- **Seventeen advisory exemptions in `deny.toml`.** They covered `hickory-proto`, which reached persist only through Verify's resolver. No hickory crate is in the dependency graph now, so `cargo deny` reported that each exemption matched nothing.
+
+### Adoption notes (CIRISEdge, CIRISServer)
+
+- Move persist to 61.4.4 and Verify to tag `v22.2.4` in the same change. Either one alone gives two Verify source trees.
+- No persist API, schema or stored format changes. No migration runs.
+- `SelfVerificationResult` gains two fields that default when absent. A consumer that builds one with a struct literal needs them; one that reads fields does not.
+
+### Tested
+
+- The full certify suite on sqlite and postgres, against the new pins.
+- `cargo deny --all-features check`: advisories, bans, licenses and sources all pass with the seventeen exemptions removed.
+
+## [61.4.3] - 2026-11-21
+
+Read telemetry can name more callers. A host credits its reads to a caller label so that workload can be attributed and shed in an emergency; the label set held 32, CIRISEdge names 26 of them, and that left CIRISServer about 5. Reads past the cap are counted under `other`, so on a busy node most of the server's reads could not be told apart.
+
+### Changed
+
+- **`MAX_CALLER_LABELS` is 128, was 32** (`src/observe/mod.rs`). The per-caller table is a fixed static: 2 backends × 19 doors × 129 slots × 24 bytes, about 118 KB (was about 30 KB). The read path is unchanged: one atomic add per read made under a caller scope.
+
+### Added
+
+- **`caller_label_refusals`** on `TelemetrySnapshot`, and as a key of `Engine.telemetry_snapshot()` in Python. It is how many times a caller label that was not yet interned was refused a slot because the set was full. Those reads are counted under `other`.
+  - It counts refusals, not distinct labels: persist keeps no record of a refused label's name. A host that makes each `Caller` once and reuses it sees one per refused label; one that re-makes an overflowed label sees one per re-make.
+  - A host naming `other` itself, and a label already interned, are not counted.
+
+### Adoption notes (CIRISEdge, CIRISServer)
+
+- A snapshot can now list up to 128 caller labels plus `other` and `unattributed` for each `(backend, door)`, where it listed up to 32. Only rows that counted a read are listed.
+- `TelemetrySnapshot` gains a field. A consumer that builds one with a struct literal needs it; one that reads fields does not. The Python dict gains a key.
+- A label still holds its slot for the life of the process, and persist does not check what a label means: do not use a peer id, a key id or any other unbounded value as a label.
+
+### Tested
+
+- I1583 (the cap, now read from the constant) and I1586 (the snapshot's keys) carry the new count: a refusal is counted for each new label that finds the set full, a repeat of an overflowed label included; a re-made interned label and the host's own `other` are not.
+
 ## [61.4.2] - 2026-11-19
 
 An agent's voice or video call could not join. The directory capsule proxy (`OpsDirectory`) answered `Unsupported` for 35 `FederationDirectory` methods, so persist's folds and doors failed, or read "nothing there", at the first one they touched on an agent install. Call joins refused 503 (`directory ops proxy: method list_community_membership_widenings_for has no DirectoryOp`, then `list_group_versions has no DirectoryOp`). This release routes every one of them across the capsule. The proxy has no `Unsupported` stub of its own left.
