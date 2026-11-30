@@ -457,3 +457,54 @@ the key the record is of, and the predecessor's statement is in
 `cosigned_by()`. This holds in the key lane and in the seat lane's view of
 the same row. On an `identity:occurrence` where one voice is the occurrence
 key itself the plain counted rule stands.
+
+## 25. Room keys: a voice's key roster (scope `key`)
+
+Kernel, 2026-11-29/30, with the Constitution's rulings on its open readings.
+Kernel branch `k052-roomkey-map` (WIRE_MAP section 6.4; vector set
+`voices.json`, to reach persist through Verify's mint). A voice's key roster
+is shaped like a self roster: object = its founding row (`Obj::Row`), scope
+`key` (scope `self` is the self roster's). The earlier reading `Obj::Key` is
+withdrawn. Tell `key` from `self` by the FOUNDING RECORD (it carries `room`),
+never by a member of the occurrence.
+
+1. A voice's FIRST room key's `key:record` (carries `room`; `iss` = `kid`; no
+   `refs.target`; no earlier record of that key): ONE crate row. Key lane:
+   `record()` with no `valid_until`. Seat lane: an Offer of scope `key`, obj
+   its own row id, `Conf::Own`, signer and `to` the key. No `registered`
+   Offer for it.
+2. A FURTHER room key: the same ORDER as adding a device. Its own
+   `key:record` (iss = the voice) is HELD and unpresented; the occurrence that
+   adds it is presented with the voice's counted statements AND the new key's
+   own statement (iss = its own key reference, kid its thumbprint); the add
+   concludes; only then is the record admitted and the key a key of the voice.
+   The occurrence cites the held record under `refs.also.cites`. A
+   `key:record` names no voice head.
+3. An `identity:occurrence` seating a room key: walk `refs.head` back to the
+   founding record; if it carries `room`, an Offer of scope `key` over that
+   founding row, `Conf::Group`, policy `self_roster_add`, `to` the
+   occurrence key. Heads = `refs.head` plus further heads. Signer and
+   cosigners = the kids of all statements.
+4. An `identity:occurrence_revocation` over a voice's roster: an Unseat of
+   scope `key`, `Conf::Group`, policy `self_roster_evict`, `to` the
+   occurrence key; also that key's roster end. Evicting a voice's first key
+   is written (voice, voice).
+5. A room key's own end: its own `withdraws` of its own `key:record`, signed
+   by that key. A `key:revocation` of a room key: the key's own Unseat of
+   scope `registered` over `Obj::Key`, and `revocation()` in the key lane.
+6. Every other row of the room: `signer` is the kid (the room key); the
+   `refs.also.voice` head stays in `names()`. A voice roster's OWN rows carry
+   no `also.voice`: they name the head in `refs.head`.
+7. An AGENT's room key founds a voice of ONE key, counted in the room, that
+   can never add another. A NODE's room key founds nothing: neither voice nor
+   member, owned through the in-room owner binding, never counted.
+
+Placement of every room-key row: the room's scope and group id, never
+`self`. `device_class`: the device's own class from the closed set.
+
+An evicted or ended room key is NEVER seated again in its voice (a voice
+roster only, not a person's self roster). NOT CHECKED against the 0.5.1
+crate by Kernel: that finality for scope `key`, and the one-key agent voice
+that cannot add. Until Kernel reports, do not rely on the crate to refuse a
+re-seat of an ended room key. Items 1, 3, 4, 5, 6 are firm against the
+crate's cases; the rest follow the rulings.
