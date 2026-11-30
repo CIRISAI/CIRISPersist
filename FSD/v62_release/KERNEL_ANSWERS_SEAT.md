@@ -1,0 +1,267 @@
+# Kernel's answers on the seat presentation (2026-11-29, read at tag kernel-v0.5.0)
+
+Recorded from Kernel's message to persist. Where this differs from WIRE_MAP.md,
+THIS is right (Kernel: "The wire map was WRONG on several of these"; its docs
+PR #62, branch `wire-map-fixes`, carries the corrections). Line numbers are of
+`crates/ciris-kernel/src/seat.rs` at the tag.
+
+## 1. The self roster (a person's key roster)
+
+- FOUNDING ROW: an Offer whose `obj` is ITS OWN ROW ID (that makes it a founding
+  row, seat.rs:2723), scope `self`, `Conf::Own`, signer = the genesis key,
+  `to` = [the genesis key], no cosigners. Which wire row plays it is the
+  store's choice, one per identity (whichever the wire makes the identity's
+  first), but it must be presented in that shape. A `key:record` presented as
+  an Offer of scope `registered` over `Obj::Key` founds NOTHING; neither does an
+  `identity:occurrence` presented as the wire map's 6.1 says.
+- OBJECT: `Obj::Row(the founding row's id)`, NOT `Obj::Key(identity)`. Every
+  device seat, add and evict has that object. (`rosters_by_key` reads founding
+  rows only, :5025-5040; `self_roster_ends` matches `Obj::Row(founding)`, :6233.)
+  The PERSON is `Obj::Key(genesis key)` (what `person_at` returns).
+- DEVICE SCOPE: `self`, NOT `key`. `key` is the VOICE roster's scope. A counted
+  add in scope `key` into a `self` roster seats no key of the person.
+- KINDS: `SeatLaw::kinds` must map `self` -> SelfRoster and `key` -> Voice, or no
+  person is found. `group_kind` is not read for this.
+- ADD: a counted Offer: `Conf::Group`, policy `self_roster_add`, counted `self`,
+  scope `self`, obj the founding row, `to` [the new key], THE NEW KEY AMONG THE
+  COSIGNERS, head the roster's newest head.
+- EVICT: a counted Unseat: `Conf::Group`, policy `self_roster_evict`, `to` [the
+  one evicted key]; the evicted key is no voice of its own eviction.
+- NEVER present an `identity:occurrence` as `Conf::Own`: under Own the genesis
+  key alone seats a key with no count. `identity:occurrence` and
+  `identity:occurrence_revocation` are ALWAYS `Conf::Group`.
+- THE LONE PATH: `SeatRow::evicts()` / `adds()` on the one-statement OPENER of
+  the `self_roster_evict` / `self_roster_add` window (its `occurrence_key_id`),
+  the opener's obj the founding row, presented as a non-seat row;
+  `SeatRow::landing()` on `window:landed` / `window:refused` = (`refs.target`
+  the opener, "landed" or the refused outcome). Only a concluded "landed"
+  landing of a concluded opener changes the roster.
+- Worked example: `tests/fixtures/key_person.json` `person_keys[0]` (S1 founding
+  by p1; a1b, a1c, a1d counted adds; e1d a counted evict):
+  `person_keys(p1)` = {p1, p1b, p1c}.
+
+## 2. The private-room voice check (A17)
+
+- THE PROPOSER'S CHECK is a crate call:
+  `seat::members_at(&p, law, spec, &Obj::Row(voice roster's founding id), &[the
+  voice head the row names], "key").contains(room_key)` AND
+  `spec.key_view().counts(statement row, room_key)`.
+- DO NOT use `seat::person_keys` or `Persons::voice` to decide liveness for a
+  VOICE: at the tag a voice's FIRST room key, evicted from its own roster,
+  still reads as the voice (a bug; candidate fourth fix for 0.5.1).
+- FURTHER VOICES: recipe not settled. Build the proposer's check; HOLD the
+  further-voice path until Kernel sends one recipe.
+
+## 3. group_id (A1)
+
+Present the 32 BYTES the `group-` text decodes to, as the row-id type, and
+apply the SAME transform to every group id passed to `seat::group_of`. It is
+compared by equality only, in `group_of` (:6692-6708). `overseen_by` and a seat
+row's `bundle` are presented ALREADY RESOLVED to a founding row id through
+`group_of`, never the raw group id.
+
+## 4. The seat law: the sanctioned interim
+
+Until the crate provides it (0.5.2): build `SeatLaw`'s eight text cells by
+copying these values VERBATIM from `models/causal_kernel/seat.py` at Kernel
+commit 3de0274 (lines 135, 143, 144, 145-150, 159, 165, 229, 1581); fill
+`policy`, `acts` and `removal_floor` with `tables::law_from_tables`; and hold
+the copy equal with a test that reads the `law` object of
+`crates/ciris-kernel/tests/fixtures/seat.json` at the same commit (keys
+`duties`, `holds`, `confers`, `ends`, `final`, `roster_seats`, `depth`,
+`kinds`). Each is ONE fixed value for every adopter at this pin:
+
+- depth 5
+- duties [moderate, review, slash, takedown]
+- holds {duty: [member, moderate, review, slash, takedown], founder: [member], owner: [steward]}
+- confers {duty: ([duty, moderate, review, slash, takedown], same),
+  owner: ([wa, infra:attest, operator], same),
+  self: ([wa, takedown, author, custodian, operator], same),
+  root: ([attest, infra:attest, assure:age, assure:capacity, infra:attest_assurance, infra:detect], holder)}
+- ends {owner: [owner]}
+- final_scopes [registered, member, agent]
+- roster_seats [member, agent, node]
+- kinds {member: community, duty: community, holder: accord, self: self, key: voice}
+
+THE CUT SPEC IS DIFFERENT: it is NOT safe to copy. Do NOT write one. Kernel is
+asking for its own `seat::SeatCut` to go into 0.5.1 as an additive constructor.
+
+## 5. The owner binding (A40, A41)
+
+`to` is the KID of the OWNER'S STATEMENT (as an identity reference), the SAME
+value presented in `cosigners()`. NOT the payload's `author`, NOT `sub`. (With
+`to` = author and a device key signing, the node has no owner; `to` = sub seats
+the node as its own owner.) Signer = the node's statement (`iss` == `sub`); the
+owner's statement a cosigner; Offer, scope `owner`, obj `Obj::Key(sub)`,
+`Conf::Own` (required). `key:record`: `Conf::Own`. A key's own `key:revocation`:
+`Conf::Own`. `identity:occurrence` and `identity:occurrence_revocation`:
+`Conf::Group`.
+
+## 6. Kernel 0.5.1 is FIVE items (agreed by the wave's owners)
+
+The three fixes (window unit: `spec_from_policy` takes ticks per second;
+root-lane set comparisons; the owner binding recognised by the ownership family
+and accepted by `audience::audiences`), plus (4) the crate's own `seat::SeatCut`
+(pass it as the cut spec for seat and window rows; `trust_root()` and
+`key_view()` stay the store's) and `tables::law_from_tables` filling ALL
+ELEVEN cells, and (5) a voice's evicted first room key is no voice. So: write
+NO cut spec; at the 0.5.1 pin DELETE persist's copy of the eight law cells, the
+window-length multiply and the owner-binding audience wrapper.
+
+## 7. The door against the vectors (G.3)
+
+- `duty_holders` IS a member of `group:roster`'s payload: persist's old door was stale.
+- `under` and `voice` are two of the CLOSED FIVE also-roles: ack, cites, under, stands_on, voice.
+- Every `membership:resignation` carries `group_kind` and `group`.
+- Membership rows of a group carry `cohort_scope` community with `community_id` (or family with `family_id`); the acceptances that answer a GRANT stay at federation scope. (The vectors were corrected: Kernel branch `vectors-g3` 4698267; Verify re-mints.)
+- The anchor is a CASE INPUT, never a row: a replay gives the store the reader's root anchor BEFORE offering the case's statements.
+
+## 8. More seat answers
+
+- An authored `self:delegates_to` over the signer's OWN key: `Obj::Key(signer)`, `Conf::Own`. Over a ROOM: `Conf::Own` ONLY for the room's founding key; for anyone else present `Conf::Seat` with `under()` = the `Live.offer` of the signer's ONE live seat over the room that may confer the scope (from `Seats::recs()` where the wire omits `refs.also.under`); with none or several such seats, do not present the row as a seat offer.
+- `rotates()`: on a rotation's `key:record` presented among the seat rows: (the predecessor key under `refs.target`, the record's own key); None elsewhere.
+- The resignation bridge: target the OFFER: for each `Live` in `Seats::new(rows concluded at the head the resignation names).recs()` with obj the room and k the member's seated key, its `.offer`; one withdrawal per distinct offer, on every tip that seats the person, all under the resignation's row id. LIMIT at 0.5.x: the end is matched by the withdrawal's SIGNING KEY and rooms seat the genesis key, so a resignation signed by a DEVICE key ends nothing. Day-one guidance: resign under the genesis key.
+- A withdrawal's scope word: none at 0.5.x; with none it ends every seat its target gives the signer. A founder laying down ONE duty is not presentable.
+- `WindowRow::proposes`: no producer in 0.5.x. Call `window::rule` / `rule_why` / `outcome` with a `windows` closure keyed by the opener's window name; do NOT call `rule_bound`.
+- A store that prunes nothing builds no `head::Entry` and needs no `head::View`. "Settled" for a host read is `window::outcome` = Landed.
+- Which key record names a node: the key's covering record; several that disagree: no node.
+
+## 9. Held-shut rows, unowned rule areas, host reads
+
+- EVERY held-shut row is presented as `SeatKind::Other` (`consent::Kind::Other` on the consent plane), with the `other` callback returning false. Never as Offer, Unseat, Withdraw, Ballot, a window answer or an opener. Present-as-Other is better than not presenting. A dismissal must NOT be a window answer; an occurrence WITHDRAWAL must NOT be a `Withdraw`.
+- Rule areas (persist's DELETE_LIST section 20 and others): takedown "in force" is the crate's (`act_in_force`), the effect persist's; custody / holding claims: a causal fold per (signer, target) through `derived::fold_default` is allowed, "latest across signers" is not, and the 72-hour host-clock lapse is NOT allowed (drop or hold); the durability deficit is persist's comparison of crate answers and is shut while holding claims are; a licence is the crate's per licence (`trust_rows::read_licence`), the set persist's listing; identity-amendment standing: hold shut; retraction is `content::answers`, descent: hold shut; erasure and the deletion window: hold shut (prune nothing); lineage witness: hold shut; transit / route: hold shut; the re-wrap is persist's, who may seal a grant needs a ruling; moderators: persist's predicate over `Seats::holders("moderate")`; the interval reads are retired: use `nodes_of` and `holders_at` at a HELD row's instant.
+- Host reads: the reader is this node's own key; a listing is persist's provided no host decision reads it in place of the crate call; "settled" = the window's landing.
+
+## 10. Consent
+
+- Generic map: signer = kid; a withdrawal is row type `withdraws` or `recants` naming the grant under `refs.target`; at = `asserted_at`; until = `valid_until`; the grant is row type `scores`, family `consent:replication`.
+- The consent-specific members (`attestation_prefixes`, `cohorts`, `subject_kind`, the peer) have NO ceg-row/2 payload table yet: the consent lane is presentable only as far as the generic part.
+- An Announcement is the node's owner binding carried at `cohort_scope` federation: no new family.
+- `cohorts` (an owner's allow list) is NOT safe to ignore: `may_send` is necessary, not sufficient; the allow list is the store's and Edge's send/hold rule beside it.
+- The consent STANCE has no crate answer in 0.5.x.
+- Everything in the peer set is causal except the TERM (`valid_until` against the node's `now`). A `may_send` answer may be acted on for the node's OWN send, never as a verdict on someone else's.
+
+## 11. Further voices in a private room (the one recipe)
+
+Present each cosigning statement with its ROOM KEY as the cosigner (or as the
+signer of its own row), and seat each voice in the room by its first room
+key's identity reference. The crate's count does the work: its voices step
+keeps only signatures the key view counts, and its person map maps each room
+key to its voice. With 0.5.1 a voice's evicted FIRST room key is no voice; an
+evicted later key whose eviction is in the counted row's past is already no
+voice. The store adds NO check of its own, with ONE exception:
+
+- A CONCURRENT eviction (neither in the row's past nor after it) is not
+  applied by the count. After the row concludes, IF the store holds a concluded
+  eviction of one of its statements' room keys that is concurrent with the row,
+  require `seat::person_at(c, the row, law, spec, room_key) ==
+  Some(Obj::Key(the voice))`; if it fails, drop that statement and re-present
+  the row (the same path as a late voice).
+- The proposer's check stays as section 2.
+
+## 12. Kernel 0.5.1, breaking lines so far (branch `release-0.5.1`; do not pin until Kernel names a commit)
+
+- `window::spec_from_policy` takes `ticks_per_second` as its fifth argument:
+  pass 1000 and REMOVE persist's multiply in `present::tables::window_spec`.
+- `seat::owner_binding` takes the family only (the purpose argument is gone);
+  `audience`'s `FollowsRef::OwnerBinding` is removed: REMOVE
+  `present::audience::place_owner_binding` and its guard.
+- Still to merge there: `seat::SeatCut` with the whole seat law; the evicted
+  first room key.
+
+## 13. Sub-delegation under a root grant (Kernel, seat.rs about 4762; root.rs 1494-1500)
+
+- The onward hop opens only where `Root::sub_delegation(grant, reader)` is true:
+  the grant must RESOLVE for the reader, and its duty must be in the
+  intersection of `sub_delegation` over the charters of the READER'S HEADS (not
+  the charter of the bundle the grant names).
+- `RootBundle::sub_delegation()` is a LIST OF DUTIES. The wire's ONE
+  `sub_delegation` token in `charter.scope` is presented as EVERY duty that
+  charter carries. A charter without the token presents an empty list.
+- The seat row's own `sub` mark is not read for a root chain.
+- A grant issued on the genesis keeps its grantee's seat when the reader moves
+  to a successor with the same holders; its hop opens once the reader
+  acknowledges a successor carrying `sub_delegation`. With concurrent tips,
+  sub-delegation is what EVERY head carries.
+- In 0.5.1's gate, on the real genesis's shape: a version-2 successor by two of
+  three under their genesis keys adding `sub_delegation` counts and is in force
+  for a reader that acknowledged it; a root grant's onward hop is closed for a
+  reader on the genesis alone and stands for one that acknowledged the successor.
+
+## 14. The founding row: ONE row, both shapes (supersedes any "two presentations" reading of section 1)
+
+The founding row of a person's key roster is the genesis key's FIRST
+`key:record`, presented as ONE crate row, one id, carrying both shapes: key
+lane `record()` Some; seat lane Offer, scope `self`, obj `Obj::Row(its own row
+id)`, `Conf::Own`, signer and `to` the genesis key, no cosigners. NEVER also a
+`registered` Offer for that key, nor anything else under that id: two
+presentations under one id are unsound even in two different calls (every
+count reads both lanes and the key view is looked up by row id).
+
+- ONLY THE FIRST record of the genesis key takes the founding shape. A renewal
+  of the genesis key is presented in the key lane only (seat kind Other).
+- Any other key's record (agent, node, non-genesis): the `registered` Offer
+  over `Obj::Key(k)`.
+- A key's own revocation in the seat lane: an Unseat of scope `registered` over
+  `Obj::Key(k)`, `Conf::Own`, signer k, `to` [k]; it needs no offer row.
+- The first device: a counted add (Offer, `Conf::Group`, policy
+  `self_roster_add`, counted `self`, scope `self`, obj the founding record's
+  row, `to` [d], cosigners [d], signer the genesis key, head [the record's id]).
+  An occurrence naming the genesis key itself seats nothing: present as Other.
+- No fixture at the tag covers the one-row shape; Kernel is adding the case to
+  0.5.1's gate.
+
+## 15. Which concluded set the person readings take; `person_at` reads no key view
+
+- Do NOT give `seat::Persons::over`, `person_keys` or `person_at` a set
+  concluded by `key_end::conclude_rule_with_seat` alone. That is the KEY lane's
+  rule: it holds every non-key row (a counted add that failed its count would
+  still seat its device) and does not refuse a second founding. The set that
+  works is ONE `Concluded` with EACH ROW BY ITS LANE'S RULE: key-lane kinds by
+  the key rule (with seat); seat rows by the seat rule (`window::rule_why`
+  first, then `seat_rule_why`, with the `KeyReading`); and the one founding
+  record row, which is both, must pass BOTH. That is the shape of the crate's
+  own `tests/consent.rs` `end_to_end`. The key-rule-only set is for building
+  the `KeyReading` and nothing else.
+- `person_at` reads the seat lane's revocation (the key's own unseat of its
+  registered seat) but NOT a key-lane revocation (a `key:revocation` row read
+  through the key view). Never read `person_at` alone as "this is a live key":
+  always pair it with the key view's `counts` on the same row. A 0.5.x limit.
+
+## 16. The seed's halts, in both lanes (Kernel, shaped on the real rows)
+
+The real halt row: `typ` ceg-row/2, family `accord:invoke:constitutional:.halt_id`,
+`sub` "humanity-accord", payload {`author`, `accord_root`, `asserted_at`,
+`valid_until` (one year), `invocation_id`, `nonce`}, NO `refs`.
+
+- ROOT LANE: a `RootGrant` row with `is_grant()` false, `halts()` true, id the
+  row id, `names()` empty, signer the holder's key as an identity reference
+  (never hex). `Root::halt_in_force` fires on ONE holder's row.
+- SEAT LANE, the SAME row: `SeatKind::Halt`, obj = the ACCORD community's
+  object (its founding row, kind Accord, whose `holder` seats are its members),
+  signer the holder.
+- A CONFIRMATION: `SeatKind::HaltConfirmed`, obj that accord object, `cites()` =
+  [the halt row's id], `head()` the newest counted changes over the accord,
+  signer plus cosigners the confirming holders. Two of three conclude it.
+- The accord's `holder` seats must be the SAME keys as the bundle's holders;
+  the crate does not check: derive them from the bundle in force.
+- NOT READ by the crate: a halt by a holder key revoked WITH a bound still
+  fires; the halt's own term (`valid_until`, `exp`) is read by nothing in
+  `halt_in_force`. Whose the term is, is with the Constitution.
+
+## 17. Root-lane keys, and a halt's term (confirmed)
+
+- In the root lane a statement's key is ALWAYS `identity_ref(kid)` (the signing
+  key's reference): a bundle's voices, a grant's voices, a halt's signer. Never
+  `iss`. ONE EXCEPTION: a RECOVERY bundle's own one statement is presented
+  under the predecessor's recovery COMMITMENT string for that holder
+  (root.rs:542-543).
+- A halt's term: CIRISVerify v23.8.0's row verifier reads NO clock and never
+  refuses a statement for a passed `valid_until` / `exp`; an expired halt
+  verifies Valid whenever it is received. The time reading is the LATCH's,
+  node-local, at apply time: `HaltLatch::apply_forward(row, MonotonicReading,
+  received_wall_ms, fuse)` (a halt received after its `valid_until` and named
+  by a `lifecycle:active` does not fire; with an unknown wall instant it reads
+  as within its term). So the halt row is always admitted and held; whether it
+  is fired is `Root::halt_in_force` plus the node's latch. The Constitution's
+  lean agrees (not yet a ruling).
