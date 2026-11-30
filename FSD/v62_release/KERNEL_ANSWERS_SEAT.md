@@ -582,3 +582,35 @@ Kernel 0.5.2, the kind of a concluded roster change: `seat::roster_change(
 seats, room, row)` gives Admission / Removal / Resignation / Both / Other,
 attributed to the row that completes the change. Persist's signal to the
 host reads the kind from it.
+
+## 28. Kernel 0.5.2: what persist calls (candidate, 2026-11-30)
+
+Candidate: CIRISKernel PR #66, branch `release-0.5.2`, head 57cf249. NOT
+tagged: build against it, do not ship on it. Additive over 0.5.1, same
+Constitution pin. WIRE_MAP 7.14 (route) and 7.15 (epoch) map the wire.
+
+- Retraction by a named party: `content::answers_named(rows, seat,
+  &Named { not_affiliation, same_person }, past)` and `changed_named`.
+  Persist implements `ContentRow::subjects()` = the row's `subject_key_ids`,
+  and presents the named parties' retraction rows and their key removals
+  beside the author's rows. `answers` is unchanged.
+- The route in force: `route::in_force(rows, key, KeyState::{Live, Lapsed,
+  Revoked}, pinned, past)` gives InForce(id) / Contested(set) / None /
+  Pinned(id) / Undecided(id). Persist implements `RouteRow`: id, signer,
+  voices, of, kind (Route / Supersedes(target) / Withdraws(target) / Other),
+  names, expired, concludes. `pinned` is the binding the bundle in force
+  cites.
+- A concluded roster change: `seat::roster_change(&seats, &room, &row)`
+  gives Option<RosterChange> (None = not held or not concluded).
+  `seat::room_removals(&seats, &room)` = the rows that are removals for the
+  mint test.
+- Epochs: persist implements `epoch::EpochGrant` (id, community, minter =
+  the minting device's key, epoch). `epoch::next_epoch`, `epoch::seal_under`
+  (Ok(Some(mint)) seal under it; Ok(None) mint first; Err(id) fetch that
+  row), `epoch::current`, `epoch::mints`, `epoch::mint_covers`.
+- Room keys: both fail-open items are in 0.5.2. An add for an evicted room
+  key, or under an agent's voice, concludes nothing. Present plainly.
+
+Limits that stay (Kernel's changelog): "retracted" for every family; the
+consent lane's named peer by key; a further room key's own withdrawal; a
+revoked device where the member's roster rows are not presented.
