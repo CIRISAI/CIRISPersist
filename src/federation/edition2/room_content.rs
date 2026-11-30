@@ -15,7 +15,7 @@
 //!
 //! **What the list says.** A row is room content when BOTH hold:
 //! - its family is content by leaf:
-//!   - `chat:*` at leaf `message` or `reaction` only (every other chat
+//!   - `chat:*` at leaf `message`, `reaction` or `call` only (call: ruled 2026-11-29) (every other chat
 //!     leaf, `call`, `key_package`, `welcome`, `commit`, `delivery_ack` and
 //!     any future one, is not);
 //!   - `file:{version}`, `collection:{kind}`, `audio:*`, `image:*`,
@@ -43,7 +43,11 @@ pub enum Leaves {
 /// REPLACED** by the family table's `room_content` column at the CC tag that
 /// carries it: `(registry prefix, leaves)`.
 pub const ROOM_CONTENT: &[(&str, Leaves)] = &[
-    ("chat:*", Leaves::Only(&["message", "reaction"])),
+    // The Constitution RULED (2026-11-29; relayed by Server and Kernel,
+    // FSD/v62_release/KERNEL_ANSWERS_SEAT.md section 20) that the call leaf
+    // `chat:call:v1` is room content, as a message is. The Constitution's
+    // table cell is corrected after the wave; until then this list says it.
+    ("chat:*", Leaves::Only(&["message", "reaction", "call"])),
     ("file:{version}", Leaves::Every),
     ("collection:{kind}", Leaves::Every),
     ("audio:*", Leaves::Every),
@@ -102,7 +106,7 @@ pub fn is_content_family(family_id: &str, dimension: Option<&str>) -> bool {
 mod tests {
     //! **I6706 (v62.0.0, CONTENT-A3)** — the predicate is the Constitution's
     //! list. The witness covers:
-    //! - chat `message` and `reaction` in a room are content, and every other
+    //! - chat `message`, `reaction` and `call` in a room are content, and every other
     //!   chat leaf is not;
     //! - every listed family is content at a room or family placement, and
     //!   none is at `self` or `federation`;
@@ -117,7 +121,7 @@ mod tests {
     #[test]
     fn i6706_room_content_is_the_constitutions_list() {
         let chat = family_id("chat:*");
-        for leaf in ["message", "reaction"] {
+        for leaf in ["message", "reaction", "call"] {
             let d = format!("chat:{leaf}:v1");
             for scope in ["community", "affiliations", "family"] {
                 assert!(
@@ -132,14 +136,7 @@ mod tests {
                 );
             }
         }
-        for leaf in [
-            "call",
-            "key_package",
-            "welcome",
-            "commit",
-            "delivery_ack",
-            "future",
-        ] {
+        for leaf in ["key_package", "welcome", "commit", "delivery_ack", "future"] {
             assert!(
                 !is_room_content(&chat, Some(&format!("chat:{leaf}:v1")), "community"),
                 "I6706 chat {leaf} is not content"

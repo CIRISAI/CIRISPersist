@@ -21,6 +21,7 @@
 //! memory only, keyed by the presented row ids.
 
 pub mod admit;
+pub mod produce;
 pub mod reads;
 pub mod route;
 pub mod rows;

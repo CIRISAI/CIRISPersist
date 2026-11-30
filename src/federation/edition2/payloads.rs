@@ -296,7 +296,12 @@ pub const LEGAL_BASES: &[&str] = &[
 
 /// The wrap algorithm a key grant carries: the v2 wire string, MANDATORY
 /// for every wrapped DEK (CC 3.3.2); v1 wraps none.
-const WRAP_ALGORITHMS: &[&str] = &[crate::federation::at_rest_cascade::WRAP_ALGORITHM_V2];
+// CDDL `family_payloads_v2.cddl` line 162 (`key-grant.wrap_algorithm`): the v2
+// string and the X-Wing string, spelled as the CDDL spells them.
+const WRAP_ALGORITHMS: &[&str] = &[
+    crate::federation::at_rest_cascade::WRAP_ALGORITHM_V2,
+    "xwing_hpke_aes256_gcm_hkdf_sha256",
+];
 
 /// Every family this module maps, in document order.
 pub const FAMILIES: &[FamilyPayload] = &[
@@ -319,6 +324,10 @@ pub const FAMILIES: &[FamilyPayload] = &[
             m("cohort_subkind", Ty::Tstr, O, "a community's discriminator (CC 3.2; earlier: policy_blob.cohort_subkind)"),
             m("cohort_subkind_payload", Ty::Map, O, "a community's Option<SubkindPayload> (CC 3.2)"),
             m("membership", Ty::Tstr, O, "a community's founding row: \"private\" | \"public\" (CC 3.1.3.2; absent reads public)"),
+            // CDDL family_payloads_v2.cddl lines 26-29 (`group-roster`).
+            m("duty_holders", Ty::Map, O, "a duty name to the set of members who hold it at founding (first version of a community only)"),
+            m("transparency_services", Ty::IdentityRefs, O, "the transparency services the room names: a set of at least two identity references"),
+            m("receipt_quorum", Ty::Uint, O, "how many of the named services must register a head; with transparency_services only"),
             m("nonce", Ty::Bstr, O, "GID-prod: 32 fresh bytes, on the FIRST version only (the group id's derivation input; group_id::check_group_roster_founding)"),
         ],
         refs: &[
@@ -1015,7 +1024,17 @@ pub fn check_body_numbers(v: &Value) -> Result<(), Error> {
 /// Gains `also:under`, on deputy edges only, when the pinned
 /// CIRISConstitution tag's grammar names it (pre4; pre3 says `ack` | `cites`;
 /// FS-step3).
-pub const ALSO_ROLES: &[&str] = &["also:ack", "also:cites"];
+// `signed_object_v2.cddl` line 188: `also-role = "ack" / "cites" / "under" /
+// "stands_on" / "voice"`. The registry is admitted on every family; which
+// families may carry `under` is the door's (Verify's `edition2/mod.rs`), not
+// this list's.
+pub const ALSO_ROLES: &[&str] = &[
+    "also:ack",
+    "also:cites",
+    "also:under",
+    "also:stands_on",
+    "also:voice",
+];
 
 /// How a family's first parameter (its leaf, `dimension`'s second segment)
 /// bounds this module's table.
@@ -1723,6 +1742,81 @@ fn check_common(payload: &Value) -> Result<(), String> {
 }
 
 /// The rules of [`PROSE_RULES`] beyond the common ones.
+/// A set of identity references as the CDDL's `[+ identity-ref]` /
+/// `[2* identity-ref]` states it: each an identity reference, sorted by the
+/// bytes of its encoding, no duplicate, at least `min` of them.
+fn identity_ref_set(v: &Value, min: usize, what: &str) -> Result<usize, String> {
+    let a = v
+        .as_array()
+        .filter(|a| a.len() >= min)
+        .ok_or_else(|| format!("`{what}` is a set of at least {min} identity references"))?;
+    let mut last: Option<Vec<u8>> = None;
+    for x in a {
+        let ok = x
+            .as_text()
+            .is_some_and(ciris_verify_core::edition2::is_identity_ref);
+        if !ok {
+            return Err(format!(
+                "`{what}` holds a member that is no identity reference"
+            ));
+        }
+        let e = ciris_verify_core::cde::encode(x);
+        if last.as_ref().is_some_and(|l| *l >= e) {
+            return Err(format!("`{what}` is not sorted without duplicates"));
+        }
+        last = Some(e);
+    }
+    Ok(a.len())
+}
+
+/// `group:roster` members stated more tightly than the table's types
+/// (`family_payloads_v2.cddl`, rule `group-roster`):
+/// - line 26: `duty_holders` is `{ + tstr => [+ identity-ref] }`, "on the
+///   first version of a community only";
+/// - lines 28-29: `transparency_services` is `[2* identity-ref]` and
+///   `receipt_quorum` is `uint .ge 2`, exactly floor(n/2)+1 of the n named
+///   services, "and never without it": the two stand together or not at all.
+fn check_roster_duties_and_services(payload: &Value, version: Option<u64>) -> Result<(), String> {
+    if let Some(d) = payload.get_text("duty_holders") {
+        let community =
+            payload.get_text("group_kind").and_then(Value::as_text) == Some("community");
+        if !community || version != Some(1) {
+            return Err("`duty_holders` is on the first version of a community only".into());
+        }
+        let m = d
+            .as_map()
+            .filter(|m| !m.is_empty())
+            .ok_or("`duty_holders` names at least one duty")?;
+        for (k, who) in m {
+            if k.as_text().is_none() {
+                return Err("`duty_holders` names a duty by text".into());
+            }
+            identity_ref_set(who, 1, "duty_holders")?;
+        }
+    }
+    let services = payload.get_text("transparency_services");
+    let quorum = payload.get_text("receipt_quorum");
+    match (services, quorum) {
+        (None, None) => {}
+        (Some(s), Some(q)) => {
+            let n = identity_ref_set(s, 2, "transparency_services")?;
+            let q = q.as_u64().ok_or("`receipt_quorum` is a uint")?;
+            let want = u64::try_from(n / 2 + 1).map_err(|_| "too many services")?;
+            if q < 2 || q != want {
+                return Err(format!(
+                    "`receipt_quorum` is exactly floor(n/2)+1 = {want} of the {n} named services, and at least 2"
+                ));
+            }
+        }
+        _ => {
+            return Err(
+                "`transparency_services` and `receipt_quorum` stand together or not at all".into(),
+            )
+        }
+    }
+    Ok(())
+}
+
 fn check_prose(family_id: &str, payload: &Value, names: &[Name]) -> Result<(), String> {
     match family_id {
         "group:roster" => {
@@ -1744,6 +1838,7 @@ fn check_prose(family_id: &str, payload: &Value, names: &[Name]) -> Result<(), S
                 }
                 _ => {}
             }
+            check_roster_duties_and_services(payload, version)?;
             // v62.0.0 (wave P1e; CC rc21, CC 3.2) — a geographic version
             // NAMES each new member's `location_proof:v1` row under
             // `refs.also.cites`. A founding version's members are all new,

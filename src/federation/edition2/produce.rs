@@ -149,8 +149,19 @@ pub fn check_refs(v: &Value) -> Result<(), &'static str> {
                     .ok_or("malformed:also")?;
                 for (role, set) in roles {
                     match role.as_text() {
+                        // `signed_object_v2.cddl` line 188: `also-role = "ack" /
+                        // "cites" / "under" / "stands_on" / "voice"`.
                         Some("ack" | "cites") => {
                             row_ref_set_ok(set, "malformed:also", "set_order:also")?;
+                        }
+                        // `signed_object_v2.cddl` lines 189-196 and Verify's
+                        // reader (`edition2/mod.rs` lines 694-721, CIRISVerify v23.8.1): each is a set of
+                        // EXACTLY ONE row reference.
+                        Some("under" | "stands_on" | "voice") => {
+                            row_ref_set_ok(set, "malformed:also", "set_order:also")?;
+                            if set.as_array().is_none_or(|a| a.len() != 1) {
+                                return Err("malformed:also");
+                            }
                         }
                         _ => return Err("unexpected:also"),
                     }
