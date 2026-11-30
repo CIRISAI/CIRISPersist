@@ -124,3 +124,26 @@ row, signed as the node, the caller stating the placement.
 - The family has a sole-evidence bar (CC 3.1.8.2, CC 3.4.8): nothing may act
   against a person on a detection row alone. Persist adds no fold over
   detection rows.
+
+## Every row of a private room names its signer's voice head (2026-11-30)
+
+The Constitution, citing CC 2.6.1.11 and CC 3.1.3.2: every row of a private
+room names the head of its signer's voice roster in `refs.also` under the
+role `voice`, a set of exactly one. A row of a private room that names no
+such head is refused (`room_row_voice_head_malformed`). Only two kinds of
+row do otherwise: a row of the voice's own key roster (the head is in
+`refs.head`) and a `key:record`.
+
+For persist's producers:
+
+- A `key_grant:epoch:v1` signed by a ROOM KEY carries `refs` =
+  { `also`: { `voice`: [the minter's voice head] } } and no other row. In an
+  identity room a key grant names nothing. The schema's key-grant rule lists
+  no `refs` but ends in the open extension, so the bytes are admitted today;
+  the table row is owed by the Constitution.
+- A `membership:resignation` signed by the leaver's room key carries
+  `refs.also.voice` = the leaver's voice head, no head of the room and no
+  target. Its members: `dimension`, `group_kind`, `group`, `member` (the
+  leaver's voice, equal to `sub`), `asserted_at`, and `refs` as above in a
+  private room, absent in a public one. The pin has no payload table for a
+  resignation; it is owed by the Constitution.
