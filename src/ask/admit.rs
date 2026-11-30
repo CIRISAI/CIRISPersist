@@ -46,15 +46,15 @@ use crate::federation::edition2::door::{
     self, fault_label, invalid_label, refuse_edition_one, require_statement_form, AdmittedRow,
 };
 use crate::federation::edition2::emit::family_of_statement;
-use crate::federation::edition2::ingest::statement_kid;
-use crate::federation::edition2::liveness::recorded_kid;
+use crate::federation::edition2::ingest::{statement_kid, StatementOutcome};
 use crate::federation::edition2::liveness::statement_parts;
+use crate::federation::edition2::liveness::{recorded_kid, KEY_REVOCATION_FAMILY};
 use crate::federation::edition2::names::{names_of, Name, RowId};
 use crate::federation::edition2::occurrence::OCCURRENCE_FAMILY;
 use crate::federation::edition2::receipts::statement_id_of;
 use crate::federation::edition2::{token, typed};
 use crate::federation::namespace::registry::family_stem;
-use crate::federation::{Error, FederationDirectory};
+use crate::federation::{operational, Error, FederationDirectory};
 
 /// Which `identity:occurrence` rows count NOW, supplied by the caller: the
 /// door never decides it. `is_concluded(row)` means "the kernel reads this
@@ -72,17 +72,21 @@ use crate::federation::{Error, FederationDirectory};
 /// admission or a [`recheck`] reads the new answer (and a statement that
 /// speaks as the person through that occurrence is then Held,
 /// `key_not_yet_of_iss`).
-pub trait ConcludedOccurrences {
-    /// Is the occurrence row `occurrence_row_id` concluded?
-    fn is_concluded(&self, occurrence_row_id: &RowId) -> bool;
+#[async_trait::async_trait]
+pub trait ConcludedOccurrences: Sync {
+    /// Is the occurrence row `occurrence_row_id` concluded? Asked only for
+    /// rows whose inclusion could change a not-Kept answer: a statement that
+    /// verifies without any occurrence costs no question.
+    async fn is_concluded(&self, occurrence_row_id: &RowId) -> bool;
 }
 
 /// No occurrence is concluded.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NothingConcluded;
 
+#[async_trait::async_trait]
 impl ConcludedOccurrences for NothingConcluded {
-    fn is_concluded(&self, _: &RowId) -> bool {
+    async fn is_concluded(&self, _: &RowId) -> bool {
         false
     }
 }
@@ -338,11 +342,47 @@ pub async fn admit<D>(
     statement: &[u8],
     offered_row_id: Option<&[u8; 32]>,
     concluded: &dyn ConcludedOccurrences,
+    now_ms: u64,
 ) -> Result<Admitted, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    judge(dir, statement, offered_row_id, concluded, true).await
+    judge(
+        dir,
+        statement,
+        offered_row_id,
+        concluded,
+        now_ms,
+        true,
+        Ask::Lazy,
+    )
+    .await
+}
+
+/// When the door asks the [`ConcludedOccurrences`] trait.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    /// Only when Verify, run without any occurrence, did not read Valid.
+    Lazy,
+    /// Always, for every occurrence found (the proof that Lazy changes nothing).
+    Always,
+}
+
+/// CC 2.6.7: refuse a statement whose `asserted_at` is more than the
+/// tolerance (300 s, [`operational::CLOCK_SKEW_TOLERANCE`]) ahead of `now_ms`.
+/// The clock is an input; the door never reads it.
+fn check_skew(statement: &[u8], now_ms: u64) -> Result<(), Error> {
+    use chrono::{DateTime, Utc};
+    let at = |ms: u64| {
+        i64::try_from(ms)
+            .ok()
+            .and_then(DateTime::<Utc>::from_timestamp_millis)
+    };
+    if let (Some(asserted), Some(now)) = (asserted_at_of(statement), at(now_ms)) {
+        let asserted = at(asserted).unwrap_or(DateTime::<Utc>::MAX_UTC);
+        operational::check_skew_bound(asserted, now)?;
+    }
+    Ok(())
 }
 
 /// The whole door; `store` false is the read-only form ([`recheck`], the
@@ -352,7 +392,9 @@ async fn judge<D>(
     statement: &[u8],
     offered_row_id: Option<&[u8; 32]>,
     concluded: &dyn ConcludedOccurrences,
+    now_ms: u64,
     store: bool,
+    ask: Ask,
 ) -> Result<Admitted, Error>
 where
     D: FederationDirectory + ?Sized,
@@ -365,6 +407,7 @@ where
         });
     }
     one_row_checks(statement)?;
+    check_skew(statement, now_ms)?;
     let (statement_id, row_id) = ids_of(statement)?;
     if let Some(offered) = offered_row_id {
         if *offered != row_id.0 {
@@ -385,7 +428,8 @@ where
     // involves, and NO revocation: a revocation is never an admission
     // refusal. A key record is its own key source, so the statement itself
     // is inserted when it is one.
-    let (keys, truncated) = key_directory(dir, statement, concluded).await?;
+    let gathered = gather_keys(dir, statement).await?;
+    let truncated = gathered.truncated;
 
     let mut ctx = door_context(dir, statement).await?;
     // As `door::door_context`: `act` from the author column.
@@ -399,61 +443,86 @@ where
         });
     }
 
+    // Verify WITHOUT occurrences first; ask the trait only when that did not
+    // read Valid (an occurrence only ever makes a key belong, so a Valid
+    // answer cannot change), then read again with the concluded ones.
+    let read = |include: &BTreeSet<RowId>| {
+        verify_row_in_family_with(
+            statement,
+            &gathered.directory(include),
+            &VendoredFamilyModel,
+            &ctx,
+        )
+    };
+    let mut verdict = read(&BTreeSet::new());
+    if (ask == Ask::Always || !matches!(verdict, FamilyVerdict::Valid { .. }))
+        && !gathered.occurrences.is_empty()
+    {
+        let mut include = BTreeSet::new();
+        for (row, _) in &gathered.occurrences {
+            if concluded.is_concluded(row).await {
+                include.insert(*row);
+            }
+        }
+        if !include.is_empty() {
+            verdict = read(&include);
+        }
+    }
+
     let mut undetermined = false;
     let mut not_of_iss = false;
-    let (role, waits) =
-        match verify_row_in_family_with(statement, &keys, &VendoredFamilyModel, &ctx) {
-            FamilyVerdict::Valid { row, role } => {
-                if row.row_id != row_id.0 || row.statement_id != statement_id {
-                    return Err(refuse(
-                        token::ROW_ID_MISMATCH,
-                        "the reader's ids are not the ids computed over the bytes received",
-                    ));
-                }
-                (role, None)
-            }
-            FamilyVerdict::Waiting(missing) => (None, Some(missing)),
-            // Held, never refused (Constitution, 2026-11-29; see
-            // `Admitted::Held::key_not_yet_of_iss`).
-            FamilyVerdict::Invalid(Invalid::KidNotOfIss) => {
-                not_of_iss = true;
-                (None, None)
-            }
-            FamilyVerdict::Invalid(Invalid::ValidUntilNotAfterAssertedAt) => {
+    let (role, waits) = match verdict {
+        FamilyVerdict::Valid { row, role } => {
+            if row.row_id != row_id.0 || row.statement_id != statement_id {
                 return Err(refuse(
-                    crate::federation::malformed_row::VALID_UNTIL_NOT_AFTER_ASSERTED_AT,
-                    "valid_until is not after asserted_at: the window [asserted_at, valid_until) \
+                    token::ROW_ID_MISMATCH,
+                    "the reader's ids are not the ids computed over the bytes received",
+                ));
+            }
+            (role, None)
+        }
+        FamilyVerdict::Waiting(missing) => (None, Some(missing)),
+        // Held, never refused (Constitution, 2026-11-29; see
+        // `Admitted::Held::key_not_yet_of_iss`).
+        FamilyVerdict::Invalid(Invalid::KidNotOfIss) => {
+            not_of_iss = true;
+            (None, None)
+        }
+        FamilyVerdict::Invalid(Invalid::ValidUntilNotAfterAssertedAt) => {
+            return Err(refuse(
+                crate::federation::malformed_row::VALID_UNTIL_NOT_AFTER_ASSERTED_AT,
+                "valid_until is not after asserted_at: the window [asserted_at, valid_until) \
                  covers no instant (CC 2.6.1.8 step 4)",
-                ));
-            }
-            FamilyVerdict::Invalid(Invalid::BodyNumberUnrepresentable) => {
-                return Err(refuse(
-                    crate::federation::malformed_row::BODY_NUMBER_UNREPRESENTABLE,
-                    "a body number outside CBOR's integer range (CC 2.6.1.4)",
-                ));
-            }
-            FamilyVerdict::Invalid(Invalid::UnregisteredFamily) => {
-                let family = statement_parts(statement)
-                    .and_then(|(p, _)| {
-                        p.get_int(-70002)
-                            .and_then(Value::as_text)
-                            .map(str::to_owned)
-                    })
-                    .unwrap_or_default();
-                return Err(unregistered(&family));
-            }
-            FamilyVerdict::Invalid(i) => {
-                return Err(refuse(token::STATEMENT_INVALID, invalid_label(&i)));
-            }
-            // Cannot be decided yet: kept and held, never refused.
-            FamilyVerdict::FamilyInvalid(FamilyFault::AuthorshipUndetermined) => {
-                undetermined = true;
-                (None, None)
-            }
-            FamilyVerdict::FamilyInvalid(f) => {
-                return Err(refuse(token::FAMILY_INVALID, fault_label(&f)));
-            }
-        };
+            ));
+        }
+        FamilyVerdict::Invalid(Invalid::BodyNumberUnrepresentable) => {
+            return Err(refuse(
+                crate::federation::malformed_row::BODY_NUMBER_UNREPRESENTABLE,
+                "a body number outside CBOR's integer range (CC 2.6.1.4)",
+            ));
+        }
+        FamilyVerdict::Invalid(Invalid::UnregisteredFamily) => {
+            let family = statement_parts(statement)
+                .and_then(|(p, _)| {
+                    p.get_int(-70002)
+                        .and_then(Value::as_text)
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
+            return Err(unregistered(&family));
+        }
+        FamilyVerdict::Invalid(i) => {
+            return Err(refuse(token::STATEMENT_INVALID, invalid_label(&i)));
+        }
+        // Cannot be decided yet: kept and held, never refused.
+        FamilyVerdict::FamilyInvalid(FamilyFault::AuthorshipUndetermined) => {
+            undetermined = true;
+            (None, None)
+        }
+        FamilyVerdict::FamilyInvalid(f) => {
+            return Err(refuse(token::FAMILY_INVALID, fault_label(&f)));
+        }
+    };
 
     // Store: the statement as received, this node's first-held instant and
     // admission position (the store's), and the names it carries.
@@ -700,17 +769,13 @@ impl RecordToInsert {
 /// toward the bound even though their sources are unverified.
 // DRY(lead): ask::rows
 // SLOW(lead): cache the directory per engine
-async fn key_directory<D>(
-    dir: &D,
-    statement: &[u8],
-    concluded: &dyn ConcludedOccurrences,
-) -> Result<(KeyRecordDirectory, bool), Error>
+async fn gather_keys<D>(dir: &D, statement: &[u8]) -> Result<Gathered, Error>
 where
     D: FederationDirectory + ?Sized,
 {
     let mut records: Vec<RecordToInsert> = Vec::new();
     let mut seen_rows: BTreeSet<Digest32> = BTreeSet::new();
-    let mut occurrences: Vec<Vec<u8>> = Vec::new();
+    let mut occurrences: Vec<(RowId, Vec<u8>)> = Vec::new();
     let mut queue: VecDeque<Digest32> = VecDeque::new();
     let mut add_record = |st: Vec<u8>, queue: &mut VecDeque<Digest32>| -> bool {
         let Some(r) = RecordToInsert::of(st) else {
@@ -791,9 +856,10 @@ where
             if let Some((_, p)) = statement_parts(&st) {
                 queue.extend(keys_named_by(&p));
             }
-            // Only a CONCLUDED occurrence proves belonging.
-            if RowId::of_statement(&st).is_some_and(|r| concluded.is_concluded(&r)) {
-                occurrences.push(st);
+            // Only a CONCLUDED occurrence proves belonging: it enters the
+            // directory only when the trait says so ([`Gathered::directory`]).
+            if let Some(r) = RowId::of_statement(&st) {
+                occurrences.push((r, st));
             }
         }
     }
@@ -814,7 +880,7 @@ where
     for r in records {
         by_key.entry(r.key).or_default().push(r);
     }
-    let mut kd = KeyRecordDirectory::new();
+    let mut ordered: Vec<RecordToInsert> = Vec::new();
     for (_, mut recs) in by_key {
         recs.sort_by_key(|a| (a.asserted_at, a.row_id));
         if let Some(at) = at {
@@ -827,14 +893,37 @@ where
                 recs = rest;
             }
         }
-        for r in recs {
-            kd.insert(r.statement);
+        ordered.extend(recs);
+    }
+    Ok(Gathered {
+        records: ordered.into_iter().map(|r| r.statement).collect(),
+        occurrences,
+        truncated,
+    })
+}
+
+/// What the walk found: the key records in insert order, every occurrence
+/// statement (with its row id), and whether the bound dropped keys.
+struct Gathered {
+    records: Vec<Vec<u8>>,
+    occurrences: Vec<(RowId, Vec<u8>)>,
+    truncated: bool,
+}
+
+impl Gathered {
+    /// Verify's directory over every record and the occurrences in `include`.
+    fn directory(&self, include: &BTreeSet<RowId>) -> KeyRecordDirectory {
+        let mut kd = KeyRecordDirectory::new();
+        for r in &self.records {
+            kd.insert(r.clone());
         }
+        for (row, st) in &self.occurrences {
+            if include.contains(row) {
+                kd.insert_occurrence(st.clone());
+            }
+        }
+        kd
     }
-    for st in occurrences {
-        kd.insert_occurrence(st);
-    }
-    Ok((kd, truncated))
 }
 
 /// The names that no held statement or object carries as its row id,
@@ -947,6 +1036,7 @@ pub async fn recheck<D>(
     dir: &D,
     statement_id: &[u8; 32],
     concluded: &dyn ConcludedOccurrences,
+    now_ms: u64,
 ) -> Result<Admitted, Error>
 where
     D: FederationDirectory + ?Sized,
@@ -957,7 +1047,32 @@ where
             "recheck: statement not held",
         ));
     };
-    judge(dir, &bytes, None, concluded, false).await
+    judge(dir, &bytes, None, concluded, now_ms, false, Ask::Lazy).await
+}
+
+/// [`recheck`] asking the trait about every occurrence found, even when
+/// Verify reads Valid without any: the reference the lazy form is proven
+/// against (tests only).
+///
+/// # Errors
+/// As [`recheck`].
+#[doc(hidden)]
+pub async fn recheck_asking_always<D>(
+    dir: &D,
+    statement_id: &[u8; 32],
+    concluded: &dyn ConcludedOccurrences,
+    now_ms: u64,
+) -> Result<Admitted, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(bytes) = dir.edition2_statement(statement_id).await? else {
+        return Err(refuse(
+            token::STATEMENT_INVALID,
+            "recheck: statement not held",
+        ));
+    };
+    judge(dir, &bytes, None, concluded, now_ms, false, Ask::Always).await
 }
 
 /// **The held statements of an identity**: the statement ids of stored row
@@ -972,6 +1087,7 @@ pub async fn held_for_identity<D>(
     dir: &D,
     iss: &str,
     concluded: &dyn ConcludedOccurrences,
+    now_ms: u64,
 ) -> Result<Vec<Digest32>, Error>
 where
     D: FederationDirectory + ?Sized,
@@ -993,7 +1109,7 @@ where
                 continue;
             }
             if let Ok(Admitted::Held { statement_id, .. }) =
-                judge(dir, &st.bytes, None, concluded, false).await
+                judge(dir, &st.bytes, None, concluded, now_ms, false, Ask::Lazy).await
             {
                 out.push(statement_id);
             }
@@ -1026,4 +1142,44 @@ pub fn payload_u64s(statement: &[u8]) -> (u64, Option<u64>) {
 #[must_use]
 pub fn recorded_key_of(statement: &[u8]) -> Option<Digest32> {
     recorded_kid(statement)
+}
+
+/// **The door's answer as the existing [`StatementOutcome`]**, so no public
+/// signature changes in the switch: [`Admitted::Kept`] is `KeyPlane` when
+/// `family` is `key:record` or `key:revocation` (the old `Route::Key` test),
+/// else `Row`; [`Admitted::Held`] is `Pending`. Pure: nothing is read or
+/// written. Nothing calls it yet.
+///
+/// What the mapping LOSES:
+/// - the Held reason: `lacks`, `waits_on_key`, `undetermined_authorship`,
+///   `key_not_yet_of_iss`, `key_walk_truncated` (a caller that turned
+///   `Pending` into a "held, not landed" error by reading the old fold's
+///   reason would print `count_short`);
+/// - `Voice`: a further statement of a row already held is a `Row` here, so
+///   a caller that treats `Voice` as "kept, not landed" reads it as landed;
+/// - the difference between a waiting statement (it used to be the retryable
+///   `Err(federation_attester_key_unknown)`, not kept, cursor held) and a
+///   count-short row: both are `Pending`, kept, and the cursor advances;
+/// - the statement id (`StatementOutcome` carries only the row id).
+#[must_use]
+pub fn statement_outcome(admitted: &Admitted, family: &str) -> StatementOutcome {
+    match admitted {
+        Admitted::Kept { row_id, new, .. } => {
+            if family == KEY_RECORD_FAMILY || family == KEY_REVOCATION_FAMILY {
+                StatementOutcome::KeyPlane {
+                    row_id: *row_id,
+                    new: *new,
+                }
+            } else {
+                StatementOutcome::Row {
+                    row_id: *row_id,
+                    new: *new,
+                }
+            }
+        }
+        Admitted::Held { row_id, new, .. } => StatementOutcome::Pending {
+            row_id: *row_id,
+            new: *new,
+        },
+    }
 }

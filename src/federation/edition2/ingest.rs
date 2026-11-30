@@ -899,8 +899,14 @@ pub async fn apply_replicated_statement<F>(
 where
     F: FederationDirectory + ?Sized,
 {
-    // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: apply_replicated_statement re-sourced on ask::*")
+    // v62: the replicated door is the statement door (`ask::admit`).
+    apply_replicated_statement_with_origin(
+        dir,
+        bytes,
+        offered_id,
+        crate::federation::replication::admission::WriteOrigin::Wire,
+    )
+    .await
 }
 
 /// v62.0.0 (LF-fix1; CIRISPersist#916, `FSD/SECOND_DEVICE.md` §3) — **the
@@ -985,4 +991,103 @@ where
         Box::pin(super::accord_rescan::note_skip(dir, feed)).await?;
     }
     Ok(out)
+}
+
+/// v62.0.0 — **the statement door.** One statement through `ask::admit`
+/// (Verify judges it; persist stores the bytes and indexes the names).
+///
+/// # Errors
+/// The door's refusals; storage failures.
+pub async fn put_statement<F>(
+    dir: &F,
+    bytes: &[u8],
+    offered_id: Option<&Digest32>,
+    tier: &str,
+) -> Result<StatementOutcome, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    put_statement_with_origin(
+        dir,
+        bytes,
+        offered_id,
+        tier,
+        crate::federation::replication::admission::WriteOrigin::Wire,
+    )
+    .await
+}
+
+/// v62.0.0 (JSON-cut slice B) — [`put_statement`] with the mapped row's
+/// write origin: `Authored` for a statement THIS node produced and signed
+/// in-process (`edition2::emit`), so its own producers are metered as local
+/// authorship (CIRISPersist#804), never as a stranger's wire write.
+///
+/// # Errors
+/// As [`put_statement`].
+pub async fn put_statement_with_origin<F>(
+    dir: &F,
+    bytes: &[u8],
+    offered_id: Option<&Digest32>,
+    tier: &str,
+    origin: crate::federation::replication::admission::WriteOrigin,
+) -> Result<StatementOutcome, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    // v62 switch: the statement door is `ask::admit` (Verify judges one
+    // statement; persist's own one-row checks; store the bytes, index the
+    // names). No fold, plane door, projection or descent runs after it. The
+    // clock is read ONCE here and handed to the door. `tier` and `origin`
+    // are unused until the next step removes them.
+    let _ = (tier, origin);
+    let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+    // A device's add counts only when the kernel concludes it
+    // (`ask::seats::occurrence_concluded`); any error reads "not concluded".
+    let concluded = crate::ask::concluded::SeatsConcluded::new(dir.as_dyn_directory());
+    let admitted = crate::ask::admit::admit(dir, bytes, offered_id, &concluded, now_ms).await?;
+    let family = super::emit::family_of_statement(bytes)
+        .map(|(f, _)| f)
+        .unwrap_or_default();
+    Ok(crate::ask::admit::statement_outcome(&admitted, &family))
+}
+
+/// v62.0.0 — the replicated statement door with a stated write origin.
+///
+/// # Errors
+/// As [`put_statement`].
+pub async fn apply_replicated_statement_with_origin<F>(
+    dir: &F,
+    bytes: &[u8],
+    offered_id: &Digest32,
+    origin: crate::federation::replication::admission::WriteOrigin,
+) -> Result<ReplicatedStatementOutcome, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    use crate::federation::attestation_apply::AttestationRefusalReason;
+    // v62 switch: dropped here: the accord-root pre-check
+    // (`accord_rescan::accord_root_not_held`, refusal `AccordRootNotHeld`) and
+    // the owner-binding re-wrap after a received delegation
+    // (`rewrap_for_a_received_owner_binding`, #916): both read derived tables.
+    match put_statement_with_origin(dir, bytes, Some(offered_id), INGEST_TIER, origin).await {
+        Ok(out) => {
+            let new = match &out {
+                StatementOutcome::KeyPlane { new, .. }
+                | StatementOutcome::Voice { new, .. }
+                | StatementOutcome::Row { new, .. }
+                | StatementOutcome::Pending { new, .. } => *new,
+            };
+            Ok(if new {
+                ReplicatedStatementOutcome::Admitted(out)
+            } else {
+                ReplicatedStatementOutcome::Unchanged(out)
+            })
+        }
+        Err(Error::Conflict(_) | Error::KeyRecordConflict { .. }) => {
+            Ok(ReplicatedStatementOutcome::Refused {
+                reason: AttestationRefusalReason::StoreConflict,
+            })
+        }
+        Err(e) => Err(e),
+    }
 }

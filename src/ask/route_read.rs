@@ -34,21 +34,14 @@
 //!   fail-closed reading.
 
 use crate::ask::reads::{self, KeyState, NodesAt, ReadError, RouteAnswer, RouteContext};
+use crate::ask::root;
 use crate::ask::rows::{self, Loaded, RowSet};
-use crate::federation::edition2::names::{names_of, RowId};
+use crate::federation::edition2::names::RowId;
 use crate::federation::edition2::occurrence::OCCURRENCE_FAMILY;
-use crate::federation::edition2::store::HeldObject;
 use crate::federation::FederationDirectory;
 use crate::present::k5;
 use crate::present::keys::{derive, KeyCtx};
-use crate::present::root::{
-    revocation_of, root_of, BundleCtx, HolderRevocations, NamedBundle, PBundle, RevocationCtx,
-    BUNDLE_TYP,
-};
-use crate::present::route::PRoute;
-use crate::present::{Id, Key, PRow};
-use ciris_verify_core::cde::{self, Value};
-use ciris_verify_core::edition2::{object_id, statement_id, Digest32};
+use crate::present::{Key, PRow};
 use ciris_verify_core::namespace_match::family_id;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -130,7 +123,7 @@ fn undecided_row(what: impl Into<String>, row: RowId) -> RouteReadError {
 /// acknowledged). The HOST/STORE supplies it; this file reads no
 /// acknowledgement edge. With one bundle held, `None` reads the lineage's
 /// first bundle; with several held, `None` is [`RouteReadError::Undecided`].
-pub type ReaderAcks = k5::root::Reader<Id, Key>;
+pub use crate::ask::root::ReaderAcks;
 
 fn not_presentable(row: Option<RowId>, why: impl Into<String>) -> RouteReadError {
     RouteReadError::Present {
@@ -246,130 +239,25 @@ where
 
 // ---- B: the pinned binding --------------------------------------------------
 
-/// One held bundle voice as the store record, with its decoded payload.
-pub(crate) fn held_object(bytes: &[u8]) -> Result<(HeldObject, Value), RouteReadError> {
-    let bad = |why: &str| not_presentable(None, format!("a held bundle voice: {why}"));
-    let Value::Tag(18, inner) = cde::decode(bytes).map_err(|_| bad("not cbor"))? else {
-        return Err(bad("not a COSE_Sign1"));
-    };
-    let parts = inner.as_array().ok_or_else(|| bad("not an array"))?;
-    if parts.len() != 4 {
-        return Err(bad("not four parts"));
-    }
-    let protected_raw = parts[0].as_bytes().ok_or_else(|| bad("protected"))?;
-    let payload_raw = parts[2].as_bytes().ok_or_else(|| bad("payload"))?;
-    let protected = cde::decode(protected_raw).map_err(|_| bad("protected cbor"))?;
-    let payload = cde::decode(payload_raw).map_err(|_| bad("payload cbor"))?;
-    let kid = protected
-        .get_int(4)
-        .and_then(Value::as_bytes)
-        .and_then(|b| <[u8; 32]>::try_from(b).ok())
-        .ok_or_else(|| bad("kid"))?;
-    let iss = protected
-        .get_int(15)
-        .and_then(|c| c.get_int(1))
-        .and_then(Value::as_text)
-        .ok_or_else(|| bad("iss"))?
-        .to_owned();
-    let author = payload.get_text("author").and_then(Value::as_text);
-    let oid: Digest32 = object_id(BUNDLE_TYP, author, payload_raw);
-    Ok((
-        HeldObject {
-            object_id: RowId(oid),
-            statement_id: statement_id(protected_raw, payload_raw),
-            typ: BUNDLE_TYP.to_owned(),
-            kid,
-            iss,
-            bytes: bytes.to_vec(),
-        },
-        payload,
-    ))
-}
-
-/// Every held own-revocation of a seated holder key of the held bundles,
-/// presented (`revocation_of`), for EVERY root call (KERNEL_ANSWERS_SEAT
-/// sections 16 and 17). A held revocation row that is not yet presentable is
-/// waited on; one that does not state the holder's own revocation is
-/// `revocation_of`'s `None`.
-async fn holder_revocations<D>(
-    dir: &D,
-    bundles: &[PBundle],
-    asserted_ms: &BTreeMap<Id, i64>,
-) -> Result<HolderRevocations, RouteReadError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    use k5::root::RootBundle;
-    let holders: BTreeSet<Key> = bundles
-        .iter()
-        .flat_map(|b| b.holders().iter().cloned())
-        .collect();
-    let rev = family_id("key:revocation");
-    let scan = rows::Scan::of(dir).await?;
-    let ids: Vec<RowId> = scan
-        .rows
-        .iter()
-        .filter(|(_, r)| r.family == rev && holders.contains(&r.sub))
-        .map(|(i, _)| *i)
-        .collect();
-    let named: Vec<NamedBundle> = asserted_ms
-        .iter()
-        .map(|(id, ms)| NamedBundle {
-            id: *id,
-            asserted_at_ms: *ms,
-        })
-        .collect();
-    let ctx = RevocationCtx {
-        is_holder_key: true,
-        named_bundles: named,
-        newest_in_one_line: None,
-    };
-    let mut out = Vec::new();
-    let mut lacks = Vec::new();
-    for id in ids {
-        match rows::load_row(dir, &id).await? {
-            Loaded::Row(row) => {
-                if let Some(o) = revocation_of(&row, &ctx)
-                    .map_err(|e| not_presentable(Some(id), format!("{e:?}")))?
-                {
-                    out.push(o.revocation);
-                }
-            }
-            Loaded::Absent | Loaded::NotPresentable { .. } => lacks.push(id),
-            Loaded::Object { .. } => {}
-        }
-    }
-    if !lacks.is_empty() {
-        return Err(RouteReadError::Waiting { lacks });
-    }
-    Ok(if out.is_empty() {
-        HolderRevocations::NoneHeld
-    } else {
-        HolderRevocations::Presented(out)
-    })
-}
-
 /// The binding row the bundle in force cites for `node_key`, where the node
 /// key is a pinned seat of that bundle (CC 2.6.1.11, 5.3.4); `Ok(None)` where
-/// no bundle is held or the key holds no seat in it.
+/// no bundle is valid or the key holds no seat in it.
 ///
-/// The bundle in force is the crate's reading (`Root::heads`, `counted`,
-/// `in_force`) of the held bundles with every held holder revocation
-/// presented. `reader` is the node's acknowledgements ([`ReaderAcks`], the
-/// crate's `root::Reader`), supplied by the host/store. With `None` and ONE
-/// bundle held, the reader is anchored at that bundle (as
-/// `tests/seed_genesis.rs`); with `None` and several held, the answer is
-/// `Undecided`. The seat's binding is the row the head bundle cites under
+/// The bundle in force is [`root::in_force`]: Verify says which bundles
+/// count, the crate's root lane (`Root::heads`, `counted`, `in_force`, every
+/// held holder revocation presented) says which is in force. `reader` is the
+/// node's acknowledgements ([`ReaderAcks`]), supplied by the host/store; with
+/// `None` and ONE valid bundle that bundle is read, with several the answer
+/// is `Undecided`. The seat's binding is the row the head bundle cites under
 /// `refs.also.cites` that carries a route of the node key; that it binds the
 /// key is `route::in_force`'s to say.
 ///
 /// # Errors
 /// [`RouteReadError::Waiting`] where a cited row or a holder revocation is
 /// not held or not presentable; [`RouteReadError::Undecided`] where the root
-/// lane cannot be concluded with what is held (several bundles and no
-/// reader, several heads, a head that does not count, several cited routes of
-/// the seat); [`RouteReadError::Present`] where a held bundle does not
-/// present.
+/// lane cannot be concluded (several bundles and no reader, several heads, a
+/// head that does not count, several cited routes of the seat);
+/// [`RouteReadError::Present`] where a held bundle does not present.
 pub async fn pinned_binding_of<D>(
     dir: &D,
     node_key: &str,
@@ -378,119 +266,20 @@ pub async fn pinned_binding_of<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let voices = dir.edition2_objects(BUNDLE_TYP).await?;
-    if voices.is_empty() {
+    let r = root::in_force(dir, reader, None).await?;
+    if r.valid().is_empty() {
         return Ok(None);
     }
-    let mut by_object: BTreeMap<RowId, Vec<(HeldObject, Value)>> = BTreeMap::new();
-    for v in &voices {
-        let (h, payload) = held_object(v)?;
-        by_object.entry(h.object_id).or_default().push((h, payload));
-    }
-    let mut bundles: Vec<PBundle> = Vec::with_capacity(by_object.len());
-    let mut asserted_ms: BTreeMap<Id, i64> = BTreeMap::new();
-    for (oid, group) in &by_object {
-        let held: Vec<HeldObject> = group.iter().map(|(h, _)| h.clone()).collect();
-        let b = PBundle::from_object(&held, &BundleCtx::default())
-            .map_err(|e| not_presentable(Some(*oid), e.to_string()))?;
-        bundles.push(b);
-        let ms = group[0]
-            .1
-            .get_text("asserted_at")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| not_presentable(Some(*oid), "a bundle states no asserted_at"))?;
-        asserted_ms.insert(*oid, ms);
-    }
-    use k5::root::RootBundle;
-    let default_reader;
-    let rd: &ReaderAcks = match reader {
-        Some(r) => r,
-        None if by_object.len() > 1 => {
-            return Err(undecided("several bundles held and no reader supplied"));
-        }
-        None => {
-            let firsts: Vec<Id> = bundles
-                .iter()
-                .filter(|b| b.prev().is_empty())
-                .map(|b| *b.id())
-                .collect();
-            let [anchor] = firsts.as_slice() else {
-                return Err(undecided(if firsts.is_empty() {
-                    "no first bundle is held"
-                } else {
-                    "several first bundles are held"
-                }));
-            };
-            default_reader = ReaderAcks {
-                anchor: Some(*anchor),
-                thumbs: None,
-                acks: Vec::new(),
-                after: None,
-            };
-            &default_reader
-        }
-    };
-    let grants: Vec<crate::present::root::PGrant> = Vec::new();
-    let held_revocations = holder_revocations(dir, &bundles, &asserted_ms).await?;
-    let root = root_of(&bundles, &grants, &held_revocations);
-    let Some((_, seats)) = root.in_force(rd) else {
-        return Err(undecided(
-            "the reader is not anchored in the bundle lineage",
-        ));
-    };
-    if !seats.contains(node_key) {
+    let Some(seat) = r.seats.iter().find(|s| s.key == node_key) else {
         return Ok(None);
-    }
-    let heads = root
-        .heads(rd)
-        .ok_or_else(|| undecided("the reader is not anchored in the bundle lineage"))?;
-    let [head] = heads.as_slice() else {
+    };
+    if r.bundle.is_none() {
         return Err(undecided("the bundle in force is not one bundle"));
-    };
-    if let Err(why) = root.counted(head) {
-        return Err(undecided(format!(
-            "the bundle in force does not count: {why}"
-        )));
     }
-    let payload = by_object
-        .get(head)
-        .and_then(|g| g.first())
-        .map(|(_, p)| p)
-        .ok_or_else(|| undecided("the bundle in force is not held"))?;
-    let cites: Vec<RowId> = names_of(payload)
-        .map_err(|e| not_presentable(Some(*head), format!("{e:?}")))?
-        .into_iter()
-        .filter(|n| n.role == "also:cites")
-        .map(|n| n.row)
-        .collect();
-    let mut found: BTreeSet<RowId> = BTreeSet::new();
-    let mut lacks: Vec<RowId> = Vec::new();
-    for id in cites {
-        match rows::load_row(dir, &id).await? {
-            Loaded::Absent | Loaded::NotPresentable { .. } => lacks.push(id),
-            Loaded::Object { .. } => {}
-            Loaded::Row(row) => {
-                // The row's own route, read by the one recogniser; the
-                // instant and `concludes` do not enter what a route names.
-                let pr = PRoute::new(*row, 0, false)
-                    .map_err(|e| not_presentable(Some(id), format!("{e}")))?;
-                if pr.route().is_some_and(|r| r.node_key == node_key) {
-                    found.insert(id);
-                }
-            }
-        }
+    if !r.lacks.is_empty() {
+        return Err(RouteReadError::Waiting { lacks: r.lacks });
     }
-    if !lacks.is_empty() {
-        return Err(RouteReadError::Waiting { lacks });
-    }
-    let mut it = found.into_iter();
-    match (it.next(), it.next()) {
-        (None, _) => Ok(None),
-        (Some(one), None) => Ok(Some(one)),
-        (Some(_), Some(_)) => Err(undecided(
-            "the bundle in force cites several routes of the seat",
-        )),
-    }
+    Ok(seat.binding)
 }
 
 // ---- C: the route -----------------------------------------------------------
@@ -635,4 +424,16 @@ where
     let key_state = |k: &Key| states.get(k).copied().unwrap_or(KeyState::Revoked);
     let pinned = |k: &Key| pins.get(k).cloned().flatten();
     Ok(reads::node_at(dir, destination_hash, &key_state, &pinned, &ctx).await?)
+}
+
+impl From<root::RootError> for RouteReadError {
+    fn from(e: root::RootError) -> Self {
+        match e {
+            root::RootError::Directory(d) => RouteReadError::Read(ReadError::Directory(d)),
+            root::RootError::Gather(g) => RouteReadError::Gather(*g),
+            root::RootError::Present { id, why } => RouteReadError::Present { row: id, why },
+            root::RootError::Undecided { what, row } => RouteReadError::Undecided { what, row },
+            root::RootError::Waiting { lacks } => RouteReadError::Waiting { lacks },
+        }
+    }
 }

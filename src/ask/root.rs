@@ -1,0 +1,653 @@
+//! The genesis in force, rebuilt on the kernel: VERIFY decides each bundle's
+//! validity; the kernel's root lane decides which bundle is in force.
+//!
+//! [`in_force`] reads every held bundle object with ALL its held voices and
+//! asks Verify's reader ([`read_lineage`], the existing function, anchored as
+//! the door anchored it: a held first bundle by its own object id) which
+//! bundles count. It reads NO fold state (the old `held_voices` read
+//! `fold::why_held`). The valid bundles are presented through
+//! [`crate::present::root`], every held holder revocation is presented
+//! ([`holder_revocations`]), and the crate's `root::Root` answers the heads,
+//! holders and seats ([`k5::root::Root::heads`], `counted`, `in_force`).
+//!
+//! THE READER. A node's reader is its acknowledgements ([`ReaderAcks`], the
+//! crate's `root::Reader`), supplied by the host/store. With none supplied:
+//! ONE valid bundle is read with the reader anchored at it; SEVERAL valid
+//! bundles are [`RootError::Undecided`] (never the first as if in force).
+//!
+//! HALTS. A halt is in force only if a halt row is held:
+//! [`in_force_with_halts`] presents every held row of [`HALT_FAMILY`] to the
+//! root and asks `Root::halt_in_force` of each; [`in_force`] does not scan for
+//! them (the scan is a full read) and says [`Halts::NotRead`].
+//!
+//! THE OLD SHAPE. [`to_genesis_in_force`] gives the old
+//! [`GenesisInForce`] from the answer, with no read of `fold`. Field by field:
+//!
+//! - `held`, `valid`, `forks`, `statements`, `other_roots`: from Verify's
+//!   reader over the held voices (`genesis::in_force_of`), no kernel input.
+//!   `held` counts EVERY held bundle object, counted or not (the old read
+//!   counted only the concluded ones, from the fold): the held-not-counted
+//!   ones are [`RootInForce::held_not_counted`].
+//! - `head` and `common` (`tips`, `holders`, `seats`): from the kernel. The
+//!   tips are the crate's heads; `holders` and `seats` are the first tip's
+//!   placements (Verify's `PlacedHolder`/`PlacedSeat`, which carry the keys
+//!   and X-Wing keys the old readers use) kept where the crate's holders and
+//!   seats in force name them. Where the crate answers several heads `head` is
+//!   `None`, as on a fork.
+//! - Cannot be filled without the fold: none. What the readers lose: a held
+//!   bundle that is NOT counted no longer hides behind the fold's `why_held`;
+//!   it shows in `held` and nowhere else.
+
+use crate::ask::rows::{self, Loaded};
+use crate::federation::edition2::genesis::{
+    attestation_roots, baked_genesis_anchor, in_force_of, read_lineage, Anchor, GenesisInForce,
+    GenesisPlacement, LineageInput, LineageReading, RootChoice, TipsInCommon, GENESIS_BUNDLE_TYP,
+};
+use crate::federation::edition2::names::{names_of, RowId};
+use crate::federation::edition2::store::HeldObject;
+use crate::federation::FederationDirectory;
+use crate::present::k5;
+use crate::present::k5::root::RootBundle;
+use crate::present::root::{
+    revocation_of, root_of, BundleCtx, HolderRevocations, NamedBundle, PBundle, PGrant,
+    RevocationCtx, HALT_FAMILY,
+};
+use crate::present::route::PRoute;
+use crate::present::{Id, Key};
+use ciris_verify_core::cde::{self, Value};
+use ciris_verify_core::edition2::{object_id, statement_id, Digest32};
+use ciris_verify_core::namespace_match::family_id;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The node's acknowledgements: the crate's reader.
+pub type ReaderAcks = k5::root::Reader<Id, Key>;
+
+/// Why the genesis in force could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum RootError {
+    /// A directory read failed.
+    #[error("directory: {0}")]
+    Directory(Box<crate::federation::Error>),
+    /// A gathering read failed.
+    #[error("gathering rows: {0}")]
+    Gather(Box<rows::Error>),
+    /// A held bundle, voice or row does not present.
+    #[error("not presentable (id {id:?}): {why}")]
+    Present {
+        /// The id, where known.
+        id: Option<RowId>,
+        /// What did not read.
+        why: String,
+    },
+    /// The root lane cannot be concluded with what is held.
+    #[error("undecided: {what} (row {row:?})")]
+    Undecided {
+        /// What cannot be concluded.
+        what: String,
+        /// The row, where one is named.
+        row: Option<RowId>,
+    },
+    /// A row the read depends on is not held (or not yet presentable).
+    #[error("waiting on {lacks:?}")]
+    Waiting {
+        /// The rows waited on.
+        lacks: Vec<RowId>,
+    },
+}
+
+impl From<crate::federation::Error> for RootError {
+    fn from(e: crate::federation::Error) -> Self {
+        RootError::Directory(Box::new(e))
+    }
+}
+
+impl From<rows::Error> for RootError {
+    fn from(e: rows::Error) -> Self {
+        RootError::Gather(Box::new(e))
+    }
+}
+
+fn undecided(what: impl Into<String>) -> RootError {
+    RootError::Undecided {
+        what: what.into(),
+        row: None,
+    }
+}
+
+fn not_presentable(id: Option<RowId>, why: impl Into<String>) -> RootError {
+    RootError::Present {
+        id,
+        why: why.into(),
+    }
+}
+
+/// One seat of the bundle in force.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeatInForce {
+    /// The seat's key (identity reference).
+    pub key: Key,
+    /// The binding row the bundle in force cites for it (a cited row that
+    /// carries a route of the seat's key); `None` where it cites none.
+    pub binding: Option<RowId>,
+}
+
+/// Whether a halt is in force.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Halts {
+    /// Not asked ([`in_force`]); ask with [`in_force_with_halts`].
+    NotRead,
+    /// Every held halt row, and whether the crate says it halts (its signer
+    /// is a holder in force). Empty: no halt row is held.
+    Held(Vec<(RowId, bool)>),
+}
+
+/// The genesis in force.
+#[derive(Clone, Debug)]
+pub struct RootInForce {
+    /// The bundle in force (object id): the crate's one head. `None` with
+    /// nothing valid held, or where the crate answers several heads.
+    pub bundle: Option<RowId>,
+    /// The crate's heads, sorted.
+    pub heads: Vec<RowId>,
+    /// The lineage id (`present::root::lineage_id` of the family).
+    pub lineage: Option<Id>,
+    /// The accord's name (`family_key_id`).
+    pub family_key_id: Option<String>,
+    /// The holders in force (identity references).
+    pub holders: BTreeSet<Key>,
+    /// The seats in force, each with the binding the bundle cites.
+    pub seats: Vec<SeatInForce>,
+    /// Rows the head bundle cites that are not held.
+    pub lacks: Vec<RowId>,
+    /// Held bundle objects that do not count (Verify reads them not Valid).
+    pub held_not_counted: Vec<RowId>,
+    /// Whether a halt is in force.
+    pub halts: Halts,
+    /// Verify's reading in the old shape (`head` and `common` left to the
+    /// kernel: see [`to_genesis_in_force`]).
+    legacy: GenesisInForce,
+}
+
+impl RootInForce {
+    /// Verify's valid placements of this store's root family, in lineage
+    /// order.
+    #[must_use]
+    pub fn valid(&self) -> &[GenesisPlacement] {
+        &self.legacy.valid
+    }
+}
+
+/// One held bundle voice as the store record, with its decoded payload.
+///
+/// # Errors
+/// [`RootError::Present`] for a statement that is no bundle voice.
+pub(crate) fn held_object(bytes: &[u8]) -> Result<(HeldObject, Value), RootError> {
+    let bad = |why: &str| not_presentable(None, format!("a held bundle voice: {why}"));
+    let Value::Tag(18, inner) = cde::decode(bytes).map_err(|_| bad("not cbor"))? else {
+        return Err(bad("not a COSE_Sign1"));
+    };
+    let parts = inner.as_array().ok_or_else(|| bad("not an array"))?;
+    if parts.len() != 4 {
+        return Err(bad("not four parts"));
+    }
+    let protected_raw = parts[0].as_bytes().ok_or_else(|| bad("protected"))?;
+    let payload_raw = parts[2].as_bytes().ok_or_else(|| bad("payload"))?;
+    let protected = cde::decode(protected_raw).map_err(|_| bad("protected cbor"))?;
+    let payload = cde::decode(payload_raw).map_err(|_| bad("payload cbor"))?;
+    let kid = protected
+        .get_int(4)
+        .and_then(Value::as_bytes)
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+        .ok_or_else(|| bad("kid"))?;
+    let iss = protected
+        .get_int(15)
+        .and_then(|c| c.get_int(1))
+        .and_then(Value::as_text)
+        .ok_or_else(|| bad("iss"))?
+        .to_owned();
+    let author = payload.get_text("author").and_then(Value::as_text);
+    let oid: Digest32 = object_id(GENESIS_BUNDLE_TYP, author, payload_raw);
+    Ok((
+        HeldObject {
+            object_id: RowId(oid),
+            statement_id: statement_id(protected_raw, payload_raw),
+            typ: GENESIS_BUNDLE_TYP.to_owned(),
+            kid,
+            iss,
+            bytes: bytes.to_vec(),
+        },
+        payload,
+    ))
+}
+
+/// The family a Verify reading roots in: the Valid first bundles name at most
+/// one family (every Valid bundle is read), or only the PINNED anchor's.
+/// (`genesis::store_root_family`, which is private there.)
+fn root_choice(r: &LineageReading) -> RootChoice<'_> {
+    let firsts: Vec<&GenesisPlacement> = r
+        .objects
+        .iter()
+        .filter_map(|o| o.reading.verdict.placement())
+        .filter(|p| p.prev.is_none())
+        .collect();
+    let families: BTreeSet<&str> = firsts.iter().map(|p| p.family_key_id.as_str()).collect();
+    if families.len() < 2 {
+        return RootChoice::Every;
+    }
+    let Anchor::ObjectId(pinned) = baked_genesis_anchor() else {
+        return RootChoice::Unresolved;
+    };
+    match firsts.iter().find(|p| p.object_id == pinned) {
+        Some(p) => RootChoice::Family(p.family_key_id.as_str()),
+        None => RootChoice::Unresolved,
+    }
+}
+
+/// What Verify's reader says of every held bundle voice, with the held voices
+/// by object.
+struct Lineage {
+    legacy: GenesisInForce,
+    not_counted: Vec<RowId>,
+    voices: BTreeMap<RowId, Vec<(HeldObject, Value)>>,
+}
+
+async fn lineage<D>(dir: &D, anchor: Option<&Anchor>) -> Result<Lineage, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let held = dir.edition2_objects(GENESIS_BUNDLE_TYP).await?;
+    let mut voices: BTreeMap<RowId, Vec<(HeldObject, Value)>> = BTreeMap::new();
+    for v in &held {
+        let (h, payload) = held_object(v)?;
+        voices.entry(h.object_id).or_default().push((h, payload));
+    }
+    if held.is_empty() {
+        return Ok(Lineage {
+            legacy: GenesisInForce::default(),
+            not_counted: Vec::new(),
+            voices,
+        });
+    }
+    // The rows the bundles name: the held statements by row id (a key record
+    // is read as the key's OWN voice: a rotation record is one row with two).
+    let mut want: BTreeSet<RowId> = BTreeSet::new();
+    for g in voices.values() {
+        for n in names_of(&g[0].1)
+            .map_err(|e| not_presentable(Some(g[0].0.object_id), format!("{e:?}")))?
+        {
+            if n.role != "prev" {
+                want.insert(n.row);
+            }
+        }
+    }
+    let mut named: BTreeMap<Digest32, Vec<u8>> = BTreeMap::new();
+    for id in want {
+        let mut vs = dir.edition2_voices(&id).await?;
+        if vs.is_empty() {
+            continue;
+        }
+        let own = vs.iter().position(|v| {
+            crate::federation::edition2::ingest::is_key_record(v)
+                && crate::federation::edition2::liveness::recorded_kid(v).is_some_and(|k| {
+                    crate::federation::edition2::ingest::statement_kid(v) == Some(k)
+                })
+        });
+        named.insert(id.0, vs.swap_remove(own.unwrap_or(0)));
+    }
+    let roots = attestation_roots();
+    let reading = read_lineage(&LineageInput {
+        held: &held,
+        offered: &[],
+        rows: &named,
+        anchor,
+        attestation_roots: &roots,
+    });
+    let legacy = in_force_of(&reading, &named, root_choice(&reading));
+    let counted: BTreeSet<Digest32> = reading
+        .objects
+        .iter()
+        .filter(|o| o.reading.verdict.placement().is_some())
+        .map(|o| o.reading.object_id)
+        .collect();
+    let not_counted: Vec<RowId> = reading
+        .objects
+        .iter()
+        .filter(|o| o.held && !counted.contains(&o.reading.object_id))
+        .map(|o| RowId(o.reading.object_id))
+        .collect();
+    Ok(Lineage {
+        legacy,
+        not_counted,
+        voices,
+    })
+}
+
+/// The object ids of every held bundle Verify reads Valid on this node (the
+/// store's root family; the one in force and any superseded one): the bundles
+/// that COUNT. No kernel input.
+///
+/// # Errors
+/// [`RootError`].
+pub async fn counted_bundles<D>(dir: &D) -> Result<BTreeSet<RowId>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(lineage(dir, None)
+        .await?
+        .legacy
+        .valid
+        .iter()
+        .map(|p| RowId(p.object_id))
+        .collect())
+}
+
+/// Every held own-revocation of a seated holder key of `bundles`, presented
+/// (`revocation_of`), for EVERY root call (KERNEL_ANSWERS_SEAT sections 16 and
+/// 17). A held revocation row not yet presentable is waited on.
+pub(crate) async fn holder_revocations<D>(
+    dir: &D,
+    bundles: &[PBundle],
+    asserted_ms: &BTreeMap<Id, i64>,
+) -> Result<HolderRevocations, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let holders: BTreeSet<Key> = bundles
+        .iter()
+        .flat_map(|b| b.holders().iter().cloned())
+        .collect();
+    let rev = family_id("key:revocation");
+    let scan = rows::Scan::of(dir).await?;
+    let ids: Vec<RowId> = scan
+        .rows
+        .iter()
+        .filter(|(_, r)| r.family == rev && holders.contains(&r.sub))
+        .map(|(i, _)| *i)
+        .collect();
+    let ctx = RevocationCtx {
+        is_holder_key: true,
+        named_bundles: asserted_ms
+            .iter()
+            .map(|(id, ms)| NamedBundle {
+                id: *id,
+                asserted_at_ms: *ms,
+            })
+            .collect(),
+        newest_in_one_line: None,
+    };
+    let mut out = Vec::new();
+    let mut lacks = Vec::new();
+    for id in ids {
+        match rows::load_row(dir, &id).await? {
+            Loaded::Row(row) => {
+                if let Some(o) = revocation_of(&row, &ctx)
+                    .map_err(|e| not_presentable(Some(id), format!("{e:?}")))?
+                {
+                    out.push(o.revocation);
+                }
+            }
+            Loaded::Absent | Loaded::NotPresentable { .. } => lacks.push(id),
+            Loaded::Object { .. } => {}
+        }
+    }
+    if !lacks.is_empty() {
+        return Err(RootError::Waiting { lacks });
+    }
+    Ok(if out.is_empty() {
+        HolderRevocations::NoneHeld
+    } else {
+        HolderRevocations::Presented(out)
+    })
+}
+
+/// The reader for `valid` bundles: the node's acknowledgements, or, with none
+/// supplied and ONE valid bundle, a reader anchored at it.
+///
+/// # Errors
+/// [`RootError::Undecided`] with several valid bundles and no reader, or no
+/// single first bundle to anchor at.
+pub fn reader_for(valid: &[PBundle], reader: Option<&ReaderAcks>) -> Result<ReaderAcks, RootError> {
+    if let Some(r) = reader {
+        return Ok(r.clone());
+    }
+    match valid {
+        [] => Err(undecided("no bundle is valid")),
+        [one] => Ok(ReaderAcks {
+            anchor: Some(*one.id()),
+            thumbs: None,
+            acks: Vec::new(),
+            after: None,
+        }),
+        _ => Err(undecided("several bundles held and no reader supplied")),
+    }
+}
+
+/// The genesis in force on this node, as Verify reads the held voices and the
+/// kernel's root lane reads the valid bundles. No halt scan
+/// ([`Halts::NotRead`]).
+///
+/// `reader` is the node's acknowledgements (see the module doc); `anchor` is
+/// Verify's anchor for a first bundle not held (none: nothing new is rooted).
+///
+/// # Errors
+/// [`RootError`].
+pub async fn in_force<D>(
+    dir: &D,
+    reader: Option<&ReaderAcks>,
+    anchor: Option<&Anchor>,
+) -> Result<RootInForce, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    in_force_inner(dir, reader, anchor, false).await
+}
+
+/// [`in_force`] and the halts: every held row of [`HALT_FAMILY`] is presented
+/// and the crate says whether it halts. SLOW(lead): a full scan.
+///
+/// # Errors
+/// [`RootError`].
+pub async fn in_force_with_halts<D>(
+    dir: &D,
+    reader: Option<&ReaderAcks>,
+    anchor: Option<&Anchor>,
+) -> Result<RootInForce, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    in_force_inner(dir, reader, anchor, true).await
+}
+
+async fn in_force_inner<D>(
+    dir: &D,
+    reader: Option<&ReaderAcks>,
+    anchor: Option<&Anchor>,
+    with_halts: bool,
+) -> Result<RootInForce, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let l = lineage(dir, anchor).await?;
+    let mut out = RootInForce {
+        bundle: None,
+        heads: Vec::new(),
+        lineage: None,
+        family_key_id: None,
+        holders: BTreeSet::new(),
+        seats: Vec::new(),
+        lacks: Vec::new(),
+        held_not_counted: l.not_counted.clone(),
+        halts: if with_halts {
+            Halts::Held(Vec::new())
+        } else {
+            Halts::NotRead
+        },
+        legacy: l.legacy.clone(),
+    };
+    if l.legacy.valid.is_empty() {
+        return Ok(out);
+    }
+    // the valid bundles, presented
+    let mut bundles: Vec<PBundle> = Vec::with_capacity(l.legacy.valid.len());
+    let mut asserted_ms: BTreeMap<Id, i64> = BTreeMap::new();
+    for p in &l.legacy.valid {
+        let oid = RowId(p.object_id);
+        let group = l
+            .voices
+            .get(&oid)
+            .ok_or_else(|| not_presentable(Some(oid), "a valid bundle with no held voice"))?;
+        let held: Vec<HeldObject> = group.iter().map(|(h, _)| h.clone()).collect();
+        bundles.push(
+            PBundle::from_object(&held, &BundleCtx::default())
+                .map_err(|e| not_presentable(Some(oid), e.to_string()))?,
+        );
+        let ms = group[0]
+            .1
+            .get_text("asserted_at")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| not_presentable(Some(oid), "a bundle states no asserted_at"))?;
+        asserted_ms.insert(oid, ms);
+    }
+    let rd = reader_for(&bundles, reader)?;
+    let held_revocations = holder_revocations(dir, &bundles, &asserted_ms).await?;
+    // halts
+    let mut grants: Vec<PGrant> = Vec::new();
+    if with_halts {
+        let scan = rows::Scan::of(dir).await?;
+        for id in scan
+            .rows
+            .iter()
+            .filter(|(_, r)| r.family == HALT_FAMILY)
+            .map(|(i, _)| i)
+        {
+            match rows::load_row(dir, id).await? {
+                Loaded::Row(row) => grants.push(
+                    PGrant::halt(&row).map_err(|e| not_presentable(Some(*id), format!("{e:?}")))?,
+                ),
+                Loaded::Absent | Loaded::NotPresentable { .. } => {
+                    return Err(RootError::Waiting { lacks: vec![*id] })
+                }
+                Loaded::Object { .. } => {}
+            }
+        }
+    }
+    let root = root_of(&bundles, &grants, &held_revocations);
+    let Some((holders, seats)) = root.in_force(&rd) else {
+        return Err(undecided(
+            "the reader is not anchored in the bundle lineage",
+        ));
+    };
+    let mut heads = root
+        .heads(&rd)
+        .ok_or_else(|| undecided("the reader is not anchored in the bundle lineage"))?;
+    heads.sort();
+    for h in &heads {
+        if let Err(why) = root.counted(h) {
+            return Err(RootError::Undecided {
+                what: format!("the bundle in force does not count: {why}"),
+                row: Some(*h),
+            });
+        }
+    }
+    if with_halts {
+        let held: Vec<(RowId, bool)> = grants
+            .iter()
+            .map(|g| (g.row().id, root.halt_in_force(&g.row().id, &rd).is_ok()))
+            .collect();
+        out.halts = Halts::Held(held);
+    }
+    out.holders = holders;
+    out.heads = heads.clone();
+    if let [head] = heads.as_slice() {
+        out.bundle = Some(*head);
+        if let Some(b) = bundles.iter().find(|b| b.id() == head) {
+            out.lineage = Some(*b.family());
+        }
+        if let Some(p) = l.legacy.valid.iter().find(|p| RowId(p.object_id) == *head) {
+            out.family_key_id = Some(p.family_key_id.clone());
+        }
+        // each seat's binding: the head bundle's cited route of the seat key
+        let payload = &l.voices[head][0].1;
+        let cites: Vec<RowId> = names_of(payload)
+            .map_err(|e| not_presentable(Some(*head), format!("{e:?}")))?
+            .into_iter()
+            .filter(|n| n.role == "also:cites")
+            .map(|n| n.row)
+            .collect();
+        let mut routes: BTreeMap<Key, BTreeSet<RowId>> = BTreeMap::new();
+        for id in cites {
+            match rows::load_row(dir, &id).await? {
+                Loaded::Absent | Loaded::NotPresentable { .. } => out.lacks.push(id),
+                Loaded::Object { .. } => {}
+                Loaded::Row(row) => {
+                    let pr = PRoute::new(*row, 0, false)
+                        .map_err(|e| not_presentable(Some(id), e.to_string()))?;
+                    if let Some(r) = pr.route() {
+                        routes.entry(r.node_key.clone()).or_default().insert(id);
+                    }
+                }
+            }
+        }
+        for key in seats {
+            let binding = match routes
+                .get(&key)
+                .map(|s| s.iter().copied().collect::<Vec<_>>())
+            {
+                None => None,
+                Some(v) if v.len() == 1 => Some(v[0]),
+                Some(_) => {
+                    return Err(undecided(
+                        "the bundle in force cites several routes of one seat",
+                    ))
+                }
+            };
+            out.seats.push(SeatInForce { key, binding });
+        }
+    } else {
+        // several heads: the seats the crate answers, no single bundle to
+        // read a binding from
+        out.seats = seats
+            .into_iter()
+            .map(|key| SeatInForce { key, binding: None })
+            .collect();
+    }
+    Ok(out)
+}
+
+/// The old [`GenesisInForce`] from the answer. See the module doc for each
+/// field's source.
+#[must_use]
+pub fn to_genesis_in_force(r: &RootInForce) -> GenesisInForce {
+    let mut g = r.legacy.clone();
+    g.head = None;
+    g.common = None;
+    let tips: Vec<&GenesisPlacement> = r
+        .heads
+        .iter()
+        .filter_map(|h| g.valid.iter().find(|p| RowId(p.object_id) == *h))
+        .collect();
+    if let [one] = tips.as_slice() {
+        if g.forks.is_empty() {
+            g.head = Some((*one).clone());
+        }
+    }
+    if let Some(first) = tips.first() {
+        let seat_keys: BTreeSet<&Key> = r.seats.iter().map(|s| &s.key).collect();
+        g.common = Some(TipsInCommon {
+            tips: tips.iter().map(|p| p.object_id).collect(),
+            holders: first
+                .holders
+                .iter()
+                .filter(|h| r.holders.contains(&h.identity_ref))
+                .cloned()
+                .collect(),
+            seats: first
+                .seats
+                .iter()
+                .filter(|s| seat_keys.contains(&s.identity_ref))
+                .cloned()
+                .collect(),
+        });
+    }
+    g
+}

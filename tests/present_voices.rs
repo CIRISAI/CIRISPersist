@@ -4,15 +4,15 @@
 //! rows, presented through `derive`, concluded by the crate's own
 //! `seat::conclude` with `SeatCut` and the law of persist's vendored tables
 //! (`seat_law`), and the crate's `person_at` / `person_keys` must give the
-//! answers Kernel's own set states (`kernel_voices_b61ae2a.json`).
+//! answers Kernel's own set states (`kernel_voices_9f53537.json`).
 //!
 //! Pinned inputs (sha256):
 //! - voices_minted.json
-//!   e7748706b1b2ee77be3791a895a032c31f79033dc9093c8ceed050d72d90adf3
+//!   3c63fb1753f5c9fc2a9e78ef69d72c90b850201c2e35e1e886a14004c7286096
 //! - voices_minted_pool_0.json
-//!   fdfa7dc83e1770550ffb0cfd9eb5a8d322a555cf9d161a5dea7b1d21cbb54365
-//! - kernel_voices_b61ae2a.json
-//!   cb811dbbe1e98a0d1ccba18479a2139ad5a7559dca78c4dea1a49afe5053ac1d
+//!   2253de477b89d6e5914498755a9c53dc1580674be932d378c8ff5a5fe38d3c79
+//! - kernel_voices_9f53537.json
+//!   9f15b3c1705bb4ece0f76e7361444877f2a164459a287da0403d63985bd1bb42
 //!
 //! No check is written that refuses or drops a re-add of an ended room key, an
 //! add under an agent's one-key voice, or a further key's own withdrawal
@@ -233,6 +233,13 @@ fn world(case: &J, pools: &BTreeMap<String, String>, held_records: bool) -> Worl
                     }
                     .into(),
                 );
+            } else if r.family.starts_with("membership:") {
+                // A private-room resignation (section 30): a withdrawal of the
+                // member's own acceptance; for a founding voice, of the
+                // founding record: the room's roster the row names under
+                // `refs.head`. The member is the payload's `member`, the
+                // signer the kid.
+                ctx.resignation_target = r.refs.iter().find(|n| n.role == "head").map(|n| n.row);
             } else if r.family == "key:record" {
                 ctx.key_record_role = Some(if has_room(&r) {
                     // A room key's own first record is authored by that key;
@@ -268,15 +275,15 @@ fn the_five_voices_cases_through_the_crate() {
 fn five_voices(with_further_records: bool) {
     let minted = read(
         "voices_minted.json",
-        "e7748706b1b2ee77be3791a895a032c31f79033dc9093c8ceed050d72d90adf3",
+        "3c63fb1753f5c9fc2a9e78ef69d72c90b850201c2e35e1e886a14004c7286096",
     );
     let pool = read(
         "voices_minted_pool_0.json",
-        "fdfa7dc83e1770550ffb0cfd9eb5a8d322a555cf9d161a5dea7b1d21cbb54365",
+        "2253de477b89d6e5914498755a9c53dc1580674be932d378c8ff5a5fe38d3c79",
     );
     let kernel = read(
-        "kernel_voices_b61ae2a.json",
-        "cb811dbbe1e98a0d1ccba18479a2139ad5a7559dca78c4dea1a49afe5053ac1d",
+        "kernel_voices_9f53537.json",
+        "9f15b3c1705bb4ece0f76e7361444877f2a164459a287da0403d63985bd1bb42",
     );
     let pools: BTreeMap<String, String> = pool
         .as_object()
@@ -298,7 +305,7 @@ fn five_voices(with_further_records: bool) {
         let c = conclude(kept(&w.rows, |_| true), &law, &SeatCut, &|_| true, None);
         let key = |n: &str| w.key_ref[n].clone();
         for q in expect["questions"].as_array().expect("questions") {
-            let subject = key(q["subject"]["key"].as_str().expect("subject"));
+            let subject = q["subject"]["key"].as_str().map(key).unwrap_or_default();
             let f = q["fn"].as_str().expect("fn");
             match f {
                 "seat::person_at" => {
@@ -325,6 +332,18 @@ fn five_voices(with_further_records: bool) {
                         .collect();
                     assert_eq!(got, want, "{id}: person_keys({})", q["subject"]["key"]);
                 }
+                "seat::Seats::holders" => {
+                    let seats = Seats::new(&c, &law, &SeatCut, None);
+                    let obj = Obj::Row(w.by_label[q["subject"]["obj"]["label"].as_str().unwrap()]);
+                    let got = seats.holders(q["subject"]["scope"].as_str().unwrap(), &obj, None);
+                    let want: BTreeSet<String> = q["expected"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|n| key(n.as_str().unwrap()))
+                        .collect();
+                    assert_eq!(got, want, "{id}: holders");
+                }
                 other => panic!("{id}: a question this test does not ask: {other}"),
             }
             asked += 1;
@@ -332,18 +351,22 @@ fn five_voices(with_further_records: bool) {
     }
     assert_eq!(
         asked,
-        3 + 1 + 1 + 1 + 4,
-        "every question of the five cases was asked"
+        3 + 1 + 1 + 1 + 4 + 3 + 2,
+        "every question of the seven voices cases was asked"
     );
 }
 
-/// `seat.agent.seated_no_member` (minted seats set, from the crate's
-/// `tests/vectors/seats.json` at the 0.5.2 candidate): the agent AG's consent
-/// is its acceptance row `acc.ag`, which must state scope `agent` (the offer's)
-/// for AG to be seated; the crate's answer is the roster [AG, p1, p2], AG
-/// standing in `agent` and not in `member`.
-#[test]
-fn an_agents_acceptance_seats_it_in_scope_agent() {
+/// One case of the minted seats set (from the crate's `tests/vectors/seats.json`
+/// at the 0.5.2 candidate), its rows presented through `derive`, concluded by
+/// the crate, and EVERY question the case states asked of the crate with the
+/// case's own expected answer.
+///
+/// The caller's inputs (`SeatCtx`) are the ones a gatherer supplies: the
+/// agent's record is typed agent (`subject_is_agent`); a resignation's one
+/// target is the member's acceptance of the stay at `refs.head`, and for a
+/// founder the founding record (here the room's roster row `g`); a counted widening
+/// states no policy member: `derive` sets `cosigned_act` (section 32).
+fn run_seat_case(id: &str) {
     let minted = read(
         "seats_minted.json",
         "d38077437927eb4470fd91c58296a7bc1ae76a7f6bd7c489dc294173d0852c0d",
@@ -367,7 +390,7 @@ fn an_agents_acceptance_seats_it_in_scope_agent() {
         .as_array()
         .expect("cases")
         .iter()
-        .find(|c| c["id"] == "seat.agent.seated_no_member")
+        .find(|c| c["id"] == id)
         .expect("the case");
     let mut by_label: BTreeMap<String, RowId> = BTreeMap::new();
     let mut groups: Vec<(RowId, Vec<AdmittedRow>)> = Vec::new();
@@ -392,7 +415,19 @@ fn an_agents_acceptance_seats_it_in_scope_agent() {
     let g = by_label["g"];
     let gid = group_id_bytes(case["groups"]["g"].as_str().expect("group id")).expect("group id");
     let resolve = |x: &RowId| (*x == gid).then_some(g);
-    let agent = key("AG");
+    // The agents of the case: keys typed agent.
+    let agents: BTreeSet<String> = rows
+        .iter()
+        .filter(|r| r.family == "key:record")
+        .filter(|r| {
+            r.payload
+                .as_ref()
+                .and_then(|p| p.get_text("identity_type"))
+                .and_then(Value::as_array)
+                .is_some_and(|a| a.iter().any(|t| t.as_text() == Some("agent")))
+        })
+        .map(|r| r.sub.clone())
+        .collect();
     let presented: Vec<PRow> = rows
         .into_iter()
         .map(|mut r| {
@@ -401,33 +436,24 @@ fn an_agents_acceptance_seats_it_in_scope_agent() {
                 ..Default::default()
             };
             if r.family == "key:record" {
-                let types = r
-                    .payload
-                    .as_ref()
-                    .and_then(|p| p.get_text("identity_type"))
-                    .and_then(Value::as_array)
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(Value::as_text)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_else(Vec::<String>::new);
-                ctx.key_record_role = Some(if types.iter().any(|t| t == "user") {
-                    KeyRecordRole::GenesisFirst
-                } else {
+                ctx.key_record_role = Some(if agents.contains(&r.sub) {
                     KeyRecordRole::Registered
+                } else {
+                    KeyRecordRole::GenesisFirst
                 });
             }
-            // The agent's own held key record is typed agent: `subject_is_agent`
-            // for the rows the agent is the subject of.
             if r.family.starts_with("membership:") {
-                ctx.subject_is_agent = r.sub == agent;
-                // The widening states no policy member; the acts table lets it take
-                // `cosigned_act` or `community_invite` (choice `row`), and the
-                // crate's own agent rows state `community_invite`: supplied here
-                // as the caller's `seat::policy_for` would.
-                ctx.policy = Some("community_invite".into());
+                ctx.subject_is_agent = agents.contains(&r.sub) || agents.contains(&r.signer);
+                // No policy: `derive` sets `cosigned_act` for a counted
+                // widening (section 32).
+                if r.payload
+                    .as_ref()
+                    .and_then(|p| p.get_text("dimension"))
+                    .and_then(Value::as_text)
+                    .is_some_and(|d| d.starts_with("membership:resignation"))
+                {
+                    ctx.resignation_target = Some(g);
+                }
             }
             derive(&mut r, &ctx).expect("presentable");
             r
@@ -435,11 +461,61 @@ fn an_agents_acceptance_seats_it_in_scope_agent() {
         .collect();
     let law = seat_law(POLICY, ACTS).expect("law");
     let c = conclude(kept(&presented, |_| true), &law, &SeatCut, &|_| true, None);
-    assert!(c.concluded_id(&by_label["ag"]), "the widening concludes");
     let seats = Seats::new(&c, &law, &SeatCut, None);
-    let room = Obj::Row(g);
-    let want: BTreeSet<String> = ["AG", "p1", "p2"].iter().map(|n| key(n)).collect();
-    assert_eq!(seats.roster(&room), want, "roster over g");
-    assert!(seats.stands(&agent, "agent", &room, None));
-    assert!(!seats.stands(&agent, "member", &room, None));
+    let obj = |q: &J| Obj::Row(by_label[q["obj"]["label"].as_str().expect("obj label")]);
+    let names = |v: &J| -> BTreeSet<String> {
+        v.as_array()
+            .expect("list")
+            .iter()
+            .map(|n| key(n.as_str().expect("name")))
+            .collect()
+    };
+    for q in case["questions"].as_array().expect("questions") {
+        let f = q["fn"].as_str().expect("fn");
+        let sub = &q["subject"];
+        let what = format!("{id}: {f} {sub}");
+        match f {
+            "layers::conclude" => {
+                let at = by_label[sub["label"].as_str().expect("label")];
+                assert_eq!(
+                    c.concluded_id(&at),
+                    q["expected"].as_bool().unwrap(),
+                    "{what}"
+                );
+            }
+            "seat::Seats::holders" => {
+                let got = seats.holders(sub["scope"].as_str().unwrap(), &obj(sub), None);
+                assert_eq!(got, names(&q["expected"]), "{what}");
+            }
+            "seat::Seats::roster" => {
+                assert_eq!(seats.roster(&obj(sub)), names(&q["expected"]), "{what}");
+            }
+            "seat::Seats::stands" => {
+                let got = seats.stands(
+                    &key(sub["key"].as_str().unwrap()),
+                    sub["scope"].as_str().unwrap(),
+                    &obj(sub),
+                    None,
+                );
+                assert_eq!(got, q["expected"].as_bool().unwrap(), "{what}");
+            }
+            other => panic!("{id}: a question this test does not ask: {other}"),
+        }
+    }
+}
+
+/// `seat.agent.seated_no_member`: the agent AG's consent is its acceptance
+/// `acc.ag`, which must state scope `agent` (the offer's); the crate's answer
+/// is the roster [AG, p1, p2], AG standing in `agent` and not in `member`.
+#[test]
+fn an_agents_acceptance_seats_it_in_scope_agent() {
+    run_seat_case("seat.agent.seated_no_member");
+}
+
+/// A resignation is ONE row (section 31 item 4): the leaver is out of the base
+/// and the one who left stands no more; a member re-admitted after it stands.
+#[test]
+fn a_resignation_is_one_row_the_crates_answers() {
+    run_seat_case("seat.readmit.leaver_out_of_base");
+    run_seat_case("seat.readmit.voice");
 }

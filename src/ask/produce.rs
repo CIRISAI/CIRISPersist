@@ -1419,3 +1419,402 @@ pub fn accept_root(
         m,
     )
 }
+
+// ---------------------------------------------------------------------------
+// Key records, owner bindings, occurrences (round 10)
+// ---------------------------------------------------------------------------
+
+/// The facts a ROOM key's `key:record` adds to the member set of any key's
+/// record (CDDL `key-record`: `room`, `kem_xwing_pubkey`, `seat_commitment`;
+/// KERNEL_ANSWERS_SEAT.md section 25).
+#[derive(Clone, Copy, Debug)]
+pub struct RoomKeyFacts<'a> {
+    /// The room (a group id) the key belongs to.
+    pub room: &'a str,
+    /// The key's X-Wing public key, 1216 bytes.
+    pub kem_xwing_pubkey: &'a [u8],
+    /// The commitment the key's binding opens (a hash-digest, 32 bytes).
+    pub seat_commitment: &'a Digest32,
+    /// `None` for a voice's FIRST room key (`iss` = the key's own identity
+    /// reference, no earlier record). `Some(voice)` for a FURTHER room key: the
+    /// record's `iss` and `author` are the voice (section 25 item 2).
+    pub voice: Option<&'a str>,
+}
+
+/// What a `key:record` states.
+#[derive(Clone, Copy, Debug)]
+pub struct KeyRecord<'a> {
+    /// The key the record is about.
+    pub key: &'a ciris_crypto::composite::CompositePublicKey,
+    /// The identity set (`user`, `agent`, `node`, ...; REQUIRED, non-empty).
+    pub identity_types: &'a [&'a str],
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+    /// `valid_until`, POSIX ms. A `node` or `agent` record asked none ends at
+    /// `asserted_at` plus the longest a record may run
+    /// (`emit::key_record_end`, CC 2.4.1.1); a `user` record carries none.
+    pub valid_until_ms: Option<u64>,
+    /// The custody evidence object (`attestation_evidence`), where there is one.
+    pub evidence: Option<&'a serde_json::Value>,
+    /// The room-key members, for a room key's record.
+    pub room: Option<RoomKeyFacts<'a>>,
+}
+
+/// **A KEY RECORD**: `key:record` (row type `scores`), `sub` the key's identity
+/// reference, `kid` its thumbprint. Authored by the key itself, so the key's
+/// own composite key signs the draft (a node, an agent, a person's genesis key,
+/// a hardware-custodied key).
+///
+/// The members are those `emit::self_key_record_payload` states for a node, an
+/// agent or a person (what `Engine::register_self_federation_key` and
+/// `ceremony::key_record_draft` write): `key`, `identity_type`, `asserted_at`,
+/// `author`, the end per `emit::key_record_end`, and the evidence. A room key's
+/// record also states `room`, `kem_xwing_pubkey` and `seat_commitment`
+/// (vector `rec.q/q` of `seat.private.removed_room_key_not_reseated`); a
+/// record names no voice head and no `refs`.
+///
+/// A rotation record (one naming the earlier record in `refs.target`) is not
+/// produced: the earlier code has no producer for it.
+///
+/// # Errors
+/// `edition2_payload_invalid` for an empty identity set, evidence that is not an
+/// object, an X-Wing key that is not 1216 bytes, or what persist's own check
+/// refuses.
+pub fn key_record(r: &KeyRecord<'_>) -> Result<Draft, Error> {
+    use crate::federation::edition2::emit::{key_record_end, key_record_payload, with_member};
+    use ciris_verify_core::edition2::{identity_ref, thumbprint};
+    let kid = thumbprint(r.key);
+    let own = identity_ref(&kid);
+    let iss = r.room.and_then(|f| f.voice).unwrap_or(&own).to_owned();
+    let mut payload = key_record_payload(
+        r.key,
+        r.identity_types,
+        &iss,
+        r.asserted_at_ms,
+        key_record_end(r.identity_types, r.asserted_at_ms, r.valid_until_ms),
+        r.evidence,
+    )
+    .map_err(|e| produce_error("key_record", e))?;
+    if let Some(f) = r.room {
+        if f.kem_xwing_pubkey.len() != 1216 {
+            return Err(Error::InvalidArgument(
+                "edition2_payload_invalid: key_record: kem_xwing_pubkey is 1216 bytes".into(),
+            ));
+        }
+        for (name, v) in [
+            ("room", t(f.room)),
+            (
+                "kem_xwing_pubkey",
+                Value::Bytes(f.kem_xwing_pubkey.to_vec()),
+            ),
+            (
+                "seat_commitment",
+                Value::Array(vec![
+                    Value::Nint(15),
+                    Value::Bytes(f.seat_commitment.to_vec()),
+                ]),
+            ),
+        ] {
+            payload = with_member(payload, name, v).map_err(|e| produce_error("key_record", e))?;
+        }
+    }
+    draft_row(
+        &kid,
+        &iss,
+        &own,
+        attestation_type::SCORES,
+        crate::federation::edition2::emit::KEY_RECORD_FAMILY,
+        &payload,
+    )
+    .map_err(|e| produce_error("key_record", e))
+}
+
+/// Where an owner binding is placed: one of the seven `cohort_scope` values of
+/// the CDDL, with the id member the scope needs (`community_id` for
+/// community and affiliations, `family_id` for family; none for the rest).
+/// REQUIRED: Verify refuses a binding that states none.
+#[derive(Clone, Copy, Debug)]
+pub enum BindingScope<'a> {
+    /// `self`.
+    SelfScope,
+    /// `family`, with its `family_id`.
+    Family(&'a str),
+    /// `community`, with its `community_id`.
+    Community(&'a str),
+    /// `affiliations`, with a `community_id`.
+    Affiliations(&'a str),
+    /// `species`.
+    Species,
+    /// `biosphere`.
+    Biosphere,
+    /// `federation`: what a serve seat's owner binding is carried at
+    /// (CC 3.1.3.2).
+    Federation,
+}
+
+/// **AN OWNER BINDING**, the owner's statement: `ownership:{relation}:{target_kind}:{version}`
+/// (`delegates_to`), `delegation_purpose` = `owner_binding`, `sub` the bound
+/// node. Authored by the owner (`author` = `pen.iss`): the caller has the
+/// OWNER's key sign it. The NODE's own voice over the same payload is
+/// [`further_voice`] over the assembled statement, signed by the node's key
+/// (the family model's second signer, `bound_node`).
+///
+/// Members, as `Engine::owner_binding_draft` states them: `dimension`,
+/// `delegation_purpose`, `scope` (the `infra:*` tokens as a SET, sorted, no
+/// repeat), `cohort_scope`, `author`, `asserted_at`; plus the id member the
+/// scope needs. The `scope` list is the caller's: `infra:*` tokens only, at
+/// least one.
+///
+/// # Errors
+/// `InvalidArgument` for no scope token or a token outside `infra:*`;
+/// `edition2_payload_invalid` from persist's own check.
+pub fn owner_binding(
+    pen: &Pen,
+    node: &str,
+    infra_scopes: &[String],
+    at: &BindingScope<'_>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    use crate::federation::types::owner_binding as ob;
+    if infra_scopes.is_empty() || infra_scopes.iter().any(|s| !s.starts_with("infra:")) {
+        return Err(Error::InvalidArgument(format!(
+            "owner binding: its scope is infra:* tokens only, and at least one; got {infra_scopes:?}"
+        )));
+    }
+    let scope = crate::federation::self_at_login::scope_set(infra_scopes);
+    let mut m = vec![
+        (t("dimension"), t(ob::DIMENSION)),
+        (t("delegation_purpose"), t(ob::PURPOSE)),
+        (
+            t("scope"),
+            Value::Array(scope.iter().map(|s| t(s)).collect()),
+        ),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+    ];
+    let (cohort, id) = match at {
+        BindingScope::SelfScope => ("self", None),
+        BindingScope::Family(i) => ("family", Some(("family_id", *i))),
+        BindingScope::Community(i) => ("community", Some(("community_id", *i))),
+        BindingScope::Affiliations(i) => ("affiliations", Some(("community_id", *i))),
+        BindingScope::Species => ("species", None),
+        BindingScope::Biosphere => ("biosphere", None),
+        BindingScope::Federation => ("federation", None),
+    };
+    m.push((t("cohort_scope"), t(cohort)));
+    if let Some((member, v)) = id {
+        m.push((t(member), t(v)));
+    }
+    finish(
+        pen,
+        node,
+        attestation_type::DELEGATES_TO,
+        &stage_family(ob::DIMENSION)?,
+        m,
+    )
+}
+
+/// A node's transport members on an `identity:occurrence` row (CC 3.3.6.2): the
+/// Reticulum link keys, the app name and aspects. The `destination_hash` is
+/// DERIVED from them by Verify's `transport_binding::compute_destination_hash`.
+#[derive(Clone, Debug)]
+pub struct OccurrenceTransport<'a> {
+    /// Reticulum X25519 public key.
+    pub reticulum_x25519_pubkey: &'a [u8],
+    /// Reticulum Ed25519 public key.
+    pub reticulum_ed25519_pubkey: &'a [u8],
+    /// The destination's app name.
+    pub app_name: &'a str,
+    /// The destination's aspects.
+    pub aspects: &'a [String],
+    /// `transit_xwing_pubkey` (1216 bytes), if any.
+    pub transit_xwing_pubkey: Option<&'a [u8]>,
+    /// `onion_hop_xwing_pubkey` (1216 bytes), if any.
+    pub onion_hop_xwing_pubkey: Option<&'a [u8]>,
+}
+
+/// Which `identity:occurrence` row this is.
+#[derive(Clone, Copy, Debug)]
+pub enum OccurrenceKind<'a> {
+    /// A node's own route row: `author`, `identity_key_id` and
+    /// `occurrence_key_id` are the node's own key (the self pair, one
+    /// statement).
+    SelfRoute,
+    /// A device added under a person: the occurrence key's own statement plus
+    /// the person's counted voices. `bound_key_types` is the identity set of the
+    /// key being bound (from its key record); a `node` or `agent` key, or the
+    /// `agent` device class, is refused: an occurrence never binds a machine to
+    /// a person (CC 3.3.6).
+    DeviceUnderPerson {
+        /// The identity types of the bound key.
+        bound_key_types: &'a [&'a str],
+    },
+}
+
+/// What an `identity:occurrence` row states.
+#[derive(Clone, Debug)]
+pub struct Occurrence<'a> {
+    /// Self route or device add.
+    pub kind: OccurrenceKind<'a>,
+    /// The identity the occurrence speaks for.
+    pub identity_key_id: &'a str,
+    /// The occurrence key (the row's `sub`).
+    pub occurrence_key_id: &'a str,
+    /// `phone | laptop | server | embedded | agent | service`.
+    pub device_class: &'a str,
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+    /// `valid_until`, POSIX ms.
+    pub valid_until_ms: Option<u64>,
+    /// The hardware attestation's bytes.
+    pub hardware_attestation: Option<&'a [u8]>,
+    /// The content-KEM keys `(x25519, ml_kem_768)`.
+    pub encryption_pubkeys: Option<(&'a [u8], &'a [u8])>,
+    /// The route members.
+    pub transport: Option<OccurrenceTransport<'a>>,
+    /// `dial_hints`, most preferred first (Verify's encoder writes them).
+    pub dial_hints: &'a [ciris_verify_core::edition2::fedcode::Hint],
+    /// `refs.head`: the identity's current self-roster head (the rule crate's
+    /// answer). REQUIRED.
+    pub head: &'a Digest32,
+    /// `refs.further_heads`, for a forked roster.
+    pub further_heads: &'a [Digest32],
+    /// `refs.also.cites`: for a device add, the device's key record, when given.
+    pub cites: &'a [Digest32],
+}
+
+/// **AN OCCURRENCE ROW**: `identity:occurrence` (row type `scores`), `sub` the
+/// occurrence key. It states NO `cohort_scope`. `author` is the identity
+/// itself (a node's own route, the self pair) or the person authoring the add.
+///
+/// For [`OccurrenceKind::SelfRoute`] the one statement is the node's own: `pen`
+/// is the node's pen, and `identity_key_id` = `occurrence_key_id` = `pen.iss`.
+/// For [`OccurrenceKind::DeviceUnderPerson`] this draft is the person's voice
+/// (`pen.iss` = `identity_key_id`, signed by a live key of the person's roster);
+/// the occurrence key's own statement is [`further_voice`] over it, signed by
+/// the device's key, and further roster voices likewise.
+///
+/// The members and the derived destination hash are those of
+/// `occurrence::bind_payload` (CC 3.3.6).
+///
+/// # Errors
+/// `InvalidArgument` for a self route whose three keys are not one, or a device
+/// add that binds a machine to a person; `edition2_payload_invalid` for an
+/// X-Wing key that is not 1216 bytes, hints Verify will not write, a
+/// destination hash that does not derive, or what persist's check refuses.
+pub fn occurrence(pen: &Pen, o: &Occurrence<'_>) -> Result<Draft, Error> {
+    let bad = |m: &str| Error::InvalidArgument(format!("identity:occurrence: {m}"));
+    match o.kind {
+        OccurrenceKind::SelfRoute => {
+            if o.identity_key_id != o.occurrence_key_id || pen.iss != o.occurrence_key_id {
+                return Err(bad(
+                    "a self route's author, identity and occurrence are the signer's own key",
+                ));
+            }
+        }
+        OccurrenceKind::DeviceUnderPerson { bound_key_types } => {
+            if pen.iss != o.identity_key_id {
+                return Err(bad("a device add is authored by the identity"));
+            }
+            let machine = bound_key_types
+                .iter()
+                .any(|k| matches!(*k, "node" | "agent"));
+            if machine || o.device_class == "agent" {
+                return Err(Error::InvalidArgument(
+                    "identity:occurrence: an occurrence never binds a node or agent key to a \
+                     person (CC 3.3.6)"
+                        .into(),
+                ));
+            }
+        }
+    }
+    let invalid = |m: String| Error::InvalidArgument(format!("edition2_payload_invalid: {m}"));
+    let mut m: Vec<(Value, Value)> = vec![
+        (t("asserted_at"), Value::Uint(o.asserted_at_ms)),
+        (t("author"), t(&pen.iss)),
+        (t("identity_key_id"), t(o.identity_key_id)),
+        (t("occurrence_key_id"), t(o.occurrence_key_id)),
+        (t("device_class"), t(o.device_class)),
+    ];
+    if let Some(u) = o.valid_until_ms {
+        m.push((t("valid_until"), Value::Uint(u)));
+    }
+    if let Some(h) = o.hardware_attestation {
+        m.push((t("hardware_attestation"), Value::Bytes(h.to_vec())));
+    }
+    if let Some((x, k)) = o.encryption_pubkeys {
+        m.push((
+            t("encryption_pubkeys"),
+            sorted_map(vec![
+                (t("x25519"), Value::Bytes(x.to_vec())),
+                (t("ml_kem_768"), Value::Bytes(k.to_vec())),
+            ]),
+        ));
+    }
+    if let Some(tr) = &o.transport {
+        let dest = ciris_verify_core::transport_binding::compute_destination_hash(
+            tr.app_name,
+            tr.aspects,
+            tr.reticulum_x25519_pubkey,
+            tr.reticulum_ed25519_pubkey,
+        )
+        .ok_or_else(|| {
+            invalid("`transport_destination`: the destination hash does not derive".into())
+        })?;
+        m.push((
+            t("transport_destination"),
+            sorted_map(vec![
+                (
+                    t("reticulum_x25519_pubkey"),
+                    Value::Bytes(tr.reticulum_x25519_pubkey.to_vec()),
+                ),
+                (
+                    t("reticulum_ed25519_pubkey"),
+                    Value::Bytes(tr.reticulum_ed25519_pubkey.to_vec()),
+                ),
+                (t("app_name"), t(tr.app_name)),
+                (
+                    t("aspects"),
+                    Value::Array(tr.aspects.iter().map(|a| t(a)).collect()),
+                ),
+                (t("destination_hash"), Value::Bytes(dest.to_vec())),
+            ]),
+        ));
+        for (name, key) in [
+            (
+                crate::federation::self_at_login::TRANSIT_XWING_PUBKEY_MEMBER,
+                tr.transit_xwing_pubkey,
+            ),
+            (
+                crate::federation::self_at_login::ONION_HOP_XWING_PUBKEY_MEMBER,
+                tr.onion_hop_xwing_pubkey,
+            ),
+        ] {
+            if let Some(k) = key {
+                m.push((t(name), Value::Bytes(k.to_vec())));
+            }
+        }
+    }
+    if !o.dial_hints.is_empty() {
+        m.push((
+            t("dial_hints"),
+            ciris_verify_core::edition2::dial_hints_value(o.dial_hints)
+                .map_err(|e| invalid(format!("`dial_hints`: {e:?}")))?,
+        ));
+    }
+    let mut refs = vec![(t("head"), row_ref(o.head))];
+    if !o.further_heads.is_empty() {
+        refs.push((t("further_heads"), set_of(o.further_heads)));
+    }
+    if !o.cites.is_empty() {
+        refs.push((t("also"), sorted_map(vec![(t("cites"), set_of(o.cites))])));
+    }
+    m.push((t("refs"), sorted_map(refs)));
+    finish(
+        pen,
+        o.occurrence_key_id,
+        attestation_type::SCORES,
+        crate::federation::edition2::occurrence::OCCURRENCE_FAMILY,
+        m,
+    )
+}

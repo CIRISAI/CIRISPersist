@@ -9,8 +9,8 @@
 //! case reader's anchor (`reader.anchor.bundle` = the object id of `b0`).
 
 use ciris_persist::ask::admit::{
-    admit, admit_object, held_for_identity, ids_of, lacks, recheck, waiting_on, Admitted,
-    ConcludedOccurrences, NothingConcluded,
+    admit, admit_object, held_for_identity, ids_of, lacks, recheck, recheck_asking_always,
+    statement_outcome, waiting_on, Admitted, ConcludedOccurrences, NothingConcluded,
 };
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::signing::LocalSigner;
@@ -23,6 +23,9 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+/// The clock the hand-built tests pass to the door: after every instant they use.
+const NOW_MS: u64 = 1_000_000;
 
 fn dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/kernel_cases")
@@ -115,8 +118,9 @@ const EXPECTED_HELD_AT_END: [(&str, &str); 2] = [
 #[derive(Default)]
 struct TestConcluded(std::sync::Mutex<std::collections::BTreeSet<RowId>>);
 
+#[async_trait::async_trait]
 impl ConcludedOccurrences for TestConcluded {
-    fn is_concluded(&self, row: &RowId) -> bool {
+    async fn is_concluded(&self, row: &RowId) -> bool {
         self.0.lock().expect("lock").contains(row)
     }
 }
@@ -244,7 +248,7 @@ const EXPECTED_SHA256: [(&str, &str); 3] = [
     ),
     (
         "voices_expected.txt",
-        "b03fce3e38bea739a3349329ce75d85af06ce22a601c45ac51fd8db49fcfc736",
+        "7a0bb1396026f779b94c8d86cc3d02a819bdce4ceb26c6ce45ca5000ecd273a9",
     ),
 ];
 
@@ -294,6 +298,12 @@ async fn replay(
         let id = case["id"].as_str().unwrap().to_owned();
         let asserted = !ROOT_CASES.contains(&id.as_str()) || ROOT_CASES_ASSERTED;
         let stmts = statements_of(case, &pools);
+        // The clock passed to the door for this case: its latest `asserted_at`.
+        let now_ms = stmts
+            .iter()
+            .filter_map(|s| ciris_persist::ask::admit::asserted_at_of(&s.bytes))
+            .max()
+            .unwrap_or(0);
         let engine = engine().await;
         let dirc = engine.federation_directory();
         let d = dirc.as_ref();
@@ -363,7 +373,7 @@ async fn replay(
                 }
                 continue;
             }
-            match admit(d, &s.bytes, s.row_id.as_ref(), &concl).await {
+            match admit(d, &s.bytes, s.row_id.as_ref(), &concl, now_ms).await {
                 Ok(a) => {
                     // (b) the computed ids equal the vector's.
                     if a.statement_id() != s.statement_id {
@@ -432,7 +442,7 @@ async fn replay(
                         )),
                     }
                     // A second admit of the same bytes is idempotent.
-                    match admit(d, &s.bytes, None, &concl).await {
+                    match admit(d, &s.bytes, None, &concl, now_ms).await {
                         Ok(b)
                             if !b.is_new()
                                 && std::mem::discriminant(&b) == std::mem::discriminant(&a) => {}
@@ -464,7 +474,7 @@ async fn replay(
                 loop {
                     let mut changed = conclude(&stmts, &kept_set, &concl);
                     for j in held_stmts.clone() {
-                        match recheck(d, &stmts[j].statement_id, &concl).await {
+                        match recheck(d, &stmts[j].statement_id, &concl, now_ms).await {
                             Ok(Admitted::Kept { .. }) => {
                                 held_stmts.retain(|x| *x != j);
                                 kept_set.insert(j);
@@ -512,6 +522,23 @@ async fn replay(
             }
         }
 
+        // Asking the trait only when Verify did not read Valid without any
+        // occurrence changes no answer: every statement reads the same when
+        // the trait is asked about every occurrence found.
+        for s in &stmts {
+            if s.object_id.is_some() {
+                continue;
+            }
+            let lazy = recheck(d, &s.statement_id, &concl, now_ms).await;
+            let always = recheck_asking_always(d, &s.statement_id, &concl, now_ms).await;
+            if format!("{lazy:?}") != format!("{always:?}") {
+                case_failures.push(format!(
+                    "{id} {}: lazy asking reads {lazy:?}, always asking reads {always:?}",
+                    s.label
+                ));
+            }
+        }
+
         // The oracle: Verify's expected verdict per statement against the
         // door's reading at the end of the case, and the door's arrival Holds
         // where Verify says Valid (printed: each should be the device-add
@@ -536,7 +563,7 @@ async fn replay(
                         ));
                     }
                 }
-                let now = recheck(d, &s.statement_id, &concl).await;
+                let now = recheck(d, &s.statement_id, &concl, now_ms).await;
                 let ok = match (v.as_str(), &now) {
                     ("valid", Ok(Admitted::Kept { .. })) => true,
                     ("waiting", Ok(Admitted::Held { .. })) => true,
@@ -578,7 +605,7 @@ async fn replay(
         // a name.
         for j in &held_stmts {
             let s = &stmts[*j];
-            match admit(d, &s.bytes, None, &concl).await {
+            match admit(d, &s.bytes, None, &concl, now_ms).await {
                 Ok(Admitted::Kept { .. })
                     if EXPECTED_HELD_AT_END.contains(&(id.as_str(), s.label.as_str())) =>
                 {
@@ -593,12 +620,12 @@ async fn replay(
                 {
                     // `held_for_identity` lists it.
                     let iss = iss_of(&s.bytes);
-                    match held_for_identity(d, &iss, &concl).await {
+                    match held_for_identity(d, &iss, &concl, now_ms).await {
                         Ok(v) if v.contains(&s.statement_id) => {
                             notes.push(format!("EXPECTED HELD AT END {id} {}", s.label));
                         }
                         other => case_failures.push(format!(
-                            "{id} {}: held_for_identity({iss}) misses it: {other:?}",
+                            "{id} {}: held_for_identity({iss}, now_ms) misses it: {other:?}",
                             s.label
                         )),
                     }
@@ -702,10 +729,10 @@ async fn a_device_is_not_the_persons_before_its_occurrence_is_concluded() {
     let d = dirc.as_ref();
     let none = NothingConcluded;
     // The person's own record, then the device's record: held, unproven.
-    admit(d, &by("S/k1").bytes, None, &none)
+    admit(d, &by("S/k1").bytes, None, &none, NOW_MS)
         .await
         .expect("S/k1");
-    let rec = admit(d, &by("rec.k2/k2").bytes, None, &none)
+    let rec = admit(d, &by("rec.k2/k2").bytes, None, &none, NOW_MS)
         .await
         .expect("rec.k2");
     println!("(b) rec.k2/k2 with no occurrence: {rec:?}");
@@ -720,14 +747,14 @@ async fn a_device_is_not_the_persons_before_its_occurrence_is_concluded() {
         "the device's record under the person's iss must be Held: {rec:?}"
     );
     // (b) the occurrence's two statements, directory = every held record, no occurrence.
-    let a1 = admit(d, &by("a2/k1").bytes, None, &none).await;
-    let a2 = admit(d, &by("a2/k2").bytes, None, &none).await;
+    let a1 = admit(d, &by("a2/k1").bytes, None, &none, NOW_MS).await;
+    let a2 = admit(d, &by("a2/k2").bytes, None, &none, NOW_MS).await;
     println!("(b) a2/k1 (the person's key): {a1:?}");
     println!("(b) a2/k2 (the device, by possession): {a2:?}");
     assert!(matches!(a1, Ok(Admitted::Kept { .. })), "a2/k1: {a1:?}");
     assert!(matches!(a2, Ok(Admitted::Kept { .. })), "a2/k2: {a2:?}");
     // Still not concluded: re-read the record; it must STAY Held.
-    let again = recheck(d, &by("rec.k2/k2").statement_id, &none)
+    let again = recheck(d, &by("rec.k2/k2").statement_id, &none, NOW_MS)
         .await
         .expect("recheck");
     assert!(
@@ -747,7 +774,7 @@ async fn a_device_is_not_the_persons_before_its_occurrence_is_concluded() {
         .lock()
         .unwrap()
         .insert(RowId(by("a2/k1").row_id.expect("row id")));
-    let now = recheck(d, &by("rec.k2/k2").statement_id, &concl)
+    let now = recheck(d, &by("rec.k2/k2").statement_id, &concl, NOW_MS)
         .await
         .expect("recheck");
     assert!(
@@ -757,7 +784,7 @@ async fn a_device_is_not_the_persons_before_its_occurrence_is_concluded() {
     // Contract: an occurrence that stops being concluded (an evicted device)
     // ends the belonging; what is already stored is not touched.
     concl.0.lock().unwrap().clear();
-    let flipped = recheck(d, &by("rec.k2/k2").statement_id, &concl)
+    let flipped = recheck(d, &by("rec.k2/k2").statement_id, &concl, NOW_MS)
         .await
         .expect("recheck");
     assert!(
@@ -787,7 +814,7 @@ async fn a_statement_over_the_cap_is_refused_before_any_decode() {
     let engine = engine().await;
     let dirc = engine.federation_directory();
     let big = vec![0xd2; ciris_persist::federation::edition2::door::MAX_STATEMENT_BYTES + 1];
-    let e = admit(dirc.as_ref(), &big, None, &NothingConcluded)
+    let e = admit(dirc.as_ref(), &big, None, &NothingConcluded, NOW_MS)
         .await
         .expect_err("over the cap");
     assert!(
@@ -845,16 +872,18 @@ async fn a_renewal_reads_the_same_at_admit_and_at_recheck() {
                 [&renewal, &original]
             };
             for r in order {
-                let o = admit(d, r, None, &NothingConcluded).await;
+                let o = admit(d, r, None, &NothingConcluded, NOW_MS).await;
                 println!("renewal setup: {o:?}");
             }
             for (label, st) in [("s50", &s50), ("s150", &s150)] {
-                let a = admit(d, st, None, &NothingConcluded).await.expect(label);
+                let a = admit(d, st, None, &NothingConcluded, NOW_MS)
+                    .await
+                    .expect(label);
                 assert!(
                     matches!(a, Admitted::Kept { .. }),
                     "{label} admit (original first {first_original}): {a:?}"
                 );
-                let r = recheck(d, &ids_of(st).expect("ids").0, &NothingConcluded)
+                let r = recheck(d, &ids_of(st).expect("ids").0, &NothingConcluded, NOW_MS)
                     .await
                     .expect(label);
                 assert!(
@@ -890,7 +919,7 @@ async fn reference_directory(
                 continue;
             };
             if family == "identity:occurrence" {
-                if concl.is_concluded(&row) {
+                if concl.is_concluded(&row).await {
                     occ.push(st.bytes.clone());
                 }
             } else if family == "key:record" {
@@ -996,7 +1025,7 @@ mod built {
 
     async fn put_all(d: &dyn FederationDirectory, all: &[&Vec<u8>]) {
         for st in all {
-            let _ = admit(d, st, None, &NothingConcluded).await;
+            let _ = admit(d, st, None, &NothingConcluded, NOW_MS).await;
         }
     }
 
@@ -1045,7 +1074,7 @@ mod built {
             let engine = engine().await;
             let dirc = engine.federation_directory();
             put_all(dirc.as_ref(), &[&rp, &rk_p, &rk_k]).await;
-            let a = admit(dirc.as_ref(), &s, None, &NothingConcluded)
+            let a = admit(dirc.as_ref(), &s, None, &NothingConcluded, NOW_MS)
                 .await
                 .expect("control");
             assert!(matches!(a, Admitted::Kept { .. }), "control: {a:?}");
@@ -1054,7 +1083,9 @@ mod built {
         let dirc = engine.federation_directory();
         let d = dirc.as_ref();
         put_all(d, &[&rp, &rk_p, &rk_k, &rk2_p, &rk2_k]).await;
-        let a = admit(d, &s, None, &NothingConcluded).await.expect("admit");
+        let a = admit(d, &s, None, &NothingConcluded, NOW_MS)
+            .await
+            .expect("admit");
         let v = verify_over_all(d, &s).await;
         assert!(
             matches!(
@@ -1095,7 +1126,9 @@ mod built {
             &[&rp, &rk_p, &rk_k, &rm_p, &rm_k, &rm_m, &rn_p, &rn_k, &rn_n],
         )
         .await;
-        let a = admit(d, &s, None, &NothingConcluded).await.expect("admit");
+        let a = admit(d, &s, None, &NothingConcluded, NOW_MS)
+            .await
+            .expect("admit");
         let v = verify_over_all(d, &s).await;
         assert!(
             matches!(
@@ -1144,14 +1177,21 @@ mod built {
         );
         let e = engine().await;
         let dirc = e.federation_directory();
-        let a = admit(dirc.as_ref(), &plain, None, &NothingConcluded)
+        let a = admit(dirc.as_ref(), &plain, None, &NothingConcluded, NOW_MS)
             .await
             .expect("plain");
         assert!(matches!(a, Admitted::Kept { .. }), "control: {a:?}");
         // (a) the statement's own payload.
         let e = engine().await;
         let dirc = e.federation_directory();
-        let a = admit(dirc.as_ref(), &big("bound-b"), None, &NothingConcluded).await;
+        let a = admit(
+            dirc.as_ref(),
+            &big("bound-b"),
+            None,
+            &NothingConcluded,
+            NOW_MS,
+        )
+        .await;
         match a {
             Ok(Admitted::Held {
                 key_walk_truncated, ..
@@ -1163,7 +1203,7 @@ mod built {
         let e = engine().await;
         let dirc = e.federation_directory();
         let d = dirc.as_ref();
-        let _ = admit(d, &big("bound-c"), None, &NothingConcluded).await;
+        let _ = admit(d, &big("bound-c"), None, &NothingConcluded, NOW_MS).await;
         let s = key_record_with(
             "bound-d",
             &["user"],
@@ -1173,7 +1213,7 @@ mod built {
                 ..Default::default()
             },
         );
-        let a = admit(d, &s, None, &NothingConcluded).await;
+        let a = admit(d, &s, None, &NothingConcluded, NOW_MS).await;
         match a {
             Ok(Admitted::Held {
                 key_walk_truncated, ..
@@ -1206,8 +1246,8 @@ mod built {
             })
             .find(|f| ids_of(f).expect("ids").0 < truth_sid)
             .expect("a forged record with a lower statement id");
-        let _ = admit(d, &forged, None, &NothingConcluded).await;
-        let _ = admit(d, &truth, None, &NothingConcluded).await;
+        let _ = admit(d, &forged, None, &NothingConcluded, NOW_MS).await;
+        let _ = admit(d, &truth, None, &NothingConcluded, NOW_MS).await;
         let got = identity_types_of(d, &kid("it-d")).await.expect("read");
         assert_eq!(got, Some(vec!["user".to_owned()]));
     }
@@ -1233,20 +1273,22 @@ mod built {
         };
         let voices = occurrence_bind_voices("oc-p", "oc-p", "oc-d", "phone", &opts);
         for v in &voices {
-            let _ = admit(d, v, None, &NothingConcluded).await;
+            let _ = admit(d, v, None, &NothingConcluded, NOW_MS).await;
         }
         let occ_row = RowId(row_of(&voices[0]));
         let speak = |n: &str| voice(&rec(n, Some("oc-p"), None, 20), "oc-d");
         let s1 = speak("oc-x1");
-        let a = admit(d, &s1, None, &NothingConcluded).await.expect("s1");
+        let a = admit(d, &s1, None, &NothingConcluded, NOW_MS)
+            .await
+            .expect("s1");
         assert!(held_not_of_iss(&a), "before the conclusion: {a:?}");
         let concl = TestConcluded::default();
         concl.0.lock().unwrap().insert(occ_row);
-        let a = admit(d, &s1, None, &concl).await.expect("s1 again");
+        let a = admit(d, &s1, None, &concl, NOW_MS).await.expect("s1 again");
         assert!(matches!(a, Admitted::Kept { .. }), "concluded: {a:?}");
         concl.0.lock().unwrap().clear();
         let s2 = speak("oc-x2");
-        let a = admit(d, &s2, None, &concl).await.expect("s2");
+        let a = admit(d, &s2, None, &concl, NOW_MS).await.expect("s2");
         assert!(held_not_of_iss(&a), "no longer concluded: {a:?}");
         assert_eq!(
             d.edition2_statement(&ids_of(&s1).expect("ids").0)
@@ -1256,4 +1298,254 @@ mod built {
             "an earlier Kept statement is not touched"
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Switch step 1: the clock, the lazy question, the outcome mapping.
+// ---------------------------------------------------------------------------
+
+/// A stand-in that counts the questions it is asked.
+struct Counting(std::sync::atomic::AtomicUsize);
+
+#[async_trait::async_trait]
+impl ConcludedOccurrences for Counting {
+    async fn is_concluded(&self, _: &RowId) -> bool {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        false
+    }
+}
+
+/// The 300 s rule (CC 2.6.7): 299 s ahead is admitted, 301 s refused with the
+/// existing `federation_clock_skew_violation`, and the same row offered again
+/// when the clock has caught up is admitted (it converges).
+#[cfg(feature = "test-anchor")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_statement_over_300_seconds_ahead_is_refused_and_converges() {
+    use ciris_persist::federation::edition2::fixture_switch::{key_record_with, KeyRecordOptions};
+    use ciris_persist::federation::FederationDirectory as _;
+    let now_ms: u64 = 10_000_000;
+    let at = |ahead_s: u64| {
+        key_record_with(
+            "skew-k",
+            &["user"],
+            &KeyRecordOptions {
+                asserted_at_ms: Some(now_ms + ahead_s * 1000),
+                ..Default::default()
+            },
+        )
+    };
+    let e = engine().await;
+    let dirc = e.federation_directory();
+    let d = dirc.as_ref();
+    let ok = admit(d, &at(299), None, &NothingConcluded, now_ms).await;
+    assert!(matches!(ok, Ok(Admitted::Kept { .. })), "299 s: {ok:?}");
+    let e2 = engine().await;
+    let dirc2 = e2.federation_directory();
+    let d2 = dirc2.as_ref();
+    let late = at(301);
+    let err = admit(d2, &late, None, &NothingConcluded, now_ms)
+        .await
+        .expect_err("301 s ahead");
+    assert_eq!(err.kind(), "federation_clock_skew_violation", "{err:?}");
+    assert_eq!(
+        d2.edition2_statement(&ids_of(&late).expect("ids").0)
+            .await
+            .expect("read"),
+        None,
+        "a refused statement is not stored"
+    );
+    // Later, the clock has passed it: the same bytes are admitted.
+    let again = admit(d2, &late, None, &NothingConcluded, now_ms + 2_000).await;
+    assert!(matches!(again, Ok(Admitted::Kept { .. })), "{again:?}");
+}
+
+/// A statement that verifies without any occurrence costs no question; one
+/// that needs one asks (and only then).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_trait_is_asked_only_when_an_occurrence_could_matter() {
+    let index = load("persons_minted.json");
+    let mut pools: BTreeMap<String, String> = BTreeMap::new();
+    for f in index["pools"].as_array().expect("pools") {
+        for (k, v) in load(f.as_str().unwrap()).as_object().expect("pool object") {
+            pools.insert(k.clone(), v.as_str().expect("hex").to_owned());
+        }
+    }
+    let case = index["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == "persons.device_added")
+        .expect("case");
+    let stmts = statements_of(case, &pools);
+    let by = |l: &str| {
+        stmts
+            .iter()
+            .find(|s| s.label == l)
+            .unwrap_or_else(|| panic!("{l}"))
+    };
+    let e = engine().await;
+    let dirc = e.federation_directory();
+    let d = dirc.as_ref();
+    let counting = Counting(std::sync::atomic::AtomicUsize::new(0));
+    // The person's own first record: Valid with no occurrence.
+    let a = admit(d, &by("S/k1").bytes, None, &counting, NOW_MS)
+        .await
+        .expect("S/k1");
+    assert!(matches!(a, Admitted::Kept { .. }), "{a:?}");
+    assert_eq!(counting.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    // The device's record under the person: held; the occurrence row exists
+    // only after it, so there is still nothing to ask about.
+    let _ = admit(d, &by("rec.k2/k2").bytes, None, &counting, NOW_MS).await;
+    // The occurrence's two statements, then the device record again: now an
+    // occurrence could make it belong, so the trait is asked.
+    for l in ["a2/k1", "a2/k2"] {
+        let _ = admit(d, &by(l).bytes, None, &counting, NOW_MS).await;
+    }
+    let before = counting.0.load(std::sync::atomic::Ordering::SeqCst);
+    let again = recheck(d, &by("rec.k2/k2").statement_id, &counting, NOW_MS)
+        .await
+        .expect("recheck");
+    assert!(
+        counting.0.load(std::sync::atomic::Ordering::SeqCst) > before,
+        "a Held statement with an occurrence about its key asks: {again:?}"
+    );
+    // A Kept statement asks nothing more.
+    let before = counting.0.load(std::sync::atomic::Ordering::SeqCst);
+    let kept = recheck(d, &by("S/k1").statement_id, &counting, NOW_MS)
+        .await
+        .expect("recheck");
+    assert!(matches!(kept, Admitted::Kept { .. }));
+    assert_eq!(counting.0.load(std::sync::atomic::Ordering::SeqCst), before);
+}
+
+/// The mapping onto the existing outcome type (see its doc for what it loses).
+#[test]
+fn statement_outcome_maps_kept_and_held() {
+    use ciris_persist::federation::edition2::ingest::StatementOutcome as O;
+    let row = RowId([7; 32]);
+    let kept = Admitted::Kept {
+        row_id: row,
+        statement_id: [1; 32],
+        new: true,
+    };
+    let held = Admitted::Held {
+        row_id: row,
+        statement_id: [1; 32],
+        new: false,
+        lacks: vec![RowId([9; 32])],
+        waits_on_key: None,
+        undetermined_authorship: false,
+        key_not_yet_of_iss: None,
+        key_walk_truncated: false,
+    };
+    assert_eq!(
+        statement_outcome(&kept, "key:record"),
+        O::KeyPlane {
+            row_id: row,
+            new: true
+        }
+    );
+    assert_eq!(
+        statement_outcome(&kept, "key:revocation"),
+        O::KeyPlane {
+            row_id: row,
+            new: true
+        }
+    );
+    assert_eq!(
+        statement_outcome(&kept, "group:roster"),
+        O::Row {
+            row_id: row,
+            new: true
+        }
+    );
+    assert_eq!(
+        statement_outcome(&held, "key:record"),
+        O::Pending {
+            row_id: row,
+            new: false
+        }
+    );
+}
+
+// ---------------------------------------------------------------------------
+// SeatsConcluded: the kernel's own answer, no test stand-in.
+// ---------------------------------------------------------------------------
+
+async fn persons_case(id: &str) -> (Vec<Stmt>, Engine) {
+    let index = load("persons_minted.json");
+    let mut pools: BTreeMap<String, String> = BTreeMap::new();
+    for f in index["pools"].as_array().expect("pools") {
+        for (k, v) in load(f.as_str().unwrap()).as_object().expect("pool object") {
+            pools.insert(k.clone(), v.as_str().expect("hex").to_owned());
+        }
+    }
+    let case = index["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .expect("case");
+    (statements_of(case, &pools), engine().await)
+}
+
+/// `persons.device_added`: with the person's record, the device's record and
+/// the occurrence's two statements held, the kernel concludes the add, so the
+/// device's own record (under the person's iss) ends Kept, with no stand-in.
+#[tokio::test(flavor = "multi_thread")]
+async fn seats_concluded_keeps_the_device_record_once_the_add_is_counted() {
+    let (stmts, e) = persons_case("persons.device_added").await;
+    let by = |l: &str| {
+        stmts
+            .iter()
+            .find(|s| s.label == l)
+            .unwrap_or_else(|| panic!("{l}"))
+    };
+    let dirc = e.federation_directory();
+    let d = dirc.as_ref();
+    let seats = ciris_persist::ask::concluded::SeatsConcluded::new(d);
+    for l in ["S/k1", "rec.k2/k2", "a2/k1", "a2/k2"] {
+        let a = admit(d, &by(l).bytes, None, &seats, NOW_MS).await.expect(l);
+        println!("device_added {l}: {a:?}");
+    }
+    let rec = recheck(d, &by("rec.k2/k2").statement_id, &seats, NOW_MS)
+        .await
+        .expect("recheck");
+    assert!(
+        matches!(rec, Admitted::Kept { .. }),
+        "the device's record: {rec:?}"
+    );
+}
+
+/// `persons.device_not_yet`: the same keys at a point whose past lacks the
+/// add: the occurrence is not held, so the kernel concludes nothing and the
+/// device's record stays Held (`key_not_yet_of_iss`).
+#[tokio::test(flavor = "multi_thread")]
+async fn seats_concluded_holds_the_device_record_without_the_add() {
+    let (stmts, e) = persons_case("persons.device_not_yet").await;
+    let by = |l: &str| {
+        stmts
+            .iter()
+            .find(|s| s.label == l)
+            .unwrap_or_else(|| panic!("{l}"))
+    };
+    let dirc = e.federation_directory();
+    let d = dirc.as_ref();
+    let seats = ciris_persist::ask::concluded::SeatsConcluded::new(d);
+    for l in ["S/k1", "rec.k2/k2"] {
+        let _ = admit(d, &by(l).bytes, None, &seats, NOW_MS).await.expect(l);
+    }
+    let rec = recheck(d, &by("rec.k2/k2").statement_id, &seats, NOW_MS)
+        .await
+        .expect("recheck");
+    assert!(
+        matches!(
+            &rec,
+            Admitted::Held {
+                key_not_yet_of_iss: Some(_),
+                ..
+            }
+        ),
+        "no add held: {rec:?}"
+    );
 }

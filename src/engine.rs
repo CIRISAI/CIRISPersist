@@ -5359,10 +5359,15 @@ impl Engine {
         offered_row_id: Option<[u8; 32]>,
     ) -> Result<crate::federation::edition2::ingest::StatementOutcome, crate::federation::Error>
     {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "put_edition2_statement",
-        })
+        // v62: the statement door (`ask::admit`), through `ingest::put_statement`.
+        let directory = self.federation_directory();
+        crate::federation::edition2::ingest::put_statement(
+            directory.as_ref(),
+            statement,
+            offered_row_id.as_ref(),
+            crate::federation::edition2::ingest::INGEST_TIER,
+        )
+        .await
     }
 
     /// v62.0.0 (wave G0; CC 2.7.3) — **why a held edition-2 row concludes

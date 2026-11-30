@@ -9,8 +9,7 @@ use ciris_persist::present::k5::layers::kept;
 use ciris_persist::present::k5::seat::{conclude, person_keys, SeatCut, SeatLaw, Seats};
 use ciris_persist::present::k5::seat::{Conf, Obj, SeatKind, SeatRow};
 use ciris_persist::present::seat::{
-    derive, group_id_bytes, split_acks, split_resignations, split_scopes, KeyRecordRole,
-    PersistCut, SeatCtx, SeatPresentError, TargetSeat,
+    derive, group_id_bytes, KeyRecordRole, PersistCut, SeatCtx, SeatPresentError, TargetSeat,
 };
 use ciris_persist::present::tables::seat_law;
 
@@ -355,6 +354,36 @@ fn widening_is_a_counted_offer_of_the_member() {
     assert_eq!(r.bundle(), Some(&rid(8)));
     assert_eq!(r.head(), &[rid(1)]);
     assert_eq!(r.cosigners(), &[key(1), key(2)]);
+    // Section 32: a counted widening with no landing is `cosigned_act`.
+    assert_eq!(r.policy(), Some(&s("cosigned_act")));
+}
+
+#[test]
+fn the_policy_word_of_a_counted_widening_follows_its_shape() {
+    let f = |_: &RowId| Some(rid(1));
+    let ctx = |policy: Option<&str>| SeatCtx {
+        resolve_group: Some(&f),
+        policy: policy.map(s),
+        ..Default::default()
+    };
+    let word = |author: Option<&str>, voices: &[u8], leaf: &str, c: &SeatCtx<'_>| {
+        derived(membership(leaf, vec![], &[("head", 1)], author, voices), c)
+            .policy()
+            .cloned()
+    };
+    // A counted removal: the same.
+    assert_eq!(
+        word(None, &[0, 1], "removal", &ctx(None)),
+        Some(s("cosigned_act"))
+    );
+    // The caller's word wins.
+    assert_eq!(
+        word(None, &[0, 1], "widening", &ctx(Some("community_invite"))),
+        Some(s("community_invite"))
+    );
+    // One statement (a lone act) and an authored row take none.
+    assert_eq!(word(None, &[0], "removal", &ctx(None)), None);
+    assert_eq!(word(Some(&key(0)), &[0, 1], "widening", &ctx(None)), None);
 }
 
 #[test]
@@ -454,7 +483,7 @@ fn election_decline_is_a_decline() {
 #[test]
 fn resignation_is_a_withdrawal_with_the_bridge_targets() {
     let ctx = SeatCtx {
-        resignation_targets: vec![rid(6)],
+        resignation_target: Some(rid(6)),
         ..Default::default()
     };
     let r = derived(
@@ -475,21 +504,27 @@ fn resignation_is_a_withdrawal_with_the_bridge_targets() {
 }
 
 #[test]
-fn resignation_over_two_stays_splits_one_row_per_stay() {
+fn a_resignation_over_several_tips_is_one_row() {
+    // Section 31 item 4: ONE Withdraw, the target the member's own acceptance
+    // at `refs.head`; every named head stays in `head()` and `names()`.
     let ctx = SeatCtx {
-        resignation_targets: vec![rid(6), rid(7)],
+        resignation_target: Some(rid(6)),
         ..Default::default()
     };
     let r = derived(
-        membership("resignation", vec![], &[("head", 1)], Some(&key(5)), &[5]),
+        membership(
+            "resignation",
+            vec![],
+            &[("head", 1), ("head", 2)],
+            Some(&key(5)),
+            &[5],
+        ),
         &ctx,
     );
-    assert_eq!(r.target(), None);
-    let rows = split_resignations(&r);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].target(), Some(&rid(6)));
-    assert_eq!(rows[1].target(), Some(&rid(7)));
-    assert_eq!(rows[0].id, rows[1].id);
+    assert_eq!(r.seat_kind(), SeatKind::Withdraw);
+    assert_eq!(r.target(), Some(&rid(6)));
+    assert_eq!(r.head(), &[rid(1), rid(2)]);
+    assert!(r.names.contains(&rid(1)) && r.names.contains(&rid(2)));
 }
 
 #[test]
@@ -534,7 +569,7 @@ fn delegates(
 }
 
 #[test]
-fn delegates_to_group_arm_is_counted_and_split_by_token() {
+fn delegates_to_group_arm_is_counted() {
     let f = |_: &RowId| Some(rid(1));
     let ctx = SeatCtx {
         resolve_group: Some(&f),
@@ -543,7 +578,7 @@ fn delegates_to_group_arm_is_counted_and_split_by_token() {
     let r = derived(
         delegates(
             None,
-            &["slash", "sub_delegation", "takedown"],
+            &["slash", "sub_delegation"],
             &[("head", 1)],
             vec![("community_id", t(GX))],
             &[0, 1],
@@ -555,12 +590,7 @@ fn delegates_to_group_arm_is_counted_and_split_by_token() {
     assert_eq!(r.to(), &[key(7)]);
     assert!(r.sub());
     assert_eq!(r.obj(), Some(Obj::Row(rid(1))));
-    let rows = split_scopes(&r);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].scope(), Some(&s("slash")));
-    assert_eq!(rows[1].scope(), Some(&s("takedown")));
-    assert_eq!(rows[0].id, rows[1].id);
-    assert!(rows.iter().all(|x| x.sub()));
+    assert_eq!(r.scope(), Some(&s("slash")));
 }
 
 #[test]
@@ -1040,8 +1070,10 @@ fn counted_withdraws_unseats_with_the_targets_cells() {
 }
 
 #[test]
-fn single_voice_ack_splits_per_act() {
-    let r = d(row(
+fn a_receipt_over_several_acts_and_several_scope_tokens_are_not_readable() {
+    // Crate gaps (section 31 items 6 and 7, Kernel 0.5.3): never presented as
+    // if all copies were read.
+    let mut ack = row(
         "scores",
         "act:ack",
         &key(0),
@@ -1049,14 +1081,23 @@ fn single_voice_ack_splits_per_act() {
         m(vec![]),
         &[("also:ack", 3), ("also:ack", 4)],
         &[0],
+    );
+    let id = ack.id;
+    assert!(matches!(
+        derive(&mut ack, &SeatCtx::default()),
+        Err(SeatPresentError::SplitNotReadable { row, .. }) if row == id
     ));
-    assert_eq!(r.seat_kind(), SeatKind::Ack);
-    assert_eq!(r.of(), None);
-    let rows = split_acks(&r);
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0].of(), Some(&rid(3)));
-    assert_eq!(rows[1].of(), Some(&rid(4)));
-    assert_eq!(rows[0].id, rows[1].id);
+    let mut two = delegates(
+        None,
+        &["slash", "takedown"],
+        &[("head", 1)],
+        vec![],
+        &[0, 1],
+    );
+    assert!(matches!(
+        derive(&mut two, &SeatCtx::default()),
+        Err(SeatPresentError::SplitNotReadable { .. })
+    ));
 }
 
 #[test]
@@ -1215,7 +1256,6 @@ fn election_opening_ballot_decline_seating_receipt() {
         &[0],
     ));
     assert_eq!(rc.seat_kind(), SeatKind::Ack);
-    assert_eq!(split_acks(&rc)[0].of(), Some(&rid(20)));
     assert_eq!(rc.of(), Some(&rid(20)));
     assert!(rc.head().is_empty() && rc.cites().is_empty());
 }
@@ -1397,7 +1437,7 @@ fn absent_wire_source_gives_the_absent_value() {
 }
 
 #[test]
-fn counted_receipt_split_carries_each_acts_own_head() {
+fn counted_receipt_over_one_act_carries_that_acts_own_head() {
     let ctx = SeatCtx {
         receipt_heads: vec![(rid(3), vec![rid(10)]), (rid(4), vec![rid(11), rid(12)])],
         ..Default::default()
@@ -1409,16 +1449,13 @@ fn counted_receipt_split_carries_each_acts_own_head() {
             GX,
             None,
             m(vec![]),
-            &[("also:ack", 3), ("also:ack", 4)],
+            &[("also:ack", 4)],
             &[0, 1],
         ),
         &ctx,
     );
-    let rows = split_acks(&r);
-    assert_eq!(rows[0].of(), Some(&rid(3)));
-    assert_eq!(rows[0].head(), &[rid(10)]);
-    assert_eq!(rows[1].of(), Some(&rid(4)));
-    assert_eq!(rows[1].head(), &[rid(11), rid(12)]);
+    assert_eq!(r.of(), Some(&rid(4)));
+    assert_eq!(r.head(), &[rid(11), rid(12)]);
 }
 
 #[test]
