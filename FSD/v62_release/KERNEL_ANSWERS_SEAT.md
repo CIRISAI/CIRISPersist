@@ -266,7 +266,7 @@ The real halt row: `typ` ceg-row/2, family `accord:invoke:constitutional:.halt_i
   is fired is `Root::halt_in_force` plus the node's latch. The Constitution's
   lean agrees (not yet a ruling).
 
-## 18. Adding a device: the order that breaks the circle (Kernel's side; Verify's and the Constitution's confirmation pending)
+## 18. Adding a device: the order that breaks the circle (RULED by the Constitution, 2026-11-29)
 
 What the crate needs to conclude a device's add: the roster's founding row;
 the add row (the `identity:occurrence` as a counted Offer) with signer a key
@@ -288,6 +288,19 @@ device's signature only against that key's ENDS.
    `key:record` and the device's later statements under the person's identity
    become provable and are admitted, re-asked on the occurrence's conclusion.
 
-Never conclude the add with the genesis key's statement only. OPEN: whether an
-occurrence-key statement on its own occurrence may be read against its held,
-not-yet-proven record for COVERAGE only (coverage and belonging as two checks).
+Never conclude the add with the genesis key's statement only.
+
+RULED: coverage and belonging are TWO checks. The device's statement on its OWN
+`identity:occurrence` is read by its ROLE (the occurrence key, the family's
+named second signer): it speaks there as THAT KEY, not as the person, so it
+needs proof of possession and coverage only: a held, self-signed record of that
+key whose interval covers the statement's instant. "Unproven to belong" holds
+back only statements that speak AS the person. What must not happen: the
+device's key counting as a voice of the person in any count before the roster
+counted its add. THE SAME READING applies to a successor key on its rotation
+record, and to a further room key on the occurrence that seats it in a voice.
+
+RE-BINDING a node: no single-row wire form today (Verify's reader is right at
+the vendored schema). Until ruled, a node changes owner by TWO rows: a
+`withdraws` of the old binding by its owner, then a new FIRST binding cosigned
+by the node's key. Not day one.
