@@ -50,12 +50,11 @@ use ciris_verify_core::edition2::accord_halt::{HaltRoster, RosterHolder};
 use ciris_verify_core::edition2::family::SelectContext;
 use ciris_verify_core::edition2::genesis::BINDING_FAMILY;
 use ciris_verify_core::edition2::genesis::{
-    follow_to_head, read_genesis_bundles, tips_in_common, GenesisInput, Head, Inconclusive,
-    Predecessor,
+    follow_to_head, in_force, read_genesis_bundles, GenesisInput, Head, Inconclusive, Predecessor,
 };
 pub use ciris_verify_core::edition2::genesis::{
     Anchor, BundleReading, Fork, GenesisCharter, GenesisPlacement, GenesisVerdict, PlacedHolder,
-    PlacedSeat, PlacedTransparencyService, TipsInCommon,
+    PlacedSeat, PlacedTransparencyService,
 };
 use ciris_verify_core::edition2::keys::{check_key_record, KEY_RECORD_FAMILY};
 use ciris_verify_core::edition2::{
@@ -442,6 +441,48 @@ pub enum HeadStanding<'a> {
     NotHeld,
 }
 
+/// What the tips of the held lineage give: the tips and the holders and
+/// seats to act on. v62: Verify 23.8 removed its `TipsInCommon`; this is
+/// persist's own view of `genesis::in_force`'s `ActOn` (`heads` as `tips`).
+#[derive(Clone, Debug)]
+pub struct TipsInCommon {
+    /// The bundles in force (the lineage's tips), sorted by object id.
+    pub tips: Vec<Digest32>,
+    /// The holders to act on.
+    pub holders: Vec<PlacedHolder>,
+    /// The seats to act on.
+    pub seats: Vec<PlacedSeat>,
+}
+
+/// INTERIM (v62): persist passes the lineage's tips as the reader's
+/// acknowledged bundles because it holds no per-owner acknowledgement list
+/// here; the bundle in force is to come from ciris-kernel's
+/// `root::Root::in_force` (src/present/root.rs). Verify 23.8 `in_force` runs
+/// over the held Valid bundles; the tips are each Valid bundle no other
+/// names as a predecessor. The anchor is the one Valid first bundle held;
+/// none or two: `None`.
+// v62: Verify 23.8 in_force — review
+fn tips_in_force(valid: &[&GenesisPlacement]) -> Option<TipsInCommon> {
+    let mut roots = valid.iter().filter(|p| p.prev.is_none());
+    let root = roots.next()?;
+    if roots.next().is_some() {
+        return None;
+    }
+    let named: BTreeSet<Digest32> = valid.iter().flat_map(|p| p.predecessors()).collect();
+    let mut tips: Vec<Digest32> = valid
+        .iter()
+        .map(|p| p.object_id)
+        .filter(|id| !named.contains(id))
+        .collect();
+    tips.sort();
+    let act = in_force(valid, &Anchor::ObjectId(root.object_id), &tips)?;
+    Some(TipsInCommon {
+        tips: act.heads,
+        holders: act.holders,
+        seats: act.seats,
+    })
+}
+
 /// **The genesis in force**, as the held voices and rows give it.
 #[derive(Clone, Debug, Default)]
 pub struct GenesisInForce {
@@ -687,7 +728,7 @@ pub(crate) fn in_force_of(
         Head::Fork(f) => (None, f),
         Head::Nothing => (None, Vec::new()),
     };
-    let common = tips_in_common(&refs);
+    let common = tips_in_force(&refs);
     let mut statements = Vec::new();
     let mut served_rows = BTreeSet::new();
     for o in &r.objects {

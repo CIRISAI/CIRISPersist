@@ -805,8 +805,8 @@ dependencies = [
 
 [[package]]
 name = "ciris-crypto"
-version = "23.5.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.5.0#129eb68e478a0dee94825f2e3775b1691d5eb4a9"
+version = "23.8.0"
+source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.8.0#d0e20f2292ffb9cd97254e724d0281dcb65b53e7"
 dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
@@ -826,14 +826,15 @@ dependencies = [
  "signature 2.2.0",
  "subtle",
  "thiserror 2.0.21",
- "x25519-dalek",
+ "x-wing",
+ "x25519-dalek 2.0.1",
  "zeroize",
 ]
 
 [[package]]
 name = "ciris-host-abi"
-version = "23.5.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.5.0#129eb68e478a0dee94825f2e3775b1691d5eb4a9"
+version = "23.8.0"
+source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.8.0#d0e20f2292ffb9cd97254e724d0281dcb65b53e7"
 dependencies = [
  "proc-macro2",
  "wasmparser",
@@ -849,8 +850,8 @@ source = "git+https://github.com/CIRISAI/CIRISKernel?tag=kernel-v0.2.2#08028c41a
 
 [[package]]
 name = "ciris-keyring"
-version = "23.5.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.5.0#129eb68e478a0dee94825f2e3775b1691d5eb4a9"
+version = "23.8.0"
+source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.8.0#d0e20f2292ffb9cd97254e724d0281dcb65b53e7"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -956,8 +957,8 @@ dependencies = [
 
 [[package]]
 name = "ciris-verify-core"
-version = "23.5.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.5.0#129eb68e478a0dee94825f2e3775b1691d5eb4a9"
+version = "23.8.0"
+source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.8.0#d0e20f2292ffb9cd97254e724d0281dcb65b53e7"
 dependencies = [
  "android_system_properties",
  "async-trait",
@@ -976,6 +977,7 @@ dependencies = [
  "once_cell",
  "qrcode",
  "rand 0.8.7",
+ "rand_core 0.6.4",
  "rcgen",
  "regex",
  "reqwest",
@@ -1350,7 +1352,22 @@ dependencies = [
  "cpufeatures 0.2.17",
  "curve25519-dalek-derive",
  "digest 0.10.7",
- "fiat-crypto",
+ "fiat-crypto 0.2.9",
+ "rustc_version",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "curve25519-dalek"
+version = "5.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.0",
+ "curve25519-dalek-derive",
+ "fiat-crypto 0.3.0",
  "rustc_version",
  "subtle",
  "zeroize",
@@ -1666,7 +1683,7 @@ version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "70e796c081cee67dc755e1a36a0a172b897fab85fc3f6bc48307991f64e4eca9"
 dependencies = [
- "curve25519-dalek",
+ "curve25519-dalek 4.1.3",
  "ed25519",
  "rand_core 0.6.4",
  "serde",
@@ -1889,6 +1906,12 @@ name = "fiat-crypto"
 version = "0.2.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
+
+[[package]]
+name = "fiat-crypto"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "find-msvc-tools"
@@ -3333,6 +3356,7 @@ dependencies = [
  "module-lattice",
  "rand_core 0.10.1",
  "sha3 0.11.0",
+ "zeroize",
 ]
 
 [[package]]
@@ -5249,6 +5273,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha3"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc9bad02c26382724b2d2692c6f179285e4b54eeecd7968f52a50059c3c11759"
+dependencies = [
+ "digest 0.11.3",
+ "keccak 0.2.0",
+ "sponge-cursor",
+]
+
+[[package]]
 name = "shake"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6976,13 +7011,38 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ffae5123b2d3fc086436f8834ae3ab053a283cfac8fe0a0b8eaae044768a4c4"
 
 [[package]]
+name = "x-wing"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01576e56599d01d75c5efcd5b30fa5de29e776f5a225e43fbf8c92c7302d4c8b"
+dependencies = [
+ "kem",
+ "ml-kem",
+ "sha3 0.12.0",
+ "shake",
+ "x25519-dalek 3.0.0",
+ "zeroize",
+]
+
+[[package]]
 name = "x25519-dalek"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c7e468321c81fb07fa7f4c636c3972b9100f0346e5b6a9f2bd0603a52f7ed277"
 dependencies = [
- "curve25519-dalek",
+ "curve25519-dalek 4.1.3",
  "rand_core 0.6.4",
+]
+
+[[package]]
+name = "x25519-dalek"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
+dependencies = [
+ "curve25519-dalek 5.1.0",
+ "rand_core 0.10.1",
+ "zeroize",
 ]
 
 [[package]]
