@@ -21,7 +21,7 @@ use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     accept_invitation, content_edit, content_recant, content_row, content_withdraw,
     counted_removal, counted_widening, evict_device, found_room, further_voice, key_grant,
-    key_grants, resign, Change, ContentFacts, Eviction, Founder, Founding, GrantAxis,
+    key_grants, resign, Change, ContentFacts, Eviction, Founder, Founding, GrantAt, GrantAxis,
     GrantPlacement, GroupKind, Pen, ResignRefs, Retraction, RoomVoice,
 };
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -453,7 +453,12 @@ async fn key_grants_state_their_placement_and_pass_verify() {
         minter: &b.pen.iss,
         epoch: 3,
     };
-    let room = GrantPlacement::Group(GroupKind::Community, GROUP);
+    let roster = hash(0x33);
+    let room = GrantAt::Room {
+        kind: GroupKind::Community,
+        id: GROUP,
+        head: &roster,
+    };
     // One row per recipient; the signer is a recipient too.
     let drafts = key_grants(
         &a.pen,
@@ -472,17 +477,37 @@ async fn key_grants_state_their_placement_and_pass_verify() {
         let st = sign(&a, d).await;
         assert_eq!(text_of(&st, "cohort_scope").as_deref(), Some("community"));
         assert_eq!(text_of(&st, "community_id").as_deref(), Some(GROUP));
+        assert_eq!(
+            parts(&st)
+                .1
+                .get_text("refs")
+                .and_then(|r| r.get_text("head")),
+            Some(&ciris_verify_core::edition2::row_ref(&roster)),
+            "refs.head is the roster head"
+        );
         verdict(&format!("key_grant {i}"), &st, &kd, None);
     }
     // An epoch grant is placed at the community its key names, nowhere else.
     for bad in [
-        GrantPlacement::Group(GroupKind::Community, "group-OTHER"),
-        GrantPlacement::Group(GroupKind::Family, GROUP),
-        GrantPlacement::SelfScope,
+        GrantAt::Room {
+            kind: GroupKind::Community,
+            id: "group-OTHER",
+            head: &roster,
+        },
+        GrantAt::Room {
+            kind: GroupKind::Family,
+            id: GROUP,
+            head: &roster,
+        },
+        GrantAt::SelfScope,
     ] {
         assert!(key_grant(&a.pen, &b.pen.iss, &axis, &bad, V2, b"w", 1).is_err());
     }
-    let family_room = GrantPlacement::Group(GroupKind::Family, GROUP);
+    let family_room = GrantAt::Room {
+        kind: GroupKind::Family,
+        id: GROUP,
+        head: &roster,
+    };
     let c = GrantAxis::Content {
         at_rest_sha256: hash(9),
         owner: &a.pen.iss,
@@ -502,16 +527,7 @@ async fn key_grants_state_their_placement_and_pass_verify() {
     };
     let st = sign(
         &a,
-        &key_grant(
-            &a.pen,
-            &b.pen.iss,
-            &s,
-            &GrantPlacement::SelfScope,
-            V2,
-            b"w",
-            2000,
-        )
-        .unwrap(),
+        &key_grant(&a.pen, &b.pen.iss, &s, &GrantAt::SelfScope, V2, b"w", 2000).unwrap(),
     )
     .await;
     assert_eq!(text_of(&st, "cohort_scope").as_deref(), Some("self"));
@@ -621,7 +637,7 @@ async fn content_rows_pass_verify_and_the_body_bytes_are_as_written_by_hand() {
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: GROUP,
-        head: Some(&head),
+        head: &head,
         prev: None,
         further_prev: &[],
         answers: Some(&reply),
@@ -654,6 +670,14 @@ async fn content_rows_pass_verify_and_the_body_bytes_are_as_written_by_hand() {
     for dim in ["chat:message:v1", "chat:call:v1"] {
         let d = content_row(&a.pen, dim, &body, &facts).expect("content");
         let st = sign(&a, &d).await;
+        assert_eq!(
+            parts(&st)
+                .1
+                .get_text("refs")
+                .and_then(|r| r.get_text("head")),
+            Some(&ciris_verify_core::edition2::row_ref(&head)),
+            "a content row names the roster head"
+        );
         verdict(dim, &st, &kd, None);
         if dim == "chat:message:v1" {
             target_st = st;
@@ -668,7 +692,7 @@ async fn content_rows_pass_verify_and_the_body_bytes_are_as_written_by_hand() {
     verdict("content_edit", &sign(&a, &ed).await, &kd, None);
     let r = Retraction {
         target_statement: &target_st,
-        head: Some(&head),
+        head: &head,
         voice: RoomVoice::Public,
         asserted_at_ms: 3000,
     };
@@ -703,7 +727,7 @@ async fn private_room_content_and_its_retraction_carry_scope_and_voice() {
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: GROUP,
-        head: Some(&head),
+        head: &head,
         prev: None,
         further_prev: &[],
         answers: None,
@@ -723,7 +747,7 @@ async fn private_room_content_and_its_retraction_carry_scope_and_voice() {
             &a.pen,
             &Retraction {
                 target_statement: &msg,
-                head: Some(&head),
+                head: &head,
                 voice: RoomVoice::Private(&voice),
                 asserted_at_ms: 3000,
             },
@@ -763,7 +787,7 @@ async fn a_voice_signed_by_another_kid_keeps_the_row_id() {
             &ContentFacts {
                 kind: GroupKind::Community,
                 group: GROUP,
-                head: Some(&hash(0xF1)),
+                head: &hash(0xF1),
                 prev: None,
                 further_prev: &[],
                 answers: None,
@@ -911,7 +935,7 @@ async fn an_edit_takes_the_targets_placement_and_refuses_another() {
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: GROUP,
-        head: Some(&head),
+        head: &head,
         prev: None,
         further_prev: &[],
         answers: None,
@@ -1128,7 +1152,13 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
         minter: &a.pen.iss,
         epoch: 2,
     };
-    let private = GrantPlacement::PrivateRoom(GroupKind::Community, GROUP, &voice);
+    let roster = hash(0x34);
+    let private = GrantAt::PrivateRoom {
+        kind: GroupKind::Community,
+        id: GROUP,
+        head: &roster,
+        voice: &voice,
+    };
     let st = sign(
         &a,
         &key_grant(&a.pen, &b.pen.iss, &axis, &private, XWING, b"w", 2000).unwrap(),
@@ -1137,24 +1167,38 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
     let refs = parts(&st).1.get_text("refs").cloned().unwrap();
     assert_eq!(
         cde::encode(&refs),
-        cde::encode(&Value::Map(vec![(
-            t("also"),
-            Value::Map(vec![(
-                t("voice"),
-                Value::Array(vec![ciris_verify_core::edition2::row_ref(&voice)])
-            )])
-        )])),
-        "refs = {{also: {{voice: [one head]}}}} and nothing else"
+        cde::encode(&Value::Map(vec![
+            (t("head"), ciris_verify_core::edition2::row_ref(&roster)),
+            (
+                t("also"),
+                Value::Map(vec![(
+                    t("voice"),
+                    Value::Array(vec![ciris_verify_core::edition2::row_ref(&voice)])
+                )])
+            ),
+        ])),
+        "refs = {{head: roster head, also: {{voice: [one head]}}}}"
     );
     verdict("private key grant", &st, &kd, None);
-    // An identity room's grant carries no refs; self has no room to be private.
-    let public = GrantPlacement::Group(GroupKind::Community, GROUP);
+    // An identity room's grant names the roster head and no voice head.
+    let public = GrantAt::Room {
+        kind: GroupKind::Community,
+        id: GROUP,
+        head: &roster,
+    };
     let st = sign(
         &a,
         &key_grant(&a.pen, &b.pen.iss, &axis, &public, V2, b"w", 2000).unwrap(),
     )
     .await;
-    assert!(parts(&st).1.get_text("refs").is_none());
+    let refs = parts(&st).1.get_text("refs").cloned().unwrap();
+    assert_eq!(
+        cde::encode(&refs),
+        cde::encode(&Value::Map(vec![(
+            t("head"),
+            ciris_verify_core::edition2::row_ref(&roster)
+        )]))
+    );
 
     // Resignation: private names the roster head and the voice head; public the head.
     let r = resign(
@@ -1289,7 +1333,7 @@ async fn a_private_row_cannot_be_drafted_without_its_head_nor_a_public_row_with_
     let facts = |v| ContentFacts {
         kind: GroupKind::Community,
         group: GROUP,
-        head: Some(&head),
+        head: &head,
         prev: None,
         further_prev: &[],
         answers: None,
@@ -1316,7 +1360,7 @@ async fn a_private_row_cannot_be_drafted_without_its_head_nor_a_public_row_with_
     fn retraction<'a>(st: &'a [u8], head: &'a Digest32, v: RoomVoice<'a>) -> Retraction<'a> {
         Retraction {
             target_statement: st,
-            head: Some(head),
+            head,
             voice: v,
             asserted_at_ms: 3,
         }
@@ -1403,7 +1447,7 @@ async fn a_retraction_names_the_signers_voice_head_not_the_targets() {
     let facts = ContentFacts {
         kind: GroupKind::Community,
         group: GROUP,
-        head: Some(&head),
+        head: &head,
         prev: None,
         further_prev: &[],
         answers: None,
@@ -1431,7 +1475,7 @@ async fn a_retraction_names_the_signers_voice_head_not_the_targets() {
     )]));
     let r = Retraction {
         target_statement: &msg,
-        head: Some(&head),
+        head: &head,
         voice: RoomVoice::Private(&new),
         asserted_at_ms: 3,
     };
