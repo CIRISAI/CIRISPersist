@@ -15,9 +15,13 @@
 //! community  election_open  fixed`, so the opening's policy word is that
 //! fixed row (a ctx `policy` still wins).
 //!
-//! A row the crate wants as SEVERAL crate rows sharing one id (a `scope[]` of
-//! several duty tokens, G18; an `act:ack` naming several acts) is split by
-//! [`split_scopes`] and [`split_acks`] after `derive`.
+//! A row the crate would need as SEVERAL crate rows sharing one id (a `scope[]`
+//! of several duty tokens; an `act:ack` naming several acts) is NOT readable:
+//! the crate's seat lane keeps only the first copy of an id (KERNEL ANSWERS
+//! section 31 items 6 and 7, gaps for Kernel 0.5.3). [`derive`] refuses such a
+//! row with [`SeatPresentError::SplitNotReadable`]; the caller decides (the
+//! answer layer answers Undecided). A resignation over several roster tips is
+//! ONE row (section 31 item 4), not a split.
 
 use super::k5::cut::CutSpec;
 use super::k5::key_end::KeyView;
@@ -74,6 +78,7 @@ const SCOPE_KEY: &str = "key";
 const SCOPE_MODERATE: &str = "moderate";
 const SUB_DELEGATION: &str = "sub_delegation";
 const POLICY_MODERATOR_ELECTION: &str = "moderator_election";
+const POLICY_COSIGNED_ACT: &str = "cosigned_act";
 const POLICY_ELECTION_OPEN: &str = "election_open";
 const OUTCOME_LANDED: &str = "landed";
 const OUTCOME_REFUSED: &str = "refused";
@@ -114,6 +119,16 @@ pub enum SeatPresentError {
     /// genesis key founds its own roster, no other key does.
     #[error("founding record not signed by its own key")]
     FoundingNotByItsKey,
+    /// A row the crate's seat lane cannot read: it would need several crate
+    /// rows under one id and the lane keeps only the first. Never presented
+    /// as if all were read; the caller decides (Undecided).
+    #[error("row {row:?} is not readable by the seat lane: {why}")]
+    SplitNotReadable {
+        /// The row.
+        row: Id,
+        /// Which gap.
+        why: &'static str,
+    },
     /// A `key:record` with no [`SeatCtx::key_record_role`]: there is no
     /// default, the role needs other rows.
     #[error("key record without its role")]
@@ -203,11 +218,13 @@ pub struct SeatCtx<'a> {
     /// opening (`SeatKind::ElectionOpen`) rather than an ordinary offer.
     /// Producer: the answered row's kind, a lookup of the held row.
     pub answered_is_election_opening: bool,
-    /// A resignation's derived targets, one per stay [G9]: the member's own
-    /// acceptance of each stay standing at the head the resignation names.
-    /// Producer: the seat walk (`Seats` over the rows concluded at that head).
-    /// NEEDS A RULE: no single crate function is named for it.
-    pub resignation_targets: Vec<Id>,
+    /// A resignation's ONE target [G9, section 31 item 4]: the member's own
+    /// acceptance of the stay standing at the head `refs.head` names (for a
+    /// founding voice, the founding record). One row ends the stay on every
+    /// tip: the crate reads a member's own end at the level of the person.
+    /// Producer: the seat walk (`Seats::recs()` over the rows concluded at
+    /// that head, the `.offer` / acceptance of the member's seated key).
+    pub resignation_target: Option<Id>,
     /// The scope a single-statement `withdraws` carries (a founder laying
     /// down one duty, [N2]); the payload member's name is not yet in the text.
     /// Producer: none until the text names the member.
@@ -258,8 +275,6 @@ pub struct SeatFacts {
     pub to: Vec<Key>,
     /// `scope`.
     pub scope: Option<Word>,
-    /// Every duty token of a `delegates_to` `scope[]` (less `sub_delegation`).
-    pub scope_tokens: Vec<Word>,
     /// `obj`.
     pub obj: Option<Obj<Id, Key>>,
     /// `conf`.
@@ -356,10 +371,8 @@ pub struct SeatFacts {
     pub private_room: bool,
     /// `rotates`.
     pub rotates: Option<(Key, Key)>,
-    /// Per-act heads of a counted receipt, for `split_acks`.
+    /// The head of a counted receipt's one act.
     pub ack_heads: Vec<(Id, Vec<Id>)>,
-    /// Resignation targets, for `split_resignations`.
-    pub resign_targets: Vec<Id>,
 }
 
 impl Default for SeatFacts {
@@ -368,7 +381,6 @@ impl Default for SeatFacts {
             kind: SeatKind::Other,
             to: Vec::new(),
             scope: None,
-            scope_tokens: Vec::new(),
             obj: None,
             conf: None,
             under: None,
@@ -416,7 +428,6 @@ impl Default for SeatFacts {
             private_room: false,
             rotates: None,
             ack_heads: Vec::new(),
-            resign_targets: Vec::new(),
         }
     }
 }
@@ -612,7 +623,7 @@ fn by_family(
     } else if is_family(row, P_MEMBERSHIP) {
         membership(row, ctx, p, f);
     } else if is_family(row, P_DELEGATES) {
-        delegates(row, ctx, p, f);
+        delegates(row, ctx, p, f)?;
     } else if is_family(row, P_OWNERSHIP) {
         f.kind = SeatKind::Offer;
         f.scope = Some(SCOPE_OWNER.into());
@@ -631,7 +642,7 @@ fn by_family(
             .ok_or(SeatPresentError::NoKeyRecordRole)?;
         // Ruling 19: a record whose identity types include an agent or node
         // type never takes a person's founding shape, even with `user` also
-        // listed; a node's room key founds nothing either (section 25 item 7).
+        // listed; a node's room key founds nothing either (section 25 item 7; confirmed, section 31 item 2).
         // An agent's room key is the one founding of a voice of one key.
         let types = texts_of(member(p, "identity_type"));
         let is = |t: &str| types.iter().any(|x| x == t);
@@ -699,6 +710,12 @@ fn by_family(
     } else if is_family(row, P_ACK) {
         f.kind = SeatKind::Ack;
         let acts = ids_of(&row.refs, ROLE_ACK);
+        if acts.len() > 1 {
+            return Err(SeatPresentError::SplitNotReadable {
+                row: row.id,
+                why: "a receipt over several acts (crate gap, Kernel 0.5.3)",
+            });
+        }
         if let [one] = acts.as_slice() {
             f.of_row = Some(*one);
         }
@@ -712,7 +729,7 @@ fn by_family(
             f.conf = Some(Conf::Group);
             f.obj = group_obj(row, ctx, &row.sub);
             // N10: each act is read at its own head; a row naming one act
-            // carries that act's heads, several are split by `split_acks`.
+            // carries that act's heads.
             if f.head.is_empty() && acts.len() == 1 {
                 f.head = f
                     .ack_heads
@@ -949,6 +966,16 @@ fn membership(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
                 SeatKind::Unseat
             };
             f.conf = Some(Conf::Group);
+            // INTERIM(Kernel 0.5.x): the crate will resolve the word from the
+            // row's shape. KERNEL ANSWERS section 32: a COUNTED widening or
+            // removal (no author, several statements over one payload) with no
+            // window landing is counted under the room's declared
+            // `consensus_protocol`: `cosigned_act`. `community_invite` is the
+            // window-landed path, which persist does not present in v62.0. A
+            // caller's `ctx.policy` wins.
+            if f.policy.is_none() && counted(row) && row.voices.len() > 1 {
+                f.policy = Some(POLICY_COSIGNED_ACT.into());
+            }
             f.to = text_of(p, "member").into_iter().collect();
             f.scope = Some(
                 if ctx.subject_is_agent {
@@ -999,12 +1026,7 @@ fn membership(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
         }
         Some("resignation") => {
             f.kind = SeatKind::Withdraw;
-            f.resign_targets = ctx.resignation_targets.clone();
-            f.target = f
-                .resign_targets
-                .first()
-                .copied()
-                .filter(|_| f.resign_targets.len() == 1);
+            f.target = ctx.resignation_target;
         }
         // `proposal` is an invitation the crate reads none of; `keeps` is
         // `Other` with the group as its object.
@@ -1015,18 +1037,29 @@ fn membership(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
     }
 }
 
-fn delegates(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
+fn delegates(
+    row: &PRow,
+    ctx: &SeatCtx<'_>,
+    p: &Value,
+    f: &mut SeatFacts,
+) -> Result<(), SeatPresentError> {
     f.kind = SeatKind::Offer;
     f.to = vec![row.sub.clone()];
     let tokens = texts_of(member(p, "scope"));
     f.sub = tokens.iter().any(|t| t == SUB_DELEGATION);
-    f.scope_tokens = tokens.into_iter().filter(|t| t != SUB_DELEGATION).collect();
-    f.scope = f.scope_tokens.first().cloned();
+    let tokens: Vec<Word> = tokens.into_iter().filter(|t| t != SUB_DELEGATION).collect();
+    if tokens.len() > 1 {
+        return Err(SeatPresentError::SplitNotReadable {
+            row: row.id,
+            why: "several scope tokens on one row (crate gap, Kernel 0.5.3)",
+        });
+    }
+    f.scope = tokens.first().cloned();
     let room = text_of(p, "community_id").or_else(|| text_of(p, "family_id"));
     if counted(row) {
         f.obj = room.and_then(|g| group_obj(row, ctx, &g));
         f.conf = Some(Conf::Group);
-        return;
+        return Ok(());
     }
     // KERNEL_ANSWERS section 8. Own key (no room named): `Obj::Key(signer)`,
     // `Conf::Own`. Over a room: `Own` only for the room's founding key;
@@ -1035,7 +1068,7 @@ fn delegates(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
     let Some(room) = room else {
         f.obj = Some(Obj::Key(row.signer.clone()));
         f.conf = Some(Conf::Own);
-        return;
+        return Ok(());
     };
     f.obj = group_obj(row, ctx, &room);
     if f.under.is_none() {
@@ -1054,12 +1087,12 @@ fn delegates(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
         f.kind = SeatKind::Other;
         f.to.clear();
         f.scope = None;
-        f.scope_tokens.clear();
         f.sub = false;
         f.obj = None;
         f.under = None;
     }
     f.conf = conf;
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1124,75 +1157,6 @@ impl CutSpec<PRow> for PersistCut<'_> {
     fn key_view(&self) -> Option<&dyn KeyView<Id, Key>> {
         self.key_view
     }
-}
-
-// ---------------------------------------------------------------------------
-// Splits: one crate row per token / per act, sharing the row id.
-// ---------------------------------------------------------------------------
-
-/// One crate row per duty token of a `delegates_to` `scope[]` (G18). The rows
-/// share the row id, so one withdrawal or unseat ends all of them. A row with
-/// fewer than two tokens is returned as it is.
-#[must_use]
-pub fn split_scopes(row: &PRow) -> Vec<PRow> {
-    if row.seat.scope_tokens.len() < 2 {
-        return vec![row.clone()];
-    }
-    row.seat
-        .scope_tokens
-        .iter()
-        .map(|t| {
-            let mut r = row.clone();
-            r.seat.scope = Some(t.clone());
-            r
-        })
-        .collect()
-}
-
-/// One crate row per act under `refs.also.ack`, `of()` that act. A row naming
-/// fewer than two acts is returned as it is.
-#[must_use]
-pub fn split_acks(row: &PRow) -> Vec<PRow> {
-    let acts = ids_of(&row.refs, ROLE_ACK);
-    if row.seat.kind != SeatKind::Ack || acts.len() < 2 {
-        return vec![row.clone()];
-    }
-    acts.into_iter()
-        .map(|a| {
-            let mut r = row.clone();
-            r.seat.of_row = Some(a);
-            // N10: the count is read at this act's own head.
-            if row.seat.conf == Some(Conf::Group) && ids_of(&row.refs, ROLE_HEAD).is_empty() {
-                r.seat.head = row
-                    .seat
-                    .ack_heads
-                    .iter()
-                    .find(|(act, _)| *act == a)
-                    .map(|(_, h)| h.clone())
-                    .unwrap_or_default();
-            }
-            r
-        })
-        .collect()
-}
-
-/// One crate row per stay a resignation ends (G9): each carries one target,
-/// all under the resignation's row id. A row with fewer than two targets is
-/// returned as it is.
-#[must_use]
-pub fn split_resignations(row: &PRow) -> Vec<PRow> {
-    if row.seat.kind != SeatKind::Withdraw || row.seat.resign_targets.len() < 2 {
-        return vec![row.clone()];
-    }
-    row.seat
-        .resign_targets
-        .iter()
-        .map(|t| {
-            let mut r = row.clone();
-            r.seat.target = Some(*t);
-            r
-        })
-        .collect()
 }
 
 // ---------------------------------------------------------------------------

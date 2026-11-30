@@ -506,12 +506,14 @@ where
             ))))
         }
     }
-    let Some(record) = directory.lookup_public_key(&owner_iss).await? else {
+    // v62: the owner's identity type from its own held key records that
+    // verify (the new door's read), not from the keys table the old door wrote.
+    let Some(types) = crate::ask::admit::identity_types_of(directory, &owner_iss).await? else {
         return Ok(Some(Fault::OwnerKeyNotLive(format!(
             "this node holds no key record for {owner_iss}"
         ))));
     };
-    if let Err(f) = owner_is_a_person(&record.identity_type) {
+    if let Err(f) = owner_is_a_person(&types.join(",")) {
         return Ok(Some(f));
     }
     Ok(owner_binding_shape(statement, &owner_iss, node_key_id, required_scopes).err())

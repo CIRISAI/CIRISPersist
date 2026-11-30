@@ -248,7 +248,7 @@ const EXPECTED_SHA256: [(&str, &str); 3] = [
     ),
     (
         "voices_expected.txt",
-        "b03fce3e38bea739a3349329ce75d85af06ce22a601c45ac51fd8db49fcfc736",
+        "7a0bb1396026f779b94c8d86cc3d02a819bdce4ceb26c6ce45ca5000ecd273a9",
     ),
 ];
 
