@@ -675,8 +675,9 @@ pub struct ContentFacts<'a> {
     pub group: &'a str,
     /// The roster version the row is placed at (`refs.head`): the rule
     /// crate's head for the room (the family model: a content row's
-    /// `names_head` is `by_placement`). Absent where the caller names none.
-    pub head: Option<&'a Digest32>,
+    /// `names_head` is `by_placement`; CC 2.7.8: each write names the head it
+    /// held). REQUIRED.
+    pub head: &'a Digest32,
     /// The author's previous content row in this room (`refs.prev`).
     pub prev: Option<&'a Digest32>,
     /// Further content rows of the same author in the same room, beside
@@ -710,7 +711,7 @@ fn content_members(
         (
             t("refs"),
             Refs {
-                head: f.head,
+                head: Some(f.head),
                 prev: f.prev,
                 further_prev: f.further_prev,
                 answers: f.answers,
@@ -896,9 +897,10 @@ pub struct Retraction<'a> {
     /// its family, `sub`, placement (`cohort_scope` and `community_id` /
     /// `family_id`) are copied from it; `also.voice` is the CALLER's.
     pub target_statement: &'a [u8],
-    /// The roster head the act is exercised at, where the rule crate gives
-    /// one (`refs.head`).
-    pub head: Option<&'a Digest32>,
+    /// The room's roster head the act is exercised at (`refs.head`; the rule
+    /// crate's answer; a retraction "names the head it is at", CC 2.4.1.1 and
+    /// 2.7.8). REQUIRED.
+    pub head: &'a Digest32,
     /// The room's privacy as the caller states it; the target must agree:
     /// private needs a target that names a voice head, public one that names
     /// none.
@@ -929,7 +931,7 @@ fn retract(pen: &Pen, row_type: &str, r: &Retraction<'_>) -> Result<Draft, Error
     m.push((
         t("refs"),
         Refs {
-            head: r.head,
+            head: Some(r.head),
             target: Some(&target.id),
             voice: r.voice.value(),
             ..Refs::default()
@@ -970,17 +972,56 @@ pub const WRAP_ALGORITHMS: [&str; 2] = [
 ];
 
 /// Where a key grant is placed: the family model allows self, a family or a
-/// room. There is no default.
+/// room (CDDL / `family_model.json`: `self_collective | targeted_family |
+/// targeted_room`). There is no default.
+///
+/// A grant at a room names the room's ROSTER head the minter held in
+/// `refs.head`, in every room (CC 2.7.8; the family model's `names_head` for
+/// `key_grant:{axis}` is `standing`); a private room's grant also names the
+/// minter's voice head in `refs.also.voice`. Both heads are the caller's (the
+/// rule crate's answers).
+#[derive(Clone, Copy, Debug)]
+pub enum GrantAt<'a> {
+    /// `cohort_scope` self: no room. NEEDS A RULE: the family model says a
+    /// grant names the head of "the standing that lets it seal" and the
+    /// CDDL names none for self scope, so nothing is stated here.
+    SelfScope,
+    /// A family or a community (an identity room): `cohort_scope`, the id
+    /// member, and `refs.head` the roster head.
+    Room {
+        /// Family or community.
+        kind: GroupKind,
+        /// The group id.
+        id: &'a str,
+        /// The roster head the minter held (`refs.head`).
+        head: &'a Digest32,
+    },
+    /// A PRIVATE room (the grant signed by a room key): as `Room`, plus
+    /// `refs.also.voice`, the minter's voice head.
+    PrivateRoom {
+        /// Family or community.
+        kind: GroupKind,
+        /// The group id.
+        id: &'a str,
+        /// The roster head the minter held (`refs.head`).
+        head: &'a Digest32,
+        /// The minter's voice-roster head (`refs.also.voice`).
+        voice: &'a Digest32,
+    },
+}
+
+/// Where an eviction (or a row of a voice's own key roster) is placed. There
+/// is no default.
 #[derive(Clone, Copy, Debug)]
 pub enum GrantPlacement<'a> {
-    /// `cohort_scope` self.
+    /// `cohort_scope` self: a person's self roster.
     SelfScope,
     /// A family or a community: `cohort_scope` and its id member.
     Group(GroupKind, &'a str),
-    /// A PRIVATE room, the grant signed by a room key: as `Group`, and the
-    /// row names the minter's voice head in `refs.also.voice` (a set of
-    /// exactly one), the caller's. `Group` is an identity (public) room: the
-    /// row carries no `refs`.
+    /// A room key evicted from a private room's voice roster: as `Group`. The
+    /// eviction is a row of the voice's own key roster, so its head is in
+    /// `refs.head` and it names no `also.voice`; the head carried here is not
+    /// written.
     PrivateRoom(GroupKind, &'a str, &'a Digest32),
 }
 
@@ -1023,13 +1064,14 @@ pub enum GrantAxis<'a> {
 /// WHO SIGNS. The sealer (`pen`): the caller has the sealer's key sign.
 /// The recipient may be the signer: it is not refused.
 ///
-/// PLACEMENT is required: [`GrantPlacement`] (self, a family or a community)
-/// states `cohort_scope` and the id member. In a PRIVATE room (signed by a
-/// room key) use `PrivateRoom(kind, id, voice_head)`: the row then carries
-/// `refs` = `{also: {voice: [the minter's voice head]}}` and nothing else; in
-/// an identity room (`Group`) it carries no `refs`. The caller says which and
-/// supplies the head; nothing is looked up. `SelfScope` has no room, so no
-/// voice head.
+/// PLACEMENT is required: [`GrantAt`] (self, a family or a community) states
+/// `cohort_scope` and the id member. A grant at a room names the room's
+/// ROSTER head the minter held in `refs.head`, in every room (CC 2.7.8; the
+/// family model's `names_head` for `key_grant:{axis}` is `standing`); in a
+/// PRIVATE room (`PrivateRoom`, signed by a room key) it also names the
+/// minter's voice head in `refs.also.voice`. The caller supplies both heads;
+/// nothing is looked up. `SelfScope` states no head: NEEDS A RULE (the
+/// CDDL names none for a grant at self scope).
 ///
 /// INPUTS THE CALLER SUPPLIES. `wrapped_dek`, already wrapped by the
 /// transport (persist wraps nothing); `wrap_algorithm` (one of
@@ -1051,7 +1093,7 @@ pub fn key_grant(
     pen: &Pen,
     recipient: &str,
     axis: &GrantAxis<'_>,
-    placement: &GrantPlacement<'_>,
+    placement: &GrantAt<'_>,
     wrap_algorithm: &str,
     wrapped_dek: &[u8],
     asserted_at_ms: u64,
@@ -1070,9 +1112,16 @@ pub fn key_grant(
     // names, and at no other placement.
     if let GrantAxis::Epoch { community, .. } = axis {
         match placement {
-            GrantPlacement::Group(GroupKind::Community, id)
-            | GrantPlacement::PrivateRoom(GroupKind::Community, id, _)
-                if id == community => {}
+            GrantAt::Room {
+                kind: GroupKind::Community,
+                id,
+                ..
+            }
+            | GrantAt::PrivateRoom {
+                kind: GroupKind::Community,
+                id,
+                ..
+            } if id == community => {}
             _ => {
                 return Err(Error::InvalidArgument(
                     "key_grant: an epoch grant is placed at the community its key names".into(),
@@ -1127,22 +1176,39 @@ pub fn key_grant(
     m.push((t("wrapped_dek"), Value::Bytes(wrapped_dek.to_vec())));
     m.push((t("asserted_at"), Value::Uint(asserted_at_ms)));
     match placement {
-        GrantPlacement::SelfScope => m.push((t("cohort_scope"), t("self"))),
-        GrantPlacement::Group(kind, id) | GrantPlacement::PrivateRoom(kind, id, _) => {
+        GrantAt::SelfScope => m.push((t("cohort_scope"), t("self"))),
+        GrantAt::Room { kind, id, head } => {
             let (_, scope, room_member) = kind.parts();
             m.push((t("cohort_scope"), t(scope)));
             m.push((t(room_member), t(id)));
+            m.push((
+                t("refs"),
+                Refs {
+                    head: Some(head),
+                    ..Refs::default()
+                }
+                .value(),
+            ));
         }
-    }
-    if let GrantPlacement::PrivateRoom(_, _, voice) = placement {
-        m.push((
-            t("refs"),
-            Refs {
-                voice: Some(set_of(&[**voice])),
-                ..Refs::default()
-            }
-            .value(),
-        ));
+        GrantAt::PrivateRoom {
+            kind,
+            id,
+            head,
+            voice,
+        } => {
+            let (_, scope, room_member) = kind.parts();
+            m.push((t("cohort_scope"), t(scope)));
+            m.push((t(room_member), t(id)));
+            m.push((
+                t("refs"),
+                Refs {
+                    head: Some(head),
+                    voice: Some(set_of(&[**voice])),
+                    ..Refs::default()
+                }
+                .value(),
+            ));
+        }
     }
     finish(
         pen,
@@ -1162,7 +1228,7 @@ pub fn key_grants(
     pen: &Pen,
     recipients: &[(&str, &[u8])],
     axis: &GrantAxis<'_>,
-    placement: &GrantPlacement<'_>,
+    placement: &GrantAt<'_>,
     wrap_algorithm: &str,
     asserted_at_ms: u64,
 ) -> Result<Vec<Draft>, Error> {
