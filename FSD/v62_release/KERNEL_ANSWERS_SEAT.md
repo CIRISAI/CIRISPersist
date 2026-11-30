@@ -187,3 +187,26 @@ voice. The store adds NO check of its own, with ONE exception:
   three under their genesis keys adding `sub_delegation` counts and is in force
   for a reader that acknowledged it; a root grant's onward hop is closed for a
   reader on the genesis alone and stands for one that acknowledged the successor.
+
+## 14. The founding row: ONE row, both shapes (supersedes any "two presentations" reading of section 1)
+
+The founding row of a person's key roster is the genesis key's FIRST
+`key:record`, presented as ONE crate row, one id, carrying both shapes: key
+lane `record()` Some; seat lane Offer, scope `self`, obj `Obj::Row(its own row
+id)`, `Conf::Own`, signer and `to` the genesis key, no cosigners. NEVER also a
+`registered` Offer for that key, nor anything else under that id: two
+presentations under one id are unsound even in two different calls (every
+count reads both lanes and the key view is looked up by row id).
+
+- ONLY THE FIRST record of the genesis key takes the founding shape. A renewal
+  of the genesis key is presented in the key lane only (seat kind Other).
+- Any other key's record (agent, node, non-genesis): the `registered` Offer
+  over `Obj::Key(k)`.
+- A key's own revocation in the seat lane: an Unseat of scope `registered` over
+  `Obj::Key(k)`, `Conf::Own`, signer k, `to` [k]; it needs no offer row.
+- The first device: a counted add (Offer, `Conf::Group`, policy
+  `self_roster_add`, counted `self`, scope `self`, obj the founding record's
+  row, `to` [d], cosigners [d], signer the genesis key, head [the record's id]).
+  An occurrence naming the genesis key itself seats nothing: present as Other.
+- No fixture at the tag covers the one-row shape; Kernel is adding the case to
+  0.5.1's gate.
