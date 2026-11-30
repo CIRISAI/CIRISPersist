@@ -151,3 +151,30 @@ For persist's producers:
   head, with `author` and `member` the voice. The minted public-room case is
   right. The pin has no payload table for a resignation; it is owed by the
   Constitution.
+
+## Reads and signals owed to the transport (agreed with Edge, 2026-11-30)
+
+Built: a node's route as the rule crate's answer (in force / pinned /
+contested / none / undecided), the nodes at a destination, route changes
+since a cursor, a feed item's row id and serving class.
+
+Owed, with the agreed shapes:
+
+- `room_member(room, key thumbprint)` gives Member { identity, verifying key
+  as written on the key's held record, `over`: a 32-byte key of the exact row
+  set the answer was concluded over } / NotMember / Waiting { rows lacking }.
+  There is no roster version counter.
+- The feed restricted to ONE serving class, each class with its own cursor,
+  admission order within the class. The class (0 identity and trust, signed
+  objects included; 1 membership, roster, key grants, consent; 2 the rest) is
+  written when the door stores the statement and never changes after; one
+  index on (class, admitted, statement id) in each backend. A serving order
+  only: not signed, not a verdict, no bearing on validity or audience.
+  Served items carry the row id beside the statement id.
+- ONE store watch: a small value the host awaits, never an event per
+  statement: a counter that increases on any statement stored by any path
+  (host writes, replication applies, a held row re-read when its dependency
+  lands), and the lowest class stored since the host last looked. Many
+  changes coalesce into one wake. A change of class 0 or 1 means membership
+  and audience answers may have changed.
+- `accord_set()` and audience by node (`may_receive`): see above.
