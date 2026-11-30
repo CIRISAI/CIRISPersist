@@ -19,11 +19,17 @@
 //! several duty tokens, G18; an `act:ack` naming several acts) is split by
 //! [`split_scopes`] and [`split_acks`] after `derive`.
 
-use super::k5::seat::{Conf, Obj, SeatKind};
+use super::k5::cut::CutSpec;
+use super::k5::key_end::KeyView;
+use super::k5::root::RootView;
+use super::k5::seat::{Conf, Obj, SeatCut, SeatKind};
 use super::{Id, Key, PRow, Word};
-use crate::federation::edition2::names::Name;
+use crate::federation::edition2::names::{Name, RowId};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine as _;
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::namespace_match::family_id;
+use std::collections::BTreeSet;
 
 // ---------------------------------------------------------------------------
 // Wire spellings used here. Each is a family prefix of the registry, a leaf, a
@@ -42,6 +48,7 @@ const P_ACK: &str = "act:ack";
 const P_BALLOT: &str = "ballot:moderator";
 const P_BALLOT_ACCEPTANCE: &str = "ballot:moderator_acceptance";
 const P_BALLOT_OPENING: &str = "ballot:moderator_opening";
+const P_WINDOW: &str = "window:{state}";
 const P_QUARANTINE: &str = "quarantine:{state}";
 const P_SLASHING: &str = "slashing:{outcome}";
 const P_TAKEDOWN: &str = "takedown_notice:{basis}";
@@ -62,11 +69,14 @@ const SCOPE_FOUNDER: &str = "founder";
 const SCOPE_RECORD: &str = "record";
 const SCOPE_OWNER: &str = "owner";
 const SCOPE_REGISTERED: &str = "registered";
-const SCOPE_KEY: &str = "key";
+const SCOPE_SELF: &str = "self";
 const SCOPE_MODERATE: &str = "moderate";
 const SUB_DELEGATION: &str = "sub_delegation";
 const POLICY_MODERATOR_ELECTION: &str = "moderator_election";
 const POLICY_ELECTION_OPEN: &str = "election_open";
+const OUTCOME_LANDED: &str = "landed";
+const OUTCOME_REFUSED: &str = "refused";
+const GROUP_PREFIX: &str = "group-";
 const SUBKIND_INFRASTRUCTURE: &str = "infrastructure";
 
 /// A counted `withdraws` read as an `Unseat` takes the TARGET row's cells
@@ -81,8 +91,55 @@ pub struct TargetSeat {
     pub obj: Option<Obj<Id, Key>>,
 }
 
+/// A row that cannot be presented as a seat row: a wire value the presentation
+/// needs is absent, so nothing is presented (never a default in its place).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SeatPresentError {
+    /// A self roster row (`identity:occurrence`, its revocation) with no
+    /// founding row id of the self roster in [`SeatCtx::self_roster_founding`].
+    #[error("self roster row without its founding row id")]
+    NoSelfRosterFounding,
+    /// A self roster row whose payload has no `occurrence_key_id`.
+    #[error("self roster row without occurrence_key_id")]
+    NoOccurrenceKey,
+    /// An owner binding with no statement whose `iss` is the payload `author`.
+    #[error("owner binding without the owner's statement")]
+    NoOwnerStatement,
+    /// An owner binding with several statements whose `iss` is the `author`
+    /// (the owner's key to name is not one key).
+    #[error("owner binding with several statements by the owner")]
+    AmbiguousOwnerStatement,
+    /// A genesis-first `key:record` whose signer is not the key it is of: the
+    /// genesis key founds its own roster, no other key does.
+    #[error("founding record not signed by its own key")]
+    FoundingNotByItsKey,
+    /// A `key:record` with no [`SeatCtx::key_record_role`]: there is no
+    /// default, the role needs other rows.
+    #[error("key record without its role")]
+    NoKeyRecordRole,
+}
+
+/// How a `key:record` is presented in the seat lane (Kernel, 2026-11-29).
+/// ONE row, ONE id: the same row is the key lane's record
+/// (`KeyEndRow::record()`, not this file) and, per the role, ONE seat-lane
+/// shape. Never also present a second row under the id.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyRecordRole {
+    /// The genesis key's FIRST record of a PERSON's identity: the self roster's
+    /// FOUNDING ROW. An Offer, scope `self`, `obj` its OWN row id,
+    /// `Conf::Own`, signer the genesis key, `to` [the key], no cosigners.
+    GenesisFirst,
+    /// Any other key record (an agent's, a node's, a non-genesis key): the
+    /// `registered` Offer over `Obj::Key(k)`, `Conf::Own`.
+    Registered,
+    /// A RENEWAL record of the genesis key: read in the key lane only, so
+    /// `SeatKind::Other`. Only the FIRST record founds; a second founding by
+    /// the same identity with its roster in its past concludes nothing.
+    KeyLaneOnly,
+}
+
 /// A group id (`group-...`) resolved to its founding version's row id.
-pub type GroupResolver<'a> = &'a dyn Fn(&str) -> Option<Id>;
+pub type GroupResolver<'a> = &'a dyn Fn(&Id) -> Option<Id>;
 
 /// What this lane must not compute: inputs the wire map marks as coming from
 /// elsewhere. Every field is optional; an absent input leaves the accessor at
@@ -93,7 +150,32 @@ pub struct SeatCtx<'a> {
     /// A group id (`group-...`) to the row id of its founding version [G4].
     /// Producer: `seat::group_of` over the held founding rows (resolves only
     /// where exactly one founding row is held under the id).
+    ///
+    /// EVERY group id passed to `seat::group_of` must be transformed by
+    /// [`group_id_bytes`], the same function [`SeatFacts::group_id`] uses
+    /// (Kernel, 2026-11-29: compared by equality only, in `group_of`).
     pub resolve_group: Option<GroupResolver<'a>>,
+    /// The founding row id of the self roster of the identity this row is of
+    /// (`identity:occurrence`, `identity:occurrence_revocation`, and the
+    /// lone-path openers over them). Resolving an identity to its founding
+    /// row is another row's fact. Producer: the `id` of
+    /// the genesis key's first `key:record` ([`KeyRecordRole::GenesisFirst`]),
+    /// the one row that founds the roster.
+    /// Absent: such a row is not presentable and [`derive`] refuses it.
+    pub self_roster_founding: Option<Id>,
+    /// The row is the one-statement OPENER of a self roster window
+    /// (`self_roster_add`, `self_roster_evict`): presented as a non-seat row
+    /// that carries [`SeatRow::adds`] / [`SeatRow::evicts`]. Producer: the
+    /// window lane: `WinFacts::kind == Some(Open)` for this row, the acts
+    /// table's window of the row's act.
+    pub lone_opener: bool,
+    /// REQUIRED for a `key:record` (no default: `derive` refuses one without
+    /// it). Producer: the ask layer decides it from the key lane: the first
+    /// record (no resolved `refs.target`) of a genesis key whose
+    /// `identity_type` is a person's is `GenesisFirst`; a renewal of the
+    /// genesis key (by the resolved `refs.target`) is `KeyLaneOnly`; every
+    /// other record is `Registered`.
+    pub key_record_role: Option<KeyRecordRole>,
     /// The subject key's `key:record` `identity_type` contains `agent`, in the
     /// record covering the admission's instant [G17]. Producer: the key lane's
     /// record cover (`key_end` records over the held `key:record` rows); the
@@ -128,9 +210,15 @@ pub struct SeatCtx<'a> {
     /// A takedown notice's `of()`: the attestation `content_sha256` binds
     /// [G22]. Producer: a lookup of held rows by content hash.
     pub takedown_of: Option<Id>,
-    /// An authored `delegates_to` stands under the signer's own live seat.
-    /// Producer: `Seats::holders` over the signer's seat. NEEDS A RULE.
-    pub under_own_live_seat: bool,
+    /// An authored `delegates_to` over a room, with no `refs.also.under` on
+    /// the wire: the `Live.offer` of the signer's ONE live seat over the room
+    /// that may confer the scope. Producer: `seat::Seats::recs()` (KERNEL
+    /// ANSWERS section 8). With none or several such seats leave it `None`.
+    pub under_offer: Option<Id>,
+    /// An authored `delegates_to` over a room whose signer is the room's
+    /// founding key (the founding row's signer): `Conf::Own`. Producer: the
+    /// room's founding row (`seat::group_of`) signer equals this row's.
+    pub signer_founds_room: bool,
     /// A key rotation's `(old key, new key)` for `SeatRow::rotates`. Producer:
     /// the key lane's `RecordFacts` (`succ_of`, `key`) after `keys::derive`.
     pub rotation: Option<(Key, Key)>,
@@ -198,6 +286,18 @@ pub struct SeatFacts {
     pub dissolves: bool,
     /// `bundle`.
     pub bundle: Option<Id>,
+    /// `group_id`: a founding record's declared group id, as the 32 bytes the
+    /// `group-` text decodes to ([`group_id_bytes`]).
+    pub group_id: Option<Id>,
+    /// `landing`: the opener a `window:landed` / `window:refused` row lands
+    /// (`refs.target`) and the outcome word it states.
+    pub landing: Option<(Id, Word)>,
+    /// `evicts`: the key a self roster's lone-path eviction opener proposes
+    /// to evict (its `occurrence_key_id`).
+    pub evicts: Option<Key>,
+    /// `adds`: the keys a self roster's lone-path addition opener proposes
+    /// (its `occurrence_key_id`); `None` on every other row.
+    pub adds: Option<Vec<Key>>,
     /// `role`.
     pub role: Option<Word>,
     /// `regime`.
@@ -275,6 +375,10 @@ impl Default for SeatFacts {
             admission_quorum_basis: None,
             dissolves: false,
             bundle: None,
+            group_id: None,
+            landing: None,
+            evicts: None,
+            adds: None,
             role: None,
             regime: None,
             lifts: false,
@@ -379,7 +483,8 @@ fn members_of(p: &Value) -> Vec<(Key, Option<String>)> {
 
 fn group_obj(_row: &PRow, ctx: &SeatCtx<'_>, group: &str) -> Option<Obj<Id, Key>> {
     let f = ctx.resolve_group?;
-    f(group).map(Obj::Row)
+    // The one transform: the text becomes the 32 bytes the crate compares.
+    f(&group_id_bytes(group)?).map(Obj::Row)
 }
 
 fn counted(row: &PRow) -> bool {
@@ -391,12 +496,18 @@ fn counted(row: &PRow) -> bool {
 // ---------------------------------------------------------------------------
 
 /// Fill `row.seat` from the row's own bytes and the caller's inputs.
-pub fn derive(row: &mut PRow, ctx: &SeatCtx<'_>) {
-    let facts = facts_of(row, ctx);
+///
+/// # Errors
+/// [`SeatPresentError`]: a wire value the row needs is absent (a self roster
+/// row with no founding row id or no `occurrence_key_id`; an owner binding
+/// without exactly one owner statement). `row.seat` is left as it was.
+pub fn derive(row: &mut PRow, ctx: &SeatCtx<'_>) -> Result<(), SeatPresentError> {
+    let facts = facts_of(row, ctx)?;
     row.seat = facts;
+    Ok(())
 }
 
-fn facts_of(row: &PRow, ctx: &SeatCtx<'_>) -> SeatFacts {
+fn facts_of(row: &PRow, ctx: &SeatCtx<'_>) -> Result<SeatFacts, SeatPresentError> {
     let mut f = SeatFacts::default();
     let empty = Value::Null;
     let p = row.payload.as_ref().unwrap_or(&empty);
@@ -436,7 +547,7 @@ fn facts_of(row: &PRow, ctx: &SeatCtx<'_>) -> SeatFacts {
     match row.row_type.as_str() {
         "withdraws" => withdraws(row, ctx, &mut f),
         "recants" => {}
-        _ => by_family(row, ctx, p, &mut f),
+        _ => by_family(row, ctx, p, &mut f)?,
     }
 
     // A reader's acknowledgement (G11) is read off any row the reader signs
@@ -447,7 +558,7 @@ fn facts_of(row: &PRow, ctx: &SeatCtx<'_>) -> SeatFacts {
             f.room = Some(room.clone());
         }
     }
-    f
+    Ok(f)
 }
 
 fn withdraws(row: &PRow, ctx: &SeatCtx<'_>, f: &mut SeatFacts) {
@@ -467,7 +578,12 @@ fn withdraws(row: &PRow, ctx: &SeatCtx<'_>, f: &mut SeatFacts) {
 }
 
 #[allow(clippy::too_many_lines)]
-fn by_family(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
+fn by_family(
+    row: &PRow,
+    ctx: &SeatCtx<'_>,
+    p: &Value,
+    f: &mut SeatFacts,
+) -> Result<(), SeatPresentError> {
     if is_family(row, P_ROSTER) {
         roster(row, ctx, p, f);
     } else if is_family(row, P_MEMBERSHIP) {
@@ -477,48 +593,68 @@ fn by_family(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
     } else if is_family(row, P_OWNERSHIP) {
         f.kind = SeatKind::Offer;
         f.scope = Some(SCOPE_OWNER.into());
-        // The owner seat's holder is the OWNER; the node is the object and
-        // the signer (the kernel's own binding: signer node, `to` [owner],
-        // owner a cosigner). Kernel asked 2026-11-29: `author` or the owner
-        // statement's kid.
-        // PROVISIONAL (asked Kernel 2026-11-29): `to` is `author`, or the
-        // owner statement's kid.
-        f.to = row.author.iter().cloned().collect();
+        // Kernel, 2026-11-29 (answers, section 5): the node's statement
+        // signs (`iss` == `sub`), the owner's statement is a cosigner, and
+        // `to` is the KEY of the owner's statement (the voice whose `iss` is
+        // the payload `author`), the same value `cosigners()` carries. Not
+        // `author` (a device key signing would leave the node ownerless), not
+        // `sub` (the node would be its own owner).
+        f.to = vec![owner_statement_key(row)?];
         f.obj = Some(Obj::Key(row.sub.clone()));
-        // PROVISIONAL (asked Kernel 2026-11-29): conf on own-key rows.
         f.conf = Some(Conf::Own);
     } else if is_family(row, P_KEY_RECORD) {
-        f.kind = SeatKind::Offer;
-        // PROVISIONAL (asked Kernel 2026-11-29): conf on own-key rows.
-        f.conf = Some(Conf::Own);
-        f.scope = Some(SCOPE_REGISTERED.into());
-        f.to = vec![row.sub.clone()];
-        f.obj = Some(Obj::Key(row.sub.clone()));
-        f.agent_registration = texts_of(member(p, "identity_type"))
-            .iter()
-            .any(|t| t == "agent");
+        let role = ctx
+            .key_record_role
+            .ok_or(SeatPresentError::NoKeyRecordRole)?;
+        match role {
+            KeyRecordRole::GenesisFirst => {
+                if row.signer != row.sub {
+                    return Err(SeatPresentError::FoundingNotByItsKey);
+                }
+                f.kind = SeatKind::Offer;
+                f.conf = Some(Conf::Own);
+                f.scope = Some(SCOPE_SELF.into());
+                f.to = vec![row.signer.clone()];
+                f.obj = Some(Obj::Row(row.id));
+                f.cosigners.clear();
+                f.head.clear();
+            }
+            KeyRecordRole::Registered => {
+                f.kind = SeatKind::Offer;
+                f.conf = Some(Conf::Own);
+                f.scope = Some(SCOPE_REGISTERED.into());
+                f.to = vec![row.sub.clone()];
+                f.obj = Some(Obj::Key(row.sub.clone()));
+                f.agent_registration = texts_of(member(p, "identity_type"))
+                    .iter()
+                    .any(|t| t == "agent");
+            }
+            KeyRecordRole::KeyLaneOnly => {}
+        }
     } else if is_family(row, P_KEY_REVOCATION) {
         // By the key itself only; another's revocation is the key lane's.
         if row.signer == row.sub {
             f.kind = SeatKind::Unseat;
-            // PROVISIONAL (asked Kernel 2026-11-29): conf on own-key rows.
             f.conf = Some(Conf::Own);
             f.scope = Some(SCOPE_REGISTERED.into());
             f.to = vec![row.sub.clone()];
             f.obj = Some(Obj::Key(row.sub.clone()));
         }
     } else if is_family(row, P_OCCURRENCE) || is_family(row, P_OCCURRENCE_REVOCATION) {
-        f.kind = if is_family(row, P_OCCURRENCE) {
-            SeatKind::Offer
-        } else {
-            SeatKind::Unseat
+        self_roster_row(row, ctx, p, f)?;
+    } else if is_family(row, P_WINDOW) {
+        // A landing (`window:landed`, `window:refused`): the opener it lands
+        // (`refs.target`) and the outcome it states. Only a concluded
+        // "landed" landing of a concluded opener changes a self roster; the
+        // crate reads that, this reads the two wire members.
+        let outcome = match dimension_segment(p, 1).as_deref() {
+            Some("landed") => Some(OUTCOME_LANDED),
+            Some("refused") => Some(OUTCOME_REFUSED),
+            _ => None,
         };
-        // PROVISIONAL (asked Kernel 2026-11-29): the self roster's founding row, object and device-key scope.
-        f.scope = Some(SCOPE_KEY.into());
-        f.to = text_of(p, "occurrence_key_id").into_iter().collect();
-        f.obj = text_of(p, "identity_key_id").map(Obj::Key);
-        // PROVISIONAL (asked Kernel 2026-11-29): conf on own-key rows.
-        f.conf = Some(if counted(row) { Conf::Group } else { Conf::Own });
+        if let (Some(op), Some(w)) = (one_of(&row.refs, ROLE_TARGET), outcome) {
+            f.landing = Some((op, w.into()));
+        }
     } else if is_family(row, P_ACK) {
         f.kind = SeatKind::Ack;
         let acts = ids_of(&row.refs, ROLE_ACK);
@@ -593,6 +729,74 @@ fn by_family(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
         param_row(row, p, f, 1);
         f.outcome = text_of(p, "outcome");
     }
+    Ok(())
+}
+
+/// The key of the owner's statement on an owner binding: the one voice whose
+/// `iss` is the payload `author` (Kernel, 2026-11-29).
+fn owner_statement_key(row: &PRow) -> Result<Key, SeatPresentError> {
+    let author = row
+        .author
+        .as_deref()
+        .ok_or(SeatPresentError::NoOwnerStatement)?;
+    let mut owner = row.voices.iter().filter(|v| v.iss == author);
+    let first = owner.next().ok_or(SeatPresentError::NoOwnerStatement)?;
+    if owner.next().is_some() {
+        return Err(SeatPresentError::AmbiguousOwnerStatement);
+    }
+    Ok(first.key.clone())
+}
+
+/// `identity:occurrence` and `identity:occurrence_revocation` over a person's
+/// self roster (Kernel, 2026-11-29, answers section 1): ALWAYS `Conf::Group`
+/// (never `Own`: under `Own` the genesis key alone seats a key with no
+/// count), scope `self`, object the self roster's FOUNDING ROW, `to` the one
+/// key added or evicted. The new key's own statement is a voice of the row,
+/// so it is among `cosigners()` when it is among the voices. The head, the
+/// policy and the counted cells are the common cells (`refs.head`, ctx).
+///
+/// The lone path: the one-statement opener of the `self_roster_add` /
+/// `self_roster_evict` window is a non-seat row that carries the founding row
+/// as its object and [`SeatRow::adds`] / [`SeatRow::evicts`].
+fn self_roster_row(
+    row: &PRow,
+    ctx: &SeatCtx<'_>,
+    p: &Value,
+    f: &mut SeatFacts,
+) -> Result<(), SeatPresentError> {
+    let key = text_of(p, "occurrence_key_id").ok_or(SeatPresentError::NoOccurrenceKey)?;
+    // An occurrence naming the GENESIS key itself seats nothing new: `Other`.
+    // Only the ADD: a revocation naming the genesis key is a real Unseat (the
+    // other devices evict a stolen genesis key by a count).
+    if is_family(row, P_OCCURRENCE)
+        && (text_of(p, "identity_key_id").as_deref() == Some(key.as_str())
+            || row.author.as_deref() == Some(key.as_str()))
+    {
+        return Ok(());
+    }
+    let founding = ctx
+        .self_roster_founding
+        .ok_or(SeatPresentError::NoSelfRosterFounding)?;
+    let adds = is_family(row, P_OCCURRENCE);
+    f.obj = Some(Obj::Row(founding));
+    if ctx.lone_opener {
+        // A non-seat row: kind stays `Other`, no `to`, no scope, no conf.
+        if adds {
+            f.adds = Some(vec![key]);
+        } else {
+            f.evicts = Some(key);
+        }
+        return Ok(());
+    }
+    f.kind = if adds {
+        SeatKind::Offer
+    } else {
+        SeatKind::Unseat
+    };
+    f.scope = Some(SCOPE_SELF.into());
+    f.to = vec![key];
+    f.conf = Some(Conf::Group);
+    Ok(())
 }
 
 fn param_row(_row: &PRow, p: &Value, f: &mut SeatFacts, at: usize) {
@@ -634,6 +838,9 @@ fn roster(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
     if first {
         f.conf = Some(Conf::Own);
         f.obj = Some(Obj::Row(row.id));
+        // The id the founding record declares, as the 32 bytes its text
+        // decodes to; a text that is no such id declares none.
+        f.group_id = text_of(p, "group").as_deref().and_then(group_id_bytes);
         f.scope = Some(
             if f.cohort_subkind.as_deref() == Some(SUBKIND_INFRASTRUCTURE) {
                 SCOPE_FOUNDER
@@ -756,20 +963,107 @@ fn delegates(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
     f.scope_tokens = tokens.into_iter().filter(|t| t != SUB_DELEGATION).collect();
     f.scope = f.scope_tokens.first().cloned();
     let room = text_of(p, "community_id").or_else(|| text_of(p, "family_id"));
-    f.obj = room.and_then(|g| group_obj(row, ctx, &g));
-    f.conf = if counted(row) {
-        Some(Conf::Group)
-    } else if f.under.is_some() || ctx.under_own_live_seat {
-        Some(Conf::Seat)
-    } else if f.obj.is_none() && row.refs.iter().all(|n| n.role != ROLE_UNDER) {
-        // PROVISIONAL (asked Kernel 2026-11-29): conf on own-key rows.
-        // PROVISIONAL (asked Kernel 2026-11-29): self-delegation over the signer's own key. The object
-        // is that key. QUESTION FOR KERNEL: obj and conf of this arm.
+    if counted(row) {
+        f.obj = room.and_then(|g| group_obj(row, ctx, &g));
+        f.conf = Some(Conf::Group);
+        return;
+    }
+    // KERNEL_ANSWERS section 8. Own key (no room named): `Obj::Key(signer)`,
+    // `Conf::Own`. Over a room: `Own` only for the room's founding key;
+    // otherwise `Seat` under the ONE live seat; with neither, or a room that
+    // does not resolve, the row is not a seat offer (`Other`).
+    let Some(room) = room else {
         f.obj = Some(Obj::Key(row.signer.clone()));
+        f.conf = Some(Conf::Own);
+        return;
+    };
+    f.obj = group_obj(row, ctx, &room);
+    if f.under.is_none() {
+        f.under = ctx.under_offer;
+    }
+    let conf = if f.obj.is_none() {
+        None
+    } else if ctx.signer_founds_room {
         Some(Conf::Own)
+    } else if f.under.is_some() {
+        Some(Conf::Seat)
     } else {
         None
     };
+    if conf.is_none() {
+        f.kind = SeatKind::Other;
+        f.to.clear();
+        f.scope = None;
+        f.scope_tokens.clear();
+        f.sub = false;
+        f.obj = None;
+        f.under = None;
+    }
+    f.conf = conf;
+}
+
+// ---------------------------------------------------------------------------
+// Group ids, the self roster's founding row, the room-key check
+// ---------------------------------------------------------------------------
+
+/// The 32 bytes a group id text decodes to: `group-` followed by the unpadded
+/// base64url of a 32-byte SHA-256. `None` where the prefix or the length is
+/// wrong, or the text is not base64url.
+///
+/// EVERY group id passed to the crate's `seat::group_of` must go through THIS
+/// function, the same one [`SeatFacts::group_id`] uses: the crate compares ids
+/// by equality only (`group_of`), so a founding row's `group_id()` and the id
+/// a reference names must be the same 32 bytes. `overseen_by` and a seat row's
+/// `bundle` are presented ALREADY RESOLVED to a founding row id (through
+/// `group_of`), never the raw group id; they stay [`SeatCtx`] inputs.
+#[must_use]
+pub fn group_id_bytes(text: &str) -> Option<Id> {
+    let body = text.strip_prefix(GROUP_PREFIX)?;
+    let raw = URL_SAFE_NO_PAD.decode(body).ok()?;
+    <[u8; 32]>::try_from(raw.as_slice()).ok().map(RowId)
+}
+
+/// A thin cut for a store with key records: EVERY [`CutSpec`] method is
+/// `SeatCut`'s, unchanged; only `key_view` and `trust_root` (the store's own
+/// readings, which the crate's cut leaves to the caller) are supplied. It
+/// decides nothing: pass it wherever the crate asks for a spec.
+pub struct PersistCut<'a> {
+    /// The key lane (`key_end::KeyReading` over the store's one concluded set).
+    pub key_view: Option<&'a dyn KeyView<Id, Key>>,
+    /// The trust root this node reads, for a stalled recovery.
+    pub trust_root: Option<&'a dyn RootView<Id, Key, Obj<Id, Key>>>,
+}
+
+impl CutSpec<PRow> for PersistCut<'_> {
+    type Slot = <SeatCut as CutSpec<PRow>>::Slot;
+    type Say = <SeatCut as CutSpec<PRow>>::Say;
+    fn key_slot(&self, k: &Key) -> Self::Slot {
+        <SeatCut as CutSpec<PRow>>::key_slot(&SeatCut, k)
+    }
+    fn on_slots(&self, r: &PRow) -> BTreeSet<Self::Slot> {
+        SeatCut.on_slots(r)
+    }
+    fn cuts_of(&self, r: &PRow) -> BTreeSet<Self::Slot> {
+        SeatCut.cuts_of(r)
+    }
+    fn says(&self, r: &PRow) -> Self::Say {
+        SeatCut.says(r)
+    }
+    fn need(&self, r: &PRow) -> usize {
+        SeatCut.need(r)
+    }
+    fn rejects(&self, r: &PRow) -> Vec<Id> {
+        SeatCut.rejects(r)
+    }
+    fn is_voice_for(&self, cosign: &PRow, cut: &PRow) -> bool {
+        SeatCut.is_voice_for(cosign, cut)
+    }
+    fn trust_root(&self) -> Option<&dyn RootView<Id, Key, Obj<Id, Key>>> {
+        self.trust_root
+    }
+    fn key_view(&self) -> Option<&dyn KeyView<Id, Key>> {
+        self.key_view
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -984,5 +1278,17 @@ impl super::k5::seat::SeatRow for PRow {
     }
     fn rotates(&self) -> Option<(&Key, &Key)> {
         self.seat.rotates.as_ref().map(|(a, b)| (a, b))
+    }
+    fn group_id(&self) -> Option<&Id> {
+        self.seat.group_id.as_ref()
+    }
+    fn landing(&self) -> Option<(&Id, &Word)> {
+        self.seat.landing.as_ref().map(|(i, w)| (i, w))
+    }
+    fn evicts(&self) -> Option<&Key> {
+        self.seat.evicts.as_ref()
+    }
+    fn adds(&self) -> Option<&[Key]> {
+        self.seat.adds.as_deref()
     }
 }

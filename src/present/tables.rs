@@ -327,3 +327,32 @@ pub fn window_spec(
     spec_from_policy::<super::Ms>(row, table, active, seat, MS_PER_SEC.unsigned_abs())
         .map_err(SpecError::Policy)
 }
+
+// ---------------------------------------------------------------------------
+// The seat law
+// ---------------------------------------------------------------------------
+
+/// Why [`seat_law`] gave no law.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SeatLawError {
+    /// The policy file or the acts table could not be decoded.
+    Table(TableError),
+    /// The crate's refusals from `tables::law_from_tables`, unchanged.
+    Law(Vec<LawRefusal>),
+}
+
+/// The seat law: the vendored policy file and acts table decoded and handed
+/// to the crate's `tables::law_from_tables`, which fills ALL eleven cells (the
+/// eight text cells included). Persist authors no cell of it.
+///
+/// `policy_json` is `governance_policy.json`; `acts_tsv` is
+/// `governance_policy_acts.tsv`.
+///
+/// # Errors
+/// [`SeatLawError`]: a table that does not decode, or the crate's refusals.
+pub fn seat_law(policy_json: &str, acts_tsv: &str) -> Result<SeatLaw, SeatLawError> {
+    let families = policy_rows(policy_json).map_err(SeatLawError::Table)?;
+    let protocols = protocol_rows(policy_json).map_err(SeatLawError::Table)?;
+    let acts = acts_rows(acts_tsv).map_err(SeatLawError::Table)?;
+    law_cells(&acts, &families, &protocols).map_err(SeatLawError::Law)
+}
