@@ -486,3 +486,30 @@ verdict is READ-TIME ONLY. For a store:
 
 Verify: a statement before its key record's `asserted_at` is Waiting
 (`MissingKey::CoveringRecord`), kept and re-asked, never Invalid.
+
+### 2026-11-29, the emergency wave: what was built and what stands
+
+Hold lifted (Eric, first-hand): Sonnet agents build, Opus agents review, the
+lead designs. Order changed from PLAN: presentation first (`src/present/`),
+then the new door and the ask layer (`src/ask/`), then the host reads switch,
+then the bulk delete.
+
+- Pins: Verify v23.8.0; Kernel candidate 73f7af7 (four of five 0.5.1 items;
+  tag `kernel-v0.5.1` pending); Constitution v1.0-rc23-pre2. RUN.
+- `src/present/` built in seven lanes, reviewed twice (Opus), ten silent
+  wrong mappings found and fixed with oracle tests. 217 integration tests in
+  8 files pass on 73f7af7. RUN.
+- The seed: genesis of 2026-11-21 replays valid through Verify 23.8.0 and
+  Kernel 0.5.x (`tests/seed_genesis.rs`). RUN.
+- `src/ask/route.rs`: the node route row decoded (25 tests). RUN.
+- The new door (`src/ask/admit.rs`), not yet committed: 40 of 44 minted
+  cases clean; the 4 left are expected at Verify v23.8.0. Admission only: no
+  question has yet been replayed through the crate. RUN by the builder.
+- The public doors (`put_edition2_statement`, `apply_replicated_statement`)
+  still route to the OLD door. CHECKED.
+- The commit hook lints lib, bins, integration tests and examples; CI lints
+  all targets (draft PR #1279 is the test runner).
+- LTS: the onion reads patch for Edge is PR #1280, not tagged.
+
+Rulings of the wave are in `CALLER_DUTIES.md` and `KERNEL_ANSWERS_SEAT.md`
+(sections 1 to 20).
