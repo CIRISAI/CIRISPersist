@@ -1280,3 +1280,76 @@ pub struct Eviction<'a> {
     /// `asserted_at`, POSIX ms.
     pub asserted_at_ms: u64,
 }
+
+/// **ACCEPT A ROOT**: the owner's `trust:accepts:v1` edge to a root lineage
+/// (row type `delegates_to`, family `trust:{job}:{version}`), `sub` the
+/// lineage's name (`family_key_id`).
+///
+/// WHO SIGNS. A person: the owner (`author` = `pen.iss`), whose key signs; any
+/// live key of the owner's roster may.
+///
+/// The members are those of the CDDL rule `trust-accepts`
+/// (`family_payloads_v2.cddl` lines 286-296): `author`, `dimension`,
+/// `asserted_at`, and optionally `attached_head_digest` and `trust_classes`.
+/// The edge carries NO `scope` and NO `refs` ("the edge names no refs.head and
+/// carries no scope"; CIRISVerify's `check_trust_accepts` refuses either). No
+/// genesis-package row of this form is vendored, so the CDDL is the authority.
+///
+/// INPUTS THE CALLER SUPPLIES. `attached_head`: the object id of the bundle in
+/// force the edge attaches on (the rule crate's / the held lineage's answer;
+/// "the member is what makes the edge one that attaches a root"); `None` for an
+/// edge that attaches none. `trust_classes`: a non-empty set of class ids, or
+/// empty for "every class the charter declares". The `transparency` class
+/// needs a `service_key` this producer does not state, so it is refused.
+///
+/// # Errors
+/// `InvalidArgument` for a repeated class; `edition2_payload_invalid` from
+/// persist's own check.
+pub fn accept_root(
+    pen: &Pen,
+    root: &str,
+    attached_head: Option<&Digest32>,
+    trust_classes: &[&str],
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    const DIM: &str = "trust:accepts:v1";
+    let mut m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("dimension"), t(DIM)),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+    ];
+    if let Some(h) = attached_head {
+        m.push((
+            t("attached_head_digest"),
+            Value::Array(vec![Value::Nint(15), Value::Bytes(h.to_vec())]),
+        ));
+    }
+    if trust_classes.contains(&"transparency") {
+        // CDDL line 292: `service_key` is "on an edge of the class
+        // transparency"; Verify refuses the class without it. This producer
+        // states no `service_key`.
+        return Err(Error::InvalidArgument(
+            "accept_root: the transparency class needs a service_key, which this producer does not state"
+                .into(),
+        ));
+    }
+    if !trust_classes.is_empty() {
+        let mut classes: Vec<Value> = trust_classes.iter().map(|c| t(c)).collect();
+        classes.sort_by_key(cde::encode);
+        let n = classes.len();
+        classes.dedup();
+        if classes.len() != n {
+            return Err(Error::InvalidArgument(
+                "accept_root: a trust class is listed twice (a set)".into(),
+            ));
+        }
+        m.push((t("trust_classes"), Value::Array(classes)));
+    }
+    finish(
+        pen,
+        root,
+        attestation_type::DELEGATES_TO,
+        &stage_family(DIM)?,
+        m,
+    )
+}

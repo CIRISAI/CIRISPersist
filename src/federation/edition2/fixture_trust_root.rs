@@ -225,13 +225,11 @@ fn acceptance_statement_by(
                 "dimension",
                 text(crate::federation::trust_root::TRUST_ACCEPTS_DIMENSION),
             ),
-            (
-                "scope",
-                Value::Array(vec![text(crate::federation::trust_root::INFRA_SERVE_SCOPE)]),
-            ),
+            // No `scope`: CDDL `trust-accepts` (the edge carries none).
             (
                 crate::federation::envelope::paths::ATTACHED_HEAD_DIGEST,
-                Value::Bytes(head_bytes),
+                // CDDL `hash-digest`: `[-16, bstr .size 32]`.
+                Value::Array(vec![Value::Nint(15), Value::Bytes(head_bytes)]),
             ),
         ],
     )
@@ -287,16 +285,12 @@ pub fn root_acceptance_statement(
             "dimension",
             text(crate::federation::trust_root::TRUST_ACCEPTS_DIMENSION),
         ),
-        (
-            "scope",
-            Value::Array(vec![text(crate::federation::trust_root::INFRA_SERVE_SCOPE)]),
-        ),
     ];
     if let Some(h) = head_hex {
         let head = hex::decode(h).map_err(|e| refused("acceptance", e))?;
         members.push((
             crate::federation::envelope::paths::ATTACHED_HEAD_DIGEST,
-            Value::Bytes(head),
+            Value::Array(vec![Value::Nint(15), Value::Bytes(head)]),
         ));
     }
     trust_edge(key, iss, root, members)

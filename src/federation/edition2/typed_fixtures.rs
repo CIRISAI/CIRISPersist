@@ -509,7 +509,8 @@ pub async fn trust_accepts_edge<D: crate::federation::FederationDirectory + ?Siz
     };
     m.push((
         Value::Text(crate::federation::envelope::paths::ATTACHED_HEAD_DIGEST.to_owned()),
-        Value::Bytes(head),
+        // CDDL `hash-digest`: `[-16, bstr .size 32]`.
+        Value::Array(vec![Value::Nint(15), Value::Bytes(head)]),
     ));
     m.sort_by_key(|(k, _)| ciris_verify_core::cde::encode(k));
     typed_statement_as(granter, "delegates_to", key, TRUST_PREFIX, &Value::Map(m))

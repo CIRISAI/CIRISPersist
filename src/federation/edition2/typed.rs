@@ -2116,8 +2116,11 @@ pub fn cosign_payload(author: &str, state: &str, event: &RowId, asserted_at_ms: 
 }
 
 /// The payload of a `trust:accepts:v1` acceptance edge (a `delegates_to`
-/// from `granter` to the trusted key or root, the row's `sub`): the edge's
-/// `scope`, its `trust_classes` (the v1.3 `trust_domains`), its
+/// from `granter` to the trusted key or root, the row's `sub`). The edge
+/// carries NO `scope` (CDDL `trust-accepts`: "the edge names no refs.head and
+/// carries no scope"; CIRISVerify's `check_trust_accepts` refuses it as
+/// `malformed:scope`), so the `scope` argument is accepted and not written.
+/// Its `trust_classes` (the v1.3 `trust_domains`), its
 /// `valid_until` (the v1.3 `expires_at`), placed at `cohort_scope` (`self`
 /// for an anonymous grant). `trust_type` is no member (CC: structure
 /// carries it).
@@ -2125,7 +2128,7 @@ pub fn cosign_payload(author: &str, state: &str, event: &RowId, asserted_at_ms: 
 #[must_use]
 pub fn trust_accepts_payload(
     granter: &str,
-    scope: &[&str],
+    _scope: &[&str],
     trust_classes: &[String],
     valid_until_ms: Option<u64>,
     cohort_scope: &str,
@@ -2137,10 +2140,6 @@ pub fn trust_accepts_payload(
         (
             "dimension",
             text(crate::federation::trust_root::TRUST_ACCEPTS_DIMENSION),
-        ),
-        (
-            "scope",
-            Value::Array(scope.iter().map(|s| text(s)).collect()),
         ),
         ("cohort_scope", text(cohort_scope)),
     ];

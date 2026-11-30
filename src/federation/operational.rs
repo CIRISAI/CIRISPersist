@@ -2093,20 +2093,20 @@ pub mod test_support {
         valid_until_ms: Option<u64>,
     ) -> Vec<u8> {
         use crate::federation::edition2::fixture_switch as e2;
-        use crate::federation::trust_root::{INFRA_SERVE_SCOPE, TRUST_ACCEPTS_DIMENSION};
+        use crate::federation::trust_root::TRUST_ACCEPTS_DIMENSION;
         use ciris_verify_core::cde::Value;
         let iss = e2::kid(granter);
         let mut members = vec![
             ("author", e2_text(&iss)),
             ("asserted_at", Value::Uint(asserted_at_ms)),
             ("dimension", e2_text(TRUST_ACCEPTS_DIMENSION)),
-            ("scope", Value::Array(vec![e2_text(INFRA_SERVE_SCOPE)])),
         ];
         if let Some(h) = head {
             let bytes = hex::decode(h).expect("operational: a held head is hex");
             members.push((
                 crate::federation::envelope::paths::ATTACHED_HEAD_DIGEST,
-                Value::Bytes(bytes),
+                // CDDL `hash-digest`: `[-16, bstr .size 32]`.
+                Value::Array(vec![Value::Nint(15), Value::Bytes(bytes)]),
             ));
         }
         if let Some(until) = valid_until_ms {

@@ -288,9 +288,13 @@ async fn names_held_head(d: &dyn FederationDirectory, subject: &str, p: Value) -
     };
     m.push((
         Value::Text(crate::federation::envelope::paths::ATTACHED_HEAD_DIGEST.to_owned()),
-        Value::Bytes(
-            hex::decode(&c.persist_row_hash).expect("AU: the held head's row hash is hex"),
-        ),
+        // CDDL `hash-digest`: `[-16, bstr .size 32]`.
+        Value::Array(vec![
+            Value::Nint(15),
+            Value::Bytes(
+                hex::decode(&c.persist_row_hash).expect("AU: the held head's row hash is hex"),
+            ),
+        ]),
     ));
     m.sort_by_key(|(k, _)| cde::encode(k));
     Value::Map(m)

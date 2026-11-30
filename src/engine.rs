@@ -11697,8 +11697,8 @@ impl Engine {
     /// v62.0.0 (KB-fix5) — **the ONE builder of an acceptance of the root
     /// `family_key_id`**, shared by [`Self::accept_root`] (the node's own key)
     /// and [`Self::accept_root_draft`] (the owner's key, offline), so the two
-    /// cannot state different rows: `dimension` `trust:accepts:v1`, `scope`
-    /// `infra:serve`, and, when a bundle of that lineage is held, its newest
+    /// cannot state different rows: `dimension` `trust:accepts:v1` (the edge
+    /// carries no `scope`: CDDL `trust-accepts`), and, when a bundle of that lineage is held, its newest
     /// tip as `attached_head_digest` (audit; returned beside the envelope).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn root_acceptance_envelope(
@@ -11716,7 +11716,6 @@ impl Engine {
             .map(|t| hex::encode(t.object_id));
         let mut env = serde_json::json!({
             "dimension": crate::federation::trust_root::TRUST_ACCEPTS_DIMENSION,
-            "scope": [crate::federation::trust_root::INFRA_SERVE_SCOPE],
             "cohort_scope": crate::federation::types::cohort_scope::FEDERATION,
         });
         if let (Some(b), Some(o)) = (&bundle, env.as_object_mut()) {

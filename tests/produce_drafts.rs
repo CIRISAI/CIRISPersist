@@ -1459,3 +1459,60 @@ async fn a_retraction_names_the_signers_voice_head_not_the_targets() {
     // leaf but the same family `chat:.`; a file dimension is another family.
     assert!(content_edit(&a.pen, "file:v1", &msg, &body, &edit_facts).is_err());
 }
+
+/// The rows `fixture_trust_root` builds (reached through its `pub` path under
+/// the `test-anchor` feature) and `accept_root`'s, read by Verify 23.8.1.
+#[cfg(feature = "test-anchor")]
+#[tokio::test(flavor = "multi_thread")]
+async fn trust_edges_carry_no_scope_and_read_valid() {
+    use ciris_persist::ask::produce::accept_root;
+    use ciris_persist::federation::edition2::emit::self_key_record_payload;
+    use ciris_persist::federation::edition2::fixture_switch as e2;
+    use ciris_persist::federation::edition2::fixture_trust_root as ftr;
+    use ciris_verify_core::edition2::sign_row_statement;
+
+    // The owner's own key and its record (a `user`).
+    let key = e2::signing_key("r7-owner");
+    let iss = e2::kid("r7-owner");
+    let payload = self_key_record_payload(key.public_key(), &["user"], 500, None, None).unwrap();
+    let record = sign_row_statement(
+        &key,
+        &iss,
+        &iss,
+        "scores",
+        ciris_verify_core::edition2::keys::KEY_RECORD_FAMILY,
+        &payload,
+        vec![],
+    )
+    .unwrap();
+    let mut kd = KeyRecordDirectory::new();
+    kd.insert(record).expect("record filed");
+
+    let head = hash(0x5A);
+    let head_hex = hex::encode(head);
+    let user = || Some(vec!["user".to_owned()]);
+
+    // The fixture's acceptance edge, with and without a head.
+    for h in [Some(head_hex.as_str()), None] {
+        let st = ftr::root_acceptance_statement(&key, &iss, "r7-lineage", h, 2000).unwrap();
+        assert!(parts(&st).1.get_text("scope").is_none(), "no scope");
+        verdict("fixture acceptance edge", &st, &kd, user());
+    }
+    // The fixture's counted root grant keeps its `scope` (trust:confers).
+    let g = ftr::grant_voice(&key, &iss, "grantee-x", &["infra:serve"], &head, 2100);
+    assert!(parts(&g).1.get_text("scope").is_some());
+    verdict("fixture root grant voice", &g, &kd, user());
+
+    // The producer: the same edge, drafted, signed by a person's key.
+    let owner = person(0x5B).await;
+    let kd_owner = keys_of(&[&owner]);
+    for h in [Some(&head), None] {
+        let d = accept_root(&owner.pen, "r7-lineage", h, &["admission", "relay"], 2200).unwrap();
+        let st = sign(&owner, &d).await;
+        let p = parts(&st).1;
+        assert!(p.get_text("scope").is_none() && p.get_text("refs").is_none());
+        verdict("accept_root", &st, &kd_owner, user());
+    }
+    assert!(accept_root(&owner.pen, "r", None, &["a", "a"], 1).is_err());
+    assert!(accept_root(&owner.pen, "r", None, &["transparency"], 1).is_err());
+}

@@ -722,6 +722,8 @@ pub const HASH_DIGEST_MEMBERS: &[&str] = &[
     "seat_commitment",
     "amendment_digest",
     "call_fingerprint",
+    // `family_payloads_v2.cddl` line 290 (`trust-accepts`): a `hash-digest`.
+    "attached_head_digest",
 ];
 
 /// v62.0.0 (wave P1e, E10's finding) — is `member` a hash-digest member of a
