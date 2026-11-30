@@ -96,3 +96,47 @@ owner's statement a cosigner; Offer, scope `owner`, obj `Obj::Key(sub)`,
 `Conf::Own` (required). `key:record`: `Conf::Own`. A key's own `key:revocation`:
 `Conf::Own`. `identity:occurrence` and `identity:occurrence_revocation`:
 `Conf::Group`.
+
+## 6. Kernel 0.5.1 is FIVE items (agreed by the wave's owners)
+
+The three fixes (window unit: `spec_from_policy` takes ticks per second;
+root-lane set comparisons; the owner binding recognised by the ownership family
+and accepted by `audience::audiences`), plus (4) the crate's own `seat::SeatCut`
+(pass it as the cut spec for seat and window rows; `trust_root()` and
+`key_view()` stay the store's) and `tables::law_from_tables` filling ALL
+ELEVEN cells, and (5) a voice's evicted first room key is no voice. So: write
+NO cut spec; at the 0.5.1 pin DELETE persist's copy of the eight law cells, the
+window-length multiply and the owner-binding audience wrapper.
+
+## 7. The door against the vectors (G.3)
+
+- `duty_holders` IS a member of `group:roster`'s payload: persist's old door was stale.
+- `under` and `voice` are two of the CLOSED FIVE also-roles: ack, cites, under, stands_on, voice.
+- Every `membership:resignation` carries `group_kind` and `group`.
+- Membership rows of a group carry `cohort_scope` community with `community_id` (or family with `family_id`); the acceptances that answer a GRANT stay at federation scope. (The vectors were corrected: Kernel branch `vectors-g3` 4698267; Verify re-mints.)
+- The anchor is a CASE INPUT, never a row: a replay gives the store the reader's root anchor BEFORE offering the case's statements.
+
+## 8. More seat answers
+
+- An authored `self:delegates_to` over the signer's OWN key: `Obj::Key(signer)`, `Conf::Own`. Over a ROOM: `Conf::Own` ONLY for the room's founding key; for anyone else present `Conf::Seat` with `under()` = the `Live.offer` of the signer's ONE live seat over the room that may confer the scope (from `Seats::recs()` where the wire omits `refs.also.under`); with none or several such seats, do not present the row as a seat offer.
+- `rotates()`: on a rotation's `key:record` presented among the seat rows: (the predecessor key under `refs.target`, the record's own key); None elsewhere.
+- The resignation bridge: target the OFFER: for each `Live` in `Seats::new(rows concluded at the head the resignation names).recs()` with obj the room and k the member's seated key, its `.offer`; one withdrawal per distinct offer, on every tip that seats the person, all under the resignation's row id. LIMIT at 0.5.x: the end is matched by the withdrawal's SIGNING KEY and rooms seat the genesis key, so a resignation signed by a DEVICE key ends nothing. Day-one guidance: resign under the genesis key.
+- A withdrawal's scope word: none at 0.5.x; with none it ends every seat its target gives the signer. A founder laying down ONE duty is not presentable.
+- `WindowRow::proposes`: no producer in 0.5.x. Call `window::rule` / `rule_why` / `outcome` with a `windows` closure keyed by the opener's window name; do NOT call `rule_bound`.
+- A store that prunes nothing builds no `head::Entry` and needs no `head::View`. "Settled" for a host read is `window::outcome` = Landed.
+- Which key record names a node: the key's covering record; several that disagree: no node.
+
+## 9. Held-shut rows, unowned rule areas, host reads
+
+- EVERY held-shut row is presented as `SeatKind::Other` (`consent::Kind::Other` on the consent plane), with the `other` callback returning false. Never as Offer, Unseat, Withdraw, Ballot, a window answer or an opener. Present-as-Other is better than not presenting. A dismissal must NOT be a window answer; an occurrence WITHDRAWAL must NOT be a `Withdraw`.
+- Rule areas (persist's DELETE_LIST section 20 and others): takedown "in force" is the crate's (`act_in_force`), the effect persist's; custody / holding claims: a causal fold per (signer, target) through `derived::fold_default` is allowed, "latest across signers" is not, and the 72-hour host-clock lapse is NOT allowed (drop or hold); the durability deficit is persist's comparison of crate answers and is shut while holding claims are; a licence is the crate's per licence (`trust_rows::read_licence`), the set persist's listing; identity-amendment standing: hold shut; retraction is `content::answers`, descent: hold shut; erasure and the deletion window: hold shut (prune nothing); lineage witness: hold shut; transit / route: hold shut; the re-wrap is persist's, who may seal a grant needs a ruling; moderators: persist's predicate over `Seats::holders("moderate")`; the interval reads are retired: use `nodes_of` and `holders_at` at a HELD row's instant.
+- Host reads: the reader is this node's own key; a listing is persist's provided no host decision reads it in place of the crate call; "settled" = the window's landing.
+
+## 10. Consent
+
+- Generic map: signer = kid; a withdrawal is row type `withdraws` or `recants` naming the grant under `refs.target`; at = `asserted_at`; until = `valid_until`; the grant is row type `scores`, family `consent:replication`.
+- The consent-specific members (`attestation_prefixes`, `cohorts`, `subject_kind`, the peer) have NO ceg-row/2 payload table yet: the consent lane is presentable only as far as the generic part.
+- An Announcement is the node's owner binding carried at `cohort_scope` federation: no new family.
+- `cohorts` (an owner's allow list) is NOT safe to ignore: `may_send` is necessary, not sufficient; the allow list is the store's and Edge's send/hold rule beside it.
+- The consent STANCE has no crate answer in 0.5.x.
+- Everything in the peer set is causal except the TERM (`valid_until` against the node's `now`). A `may_send` answer may be acted on for the node's OWN send, never as a verdict on someone else's.
