@@ -921,6 +921,438 @@ pub async fn transit_kex_pair_for<D: crate::federation::FederationDirectory + ?S
     Ok(Some(pair))
 }
 
+// ─── onion hop pair + relay opt-out (CC 3.3.6.2, CIRISPersist#1181) ──
+
+/// LTS v61.4.5 (CIRISPersist#1181, CC 3.3.6.2) — the `signed_envelope` member
+/// carrying a relay's **onion hop public key pair** `{x25519, ml_kem_768}`, a
+/// member BESIDE [`TRANSIT_KEX_PUBKEYS_MEMBER`] (an addition, not a rename).
+/// Same inner member names, encodings (standard base64) and exact lengths as
+/// the transit pair. On this line admission does NOT validate the member (no
+/// write-path change), so the reads ([`onion_hop_pair_from_envelope`],
+/// [`onion_hop_pair_for`]) validate what they return.
+pub const ONION_HOP_PUBKEYS_MEMBER: &str = "onion_hop_pubkeys";
+/// The x25519 member inside [`ONION_HOP_PUBKEYS_MEMBER`] (standard base64);
+/// the same spelling as [`TRANSIT_KEX_X25519_MEMBER`].
+pub const ONION_HOP_X25519_MEMBER: &str = TRANSIT_KEX_X25519_MEMBER;
+/// The ML-KEM-768 member inside [`ONION_HOP_PUBKEYS_MEMBER`] (standard base64);
+/// the same spelling as [`TRANSIT_KEX_ML_KEM_768_MEMBER`].
+pub const ONION_HOP_ML_KEM_768_MEMBER: &str = TRANSIT_KEX_ML_KEM_768_MEMBER;
+/// Exact raw length of the onion hop x25519 public key.
+pub const ONION_HOP_X25519_LEN: usize = TRANSIT_KEX_X25519_LEN;
+/// Exact raw length of the onion hop ML-KEM-768 encapsulation key.
+pub const ONION_HOP_ML_KEM_768_LEN: usize = TRANSIT_KEX_ML_KEM_768_LEN;
+/// The relay opt-out marker member of a signed transport-destination
+/// envelope: `"onion_relay": {"opt_out": true}`.
+pub const ONION_RELAY_MEMBER: &str = "onion_relay";
+/// The one member inside [`ONION_RELAY_MEMBER`].
+pub const ONION_RELAY_OPT_OUT_MEMBER: &str = "opt_out";
+
+/// Reason (the Constitution's token, `csd4_chain.json`): the onion hop x25519
+/// equals the transit x25519.
+pub const ONION_HOP_X25519_REUSE: &str = "onion_hop_x25519_reuse";
+/// Reason (the Constitution's token, `csd4_chain.json`): the onion hop
+/// ML-KEM-768 key equals the transit ML-KEM-768 key.
+pub const ONION_HOP_ML_KEM_768_REUSE: &str = "onion_hop_ml_kem_768_reuse";
+
+/// LTS v61.4.5 (CIRISPersist#1181) — a relay's decoded onion hop public key
+/// pair. The same shape as [`TransitKexPair`] and deliberately a different
+/// type, so the two cannot be confused at a call site.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnionHopPair {
+    /// The static X25519 public key (32 raw bytes).
+    pub x25519: [u8; ONION_HOP_X25519_LEN],
+    /// The static ML-KEM-768 encapsulation key (1184 raw bytes).
+    pub ml_kem_768: Box<[u8; ONION_HOP_ML_KEM_768_LEN]>,
+}
+
+/// LTS v61.4.5 (CIRISPersist#1181) — THE one reading of the onion hop pair
+/// from a signed transport-destination envelope; the same parse as
+/// [`transit_kex_pair_from_envelope`] (read its doc) over
+/// [`ONION_HOP_PUBKEYS_MEMBER`], with reasons `transit_kex_half_pair`,
+/// `transit_kex_wrong_length` and `envelope_member_invalid` (the transit read's own
+/// reasons: the Constitution refuses a malformed hop key "under the same rule
+/// as the transit key").
+///
+/// SHAPE ONLY: key separation from the transit pair and the node's other keys
+/// is [`check_onion_hop_pair`]'s, applied by [`onion_hop_pair_for`].
+///
+/// # Errors
+///
+/// [`crate::federation::Error::MalformedRow`] on plane `transport_destination`.
+pub fn onion_hop_pair_from_envelope(
+    envelope: &serde_json::Value,
+) -> Result<Option<OnionHopPair>, crate::federation::Error> {
+    use crate::federation::{malformed_row, Error};
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    const PLANE: &str = "transport_destination";
+
+    let Some(member) = envelope.get(ONION_HOP_PUBKEYS_MEMBER) else {
+        return Ok(None);
+    };
+    let Some(obj) = member.as_object() else {
+        return Err(Error::malformed_row(
+            PLANE,
+            malformed_row::ENVELOPE_MEMBER_INVALID,
+            format!(
+                "signed transport_destination envelope `{ONION_HOP_PUBKEYS_MEMBER}` must be an \
+                 object {{{ONION_HOP_X25519_MEMBER}, {ONION_HOP_ML_KEM_768_MEMBER}}}, got \
+                 {member}"
+            ),
+        ));
+    };
+    let (x, m) = match (
+        obj.get(ONION_HOP_X25519_MEMBER),
+        obj.get(ONION_HOP_ML_KEM_768_MEMBER),
+    ) {
+        (Some(x), Some(m)) => (x, m),
+        (x, m) => {
+            let missing = match (x, m) {
+                (None, None) => {
+                    format!("both `{ONION_HOP_X25519_MEMBER}` and `{ONION_HOP_ML_KEM_768_MEMBER}`")
+                }
+                (None, _) => format!("`{ONION_HOP_X25519_MEMBER}`"),
+                _ => format!("`{ONION_HOP_ML_KEM_768_MEMBER}`"),
+            };
+            return Err(Error::malformed_row(
+                PLANE,
+                malformed_row::TRANSIT_KEX_HALF_PAIR,
+                format!(
+                    "signed transport_destination `{ONION_HOP_PUBKEYS_MEMBER}` is missing \
+                     {missing}: the onion hop pair is both members or the member is absent \
+                     (CC 3.3.6.2)"
+                ),
+            ));
+        }
+    };
+    let decode = |label: &str, v: &serde_json::Value| -> Result<Vec<u8>, Error> {
+        let s = v.as_str().ok_or_else(|| {
+            Error::malformed_row(
+                PLANE,
+                malformed_row::ENVELOPE_MEMBER_INVALID,
+                format!("`{ONION_HOP_PUBKEYS_MEMBER}.{label}` must be a base64 string"),
+            )
+        })?;
+        B64.decode(s).map_err(|e| {
+            Error::malformed_row(
+                PLANE,
+                malformed_row::ENVELOPE_MEMBER_INVALID,
+                format!("`{ONION_HOP_PUBKEYS_MEMBER}.{label}` is not standard base64: {e}"),
+            )
+        })
+    };
+    let wrong_length = |label: &str, want: usize, got: usize| {
+        Error::malformed_row(
+            PLANE,
+            malformed_row::TRANSIT_KEX_WRONG_LENGTH,
+            format!(
+                "`{ONION_HOP_PUBKEYS_MEMBER}.{label}` must decode to exactly {want} bytes, \
+                 got {got}"
+            ),
+        )
+    };
+    let x = decode(ONION_HOP_X25519_MEMBER, x)?;
+    let m = decode(ONION_HOP_ML_KEM_768_MEMBER, m)?;
+    let x25519 = <[u8; ONION_HOP_X25519_LEN]>::try_from(x.as_slice())
+        .map_err(|_| wrong_length(ONION_HOP_X25519_MEMBER, ONION_HOP_X25519_LEN, x.len()))?;
+    let m_len = m.len();
+    let ml_kem_768 = Box::<[u8; ONION_HOP_ML_KEM_768_LEN]>::try_from(m.into_boxed_slice())
+        .map_err(|_| wrong_length(ONION_HOP_ML_KEM_768_MEMBER, ONION_HOP_ML_KEM_768_LEN, m_len))?;
+    Ok(Some(OnionHopPair { x25519, ml_kem_768 }))
+}
+
+/// LTS v61.4.5 (CIRISPersist#1181) — read the relay opt-out marker from a
+/// signed transport-destination envelope. Member absent ⇒ `Ok(false)`;
+/// exactly `{"opt_out": true}` ⇒ `Ok(true)`; ANYTHING else present
+/// (`{"opt_out": false}`, extra members, a non-object, a non-bool, `null`) ⇒
+/// [`Error::MalformedRow`](crate::federation::Error::MalformedRow) with reason
+/// `envelope_member_invalid` on plane `transport_destination`.
+///
+/// # Errors
+///
+/// As above.
+pub fn onion_relay_opt_out_from_envelope(
+    envelope: &serde_json::Value,
+) -> Result<bool, crate::federation::Error> {
+    let Some(member) = envelope.get(ONION_RELAY_MEMBER) else {
+        return Ok(false);
+    };
+    match member.as_object() {
+        Some(o)
+            if o.len() == 1
+                && o.get(ONION_RELAY_OPT_OUT_MEMBER) == Some(&serde_json::Value::Bool(true)) =>
+        {
+            Ok(true)
+        }
+        _ => Err(crate::federation::Error::malformed_row(
+            "transport_destination",
+            crate::federation::malformed_row::ENVELOPE_MEMBER_INVALID,
+            format!(
+                "signed transport_destination envelope `{ONION_RELAY_MEMBER}` must be exactly \
+                 {{\"{ONION_RELAY_OPT_OUT_MEMBER}\": true}} or absent, got {member}"
+            ),
+        )),
+    }
+}
+
+/// LTS v61.4.5 (CIRISPersist#1181, CC 3.3.6.2) — the keys an onion hop pair
+/// must be separated from: everything [`TransitKexOtherKeys`] holds (the same
+/// four groups, filled the same way) PLUS the transit pair's two halves.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OnionHopOtherKeys {
+    /// The four groups [`check_transit_kex_pair`] separates a transit pair from.
+    pub other: TransitKexOtherKeys,
+    /// The transit pair's X25519 half, where the node publishes one.
+    pub transit_x25519: Option<[u8; TRANSIT_KEX_X25519_LEN]>,
+    /// The transit pair's ML-KEM-768 half, where the node publishes one.
+    pub transit_ml_kem_768: Option<Vec<u8>>,
+}
+
+/// LTS v61.4.5 (CIRISPersist#1181; CC 3.3.6.2: the hop key differs from every
+/// other key on the row) — **the onion hop separation rule, pure**, mirroring
+/// [`check_transit_kex_pair`] comparison for comparison.
+///
+/// The reason is chosen by WHICH HALF OF THE HOP KEY collides, whatever key it
+/// equals: the hop X25519 equal to anything ⇒ `onion_hop_x25519_reuse`; the hop
+/// ML-KEM-768 equal to anything ⇒ `onion_hop_ml_kem_768_reuse`. The comparison
+/// set is `others`: both transit halves, and the four groups of
+/// [`TransitKexOtherKeys`] (the occurrence's `encryption_pubkeys` halves, the
+/// transport x25519 and ed25519, the signer's pinned keys, the bound
+/// identities' keys). Keys of different lengths never compare equal.
+/// The reason strings the onion checks return (`onion_hop_ml_kem_768_reuse`,
+/// `onion_hop_x25519_reuse`) are not members of `malformed_row::ALL` on this
+/// line, because no door emits them here.
+///
+/// # Errors
+///
+/// [`crate::federation::Error::MalformedRow`] on plane `transport_destination`.
+pub fn check_onion_hop_pair(
+    pair: &OnionHopPair,
+    others: &OnionHopOtherKeys,
+) -> Result<(), crate::federation::Error> {
+    use crate::federation::Error;
+    const PLANE: &str = "transport_destination";
+    let x25519_reuse = || {
+        Error::malformed_row(
+            PLANE,
+            ONION_HOP_X25519_REUSE,
+            "the onion hop x25519 equals another key on the row (CC 3.3.6.2)",
+        )
+    };
+    let ml_kem_reuse = || {
+        Error::malformed_row(
+            PLANE,
+            ONION_HOP_ML_KEM_768_REUSE,
+            "the onion hop ML-KEM-768 key equals another key on the row (CC 3.3.6.2)",
+        )
+    };
+    if others.transit_x25519 == Some(pair.x25519) {
+        return Err(x25519_reuse());
+    }
+    if others.transit_ml_kem_768.as_deref() == Some(&pair.ml_kem_768[..]) {
+        return Err(ml_kem_reuse());
+    }
+    for k in others.other.all() {
+        if k == &pair.x25519[..] {
+            return Err(x25519_reuse());
+        }
+        if k == &pair.ml_kem_768[..] {
+            return Err(ml_kem_reuse());
+        }
+    }
+    Ok(())
+}
+
+impl SignedTransportDestination {
+    /// LTS v61.4.5 (CIRISPersist#1181) — this binding's onion hop pair, read
+    /// from [`Self::signed_envelope`] by [`onion_hop_pair_from_envelope`]. For
+    /// per-peer resolution use [`onion_hop_pair_for`], not this raw read.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::federation::Error::MalformedRow`] on plane
+    /// `transport_destination` (see [`onion_hop_pair_from_envelope`]).
+    pub fn onion_hop_pair(&self) -> Result<Option<OnionHopPair>, crate::federation::Error> {
+        onion_hop_pair_from_envelope(&self.signed_envelope)
+    }
+
+    /// LTS v61.4.5 (CIRISPersist#1181) — [`Self::onion_hop_pair`] for a
+    /// [`BindingProvenance::Rooted`] binding, `Ok(None)` for an `Advisory` one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::onion_hop_pair`].
+    pub fn rooted_onion_hop_pair(&self) -> Result<Option<OnionHopPair>, crate::federation::Error> {
+        match self.binding_provenance() {
+            BindingProvenance::Rooted => self.onion_hop_pair(),
+            BindingProvenance::Advisory => Ok(None),
+        }
+    }
+
+    /// LTS v61.4.5 (CIRISPersist#1181) — this binding's relay opt-out marker,
+    /// by [`onion_relay_opt_out_from_envelope`].
+    ///
+    /// # Errors
+    ///
+    /// `envelope_member_invalid` on plane `transport_destination`.
+    pub fn onion_relay_opt_out(&self) -> Result<bool, crate::federation::Error> {
+        onion_relay_opt_out_from_envelope(&self.signed_envelope)
+    }
+}
+
+/// Collect every distinct half of a live binding's transit pair, EACH HALF
+/// INDEPENDENTLY, as a separation target: the first X25519 and the first
+/// ML-KEM-768 seen fill the typed halves, every other distinct half of any
+/// other binding goes to the `encryption` group, so a hop key reusing the
+/// second binding's ML-KEM half is caught even when the X25519 halves agree.
+fn collect_transit_halves(others: &mut OnionHopOtherKeys, t: &TransitKexPair) {
+    match others.transit_x25519 {
+        None => others.transit_x25519 = Some(t.x25519),
+        Some(x) if x != t.x25519 => others.other.encryption.push(t.x25519.to_vec()),
+        Some(_) => {}
+    }
+    match &others.transit_ml_kem_768 {
+        None => others.transit_ml_kem_768 = Some(t.ml_kem_768.to_vec()),
+        Some(m) if m[..] != t.ml_kem_768[..] => {
+            others.other.encryption.push(t.ml_kem_768.to_vec());
+        }
+        Some(_) => {}
+    }
+}
+
+/// LTS v61.4.5 (CIRISPersist#1181, CC 3.3.6.2) — **the per-peer onion hop key
+/// resolver**: the pair a consumer may use to key an onion hop to the relay
+/// `occurrence_key_id`, or `None`. It follows [`transit_kex_pair_for`] step for
+/// step: live, [`BindingProvenance::Rooted`] bindings only; two live bindings
+/// carrying different pairs ⇒ `None`; the keys gathered exactly as the transit
+/// read gathers them, PLUS the transit pair of the live bindings, are handed
+/// to [`check_onion_hop_pair`], and a failing check ⇒ `None`. A live Rooted
+/// binding that carries the relay opt-out marker (`onion_relay_opt_out()` is
+/// `Ok(true)`) contributes NO hop key even if one is still on the row, and
+/// neither does one whose marker is malformed (`Err`): the node withdraws the
+/// key on the same row, so a stale row must not be usable.
+///
+/// Difference from the transit read: admission on this line never validated
+/// the hop member, so a live binding whose hop member is MALFORMED (or whose
+/// transit pair cannot be read for the comparison) yields `Ok(None)` for the
+/// occurrence — an unusable hop key is no hop key — instead of an error.
+///
+/// # Errors
+///
+/// A backend read error only.
+///
+/// The reason strings this read's check returns (`onion_hop_ml_kem_768_reuse`,
+/// `onion_hop_x25519_reuse`) are not members of `malformed_row::ALL` on this
+/// line, because no door emits them here.
+pub async fn onion_hop_pair_for<D: crate::federation::FederationDirectory + ?Sized>(
+    dir: &D,
+    occurrence_key_id: &str,
+) -> Result<Option<OnionHopPair>, crate::federation::Error> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+
+    let bindings = dir
+        .list_signed_transport_destinations_for(occurrence_key_id)
+        .await?;
+    let live: Vec<&SignedTransportDestination> = bindings
+        .iter()
+        .filter(|b| b.transport_destination.retired_at.is_none())
+        .collect();
+    let mut pair: Option<OnionHopPair> = None;
+    for b in &live {
+        // A live Rooted binding that carries the opt-out marker, or whose
+        // marker is malformed, contributes NO hop key (even a stale one).
+        if b.binding_provenance() == BindingProvenance::Rooted
+            && !matches!(b.onion_relay_opt_out(), Ok(false))
+        {
+            continue;
+        }
+        let p = match b.rooted_onion_hop_pair() {
+            Ok(Some(p)) => p,
+            Ok(None) => continue,
+            Err(_) => return Ok(None),
+        };
+        match &pair {
+            None => pair = Some(p),
+            Some(q) if *q == p => {}
+            Some(_) => return Ok(None),
+        }
+    }
+    let Some(pair) = pair else {
+        return Ok(None);
+    };
+
+    let dec = |b64: Option<&str>| b64.and_then(|s| B64.decode(s).ok());
+    let mut others = OnionHopOtherKeys::default();
+    // The same-occurrence transit pair on ANY live binding (any provenance).
+    for b in &live {
+        match b.transit_kex_pair() {
+            Ok(Some(t)) => collect_transit_halves(&mut others, &t),
+            Ok(None) => {}
+            Err(_) => return Ok(None),
+        }
+        let td = &b.transport_destination;
+        others
+            .other
+            .transport_identity
+            .extend(dec(td.transport_x25519_pubkey_base64.as_deref()));
+        others
+            .other
+            .transport_identity
+            .extend(dec(td.transport_ed25519_pubkey_base64.as_deref()));
+    }
+    let occurrences = dir
+        .list_identity_occurrences_by_occurrence_key(occurrence_key_id)
+        .await?;
+    let mut bound: Vec<String> = Vec::new();
+    for o in &occurrences {
+        if let Some(k) = &o.encryption_pubkeys {
+            others.other.encryption.extend(dec(Some(&k.x25519_base64)));
+            others
+                .other
+                .encryption
+                .extend(dec(Some(&k.ml_kem_768_base64)));
+        }
+        if let Some(t) = &o.transport_binding {
+            others
+                .other
+                .transport_identity
+                .extend(dec(Some(&t.reticulum_x25519_pubkey_base64)));
+            others
+                .other
+                .transport_identity
+                .extend(dec(Some(&t.reticulum_ed25519_pubkey_base64)));
+        }
+        bound.push(o.identity_key_id.clone());
+    }
+    if let Some(k) = dir.lookup_public_key(occurrence_key_id).await? {
+        others
+            .other
+            .federation_signing
+            .extend(dec(Some(&k.pubkey_ed25519_base64)));
+        others
+            .other
+            .federation_signing
+            .extend(dec(k.pubkey_ml_dsa_65_base64.as_deref()));
+    }
+    bound.sort();
+    bound.dedup();
+    for id in bound.iter().filter(|id| *id != occurrence_key_id) {
+        if let Some(k) = dir.lookup_public_key(id).await? {
+            others
+                .other
+                .bound_identity_signing
+                .extend(dec(Some(&k.pubkey_ed25519_base64)));
+            others
+                .other
+                .bound_identity_signing
+                .extend(dec(k.pubkey_ml_dsa_65_base64.as_deref()));
+        }
+    }
+    if check_onion_hop_pair(&pair, &others).is_err() {
+        return Ok(None);
+    }
+    Ok(Some(pair))
+}
+
 /// v17.0.0 (CIRISPersist#443) — outcome of a
 /// [`put_signed_transport_destination`](crate::federation::FederationDirectory::put_signed_transport_destination)
 /// monotonic apply. Modeled on
@@ -2716,6 +3148,427 @@ pub(crate) mod test_support {
             .expect("I1022: retired pair ignored");
         assert_eq!(got.x25519, [0x08; TRANSIT_KEX_X25519_LEN]);
     }
+
+    /// An envelope for a route row with an optional transit member and an
+    /// arbitrary edit (the onion members) applied.
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    fn envelope_with_members(
+        row: &TransportDestination,
+        transit: Option<serde_json::Value>,
+        edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+    ) -> serde_json::Value {
+        let mut env = envelope_with_transit_kex(row, transit);
+        edit(env.as_object_mut().expect("route envelope is an object"));
+        env
+    }
+
+    /// A well-formed `onion_hop_pubkeys` member from fill bytes.
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    fn onion_hop_member(x_fill: u8, m_fill: u8) -> serde_json::Value {
+        use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+        serde_json::json!({
+            ONION_HOP_X25519_MEMBER: B64.encode([x_fill; ONION_HOP_X25519_LEN]),
+            ONION_HOP_ML_KEM_768_MEMBER: B64.encode(vec![m_fill; ONION_HOP_ML_KEM_768_LEN]),
+        })
+    }
+
+    /// **The onion member matrix** (LTS v61.4.5, CIRISPersist#1181), the
+    /// onion twin of [`run_transit_kex_matrix`]: on this line admission does
+    /// NOT validate `onion_hop_pubkeys` / `onion_relay`, so a well-formed pair,
+    /// a malformed pair and a malformed marker ALL admit, are stored and
+    /// served verbatim, and the row reads name the fault.
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub(crate) async fn run_onion_hop_matrix(dir: &dyn FederationDirectory, suffix: &str) {
+        use crate::federation::malformed_row as mr;
+        use ciris_crypto::{Ed25519Signer, MlDsa65Signer};
+        use ciris_verify_core::self_at_login::HybridSigningIdentity;
+        use ciris_verify_core::transport_binding::produce_signed_identity_occurrence;
+        use TransportDestinationApplyOutcome as Outcome;
+
+        let relay_id = format!("ohop-relay-{suffix}");
+        let relay = Box::new(HybridSigningIdentity::new(
+            &relay_id,
+            Ed25519Signer::random().unwrap(),
+            MlDsa65Signer::new().unwrap(),
+        ));
+        let member = relay.directory_member().unwrap();
+        dir.put_public_key(SignedKeyRecord {
+            record: fixture_key(
+                &relay_id,
+                member.ed25519_public_key_base64.clone(),
+                member.mldsa65_public_key_base64.clone(),
+            ),
+        })
+        .await
+        .expect("register relay key");
+        type EnvelopeEdit = Box<dyn FnOnce(&mut serde_json::Map<String, serde_json::Value>)>;
+        let put = |epoch: u64, edit: EnvelopeEdit| {
+            let relay = relay.as_ref();
+            let relay_id = relay_id.clone();
+            async move {
+                let row = route(&relay_id, "reticulum", "d", epoch, "2026-10-13T00:00:00Z");
+                let env = envelope_with_members(&row, Some(transit_kex_member(0x11, 0x22)), edit);
+                let (env, sig) = produce_signed_identity_occurrence(relay, env)
+                    .await
+                    .unwrap();
+                let signed = SignedTransportDestination {
+                    transport_destination: row,
+                    attesting_key_id: relay_id,
+                    signed_envelope: env,
+                    signature: sig,
+                };
+                let o = dir
+                    .put_signed_transport_destination(&signed)
+                    .await
+                    .expect("the hop members are not validated at admission on this line");
+                (signed, o)
+            }
+        };
+        let held = || async {
+            dir.list_signed_transport_destinations_for(&relay_id)
+                .await
+                .unwrap()
+                .into_iter()
+                .next()
+                .expect("a held binding")
+        };
+
+        // Well-formed pair and opt-out marker: admitted, served verbatim.
+        let (s1, o) = put(
+            1,
+            Box::new(|m| {
+                m.insert(
+                    ONION_HOP_PUBKEYS_MEMBER.into(),
+                    onion_hop_member(0x31, 0x32),
+                );
+                m.insert(
+                    ONION_RELAY_MEMBER.into(),
+                    serde_json::json!({"opt_out": true}),
+                );
+            }),
+        )
+        .await;
+        assert_eq!(o, Outcome::Inserted);
+        let h = held().await;
+        assert_eq!(h.signed_envelope, s1.signed_envelope, "served verbatim");
+        assert_eq!(
+            h.onion_hop_pair().unwrap().unwrap().x25519,
+            [0x31; ONION_HOP_X25519_LEN]
+        );
+        assert!(h.onion_relay_opt_out().unwrap());
+
+        // A malformed hop pair (half) admits; the row read names the fault.
+        let (_, o) = put(
+            2,
+            Box::new(|m| {
+                m.insert(
+                    ONION_HOP_PUBKEYS_MEMBER.into(),
+                    serde_json::json!({ ONION_HOP_X25519_MEMBER: "AAAA" }),
+                );
+            }),
+        )
+        .await;
+        assert_eq!(o, Outcome::Superseded);
+        let h = held().await;
+        expect_route_malformed(
+            &h.onion_hop_pair().unwrap_err(),
+            mr::TRANSIT_KEX_HALF_PAIR,
+            "half hop pair",
+        );
+        assert!(
+            !h.onion_relay_opt_out().unwrap(),
+            "no marker: not opted out"
+        );
+
+        // A malformed marker admits; the row read is envelope_member_invalid.
+        let (_, o) = put(
+            3,
+            Box::new(|m| {
+                m.insert(
+                    ONION_RELAY_MEMBER.into(),
+                    serde_json::json!({"opt_out": false}),
+                );
+            }),
+        )
+        .await;
+        assert_eq!(o, Outcome::Superseded);
+        expect_route_malformed(
+            &held().await.onion_relay_opt_out().unwrap_err(),
+            mr::ENVELOPE_MEMBER_INVALID,
+            "malformed marker",
+        );
+    }
+
+    /// **The onion hop resolver matrix** (LTS v61.4.5, CIRISPersist#1181),
+    /// the twin of [`run_transit_kex_resolver_matrix`]: [`onion_hop_pair_for`]
+    /// over the rows as held. A clean pair resolves; Advisory, no-binding,
+    /// two differing live pairs, a retired binding, a hop half equal to a
+    /// transit half (own row, and ANOTHER live binding's with the X25519 halves
+    /// equal), a malformed hop member (`Ok(None)`, never `Err`), an opt-out
+    /// marker with the key still on the row, and a malformed marker.
+    #[cfg(any(feature = "sqlite", feature = "postgres"))]
+    pub(crate) async fn run_onion_hop_resolver_matrix(dir: &dyn FederationDirectory, suffix: &str) {
+        use ciris_crypto::{Ed25519Signer, MlDsa65Signer};
+        use ciris_verify_core::self_at_login::HybridSigningIdentity;
+        use ciris_verify_core::transport_binding::produce_signed_identity_occurrence;
+        use TransportDestinationApplyOutcome as Outcome;
+
+        let owner_id = format!("ohr-owner-{suffix}");
+        let owner = Box::new(HybridSigningIdentity::new(
+            &owner_id,
+            Ed25519Signer::random().unwrap(),
+            MlDsa65Signer::new().unwrap(),
+        ));
+        let om = owner.directory_member().unwrap();
+        dir.put_public_key(SignedKeyRecord {
+            record: fixture_key(
+                &owner_id,
+                om.ed25519_public_key_base64.clone(),
+                om.mldsa65_public_key_base64.clone(),
+            ),
+        })
+        .await
+        .expect("register owner key");
+        let mut nodes = Vec::new();
+        for tag in [
+            "clean", "adv", "none", "two", "own", "cross", "badhop", "optout", "badmark",
+        ] {
+            let id = format!("ohr-{tag}-{suffix}");
+            let ident = Box::new(HybridSigningIdentity::new(
+                &id,
+                Ed25519Signer::random().unwrap(),
+                MlDsa65Signer::new().unwrap(),
+            ));
+            let m = ident.directory_member().unwrap();
+            dir.put_public_key(SignedKeyRecord {
+                record: fixture_key(
+                    &id,
+                    m.ed25519_public_key_base64.clone(),
+                    m.mldsa65_public_key_base64.clone(),
+                ),
+            })
+            .await
+            .expect("register node key");
+            dir.put_identity_occurrence_local(crate::federation::IdentityOccurrence {
+                identity_key_id: owner_id.clone(),
+                occurrence_key_id: id.clone(),
+                device_class: crate::federation::types::device_class::AGENT.into(),
+                hardware_attestation: None,
+                asserted_at: ts("2026-10-01T00:00:00Z"),
+                valid_until: None,
+                encryption_pubkeys: None,
+                transport_binding: None,
+                persist_row_hash: String::new(),
+            })
+            .await
+            .expect("bind node occurrence");
+            nodes.push((tag, id, ident));
+        }
+        let node = |tag: &str| {
+            let (_, id, ident) = nodes.iter().find(|(t, _, _)| *t == tag).unwrap();
+            (id.clone(), ident.as_ref())
+        };
+        async fn put(
+            dir: &dyn FederationDirectory,
+            ident: &HybridSigningIdentity,
+            row: TransportDestination,
+            transit: Option<serde_json::Value>,
+            edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>),
+        ) -> Outcome {
+            let env = envelope_with_members(&row, transit, edit);
+            let (env, sig) = produce_signed_identity_occurrence(ident, env)
+                .await
+                .unwrap();
+            dir.put_signed_transport_destination(&SignedTransportDestination {
+                transport_destination: row.clone(),
+                attesting_key_id: row.occurrence_key_id.clone(),
+                signed_envelope: env,
+                signature: sig,
+            })
+            .await
+            .expect("admit route")
+        }
+        let hop = |x: u8, m: u8| {
+            move |o: &mut serde_json::Map<String, serde_json::Value>| {
+                o.insert(ONION_HOP_PUBKEYS_MEMBER.into(), onion_hop_member(x, m));
+            }
+        };
+        let at = "2026-10-13T00:00:00Z";
+
+        // A clean pair on a live Rooted binding resolves.
+        let (id, ident) = node("clean");
+        put(
+            dir,
+            ident,
+            route(&id, "reticulum", "d", 1, at),
+            Some(transit_kex_member(0x01, 0x02)),
+            hop(0x21, 0x22),
+        )
+        .await;
+        assert_eq!(
+            onion_hop_pair_for(dir, &id)
+                .await
+                .unwrap()
+                .expect("clean")
+                .x25519,
+            [0x21; ONION_HOP_X25519_LEN]
+        );
+        // Advisory never supplies a hop key.
+        let (id, ident) = node("adv");
+        let mut r = route(&id, "reticulum", "d", 1, at);
+        r.binding_provenance = BindingProvenance::Advisory;
+        put(dir, ident, r, None, hop(0x21, 0x22)).await;
+        assert_eq!(
+            onion_hop_pair_for(dir, &id).await.unwrap(),
+            None,
+            "advisory"
+        );
+        // No binding / unknown node.
+        let (id, _) = node("none");
+        assert_eq!(onion_hop_pair_for(dir, &id).await.unwrap(), None);
+        assert_eq!(
+            onion_hop_pair_for(dir, &format!("ohr-unknown-{suffix}"))
+                .await
+                .unwrap(),
+            None
+        );
+        // Two live bindings with differing hop pairs: None; retire one: the
+        // other resolves.
+        let (id, ident) = node("two");
+        put(
+            dir,
+            ident,
+            route(&id, "reticulum", "d", 1, at),
+            None,
+            hop(0x23, 0x24),
+        )
+        .await;
+        put(
+            dir,
+            ident,
+            route(&id, "websocket", "wss://n", 1, at),
+            None,
+            hop(0x25, 0x26),
+        )
+        .await;
+        assert_eq!(
+            onion_hop_pair_for(dir, &id).await.unwrap(),
+            None,
+            "ambiguous"
+        );
+        let mut retired = route(&id, "websocket", "wss://n", 2, "2026-10-13T01:00:00Z");
+        retired.retired_at = Some(ts("2026-10-13T01:00:00Z"));
+        put(dir, ident, retired, None, hop(0x25, 0x26)).await;
+        assert_eq!(
+            onion_hop_pair_for(dir, &id)
+                .await
+                .unwrap()
+                .expect("retired ignored")
+                .x25519,
+            [0x23; ONION_HOP_X25519_LEN]
+        );
+        // A hop half equal to the transit half on its own row.
+        let (id, ident) = node("own");
+        put(
+            dir,
+            ident,
+            route(&id, "reticulum", "d", 1, at),
+            Some(transit_kex_member(0x01, 0x02)),
+            hop(0x01, 0x27),
+        )
+        .await;
+        assert_eq!(
+            onion_hop_pair_for(dir, &id).await.unwrap(),
+            None,
+            "own x25519"
+        );
+        put(
+            dir,
+            ident,
+            route(&id, "reticulum", "d", 2, at),
+            Some(transit_kex_member(0x01, 0x02)),
+            hop(0x28, 0x02),
+        )
+        .await;
+        assert_eq!(
+            onion_hop_pair_for(dir, &id).await.unwrap(),
+            None,
+            "own ml-kem"
+        );
+        // A hop half reusing a transit half of ANOTHER live binding whose
+        // X25519 equals the first's (the second ML-KEM half must be collected).
+        let (id, ident) = node("cross");
+        put(
+            dir,
+            ident,
+            route(&id, "reticulum", "d", 1, at),
+            Some(transit_kex_member(0x01, 0x02)),
+            hop(0x29, 0x03),
+        )
+        .await;
+        put(
+            dir,
+            ident,
+            route(&id, "websocket", "wss://n", 1, at),
+            Some(transit_kex_member(0x01, 0x03)),
+            hop(0x29, 0x03),
+        )
+        .await;
+        assert_eq!(
+            onion_hop_pair_for(dir, &id).await.unwrap(),
+            None,
+            "cross-binding ml-kem"
+        );
+        // A malformed hop member on a live binding: Ok(None), never Err.
+        let (id, ident) = node("badhop");
+        put(dir, ident, route(&id, "reticulum", "d", 1, at), None, |o| {
+            o.insert(
+                ONION_HOP_PUBKEYS_MEMBER.into(),
+                serde_json::json!({ ONION_HOP_X25519_MEMBER: "AAAA" }),
+            );
+        })
+        .await;
+        assert_eq!(
+            onion_hop_pair_for(dir, &id).await.unwrap(),
+            None,
+            "malformed hop"
+        );
+        // The opt-out marker with the hop key still on the row: no hop key.
+        let (id, ident) = node("optout");
+        put(dir, ident, route(&id, "reticulum", "d", 1, at), None, |o| {
+            hop(0x2A, 0x2B)(o);
+            o.insert(
+                ONION_RELAY_MEMBER.into(),
+                serde_json::json!({"opt_out": true}),
+            );
+        })
+        .await;
+        assert_eq!(
+            onion_hop_pair_for(dir, &id).await.unwrap(),
+            None,
+            "opted out"
+        );
+        // A malformed marker: None from the read, Err from the row method.
+        let (id, ident) = node("badmark");
+        put(dir, ident, route(&id, "reticulum", "d", 1, at), None, |o| {
+            hop(0x2C, 0x2D)(o);
+            o.insert(
+                ONION_RELAY_MEMBER.into(),
+                serde_json::json!({"opt_out": false}),
+            );
+        })
+        .await;
+        assert_eq!(
+            onion_hop_pair_for(dir, &id).await.unwrap(),
+            None,
+            "bad marker"
+        );
+        let held = dir
+            .list_signed_transport_destinations_for(&id)
+            .await
+            .unwrap();
+        assert!(held[0].onion_relay_opt_out().is_err());
+    }
 }
 
 /// v56.0.0 (CIRISPersist#1077, CC 3.3.6.2 rc8) — the pure transit KEX
@@ -2727,6 +3580,30 @@ mod transit_kex_tests {
     use super::*;
     use crate::federation::malformed_row as mr;
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+
+    /// LTS v61.4.5 — the transit halves of several live bindings are collected
+    /// EACH HALF INDEPENDENTLY: with equal X25519 and differing ML-KEM, the
+    /// second ML-KEM half is still a separation target.
+    #[test]
+    fn collect_transit_halves_takes_every_distinct_half() {
+        let t = |x: u8, m: u8| TransitKexPair {
+            x25519: [x; 32],
+            ml_kem_768: Box::new([m; 1184]),
+        };
+        let mut o = OnionHopOtherKeys::default();
+        collect_transit_halves(&mut o, &t(1, 2));
+        collect_transit_halves(&mut o, &t(1, 3));
+        collect_transit_halves(&mut o, &t(1, 3));
+        let hop = |x: u8, m: u8| OnionHopPair {
+            x25519: [x; 32],
+            ml_kem_768: Box::new([m; 1184]),
+        };
+        assert!(check_onion_hop_pair(&hop(9, 3), &o).is_err());
+        assert!(check_onion_hop_pair(&hop(9, 2), &o).is_err());
+        assert!(check_onion_hop_pair(&hop(1, 7), &o).is_err());
+        assert!(check_onion_hop_pair(&hop(9, 7), &o).is_ok());
+        assert_eq!(o.other.encryption.len(), 1, "no duplicate collected");
+    }
 
     /// The v55.0.0 `TransportDestination`, field for field and attribute for
     /// attribute (`self_at_login.rs` at ca6bdf60): the reader an un-upgraded
