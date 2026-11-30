@@ -1574,8 +1574,8 @@ fn seating_kinds_never_leave_conf_none() {
 
 // ---------------------------------------------------------------------------
 // Oracle: the crate's `person_keys` cases, `tests/fixtures/kernel/key_person.json`
-// (vendored from the crate at tag kernel-v0.5.1, commit 7ef837c; sha256
-// b637c919c2a31ace1e1c838cd5eb4d5da509374b33e8f71357593ecb38908787).
+// (vendored from the crate at tag kernel-v0.5.5, commit 93c6a81; sha256
+// a1b0f30cdedf7d7621c17d221714910133619e5759701e82274a225e4dcc770b).
 // EVERY case whose rows persist presents is run: each row is built as a wire
 // row, presented through `derive`, concluded by the crate's `seat::conclude`
 // with `SeatCut` and the law of persist's vendored tables (`seat_law`), and
@@ -1701,7 +1701,11 @@ fn oracle_every_self_scope_person_keys_case_through_the_crate() {
                         "key:record",
                         &key_of(&signer),
                         Some(&key_of(&signer)),
-                        m(vec![]),
+                        // The fixture row's `identity` types the record.
+                        m(vec![(
+                            "identity_type",
+                            Value::Array(jstrs(fr, "identity").iter().map(|x| t(x)).collect()),
+                        )]),
                         &[],
                         &voices,
                     ),

@@ -670,6 +670,16 @@ fn by_family(
                 f.obj = Some(Obj::Row(row.id));
                 f.cosigners.clear();
                 f.head.clear();
+                // A voice's founding row (scope `key`) whose room key's own
+                // record is typed agent is an agent's voice of one key
+                // (WIRE_MAP `agent_registration`; section 25 item 7): the
+                // crate then seats no further key under it.
+                f.agent_registration = role == KeyRecordRole::RoomFirst && is("agent");
+                // A voice's founding row (scope `key`) whose room key's own
+                // record is typed agent is an agent's voice of one key
+                // (WIRE_MAP `agent_registration`; section 25 item 7): the
+                // crate then seats no further key under it.
+                f.agent_registration = role == KeyRecordRole::RoomFirst && is("agent");
             }
             KeyRecordRole::Registered => {
                 f.kind = SeatKind::Offer;

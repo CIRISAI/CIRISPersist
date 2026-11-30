@@ -212,7 +212,7 @@ async fn door_admit_replays_the_minted_cases() {
         ("seats_minted.json", 16usize),
         ("keyview_minted.json", 11),
         ("persons_minted.json", 17),
-        ("voices_minted.json", 5),
+        ("voices_minted.json", 7),
     ] {
         replay(file, n_cases, &mut failures, &mut notes, &mut table).await;
     }
