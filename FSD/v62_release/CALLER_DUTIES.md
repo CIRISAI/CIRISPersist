@@ -277,3 +277,17 @@ them. Nothing is cut on 2 or 3 until Server and Edge have confirmed.
    v62.0. The cap stays; at the cap the door refuses NEW waiting statements
    by name and evicts nothing. A per-link quota is a later release and needs
    the transport to pass a link identity into the admit call.
+
+## Each write and each mint names the roster head (correction, 2026-11-30)
+
+The Constitution, corrected against the family model (CC 2.7.8: "Each write
+and each mint names the head of the membership rows the writer held"):
+
+- A `key_grant:epoch:v1` carries `refs.head` = the room's roster head the
+  minter held, in EVERY room; in a private room also `refs.also.voice`. The
+  earlier "`also.voice` and no other row" is withdrawn.
+- A content row (`chat:*`, `file:*`) likewise names the roster head in
+  `refs.head`, beside its other refs and, in a private room, `also.voice`.
+
+The crate's mint test reads the head a mint names, so the producer must
+write it. Kernel re-emits the room-key grant case with both.
