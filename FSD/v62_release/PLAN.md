@@ -92,7 +92,9 @@ against the branch.
 **Not the crate's**
 
 - Signature, location-proof and receipt-signature validity: Verify.
-- Which nodes a key's rows are routed to: persist.
+- Which nodes a key's rows are served to: Kernel's answer (`audience::audiences`, then
+  `seat::person_keys`, then `seat::nodes_of`). Persist decodes a node's route
+  row and hands the rows over; it decides no audience.
 - One row against the clock (future-dated skew, a nonce's age): persist's
   door.
 - The halt latch and its fuse: the node's own clock.
