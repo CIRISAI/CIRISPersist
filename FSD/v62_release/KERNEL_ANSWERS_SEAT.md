@@ -508,3 +508,115 @@ crate by Kernel: that finality for scope `key`, and the one-key agent voice
 that cannot add. Until Kernel reports, do not rely on the crate to refuse a
 re-seat of an ended room key. Items 1, 3, 4, 5, 6 are firm against the
 crate's cases; the rest follow the rulings.
+
+Addition to section 25 (Kernel, 2026-11-30, by reading the crate and short
+model runs, not compiled tests): at 0.5.1 the crate enforces none of these
+four, so until a release reads them they fall to the presentation. Asked of
+the Constitution: the first two in Kernel 0.5.2, the rest in 0.5.3.
+
+- L-RK1: an ended room key is never seated again. The crate does not refuse
+  a re-add. Never present an add for a key whose eviction or own withdrawal
+  is in the add's past.
+- L-RK2: an agent's voice seats no further key. The crate does not refuse
+  an add under it. Never present an add under a voice founded by an agent's
+  room key.
+- L-RK3: a node's room key record is presented as a `registered` Offer
+  naming `node`, never as a founding row.
+- L-RK4: a FURTHER room key's own withdrawal of its record is presented as
+  a `Withdraw` whose target is the occurrence that seated it. A first key's
+  withdrawal ends the seat as written.
+
+RULED (the Constitution, 2026-11-30): persist presents private-room key rows
+PLAINLY and writes NONE of L-RK1, L-RK2, L-RK4, whichever Kernel release
+carries them. No interim rule in persist. Only L-RK3 is persist's, as
+presentation. Until the crate reads them they are LIMITS of private rooms
+that v62.0 names:
+
+1. A re-add of an evicted room key concludes. It is counted over the voice's
+   own live keys, so only the voice's holder can bring their own old key
+   back; the room still seats one voice.
+2. An add under an agent's one-key voice concludes. Only the holder of that
+   one key can do it; it gains persistence, not reach, and the room removes
+   the voice by its count either way.
+3. A further room key cannot leave by its own withdrawal; the voice evicts
+   it by its count.
+
+L-RK1 and L-RK2 go into Kernel 0.5.2 only if they verify without moving its
+tag; otherwise they open 0.5.3. Private rooms are day one.
+
+## 26. What Kernel 0.5.2 and 0.5.3 carry (the Constitution's ruling, 2026-11-30)
+
+0.5.2: retraction by a named party; the kind and member of a concluded
+roster change; the next epoch and the removal-past test; the route row in
+force. 0.5.3: one "retracted" answer for every family (with agreement tests
+against the consent, conferral, seat and window lanes), the accord rows
+beyond the halt, and the room-key items of section 25 unless moved earlier.
+
+Limits the Constitution has persist name in the v62.0 notes:
+
+1. Retracted rows of non-content families may still be served.
+2. A named peer ends a consent grant only under the key the grant names
+   (the consent lane reads the named peer by key; by person in 0.5.3).
+
+The door switch and the bulk delete of persist's folds are one step, on
+Kernel 0.5.2.
+
+## 27. Second correction to section 20: the minter is a device (2026-11-30)
+
+Relayed by Kernel as the Constitution's correction (not read direct):
+
+- The MINTER is a DEVICE: the minting occurrence's key (a room key in a
+  private room), not the person.
+- The epoch is per minter: one more than the count of that minter's own
+  mints in its past.
+- A writer seals only under ITS OWN mint, and that mint must have every held
+  removal in the past of every one of its rows; else the writer mints first.
+  A removal here includes a resignation and a device revoked from a member
+  who stays.
+- WITHDRAWN from section 20: the least-row-id pick between two keys of one
+  name (it cannot arise) and "a reader tries each".
+
+Persist's producer is unchanged: the caller supplies minter and epoch.
+
+Kernel 0.5.2, the kind of a concluded roster change: `seat::roster_change(
+seats, room, row)` gives Admission / Removal / Resignation / Both / Other,
+attributed to the row that completes the change. Persist's signal to the
+host reads the kind from it.
+
+## 28. Kernel 0.5.2: what persist calls (candidate, 2026-11-30)
+
+Candidate: CIRISKernel PR #66, branch `release-0.5.2`, head 57cf249. NOT
+tagged: build against it, do not ship on it. Additive over 0.5.1, same
+Constitution pin. WIRE_MAP 7.14 (route) and 7.15 (epoch) map the wire.
+
+- Retraction by a named party: `content::answers_named(rows, seat,
+  &Named { not_affiliation, same_person }, past)` and `changed_named`.
+  Persist implements `ContentRow::subjects()` = the row's `subject_key_ids`,
+  and presents the named parties' retraction rows and their key removals
+  beside the author's rows. `answers` is unchanged.
+- The route in force: `route::in_force(rows, key, KeyState::{Live, Lapsed,
+  Revoked}, pinned, past)` gives InForce(id) / Contested(set) / None /
+  Pinned(id) / Undecided(id). Persist implements `RouteRow`: id, signer,
+  voices, of, kind (Route / Supersedes(target) / Withdraws(target) / Other),
+  names, expired, concludes. `pinned` is the binding the bundle in force
+  cites.
+- A concluded roster change: `seat::roster_change(&seats, &room, &row)`
+  gives Option<RosterChange> (None = not held or not concluded).
+  `seat::room_removals(&seats, &room)` = the rows that are removals for the
+  mint test.
+- Epochs: persist implements `epoch::EpochGrant` (id, community, minter =
+  the minting device's key, epoch). `epoch::next_epoch`, `epoch::seal_under`
+  (Ok(Some(mint)) seal under it; Ok(None) mint first; Err(id) fetch that
+  row), `epoch::current`, `epoch::mints`, `epoch::mint_covers`.
+- Room keys: both fail-open items are in 0.5.2. An add for an evicted room
+  key, or under an agent's voice, concludes nothing. Present plainly.
+
+Limits that stay (Kernel's changelog): "retracted" for every family; the
+consent lane's named peer by key; a further room key's own withdrawal; a
+revoked device where the member's roster rows are not presented.
+
+One more limit that stays in 0.5.2 (the Constitution, via Kernel): in a
+private room an agent's voice counts as a voice in a count. Ruled: an
+agent's voice is seated and speaks and is in no count; the 0.5.2 crate does
+not yet leave it out, so an agent's room key votes on admissions and
+removals of that room. First in 0.5.3. Persist writes no filter for it.
