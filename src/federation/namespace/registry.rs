@@ -99,9 +99,9 @@ impl CcTag {
 /// manifest-changing CC commit lands untagged again: set this back to
 /// `CcTag::Pending` until CC tags it.
 /// `scripts/check_vendored_cc.sh` and `scripts/release_ship.sh` read this
-/// line's text (`pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc23-pre1");` or
+/// line's text (`pub const VENDORED_CC_TAG: CcTag = CcTag::Pending;` or
 /// `... CcTag::Recorded("<tag>");`): keep it on one line.
-pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc23-pre1");
+pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc23-pre2");
 /// SHA-256 of the CC `part_3_the_namespace.md` bytes the manifest was generated
 /// from (the manifest's `_meta.source_sha256`). Pins the exact source cut.
 pub const VENDORED_SOURCE_SHA256: &str =
@@ -159,7 +159,7 @@ pub const VENDORED_REGISTRY_SHA256: &str =
 /// `scripts/check_vendored_cc.sh` byte-compares all of them against the
 /// commit (pending) or the tag (recorded) before a persist release is tagged,
 /// and refuses the release while the tag is pending.
-pub const VENDORED_CC_COMMIT: &str = "e3644390ecfd4634fa578faf09d9ed5948190c10";
+pub const VENDORED_CC_COMMIT: &str = "13e13bf65f340ee15ed0b0277254c7f7ebf0b4e0";
 
 /// SHA-256 of the vendored `namespace_registry.json` FILE bytes (the whole file,
 /// unlike [`VENDORED_REGISTRY_SHA256`], which is CC's hash of the grammar).
