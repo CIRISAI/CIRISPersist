@@ -671,3 +671,16 @@ fn the_crates_key_room_cases_replay_through_the_presentation() {
         }
     }
 }
+
+/// The read is awaited inside hosts' `async_trait` methods, which need the
+/// future to be `Send`. This fails to compile if it is not.
+#[allow(dead_code)]
+fn may_receive_future_is_send(
+    dir: &'static (dyn ciris_persist::federation::FederationDirectory + Sync),
+    row: &'static ciris_persist::federation::edition2::names::RowId,
+    peer: &'static ciris_persist::present::Key,
+) {
+    fn assert_send<T: Send>(_: T) {}
+    assert_send(ciris_persist::ask::audience::may_receive(dir, row, peer));
+    assert_send(ciris_persist::ask::audience::placement_of(dir, row));
+}

@@ -154,15 +154,19 @@ where
     let unresolved = |e: ContentError| match e {
         ContentError::RoomUnresolved(room) => AudienceError::RoomUnresolved { row: *row, room },
     };
-    let ctx = AudCtx {
-        room_of_group,
-        placed_scope: None,
-        // `place` does not read it (it is read by `carried`).
-        concluded: false,
-        evidence: None,
-        stream: None,
-    };
-    derive(&mut p, &ctx).map_err(unresolved)?;
+    // Scoped so the context (it holds a non-`Sync` `&dyn Fn`) is dropped
+    // before the next `.await`: the future must be `Send` for host callers.
+    {
+        let ctx = AudCtx {
+            room_of_group,
+            placed_scope: None,
+            // `place` does not read it (it is read by `carried`).
+            concluded: false,
+            evidence: None,
+            stream: None,
+        };
+        derive(&mut p, &ctx).map_err(unresolved)?;
+    }
     // The rooms of every held record of a revoked key: the gatherer's duty.
     let rooms: Option<Vec<Option<Id>>> = if p.family == "key:revocation" {
         let mut rooms = Vec::new();
