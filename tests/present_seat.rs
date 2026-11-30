@@ -13,6 +13,7 @@ use ciris_persist::present::seat::{
     PersistCut, SeatCtx, SeatPresentError, TargetSeat,
 };
 use ciris_persist::present::tables::seat_law;
+
 use ciris_persist::present::{PRow, PVoice};
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::namespace_match::family_id;
@@ -1551,7 +1552,7 @@ const POLICY: &str = include_str!("../src/federation/namespace/governance_policy
 const ACTS: &str = include_str!("../src/federation/namespace/governance_policy_acts.tsv");
 
 /// Cases persist does not present, by fixture name, with the reason.
-const NOT_PRESENTED: [(&str, &str); 5] = [
+const NOT_PRESENTED: [(&str, &str); 2] = [
     (
         "r96: after p1's eviction and its rival founding, p1's live keys are its two devices",
         "carries a community roster record (`gc`, scope member) as a person-count world: a group:roster row with its own payload, not a self roster row",
@@ -1559,18 +1560,6 @@ const NOT_PRESENTED: [(&str, &str); 5] = [
     (
         "r99 D3, the reader's line: a fresh reader holding the rival waits: no live key",
         "same community roster record `gc`; and a reader's line (`for_reader`), not `person_keys`",
-    ),
-    (
-        "0.5.1 a voice's roster: its first room key and the two it added",
-        "scope `key`: a voice's room-key roster, whose presentation is not built (no producer of scope `key` rows)",
-    ),
-    (
-        "0.5.1 a voice's first room key evicted by its other two: no live key of the voice",
-        "scope `key` (voice roster), not built",
-    ),
-    (
-        "0.5.1 a voice's later room key evicted: unchanged, the first key and the other",
-        "scope `key` (voice roster), not built",
     ),
 ];
 
@@ -1669,6 +1658,21 @@ fn oracle_every_self_scope_person_keys_case_through_the_crate() {
                         ..Default::default()
                     },
                 ),
+                ("key", "self", "offer") => (
+                    row(
+                        "scores",
+                        "key:record",
+                        &key_of(&signer),
+                        Some(&key_of(&signer)),
+                        m(vec![]),
+                        &[],
+                        &voices,
+                    ),
+                    SeatCtx {
+                        key_record_role: Some(KeyRecordRole::RoomFirst),
+                        ..Default::default()
+                    },
+                ),
                 ("registered", "self", "offer") => (
                     row(
                         "scores",
@@ -1696,7 +1700,7 @@ fn oracle_every_self_scope_person_keys_case_through_the_crate() {
                     ),
                     SeatCtx::default(),
                 ),
-                ("self", "group", "offer" | "unseat") => {
+                ("self" | "key", "group", "offer" | "unseat") => {
                     let family = if kind == "unseat" {
                         "identity:occurrence_revocation"
                     } else {
@@ -1719,6 +1723,7 @@ fn oracle_every_self_scope_person_keys_case_through_the_crate() {
                             self_roster_founding: founding_of(fr),
                             policy: jstr(fr, "policy"),
                             counted: jstr(fr, "counted"),
+                            founding_carries_room: scope == "key",
                             ..Default::default()
                         },
                     )
@@ -1748,7 +1753,7 @@ fn oracle_every_self_scope_person_keys_case_through_the_crate() {
             assert_eq!(r.cosigners(), cos.as_slice(), "{cname}/{name}: cosigners");
             let want_head: Vec<RowId> = jstrs(fr, "head").iter().map(|h| id_of(h)).collect();
             assert_eq!(r.head(), want_head.as_slice(), "{cname}/{name}: head");
-            if scope == "self" {
+            if scope == "self" || scope == "key" {
                 let want_obj = if conf == "self" {
                     id_of(&name)
                 } else {
@@ -1770,7 +1775,7 @@ fn oracle_every_self_scope_person_keys_case_through_the_crate() {
     named.sort_unstable();
     assert_eq!(named, want_named, "every listed case exists in the fixture");
     assert_eq!(ran + named.len(), cases.len());
-    assert!(ran >= 9, "ran {ran} cases");
+    assert!(ran >= 12, "ran {ran} cases");
 }
 
 /// The ONE-ROW founding shape: the genesis `key:record` is itself the founding
@@ -2105,4 +2110,107 @@ fn delegates_to_over_a_room_follows_section_8() {
         GX,
     );
     assert_eq!(*seen.borrow(), vec![RowId([0; 32])]);
+}
+
+#[test]
+fn a_record_typed_agent_or_node_never_takes_the_founding_shape() {
+    let typed = |types: &[&str], role: KeyRecordRole| {
+        derived(
+            row(
+                "scores",
+                "key:record",
+                &key(3),
+                Some(&key(3)),
+                m(vec![("identity_type", texts(types))]),
+                &[],
+                &[3],
+            ),
+            &SeatCtx {
+                key_record_role: Some(role),
+                ..Default::default()
+            },
+        )
+    };
+    for types in [&["agent"][..], &["user", "agent"], &["user", "node"]] {
+        let r = typed(types, KeyRecordRole::GenesisFirst);
+        assert_eq!(r.scope(), Some(&s("registered")), "{types:?}");
+        assert_eq!(r.obj(), Some(Obj::Key(key(3))), "{types:?}");
+    }
+    // A plain user record still founds.
+    let r = typed(&["user"], KeyRecordRole::GenesisFirst);
+    assert_eq!(r.scope(), Some(&s("self")));
+    // A node's room key founds nothing; an agent's founds a voice of one key.
+    assert_eq!(
+        typed(&["node"], KeyRecordRole::RoomFirst).scope(),
+        Some(&s("registered"))
+    );
+    assert_eq!(
+        typed(&["agent"], KeyRecordRole::RoomFirst).scope(),
+        Some(&s("key"))
+    );
+}
+
+#[test]
+fn an_agents_acceptance_is_scope_agent() {
+    let acc = |agent: bool| {
+        let f = |_: &RowId| Some(rid(1));
+        let ctx = SeatCtx {
+            resolve_group: Some(&f),
+            subject_is_agent: agent,
+            ..Default::default()
+        };
+        derived(
+            row(
+                "scores",
+                "membership:{stage}",
+                &key(5),
+                Some(&key(5)),
+                m(vec![
+                    ("dimension", t("membership:acceptance:v1")),
+                    ("group", t(GX)),
+                ]),
+                &[("answers", 4)],
+                &[5],
+            ),
+            &ctx,
+        )
+    };
+    assert_eq!(acc(true).scope(), Some(&s("agent")));
+    assert_eq!(acc(false).scope(), Some(&s("member")));
+}
+
+/// A counted end of a duty is the duty holders' withdrawal or the members'
+/// recall by the body it counts, through the crate's own `seat::act_of`.
+#[test]
+fn a_counted_end_of_a_duty_is_read_by_the_body_it_counts() {
+    use ciris_persist::present::k5::seat::{act_of, Act};
+    let law = seat_law(POLICY, ACTS).expect("law");
+    let founding = d(roster_first(vec![], &[0, 1]));
+    let target = |policy: &str| {
+        let ctx = SeatCtx {
+            policy: Some(s(policy)),
+            target_seat: Some(TargetSeat {
+                to: vec![key(0)],
+                scope: Some(s("moderate")),
+                obj: Some(Obj::Row(founding.id)),
+            }),
+            ..Default::default()
+        };
+        derived(
+            row(
+                "withdraws",
+                "membership:{stage}",
+                &key(5),
+                None,
+                m(vec![]),
+                &[("target", 4)],
+                &[0, 1],
+            ),
+            &ctx,
+        )
+    };
+    let get = |i: &RowId| (*i == founding.id).then_some(&founding);
+    let act = |policy: &str| act_of(&law, &get, &target(policy)).map(|(a, _, _)| a);
+    assert_eq!(act("duty_withdraw"), Some(Act::DutyWithdraw));
+    assert_eq!(act("moderator_recall"), Some(Act::Recall));
 }

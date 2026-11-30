@@ -70,6 +70,7 @@ const SCOPE_RECORD: &str = "record";
 const SCOPE_OWNER: &str = "owner";
 const SCOPE_REGISTERED: &str = "registered";
 const SCOPE_SELF: &str = "self";
+const SCOPE_KEY: &str = "key";
 const SCOPE_MODERATE: &str = "moderate";
 const SUB_DELEGATION: &str = "sub_delegation";
 const POLICY_MODERATOR_ELECTION: &str = "moderator_election";
@@ -129,6 +130,12 @@ pub enum KeyRecordRole {
     /// FOUNDING ROW. An Offer, scope `self`, `obj` its OWN row id,
     /// `Conf::Own`, signer the genesis key, `to` [the key], no cosigners.
     GenesisFirst,
+    /// A voice's FIRST room key's record (it carries `room`; `iss` = `kid`; no
+    /// `refs.target`; no earlier record of that key): the voice roster's
+    /// founding row, ONE row. The same shape as `GenesisFirst` at scope `key`
+    /// (section 25 item 1): Offer, scope `key`, obj its own row id,
+    /// `Conf::Own`, signer and `to` the key. No `registered` Offer for it.
+    RoomFirst,
     /// Any other key record (an agent's, a node's, a non-genesis key): the
     /// `registered` Offer over `Obj::Key(k)`, `Conf::Own`.
     Registered,
@@ -169,6 +176,13 @@ pub struct SeatCtx<'a> {
     /// window lane: `WinFacts::kind == Some(Open)` for this row, the acts
     /// table's window of the row's act.
     pub lone_opener: bool,
+    /// The founding record the occurrence's `refs.head` walks back to carries
+    /// `room`: the roster is a voice's key roster (scope `key`), not a
+    /// person's self roster (scope `self`). Never read off a member of the
+    /// occurrence. Producer: the row gatherer, walking `refs.head` back to the
+    /// founding record and reading its payload (`room` present). Read by the
+    /// occurrence and its revocation.
+    pub founding_carries_room: bool,
     /// REQUIRED for a `key:record` (no default: `derive` refuses one without
     /// it). Producer: the ask layer decides it from the key lane: the first
     /// record (no resolved `refs.target`) of a genesis key whose
@@ -534,7 +548,16 @@ fn facts_of(row: &PRow, ctx: &SeatCtx<'_>) -> Result<SeatFacts, SeatPresentError
     // PROVISIONAL (asked Kernel 2026-11-29): the exact shape of `rotates`.
     f.rotates = ctx.rotation.clone();
     f.policy = ctx.policy.clone();
-    f.counted = ctx.counted.clone();
+    // The body a counted END of a duty counts is what tells the act apart
+    // (acts table note: `recall` and `duty_withdraw` both end a duty seat):
+    // the duty holders for `duty_withdraw`, the members for `moderator_recall`.
+    // Where the caller states none, the row's stated policy names it; with
+    // neither the crate's default (`member`) stands.
+    f.counted = ctx.counted.clone().or_else(|| match ctx.policy.as_deref() {
+        Some("duty_withdraw") => Some("duty".into()),
+        Some("moderator_recall") => Some("member".into()),
+        _ => None,
+    });
     f.over = ctx.over.clone();
     f.need = ctx.need;
     // The signing key: a counted statement is already the key that signed.
@@ -603,17 +626,35 @@ fn by_family(
         f.obj = Some(Obj::Key(row.sub.clone()));
         f.conf = Some(Conf::Own);
     } else if is_family(row, P_KEY_RECORD) {
-        let role = ctx
+        let mut role = ctx
             .key_record_role
             .ok_or(SeatPresentError::NoKeyRecordRole)?;
+        // Ruling 19: a record whose identity types include an agent or node
+        // type never takes a person's founding shape, even with `user` also
+        // listed; a node's room key founds nothing either (section 25 item 7).
+        // An agent's room key is the one founding of a voice of one key.
+        let types = texts_of(member(p, "identity_type"));
+        let is = |t: &str| types.iter().any(|x| x == t);
+        if (role == KeyRecordRole::GenesisFirst && (is("agent") || is("node")))
+            || (role == KeyRecordRole::RoomFirst && is("node"))
+        {
+            role = KeyRecordRole::Registered;
+        }
         match role {
-            KeyRecordRole::GenesisFirst => {
+            KeyRecordRole::GenesisFirst | KeyRecordRole::RoomFirst => {
                 if row.signer != row.sub {
                     return Err(SeatPresentError::FoundingNotByItsKey);
                 }
                 f.kind = SeatKind::Offer;
                 f.conf = Some(Conf::Own);
-                f.scope = Some(SCOPE_SELF.into());
+                f.scope = Some(
+                    if role == KeyRecordRole::RoomFirst {
+                        SCOPE_KEY
+                    } else {
+                        SCOPE_SELF
+                    }
+                    .into(),
+                );
                 f.to = vec![row.signer.clone()];
                 f.obj = Some(Obj::Row(row.id));
                 f.cosigners.clear();
@@ -793,7 +834,14 @@ fn self_roster_row(
     } else {
         SeatKind::Unseat
     };
-    f.scope = Some(SCOPE_SELF.into());
+    f.scope = Some(
+        if ctx.founding_carries_room {
+            SCOPE_KEY
+        } else {
+            SCOPE_SELF
+        }
+        .into(),
+    );
     f.to = vec![key];
     f.conf = Some(Conf::Group);
     Ok(())
@@ -920,7 +968,19 @@ fn membership(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
         }
         Some("acceptance") => {
             f.kind = SeatKind::Accept;
-            f.scope = Some(text_of(p, "role").unwrap_or_else(|| SCOPE_MEMBER.into()));
+            // The acceptance states the scope of the offer it accepts: the
+            // payload `role`, else the roster seat of its signer: `agent` where
+            // the signer's own key record is typed agent (`subject_is_agent`,
+            // the offer for an agent is at scope `agent`: ADOPTING, "An AI
+            // agent's key"), else `member`.
+            f.scope = Some(text_of(p, "role").unwrap_or_else(|| {
+                if ctx.subject_is_agent {
+                    SCOPE_AGENT
+                } else {
+                    SCOPE_MEMBER
+                }
+                .into()
+            }));
             f.obj = group_obj_;
             if ctx.answered_is_grant {
                 f.of_row = one_of(&row.refs, ROLE_ANSWERS);
