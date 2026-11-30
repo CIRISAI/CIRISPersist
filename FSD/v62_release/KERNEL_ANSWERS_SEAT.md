@@ -407,3 +407,23 @@ CONTENT rows are authored, one statement. Two statements by two keys of the
 author should not arise; if one does, the same pick, and tell Kernel.
 
 The key lane's `cosigned_by()` and the window lane follow the counted rule.
+
+## 23. Correction to section 20: when a new epoch is minted
+
+Relayed by Server from the Constitution, 2026-11-29: "a mint follows every
+roster change" is WITHDRAWN. CC 4.4.3.10: a member gains the epoch's key when
+a minter's roster gains them, and no earlier epoch's; the epoch rotates
+because of a removal and never because of an admission. Removals are
+coalesced in a 2-second window (CC 5.1).
+
+- The founder mints epoch 1.
+- On an ADMISSION: the CURRENT epoch's key is wrapped to the joiner's
+  devices, one `key_grant:epoch:v1` per device. No new epoch.
+- On a REMOVAL: the next epoch is minted and wrapped to the remaining
+  members.
+- The sealing test of section 20 narrows to "every held REMOVAL".
+
+For persist: the concluded-change signal to the host says which kind of
+change concluded (admission or removal) and carries the joiner's or the
+removed member's identity. Persist still mints, wraps and picks nothing; the
+coalescing window is the host's.
