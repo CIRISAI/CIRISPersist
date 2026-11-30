@@ -178,3 +178,40 @@ Owed, with the agreed shapes:
   changes coalesce into one wake. A change of class 0 or 1 means membership
   and audience answers may have changed.
 - `accord_set()` and audience by node (`may_receive`): see above.
+
+## Who is served a bundle and a route row (the Constitution, 2026-11-30)
+
+A missing scope is never read as the widest one.
+
+THE BUNDLE AND WHAT IT CITES (CC 5.4.6, CC 2.6.1.11): served to ANY peer,
+attributed or not: every held bundle of a lineage, each holder's and seat's
+key record it cites, the seat's binding it cites, and the accord rows (the
+halts among them). A decider's rule: a signed object of typ
+`ceg-genesis-bundle/2` is placed at commons, and a row a held bundle cites is
+served with it. The pinned seat's binding states no `cohort_scope` and needs
+none.
+
+AN ORDINARY NODE'S ROUTE ROW states no `cohort_scope` BY DESIGN (the
+occurrence's payload has no such member). An occurrence FOLLOWS ITS BINDINGS:
+it is placed where the live owner bindings of its occurrence key are placed
+(federation where the owner announced the node, a group where the binding
+was re-signed there, `self` otherwise), found by key. A node with no owner
+is a public possession row: commons. So `publish_bind` must NOT write a
+scope. The Constitution's placement cell for `identity:occurrence` lacks
+this "follows" and is corrected after the wave; the crate's reading of it is
+a Kernel 0.5.3 item.
+
+DAY ONE, with no rule in persist:
+
+- A node handing over its OWN route row in its hello is not an audience
+  question (CC 5.3.3.10 step 5): the transport needs no placement answer.
+- The bundle and its cited rows go to anyone: from the crate if Kernel adds
+  that placement, else through the typed accord-set read, whose contents the
+  text fixes by type: the held bundles, the records and binding they cite,
+  the accord rows.
+- Any OTHER node's route row stays Undecided and is not replicated until
+  Kernel 0.5.3. A limit v62.0 names: a node learns a route by dialling an
+  announced node, from a sealed contact envelope, or from the bundle; never
+  by replication.
+- Private rooms are unaffected: their wraps go to room keys, whose records
+  are placed in the room and state it.
