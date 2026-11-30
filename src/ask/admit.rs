@@ -1,1 +1,1029 @@
 //! The v62 statement door. Lane DOOR.
+//!
+//! One statement in, one outcome out. Three questions, in this order, and
+//! nothing else:
+//!
+//! 1. **What is it?** The bytes are decoded and named: the statement id and
+//!    the row id, by the same functions the earlier door uses
+//!    ([`RowId::of_statement`], [`statement_id_of`]). An id the sender offers
+//!    that is not the computed one is a refusal ([`token::ROW_ID_MISMATCH`]).
+//! 2. **Is it valid?** That is CIRISVerify's alone
+//!    ([`verify_row_in_family_with`], the call the earlier door makes in
+//!    `door::admit_row`), read through a [`HeldKeys`] built from the key
+//!    records this node holds and carrying NO revocation (a revocation is
+//!    never an admission refusal). Valid goes on; a wait on a key or record
+//!    keeps the statement and reports it held; Invalid is refused under
+//!    Verify's own label.
+//! 3. **Persist's own one-row checks**, each reading only this statement:
+//!    the earlier-form and edition-one refusals, the family being in the
+//!    vendored registry, and `delegation_purpose = owner_binding` only under
+//!    the ownership family.
+//!
+//! Then the bytes are stored as received with the names they carry
+//! ([`FederationDirectory::put_edition2_statement`]), and the row is reported
+//! [`Admitted::Kept`] or, when it names a row or object this node does not
+//! hold or waits on a key, [`Admitted::Held`]. A held row is kept, never
+//! refused. Persist stores no verdict: what a row waits on is computed on
+//! demand from the names index ([`lacks`], [`waiting_on`]).
+//!
+//! There is no `Origin` here: the earlier door's write origin only meters
+//! quotas on the attestation tail, and the storage call takes none.
+
+use ciris_verify_core::cde::Value;
+use ciris_verify_core::edition2::family::{
+    select::Act, verify_row_in_family_with, FamilyFault, FamilyVerdict, SelectContext,
+    VendoredFamilyModel,
+};
+use ciris_verify_core::edition2::keys::{KeyRecordDirectory, KEY_RECORD_FAMILY};
+use ciris_verify_core::edition2::{
+    identity_ref, identity_ref_thumbprint, verify_row_statement, Digest32, Invalid, MissingKey,
+    Verdict,
+};
+use std::collections::{BTreeSet, VecDeque};
+
+use crate::federation::admission::NamespaceConformanceReason;
+use crate::federation::edition2::door::{
+    self, fault_label, invalid_label, refuse_edition_one, require_statement_form, AdmittedRow,
+};
+use crate::federation::edition2::emit::family_of_statement;
+use crate::federation::edition2::ingest::statement_kid;
+use crate::federation::edition2::liveness::recorded_kid;
+use crate::federation::edition2::liveness::statement_parts;
+use crate::federation::edition2::names::{names_of, Name, RowId};
+use crate::federation::edition2::occurrence::OCCURRENCE_FAMILY;
+use crate::federation::edition2::receipts::statement_id_of;
+use crate::federation::edition2::{token, typed};
+use crate::federation::namespace::registry::family_stem;
+use crate::federation::{Error, FederationDirectory};
+
+/// Which `identity:occurrence` rows count NOW, supplied by the caller: the
+/// door never decides it. `is_concluded(row)` means "the kernel reads this
+/// occurrence's add as counted AND its seat as not ended, over the caller's
+/// concluded set". An evicted device's occurrence MUST answer false.
+///
+/// The door gives Verify no occurrence revocation (a revocation is never an
+/// admission refusal), so this trait is the ONLY thing that ends a device
+/// key's belonging to a person. An occurrence enters the key directory
+/// ([`KeyRecordDirectory::insert_occurrence`]) only when it answers true, so
+/// a device key never speaks as the person before the add is counted.
+///
+/// Admission is not re-judged: a statement already Kept stays stored and is
+/// not touched when an occurrence stops being concluded. Only a later
+/// admission or a [`recheck`] reads the new answer (and a statement that
+/// speaks as the person through that occurrence is then Held,
+/// `key_not_yet_of_iss`).
+pub trait ConcludedOccurrences {
+    /// Is the occurrence row `occurrence_row_id` concluded?
+    fn is_concluded(&self, occurrence_row_id: &RowId) -> bool;
+}
+
+/// No occurrence is concluded.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NothingConcluded;
+
+impl ConcludedOccurrences for NothingConcluded {
+    fn is_concluded(&self, _: &RowId) -> bool {
+        false
+    }
+}
+
+/// What the door did with a statement it did not refuse.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Admitted {
+    /// Kept, and everything it names is held and no key is awaited.
+    Kept {
+        /// The row id, computed by this node.
+        row_id: RowId,
+        /// This voice's statement id.
+        statement_id: Digest32,
+        /// Whether this node held the statement before (`false`) or not.
+        new: bool,
+    },
+    /// Kept, and waiting: on rows or objects it names that are not held,
+    /// and/or on a key or record Verify needs.
+    Held {
+        /// The row id, computed by this node.
+        row_id: RowId,
+        /// This voice's statement id.
+        statement_id: Digest32,
+        /// Whether the statement was new to this node.
+        new: bool,
+        /// The row ids (or object ids) the statement names and this node
+        /// does not hold.
+        lacks: Vec<RowId>,
+        /// What Verify waits on (a key, a covering record, a record, a
+        /// voice, a bundle), when it waits on anything.
+        waits_on_key: Option<Vec<MissingKey>>,
+        /// Verify could not decide the row's authorship even with the
+        /// selector facts supplied: not a fault in the row, a later row can
+        /// settle it.
+        undetermined_authorship: bool,
+        /// CC 2.6.1.7: "Where no way reaches the genesis key and a row one
+        /// needs is not held, the statement answers Waiting on that row ...
+        /// Otherwise it is Invalid, `kid_not_of_iss`: each held record of the
+        /// key is of another identity, or its chain does not reach."
+        /// CIRISVerify v23.8.0 answers `kid_not_of_iss` both where the store
+        /// holds a disproof and where it holds nothing; until Verify
+        /// distinguishes them every one is held (Constitution, 2026-11-29).
+        /// Remove the blanket hold when Verify answers Waiting for the
+        /// unprovable case. A key record or occurrence of `iss` landing
+        /// settles it: see [`recheck`].
+        key_not_yet_of_iss: Option<KeyNotYetOfIss>,
+        /// The walk that gathers the key directory hit [`MAX_DIRECTORY_KEYS`]
+        /// and dropped keys (and their rival rotations): whatever Verify
+        /// answered over the partial directory cannot be trusted to say Yes,
+        /// so the statement is Held. The bound holds statements back; it
+        /// never admits one.
+        key_walk_truncated: bool,
+    },
+}
+
+/// A statement held because its signing key is not (yet) provably a key of
+/// its `iss`: the identity whose key records or occurrences would settle it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyNotYetOfIss {
+    /// The statement's CWT `iss`.
+    pub iss: String,
+    /// The signing key (`kid`) as an identity reference.
+    pub key: String,
+}
+
+impl Admitted {
+    /// The row id of the statement.
+    #[must_use]
+    pub fn row_id(&self) -> RowId {
+        match self {
+            Self::Kept { row_id, .. } | Self::Held { row_id, .. } => *row_id,
+        }
+    }
+
+    /// The statement id.
+    #[must_use]
+    pub fn statement_id(&self) -> Digest32 {
+        match self {
+            Self::Kept { statement_id, .. } | Self::Held { statement_id, .. } => *statement_id,
+        }
+    }
+
+    /// Whether the statement was new to this node.
+    #[must_use]
+    pub fn is_new(&self) -> bool {
+        match self {
+            Self::Kept { new, .. } | Self::Held { new, .. } => *new,
+        }
+    }
+}
+
+fn refuse(reason: &'static str, message: impl Into<String>) -> Error {
+    Error::malformed_row(door::PLANE, reason, message)
+}
+
+fn malformed(member: &'static str) -> Error {
+    refuse(
+        token::STATEMENT_INVALID,
+        invalid_label(&Invalid::Malformed { member }),
+    )
+}
+
+/// **The ids of a statement**, from its bytes alone: `(statement id, row
+/// id)`. Pure; it admits and checks nothing, so a consumer can drop an exact
+/// duplicate before the door.
+///
+/// # Errors
+/// [`token::STATEMENT_INVALID`] when the bytes are not a row statement.
+pub fn ids_of(statement: &[u8]) -> Result<(Digest32, RowId), Error> {
+    let statement_id = statement_id_of(statement)
+        .ok_or_else(|| refuse(token::STATEMENT_INVALID, "not_cose_sign1"))?;
+    let row_id = RowId::of_statement(statement)
+        .ok_or_else(|| refuse(token::STATEMENT_INVALID, "not_a_row_statement"))?;
+    Ok((statement_id, row_id))
+}
+
+/// The header and payload members the store keeps, read from the bytes.
+struct Decoded {
+    payload: Value,
+    kid: Digest32,
+    iss: String,
+    sub: String,
+    row_type: String,
+    family: String,
+    author: Option<String>,
+    asserted_at_ms: u64,
+}
+
+fn decode(bytes: &[u8]) -> Result<Decoded, Error> {
+    let Some((protected, payload)) = statement_parts(bytes) else {
+        return Err(refuse(token::STATEMENT_INVALID, "not_cose_sign1"));
+    };
+    let kid = protected
+        .get_int(4)
+        .and_then(Value::as_bytes)
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+        .ok_or_else(|| malformed("kid"))?;
+    let claims = protected.get_int(15).ok_or_else(|| malformed("cwt"))?;
+    let iss = claims
+        .get_int(1)
+        .and_then(Value::as_text)
+        .ok_or_else(|| malformed("iss"))?
+        .to_owned();
+    let sub = claims
+        .get_int(2)
+        .and_then(Value::as_text)
+        .ok_or_else(|| malformed("sub"))?
+        .to_owned();
+    let row_type = protected
+        .get_int(-70001)
+        .and_then(Value::as_text)
+        .ok_or_else(|| malformed("row_type"))?
+        .to_owned();
+    let family = protected
+        .get_int(-70002)
+        .and_then(Value::as_text)
+        .ok_or_else(|| malformed("family"))?
+        .to_owned();
+    let author = payload
+        .get_text("author")
+        .and_then(Value::as_text)
+        .map(str::to_owned);
+    let asserted_at_ms = payload
+        .get_text("asserted_at")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| malformed("asserted_at"))?;
+    Ok(Decoded {
+        payload,
+        kid,
+        iss,
+        sub,
+        row_type,
+        family,
+        author,
+        asserted_at_ms,
+    })
+}
+
+/// The ownership family's id: the one family an owner binding may be filed
+/// under.
+fn ownership_family() -> String {
+    ciris_verify_core::namespace_match::family_id("ownership:{relation}:{target_kind}:{version}")
+}
+
+/// Persist's own one-row checks (the whole list): the earlier form, an
+/// edition-one name, the family's registration, and the owner-binding
+/// purpose under another family. Each reads this statement alone.
+fn one_row_checks(bytes: &[u8]) -> Result<(), Error> {
+    // (a) the earlier form, then an edition-one `row-ref`.
+    require_statement_form(bytes)?;
+    let Some((protected, payload)) = statement_parts(bytes) else {
+        return Err(refuse(token::STATEMENT_INVALID, "not_cose_sign1"));
+    };
+    let is_object = protected
+        .get_int(16)
+        .and_then(Value::as_text)
+        .is_some_and(|t| ciris_verify_core::edition2::OBJECT_TYPS.contains(&t));
+    if is_object {
+        return Err(refuse(
+            token::NOT_A_ROW,
+            "a signed object that is not a row (its typ is an object's) at a row door \
+             (CC 2.6.1.11)",
+        ));
+    }
+    refuse_edition_one(&payload)?;
+    // (b) the family is in the vendored registry at the pin.
+    if let Some(family) = protected.get_int(-70002).and_then(Value::as_text) {
+        if !ciris_verify_core::namespace_match::is_registered_family_id(family) {
+            return Err(unregistered(family));
+        }
+        // (c) `delegation_purpose = owner_binding` is the ownership family's
+        // alone (Verify checks the other half).
+        let purpose = payload
+            .get_text("delegation_purpose")
+            .and_then(Value::as_text);
+        if purpose == Some(crate::federation::types::owner_binding::PURPOSE)
+            && family != ownership_family()
+        {
+            return Err(refuse(
+                crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+                format!(
+                    "delegation_purpose = owner_binding under the family `{family}`: an owner \
+                     binding is a row of the ownership family only"
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn unregistered(family: &str) -> Error {
+    Error::NamespaceFamilyUnregistered {
+        namespace: family.to_owned(),
+        family_stem: family_stem(family).to_owned(),
+        reason: NamespaceConformanceReason::FamilyUnregistered.as_str(),
+    }
+}
+
+/// **Admit one statement.**
+///
+/// `offered_row_id` is the row id the sender names the row by, if any; it is
+/// compared with the computed one and never used.
+///
+/// Verify's answer maps: Valid goes on; a wait (a key or covering record not
+/// held, a named record, voice or bundle not held, a composer's target not
+/// held) keeps the statement and answers [`Admitted::Held`] with
+/// `waits_on_key`; Invalid is refused under Verify's own label.
+///
+/// # Errors
+/// A refusal of the one-row checks or of Verify, or a directory failure.
+pub async fn admit<D>(
+    dir: &D,
+    statement: &[u8],
+    offered_row_id: Option<&[u8; 32]>,
+    concluded: &dyn ConcludedOccurrences,
+) -> Result<Admitted, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    judge(dir, statement, offered_row_id, concluded, true).await
+}
+
+/// The whole door; `store` false is the read-only form ([`recheck`], the
+/// identity scan): it writes nothing and reports `new: false`.
+async fn judge<D>(
+    dir: &D,
+    statement: &[u8],
+    offered_row_id: Option<&[u8; 32]>,
+    concluded: &dyn ConcludedOccurrences,
+    store: bool,
+) -> Result<Admitted, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // The one size cap, before any decode (the old door's, exactly).
+    if statement.len() > door::MAX_STATEMENT_BYTES {
+        return Err(Error::EnvelopeTooLarge {
+            bytes: statement.len(),
+            cap: door::MAX_STATEMENT_BYTES,
+        });
+    }
+    one_row_checks(statement)?;
+    let (statement_id, row_id) = ids_of(statement)?;
+    if let Some(offered) = offered_row_id {
+        if *offered != row_id.0 {
+            return Err(refuse(
+                token::ROW_ID_MISMATCH,
+                format!(
+                    "the row was offered as {}, but its bytes name it {}: a row is stored under \
+                     the id this node computes, never a given one (CC 2.6.1.3)",
+                    hex::encode(offered),
+                    row_id.hex()
+                ),
+            ));
+        }
+    }
+
+    // The key directory is CIRISVerify's own `KeyRecordDirectory`, filled
+    // with the held key records and occurrences of the keys this statement
+    // involves, and NO revocation: a revocation is never an admission
+    // refusal. A key record is its own key source, so the statement itself
+    // is inserted when it is one.
+    let (keys, truncated) = key_directory(dir, statement, concluded).await?;
+
+    let mut ctx = door_context(dir, statement).await?;
+    // As `door::door_context`: `act` from the author column.
+    if ctx.act.is_none() {
+        ctx.act = statement_parts(statement).map(|(_, p)| {
+            if p.get_text("author").is_some() {
+                Act::Own
+            } else {
+                Act::Group
+            }
+        });
+    }
+
+    let mut undetermined = false;
+    let mut not_of_iss = false;
+    let (role, waits) =
+        match verify_row_in_family_with(statement, &keys, &VendoredFamilyModel, &ctx) {
+            FamilyVerdict::Valid { row, role } => {
+                if row.row_id != row_id.0 || row.statement_id != statement_id {
+                    return Err(refuse(
+                        token::ROW_ID_MISMATCH,
+                        "the reader's ids are not the ids computed over the bytes received",
+                    ));
+                }
+                (role, None)
+            }
+            FamilyVerdict::Waiting(missing) => (None, Some(missing)),
+            // Held, never refused (Constitution, 2026-11-29; see
+            // `Admitted::Held::key_not_yet_of_iss`).
+            FamilyVerdict::Invalid(Invalid::KidNotOfIss) => {
+                not_of_iss = true;
+                (None, None)
+            }
+            FamilyVerdict::Invalid(Invalid::ValidUntilNotAfterAssertedAt) => {
+                return Err(refuse(
+                    crate::federation::malformed_row::VALID_UNTIL_NOT_AFTER_ASSERTED_AT,
+                    "valid_until is not after asserted_at: the window [asserted_at, valid_until) \
+                 covers no instant (CC 2.6.1.8 step 4)",
+                ));
+            }
+            FamilyVerdict::Invalid(Invalid::BodyNumberUnrepresentable) => {
+                return Err(refuse(
+                    crate::federation::malformed_row::BODY_NUMBER_UNREPRESENTABLE,
+                    "a body number outside CBOR's integer range (CC 2.6.1.4)",
+                ));
+            }
+            FamilyVerdict::Invalid(Invalid::UnregisteredFamily) => {
+                let family = statement_parts(statement)
+                    .and_then(|(p, _)| {
+                        p.get_int(-70002)
+                            .and_then(Value::as_text)
+                            .map(str::to_owned)
+                    })
+                    .unwrap_or_default();
+                return Err(unregistered(&family));
+            }
+            FamilyVerdict::Invalid(i) => {
+                return Err(refuse(token::STATEMENT_INVALID, invalid_label(&i)));
+            }
+            // Cannot be decided yet: kept and held, never refused.
+            FamilyVerdict::FamilyInvalid(FamilyFault::AuthorshipUndetermined) => {
+                undetermined = true;
+                (None, None)
+            }
+            FamilyVerdict::FamilyInvalid(f) => {
+                return Err(refuse(token::FAMILY_INVALID, fault_label(&f)));
+            }
+        };
+
+    // Store: the statement as received, this node's first-held instant and
+    // admission position (the store's), and the names it carries.
+    let d = decode(statement)?;
+    let not_of_iss = not_of_iss.then(|| KeyNotYetOfIss {
+        iss: d.iss.clone(),
+        key: identity_ref(&d.kid),
+    });
+    let names: Vec<Name> = names_of(&d.payload)
+        .map_err(|e| refuse(token::STATEMENT_INVALID, format!("refs: {e:?}")))?;
+    let admitted = AdmittedRow {
+        row_id,
+        statement_id,
+        kid: d.kid,
+        iss: d.iss,
+        sub: d.sub,
+        row_type: d.row_type,
+        family: d.family,
+        author: d.author,
+        asserted_at_ms: d.asserted_at_ms,
+        payload: d.payload,
+        names,
+        role,
+        bytes: statement.to_vec(),
+    };
+    let new = if store {
+        dir.put_edition2_statement(&admitted).await?
+    } else {
+        false
+    };
+
+    let lacking = unheld(dir, &admitted.names).await?;
+    if lacking.is_empty() && waits.is_none() && !undetermined && not_of_iss.is_none() && !truncated
+    {
+        Ok(Admitted::Kept {
+            row_id,
+            statement_id,
+            new,
+        })
+    } else {
+        Ok(Admitted::Held {
+            row_id,
+            statement_id,
+            new,
+            lacks: lacking,
+            waits_on_key: waits,
+            undetermined_authorship: undetermined,
+            key_not_yet_of_iss: not_of_iss,
+            key_walk_truncated: truncated,
+        })
+    }
+}
+
+/// The selector facts Verify's authorship cells read, from held rows only.
+///
+/// - `identity:occurrence_revocation` (`identity=user => counted ; authored`):
+///   `identity` = the `identity_type` of the held `key:record` of the row's
+///   `identity_key_id`. With no such record held it stays unknown, and
+///   Verify answers authorship undetermined: the statement is Held, never
+///   filled from its own author column.
+/// - every other family: the one named target row and
+///   `typed::fill_context_from_bytes` (the statement's own bytes only).
+// DRY(lead): ask::rows (the identity-type read of a held key record).
+async fn door_context<D>(dir: &D, statement: &[u8]) -> Result<SelectContext, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some((protected, payload)) = statement_parts(statement) else {
+        return Ok(SelectContext::default());
+    };
+    let family = protected.get_int(-70002).and_then(Value::as_text);
+    let revocation_family =
+        ciris_verify_core::namespace_match::family_id(typed::OCCURRENCE_REVOCATION_PREFIX);
+    let occurrence_family = ciris_verify_core::namespace_match::family_id(OCCURRENCE_FAMILY);
+    if family == Some(revocation_family.as_str()) || family == Some(occurrence_family.as_str()) {
+        let mut ctx = SelectContext {
+            target: typed::held_target_row(dir, statement).await?,
+            ..Default::default()
+        };
+        ctx.identity = concerned_identity_types(dir, &payload).await?;
+        return Ok(ctx);
+    }
+    // Item 7 (Kernel): no affiliation or roster reading at the door. The
+    // context is the statement's own bytes and the one named target row; a
+    // floor-family row Verify cannot decide is kept and Held.
+    let mut ctx = SelectContext {
+        target: typed::held_target_row(dir, statement).await?,
+        ..Default::default()
+    };
+    // N4: a floor family's group and seats are a count over other rows; the
+    // row's own bytes must not assert them (`fill_context_from_bytes` would).
+    // DRY(lead): typed::fill_context_from_bytes without its floor arm.
+    if !family.is_some_and(typed::is_floor_family) {
+        typed::fill_context_from_bytes(statement, &mut ctx);
+    }
+    Ok(ctx)
+}
+
+/// The `identity_type` of an identity, from its OWN key records that read
+/// Valid by their own signature: the record is signed by the identity's key
+/// (`kid` = recorded key = the identity's thumbprint) and verifies over a
+/// directory holding that one self-signed record (so no other identity's type
+/// is ever needed: depth one). Records that disagree, or none: `None`
+/// (authorship undetermined, Held).
+///
+/// # Errors
+/// Directory read failures.
+pub async fn identity_types_of<D>(dir: &D, identity: &str) -> Result<Option<Vec<String>>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(match types_state(dir, identity).await? {
+        TypesState::Agreed(t) => Some(t),
+        _ => None,
+    })
+}
+
+enum TypesState {
+    Absent,
+    Agreed(Vec<String>),
+    Disagree,
+}
+
+/// The identity types of the row's concerned identity: the verified own
+/// record of its `identity_key_id` FIRST, else that of its
+/// `occurrence_key_id`. Records of the first key that disagree settle
+/// nothing: unknown (Held), with no fall back to the second.
+async fn concerned_identity_types<D>(dir: &D, payload: &Value) -> Result<Option<Vec<String>>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    for member in ["identity_key_id", "occurrence_key_id"] {
+        let Some(key) = payload.get_text(member).and_then(Value::as_text) else {
+            continue;
+        };
+        match types_state(dir, key).await? {
+            TypesState::Agreed(t) => return Ok(Some(t)),
+            TypesState::Disagree => return Ok(None),
+            TypesState::Absent => {}
+        }
+    }
+    Ok(None)
+}
+
+async fn types_state<D>(dir: &D, identity: &str) -> Result<TypesState, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use ciris_verify_core::edition2::keys::check_key_record;
+    let Some(genesis) = identity_ref_thumbprint(identity) else {
+        return Ok(TypesState::Absent);
+    };
+    let mut found: Option<Vec<String>> = None;
+    for st in dir
+        .edition2_statements_about(KEY_RECORD_FAMILY, identity)
+        .await?
+    {
+        if statement_kid(&st) != Some(genesis) || recorded_kid(&st) != Some(genesis) {
+            continue;
+        }
+        let Some(rec) = statement_parts(&st).and_then(|(_, p)| check_key_record(&p).ok()) else {
+            continue;
+        };
+        let mut alone = KeyRecordDirectory::new();
+        alone.insert(st.clone());
+        if !matches!(verify_row_statement(&st, &alone), Verdict::Valid(_)) {
+            continue;
+        }
+        match &found {
+            None => found = Some(rec.identity_type),
+            Some(t) if *t == rec.identity_type => {}
+            Some(_) => return Ok(TypesState::Disagree),
+        }
+    }
+    Ok(found.map_or(TypesState::Absent, TypesState::Agreed))
+}
+
+/// The most keys one directory gathers.
+const MAX_DIRECTORY_KEYS: usize = 64;
+
+/// The identity references a payload's top-level text members (and arrays of
+/// text) carry: the keys a row names (`author`, `occurrence_key_id`,
+/// `identity_key_id`, `member`, `subject_key_ids`, ...).
+fn keys_named_by(payload: &Value) -> Vec<Digest32> {
+    let mut out = Vec::new();
+    if let Some(map) = payload.as_map() {
+        for (_, v) in map {
+            if let Some(t) = v.as_text() {
+                out.extend(identity_ref_thumbprint(t));
+            } else if let Some(a) = v.as_array() {
+                out.extend(
+                    a.iter()
+                        .filter_map(Value::as_text)
+                        .filter_map(identity_ref_thumbprint),
+                );
+            }
+        }
+    }
+    out
+}
+
+/// One held key-record statement, ready to insert.
+struct RecordToInsert {
+    /// The key it records.
+    key: Digest32,
+    asserted_at: u64,
+    valid_until: Option<u64>,
+    row_id: Digest32,
+    statement: Vec<u8>,
+}
+
+impl RecordToInsert {
+    fn of(statement: Vec<u8>) -> Option<Self> {
+        let key = recorded_kid(&statement)?;
+        let (_, payload) = statement_parts(&statement)?;
+        Some(Self {
+            key,
+            asserted_at: payload.get_text("asserted_at").and_then(Value::as_u64)?,
+            valid_until: payload.get_text("valid_until").and_then(Value::as_u64),
+            row_id: RowId::of_statement(&statement)?.0,
+            statement,
+        })
+    }
+
+    /// Does this record's `[asserted_at, valid_until)` cover `at`?
+    fn covers(&self, at: u64) -> bool {
+        self.asserted_at <= at && self.valid_until.is_none_or(|u| at < u)
+    }
+}
+
+/// **The key directory for one statement**: every held `key:record` and
+/// `identity:occurrence` statement about the keys the statement involves (its
+/// `kid`, `iss`, `sub` and the keys its payload names), and about every key
+/// that signed one of those; the records a rotation names by `refs.target`
+/// (all voices); and, for every record row walked, the rows that NAME it by
+/// `refs.target` (a rival rotation has another key as its `sub`, so no walk
+/// by `sub` reaches it) and the keys those introduce. Occurrences enter only
+/// when `concluded` says so. Never a revocation.
+///
+/// The bound of [`MAX_DIRECTORY_KEYS`] holds statements back and never
+/// admits one: when it drops a key the walk reports `truncated`, and the
+/// statement is Held whatever Verify answered over the partial directory
+/// (a missing rival rotation turns No into Yes). Keys named by payloads count
+/// toward the bound even though their sources are unverified.
+// DRY(lead): ask::rows
+// SLOW(lead): cache the directory per engine
+async fn key_directory<D>(
+    dir: &D,
+    statement: &[u8],
+    concluded: &dyn ConcludedOccurrences,
+) -> Result<(KeyRecordDirectory, bool), Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut records: Vec<RecordToInsert> = Vec::new();
+    let mut seen_rows: BTreeSet<Digest32> = BTreeSet::new();
+    let mut occurrences: Vec<Vec<u8>> = Vec::new();
+    let mut queue: VecDeque<Digest32> = VecDeque::new();
+    let mut add_record = |st: Vec<u8>, queue: &mut VecDeque<Digest32>| -> bool {
+        let Some(r) = RecordToInsert::of(st) else {
+            return false;
+        };
+        if !seen_rows.insert(r.row_id) && records.iter().any(|x| x.statement == r.statement) {
+            return false;
+        }
+        queue.extend(statement_kid(&r.statement));
+        queue.push_back(r.key);
+        if let Some((_, p)) = statement_parts(&r.statement) {
+            queue.extend(keys_named_by(&p));
+        }
+        if !records.iter().any(|x| x.statement == r.statement) {
+            records.push(r);
+        }
+        true
+    };
+    if let Some(k) = statement_kid(statement) {
+        queue.push_back(k);
+    }
+    if let Some((protected, payload)) = statement_parts(statement) {
+        for member in [1, 2] {
+            if let Some(k) = protected
+                .get_int(15)
+                .and_then(|c| c.get_int(member))
+                .and_then(Value::as_text)
+                .and_then(identity_ref_thumbprint)
+            {
+                queue.push_back(k);
+            }
+        }
+        queue.extend(keys_named_by(&payload));
+    }
+    let mut seen: BTreeSet<Digest32> = BTreeSet::new();
+    let mut truncated = false;
+    while let Some(kid) = queue.pop_front() {
+        if !seen.insert(kid) {
+            continue;
+        }
+        if seen.len() > MAX_DIRECTORY_KEYS {
+            truncated = true;
+            continue;
+        }
+        let subject = identity_ref(&kid);
+        for st in dir
+            .edition2_statements_about(KEY_RECORD_FAMILY, &subject)
+            .await?
+        {
+            let Some(row) = RowId::of_statement(&st) else {
+                continue;
+            };
+            if let Some((_, p)) = statement_parts(&st) {
+                if let Ok(names) = names_of(&p) {
+                    for n in names.iter().filter(|n| n.role == "target") {
+                        for v in dir.edition2_voices(&n.row).await? {
+                            add_record(v, &mut queue);
+                        }
+                    }
+                }
+            }
+            // The rows that name this record as their predecessor: its
+            // rotations, rivals included (all voices).
+            for rival in dir.edition2_rows_naming(&row, "target").await? {
+                for v in dir.edition2_voices(&rival).await? {
+                    if family_of_statement(&v).is_some_and(|(f, _)| f == KEY_RECORD_FAMILY) {
+                        add_record(v, &mut queue);
+                    }
+                }
+            }
+            add_record(st, &mut queue);
+        }
+        for st in dir
+            .edition2_statements_about(OCCURRENCE_FAMILY, &subject)
+            .await?
+        {
+            queue.extend(statement_kid(&st));
+            if let Some((_, p)) = statement_parts(&st) {
+                queue.extend(keys_named_by(&p));
+            }
+            // Only a CONCLUDED occurrence proves belonging.
+            if RowId::of_statement(&st).is_some_and(|r| concluded.is_concluded(&r)) {
+                occurrences.push(st);
+            }
+        }
+    }
+    // The statement itself, when it is a key record: its own key source.
+    add_record(statement.to_vec(), &mut VecDeque::new());
+
+    // INTERIM(Verify 23.8.x): order-dependent resolve; delete at the release
+    // that fixes it. Verify 23.8.x's `KeyRecordDirectory::resolve` judges
+    // coverage on a key's LATEST-INSERTED own record only. So per key the
+    // records go in ascending (asserted_at, row id), and the record that
+    // covers the EXAMINED statement's `asserted_at` goes in LAST (the
+    // greatest asserted_at, then row id, among several). It reads one
+    // record's own interval against one instant: not a rule over rows.
+    let at = statement_parts(statement)
+        .and_then(|(_, p)| p.get_text("asserted_at").and_then(Value::as_u64));
+    let mut by_key: std::collections::BTreeMap<Digest32, Vec<RecordToInsert>> =
+        std::collections::BTreeMap::new();
+    for r in records {
+        by_key.entry(r.key).or_default().push(r);
+    }
+    let mut kd = KeyRecordDirectory::new();
+    for (_, mut recs) in by_key {
+        recs.sort_by_key(|a| (a.asserted_at, a.row_id));
+        if let Some(at) = at {
+            // EVERY voice (statement) of the covering row goes last.
+            if let Some(i) = recs.iter().rposition(|r| r.covers(at)) {
+                let row = recs[i].row_id;
+                let (last, mut rest): (Vec<_>, Vec<_>) =
+                    recs.into_iter().partition(|r| r.row_id == row);
+                rest.extend(last);
+                recs = rest;
+            }
+        }
+        for r in recs {
+            kd.insert(r.statement);
+        }
+    }
+    for st in occurrences {
+        kd.insert_occurrence(st);
+    }
+    Ok((kd, truncated))
+}
+
+/// The names that no held statement or object carries as its row id,
+/// without repeats, in the order of the names.
+async fn unheld<D>(dir: &D, names: &[Name]) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out: Vec<RowId> = Vec::new();
+    for n in names {
+        if out.contains(&n.row) {
+            continue;
+        }
+        if dir.edition2_voices(&n.row).await?.is_empty() {
+            out.push(n.row);
+        }
+    }
+    Ok(out)
+}
+
+/// **What a held row lacks**: the ids its signed `refs` name that this node
+/// does not hold, from the held statement's own names. Empty when the row is
+/// not held or lacks nothing. Computed on demand; nothing is stored.
+///
+/// # Errors
+/// Directory read failures.
+pub async fn lacks<D>(dir: &D, row_id: &RowId) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(first) = dir.edition2_voices(row_id).await?.into_iter().next() else {
+        return Ok(Vec::new());
+    };
+    let Some((_, payload)) = statement_parts(&first) else {
+        return Ok(Vec::new());
+    };
+    let names =
+        names_of(&payload).map_err(|e| refuse(token::STATEMENT_INVALID, format!("refs: {e:?}")))?;
+    unheld(dir, &names).await
+}
+
+/// The `refs` member paths a row names another by (`names.rs`): the plain members and the closed five `also` roles
+/// (ack, cites, under, stands_on, voice).
+const NAME_ROLES: [&str; 12] = [
+    "head",
+    "further_heads",
+    "prev",
+    "further_prev",
+    "answers",
+    "target",
+    "trusted_through",
+    "also:ack",
+    "also:cites",
+    "also:under",
+    "also:stands_on",
+    "also:voice",
+];
+
+/// **What waits on an id**: the held rows whose signed `refs` name
+/// `named_id` under any member, from the names index. Computed on demand.
+///
+/// # Errors
+/// Directory read failures.
+pub async fn waiting_on<D>(dir: &D, named_id: &RowId) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out: Vec<RowId> = Vec::new();
+    for role in NAME_ROLES {
+        for r in dir.edition2_rows_naming(named_id, role).await? {
+            if !out.contains(&r) {
+                out.push(r);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// **Admit a genesis bundle object** (its voices, with the rows it names)
+/// through the existing object door, rooted by `anchor` for a first bundle
+/// this node does not hold. A thin pass to
+/// [`put_genesis_bundle`](crate::federation::edition2::genesis::put_genesis_bundle):
+/// objects are not rows and have their own gates.
+///
+/// # Errors
+/// As `put_genesis_bundle`.
+pub async fn admit_object<D>(
+    dir: &D,
+    voices: &[Vec<u8>],
+    anchor: Option<&ciris_verify_core::edition2::genesis::Anchor>,
+) -> Result<crate::federation::edition2::genesis::GenesisAdmission, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    crate::federation::edition2::genesis::put_genesis_bundle(dir, voices, anchor).await
+}
+
+/// **Re-read a held statement**: re-run the door's reading over the stored bytes of
+/// `statement_id` with a freshly built key directory, and return the new
+/// outcome (Kept if it now verifies, still Held otherwise). It WRITES
+/// NOTHING (no put, no receipt merge) and never deletes; a statement now Invalid is an `Err`, and stays stored. "Held" is
+/// derived by this re-verification, not stored: persist keeps no verdict.
+/// The ask layer calls it when a key record or occurrence of an identity is
+/// admitted.
+///
+/// # Errors
+/// The statement is not held ([`token::STATEMENT_INVALID`]), a refusal of
+/// [`admit`], or a directory failure.
+pub async fn recheck<D>(
+    dir: &D,
+    statement_id: &[u8; 32],
+    concluded: &dyn ConcludedOccurrences,
+) -> Result<Admitted, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(bytes) = dir.edition2_statement(statement_id).await? else {
+        return Err(refuse(
+            token::STATEMENT_INVALID,
+            "recheck: statement not held",
+        ));
+    };
+    judge(dir, &bytes, None, concluded, false).await
+}
+
+/// **The held statements of an identity**: the statement ids of stored row
+/// statements whose CWT `iss` is `iss` and which, read again now, are still
+/// [`Admitted::Held`].
+// SLOW(lead): scans every held statement in admission order; an index by
+// `iss` would make this a point read.
+///
+/// # Errors
+/// Directory read failures.
+pub async fn held_for_identity<D>(
+    dir: &D,
+    iss: &str,
+    concluded: &dyn ConcludedOccurrences,
+) -> Result<Vec<Digest32>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = Vec::new();
+    let mut cursor = None;
+    loop {
+        let page = dir.edition2_statements_since(cursor.as_ref(), 1000).await?;
+        let Some(last) = page.last() else { break };
+        let next = last.cursor;
+        for st in &page {
+            let mine = statement_parts(&st.bytes).is_some_and(|(p, _)| {
+                p.get_int(15)
+                    .and_then(|c| c.get_int(1))
+                    .and_then(Value::as_text)
+                    == Some(iss)
+            });
+            if !mine {
+                continue;
+            }
+            if let Ok(Admitted::Held { statement_id, .. }) =
+                judge(dir, &st.bytes, None, concluded, false).await
+            {
+                out.push(statement_id);
+            }
+        }
+        cursor = Some(next);
+    }
+    Ok(out)
+}
+
+/// A statement's payload `asserted_at`, POSIX ms (test and reference helper).
+#[must_use]
+pub fn asserted_at_of(statement: &[u8]) -> Option<u64> {
+    statement_parts(statement).and_then(|(_, p)| p.get_text("asserted_at").and_then(Value::as_u64))
+}
+
+/// A key record's `(asserted_at, valid_until)` (test and reference helper).
+#[must_use]
+pub fn payload_u64s(statement: &[u8]) -> (u64, Option<u64>) {
+    statement_parts(statement).map_or((0, None), |(_, p)| {
+        (
+            p.get_text("asserted_at")
+                .and_then(Value::as_u64)
+                .unwrap_or(0),
+            p.get_text("valid_until").and_then(Value::as_u64),
+        )
+    })
+}
+
+/// The key a `key:record` statement records (test and reference helper).
+#[must_use]
+pub fn recorded_key_of(statement: &[u8]) -> Option<Digest32> {
+    recorded_kid(statement)
+}
