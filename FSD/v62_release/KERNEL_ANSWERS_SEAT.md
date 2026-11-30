@@ -508,3 +508,23 @@ crate by Kernel: that finality for scope `key`, and the one-key agent voice
 that cannot add. Until Kernel reports, do not rely on the crate to refuse a
 re-seat of an ended room key. Items 1, 3, 4, 5, 6 are firm against the
 crate's cases; the rest follow the rulings.
+
+Addition to section 25 (Kernel, 2026-11-30, by reading the crate and short
+model runs, not compiled tests): at 0.5.1 the crate enforces none of these
+four, so until a release reads them they fall to the presentation. Asked of
+the Constitution: the first two in Kernel 0.5.2, the rest in 0.5.3.
+
+- L-RK1: an ended room key is never seated again. The crate does not refuse
+  a re-add. Never present an add for a key whose eviction or own withdrawal
+  is in the add's past.
+- L-RK2: an agent's voice seats no further key. The crate does not refuse
+  an add under it. Never present an add under a voice founded by an agent's
+  room key.
+- L-RK3: a node's room key record is presented as a `registered` Offer
+  naming `node`, never as a founding row.
+- L-RK4: a FURTHER room key's own withdrawal of its record is presented as
+  a `Withdraw` whose target is the occurrence that seated it. A first key's
+  withdrawal ends the seat as written.
+
+If persist must write L-RK1 or L-RK2 itself, each is marked INTERIM with its
+Kernel issue and named in the release notes.
