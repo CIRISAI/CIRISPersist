@@ -304,3 +304,17 @@ RE-BINDING a node: no single-row wire form today (Verify's reader is right at
 the vendored schema). Until ruled, a node changes owner by TWO rows: a
 `withdraws` of the old binding by its owner, then a new FIRST binding cosigned
 by the node's key. Not day one.
+
+## 19. Whose first key record founds a self roster
+
+The founding shape (section 14) is for a PERSON's identity only
+(`identity_type` user). An AGENT's or a NODE's first `key:record` founds NO
+self roster: present it as the `registered` Offer over `Obj::Key(the key)`
+carrying its identity type; `seat::registered_agents` reads exactly that row to
+say the key is an agent and so no key of any person. Presented as a founding,
+the registration would vanish and an agent added to a person's roster would
+read as that person's key. An agent is its OWN identity (its key record under
+`iss` = the agent itself, with `valid_until`), owned through an owner binding;
+its add row to a person's roster has the person's counted voices and the
+agent's possession statement, and the agent's record MUST be presented:
+without it `person_keys(person)` would include the agent.
