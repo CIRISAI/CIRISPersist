@@ -427,3 +427,26 @@ For persist: the concluded-change signal to the host says which kind of
 change concluded (admission or removal) and carries the joiner's or the
 removed member's identity. Persist still mints, wraps and picks nothing; the
 coalescing window is the host's.
+
+## 24. Who decides a floor-family row (takedown, quarantine, slashing)
+
+Kernel, 2026-11-29: exists at 0.5.1. The duties are seats in the seat law
+(`law_from_tables`: moderate, review, slash, takedown). The keys that may
+decide are `Seats::holders(duty, &obj, root)`: duty "takedown" for a takedown
+notice, "review" for a reconsideration, "slash" for a slashing, "moderate"
+for a moderation act; `obj` is the affiliation's object; over the concluded
+set asked at. `Seats::stands` answers one key; `holders_at` / `stands_at`
+take a stated instant. The acts are crate rows: present the notice, marker
+or verdict as `SeatKind::TakedownNotice` / `Quarantine` / `Slashing` /
+`Reconsideration` and the crate says whether it stands.
+
+So the DOOR needs no affiliation fold: it admits and holds such a row, and
+whether it stands is asked of the crate at read. Kernel has not traced
+quarantine's deciding scope; a real row where `holders("moderate", ..)`
+disagrees with the old fold goes to Kernel.
+
+Kernel 0.5.2 (asked for through the Constitution): retraction by a named
+party; "retracted" for every family; the route row in force; the kind and
+member of a concluded roster change; the next epoch and the removal-past
+test. 0.5.3: the accord rows beyond the halt. Owed with no release: the
+mapping and minted cases for room-key rows.
