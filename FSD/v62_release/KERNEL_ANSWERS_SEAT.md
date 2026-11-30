@@ -265,3 +265,29 @@ The real halt row: `typ` ceg-row/2, family `accord:invoke:constitutional:.halt_i
   as within its term). So the halt row is always admitted and held; whether it
   is fired is `Root::halt_in_force` plus the node's latch. The Constitution's
   lean agrees (not yet a ruling).
+
+## 18. Adding a device: the order that breaks the circle (Kernel's side; Verify's and the Constitution's confirmation pending)
+
+What the crate needs to conclude a device's add: the roster's founding row;
+the add row (the `identity:occurrence` as a counted Offer) with signer a key
+ALREADY of the roster and the DEVICE'S OWN STATEMENT among the cosigners (the
+added key signs its own seat; with a one-key roster the count is the genesis
+key's voice and the device's cosignature is its consent). It does NOT need the
+device's own `key:record` in the seat lane, and the key view judges the
+device's signature only against that key's ENDS.
+
+1. The door admits the OCCURRENCE with both statements: the roster key's, and
+   the device's own statement BY ITS ROLE on that family (the occurrence key,
+   the family model's named second signer), which does not depend on the device
+   already being a key of the person. The device's `key:record` (iss the
+   person, kid the device) stays held, unpresented: unproven.
+2. Persist presents the occurrence to the crate as the counted add with the
+   device as cosigner; it concludes.
+3. Only THEN is the device a key of the person (`seat::person_keys` /
+   `person_at`), and only then does persist tell Verify's directory; the held
+   `key:record` and the device's later statements under the person's identity
+   become provable and are admitted, re-asked on the occurrence's conclusion.
+
+Never conclude the add with the genesis key's statement only. OPEN: whether an
+occurrence-key statement on its own occurrence may be read against its held,
+not-yet-proven record for COVERAGE only (coverage and belonging as two checks).
