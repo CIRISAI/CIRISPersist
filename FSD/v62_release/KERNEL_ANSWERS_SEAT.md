@@ -318,3 +318,43 @@ read as that person's key. An agent is its OWN identity (its key record under
 its add row to a person's roster has the person's counted voices and the
 agent's possession statement, and the agent's record MUST be presented:
 without it `person_keys(person)` would include the agent.
+
+## 20. Room key epochs, the wrap set, and the call row (day one, 2026-11-29)
+
+Relayed by Kernel and Server as the Constitution's day-one answers; heard
+through peers, not read in a tagged text. They are the PRODUCER's rules on day
+one. `next_epoch` and the "has every held roster change in its past" test
+become crate answers in Kernel 0.5.2; persist writes neither as a fold.
+
+THE NEXT EPOCH. No crate answer in 0.5.1 (the row traits carry no payload
+member of a key grant). The number is one greater than the greatest epoch among
+the room's `key_grant:epoch:v1` rows IN THE PAST OF THE ROW THE MINTER BUILDS
+ON, never "among all held rows". The caller supplies it to persist's producer.
+
+A KEY'S NAME is (room, minter, epoch). `minter` is an identity (the person, or
+the voice in a private room), so two devices of one minter may mint the same
+number: both stand. A reader tries each; a writer seals under the one whose
+key-grant row id is least bytewise among those it holds.
+
+WHICH KEY A WRITER SEALS UNDER. Only a key whose mint has in its past every
+roster change the writer holds. Where none does, the writer mints first, then
+seals. A content row sealed under a mint that had not seen a removal STANDS as
+a row. On day one this test is the server's, over the mint row's past.
+
+THE TRIGGER. Persist tells the host that a roster change over a room has
+concluded. The host mints and wraps; persist emits the grant rows from those
+bytes. Persist never mints, wraps, or picks a number.
+
+THE WRAP SET. Over the concluded set of the roster change: `Seats::roster(room)`,
+then per seated key: a person, `seat::person_keys` (no instant: "at that row"
+is the concluded set presented); an agent, its own key. Keys, not nodes. Keep
+only keys whose record carries content-KEM keys (the caller reads the record;
+the crate does not). The minting device and its person's other devices are in
+the set like any other. A PRIVATE room differs: its roster seats voices, and
+the recipients are the live room keys of each seated voice's key roster.
+
+THE CALL ROW. A `chat:call:v1` row IS room content: present it as
+`content::Kind::Content` exactly as a `chat:message` row, so `prev`, retracts
+and the room's roster rules apply to it. Its inner names are the server's and
+persist reads none of them. A ring is a transient sealed message, never a row;
+a call ending or a participant leaving is not a row.
