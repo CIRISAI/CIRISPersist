@@ -257,6 +257,70 @@ fn names_with_role(payload: &Value, roles: &[&str]) -> Result<Vec<RowId>, Accord
         .collect())
 }
 
+/// A held bundle's voices (the store records, each with the decoded
+/// payload), by object id.
+pub(crate) type HeldBundles =
+    BTreeMap<RowId, Vec<(crate::federation::edition2::store::HeldObject, Value)>>;
+
+/// The held bundle objects by object id, and the object ids left out.
+/// `counted_only`: only a bundle Verify reads as counted on this node
+/// (`genesis_in_force(dir).valid`, every valid bundle of the lineage, the one
+/// in force and any superseded one) is returned; the rest are listed second
+/// (a held bundle whose count is not met concludes nothing, CC 2.6.1.11).
+/// Not `counted_only`: every held bundle, none left out.
+pub(crate) async fn held_bundles<D>(
+    dir: &D,
+    counted_only: bool,
+) -> Result<(HeldBundles, Vec<RowId>), AccordError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let counted: Option<BTreeSet<RowId>> = if counted_only {
+        Some(
+            genesis_in_force(dir)
+                .await?
+                .valid
+                .iter()
+                .map(|p| RowId(p.object_id))
+                .collect(),
+        )
+    } else {
+        None
+    };
+    let mut bundles = HeldBundles::new();
+    let mut left_out: Vec<RowId> = Vec::new();
+    for v in dir.edition2_objects(BUNDLE_TYP).await? {
+        let (h, payload) = held_object(&v).map_err(|e| AccordError::Present {
+            id: None,
+            why: e.to_string(),
+        })?;
+        if counted.as_ref().is_none_or(|c| c.contains(&h.object_id)) {
+            bundles.entry(h.object_id).or_default().push((h, payload));
+        } else if !left_out.contains(&h.object_id) {
+            left_out.push(h.object_id);
+        }
+    }
+    Ok((bundles, left_out))
+}
+
+/// The row ids any held bundle cites under `refs.also.cites` (the holders'
+/// and seats' key records, the seats' bindings; CC 2.6.1.4): the mark
+/// `AudienceRow::cited_by_bundle` reads. `counted_only` as [`held_bundles`].
+pub(crate) async fn cited_by_held_bundles<D>(
+    dir: &D,
+    counted_only: bool,
+) -> Result<BTreeSet<RowId>, AccordError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let (bundles, _) = held_bundles(dir, counted_only).await?;
+    let mut out = BTreeSet::new();
+    for g in bundles.values() {
+        out.extend(names_with_role(&g[0].1, &["also:cites"])?);
+    }
+    Ok(out)
+}
+
 /// The statements a stranger must be handed, in verification order, within
 /// `max_statements` and `max_bytes` (see the module doc).
 ///
@@ -276,27 +340,10 @@ where
     let mut rank1: Vec<Group> = Vec::new();
 
     // 1. the held bundles, by object id.
-    let mut bundles: BTreeMap<RowId, Vec<(crate::federation::edition2::store::HeldObject, Value)>> =
-        BTreeMap::new();
-    // Only a bundle Verify reads as counted on this node is served: a held
-    // bundle whose count is not met concludes nothing (CC 2.6.1.11).
-    let counted: BTreeSet<RowId> = genesis_in_force(dir)
-        .await?
-        .valid
-        .iter()
-        .map(|p| RowId(p.object_id))
-        .collect();
-    for v in dir.edition2_objects(BUNDLE_TYP).await? {
-        let (h, payload) = held_object(&v).map_err(|e| AccordError::Present {
-            id: None,
-            why: e.to_string(),
-        })?;
-        if counted.contains(&h.object_id) {
-            bundles.entry(h.object_id).or_default().push((h, payload));
-        } else if !out.uncounted.contains(&h.object_id) {
-            out.uncounted.push(h.object_id);
-        }
-    }
+    // Only a bundle Verify reads as counted on this node is served.
+    let (held, uncounted) = held_bundles(dir, true).await?;
+    out.uncounted = uncounted;
+    let bundles = held;
     let mut prevs: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
     for (oid, g) in &bundles {
         let p = names_with_role(&g[0].1, &["prev", "further_prev"])?;

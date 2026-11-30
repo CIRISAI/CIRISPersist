@@ -8,13 +8,15 @@
 //! `present::audience` and `audience::place`.
 
 use ciris_persist::ask::audience::{
-    may_receive, placement_of, AudienceError, MayReceive, NO_RULE_FOR_OBJECT, ONLY_COMMONS,
+    may_receive, placement_of, placement_of_resolving, AudienceError, MayReceive, ONLY_COMMONS,
     ROOM_NOT_RESOLVED,
 };
 use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::FederationDirectory;
-use ciris_persist::present::k5::audience::{place, Audience, Joins, PersonsOf, Placed, Refusal};
+use ciris_persist::present::k5::audience::{
+    bundle_placed, place, Audience, Joins, PersonsOf, Placed, Placement, Refusal,
+};
 use ciris_persist::present::{Id, PRow, PVoice};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
@@ -31,7 +33,7 @@ const SEED_A: u8 = 0x61;
 const SEAT_ROUTE_ROW: &str = "4c247146dc05b1cc38f6f20f8096c2a045209a64e4307eff1587bc04fa368cdb";
 const BUNDLE_OID: &str = "cb9ada31fbce34103a8b01acecc67bbb8cb0e96c1210bb83e40c5f34d8e6deb5";
 const AUDIENCE_JSON_SHA256: &str =
-    "52d1b0439c51f80f32da504561e588dc0acf1889c311a59a0051837271516d1d";
+    "08a2cfb5e13db901a4d348f56a997eb929d86de06baf237600a80a4239ab40c3";
 
 async fn engine() -> Engine {
     let signer = Arc::new(LocalSigner::from_parts(
@@ -134,6 +136,40 @@ fn commons() -> Placed<String> {
         ciris_persist::present::k5::audience::Placement::Commons,
         Audience::Everyone,
     )
+}
+
+/// A key record of `seed` stating no scope; `room` makes it a room key's.
+async fn key_record(d: &dyn FederationDirectory, seed: u8, room: Option<&str>) -> RowId {
+    let k = key_ref(seed);
+    let mut m = vec![
+        ("asserted_at", Value::Uint(1_000)),
+        ("valid_until", Value::Uint(5_000)),
+        (
+            "identity_type",
+            Value::Tag(258, Box::new(Value::Array(vec![t("node")]))),
+        ),
+    ];
+    if let Some(r) = room {
+        m.push(("room", t(r)));
+    }
+    put(d, &sign(seed, &k, &k, "attests", "key:record", &map(m))).await
+}
+
+/// The key's own revocation (revoke-all).
+async fn revocation(d: &dyn FederationDirectory, seed: u8) -> RowId {
+    let k = key_ref(seed);
+    put(
+        d,
+        &sign(
+            seed,
+            &k,
+            &k,
+            "withdraws",
+            "key:revocation",
+            &map(vec![("asserted_at", Value::Uint(4_000))]),
+        ),
+    )
+    .await
 }
 
 // ---- built rows ---------------------------------------------------------------
@@ -248,40 +284,197 @@ async fn a_row_not_held_is_waited_on() {
 
 // ---- the real genesis ----------------------------------------------------------
 
-/// The REAL genesis seat's route row states NO `cohort_scope`, so the crate
-/// refuses its placement (`ScopeUnknown`) and this read does not answer.
-/// This is what the crate returns, not what the Constitution's "federation
-/// when announced" ruling would suggest: the row does not state it.
+/// 0.5.3: the REAL genesis seat's binding states no `cohort_scope` and needs
+/// none: the genesis bundle cites it, and a row a held bundle cites is placed
+/// at the commons ahead of its cell.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_genesis_seat_route_states_no_scope() {
+async fn the_genesis_seat_binding_is_commons_because_the_bundle_cites_it() {
     let e = engine().await;
     let d = e.federation_directory();
     let id = RowId(hex::decode(SEAT_ROUTE_ROW).unwrap().try_into().unwrap());
-    assert_eq!(
-        placement_of(d.as_ref(), &id).await.unwrap(),
-        Placed::Refused(Refusal::ScopeUnknown)
-    );
+    assert_eq!(placement_of(d.as_ref(), &id).await.unwrap(), commons());
     assert_eq!(
         may_receive(d.as_ref(), &id, &peer()).await.unwrap(),
+        MayReceive::Yes
+    );
+}
+
+/// 0.5.3: a bundle that counts on this node is the crate's `bundle_placed()`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_genesis_bundle_is_commons() {
+    let e = engine().await;
+    let d = e.federation_directory();
+    let oid = RowId(hex::decode(BUNDLE_OID).unwrap().try_into().unwrap());
+    assert_eq!(placement_of(d.as_ref(), &oid).await.unwrap(), commons());
+    assert_eq!(
+        may_receive(d.as_ref(), &oid, &peer()).await.unwrap(),
+        MayReceive::Yes
+    );
+}
+
+/// An object that is not a bundle held here has no placement.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unheld_object_is_waited_on() {
+    let e = engine().await;
+    let d = e.federation_directory();
+    assert!(matches!(
+        may_receive(d.as_ref(), &RowId([0xCD; 32]), &peer())
+            .await
+            .unwrap(),
+        MayReceive::Waiting { .. }
+    ));
+}
+
+/// A key record that states no scope and no `room`: the commons.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ordinary_key_record_is_commons() {
+    let e = engine().await;
+    let d = e.federation_directory();
+    let rec = key_record(d.as_ref(), SEED_A, None).await;
+    assert_eq!(placement_of(d.as_ref(), &rec).await.unwrap(), commons());
+    assert_eq!(
+        may_receive(d.as_ref(), &rec, &peer()).await.unwrap(),
+        MayReceive::Yes
+    );
+}
+
+/// A key record made by the real producer (no scope member): the commons.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_produced_key_record_is_commons() {
+    let pq_id = "audience-mldsa";
+    let pq = ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(&[0x90; 32], pq_id)
+        .expect("ml-dsa seed");
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&[0x41; 32]),
+        "audience-produced".into(),
+        Some(Arc::new(pq) as Arc<dyn ciris_keyring::PqcSigner>),
+        Some(pq_id.into()),
+    ));
+    let e = Engine::with_signer(signer.clone(), "sqlite::memory:")
+        .await
+        .expect("engine");
+    e.register_self_federation_key("node", None, None)
+        .await
+        .expect("register");
+    let d = e.federation_directory();
+    let iref = signer.federation_id().await;
+    let ids = ciris_persist::ask::rows::rows_about_in_family(d.as_ref(), "key:record", &iref)
+        .await
+        .unwrap();
+    assert_eq!(ids.len(), 1);
+    assert_eq!(placement_of(d.as_ref(), &ids[0]).await.unwrap(), commons());
+    assert_eq!(
+        may_receive(d.as_ref(), &ids[0], &peer()).await.unwrap(),
+        MayReceive::Yes
+    );
+}
+
+/// A room key's record (it carries `room`): placed at its room, NOT commons.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_keys_record_is_placed_in_its_room() {
+    let e = engine().await;
+    let d = e.federation_directory();
+    let rec = key_record(d.as_ref(), SEED_A, Some("group-x")).await;
+    let room = RowId([9; 32]);
+    let resolve = move |g: &str| (g == "group-x").then_some(room);
+    match placement_of_resolving(d.as_ref(), &rec, &resolve)
+        .await
+        .unwrap()
+    {
+        Placed::Placed(Placement::TargetedRoom, _) => {}
+        other => panic!("expected a room placement, got {other:?}"),
+    }
+    // without a resolver the room is not resolved: not answered
+    assert_eq!(
+        may_receive(d.as_ref(), &rec, &peer()).await.unwrap(),
+        MayReceive::Undecided {
+            why: ROOM_NOT_RESOLVED
+        }
+    );
+}
+
+/// A revocation is placed where its key's record is: commons for a key whose
+/// held record carries no room; refused (`follows_not_held`) for a key with no
+/// held record.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revocation_is_placed_with_its_keys_record() {
+    let e = engine().await;
+    let d = e.federation_directory();
+    key_record(d.as_ref(), SEED_A, None).await;
+    let rev_a = revocation(d.as_ref(), SEED_A).await;
+    assert_eq!(placement_of(d.as_ref(), &rev_a).await.unwrap(), commons());
+    assert_eq!(
+        may_receive(d.as_ref(), &rev_a, &peer()).await.unwrap(),
+        MayReceive::Yes
+    );
+    let rev_b = revocation(d.as_ref(), 0x72).await;
+    assert_eq!(
+        placement_of(d.as_ref(), &rev_b).await.unwrap(),
+        Placed::Refused(Refusal::FollowsNotHeld)
+    );
+    assert_eq!(
+        may_receive(d.as_ref(), &rev_b, &peer()).await.unwrap(),
         MayReceive::Undecided { why: ONLY_COMMONS }
     );
 }
 
-/// The genesis bundle is a signed object: no rule is read for serving it.
+/// Another node's route row (a `publish_bind` row no bundle cites) states no
+/// scope: STILL Undecided (Kernel's stated limit for 0.5.3).
 #[tokio::test(flavor = "multi_thread")]
-async fn a_signed_object_is_undecided() {
-    let e = engine().await;
-    let d = e.federation_directory();
-    let oid = RowId(hex::decode(BUNDLE_OID).unwrap().try_into().unwrap());
-    assert!(matches!(
-        placement_of(d.as_ref(), &oid).await,
-        Err(AudienceError::SignedObject(_))
+async fn another_nodes_route_row_is_still_undecided() {
+    use ciris_persist::federation::edition2::occurrence::{
+        current_roster_heads, publish_bind, BindTerms, BindTransport,
+    };
+    let pq_id = "audience-mldsa-node";
+    let pq = ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(&[0x91; 32], pq_id)
+        .expect("ml-dsa seed");
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&[0x42; 32]),
+        "audience-node".into(),
+        Some(Arc::new(pq) as Arc<dyn ciris_keyring::PqcSigner>),
+        Some(pq_id.into()),
     ));
+    let e = Engine::with_signer(signer.clone(), "sqlite::memory:")
+        .await
+        .expect("engine");
+    e.register_self_federation_key("node", None, None)
+        .await
+        .expect("register");
+    let d = e.federation_directory();
+    let iref = signer.federation_id().await;
+    let (head, _) = current_roster_heads(d.as_ref(), &iref)
+        .await
+        .unwrap()
+        .expect("a head");
+    let xw = |m: u32, a: u32| -> Vec<u8> { (0..1216u32).map(|i| (i * m + a) as u8).collect() };
+    let terms = BindTerms {
+        author: iref.clone(),
+        identity_key_id: iref.clone(),
+        occurrence_key_id: iref.clone(),
+        device_class: "server".into(),
+        asserted_at_ms: u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap(),
+        transport: Some(BindTransport {
+            reticulum_x25519_pubkey: vec![0x31; 32],
+            reticulum_ed25519_pubkey: vec![0x32; 32],
+            app_name: "ciris.federation".into(),
+            aspects: vec!["serve".into()],
+            transit_xwing_pubkey: Some(xw(7, 1)),
+            onion_hop_xwing_pubkey: Some(xw(11, 3)),
+        }),
+        head: Some(head),
+        ..Default::default()
+    };
+    let out = publish_bind(d.as_ref(), Some(&signer), None, &terms)
+        .await
+        .expect("publish_bind");
+    let route = RowId(hex::decode(&out.row_id).unwrap().try_into().unwrap());
     assert_eq!(
-        may_receive(d.as_ref(), &oid, &peer()).await.unwrap(),
-        MayReceive::Undecided {
-            why: NO_RULE_FOR_OBJECT
-        }
+        placement_of(d.as_ref(), &route).await.unwrap(),
+        Placed::Refused(Refusal::ScopeUnknown)
+    );
+    assert_eq!(
+        may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
+        MayReceive::Undecided { why: ONLY_COMMONS }
     );
 }
 
@@ -421,4 +614,60 @@ fn the_crates_generated_placements_replay_through_the_presentation() {
         bad.len(),
         &bad[..bad.len().min(5)]
     );
+}
+
+/// The fixture's `bundle` answer is the crate's `bundle_placed()`, and its
+/// `key_records` cases replayed through the persist presentation
+/// (`derive_key` on a revocation, then `place`): each answer is the crate's.
+#[test]
+fn the_crates_key_room_cases_replay_through_the_presentation() {
+    use ciris_persist::present::audience::{derive_key, AudKeyCtx};
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/vectors/kernel_expected/audience.json");
+    let bytes = std::fs::read(&path).unwrap();
+    assert_eq!(hex::encode(Sha256::digest(&bytes)), AUDIENCE_JSON_SHA256);
+    let fx: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(enc(&bundle_placed::<String>()), fx["bundle"]);
+    let ro = |_: &Id| BTreeSet::new();
+    let (vo, pk) = (
+        |k: &String| Some(k.clone()),
+        |p: &String| [p.clone()].into(),
+    );
+    let pe = PersonsOf {
+        voice: &vo,
+        keys: &pk,
+    };
+    let joins = Joins {
+        history: &|_: &Id| None,
+        at_head: &|_: &Id, _: &Id| BTreeSet::new(),
+    };
+    for c in fx["key_records"].as_array().unwrap() {
+        let rooms: Vec<Option<Id>> = c["rooms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r.as_str().map(rid))
+            .collect();
+        let mut row = fixture_row("key:revocation", "", None, &[]);
+        row.sub = "k".into();
+        row.family = "key:revocation".into();
+        derive_key(
+            &mut row,
+            &AudKeyCtx {
+                room_of_group: &|_: &str| None,
+                revoked_key_record_rooms: Some(&rooms),
+                cited_by_bundle: false,
+            },
+        )
+        .unwrap();
+        let got = place(&row, &ro, &pe, &joins);
+        let want = c["answer"].as_array().unwrap();
+        match (want[0].as_str().unwrap(), &got) {
+            ("not_held", Placed::Refused(Refusal::FollowsNotHeld))
+            | ("two_rooms", Placed::Refused(Refusal::FollowsAmbiguous))
+            | ("absent", Placed::Placed(Placement::Commons, Audience::Everyone))
+            | ("room", Placed::Placed(Placement::TargetedRoom, _)) => {}
+            _ => panic!("rooms {:?}: got {got:?}, want {want:?}", c["rooms"]),
+        }
+    }
 }

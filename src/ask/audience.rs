@@ -28,20 +28,23 @@
 //! `follows` row with no scope of its own has an empty scope and the crate
 //! refuses it (`ScopeUnknown`), which is `Undecided` here.
 //!
-//! A SIGNED OBJECT (a genesis bundle) is not a row and has no placement cell.
-//! No ruling read states that a bundle may be served to anyone
-//! (`CALLER_DUTIES.md`: "the accord set" is OWED and not built, and says what
-//! a stranger must be handed, not that the bundle is public;
-//! `KERNEL_ANSWERS_SEAT.md` sections 15 to 17 read no serving rule), so
-//! [`may_receive`] answers `Undecided { why: "no rule read for a signed
-//! object" }`. NEEDS A RULE.
+//! 0.5.3 (Kernel `kernel-v0.5.3`): a key record is placed by its `room`, a
+//! revocation where its key's records are placed, a row any held bundle cites
+//! at commons, and a bundle that counts on this node by `bundle_placed()`; an
+//! occurrence's placement is still not built (another node's route row stays
+//! `Undecided`).
+//!
+//! Any other signed object has no placement: [`may_receive`] answers
+//! `Undecided { why: "no rule read for a signed object" }`.
 
 use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
-use crate::present::audience::{derive, AudCtx};
+use crate::present::audience::{derive, derive_key, key_record_room, AudCtx, AudKeyCtx};
 use crate::present::content::ContentError;
-use crate::present::k5::audience::{place, Audience, Joins, PersonsOf, Placed, Placement};
+use crate::present::k5::audience::{
+    bundle_placed, place, Audience, Joins, PersonsOf, Placed, Placement,
+};
 use crate::present::{Id, Key};
 use std::collections::BTreeSet;
 
@@ -62,6 +65,9 @@ pub enum AudienceError {
     /// placement.
     #[error("row {0:?} is a signed object, not a row")]
     SignedObject(RowId),
+    /// The held bundles could not be read.
+    #[error("bundles: {0}")]
+    Bundles(Box<crate::ask::accord::AccordError>),
     /// The row names a room (a group id) this read does not resolve to a
     /// founding row.
     #[error("row {row:?} names room {room:?}, which this read does not resolve")]
@@ -71,6 +77,18 @@ pub enum AudienceError {
         /// The group id it names.
         room: String,
     },
+}
+
+impl From<crate::ask::accord::AccordError> for AudienceError {
+    fn from(e: crate::ask::accord::AccordError) -> Self {
+        AudienceError::Bundles(Box::new(e))
+    }
+}
+
+impl From<crate::federation::Error> for AudienceError {
+    fn from(e: crate::federation::Error) -> Self {
+        AudienceError::Gather(rows::Error::Directory(Box::new(e)))
+    }
 }
 
 impl From<rows::Error> for AudienceError {
@@ -92,25 +110,89 @@ pub async fn placement_of<D>(dir: &D, row: &RowId) -> Result<Placed<Key>, Audien
 where
     D: FederationDirectory + ?Sized,
 {
+    placement_of_resolving(dir, row, &|_: &str| None).await
+}
+
+/// [`placement_of`] with the caller's resolution of a group id to the room's
+/// founding row (`room_of_group`; `seat::group_of`'s answer). Without one
+/// ([`placement_of`]) a row, or a held key record, that names a room is
+/// [`AudienceError::RoomUnresolved`].
+///
+/// 0.5.3: a `key:record` is placed by its own `room` and a `key:revocation`
+/// by the rooms of every held record of the revoked key
+/// (`audience::key_room_of_records`; those records are read here through the
+/// key-lane read `rows_about_in_family`), a row any held bundle cites is
+/// placed at commons, and a signed object that is a bundle which counts on
+/// this node is `audience::bundle_placed()`.
+///
+/// # Errors
+/// As [`placement_of`].
+pub async fn placement_of_resolving<D>(
+    dir: &D,
+    row: &RowId,
+    room_of_group: &(dyn Fn(&str) -> Option<Id> + Sync),
+) -> Result<Placed<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let mut p = match rows::load_row(dir, row).await? {
         Loaded::Row(p) => *p,
         Loaded::Absent | Loaded::NotPresentable { .. } => {
             return Err(AudienceError::Waiting { lacks: vec![*row] })
         }
-        Loaded::Object { .. } => return Err(AudienceError::SignedObject(*row)),
+        Loaded::Object { .. } => {
+            // A bundle that counts on this node is a signed object the crate
+            // places (commons); any other object has no placement.
+            let (bundles, _) = crate::ask::accord::held_bundles(dir, true).await?;
+            return if bundles.contains_key(row) {
+                Ok(bundle_placed())
+            } else {
+                Err(AudienceError::SignedObject(*row))
+            };
+        }
     };
-    let no_room = |_: &str| -> Option<Id> { None };
+    let unresolved = |e: ContentError| match e {
+        ContentError::RoomUnresolved(room) => AudienceError::RoomUnresolved { row: *row, room },
+    };
     let ctx = AudCtx {
-        room_of_group: &no_room,
+        room_of_group,
         placed_scope: None,
         // `place` does not read it (it is read by `carried`).
         concluded: false,
         evidence: None,
         stream: None,
     };
-    derive(&mut p, &ctx).map_err(|e| match e {
-        ContentError::RoomUnresolved(room) => AudienceError::RoomUnresolved { row: *row, room },
-    })?;
+    derive(&mut p, &ctx).map_err(unresolved)?;
+    // The rooms of every held record of a revoked key: the gatherer's duty.
+    let rooms: Option<Vec<Option<Id>>> = if p.family == "key:revocation" {
+        let mut rooms = Vec::new();
+        for rec in rows::rows_about_in_family(dir, "key:record", &p.sub).await? {
+            match rows::load_row(dir, &rec).await? {
+                Loaded::Row(r) => {
+                    rooms.push(key_record_room(&r, room_of_group).map_err(unresolved)?)
+                }
+                Loaded::Absent | Loaded::NotPresentable { .. } => {
+                    return Err(AudienceError::Waiting { lacks: vec![rec] })
+                }
+                Loaded::Object { .. } => {}
+            }
+        }
+        Some(rooms)
+    } else {
+        None
+    };
+    let cited = crate::ask::accord::cited_by_held_bundles(dir, true)
+        .await?
+        .contains(row);
+    derive_key(
+        &mut p,
+        &AudKeyCtx {
+            room_of_group,
+            revoked_key_record_rooms: rooms.as_deref(),
+            cited_by_bundle: cited,
+        },
+    )
+    .map_err(unresolved)?;
     let roster = |_: &Id| -> BTreeSet<Key> { BTreeSet::new() };
     let voice = |_: &Key| -> Option<Key> { None };
     let keys = |_: &Key| -> BTreeSet<Key> { BTreeSet::new() };
@@ -175,6 +257,6 @@ where
         Err(AudienceError::RoomUnresolved { .. }) => MayReceive::Undecided {
             why: ROOM_NOT_RESOLVED,
         },
-        Err(e @ AudienceError::Gather(_)) => return Err(e),
+        Err(e @ (AudienceError::Gather(_) | AudienceError::Bundles(_))) => return Err(e),
     })
 }

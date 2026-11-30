@@ -8,7 +8,7 @@
 //! `seat::person_keys` and `seat::members_at`.
 
 use super::content::{room_of, text, under, ContentError};
-use super::k5::audience::{History, Joins, PersonsOf, Placed, SeatAct};
+use super::k5::audience::{History, Joins, KeyRoom, PersonsOf, Placed, SeatAct};
 use super::{Id, Key, PRow};
 use std::collections::BTreeSet;
 
@@ -44,6 +44,92 @@ pub struct AudFacts {
     pub cites: Vec<Id>,
     /// `history_on_join`, decoded.
     pub history_on_join: Option<History>,
+    /// A key row's room (0.5.3, `AudienceRow::key_room`), filled by
+    /// [`derive_key`]; `None` where not presented.
+    pub key_room: Option<KeyRoomFact>,
+    /// The row is cited by a held bundle (0.5.3), filled by [`derive_key`].
+    pub cited_by_bundle: bool,
+}
+
+/// What a key row says of its room, owned (the crate's `KeyRoom` borrows).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeyRoomFact {
+    /// The record carries no `room`.
+    Absent,
+    /// The record carries `room`: the room's id as resolved by the caller.
+    Room(Id),
+    /// A revocation whose revoked key has no held record.
+    RecordNotHeld,
+    /// A revocation whose revoked key's records name two rooms.
+    TwoRooms,
+}
+
+/// What [`derive_key`] is given that reads more than this row (0.5.3). It is
+/// a second context, beside [`AudCtx`], so a caller of [`derive`] that does
+/// not place key rows or bundle-cited rows is unchanged.
+pub struct AudKeyCtx<'a> {
+    /// The founding row id of a group id (G4), as in [`AudCtx`]: a record's
+    /// `room` is "the room's derived id, as `room`" (WIRE_MAP 7.7).
+    pub room_of_group: &'a dyn Fn(&str) -> Option<Id>,
+    /// On a `key:revocation`: the `room` of EVERY held record of the revoked
+    /// key (its `sub`), each resolved (`None` for a record with no `room`).
+    /// `Some(&[])` is "the key has no held record" (`RecordNotHeld`); `None`
+    /// is "not supplied" (no `key_room` is presented). The gatherer supplies
+    /// it from `ask::rows` key-lane reads; nothing is read from a store here.
+    pub revoked_key_record_rooms: Option<&'a [Option<Id>]>,
+    /// The row id is among the rows any held bundle cites: the gatherer
+    /// supplies it from `ask::accord`'s one walk of the bundles' cites.
+    pub cited_by_bundle: bool,
+}
+
+/// A `key:record`'s own room: its payload `room`, resolved. `Ok(None)` where
+/// it carries none (absent or null).
+///
+/// # Errors
+/// [`ContentError::RoomUnresolved`] where it carries a `room` that does not
+/// resolve to a founding row (or is not text).
+pub fn key_record_room(
+    row: &PRow,
+    resolve: &dyn Fn(&str) -> Option<Id>,
+) -> Result<Option<Id>, ContentError> {
+    match row.payload.as_ref().and_then(|p| p.get_text("room")) {
+        None | Some(ciris_verify_core::cde::Value::Null) => Ok(None),
+        Some(v) => v
+            .as_text()
+            .and_then(resolve)
+            .map(Some)
+            .ok_or_else(|| ContentError::RoomUnresolved(format!("{v:?}"))),
+    }
+}
+
+/// Fill `row.aud.key_room` (a `key:record`: its own room; a `key:revocation`:
+/// the crate's `audience::key_room_of_records` over the rooms of every held
+/// record of the revoked key) and `row.aud.cited_by_bundle`. Reads only this
+/// row and `ctx`.
+///
+/// # Errors
+/// [`ContentError::RoomUnresolved`] as [`key_record_room`].
+pub fn derive_key(row: &mut PRow, ctx: &AudKeyCtx<'_>) -> Result<(), ContentError> {
+    row.aud.cited_by_bundle = ctx.cited_by_bundle;
+    row.aud.key_room = if row.family == "key:record" {
+        Some(match key_record_room(row, ctx.room_of_group)? {
+            None => KeyRoomFact::Absent,
+            Some(id) => KeyRoomFact::Room(id),
+        })
+    } else if row.family == "key:revocation" {
+        ctx.revoked_key_record_rooms.map(|rooms| {
+            let refs: Vec<Option<&Id>> = rooms.iter().map(Option::as_ref).collect();
+            match super::k5::audience::key_room_of_records(&refs) {
+                KeyRoom::Absent => KeyRoomFact::Absent,
+                KeyRoom::Room(id) => KeyRoomFact::Room(*id),
+                KeyRoom::RecordNotHeld => KeyRoomFact::RecordNotHeld,
+                KeyRoom::TwoRooms => KeyRoomFact::TwoRooms,
+            }
+        })
+    } else {
+        None
+    };
+    Ok(())
 }
 
 /// What [`derive`] is given that reads more than this row.
@@ -159,6 +245,8 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
         purpose: text(r, "delegation_purpose").map(str::to_owned),
         cites: under(&r.refs, "also:cites"),
         history_on_join: text(r, "history_on_join").and_then(History::from_word),
+        key_room: None,
+        cited_by_bundle: false,
     };
     row.aud = facts;
     Ok(())
@@ -214,6 +302,17 @@ impl super::k5::audience::AudienceRow for PRow {
     }
     fn history_on_join(&self) -> Option<History> {
         self.aud.history_on_join
+    }
+    fn key_room(&self) -> Option<KeyRoom<'_, Id>> {
+        self.aud.key_room.as_ref().map(|k| match k {
+            KeyRoomFact::Absent => KeyRoom::Absent,
+            KeyRoomFact::Room(id) => KeyRoom::Room(id),
+            KeyRoomFact::RecordNotHeld => KeyRoom::RecordNotHeld,
+            KeyRoomFact::TwoRooms => KeyRoom::TwoRooms,
+        })
+    }
+    fn cited_by_bundle(&self) -> bool {
+        self.aud.cited_by_bundle
     }
 }
 
