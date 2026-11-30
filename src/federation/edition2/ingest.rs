@@ -948,14 +948,10 @@ where
     // are unused until the next step removes them.
     let _ = (tier, origin);
     let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
-    let admitted = crate::ask::admit::admit(
-        dir,
-        bytes,
-        offered_id,
-        &crate::ask::admit::NothingConcluded,
-        now_ms,
-    )
-    .await?;
+    // A device's add counts only when the kernel concludes it
+    // (`ask::seats::occurrence_concluded`); any error reads "not concluded".
+    let concluded = crate::ask::concluded::SeatsConcluded::new(dir.as_dyn_directory());
+    let admitted = crate::ask::admit::admit(dir, bytes, offered_id, &concluded, now_ms).await?;
     let family = super::emit::family_of_statement(bytes)
         .map(|(f, _)| f)
         .unwrap_or_default();

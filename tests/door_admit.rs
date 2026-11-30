@@ -1467,3 +1467,85 @@ fn statement_outcome_maps_kept_and_held() {
         }
     );
 }
+
+// ---------------------------------------------------------------------------
+// SeatsConcluded: the kernel's own answer, no test stand-in.
+// ---------------------------------------------------------------------------
+
+async fn persons_case(id: &str) -> (Vec<Stmt>, Engine) {
+    let index = load("persons_minted.json");
+    let mut pools: BTreeMap<String, String> = BTreeMap::new();
+    for f in index["pools"].as_array().expect("pools") {
+        for (k, v) in load(f.as_str().unwrap()).as_object().expect("pool object") {
+            pools.insert(k.clone(), v.as_str().expect("hex").to_owned());
+        }
+    }
+    let case = index["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == id)
+        .expect("case");
+    (statements_of(case, &pools), engine().await)
+}
+
+/// `persons.device_added`: with the person's record, the device's record and
+/// the occurrence's two statements held, the kernel concludes the add, so the
+/// device's own record (under the person's iss) ends Kept, with no stand-in.
+#[tokio::test(flavor = "multi_thread")]
+async fn seats_concluded_keeps_the_device_record_once_the_add_is_counted() {
+    let (stmts, e) = persons_case("persons.device_added").await;
+    let by = |l: &str| {
+        stmts
+            .iter()
+            .find(|s| s.label == l)
+            .unwrap_or_else(|| panic!("{l}"))
+    };
+    let dirc = e.federation_directory();
+    let d = dirc.as_ref();
+    let seats = ciris_persist::ask::concluded::SeatsConcluded::new(d);
+    for l in ["S/k1", "rec.k2/k2", "a2/k1", "a2/k2"] {
+        let a = admit(d, &by(l).bytes, None, &seats, NOW_MS).await.expect(l);
+        println!("device_added {l}: {a:?}");
+    }
+    let rec = recheck(d, &by("rec.k2/k2").statement_id, &seats, NOW_MS)
+        .await
+        .expect("recheck");
+    assert!(
+        matches!(rec, Admitted::Kept { .. }),
+        "the device's record: {rec:?}"
+    );
+}
+
+/// `persons.device_not_yet`: the same keys at a point whose past lacks the
+/// add: the occurrence is not held, so the kernel concludes nothing and the
+/// device's record stays Held (`key_not_yet_of_iss`).
+#[tokio::test(flavor = "multi_thread")]
+async fn seats_concluded_holds_the_device_record_without_the_add() {
+    let (stmts, e) = persons_case("persons.device_not_yet").await;
+    let by = |l: &str| {
+        stmts
+            .iter()
+            .find(|s| s.label == l)
+            .unwrap_or_else(|| panic!("{l}"))
+    };
+    let dirc = e.federation_directory();
+    let d = dirc.as_ref();
+    let seats = ciris_persist::ask::concluded::SeatsConcluded::new(d);
+    for l in ["S/k1", "rec.k2/k2"] {
+        let _ = admit(d, &by(l).bytes, None, &seats, NOW_MS).await.expect(l);
+    }
+    let rec = recheck(d, &by("rec.k2/k2").statement_id, &seats, NOW_MS)
+        .await
+        .expect("recheck");
+    assert!(
+        matches!(
+            &rec,
+            Admitted::Held {
+                key_not_yet_of_iss: Some(_),
+                ..
+            }
+        ),
+        "no add held: {rec:?}"
+    );
+}
