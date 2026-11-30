@@ -614,3 +614,9 @@ Constitution pin. WIRE_MAP 7.14 (route) and 7.15 (epoch) map the wire.
 Limits that stay (Kernel's changelog): "retracted" for every family; the
 consent lane's named peer by key; a further room key's own withdrawal; a
 revoked device where the member's roster rows are not presented.
+
+One more limit that stays in 0.5.2 (the Constitution, via Kernel): in a
+private room an agent's voice counts as a voice in a count. Ruled: an
+agent's voice is seated and speaks and is in no count; the 0.5.2 crate does
+not yet leave it out, so an agent's room key votes on admissions and
+removals of that room. First in 0.5.3. Persist writes no filter for it.
