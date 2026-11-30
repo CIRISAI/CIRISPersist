@@ -247,7 +247,7 @@ where
 // ---- B: the pinned binding --------------------------------------------------
 
 /// One held bundle voice as the store record, with its decoded payload.
-fn held_object(bytes: &[u8]) -> Result<(HeldObject, Value), RouteReadError> {
+pub(crate) fn held_object(bytes: &[u8]) -> Result<(HeldObject, Value), RouteReadError> {
     let bad = |why: &str| not_presentable(None, format!("a held bundle voice: {why}"));
     let Value::Tag(18, inner) = cde::decode(bytes).map_err(|_| bad("not cbor"))? else {
         return Err(bad("not a COSE_Sign1"));
