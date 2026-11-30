@@ -526,8 +526,23 @@ the Constitution: the first two in Kernel 0.5.2, the rest in 0.5.3.
   a `Withdraw` whose target is the occurrence that seated it. A first key's
   withdrawal ends the seat as written.
 
-If persist must write L-RK1 or L-RK2 itself, each is marked INTERIM with its
-Kernel issue and named in the release notes.
+RULED (the Constitution, 2026-11-30): persist presents private-room key rows
+PLAINLY and writes NONE of L-RK1, L-RK2, L-RK4, whichever Kernel release
+carries them. No interim rule in persist. Only L-RK3 is persist's, as
+presentation. Until the crate reads them they are LIMITS of private rooms
+that v62.0 names:
+
+1. A re-add of an evicted room key concludes. It is counted over the voice's
+   own live keys, so only the voice's holder can bring their own old key
+   back; the room still seats one voice.
+2. An add under an agent's one-key voice concludes. Only the holder of that
+   one key can do it; it gains persistence, not reach, and the room removes
+   the voice by its count either way.
+3. A further room key cannot leave by its own withdrawal; the voice evicts
+   it by its count.
+
+L-RK1 and L-RK2 go into Kernel 0.5.2 only if they verify without moving its
+tag; otherwise they open 0.5.3. Private rooms are day one.
 
 ## 26. What Kernel 0.5.2 and 0.5.3 carry (the Constitution's ruling, 2026-11-30)
 
