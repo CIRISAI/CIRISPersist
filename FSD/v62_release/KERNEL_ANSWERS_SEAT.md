@@ -227,3 +227,24 @@ count reads both lanes and the key view is looked up by row id).
   registered seat) but NOT a key-lane revocation (a `key:revocation` row read
   through the key view). Never read `person_at` alone as "this is a live key":
   always pair it with the key view's `counts` on the same row. A 0.5.x limit.
+
+## 16. The seed's halts, in both lanes (Kernel, shaped on the real rows)
+
+The real halt row: `typ` ceg-row/2, family `accord:invoke:constitutional:.halt_id`,
+`sub` "humanity-accord", payload {`author`, `accord_root`, `asserted_at`,
+`valid_until` (one year), `invocation_id`, `nonce`}, NO `refs`.
+
+- ROOT LANE: a `RootGrant` row with `is_grant()` false, `halts()` true, id the
+  row id, `names()` empty, signer the holder's key as an identity reference
+  (never hex). `Root::halt_in_force` fires on ONE holder's row.
+- SEAT LANE, the SAME row: `SeatKind::Halt`, obj = the ACCORD community's
+  object (its founding row, kind Accord, whose `holder` seats are its members),
+  signer the holder.
+- A CONFIRMATION: `SeatKind::HaltConfirmed`, obj that accord object, `cites()` =
+  [the halt row's id], `head()` the newest counted changes over the accord,
+  signer plus cosigners the confirming holders. Two of three conclude it.
+- The accord's `holder` seats must be the SAME keys as the bundle's holders;
+  the crate does not check: derive them from the bundle in force.
+- NOT READ by the crate: a halt by a holder key revoked WITH a bound still
+  fires; the halt's own term (`valid_until`, `exp`) is read by nothing in
+  `halt_in_force`. Whose the term is, is with the Constitution.
