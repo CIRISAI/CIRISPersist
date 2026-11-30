@@ -2615,8 +2615,20 @@ where
 ///
 /// Each offered bundle Verify reads Valid is stored: its named rows, then
 /// its voices in `ceg_statements` (typ `ceg-genesis-bundle/2`; `row_type`,
-/// `family`, `sub` NULL). Nothing of an offered bundle that is not Valid is
-/// stored.
+/// `family`, `sub` NULL).
+///
+/// A bundle Verify reads as concluding nothing is HELD, not stored as a
+/// counted bundle (CC 2.6.1.11: "a count not yet met concludes nothing, and
+/// the bundle is held"): an ANCHORED first bundle whose count is not yet met
+/// (or whose recovery commitment does not yet count), and a later bundle
+/// that waits on its stored predecessor or on a named row. Its VALID voices
+/// are kept (a statement Verify refused, a tampered signature for one, is
+/// never kept) and its hold is recorded in the fold; it is not in force
+/// (`placed` stays empty, `genesis_in_force` does not count it), and a later
+/// offer of the missing voices completes it. The named rows of a held bundle
+/// are not stored. NOTHING is stored of a first bundle the anchor does not
+/// select (no anchor or a wrong one: `genesis_bundle_not_anchored`), of an
+/// Invalid bundle, or of a bundle refused for a holder's custody.
 ///
 /// A named row is the same row inside a bundle and alone (CC ruling (a)):
 /// before anything is stored, each named row not held passes its own door

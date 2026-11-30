@@ -300,3 +300,52 @@ async fn the_genesis_cites_nothing_else() {
         .cited_other
         .is_empty());
 }
+
+// ---- only a bundle that counts is served -----------------------------------------
+
+/// A PRE-GENESIS engine (no baked genesis), the package's rows through the
+/// door, then the bundle offered SHORT: two of the three voices, under the
+/// object-id anchor (as `genesis_count.rs`). Two voices are held and nothing
+/// is in force, so the set carries no rank-0 item and none of the rows the
+/// bundle cites, and names the bundle in `uncounted`; offered whole, the full
+/// set appears.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bundle_short_of_its_count_is_not_served() {
+    use ciris_persist::federation::edition2::genesis::Anchor;
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&[0x62; 32]),
+        "ask-accord-short".into(),
+        None,
+        None,
+    ));
+    let e = Engine::with_signer_pre_genesis(signer, "sqlite::memory:")
+        .await
+        .expect("pre-genesis engine");
+    let d = e.federation_directory();
+    for f in RECORDS.iter().chain(&["seat-binding-0.cose"]) {
+        let r = e.put_edition2_statement(&pkg(f), None).await;
+        println!("rows: {f}: {r:?}");
+    }
+    let anchor = Anchor::ObjectId(rid(BUNDLE_OID).0);
+    let voices: Vec<Vec<u8>> = (0..3).map(|n| pkg(&format!("voice-{n}.cose"))).collect();
+    let short = e.put_genesis_bundle(&voices[..2], Some(&anchor)).await;
+    println!("two voices offered: {short:?}");
+    assert_eq!(e.genesis_in_force().await.unwrap().valid.len(), 0);
+    let s = accord_set(d.as_ref(), ALL, ALL).await.unwrap();
+    assert!(
+        s.items.is_empty(),
+        "no rank-0 item and no cited row: {:?}",
+        kinds(&s)
+    );
+    assert_eq!(s.uncounted, vec![rid(BUNDLE_OID)]);
+    // the whole bundle
+    let whole = e.put_genesis_bundle(&voices, Some(&anchor)).await;
+    println!("three voices offered: {whole:?}");
+    assert_eq!(e.genesis_in_force().await.unwrap().valid.len(), 1);
+    let s = accord_set(d.as_ref(), ALL, ALL).await.unwrap();
+    assert!(s.uncounted.is_empty());
+    let mut want = vec![AccordKind::Bundle; 3];
+    want.extend([AccordKind::CitedRecord; 4]);
+    want.push(AccordKind::CitedBinding);
+    assert_eq!(kinds(&s), want);
+}
