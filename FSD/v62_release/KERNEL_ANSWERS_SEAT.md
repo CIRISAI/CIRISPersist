@@ -210,3 +210,20 @@ count reads both lanes and the key view is looked up by row id).
   An occurrence naming the genesis key itself seats nothing: present as Other.
 - No fixture at the tag covers the one-row shape; Kernel is adding the case to
   0.5.1's gate.
+
+## 15. Which concluded set the person readings take; `person_at` reads no key view
+
+- Do NOT give `seat::Persons::over`, `person_keys` or `person_at` a set
+  concluded by `key_end::conclude_rule_with_seat` alone. That is the KEY lane's
+  rule: it holds every non-key row (a counted add that failed its count would
+  still seat its device) and does not refuse a second founding. The set that
+  works is ONE `Concluded` with EACH ROW BY ITS LANE'S RULE: key-lane kinds by
+  the key rule (with seat); seat rows by the seat rule (`window::rule_why`
+  first, then `seat_rule_why`, with the `KeyReading`); and the one founding
+  record row, which is both, must pass BOTH. That is the shape of the crate's
+  own `tests/consent.rs` `end_to_end`. The key-rule-only set is for building
+  the `KeyReading` and nothing else.
+- `person_at` reads the seat lane's revocation (the key's own unseat of its
+  registered seat) but NOT a key-lane revocation (a `key:revocation` row read
+  through the key view). Never read `person_at` alone as "this is a live key":
+  always pair it with the key view's `counts` on the same row. A 0.5.x limit.
