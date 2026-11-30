@@ -513,3 +513,27 @@ then the bulk delete.
 
 Rulings of the wave are in `CALLER_DUTIES.md` and `KERNEL_ANSWERS_SEAT.md`
 (sections 1 to 20).
+
+### 2026-11-30, the in-library suite on runners (the first measured red list)
+
+The draft PR's checks never ran: the PR conflicts with main (v61.4.4 landed
+after the branch was cut), and GitHub runs no pull-request workflow on a
+conflicting PR. Everything reported green before this entry was the
+integration test files run locally. The in-library suite was run on runners
+by dispatching `lib-lane.yml` on `release/v62` (5201 tests each time). RUN.
+
+| commit | failed | what changed |
+|---|---|---|
+| c99d7b4e | 2023 | first run |
+| e9df53e4 | 1871 | a root acceptance carries no scope; head as a digest (engine and fixtures) |
+| aac5e590 | 1485 | test fixtures state an owner binding's cohort_scope |
+
+At 1485, by first failure line: 514 are the old door's own rule reads
+(`policy_row_unreadable` 259, `act_names_no_head` 255), which the door
+switch deletes; 138 are statements or payloads the old door refuses; 17 are
+Verify 23.8.1's key-revocation fault; about 800 share no refusal and are
+spread over many files. Not triaged further: most of the remainder tests
+rule code the kernel swap removes. To re-measure after the bulk delete.
+
+Owed: merge main forward into `release/v62` (eight files conflict) so the
+PR's checks run.
