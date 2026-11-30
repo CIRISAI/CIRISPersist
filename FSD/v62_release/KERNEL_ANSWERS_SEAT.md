@@ -712,3 +712,27 @@ GAPS (held as Undecided where they bite; not worked around).
    the standing roster; `cosigned_act` counts under the room's declared
    protocol. No wire member states it. With the Constitution. Persist answers
    Undecided on a widening until it rules.
+
+## 32. The policy word comes from the row's shape (the Constitution via Kernel, 2026-11-30)
+
+1. No store states a word in the end; a coming Kernel 0.5.x resolves it
+   itself. UNTIL THEN the presentation maps by the row's SHAPE:
+   a COUNTED widening or a COUNTED removal (no author, several statements
+   over one payload) with NO window landing is counted under the room's
+   declared `consensus_protocol` (CC 3.1.3.2): `policy()` = `cosigned_act`.
+   A widening that lands through a WINDOW (a member's proposal held, then a
+   `window:landed`) is the `community_invite` path; persist holds the
+   one-proposer window path shut in v62.0 and never presents that word.
+   The crate's fixtures that state `community_invite` on a counted offer are
+   wrong by this ruling and are being corrected.
+2. A concluded eviction ends every binding of that (identity, occurrence)
+   key that does not have the eviction in its past. It becomes the crate's
+   own reading; persist derives nothing. Until then an evicted occurrence's
+   route may still answer InForce: a named limit.
+3. The multi-act receipt and the several-scope-token row are crate fixes in
+   a coming 0.5.x. A resignation needs no split.
+
+Kernel's release plan: 0.5.3 = the placement readings (a key record and a
+bundle first), tagged as soon as green because it gates any two-node mesh.
+Then: the policy word from shape, the eviction reading, the plural receipt
+and scope accessors, an agent's voice out of counts.
