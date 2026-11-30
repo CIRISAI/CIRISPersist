@@ -140,3 +140,31 @@ window-length multiply and the owner-binding audience wrapper.
 - `cohorts` (an owner's allow list) is NOT safe to ignore: `may_send` is necessary, not sufficient; the allow list is the store's and Edge's send/hold rule beside it.
 - The consent STANCE has no crate answer in 0.5.x.
 - Everything in the peer set is causal except the TERM (`valid_until` against the node's `now`). A `may_send` answer may be acted on for the node's OWN send, never as a verdict on someone else's.
+
+## 11. Further voices in a private room (the one recipe)
+
+Present each cosigning statement with its ROOM KEY as the cosigner (or as the
+signer of its own row), and seat each voice in the room by its first room
+key's identity reference. The crate's count does the work: its voices step
+keeps only signatures the key view counts, and its person map maps each room
+key to its voice. With 0.5.1 a voice's evicted FIRST room key is no voice; an
+evicted later key whose eviction is in the counted row's past is already no
+voice. The store adds NO check of its own, with ONE exception:
+
+- A CONCURRENT eviction (neither in the row's past nor after it) is not
+  applied by the count. After the row concludes, IF the store holds a concluded
+  eviction of one of its statements' room keys that is concurrent with the row,
+  require `seat::person_at(c, the row, law, spec, room_key) ==
+  Some(Obj::Key(the voice))`; if it fails, drop that statement and re-present
+  the row (the same path as a late voice).
+- The proposer's check stays as section 2.
+
+## 12. Kernel 0.5.1, breaking lines so far (branch `release-0.5.1`; do not pin until Kernel names a commit)
+
+- `window::spec_from_policy` takes `ticks_per_second` as its fifth argument:
+  pass 1000 and REMOVE persist's multiply in `present::tables::window_spec`.
+- `seat::owner_binding` takes the family only (the purpose argument is gone);
+  `audience`'s `FollowsRef::OwnerBinding` is removed: REMOVE
+  `present::audience::place_owner_binding` and its guard.
+- Still to merge there: `seat::SeatCut` with the whole seat law; the evicted
+  first room key.
