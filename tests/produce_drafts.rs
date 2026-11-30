@@ -21,8 +21,10 @@ use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     accept_invitation, content_edit, content_recant, content_row, content_withdraw,
     counted_removal, counted_widening, evict_device, found_room, further_voice, key_grant,
-    key_grants, resign, Change, ContentFacts, Eviction, Founder, Founding, GrantAt, GrantAxis,
-    GrantPlacement, GroupKind, Pen, ResignRefs, Retraction, RoomVoice,
+    key_grants, key_record, occurrence, owner_binding, resign, BindingScope, Change, ContentFacts,
+    Eviction, Founder, Founding, GrantAt, GrantAxis, GrantPlacement, GroupKind, KeyRecord,
+    Occurrence, OccurrenceKind, OccurrenceTransport, Pen, ResignRefs, Retraction, RoomKeyFacts,
+    RoomVoice,
 };
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -197,6 +199,7 @@ struct Person {
     engine: Engine,
     pen: Pen,
     record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
 }
 
 async fn person(seed: u8) -> Person {
@@ -219,6 +222,7 @@ async fn person(seed: u8) -> Person {
         engine,
         pen: Pen { kid, iss },
         record,
+        key,
     }
 }
 
@@ -1633,4 +1637,377 @@ async fn the_fixtures_owner_binding_states_its_cohort_scope() {
         &kd,
         Some(vec!["user".to_owned()]),
     );
+}
+
+// ------------------------------------------------------------------ round 10
+
+/// The raw protected-header and payload bytes of a statement.
+fn raw_parts(statement: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let Value::Tag(18, inner) = cde::decode(statement).expect("cbor") else {
+        panic!("not a statement");
+    };
+    let a = inner.as_array().expect("array");
+    (
+        a[0].as_bytes().expect("protected").to_vec(),
+        a[2].as_bytes().expect("payload").to_vec(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn key_records_equal_what_the_old_producer_stores_and_read_valid() {
+    for ty in ["user", "node", "agent"] {
+        let p = person(0xB0 + ty.len() as u8).await;
+        // The old producer: it signs and stores the node's own record.
+        p.engine
+            .register_self_federation_key(ty, None, None)
+            .await
+            .unwrap_or_else(|e| panic!("{ty}: {e}"));
+        let held = p
+            .engine
+            .federation_directory()
+            .edition2_statements_about(
+                ciris_verify_core::edition2::keys::KEY_RECORD_FAMILY,
+                &p.pen.iss,
+            )
+            .await
+            .unwrap();
+        let old = held
+            .iter()
+            .find(|st| {
+                parts(st)
+                    .1
+                    .get_text("identity_type")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| a.iter().any(|x| x.as_text() == Some(ty)))
+            })
+            .unwrap_or_else(|| panic!("{ty}: the old record is held"));
+        let at = parts(old)
+            .1
+            .get_text("asserted_at")
+            .and_then(Value::as_u64)
+            .unwrap();
+        let d = key_record(&KeyRecord {
+            key: &p.key,
+            identity_types: &[ty],
+            asserted_at_ms: at,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+        })
+        .unwrap();
+        let (old_protected, old_payload) = raw_parts(old);
+        assert_eq!(
+            d.payload, old_payload,
+            "{ty}: payload bytes equal the old row's"
+        );
+        assert_eq!(d.protected, old_protected, "{ty}: protected header equal");
+        let st = sign(&p, &d).await;
+        let mut kd = KeyRecordDirectory::new();
+        kd.insert(st.clone()).expect("filed");
+        println!(
+            "{ty}: valid_until {:?}",
+            parts(&st).1.get_text("valid_until")
+        );
+        verdict(&format!("key_record {ty}"), &st, &kd, None);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_key_record_has_the_shape_of_the_vector_and_the_voice_form_is_what_verify_says() {
+    let a = person(0xC4).await;
+    let b = person(0xC5).await;
+    let (xw, commit) = (vec![0x42u8; 1216], hash(0x43));
+    let first = key_record(&KeyRecord {
+        key: &a.key,
+        identity_types: &["user"],
+        asserted_at_ms: 600,
+        valid_until_ms: None,
+        evidence: None,
+        room: Some(RoomKeyFacts {
+            room: GROUP,
+            kem_xwing_pubkey: &xw,
+            seat_commitment: &commit,
+            voice: None,
+        }),
+    })
+    .unwrap();
+    let st = sign(&a, &first).await;
+    // Oracle: rec.q/q, a voice's first room key record.
+    assert_same_shape(
+        "room key record",
+        &st,
+        &real("seat.private.removed_room_key_not_reseated", "rec.q/q"),
+        &[],
+    );
+    let mut kd = KeyRecordDirectory::new();
+    kd.insert(st.clone()).expect("filed");
+    verdict("first room key record", &st, &kd, None);
+    assert!(key_record(&KeyRecord {
+        room: Some(RoomKeyFacts {
+            room: GROUP,
+            kem_xwing_pubkey: &xw[..10],
+            seat_commitment: &commit,
+            voice: None,
+        }),
+        key: &a.key,
+        identity_types: &["user"],
+        asserted_at_ms: 600,
+        valid_until_ms: None,
+        evidence: None,
+    })
+    .is_err());
+    // A FURTHER room key: iss = the voice. Verify answers per the add order
+    // of section 25 (the key is not yet of the voice); printed and asserted.
+    let further = key_record(&KeyRecord {
+        key: &b.key,
+        identity_types: &["user"],
+        asserted_at_ms: 700,
+        valid_until_ms: None,
+        evidence: None,
+        room: Some(RoomKeyFacts {
+            room: GROUP,
+            kem_xwing_pubkey: &xw,
+            seat_commitment: &commit,
+            voice: Some(&a.pen.iss),
+        }),
+    })
+    .unwrap();
+    let fst = sign(&b, &further).await;
+    let mut kd2 = KeyRecordDirectory::new();
+    kd2.insert(st).expect("filed");
+    kd2.insert(fst.clone()).expect("filed");
+    let got =
+        verify_row_in_family_with(&fst, &kd2, &VendoredFamilyModel, &SelectContext::default());
+    println!("FURTHER ROOM KEY RECORD verdict: {got:?}");
+    assert!(
+        matches!(
+            got,
+            FamilyVerdict::Invalid(ciris_verify_core::edition2::Invalid::KidNotOfIss)
+        ),
+        "{got:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn owner_binding_equals_the_old_draft_and_reads_valid_with_the_nodes_voice() {
+    let owner = person(0xD4).await;
+    let node = person(0xD5).await;
+    let kd = keys_of(&[&owner, &node]);
+    let scopes = vec![
+        "infra:serve".to_owned(),
+        "infra:network_presence".to_owned(),
+    ];
+    let old = owner
+        .engine
+        .owner_binding_draft(
+            &node.pen.iss,
+            &scopes,
+            &owner.pen.iss,
+            &hex::encode(owner.pen.kid),
+            5000,
+        )
+        .await
+        .expect("old producer");
+    let mine = owner_binding(
+        &owner.pen,
+        &node.pen.iss,
+        &scopes,
+        &BindingScope::Federation,
+        5000,
+    )
+    .unwrap();
+    assert_eq!(
+        mine.payload, old.payload,
+        "payload bytes equal the old draft's"
+    );
+    assert_eq!(mine.protected, old.protected, "protected header equal");
+    let st = sign(&owner, &mine).await;
+    let user = || Some(vec!["user".to_owned()]);
+    let id = verdict("owner binding, owner", &st, &kd, user());
+    let node_st = sign(&node, &further_voice(&st, &node.pen).unwrap()).await;
+    let id2 = verdict("owner binding, node voice", &node_st, &kd, user());
+    assert_eq!(id, id2, "two voices, one row");
+    // Every one of the seven scopes reads Valid with the id it needs.
+    for at in [
+        BindingScope::SelfScope,
+        BindingScope::Family(GROUP),
+        BindingScope::Community(GROUP),
+        BindingScope::Affiliations(GROUP),
+        BindingScope::Species,
+        BindingScope::Biosphere,
+        BindingScope::Federation,
+    ] {
+        let d = owner_binding(&owner.pen, &node.pen.iss, &scopes, &at, 5000).unwrap();
+        verdict(
+            &format!("owner binding at {at:?}"),
+            &sign(&owner, &d).await,
+            &kd,
+            user(),
+        );
+    }
+    assert!(owner_binding(&owner.pen, &node.pen.iss, &[], &BindingScope::Federation, 1).is_err());
+    assert!(owner_binding(
+        &owner.pen,
+        &node.pen.iss,
+        &["serve".to_owned()],
+        &BindingScope::Federation,
+        1
+    )
+    .is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
+    use ciris_persist::federation::edition2::names::RowId;
+    use ciris_persist::federation::edition2::occurrence::{bind_draft, BindTerms, BindTransport};
+    use ciris_verify_core::edition2::fedcode::Hint;
+    let person_a = person(0xE4).await;
+    let node = person(0xE5).await;
+    let device = person(0xE6).await;
+    let kd = keys_of(&[&person_a, &node, &device]);
+    let head = hash(0x91);
+    let record_id = hash(0x92);
+    let hints = [Hint::Tcp {
+        host: "10.0.0.1".to_owned(),
+        port: 4242,
+    }];
+    let aspects = vec!["node".to_owned(), "route".to_owned()];
+    let (rx, re, tx, oh) = ([1u8; 32], [2u8; 32], vec![3u8; 1216], vec![4u8; 1216]);
+
+    // A node's own route row (the self pair).
+    let terms = BindTerms {
+        author: node.pen.iss.clone(),
+        identity_key_id: node.pen.iss.clone(),
+        occurrence_key_id: node.pen.iss.clone(),
+        device_class: "server".to_owned(),
+        asserted_at_ms: 6000,
+        valid_until_ms: Some(9_000_000),
+        transport: Some(BindTransport {
+            reticulum_x25519_pubkey: rx.to_vec(),
+            reticulum_ed25519_pubkey: re.to_vec(),
+            app_name: "ciris".to_owned(),
+            aspects: aspects.clone(),
+            transit_xwing_pubkey: Some(tx.clone()),
+            onion_hop_xwing_pubkey: Some(oh.clone()),
+        }),
+        head: Some(RowId(head)),
+        dial_hints: hints.to_vec(),
+        ..BindTerms::default()
+    };
+    let old = bind_draft(&terms, &node.pen.iss).unwrap();
+    let mine = occurrence(
+        &node.pen,
+        &Occurrence {
+            kind: OccurrenceKind::SelfRoute,
+            identity_key_id: &node.pen.iss,
+            occurrence_key_id: &node.pen.iss,
+            device_class: "server",
+            asserted_at_ms: 6000,
+            valid_until_ms: Some(9_000_000),
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: Some(OccurrenceTransport {
+                reticulum_x25519_pubkey: &rx,
+                reticulum_ed25519_pubkey: &re,
+                app_name: "ciris",
+                aspects: &aspects,
+                transit_xwing_pubkey: Some(&tx),
+                onion_hop_xwing_pubkey: Some(&oh),
+            }),
+            dial_hints: &hints,
+            head: &head,
+            further_heads: &[],
+            cites: &[],
+        },
+    )
+    .unwrap();
+    assert_eq!(mine.payload, old.payload, "self route: payload bytes equal");
+    assert_eq!(mine.protected, old.protected, "self route: protected equal");
+    assert!(parts(&sign(&node, &mine).await)
+        .1
+        .get_text("cohort_scope")
+        .is_none());
+    let st = sign(&node, &mine).await;
+    let got = verify_row_in_family_with(&st, &kd, &VendoredFamilyModel, &SelectContext::default());
+    println!("SELF ROUTE verdict: {got:?}");
+    assert!(matches!(got, FamilyVerdict::Valid { .. }), "{got:?}");
+
+    // A device add under a person.
+    let dterms = BindTerms {
+        author: person_a.pen.iss.clone(),
+        identity_key_id: person_a.pen.iss.clone(),
+        occurrence_key_id: device.pen.iss.clone(),
+        device_class: "phone".to_owned(),
+        asserted_at_ms: 6100,
+        head: Some(RowId(head)),
+        cites: vec![RowId(record_id)],
+        ..BindTerms::default()
+    };
+    let old = bind_draft(&dterms, &person_a.pen.iss).unwrap();
+    let dmine = occurrence(
+        &person_a.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &person_a.pen.iss,
+            occurrence_key_id: &device.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 6100,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head,
+            further_heads: &[],
+            cites: &[record_id],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        dmine.payload, old.payload,
+        "device add: payload bytes equal"
+    );
+    assert_eq!(
+        dmine.protected, old.protected,
+        "device add: protected equal"
+    );
+    let pst = sign(&person_a, &dmine).await;
+    let got = verify_row_in_family_with(&pst, &kd, &VendoredFamilyModel, &SelectContext::default());
+    println!("DEVICE ADD, person's voice verdict: {got:?}");
+    let dst = sign(&device, &further_voice(&pst, &device.pen).unwrap()).await;
+    let got2 =
+        verify_row_in_family_with(&dst, &kd, &VendoredFamilyModel, &SelectContext::default());
+    println!("DEVICE ADD, device's own voice verdict: {got2:?}");
+
+    // Refusals: a machine key or the agent class under a person; a self route
+    // whose keys are not one.
+    let under_person = |types: &'static [&'static str], class: &'static str| {
+        occurrence(
+            &person_a.pen,
+            &Occurrence {
+                kind: OccurrenceKind::DeviceUnderPerson {
+                    bound_key_types: types,
+                },
+                identity_key_id: &person_a.pen.iss,
+                occurrence_key_id: &device.pen.iss,
+                device_class: class,
+                asserted_at_ms: 1,
+                valid_until_ms: None,
+                hardware_attestation: None,
+                encryption_pubkeys: None,
+                transport: None,
+                dial_hints: &[],
+                head: &head,
+                further_heads: &[],
+                cites: &[],
+            },
+        )
+        .is_err()
+    };
+    assert!(under_person(&["node"], "phone"));
+    assert!(under_person(&["agent"], "phone"));
+    assert!(under_person(&["user"], "agent"));
+    assert!(!under_person(&["user"], "laptop"));
 }
