@@ -23,6 +23,7 @@
 pub mod accord;
 pub mod admit;
 pub mod audience;
+pub mod hello;
 pub mod produce;
 pub mod reads;
 pub mod route;
