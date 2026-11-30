@@ -50,6 +50,8 @@
 //! `FSD/PLATFORM_ARCHITECTURE.md` for the layered shape this module
 //! tree implements.
 
+/// v62.0.0 — the statement door and the reads on `ciris-kernel`.
+pub mod ask;
 #[cfg(feature = "cirisaudit")]
 pub mod audit;
 // v4.0 (FSD V4.0 §7, Commit C) — generic substrate caching primitive.
