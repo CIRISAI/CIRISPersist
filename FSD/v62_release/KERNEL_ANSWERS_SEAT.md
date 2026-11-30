@@ -383,3 +383,27 @@ window, 86400 s, two-path). Rows to present:
 The opener alone ends nothing. Residuals Kernel states: a stolen key that
 objects blocks its own eviction; two live keys can stalemate; a key can also
 end by its own revocation.
+
+## 22. Which statement presents a row with several voices
+
+Kernel, 2026-11-29 (WIRE_MAP section 1 and gap G2). Computable from the
+statements' own bytes; no role is stored.
+
+COUNTED row (no `author`): one crate row per row id. `signer` = the kid of
+the verified statement with the LEAST STATEMENT ID bytewise; `cosigners` =
+the kid of every other verified statement over the payload; no signing key.
+Never look for "the statement whose iss is the author" on a counted row. No
+rule reads `signer()` apart from `cosigners()` on a counted row, so the
+answer does not depend on the pick; a row that answers differently on a swap
+is a crate bug to send to Kernel.
+
+AUTHORED row with second consents (an acceptance, an owner binding):
+`signer` = the kid of the author's statement (iss = author); `cosigners` =
+the second-consent statements. Where two statements have iss = author under
+different kids, take the least statement id among them as signer and the
+rest as cosigners. `AmbiguousAuthor` is not an answer.
+
+CONTENT rows are authored, one statement. Two statements by two keys of the
+author should not arise; if one does, the same pick, and tell Kernel.
+
+The key lane's `cosigned_by()` and the window lane follow the counted rule.
