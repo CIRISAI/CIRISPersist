@@ -52958,6 +52958,19 @@ INSERT INTO transport_destinations (occurrence_key_id, transport_kind, destinati
             .await;
     }
 
+    /// LTS v61.4.5 (#1181) — the onion member + hop resolver matrices.
+    #[tokio::test]
+    async fn onion_hop_matrices_sqlite() {
+        let backend = SqliteBackend::open_in_memory().await.unwrap();
+        backend.run_migrations().await.unwrap();
+        crate::federation::self_at_login::test_support::run_onion_hop_matrix(&backend, "sqlite")
+            .await;
+        crate::federation::self_at_login::test_support::run_onion_hop_resolver_matrix(
+            &backend, "sqlite",
+        )
+        .await;
+    }
+
     #[tokio::test]
     async fn signed_transport_route_matrix_sqlite() {
         let backend = SqliteBackend::open_in_memory().await.unwrap();

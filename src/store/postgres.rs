@@ -30374,6 +30374,25 @@ mod tests {
             .await;
     }
 
+    /// LTS v61.4.5 (#1181) — the onion member + hop resolver matrices.
+    #[tokio::test]
+    #[serial_test::serial(postgres)]
+    async fn onion_hop_matrices_postgres() {
+        let Some(dsn) = pg_dsn() else {
+            eprintln!("skipping: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        let backend = PostgresBackend::connect(&dsn).await.expect("connect");
+        backend.run_migrations().await.expect("migrations run");
+        let suffix = uuid_like();
+        crate::federation::self_at_login::test_support::run_onion_hop_matrix(&backend, &suffix)
+            .await;
+        crate::federation::self_at_login::test_support::run_onion_hop_resolver_matrix(
+            &backend, &suffix,
+        )
+        .await;
+    }
+
     #[tokio::test]
     #[serial_test::serial(postgres)]
     async fn signed_transport_route_matrix_postgres() {

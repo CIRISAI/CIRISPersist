@@ -5,6 +5,42 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [61.4.5] - 2026-11-29
+
+Persist's LTS line gains the reads CIRISEdge 46.0's onion tier needs: a relay's onion hop key pair and its relay opt-out marker, read from a signed transport-destination row. The change is additive and read-only. Admission, schema, stored formats and existing behaviour do not change, and the Python and capsule surfaces are unchanged. These are Rust API only.
+
+### Added
+
+All in `ciris_persist::federation::self_at_login`.
+
+- **Member names and lengths:** `ONION_HOP_PUBKEYS_MEMBER` (`"onion_hop_pubkeys"`), `ONION_RELAY_MEMBER` (`"onion_relay"`), `ONION_RELAY_OPT_OUT_MEMBER` (`"opt_out"`), and `ONION_HOP_X25519_MEMBER`, `ONION_HOP_ML_KEM_768_MEMBER`, `ONION_HOP_X25519_LEN`, `ONION_HOP_ML_KEM_768_LEN`, which carry the same values as the transit pair's `TRANSIT_KEX_*` constants. The two reason tokens are `ONION_HOP_X25519_REUSE` (`"onion_hop_x25519_reuse"`) and `ONION_HOP_ML_KEM_768_REUSE` (`"onion_hop_ml_kem_768_reuse"`) (CC 3.3.6.2).
+- **`OnionHopPair { x25519: [u8; 32], ml_kem_768: Box<[u8; 1184]> }`**: the same shape as `TransitKexPair`, a different type so the two cannot be confused.
+- **`onion_hop_pair_from_envelope(&serde_json::Value) -> Result<Option<OnionHopPair>, Error>`**: reads the shape only. Member absent gives `Ok(None)`. Both halves present with the exact lengths (32 and 1184 bytes, standard base64) give `Ok(Some(pair))`. A half missing gives `MalformedRow` `transit_kex_half_pair`; a wrong length gives `transit_kex_wrong_length`; a non-object member, a non-string half or bad base64 gives `envelope_member_invalid`. These are the transit pair's own reasons, on plane `transport_destination`.
+- **`SignedTransportDestination::onion_hop_pair(&self)` and `rooted_onion_hop_pair(&self)`**, both `Result<Option<OnionHopPair>, Error>`: the first reads the row's envelope; the second returns `Ok(None)` for an `Advisory` binding, as `rooted_transit_kex_pair` does.
+- **`onion_relay_opt_out_from_envelope(&serde_json::Value) -> Result<bool, Error>`** and **`SignedTransportDestination::onion_relay_opt_out(&self)`**: member absent gives `Ok(false)`; exactly `{"opt_out": true}` gives `Ok(true)`; anything else present (`{"opt_out": false}`, extra members, a non-object, a non-bool) gives `MalformedRow` `envelope_member_invalid`.
+- **`OnionHopOtherKeys { other: TransitKexOtherKeys, transit_x25519: Option<[u8; 32]>, transit_ml_kem_768: Option<Vec<u8>> }`** and **`check_onion_hop_pair(&OnionHopPair, &OnionHopOtherKeys) -> Result<(), Error>`**: the pure hop-key separation rule (CC 3.3.6.2). A hop half equal to any key in the set is refused: both halves of the transit pair, the occurrence's `encryption_pubkeys`, the transport x25519 and ed25519, and the pinned signing keys. The reason follows the hop half that collides, whatever key it equals: the X25519 half gives `onion_hop_x25519_reuse`, the ML-KEM-768 half gives `onion_hop_ml_kem_768_reuse`.
+- **`onion_hop_pair_for(dir, occurrence_key_id) -> Result<Option<OnionHopPair>, Error>`**: the read a consumer should use for a relay. It follows `transit_kex_pair_for`. It takes the pair only from live `Rooted` bindings. It returns `None` when:
+  - two live bindings carry different hop pairs;
+  - a hop half equals any other key of the occurrence (checked with `check_onion_hop_pair`, with every distinct transit half of every live binding collected);
+  - a live `Rooted` binding carries the opt-out marker, or a malformed marker, because that binding contributes no hop key even if one is still on the row;
+  - a live binding's hop member is malformed. This is `Ok(None)`, never an error, because admission does not validate the member on this line.
+
+  It errors only on a backend read error.
+
+### Adoption notes (CIRISEdge, CIRISServer)
+
+- These members are not validated at admission on the 61.4 line. A row with a malformed or reused hop key, or with `{"opt_out": false}`, is admitted and served. Only these reads judge it.
+- An unpatched 61.4.4 node admits, stores and serves a transport-destination row carrying both members unchanged, signature and content hash included. This was witnessed on sqlite through the real door and checked on postgres by reading the code.
+- A producer must strictly advance the row's `(epoch, asserted_at)` when it adds, changes or removes either member. A re-sign at the same clock that changes only these members is answered `Unchanged` (or `Refused` if `last_seen_at` moved) and is never written, so two nodes could hold different envelopes at one clock.
+- `onion_hop_ml_kem_768_reuse` and `onion_hop_x25519_reuse` are not members of `malformed_row::ALL` on this line, because no door emits them here.
+- This is the 61.4-line form of the member (two base64 halves). The v62 line reads a different member, so code written against these reads is for 61.4.x.
+
+### Tested
+
+- `tests/onion_reads_1181.rs`, 9 tests, run and passing with `--features sqlite,postgres`: the envelope parses, the reuse check against each group of other keys, and the opt-out forms.
+- `tests/onion_door_1181.rs`, 1 test, run and passing with `--features sqlite,postgres,test-anchor`: a signed row carrying both members goes through `put_signed_transport_destination` on in-memory sqlite and reads back byte-identical, and the rules of `onion_hop_pair_for` hold over stored rows.
+- In-library matrices (`run_onion_hop_matrix`, `run_onion_hop_resolver_matrix`, one unit test) on sqlite and postgres: compiled with `cargo check --lib --tests`, not run on the build box; CI runs them.
+
 ## [61.4.4] - 2026-11-22
 
 Persist's LTS line moves to CIRISVerify v22.2.4. Nothing in persist's own code changes. A host that pins persist 61.4.x and wants Verify's 22.2.x fixes needs this release: Cargo treats a different git tag as a different source, so a host on Verify 22.2.4 beside a persist pinned at 22.2.0 would build two copies of Verify.
