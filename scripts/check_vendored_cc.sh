@@ -14,6 +14,7 @@
 #   manifests/topology_vocabulary.json         -> src/federation/namespace/topology_vocabulary.json
 #   manifests/signed_object_vectors.json       -> src/federation/namespace/signed_object_vectors.json  (v61.0.0)
 #   manifests/family_model.json                -> src/federation/namespace/family_model.json           (v62.0.0, FS-step1)
+#   constitution/governance_policy_acts.tsv    -> src/federation/namespace/governance_policy_acts.tsv
 #   formal/self_roster/traces/*.json           -> tests/fixtures/self_roster/*.json (the six traces)
 #
 # (pins: registry.rs and cc_manifests.rs; the from-disk witness I1302 checks
@@ -110,6 +111,7 @@ for f in namespace_registry.json namespace_match_vectors.json governance_policy.
          signed_object_vectors.json family_model.json; do
   compare "manifests/$f" "$dir/$f"
 done
+compare "constitution/governance_policy_acts.tsv" "$dir/governance_policy_acts.tsv"
 for f in "$root"/tests/fixtures/self_roster/*.json; do
   compare "formal/self_roster/traces/$(basename "$f")" "$f"
 done

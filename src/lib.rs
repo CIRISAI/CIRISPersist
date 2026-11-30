@@ -119,6 +119,8 @@ pub mod occurrence;
 pub mod outbound;
 pub mod pipeline;
 pub mod prelude;
+/// v62.0.0 — presentation: a stored row as the views `ciris-kernel` 0.5.0 reads.
+pub mod present;
 #[cfg(feature = "queue")]
 pub mod queue;
 pub mod read;

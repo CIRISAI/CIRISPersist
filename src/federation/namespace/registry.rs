@@ -38,7 +38,7 @@ pub(super) const REGISTRY_JSON: &str = include_str!("namespace_registry.json");
 
 /// The CC version [`REGISTRY_JSON`] was generated from. Bump in lockstep when
 /// re-vendoring (the drift gate asserts the file's `_meta.cc_version` matches).
-pub const VENDORED_CC_VERSION: &str = "1.0-rc22";
+pub const VENDORED_CC_VERSION: &str = "1.0-rc23";
 
 /// v62.0.0 (4r) — whether CIRISConstitution has tagged
 /// [`VENDORED_CC_COMMIT`], and with which tag.
@@ -101,11 +101,11 @@ impl CcTag {
 /// `scripts/check_vendored_cc.sh` and `scripts/release_ship.sh` read this
 /// line's text (`pub const VENDORED_CC_TAG: CcTag = CcTag::Pending;` or
 /// `... CcTag::Recorded("<tag>");`): keep it on one line.
-pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc22-pre3");
+pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc23-pre2");
 /// SHA-256 of the CC `part_3_the_namespace.md` bytes the manifest was generated
 /// from (the manifest's `_meta.source_sha256`). Pins the exact source cut.
 pub const VENDORED_SOURCE_SHA256: &str =
-    "0d91fa0eacc968739cc0eb0d8ac776d3ee7020de39701c549c4691e95f50d21d";
+    "e0f060c90352069b21ad8a72d4a8795c8c0b4b3778414b26ff632cf9e332d1ba";
 /// The number of prefix families in this vendored cut (the enumerated leaf
 /// count; CC 3.1's "83" summary is stale — see CIRISConstitution#30).
 pub const VENDORED_N_FAMILIES: usize = 189;
@@ -122,7 +122,7 @@ pub const VENDORED_N_FAMILIES: usize = 189;
 /// `namespace_match_vectors.json` from the same commit. JSON carries no
 /// comments, so this doc is the vendored files' header.
 pub const VENDORED_REGISTRY_SHA256: &str =
-    "23a4e129f09532b3b896f39522da88995e8453c4b15ba9d9012da1f75e9795c4";
+    "707384487020a05b17e56d47f5f156badc64649dbc59dcb7f8c29a28e073cbfb";
 
 /// The CIRISConstitution commit every vendored CC manifest was copied from.
 /// v62.0.0 (PIN-pre3): `6c879e32`, the commit the `v1.0-rc22-pre3` tag names.
@@ -159,17 +159,17 @@ pub const VENDORED_REGISTRY_SHA256: &str =
 /// `scripts/check_vendored_cc.sh` byte-compares all of them against the
 /// commit (pending) or the tag (recorded) before a persist release is tagged,
 /// and refuses the release while the tag is pending.
-pub const VENDORED_CC_COMMIT: &str = "6c879e324f4471c37be5056fcbb162bda6e5ba6b";
+pub const VENDORED_CC_COMMIT: &str = "13e13bf65f340ee15ed0b0277254c7f7ebf0b4e0";
 
 /// SHA-256 of the vendored `namespace_registry.json` FILE bytes (the whole file,
 /// unlike [`VENDORED_REGISTRY_SHA256`], which is CC's hash of the grammar).
 /// What `scripts/check_vendored_cc.sh` compares against the tag.
 pub const VENDORED_REGISTRY_FILE_SHA256: &str =
-    "054ed9efc3c3f88dbe89f53453bdd43905b95592273d0e30742cf157389927bb";
+    "29d541c8dab0f79ceac7358d758b7c70501398069a0c8a190097ecfd81569c99";
 
 /// SHA-256 of the vendored `namespace_match_vectors.json` FILE bytes.
 pub const VENDORED_VECTORS_FILE_SHA256: &str =
-    "6bed6efa3b4d95d63cfc07844cc4c2eacd68511097fcf72c970962895646f198";
+    "7273c0d426550a38c25c4426b6fba0cc7dfc632fe25edf893485459d4061e270";
 
 /// v42.0.0 (CC 3.1.7 R3, CIRISPersist#815) — the case class of one dimension
 /// SEGMENT, read from the manifest rather than inferred from `{...}` in prose.
