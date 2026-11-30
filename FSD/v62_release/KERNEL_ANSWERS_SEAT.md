@@ -667,3 +667,48 @@ removals and admissions.
   the 0.5.3 room-key group.
 - NOT in 0.5.2, started for 0.5.3: the placement of a key record, of a
   bundle and the rows it cites, and of an occurrence by its owner bindings.
+
+## 31. Kernel's answers from the code at kernel-v0.5.2 (2026-11-30)
+
+FIRM.
+
+1. THE HELD RECORD. Drop from `names()` of an `identity:occurrence` that
+   seats a key ONLY the `refs.also.cites` entries that are a `key:record`
+   whose key equals that row's `occurrence_key_id`. The same for a person's
+   device add. On an occurrence revocation the proof cites may stay or go.
+   NEVER drop head, further heads, prev, target, answers, ack, under,
+   stands_on or voice, nor any other cite. (The crate's rows are closed under
+   `layers::kept`; a row naming an unheld id waits.)
+2. A NODE'S ROOM KEY. The wire fact is the record's `identity_type`
+   containing `node`: an Offer of scope `registered` over `Obj::Key`,
+   `Conf::Own`, signer and `to` the key, never its own row as object. `user`
+   or `agent` founds a voice; `node` founds nothing.
+3. THE ROUTE. `concludes()` matters only on a withdrawal whose signer is not
+   a voice of the binding it targets; the route lane does not compute it; it
+   comes from the seat lane's conclusion of the eviction, and never causes
+   Undecided. A superseding row is one of TYPE `supersedes` carrying
+   `refs.target`; keep the target in `names()`. A read before `asserted_at`
+   answering InForce is intended: only `valid_until` is read, and a
+   future-dated row is the door's clock check.
+4. A RESIGNATION OVER TWO TIPS is ONE crate row: a Withdraw, signer the kid,
+   target the member's own acceptance of the stay at `refs.head`. The crate
+   reads a member's own end at the level of the person within the room, so
+   one withdrawal ends the stay on every tip. Persist's splitting of a
+   resignation is unneeded; the wire map's "one per stay" is wrong.
+
+GAPS (held as Undecided where they bite; not worked around).
+
+5. A self-roster eviction leaves the evicted occurrence's route in force,
+   because an evicted key's state is Live (only its own revocation is
+   Revoked). Kernel's reading (a concluded eviction presented as a withdrawal
+   of each binding) is derived, still marked as a guess, and is with the
+   Constitution.
+6. A receipt (`act:ack`) over several acts: the seat and head lanes keep
+   only the first. Kernel 0.5.3 (a plural accessor).
+7. Several scope tokens on one row: the seat lane keeps the first, the root
+   lane the last. Kernel 0.5.3.
+8. THE POLICY WORD on a counted community admission is material and the
+   crate cannot choose it: `community_invite` counts at least two thirds of
+   the standing roster; `cosigned_act` counts under the room's declared
+   protocol. No wire member states it. With the Constitution. Persist answers
+   Undecided on a widening until it rules.
