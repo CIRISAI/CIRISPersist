@@ -2399,5 +2399,7 @@ where
     F: FederationDirectory + ?Sized,
 {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: put_genesis_bundle re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "put_genesis_bundle",
+    })
 }

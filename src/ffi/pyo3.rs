@@ -1730,8 +1730,756 @@ impl PyEngine {
         // empty) activates the monitor with defaults-ON tiers.
         disk_pressure: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
-        // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: new re-sourced on ask::*")
+        // ── v1.6.8 (CIRISPersist#75-78) — process-singleton gate ────
+        //
+        // The global slot lock is held for the WHOLE constructor.
+        // This is the #75 "no check-then-init race" guarantee: two
+        // threads cannot both run `Runtime::new()`. A concurrent
+        // `Engine(...)` blocks here, then returns the singleton — it
+        // never builds a second runtime. (Construction does
+        // connect + migrate under the lock; acceptable — a process
+        // builds its one engine once, and the second caller *should*
+        // wait for it.)
+        let fingerprint =
+            engine_config_fingerprint(dsn, signing_key_id, &local_key_id, &local_pqc_key_id);
+        let mut slot = engine_slot();
+        if let Some(cell) = slot.as_ref() {
+            use std::sync::atomic::Ordering;
+            if !cell.closed.load(Ordering::Acquire) {
+                if cell.config_fingerprint != fingerprint {
+                    return Err(PyErr::new::<EngineConfigMismatch, _>(
+                        "Engine already constructed in this process with a \
+                         different config (DSN / signing-key-id). A process \
+                         hosts exactly one persist engine — attach to the \
+                         existing one, or close() it before constructing a \
+                         differently-configured engine.",
+                    ));
+                }
+                // Same config → return a handle to the singleton.
+                // No second runtime, no second pool.
+                return Ok(PyEngine::from_cell(cell));
+            }
+            // Slot holds a closed cell — fall through and rebuild.
+        }
+
+        // First construction (or rebuild after close()). Build the
+        // multi-thread runtime exactly once for the process.
+        let runtime =
+            Runtime::new().map_err(|e| PyRuntimeError::new_err(format!("tokio runtime: {e}")))?;
+        // v24.3.0 (CIRISPersist#572) — wrapped, not a bare `Arc`, so
+        // that whichever holder happens to release the last reference
+        // does so without blocking. See [`SharedRuntime`].
+        let runtime = SharedRuntime::new(runtime);
+
+        // v1.0.0-scaffold (CIRISPersist#193) — URL-sniff backend
+        // construction. `dsn` retains its name for the Python kwarg
+        // (back-compat: `Engine(dsn="postgresql://…", …)`) but now
+        // accepts either:
+        //   * `postgresql://…` / `postgres://…`  → PostgresBackend
+        //   * `sqlite:///path.db` / `sqlite::memory:` → SqliteBackend
+        //     (only when the `sqlite` feature is compiled in)
+        // Anything else → ValueError. Other arms compile to the right
+        // arm of [`BackendDispatch`]; method bodies still hard-code
+        // the Postgres path (follow-up agent ports them).
+        let backend: BackendDispatch =
+            if dsn.starts_with("postgresql://") || dsn.starts_with("postgres://") {
+                #[cfg(feature = "postgres")]
+                {
+                    let pg = py.detach(|| {
+                        runtime.block_on(async {
+                            let pg = PostgresBackend::connect(dsn)
+                                .await
+                                .map_err(|e| PyRuntimeError::new_err(format!("connect: {e}")))?;
+                            pg.run_migrations()
+                                .await
+                                .map_err(|e| PyRuntimeError::new_err(format!("migrations: {e}")))?;
+                            // v62.0.0 (JSON-cut slice D, with C2's boot) — boot
+                            // pre-genesis: no bundle/1 seed; report the posture.
+                            import_baked_genesis_at_open(&pg).await;
+                            report_genesis_at_boot(&pg).await;
+                            Ok::<_, PyErr>(Arc::new(pg))
+                        })
+                    })?;
+                    BackendDispatch::Postgres(pg)
+                }
+                // v11.8.0 (CIRISPersist#328) — sqlite-only build: no postgres
+                // backend compiled in, so a `postgresql://` dsn is rejected
+                // cleanly rather than silently falling through.
+                #[cfg(not(feature = "postgres"))]
+                {
+                    return Err(PyValueError::new_err(format!(
+                        "dsn `{dsn}` uses a postgres:// scheme but {POSTGRES_ONLY_MSG}"
+                    )));
+                }
+            } else if dsn.starts_with("sqlite://") || dsn == "sqlite::memory:" {
+                #[cfg(feature = "sqlite")]
+                {
+                    // URL parsing follows the SQLAlchemy / Python sqlite3
+                    // convention the CIRISAgent ecosystem already uses:
+                    //   `sqlite:///abs/path.db`  → file at `/abs/path.db`
+                    //   `sqlite:///relative.db`  → file at `relative.db`
+                    //                              (strip leading `/`)
+                    //   `sqlite:///:memory:`     → in-memory
+                    //   `sqlite::memory:`        → in-memory (compact form)
+                    //
+                    // The `sqlite://` prefix is the URL scheme;
+                    // `sqlite:///` is scheme + empty authority + path.
+                    let in_memory = dsn == "sqlite::memory:"
+                        || dsn == "sqlite:///:memory:"
+                        || dsn == "sqlite://:memory:";
+                    let sq = py.detach(|| {
+                        runtime.block_on(async {
+                            let sq = if in_memory {
+                                SqliteBackend::open_in_memory().await.map_err(|e| {
+                                    PyRuntimeError::new_err(format!("sqlite open: {e}"))
+                                })?
+                            } else {
+                                // Strip the `sqlite:///` (3-slash) or
+                                // `sqlite://` (2-slash) prefix to recover
+                                // the on-disk path. rusqlite::open takes a
+                                // path verbatim.
+                                let path = dsn
+                                    .strip_prefix("sqlite:///")
+                                    .or_else(|| dsn.strip_prefix("sqlite://"))
+                                    .unwrap_or(dsn);
+                                SqliteBackend::open(path).await.map_err(|e| {
+                                    PyRuntimeError::new_err(format!("sqlite open: {e}"))
+                                })?
+                            };
+                            sq.run_migrations()
+                                .await
+                                .map_err(|e| PyRuntimeError::new_err(format!("migrations: {e}")))?;
+                            // v62.0.0 (JSON-cut slice D, with C2's boot) — boot
+                            // pre-genesis: no bundle/1 seed; report the posture.
+                            import_baked_genesis_at_open(&sq).await;
+                            report_genesis_at_boot(&sq).await;
+                            Ok::<_, PyErr>(Arc::new(sq))
+                        })
+                    })?;
+                    BackendDispatch::Sqlite(sq)
+                }
+                #[cfg(not(feature = "sqlite"))]
+                {
+                    return Err(PyValueError::new_err(format!(
+                        "dsn `{dsn}` uses sqlite:// scheme but the `sqlite` feature \
+                     was not compiled in for this ciris_persist build"
+                    )));
+                }
+            } else {
+                return Err(PyValueError::new_err(format!(
+                    "unrecognized dsn scheme: {dsn:?} \
+                 (expected `postgresql://…`, `postgres://…`, `sqlite:///…`, or `sqlite::memory:`)"
+                )));
+            };
+
+        // ciris-keyring: hardware-backed signer where available,
+        // SoftwareSigner fallback otherwise. get_platform_signer
+        // is idempotent: returns existing key if present, generates
+        // and stores under the alias if not.
+        //
+        // v0.1.6 — log the variant chosen at construction so ops can
+        // see in deployment logs whether the deployment is on the
+        // hardware path or the software fallback. Per-batch latency
+        // tax (~30 µs vs ~100 µs per sign) and security tier
+        // (UNLICENSED_COMMUNITY when software-fallback) both depend
+        // on this. SECURITY_AUDIT_v0.1.4.md §3.4.
+        let signer_key_id_owned = signing_key_id.to_owned();
+        let hardware_available = is_hardware_available();
+
+        // v0.1.14 — cohabitation bootstrap. Persist is the runtime
+        // keyring authority on its host (`docs/COHABITATION.md`);
+        // multiple persist processes (e.g. `uvicorn --workers 4`)
+        // would otherwise race on `get_platform_signer()`'s
+        // `key_exists() → generate_key()` window. The flock around
+        // `${CIRIS_DATA_DIR}/.persist-bootstrap.lock` (or
+        // `/tmp/ciris-persist-bootstrap.lock` fallback) serializes
+        // bootstrap across the host: the first worker through
+        // generates the key; later workers block briefly,
+        // see the existing key, become read-only consumers.
+        //
+        // POSIX `flock` auto-releases on FD close — including
+        // process exit and panic — so a stuck holder isn't a
+        // normal failure mode. The lock is held only for the
+        // duration of `get_platform_signer()` (~50ms warm,
+        // ~500ms cold-start), not for the lifetime of the Engine.
+        let signer = py.detach(|| -> PyResult<Box<dyn HardwareSigner>> {
+            let _bootstrap_lock = acquire_bootstrap_lock()
+                .map_err(|e| PyRuntimeError::new_err(format!("bootstrap lock: {e}")))?;
+            // v2.0.5 — retry with backoff for iOS Secure Enclave
+            // cold-start. The enclave may not be ready on the first
+            // attempt after app launch; a brief retry window avoids
+            // the orphaned-hardware-marker failure path where the DB
+            // has key_kind='hardware' but the signer can't load.
+            const SIGNER_BACKOFFS: &[std::time::Duration] = &[
+                std::time::Duration::from_millis(200),
+                std::time::Duration::from_millis(500),
+                std::time::Duration::from_millis(1000),
+            ];
+            match get_platform_signer(&signer_key_id_owned) {
+                Ok(s) => Ok(s),
+                Err(first_err) => {
+                    let mut last_err = first_err;
+                    for (i, delay) in SIGNER_BACKOFFS.iter().enumerate() {
+                        tracing::warn!(
+                            attempt = i + 1,
+                            error = %last_err,
+                            "ciris-persist: signer init transient failure, retrying"
+                        );
+                        std::thread::sleep(*delay);
+                        match get_platform_signer(&signer_key_id_owned) {
+                            Ok(s) => {
+                                tracing::info!(
+                                    attempt = i + 2,
+                                    "ciris-persist: signer recovered after retry"
+                                );
+                                return Ok(s);
+                            }
+                            Err(e) => last_err = e,
+                        }
+                    }
+                    Err(PyRuntimeError::new_err(format!(
+                        "ciris-keyring: {last_err}"
+                    )))
+                }
+            }
+        })?;
+        tracing::info!(
+            signing_key_id = signer_key_id_owned.as_str(),
+            hardware_backed = hardware_available,
+            variant = if hardware_available {
+                "hardware"
+            } else {
+                "software"
+            },
+            "ciris-persist: signer initialised"
+        );
+
+        // v0.1.9 — boot-time storage check using ciris-keyring v1.8.0's
+        // `HardwareSigner::storage_descriptor()` trait method. Replaces
+        // the v0.1.7 prediction shim that replicated upstream's
+        // `default_key_dir()` logic in our crate (brittle on tag drift).
+        //
+        // The descriptor is the authoritative source: it tells us
+        // exactly where the key lives. We dispatch on the typed enum:
+        //
+        // - `Hardware { .. }` — no warn; HSM-backed keys are stable
+        //   by construction. blob_path (when present) is a wrapped
+        //   envelope; deletion means "key is gone," not "ephemeral."
+        // - `SoftwareFile { path }` — warn if path matches the
+        //   container-writable-layer heuristic. Suppress via
+        //   `CIRIS_PERSIST_KEYRING_PATH_OK=1` after operator audit.
+        // - `SoftwareOsKeyring { scope: User }` — warn: user-scope
+        //   secret-service entries disappear at logout; not suitable
+        //   for longitudinal-score primitives.
+        // - `SoftwareOsKeyring { scope: System | Unknown }` — info-level
+        //   only; system-scope survives reboot.
+        // - `InMemory` — warn hard: RAM-only signer in production
+        //   means identity dies with the process.
+        let descriptor = signer.storage_descriptor();
+        let suppress = std::env::var("CIRIS_PERSIST_KEYRING_PATH_OK").is_ok();
+        check_storage_descriptor(&descriptor, &signer_key_id_owned, suppress);
+
+        let signer: Arc<dyn HardwareSigner> = Arc::from(signer);
+
+        // Wrap the scrubber. None → NullScrubber (mission constraint:
+        // explicit choice; the caller knows their trace_level).
+        let scrubber: Arc<dyn Scrubber> = match scrubber {
+            None => Arc::new(NullScrubber),
+            Some(callable) => Arc::new(PyCallableScrubber {
+                callable: Arc::new(callable),
+            }),
+        };
+
+        // v0.4.2 (CIRISPersist#17) — Local identity wiring is now
+        // [`crate::signing::LocalSigner::from_config`]. Same
+        // both-or-neither contract on the Ed25519 + PQC pairs;
+        // identical seed-load semantics; identical tracing::info
+        // observability shape. The Rust function is the
+        // single-source-of-truth — both PyO3 callers (this) and
+        // Rust callers (CIRISLensCore, CIRISEdge) hit the same
+        // construction path.
+        // v30.4.0 (CIRISPersist#616) — **the node's OWN identity, resolved by
+        // persist, with no key material crossing the boundary.**
+        //
+        // Before this, the Python constructor accepted identity exactly one
+        // way: `local_key_path`, a 32-byte BARE Ed25519 seed. A composed CIRIS
+        // node does not keep its classical half bare — `federation_signer`
+        // adopts any plaintext `identity/ed25519.seed` into the sealed keystore
+        // and renames the plaintext to `ed25519.seed.migrated`, so at rest the
+        // classical half is a TPM/SE/StrongBox-sealed blob. The PQC half stays
+        // bare only because no TPM does ML-DSA.
+        //
+        // So the one thing a host could express was the one thing it must not
+        // do. Its remaining options were: mint a second identity (CIRISAgent#1009
+        // and CIRISServer#380, 71 hours between them), write the classical half
+        // back out bare (undoing hardware custody), or implement custody itself.
+        // Everyone picks the first, because it is the only one the API made easy.
+        // That is the API selecting for the failure, not a consumer mistake.
+        //
+        // **`open_existing`, NOT `open_or_create`.** This is the whole safety of
+        // the branch. `open_or_create(alias, dir, None)` mints a fresh sealed key
+        // when the seed is absent — its own doc names that the CIRISVerify#134
+        // hazard — which would reproduce the second-identity bug INSIDE the fix
+        // that exists to prevent it. A host asking for "my node's identity" must
+        // get that identity or a loud error, never a new one. Minting is
+        // available only behind `create_identity_if_missing=True`, which a
+        // provisioning tool passes deliberately and a booting node never does.
+        // v30.4.1 (CIRISPersist#618) — NO `cfg` here, deliberately.
+        //
+        // v30.4.0 carried `#[cfg(feature = "pyo3")]` on this binding while its
+        // use below was unguarded. This module is gated on **`_pyffi`**, not
+        // `pyo3` — and `pyo3-sqlite = ["_pyffi"]` is a public feature that turns
+        // `_pyffi` on WITHOUT `pyo3`. In that configuration the file compiles,
+        // the binding is configured out, and the `match` cannot resolve it.
+        //
+        // It broke every consumer building the sqlite-only PyO3 shape, which is
+        // the mobile cross-compile shape (CIRISEdge's iOS + Android lanes). It
+        // did not break here because every leg of persist's own matrix that
+        // compiles this module enables `pyo3`. A cfg naming a feature ADJACENT
+        // to the one that gates the code is invisible to a matrix that never
+        // separates them.
+        let keystore_signer: Option<ResolvedKeystoreIdentity> = match (
+            identity_dir.as_ref(),
+            keystore_alias.as_ref(),
+        ) {
+            (None, None) => None,
+            (Some(dir), Some(alias)) => {
+                if local_key_id.is_some() || local_key_path.is_some() {
+                    return Err(PyValueError::new_err(
+                        "identity_dir + keystore_alias resolve the node's own identity; local_key_id / local_key_path supply a different one. Passing both is ambiguous — a node has ONE identity. Use the keystore pair in production and the local_* pair in tests.",
+                    ));
+                }
+                let dir = std::path::PathBuf::from(dir);
+                let classical = if create_identity_if_missing {
+                    ciris_keyring::SealedEd25519Signer::open_or_create(alias.clone(), dir.clone(), None)
+                } else {
+                    ciris_keyring::SealedEd25519Signer::open_existing(alias.clone(), dir.clone())
+                }
+                .map_err(|e| {
+                    PyRuntimeError::new_err(format!(
+                        "could not open sealed Ed25519 identity {alias:?} under {}: {e}. The node's classical half is sealed at rest and is NOT a bare seed file. If this node has never been provisioned, pass create_identity_if_missing=True — but note that MINTS A NEW COMPLETE IDENTITY (both halves), which is what CIRISAgent#1009 was.",
+                        dir.display()
+                    ))
+                })?;
+                // v30.5.0 (CIRISPersist#620) — **THERE ARE NO CLASSICAL-ONLY
+                // PATHS.** A missing ML-DSA-65 half is an ERROR, always. There is
+                // deliberately no `allow_classical_only` escape hatch: a
+                // classical-only node does not make sense in CIRIS, so the state
+                // is not something a caller may opt into.
+                //
+                // v30.4.0 shipped the opposite, with this rationalisation beside
+                // it: *"Absent is not fatal — a classical-only node is a valid
+                // (if HNDL-exposed) configuration, and the federation-tier ingest
+                // gate is what refuses it, not this constructor."* Every seam in
+                // four repos reached that same sentence independently, and it is
+                // the whole defect: true, locally reasonable, and collectively
+                // meaning a half identity is easy to build and detected — if at
+                // all — hours later on a PEER, as somebody else's rejection,
+                // while the producing node reports healthy. Zero arrivals and
+                // zero rejections, nothing to grep for on either side.
+                //
+                // The PQC half is a BARE 32-byte seed, not a sealed blob: no TPM
+                // does ML-DSA-65. That asymmetry is real; "therefore optional" is
+                // the non-sequitur.
+                let pqc_path = dir.join("ml_dsa_65.seed");
+                let pqc_alias = format!("{alias}-pqc");
+                if !pqc_path.exists() {
+                    if !create_identity_if_missing {
+                        return Err(PyRuntimeError::new_err(format!(
+                            "no ML-DSA-65 seed at {} — this node has a classical half and no \
+                             post-quantum half. CIRIS has no classical-only configuration: such \
+                             a node signs rows that every federation-tier peer refuses, while \
+                             reporting healthy itself. Provision the seed, or pass \
+                             create_identity_if_missing=True to mint a COMPLETE identity.",
+                            pqc_path.display()
+                        )));
+                    }
+                    // "Create my identity" must never mean "create half of it."
+                    // 32 OS-CSPRNG bytes, 0600, in the bare shape every consumer
+                    // already reads (CIRISServer::federation_pqc_signer).
+                    let mut seed = [0u8; 32];
+                    getrandom::getrandom(&mut seed).map_err(|e| {
+                        PyRuntimeError::new_err(format!(
+                            "OS CSPRNG unavailable, refusing to mint an ML-DSA-65 seed: {e}"
+                        ))
+                    })?;
+                    if let Some(parent) = pqc_path.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| {
+                            PyRuntimeError::new_err(format!(
+                                "could not create {}: {e}",
+                                parent.display()
+                            ))
+                        })?;
+                    }
+                    std::fs::write(&pqc_path, seed).map_err(|e| {
+                        PyRuntimeError::new_err(format!(
+                            "could not write ML-DSA-65 seed to {}: {e}",
+                            pqc_path.display()
+                        ))
+                    })?;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        std::fs::set_permissions(&pqc_path, std::fs::Permissions::from_mode(0o600))
+                            .map_err(|e| {
+                                PyRuntimeError::new_err(format!(
+                                    "minted the ML-DSA-65 seed but could not chmod 0600 {}: {e} \
+                                     — refusing to proceed with a world-readable private key",
+                                    pqc_path.display()
+                                ))
+                            })?;
+                    }
+                }
+                let pqc: Option<Arc<dyn ciris_keyring::PqcSigner>> = Some(Arc::new(
+                    ciris_keyring::MlDsa65SoftwareSigner::from_seed_file(
+                        &pqc_path,
+                        pqc_alias.clone(),
+                    )
+                    .map_err(|e| {
+                        PyRuntimeError::new_err(format!(
+                            "ML-DSA-65 seed at {} is present but unusable: {e}",
+                            pqc_path.display()
+                        ))
+                    })?,
+                ));
+                Some((Arc::new(classical), pqc, pqc_alias))
+            }
+            _ => {
+                return Err(PyValueError::new_err(
+                    "identity_dir and keystore_alias must both be provided or both omitted",
+                ));
+            }
+        };
+
+        let local_signer: Option<Arc<crate::signing::LocalSigner>> =
+            match (local_key_id, local_key_path) {
+                (None, None) => {
+                    // Pair PQC config check before silently dropping a
+                    // PQC-only config — surface as the same typed error
+                    // the loaded path would.
+                    if local_pqc_key_id.is_some() || local_pqc_key_path.is_some() {
+                        return Err(PyValueError::new_err(
+                            "local_pqc_key_* requires local_key_id + local_key_path",
+                        ));
+                    }
+                    None
+                }
+                (Some(key_id), Some(key_path)) => {
+                    let cfg = crate::signing::LocalSignerConfig {
+                        key_id,
+                        key_path: std::path::PathBuf::from(key_path),
+                        pqc_key_id: local_pqc_key_id,
+                        pqc_key_path: local_pqc_key_path.map(std::path::PathBuf::from),
+                    };
+                    let signer = crate::signing::LocalSigner::from_config(&cfg)
+                        .map_err(local_signer_err_to_py)?;
+                    Some(Arc::new(signer))
+                }
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "local_key_id and local_key_path must both be provided \
+                         or both omitted",
+                    ));
+                }
+            };
+
+        // v10.0.2 (CIRISPersist#275, 3rd surface) — the federation classical
+        // identity is Ed25519. `get_platform_signer`'s SOFTWARE fallback is a
+        // P-256 signer (its `public_key()` is a 65-byte uncompressed EC point,
+        // NOT a 32-byte Ed25519 key), so using it as `self.signer` desynced
+        // every key_id-deriving / scrub path (`local_derived_key_id`,
+        // `put_blob_signing`'s holding-claim scrub, `register_self_federation_key`)
+        // from `sign_hybrid` (which signs classical via the Ed25519
+        // `local_signer`) — and stored an unverifiable P-256 key under
+        // `pubkey_ed25519_base64`. When a software-tier platform signer is
+        // paired with an Ed25519 `local_signer`, make the engine's signer that
+        // local Ed25519 key — wrapped exactly as [`crate::Engine::with_signer`]
+        // does (`LocalSignerHardwareAdapter`), the canonical Rust path. Real
+        // hardware signers (non-`SoftwareOnly`) are left untouched.
+        // v30.4.0 (CIRISPersist#616) — a resolved keystore identity REPLACES the
+        // signer pair. Composed exactly as `Engine::with_hardware_signer_hybrid`
+        // does, so the Python and Rust surfaces reach the same object rather than
+        // two constructions that can drift.
+        let (signer, local_signer) = match keystore_signer {
+            Some((classical, pqc, pqc_alias)) => {
+                let key_id = classical.current_alias().to_owned();
+                // CIRISPersist#580 clause 1 — `py.detach` is REQUIRED, not
+                // stylistic. `from_hardware_parts` reads the classical public
+                // key, which on a real TPM / Secure Enclave is a device round
+                // trip; blocking on it while holding the GIL wedges the whole
+                // interpreter and no watchdog can fire through it. Caught by
+                // `no_block_on_reaches_the_pyo3_boundary_holding_the_gil`,
+                // which is exactly why that gate exists.
+                let ls = py
+                    .detach(|| {
+                        runtime.block_on(crate::signing::LocalSigner::from_hardware_parts(
+                            classical.clone(),
+                            key_id,
+                            pqc.clone(),
+                            pqc.is_some().then_some(pqc_alias),
+                        ))
+                    })
+                    .map_err(local_signer_err_to_py)?;
+                (classical, Some(Arc::new(ls)))
+            }
+            None => (signer, local_signer),
+        };
+
+        let signer: Arc<dyn HardwareSigner> = match local_signer.as_ref() {
+            // The platform signer is NOT an Ed25519 key (e.g. the
+            // P-256/`EcdsaP256` software/TPM fallback `get_platform_signer`
+            // returns when no Ed25519 keyring identity is present) but an
+            // Ed25519 `local_signer` IS configured — so the platform signer
+            // cannot serve as the federation classical identity (its
+            // `public_key()` is a 65-byte EC point, not a 32-byte Ed25519
+            // key). Use the local Ed25519 key as the engine's signer,
+            // wrapped exactly as `Engine::with_signer` does. A genuine
+            // Ed25519 platform/hardware signer (`algorithm() == Ed25519`)
+            // is left as-is.
+            Some(ls) if signer.algorithm() != ciris_keyring::ClassicalAlgorithm::Ed25519 => {
+                Arc::new(crate::signing::LocalSignerHardwareAdapter::new(ls.clone()))
+            }
+            _ => signer,
+        };
+
+        // CIRISPersist#848 (I66) — resolve the V145 minter sentinel
+        // to this node's own key, exactly as `Engine::with_signer` does: the
+        // first moment the backend and the signer exist together, before any
+        // read. A survivor aborts the boot. CIRISPersist#580 clause 1 — the
+        // signer's public key may be a device round trip: `py.detach`.
+        {
+            let signer_for_key = signer.clone();
+            // A signer that cannot name itself resolves nothing — and a
+            // sentinel that exists still aborts (fail-secure).
+            let key: Option<String> = py
+                .detach(|| runtime.block_on(crate::signing::federation_key_id_of(&*signer_for_key)))
+                .ok();
+            // v50.0.0 (CIRISPersist#916 review, N1) — tell the backend who
+            // this node is, exactly as the `Engine` constructors do
+            // (`set_backend_node_key_id`): the receive doors' re-wrap, the
+            // device door and every "do I trust this" gate ask the backend's
+            // `node_key_id()`, and a wheel host that never set it answered
+            // them as nobody.
+            if let Some(k) = key.as_deref() {
+                match &backend {
+                    #[cfg(feature = "postgres")]
+                    BackendDispatch::Postgres(pg) => pg.set_node_key_id(k),
+                    #[cfg(feature = "sqlite")]
+                    BackendDispatch::Sqlite(sq) => sq.set_node_key_id(k),
+                }
+            }
+            match &backend {
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(pg) => {
+                    let pg = pg.clone();
+                    let k = key.clone();
+                    py.detach(|| runtime.block_on(pg.repair_minter_sentinel(k.as_deref())))
+                        .map_err(|e| {
+                            PyRuntimeError::new_err(format!(
+                                "V145 minter sentinel resolution (#848): {e}"
+                            ))
+                        })?;
+                }
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(sq) => {
+                    let sq = sq.clone();
+                    let k = key.clone();
+                    py.detach(|| runtime.block_on(sq.repair_minter_sentinel(k.as_deref())))
+                        .map_err(|e| {
+                            PyRuntimeError::new_err(format!(
+                                "V145 minter sentinel resolution (#848): {e}"
+                            ))
+                        })?;
+                }
+            }
+        }
+
+        // v62: the boot emission of pending key-grant rows (`emit_dirty_with_local_signer`,
+        // `rewrap_own_epochs_to_member_devices`) is deleted: devices mint and sign key grants.
+
+        // v62: `Engine::settle_at_open` (the instant-form pass, the agent-route sweep) is deleted.
+
+        // v1.5.0 Phase H — wire Engine.local_signer → backend's
+        // Merkle-hook signer. The Phase C audit-service hook reads
+        // this on every committed entry; without it `record_entry`
+        // skips the Merkle append + STH publish as a no-op (matches
+        // CIRIS-RED / unconfigured-deployment shape). On the SQLite
+        // path, we also persist the SqliteAuditBackend on the Engine
+        // (instead of constructing fresh per call like v1.4.0's
+        // `audit_record_entry`), so the installed signer survives
+        // beyond one method call.
+        #[cfg(all(feature = "sqlite", feature = "cirisaudit"))]
+        let sqlite_audit: Option<Arc<crate::audit::sqlite::SqliteAuditBackend>> = match &backend {
+            BackendDispatch::Sqlite(sq) => {
+                let audit = Arc::new(crate::audit::sqlite::SqliteAuditBackend::new(
+                    sq.conn_handle(),
+                ));
+                if let Some(signer) = local_signer.as_ref() {
+                    audit.set_merkle_signer(Some(signer.clone()));
+                }
+                Some(audit)
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(_) => None,
+        };
+        #[cfg(all(feature = "cirisaudit", feature = "postgres"))]
+        if let BackendDispatch::Postgres(pg) = &backend {
+            if let Some(signer) = local_signer.as_ref() {
+                pg.set_merkle_signer(Some(signer.clone()));
+            }
+        }
+
+        // v62: the boot audit self-verification (`boot_audit_self_verify`) is deleted.
+
+        // v6.8.0 (#148) — resolve the operator cache-size knob:
+        // kwarg > env > mode-default. Start from any env config, then
+        // override with the explicit kwargs. The resolved CacheMode is
+        // folded onto a default ReplicationConfig and installed as the
+        // cell's initial replication_config so the auto-spawn-sweeper
+        // block below picks it up (Proxy/Cache → finite budget →
+        // sweeper spawns; Server → unbounded → idle).
+        let resolved_cache_mode: Option<crate::federation::CacheMode> = {
+            let mut mode = crate::federation::CacheMode::from_env();
+            if let Some(label) = cache_mode.as_deref() {
+                let base =
+                    crate::federation::CacheMode::mode_from_label(label).ok_or_else(|| {
+                        PyValueError::new_err(format!(
+                            "invalid cache_mode {label:?} (expected proxy|cache|server)"
+                        ))
+                    })?;
+                mode = Some(base);
+            }
+            if let Some(ttl) = cache_ttl_seconds {
+                if let Some(crate::federation::CacheMode::Proxy {
+                    max_cache_bytes, ..
+                }) = mode
+                {
+                    mode = Some(crate::federation::CacheMode::Proxy {
+                        max_cache_bytes,
+                        cache_ttl_seconds: ttl,
+                    });
+                }
+            }
+            if let Some(raw) = max_cache_bytes.as_deref() {
+                let bytes = crate::federation::parse_human_bytes(raw)
+                    .map_err(|e| PyValueError::new_err(format!("max_cache_bytes: {e}")))?;
+                // A byte cap with no explicit mode means "cache mode".
+                let m = mode.unwrap_or(crate::federation::CacheMode::Cache {
+                    max_cache_bytes: bytes,
+                });
+                mode = Some(m.with_budget_bytes(bytes));
+            }
+            mode
+        };
+        let initial_replication_config = match resolved_cache_mode {
+            Some(m) => m.apply_to(crate::federation::ReplicationConfig::default()),
+            None => crate::federation::ReplicationConfig::default(),
+        };
+
+        // v1.6.8 — install the canonical cell into the process
+        // singleton, then hand back a handle cloned from it. `slot`
+        // (the global lock) has been held since the top of `new`.
+        let cell = Arc::new(EngineCell {
+            backend,
+            runtime,
+            scrubber,
+            signer,
+            signer_key_id: signing_key_id.to_owned(),
+            local_signer,
+            #[cfg(all(feature = "sqlite", feature = "cirisaudit"))]
+            sqlite_audit,
+            config_fingerprint: fingerprint,
+            construction_pid: std::process::id(),
+            closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            consumers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
+            subscriptions: Arc::new(std::sync::Mutex::new(SubscriptionState::default())),
+            rust_engine: std::sync::OnceLock::new(),
+            // v3.4.0 (#123) — defaults: bootstrap-permissive trust gate,
+            // sweeper inactive (budget = u64::MAX). v6.8.0 (#148): the
+            // CacheMode-resolved config replaces the bare default when
+            // the operator opted in via kwarg/env. The PyO3 setters
+            // (`set_trust_threshold`, `set_storage_budget_bytes`,
+            // `set_eviction_decay_half_life_days`) reconfigure on the
+            // running cell; `sweeper` is recomputed in spawn_sweeper
+            // when budget transitions from infinite to finite.
+            replication_config: std::sync::RwLock::new(Arc::new(initial_replication_config)),
+            sweeper: std::sync::Mutex::new(None),
+            reack_sweeper: std::sync::Mutex::new(None),
+            disk_pressure: std::sync::Mutex::new(None),
+            disk_pressure_handle: std::sync::Mutex::new(None),
+        });
+        // v3.4.0 (#123) — auto-spawn sweeper on init when the operator
+        // opted in AND the installed config has a finite budget. The
+        // default config has budget = u64::MAX so this is a no-op
+        // unless the caller calls set_storage_budget_bytes immediately
+        // afterward. Either way the handle holds the spawn_sweeper
+        // affordance for later (PyO3 set_storage_budget_bytes
+        // re-spawns). Reads cell.replication_config under the RwLock.
+        if replication_sweeper_enabled {
+            let snapshot = cell
+                .replication_config
+                .read()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if snapshot.sweeper_active() {
+                // Build a temporary Engine view that shares the cell's
+                // backend + signer (the spawn_sweeper loop calls
+                // sweep_evictions_once on this Engine each tick).
+                let engine = shared_view(
+                    cell.engine_backend_dispatch(),
+                    cell.signer.clone(),
+                    cell.local_signer.clone(),
+                )?;
+                // Apply the snapshot config to the Engine — the
+                // sweeper loop reads cfg via Engine::sweep_evictions_once.
+                // We bypass with_replication_config (which connects)
+                // by manually attaching via a setter pattern. Add a
+                // helper on Engine for the cohabitation path.
+                let engine = engine.with_replication_config_shared(snapshot);
+                // Switch into the runtime context so tokio::spawn
+                // works inside the constructor's sync detach block.
+                let _enter = cell.runtime.enter();
+                // v62: `Engine::spawn_sweeper` is deleted: nothing is spawned.
+                let _ = engine;
+            }
+        }
+
+        // v62: the holding-claim re-ack loop (`spawn_reack_sweeper`) is deleted.
+
+        // v6.8.0 (#149) — disk-pressure monitor. Activates when the
+        // operator passed a `disk_pressure` dict OR set any
+        // CIRIS_PERSIST_DISK_* env var. Defaults-ON tiers + injectable
+        // statvfs source (production = StatvfsFreeBytes). A present dict
+        // (even empty) activates it; env-only also activates it.
+        let any_disk_env = std::env::var("CIRIS_PERSIST_DISK_WARN_BYTES").is_ok()
+            || std::env::var("CIRIS_PERSIST_DISK_CRIT_BYTES").is_ok()
+            || std::env::var("CIRIS_PERSIST_DISK_STOP_BYTES").is_ok()
+            || std::env::var("CIRIS_PERSIST_DISK_HOST_AT_RISK_BYTES").is_ok()
+            || std::env::var("CIRIS_PERSIST_DISK_POLL_INTERVAL").is_ok();
+        if disk_pressure.is_some() || any_disk_env {
+            let dp_cfg = build_disk_pressure_config(py, disk_pressure.as_ref())?;
+            let monitor = Arc::new(crate::federation::DiskPressureMonitor::new(dp_cfg));
+            // Prime the snapshot once synchronously (so an immediate
+            // disk_pressure_state() call reflects reality, not Normal).
+            monitor.poll_once();
+            // Spawn the background poll loop so the cached snapshot stays
+            // fresh at poll_interval and the enforcement paths read the
+            // latest tier without a per-call statvfs. Enter the runtime
+            // context so tokio::spawn works inside the sync constructor.
+            let handle = {
+                let _enter = cell.runtime.enter();
+                monitor.clone().spawn_poll_loop()
+            };
+            *cell.disk_pressure.lock().unwrap_or_else(|p| p.into_inner()) = Some(monitor);
+            *cell
+                .disk_pressure_handle
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(handle);
+        }
+
+        let handle = PyEngine::from_cell(&cell);
+        *slot = Some(cell);
+        Ok(handle)
     }
 
     /// v1.6.8 (CIRISPersist#77) — deterministic teardown door.
@@ -3948,8 +4696,155 @@ impl PyEngine {
         body: &Bound<'py, PyBytes>,
         pre_verified: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
-        // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: receive_and_persist re-sourced on ask::*")
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let bytes = body.as_bytes().to_vec();
+            let scrubber = self.scrubber.clone();
+            let signer_key_id = self.signer_key_id.clone();
+            // v3.6.8 (CIRISPersist#138) — local-signer fast-path. The
+            // ingest pipeline signs every received envelope with the
+            // engine's identity (`self.signer_key_id`); when that
+            // matches the local alias, the in-memory adapter cuts
+            // sign overhead from ~80ms (dbus) to ~14µs.
+            let signer = self.select_signer(&signer_key_id);
+            let runtime = self.runtime.clone();
+            let verify_mode = if pre_verified {
+                crate::ingest::VerifyMode::TrustPreVerified
+            } else {
+                crate::ingest::VerifyMode::Full
+            };
+
+            let summary = py.detach(|| match &self.backend {
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(pg) => {
+                    let backend = pg.clone();
+                    runtime.block_on(async move {
+                        let pipeline = IngestPipeline {
+                            backend: &*backend,
+                            canonicalizer: &PythonJsonDumpsCanonicalizer,
+                            scrubber: &*scrubber,
+                            signer: &*signer,
+                            signer_key_id: &signer_key_id,
+                        };
+                        pipeline.receive_and_persist_with(&bytes, verify_mode).await
+                    })
+                }
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(sq) => {
+                    let backend = sq.clone();
+                    runtime.block_on(async move {
+                        let pipeline = IngestPipeline {
+                            backend: &*backend,
+                            canonicalizer: &PythonJsonDumpsCanonicalizer,
+                            scrubber: &*scrubber,
+                            signer: &*signer,
+                            signer_key_id: &signer_key_id,
+                        };
+                        pipeline.receive_and_persist_with(&bytes, verify_mode).await
+                    })
+                }
+            });
+
+            match summary {
+                Ok(s) => {
+                    let dict = PyDict::new(py);
+                    dict.set_item("envelopes_processed", s.envelopes_processed)?;
+                    dict.set_item("trace_events_inserted", s.trace_events_inserted)?;
+                    dict.set_item("trace_events_conflicted", s.trace_events_conflicted)?;
+                    dict.set_item("trace_llm_calls_inserted", s.trace_llm_calls_inserted)?;
+                    dict.set_item("scrubbed_fields", s.scrubbed_fields)?;
+                    dict.set_item("signatures_verified", s.signatures_verified)?;
+
+                    // v21.2.0 (CIRISPersist#509 FLOOR) — chokepoint (a):
+                    // after every ingest batch, run the idempotent
+                    // promote-on-consent sweep (warn-not-fail; the batch
+                    // already landed durably above — see
+                    // `Engine::promote_consented_backlog`'s doc for the
+                    // "never fail on a sweep hiccup" rationale, which
+                    // applies here identically). A signerless ingest node
+                    // (no `local_signer` configured — e.g. a pure relay)
+                    // cannot hybrid-sign a promotion, so skip
+                    // silently-with-debug-log rather than construct an
+                    // Engine that can only fail on the very first covered
+                    // row: honest and correct, not a missing feature.
+                    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+                    match self.local_signer.clone() {
+                        None => {
+                            tracing::debug!(
+                                "receive_and_persist: no local_signer configured — skipping \
+                                 the #509 consent-sweep chokepoint (a)"
+                            );
+                        }
+                        Some(local_signer) => {
+                            let backend = self.backend.clone();
+                            let signer = self.signer.clone();
+                            let runtime = self.runtime.clone();
+                            py.detach(move || {
+                                let backend = match &backend {
+                                    #[cfg(feature = "postgres")]
+                                    BackendDispatch::Postgres(b) => {
+                                        crate::engine::BackendDispatch::Postgres(b.clone())
+                                    }
+                                    #[cfg(feature = "sqlite")]
+                                    BackendDispatch::Sqlite(b) => {
+                                        crate::engine::BackendDispatch::Sqlite(b.clone())
+                                    }
+                                };
+                                // LF-fix2 (P4) — a best-effort chokepoint:
+                                // a `node_key_conflict` is logged like its
+                                // other failures (every door of the same
+                                // engine refuses on it typed).
+                                let engine = match crate::Engine::try_from_shared_with_local(
+                                    backend,
+                                    signer,
+                                    Some(local_signer),
+                                ) {
+                                    Ok(engine) => engine,
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            error = %e,
+                                            "receive_and_persist: consent-sweep chokepoint (a) \
+                                             skipped: no engine view"
+                                        );
+                                        return;
+                                    }
+                                };
+                                runtime.block_on(async move {
+                                    if let Err(e) = engine.promote_consented_backlog().await {
+                                        tracing::warn!(
+                                            error = %e,
+                                            "receive_and_persist: consent-sweep chokepoint (a) \
+                                             failed; backlog self-heals at the next chokepoint"
+                                        );
+                                    }
+                                });
+                            });
+                        }
+                    }
+                    Ok(dict)
+                }
+                // THREAT_MODEL.md AV-15: sanitize at the FFI boundary.
+                // Verbose `Display` form (which may include
+                // attacker-supplied content) goes to tracing logs; the
+                // Python exception carries only the stable kind token
+                // (and, when present, a structured `detail` string —
+                // closed-set field names / typed integers / version
+                // stamps; never raw user-payload bytes).
+                // The lens HTTP layer maps token → status code.
+                //
+                // v0.4.6 (CIRISPersist#22) — When `IngestError::detail()`
+                // is `Some`, the Python exception's `args` is the 2-tuple
+                // `(kind, detail)` so callers can extract the field name
+                // (e.g. `"attempt_index"`) without source-diving the
+                // persist crate. When `None`, `args` stays as `(kind,)` —
+                // backward-compatible with the v0.4.5 single-string shape.
+                // Lens consumers read:
+                //
+                //   kind = e.args[0]
+                //   detail = e.args[1] if len(e.args) > 1 else None
+                Err(e) => Err(ingest_err_to_py(e, "receive_and_persist")),
+            }
+        })
     }
 
     // ── v0.2.0 — FederationDirectory surface ───────────────────────
@@ -3972,8 +4867,13 @@ impl PyEngine {
     /// (`pubkey_ml_dsa_65_base64`, `scrub_signature_pqc`) must be present:
     /// v62.0.0 deleted the cold-path attach. `algorithm` MUST be `"hybrid"`.
     fn put_public_key(&self, py: Python<'_>, signed_key_record_json: &str) -> PyResult<()> {
-        // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: put_public_key re-sourced on ask::*")
+        // v62: retired (the JSON key-record door; a key record is a statement); replacement: `Engine.put_edition2_statement`
+        self.ensure_usable()?;
+        Err(federation_err_to_py(
+            crate::federation::Error::Unsupported {
+                method: "put_public_key",
+            },
+        ))
     }
 
     /// v8.8.0 (CIRISPersist#234, CEG 1.0-RC28/RC29 §5.6.8.15) — the
@@ -4008,8 +4908,13 @@ impl PyEngine {
         py: Python<'_>,
         signed_key_record_json: &str,
     ) -> PyResult<()> {
-        // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: register_federation_key re-sourced on ask::*")
+        // v62: retired (the JSON key-record door; a key record is a statement); replacement: `Engine.put_edition2_statement`
+        self.ensure_usable()?;
+        Err(federation_err_to_py(
+            crate::federation::Error::Unsupported {
+                method: "register_federation_key",
+            },
+        ))
     }
 
     /// v13.0.0 (CIRISPersist#371) — **upgrade-aware replicated Key-plane
@@ -15839,8 +16744,15 @@ impl PyEngine {
     /// hash-chain integrity (AV-49) + sequence monotonicity + signature.
     #[cfg(feature = "cirisaudit")]
     fn audit_record_entry(&self, py: Python<'_>, entry_json: &str) -> PyResult<()> {
-        // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: audit_record_entry re-sourced on ask::*")
+        // v62: retired (the audit chain service is deleted: the `AuditService` trait keeps no
+        // `record_entry` / `verify_chain`); replacement: none
+        self.ensure_usable()?;
+        let _ = py;
+        Err(federation_err_to_py(
+            crate::federation::Error::Unsupported {
+                method: "audit_record_entry",
+            },
+        ))
     }
 
     /// v0.8.1 — List audit entries scoped to one tenant. Returns
@@ -15909,8 +16821,15 @@ impl PyEngine {
         from_sequence: i64,
         to_sequence: Option<i64>,
     ) -> PyResult<String> {
-        // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: audit_verify_chain re-sourced on ask::*")
+        // v62: retired (the audit chain service is deleted: the `AuditService` trait keeps no
+        // `record_entry` / `verify_chain`); replacement: none
+        self.ensure_usable()?;
+        let _ = py;
+        Err(federation_err_to_py(
+            crate::federation::Error::Unsupported {
+                method: "audit_verify_chain",
+            },
+        ))
     }
 
     /// v2.0.5 — verify ALL tenants' audit chains in one call.
@@ -15920,8 +16839,15 @@ impl PyEngine {
     ///   "all_ok": bool, "breaks": [...]}`
     #[cfg(feature = "cirisaudit")]
     fn audit_verify_all_chains(&self, py: Python<'_>) -> PyResult<String> {
-        // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: audit_verify_all_chains re-sourced on ask::*")
+        // v62: retired (the audit chain service is deleted: the `AuditService` trait keeps no
+        // `record_entry` / `verify_chain`); replacement: none
+        self.ensure_usable()?;
+        let _ = py;
+        Err(federation_err_to_py(
+            crate::federation::Error::Unsupported {
+                method: "audit_verify_all_chains",
+            },
+        ))
     }
 
     // ── v2.7.0 (CIRISPersist#104) — Epistemic Commons aggregate queries ─

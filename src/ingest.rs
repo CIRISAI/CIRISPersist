@@ -572,8 +572,668 @@ where
     /// method and [`VerifyMode`] for the CIRISPersist#91 safety
     /// contract.
     pub async fn receive_and_persist(&self, bytes: &[u8]) -> Result<BatchSummary, IngestError> {
-        // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: receive_and_persist re-sourced on ask::*")
+        self.receive_and_persist_with(bytes, VerifyMode::Full).await
+    }
+
+    /// v2.0 (CIRISPersist#91) — [`receive_and_persist`](Self::receive_and_persist)
+    /// with an explicit [`VerifyMode`].
+    ///
+    /// `VerifyMode::Full` is byte-identical to `receive_and_persist`.
+    /// `VerifyMode::TrustPreVerified` skips **only** step 2 (the
+    /// per-`CompleteTrace` signature verification + its federation-
+    /// directory `lookup_public_key`); every other step — schema
+    /// parse, pre-scrub hashing, scrub, scrub-envelope signing,
+    /// decompose, insert, and the ordering between them — is
+    /// unchanged.
+    ///
+    /// # Safety
+    ///
+    /// `VerifyMode::TrustPreVerified` is opt-in and legitimate **only**
+    /// for a relay holding an Edge `verify_outcome` for the batch
+    /// (CIRISLensCore#10 / AV-9). The decision lives at the call site;
+    /// the lens direct-ingest path MUST NOT use it. See [`VerifyMode`].
+    ///
+    /// # Honest row state under skip-verify
+    ///
+    /// In `TrustPreVerified` mode persist does **not** run
+    /// `verify_trace` itself, so the persisted rows carry
+    /// [`verification_source = Edge`](crate::store::VerificationSource::Edge)
+    /// — honestly recording that an upstream Edge verifier, not
+    /// persist, established authenticity. `signature_verified` stays
+    /// `true`: the trace IS authentic (Edge attested it). A consumer
+    /// that needs persist-attested verification specifically filters
+    /// `verification_source = 'persist'`. `BatchSummary::signatures_verified`
+    /// is `0` — persist itself verified zero signatures.
+    pub async fn receive_and_persist_with(
+        &self,
+        bytes: &[u8],
+        verify_mode: VerifyMode,
+    ) -> Result<BatchSummary, IngestError> {
+        // 1. Schema parse — typed envelope. Schema-version gate fires
+        //    here.
+        // v33.0.0 (#705) — no longer `mut`: the scrub works on a copy now, so
+        // nothing mutates the envelope that becomes the stored record. The
+        // compiler noticing this is the change being real.
+        // v62.0.0 (wave P7) — a statement-carrying event's `trace_blob` (the
+        // trace's exact bytes, base64) is decoded and parsed into its `trace`;
+        // `carried[i]` keeps the statement and the bytes as received.
+        //    A SEALED row-form event (a `self` / `family` trace, its blob an
+        //    at-rest envelope) carries no readable trace: it is taken out of
+        //    the typed batch, its row half checked here, and admitted with the
+        //    others in step 2 (its projection waits for this node's DEK).
+        let ExpandedBatch {
+            rewritten,
+            carried,
+            sealed,
+            sealed_only,
+        } = expand_trace_blobs(bytes)?.unwrap_or_default();
+        for (statement, blob) in &sealed {
+            check_trace_row_shape(statement, blob)?;
+        }
+        if sealed_only {
+            let mut signatures_verified = 0usize;
+            for (statement, blob) in &sealed {
+                admit_trace_statement(self.backend, None, statement, blob).await?;
+                signatures_verified += 1;
+            }
+            return Ok(BatchSummary {
+                envelopes_processed: sealed.len(),
+                signatures_verified,
+                ..BatchSummary::default()
+            });
+        }
+        let env = BatchEnvelope::from_json(rewritten.as_deref().unwrap_or(bytes))?;
+
+        // 2. Verify each CompleteTrace signature. Mission constraint
+        //    (MISSION.md §3 anti-pattern #2): verify before any
+        //    mutation; verification is over the agent-shipped bytes.
+        //
+        //    CIRISPersist#91: in `VerifyMode::TrustPreVerified` the
+        //    caller (a relay) attests the batch arrived already
+        //    Edge-verified, so persist skips this step entirely —
+        //    no per-trace `lookup_public_key`. `signatures_verified`
+        //    stays 0 because *persist* verified nothing; the
+        //    persisted rows are flagged accordingly (see step 6).
+        let mut signatures_verified = 0usize;
+        // v62.0.0 (wave P7; CC 3.1.5; the rulings "a replicating trace is a
+        // forward-form row" and "the manifest form is the only form") — a
+        // trace carrying its `trace:complete:v1` statement arrives as the
+        // statement plus the trace BLOB's exact bytes (`trace_blob`), already
+        // expanded into the typed envelope above. It is admitted by the
+        // edition-2 statement door in EITHER mode (the door verifies whoever
+        // relayed it) and counts as a verified signature. A trace without one
+        // is the earlier form: verified (VerifyMode::Full) behind the
+        // earlier-form switch, or, under `TrustPreVerified`, kept LOCAL and
+        // never served (`refuse_unsigned_trace_crossing`).
+        //
+        // Every pure check (each statement's content binding, each
+        // earlier-form verify) runs over the whole batch BEFORE the first
+        // statement is offered to the door, which writes the row: a batch with
+        // a malformed event writes nothing. A door refusal of a later
+        // statement leaves the earlier rows admitted (each is a valid row on
+        // its own; a replay finds them held).
+        for (i, event) in env.events.iter().enumerate() {
+            let BatchEvent::CompleteTrace { trace, .. } = event;
+            match carried.get(i).and_then(Option::as_ref) {
+                Some((statement, blob)) => {
+                    check_trace_statement_binding(statement, trace, blob)?;
+                    // v62.0.0 (P7-fix8) — a trace that cannot DECOMPOSE (an
+                    // `attempt_index` past `MAX_ATTEMPT_INDEX`, AV-17; a
+                    // missing field) is refused here, under its schema token,
+                    // with the batch's other pure checks: before any blob is
+                    // stored or row written. The row's own write would refuse
+                    // it at the projection (`trace_projection_of`), but only
+                    // after the blob plane had kept its bytes.
+                    crate::store::decompose(trace).map_err(|e| match e {
+                        crate::store::Error::Schema(s) => IngestError::Schema(s),
+                        other => IngestError::Store(other),
+                    })?;
+                }
+                None => {
+                    // v62.0.0 (F0-cp5b) — a statement-less trace is the
+                    // earlier form: refused by name under `Full`. Under
+                    // `TrustPreVerified` it is kept LOCAL and never served
+                    // (`refuse_unsigned_trace_crossing`; I3482).
+                    if verify_mode == VerifyMode::Full {
+                        refuse_earlier_form_trace()?;
+                        signatures_verified += 1;
+                    }
+                }
+            }
+        }
+        for (statement, blob) in &sealed {
+            admit_trace_statement(self.backend, None, statement, blob).await?;
+            signatures_verified += 1;
+        }
+        let mut statement_signers: Vec<Option<String>> = vec![None; env.events.len()];
+        for (i, event) in env.events.iter().enumerate() {
+            let BatchEvent::CompleteTrace { trace, .. } = event;
+            if let Some((statement, blob)) = carried.get(i).and_then(Option::as_ref) {
+                let (iss, _held) =
+                    admit_trace_statement(self.backend, Some(trace), statement, blob).await?;
+                statement_signers[i] = Some(iss);
+                signatures_verified += 1;
+            }
+        }
+        let env = with_statement_signers(env, &statement_signers);
+
+        // 2b. v54.1.0 — refusals on a NAMED ground, before any write.
+        //     (CIRISPersist#1046) a trace a steward purge tombstoned is never
+        //     re-admitted — the tombstone outlives the rows it removed.
+        //     (CIRISPersist#1040, CIRISConstitution#166) a node holding the
+        //     `canonical` role is the federation corpus: a trace whose signed
+        //     `run_kind` is `mock` attests nothing and is refused there. Every
+        //     other node (an agent's own store, a QA node) keeps it.
+        self.refuse_named_traces(&env).await?;
+
+        // 3. Capture pre-scrub canonical bytes for every component.
+        //    FSD §3.3 step 3.5: original_content_hash is sha256 of
+        //    canonical(component.data_pre_scrub) — must be computed
+        //    BEFORE scrub mutates `data`. One Vec<u8>-per-component
+        //    held briefly; dropped after step 3.5.
+        let pre_scrub_hashes = self.compute_pre_scrub_hashes(&env)?;
+
+        // 4. Scrub — ON A COPY, for the PUBLISHABLE artifact only.
+        //
+        // v33.0.0 (CIRISPersist#705, CIRISServer#418) — **the node's own record
+        // is never redacted.** Scrubbing is an EGRESS act, which persist's own
+        // doctrine already said (`scrub/mod.rs`: "at the sender's egress") while
+        // the code did it at rest. `receive_and_persist` is how an agent
+        // captures ITS OWN traces, so scrubbing `env` in place destroyed the
+        // original — Server wired a real scrubber, watched self-scoped content
+        // change under it, and reverted.
+        //
+        // What actually leaves this node is the ATTESTATION. `trace_events` is a
+        // LOCAL projection (`replication_policy::Projection::TraceEvents` —
+        // "trace_events from a trace:complete:v1 attestation"), derived on a
+        // receiver from an admitted attestation and never replicated itself.
+        // The attestation embeds the whole trace, and it is the wire object.
+        //
+        // So the split is exactly the privacy boundary:
+        //   * `env`          — untouched, becomes the stored rows. The record.
+        //   * `scrubbed_env` — the copy the attestation is minted from. Derived,
+        //                      transient, and the only thing that ships.
+        //
+        // The scrubbed copy is not retained separately; it lives inside the
+        // attestation envelope and nowhere else.
+        let mut scrubbed_env = env.clone();
+        let scrub_outcome = self.scrubber.scrub_batch(&mut scrubbed_env)?;
+        let scrubbed_fields = scrub_outcome.fields_modified;
+
+        // 4a. v32.0.0 (#690) — REFUSE a full_traces batch that did not get a
+        //     named-entity pass. The envelope now carries the treatment, and a
+        //     carried fact nobody enforces is the #685 shape: stored,
+        //     verifiable, unconsulted.
+        //
+        //     Checked against the level the scrubber says it TREATED the content
+        //     at, not the incoming label, so a node that downgrades to
+        //     `detailed` and relabels passes honestly while one that keeps the
+        //     `full_traces` label without the pass does not.
+        // v33.0.0 (#705) — this gates PUBLICATION, not storage. Refusing to
+        // store a node's own record was always the wrong lever; refusing to mint
+        // a publishable artifact from untreated content is the right one.
+        if scrub_outcome.applied_trace_level == TraceLevel::FullTraces.as_str()
+            && !scrub_outcome.ner_ran
+        {
+            return Err(IngestError::ScrubTreatmentMismatch {
+                treated_as: scrub_outcome.applied_trace_level.clone(),
+                ner_ran: scrub_outcome.ner_ran,
+                model_digest: scrub_outcome.scrubber_model_digest.clone(),
+            });
+        }
+
+        // 5. Step 3.5 — sign per-component scrub envelope. UNCONDITIONAL
+        //    (FSD §3.3 step 3.5; §3.4 robustness primitive #7).
+        //    Same key signs every component on every trace level.
+        let envelopes = self
+            .sign_scrub_envelopes(&env, &pre_scrub_hashes, &scrub_outcome)
+            .await?;
+
+        // 6. Decompose each CompleteTrace into row-shaped writes.
+        //    Envelope columns get attached to each row by index.
+        let mut events_to_insert = Vec::new();
+        let mut llm_calls_to_insert = Vec::new();
+        // v18.0.0 (#473) — one envelope-native attestation mint per trace.
+        let mut trace_attestation_inputs: Vec<crate::federation::types::LocalAttestationInput> =
+            Vec::new();
+        let mut env_idx = 0usize;
+        // v4.0 (FSD §4.6) — write-path cohort_scope gate: resolved
+        // writer admission, keyed on the signer (`scrub_key_id`). Built
+        // lazily on the first family/community row so all-self / all-broad
+        // / all-federation batches pay no admission reads. Same signer
+        // signs every component of a batch in this pipeline, so the cache
+        // is hit for every row after the first family/community one.
+        let mut writer_admission_cache: Option<(String, crate::scope::CallerAdmission)> = None;
+        for (i, event) in env.events.iter().enumerate() {
+            match event {
+                BatchEvent::CompleteTrace { trace, .. } => {
+                    // v62.0.0 (wave P7) — a trace that arrived as its row: its
+                    // `trace_events` were projected in the row's own write
+                    // (`project_trace_row_from_held_blob`), never twice.
+                    if matches!(statement_signers.get(i), Some(Some(_))) {
+                        env_idx += trace.components.len();
+                        continue;
+                    }
+                    // v0.4.6 (CIRISPersist#22) — typed Schema/Store
+                    // split. `decompose` returns `store::Error`, which
+                    // can be `Schema(SchemaError)` for missing/wrong
+                    // fields — those are deterministic 4xx (lens 422),
+                    // NOT Store (lens 503 + Retry-After). Pre-fix the
+                    // blanket `map_err(IngestError::Store)` sent
+                    // schema rejects through the 503 path, triggering
+                    // hot agent retry loops on deterministic schema
+                    // mismatches. Preserve the variant.
+                    //
+                    // The two `insert_*_batch` callsites below
+                    // (lines ~265 / ~270) legitimately return
+                    // `StoreError` from the backend write itself, so
+                    // they correctly stay on the Store arm.
+                    let mut d = crate::store::decompose(trace).map_err(|e| match e {
+                        crate::store::Error::Schema(s) => IngestError::Schema(s),
+                        other => IngestError::Store(other),
+                    })?;
+                    for row in &mut d.events {
+                        let env_for_row = &envelopes[env_idx];
+                        row.original_content_hash = Some(env_for_row.original_content_hash.clone());
+                        row.scrub_signature = Some(env_for_row.scrub_signature.clone());
+                        row.scrub_key_id = Some(env_for_row.scrub_key_id.clone());
+                        row.scrub_timestamp = Some(env_for_row.scrub_timestamp);
+                        // v32.0.0 (#690) — the treatment claims travel onto the
+                        // row because they are INSIDE `scrub_signature`'s
+                        // preimage. Persisting the signature without them
+                        // yields a signature that verified once, at signing
+                        // time, and can never be checked again.
+                        row.scrub_ner_ran = Some(env_for_row.ner_ran);
+                        row.scrub_applied_trace_level = Some(env_for_row.trace_level.clone());
+                        row.scrub_model_digest = env_for_row.scrubber_model_digest.clone();
+                        // CIRISPersist#91 — record WHO established
+                        // authenticity. `signature_verified` keeps its
+                        // plain meaning ("the signature is valid") and
+                        // stays `true` for both modes — the trace IS
+                        // authentic either way. `verification_source`
+                        // records the attestor: `Full` mode = persist
+                        // ran `verify_trace`; `TrustPreVerified` =
+                        // delegated upstream to an Edge verifier (the
+                        // relay carried the `verify_outcome`).
+                        row.verification_source = match verify_mode {
+                            VerifyMode::Full => crate::store::VerificationSource::Persist,
+                            VerifyMode::TrustPreVerified => crate::store::VerificationSource::Edge,
+                        };
+
+                        // v4.0 (CIRISPersist#160, FSD §4.4 / §12.0 item 1)
+                        // — self-target resolution. `decompose` copied
+                        // the producer-declared (cohort_scope, target)
+                        // from the verified CompleteTrace onto every row.
+                        // For a `self`-scoped row the target is the OWNER
+                        // IDENTITY, which the substrate MUST resolve from
+                        // the verified signer (the scrub_key_id — the
+                        // Ed25519-verified deployment key) and stamp
+                        // itself; a caller-supplied self-target is NEVER
+                        // trusted (the §4.6 write-gate lands in Commit F).
+                        //
+                        // Ordering: this runs in the decompose stage,
+                        // strictly AFTER the step-2 verify gate
+                        // (MISSION §4 verify-before-persist) and BEFORE
+                        // the step-5 insert — no mutation is admitted
+                        // until authenticity passed. Singleton-identity
+                        // fallback (FSD §4.4): an occurrence key not yet
+                        // bound as an IdentityOccurrence IS its own
+                        // identity, so we stamp the signer key itself.
+                        if row.cohort_scope == crate::federation::types::cohort_scope::SELF {
+                            let signer = env_for_row.scrub_key_id.as_str();
+                            let resolved = self
+                                .backend
+                                .resolve_identity_for_occurrence(signer)
+                                .await
+                                .map_err(IngestError::Store)?
+                                .unwrap_or_else(|| signer.to_owned());
+                            row.cohort_target_id = Some(resolved);
+                        }
+
+                        // v4.0 (CIRISPersist#160 comment 4, FSD §4.6) —
+                        // AV-45 write-path cohort_scope admission gate.
+                        // A writer claiming (cohort_scope, target) must be
+                        // a MEMBER of the target it names. Symmetric to the
+                        // §4.3 read-gate; same `CallerAdmission`, opposite
+                        // direction.
+                        //
+                        // Ordering (load-bearing, MISSION §4): this runs
+                        // strictly AFTER the step-2 verify gate and AFTER
+                        // D2's self-target resolution, and BEFORE the
+                        // step-5 insert. A refusal returns `Err` here, so
+                        // `events_to_insert` is dropped without ever
+                        // reaching `insert_trace_events_batch` — ZERO rows
+                        // persist for the whole batch (mirrors the
+                        // signature-mismatch zero-writes discipline).
+                        //
+                        // `self` + the broad belonging-tiers are no-op
+                        // passes (the gate needs no membership set for
+                        // them); only `family` / `community` consult the
+                        // writer's resolved admission. We build that
+                        // admission lazily — once per batch on first need
+                        // — from the verified signer (`scrub_key_id`), so
+                        // an all-`self`/all-broad/all-federation batch
+                        // (every current producer) pays no extra reads.
+                        let scope = row.cohort_scope.as_str();
+                        // v47.0.0 (CIRISPersist#897) — "needs a roster" is
+                        // the classifier's answer. The local
+                        // `FAMILY || COMMUNITY` spelling here let an
+                        // `affiliations` trace through with no membership
+                        // check at all.
+                        if let Some(plane) =
+                            crate::federation::types::cohort_scope::target_plane(scope)
+                        {
+                            let admission = self
+                                .writer_admission(
+                                    &mut writer_admission_cache,
+                                    env_for_row.scrub_key_id.as_str(),
+                                )
+                                .await?;
+                            if let Err(mut reason) = crate::federation::admission::DimensionAdmissionPolicy::check_write_cohort_scope(
+                                admission,
+                                scope,
+                                row.cohort_target_id.as_deref(),
+                            ) {
+                                // v47.0.0 (CIRISPersist#797) — the same
+                                // unresolved/terminal split as the
+                                // attestation put door, looked up only on the
+                                // refusal path so an admitted batch pays
+                                // nothing: a roster this node does not HOLD
+                                // is retryable, not "not a member".
+                                if let Some(target) = row.cohort_target_id.as_deref() {
+                                    use crate::federation::types::cohort_scope::TargetPlane;
+                                    let held = match plane {
+                                        TargetPlane::Family => crate::federation::FederationDirectory::lookup_family(self.backend, target).await.map(|f| f.is_some()),
+                                        TargetPlane::Room => crate::federation::FederationDirectory::lookup_community(self.backend, target).await.map(|c| c.is_some()),
+                                    }
+                                    .map_err(|e| IngestError::Store(StoreError::Backend(format!("roster lookup: {e}"))))?;
+                                    if !held {
+                                        reason = crate::scope::ScopeRefusalReason::MembershipUnresolved;
+                                    }
+                                }
+                                // v62.0.0 (wave GC2; lead ruling on row 35, CC 2.7.3) —
+                                // "not a member" reads the roster (OTHER rows), so the
+                                // batch door no longer refuses on it. The trace's
+                                // edition-2 row (`trace:complete:v1`, through
+                                // `put_statement`) is its concluded form, and the fold
+                                // decides it there. Only the unresolved roster (a
+                                // retryable wait for a roster not held) stays here.
+                                if !matches!(
+                                    reason,
+                                    crate::scope::ScopeRefusalReason::MembershipUnresolved
+                                ) {
+                                    tracing::debug!(
+                                        write_path = "trace_ingest",
+                                        scope = %scope,
+                                        reason = %reason.kind(),
+                                        target = ?row.cohort_target_id,
+                                        "ciris-persist: write-scope membership is the fold's (row 35)"
+                                    );
+                                    env_idx += 1;
+                                    continue;
+                                }
+                                // §9.3 — Layer-1 write-side refusal counter.
+                                tracing::warn!(
+                                    metric = "persist_refused_write_scope_total",
+                                    write_path = "trace_ingest",
+                                    scope = %scope,
+                                    reason = %reason.kind(),
+                                    target = ?row.cohort_target_id,
+                                    "ciris-persist: write-path cohort_scope refused (AV-45)"
+                                );
+                                return Err(IngestError::ScopeRefused(reason));
+                            }
+                        }
+
+                        env_idx += 1;
+                    }
+                    // v18.0.0 (#473) — ENVELOPE-NATIVE: collect the trace's
+                    // attestation mint (its canonical CEG home).
+                    //
+                    // v33.0.0 (#705) — minted from the SCRUBBED copy, while the
+                    // rows above come from the original. This is the whole fix:
+                    // the attestation is what crosses to federation, so it
+                    // carries redacted content; `trace_events` is this node's
+                    // own record and keeps full fidelity.
+                    //
+                    // Indexed rather than zipped because the scrubber's
+                    // preservation gate guarantees `events[]` count and order
+                    // are unchanged — a scrubber altering either is refused
+                    // before this point, so index `i` is the same trace in both.
+                    let scrubbed_trace = match scrubbed_env.events.get(i) {
+                        Some(BatchEvent::CompleteTrace { trace: t, .. }) => t,
+                        _ => {
+                            return Err(IngestError::PipelineInvariant {
+                                kind: "scrub_envelope_shape_drift",
+                                detail: format!(
+                                    "scrubbed copy lost the CompleteTrace at index {i}; the \
+                                     preservation gate should have refused this scrubber"
+                                ),
+                            })
+                        }
+                    };
+                    // v62.0.0 (wave P7) — a trace that arrived with its
+                    // `trace:complete:v1` row has that row as its home
+                    // (admitted in step 2); nothing is minted for it.
+                    if !matches!(statement_signers.get(i), Some(Some(_))) {
+                        trace_attestation_inputs
+                            .push(self.build_trace_attestation_input(scrubbed_trace)?);
+                    }
+                    events_to_insert.extend(d.events);
+                    llm_calls_to_insert.extend(d.llm_calls);
+                }
+            }
+        }
+        debug_assert_eq!(env_idx, envelopes.len(), "envelope index drift");
+
+        // 4.9 (v18.0.0, #473) — mint the ENVELOPE-NATIVE trace attestations
+        //    FIRST: the attestation is the trace's canonical home; the
+        //    trace_events rows below are its projection. Deterministic ids +
+        //    the funnels' conflict-ignore make replays idempotent. A mint
+        //    failure (typically: attesting key not in this directory on a
+        //    relay ingest) SKIPS with a warning — the projection still
+        //    lands, and the mint self-heals on replay once the key exists.
+        let mut trace_attestations_minted = 0usize;
+        let mut trace_attestations_skipped = 0usize;
+        for input in trace_attestation_inputs {
+            let tid = input
+                .attestation_envelope
+                .extra
+                .get("trace_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?")
+                .to_owned();
+            match self.backend.attestation_insert_local(input).await {
+                Ok(_) => trace_attestations_minted += 1,
+                Err(e) => {
+                    // v31.0.0 (CIRISPersist#598) — LOG THE ERROR, NOT JUST ITS
+                    // KIND. This warn used to carry `reason = e.kind()` alone,
+                    // which for every admission refusal is the single token
+                    // `federation_invalid_argument` — the gate's own sentence,
+                    // the one that names the column and the issue, was
+                    // discarded here.
+                    //
+                    // That mattered: when #598 made the local door refuse
+                    // every durable mint, this skip-and-warn turned the entire
+                    // trace-attestation plane dark — `minted` went 1 → 0 on
+                    // every node — and the only operator-visible trace of it
+                    // was a kind token shared with a dozen unrelated causes.
+                    // The mint is the OWNER-DOCTRINE chokepoint (the
+                    // attestation IS the trace's canonical home; `trace_events`
+                    // is its projection), so a silent total failure here is the
+                    // most expensive thing this pipeline can do quietly.
+                    //
+                    // The skip POSTURE is unchanged and still right — the #473
+                    // reason (producer key not yet federated on a relay ingest)
+                    // is genuinely transient and self-heals on replay. What
+                    // changes is that a NON-transient refusal, which will never
+                    // self-heal, now says what it was.
+                    tracing::warn!(
+                        write_path = "trace_ingest",
+                        trace_id = %tid,
+                        reason = %e.kind(),
+                        error = %e,
+                        "ciris-persist: trace attestation mint skipped (#473)"
+                    );
+                    trace_attestations_skipped += 1;
+                }
+            }
+        }
+
+        // 5. Insert. Postgres ON CONFLICT DO NOTHING handles
+        //    idempotency at the dedup index (FSD §3.4 #4).
+        let event_report: InsertReport = self
+            .backend
+            .insert_trace_events_batch(&events_to_insert)
+            .await
+            .map_err(IngestError::Store)?;
+
+        let llm_inserted = self
+            .backend
+            .insert_trace_llm_calls_batch(&llm_calls_to_insert)
+            .await
+            .map_err(IngestError::Store)?;
+
+        // 6. v0.7.4 (CIRISPersist#19) — post-insert: run the extract
+        //    stage and batch-UPDATE the V009 `extracted_features`
+        //    column for every (trace_id, thought_id) pair we just
+        //    inserted. Feature-gated on `extract`; backends that
+        //    don't have V009 (memory, sqlite) silently no-op via the
+        //    Backend trait default impl. Failures here log + skip
+        //    the UPDATE rather than failing the whole ingest: the
+        //    canonical row already landed, and stale features are
+        //    less bad than dropping verified testimony on the floor.
+        //    (Pre-v0.7.4 production rows had this column NULL too,
+        //    so the consumer contract handles None gracefully.)
+        #[cfg(feature = "extract")]
+        if !env.events.is_empty() {
+            let mut updates: Vec<(String, String, crate::pipeline::extract::Features)> =
+                Vec::with_capacity(env.events.len());
+            for event in &env.events {
+                match event {
+                    BatchEvent::CompleteTrace { trace, .. } => {
+                        let declared = trace
+                            .deployment_profile
+                            .as_ref()
+                            .map(|p| crate::pipeline::extract::DeclaredCohortAxes {
+                                agent_role: Some(p.agent_role.clone()),
+                                agent_template: Some(p.agent_template.clone()),
+                                deployment_domain: Some(p.deployment_domain.clone()),
+                                deployment_type: Some(p.deployment_type.clone()),
+                                deployment_region: p.deployment_region.clone(),
+                                deployment_trust_mode: Some(p.deployment_trust_mode.clone()),
+                            })
+                            .unwrap_or_default();
+                        // Non-fatal: serialize never realistically fails
+                        // for a verified CompleteTrace, but if it does,
+                        // skip extract for THIS trace rather than failing
+                        // the whole batch (the row already landed).
+                        let trace_json = match serde_json::to_value(trace) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                tracing::warn!(error = %e, trace_id = %trace.trace_id,
+                                    "trace serialize for extract failed; skipping");
+                                continue;
+                            }
+                        };
+                        let features =
+                            crate::pipeline::extract::extract_features(&trace_json, declared);
+                        updates.push((trace.trace_id.clone(), trace.thought_id.clone(), features));
+                    }
+                }
+            }
+            // Non-fatal: log + continue on error. The trace_events row
+            // already landed; an extract miss leaves the column NULL,
+            // matching the pre-v0.7.4 production state.
+            if let Err(e) = self.backend.update_features_batch(&updates).await {
+                tracing::warn!(error = %e, count = updates.len(),
+                    "pipeline extract UPDATE failed; rows landed with extracted_features=NULL");
+            }
+        }
+
+        Ok(BatchSummary {
+            envelopes_processed: env.events.len(),
+            trace_events_inserted: event_report.inserted,
+            trace_attestations_minted,
+            trace_attestations_skipped,
+            trace_events_conflicted: event_report.conflicted,
+            trace_llm_calls_inserted: llm_inserted,
+            scrubbed_fields,
+            signatures_verified,
+        })
+    }
+
+    /// v54.1.0 (CIRISPersist#1040, #1046) — step 2b of
+    /// [`receive_and_persist_with`](Self::receive_and_persist_with): refuse a
+    /// tombstoned trace on every node, and a trace whose signed `run_kind` is
+    /// `mock` (CC 3.1.5, CIRISConstitution#166) on a node holding the
+    /// `canonical` role (its OWN verified role, re-derived from its own
+    /// directory; a node with no identity set is not the canonical).
+    /// `run_kind` is the trace's SIGNED member (verified in step 2 when it is
+    /// present).
+    async fn refuse_named_traces(&self, env: &BatchEnvelope) -> Result<(), IngestError> {
+        let refused =
+            |kind: &'static str, detail: String| IngestError::TraceRefused { kind, detail };
+        let mut canonical: Option<bool> = None;
+        for event in &env.events {
+            let BatchEvent::CompleteTrace { trace, .. } = event;
+            // v62.0.0 (wave GC2; CC rc21 ruling 8, CC 4.5.3) — a tombstone is a
+            // deletion duty while it STANDS: one an admitted reversal lifted
+            // declines nothing, and the re-offered trace is taken again
+            // (`takedown_tombstone::standing_tombstone`).
+            // v62: the purge plane (`takedown_tombstone`) is not on this tree: a
+            // node with no purge plane holds no standing tombstone (that function's
+            // own word for it), so nothing is declined here.
+            match Ok::<Option<String>, crate::federation::Error>(None) {
+                // v62.0.0 (P7-fix6; CC ruling (a): a trace is authored by its
+                // agent, CC 3.1.5 / signer_kind.tsv / key_roles R4) — the
+                // INTERIM person exemption (Codex round 4 on PR #1057: "a trace
+                // a PROVEN person signed is not purgeable") is DELETED (ruling
+                // 4): no person trace exists, the trace door refuses a non-agent
+                // signer (`trace_signer_not_agent`), and the exemption read the
+                // earlier-form `signature_key_id` only. A standing tombstone
+                // declines the trace.
+                Ok(Some(notice_id)) => {
+                    return Err(refused(
+                        crate::federation::steward_purge::token::TOMBSTONED,
+                        format!("trace_id={} notice_id={notice_id}", trace.trace_id),
+                    ));
+                }
+                Ok(None) => {}
+                Err(e) => return Err(IngestError::Store(StoreError::Backend(e.to_string()))),
+            }
+            // v56.0.0 (#1089) — the signed run_kind from either place it is
+            // signed (top level, or `deployment_profile.run_kind` at v2.8.0).
+            // v62.0.0 (P7-fix9; CIRISAgent#1370) — or ANY component's signed
+            // `data.run_kind`: one signed `mock` anywhere is a mock run (fail
+            // closed; a disagreement between places is not its own refusal).
+            if !trace.signs_mock_run() {
+                continue;
+            }
+            let is_canonical = match canonical {
+                Some(c) => c,
+                None => {
+                    let c = match self.backend.node_key_id() {
+                        Some(node) => crate::federation::is_canonical_effective(
+                            self.backend.as_dyn_directory(),
+                            &node,
+                        )
+                        .await
+                        .map_err(|e| IngestError::Store(StoreError::Backend(e.to_string())))?,
+                        None => false,
+                    };
+                    canonical = Some(c);
+                    c
+                }
+            };
+            if is_canonical {
+                return Err(refused(
+                    crate::federation::steward_purge::TRACE_RUN_KIND_MOCK,
+                    format!("trace_id={} run_kind=mock", trace.trace_id),
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Compute pre-scrub `original_content_hash` for every component
@@ -851,6 +1511,94 @@ where
 /// shared earlier-form refusals, [`crate::federation::edition2::door::refuse_earlier_form`]
 /// and [`crate::federation::edition2::projection::refuse_edition2_signer`]).
 pub const TRACE_PLANE: &str = "trace";
+
+/// v62.0.0 (wave P7; CC 2.6.1, 3.1.5; the rulings "a replicating trace is a
+/// forward-form row", "the manifest form is the only form", option A for
+/// sealed traces) — **admit a trace's `trace:complete:v1` row and keep its
+/// blob.**
+///
+/// 1. The row half of the binding ([`check_trace_row_shape`], pure); for a
+///    plaintext blob also the trace half ([`check_trace_row_members`]
+///    against `trace`).
+/// 2. The blob's bytes, exactly as received, go to the blob plane under
+///    their SHA-256 ([`Backend::store_trace_blob`]; a sealed envelope is
+///    stored verbatim at the sealed floor) BEFORE the row, so the row's own
+///    write can project from them.
+/// 3. **The edition-2 statement door** (`put_statement`, tier `federation`):
+///    Verify's reader (the key-of-issuer check), the key plane's liveness at
+///    the row's own `asserted_at`, every attestation gate, and the trace
+///    projection ([`project_trace_row_from_held_blob`]: the row's
+///    `trace_events` in its own write; a sealed blob this node cannot open
+///    holds the row `trace_dek_not_held`).
+///
+/// Returns `(iss, held)`: `held` when the door kept the row concluding
+/// nothing (G0's `Pending`).
+///
+/// # Errors
+/// [`TRACE_STATEMENT_INVALID`], [`TRACE_STATEMENT_CONTENT_MISMATCH`],
+/// [`TRACE_BLOB_SEAL_MISMATCH`], the door's refusals ([`trace_refusal`]); a
+/// blob-plane failure as [`IngestError::Store`].
+pub(crate) async fn admit_trace_statement<B>(
+    backend: &B,
+    trace: Option<&CompleteTrace>,
+    statement: &[u8],
+    blob: &[u8],
+) -> Result<(String, bool), IngestError>
+where
+    B: Backend + crate::federation::FederationDirectory + ?Sized,
+{
+    use crate::federation::edition2::ingest::{put_statement, StatementOutcome, INGEST_TIER};
+    use ciris_verify_core::cde::Value;
+    let (iss, payload) = check_trace_row_shape(statement, blob)?;
+    if let Some(t) = trace {
+        check_trace_row_members(&payload, t)?;
+    }
+    // v62.0.0 (P7-fix6) — the signer kind, BEFORE the blob is stored: a row
+    // the door will refuse `trace_signer_not_agent` leaves no blob behind.
+    // Read from the signer's live `key:record` at the row's own instant; a
+    // signer not live there is the door's to name (retryable), so it passes
+    // here.
+    // v62: the key-liveness read this used is deleted; the signer's own
+    // verified key record is read through `ask::admit::identity_types_of`
+    // (none held, or records that disagree: the door's to name).
+    if let Some(types) = crate::ask::admit::identity_types_of(backend, &iss)
+        .await
+        .map_err(trace_refusal)?
+    {
+        check_trace_signer_kind(Some(TRACE_COMPLETE_DIMENSION), &iss, &types.join(","))
+            .map_err(trace_refusal)?;
+    }
+    let text = |member: &str| payload.get_text(member).and_then(Value::as_text);
+    let cohort_scope = text("cohort_scope").unwrap_or("federation").to_owned();
+    // The group the blob row names: the family, the room, or for a `self`
+    // trace its owner, the agent's identity (`iss`).
+    let group = text("family_id")
+        .or_else(|| text("community_id"))
+        .map(str::to_owned)
+        .or_else(|| (cohort_scope == "self").then(|| iss.clone()));
+    let digest: [u8; 32] = Sha256::digest(blob).into();
+    backend
+        .store_trace_blob(
+            &digest,
+            blob.to_vec(),
+            &cohort_scope,
+            group.as_deref(),
+            &iss,
+        )
+        .await
+        .map_err(IngestError::Store)?;
+    let outcome = Box::pin(put_statement(backend, statement, None, INGEST_TIER))
+        .await
+        .map_err(trace_refusal)?;
+    match outcome {
+        StatementOutcome::Row { .. } | StatementOutcome::Voice { .. } => Ok((iss, false)),
+        StatementOutcome::Pending { .. } => Ok((iss, true)),
+        StatementOutcome::KeyPlane { .. } => Err(trace_statement_refused(
+            TRACE_STATEMENT_INVALID,
+            "the statement was admitted as a key-plane statement, not a trace row".to_owned(),
+        )),
+    }
+}
 
 /// A federation refusal at the trace door as the ingest error it surfaces
 /// as. A named refusal ([`crate::federation::Error::MalformedRow`]) keeps its

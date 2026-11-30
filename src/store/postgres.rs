@@ -5975,7 +5975,9 @@ impl Backend for PostgresBackend {
         agent_id_hash: &str,
     ) -> Result<super::types::ErasureSummary, Error> {
         // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: delete_traces_for_agent_id_hash re-sourced on ask::*")
+        Err(super::Error::Backend(
+            "delete_traces_for_agent_id_hash: not re-sourced in v62 (unsupported)".to_owned(),
+        ))
     }
 
     async fn fetch_trace_events_page(
@@ -16571,7 +16573,9 @@ impl crate::federation::BlobStorage for PostgresBackend {
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<crate::federation::EvictActorReport, crate::federation::BlobError> {
         // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: evict_actor re-sourced on ask::*")
+        Err(crate::federation::BlobError::Backend(
+            "evict_actor: not re-sourced in v62 (unsupported)".to_owned(),
+        ))
     }
 }
 

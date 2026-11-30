@@ -1736,7 +1736,9 @@ where
     F: FederationDirectory + ?Sized,
 {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: record_mesh_config_row re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "record_mesh_config_row",
+    })
 }
 
 // ─────────────────────────────────────────────────────────────────────────

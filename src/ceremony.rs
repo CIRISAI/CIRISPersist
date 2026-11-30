@@ -244,7 +244,7 @@ impl KeyDirectory for KeysInHand {
 /// the family's closed payload (`payloads::check`).
 fn admit(statement: &[u8], keys: &KeysInHand) -> Result<door::AdmittedRow, Error> {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: admit re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported { method: "admit" })
 }
 
 /// **Check a signed `key:record`** (steps 1, 2a) as the door reads it,

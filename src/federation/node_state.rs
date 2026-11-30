@@ -572,7 +572,9 @@ pub async fn resolve_node_state(
     opts: NodeStateOptions<'_>,
 ) -> Result<NodeState, Error> {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: resolve_node_state re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "resolve_node_state",
+    })
 }
 
 /// v31.0.0 (CIRISPersist#648) — the constitutional-seed leg.

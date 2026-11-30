@@ -105,7 +105,7 @@ impl<'d, F: FederationDirectory + ?Sized> Owners<'d, F> {
 
     async fn of(&mut self, key_id: &str) -> Result<Option<String>, Error> {
         // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: of re-sourced on ask::*")
+        Err(crate::federation::Error::Unsupported { method: "of" })
     }
 }
 

@@ -357,7 +357,7 @@ pub struct ValidRecord {
 /// liveness, read the same window.
 fn covers((from, until): (u64, Option<u64>), at: u64) -> bool {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: covers re-sourced on ask::*")
+    from <= at && until.is_none_or(|u| at < u)
 }
 
 /// The former, inclusive window `[asserted_at, valid_until]`: the

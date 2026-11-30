@@ -1226,7 +1226,9 @@ pub mod orchestrate {
         B: FederationDirectory + BlobStorage + Sync,
     {
         // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: rekey_family_member_add re-sourced on ask::*")
+        Err(crate::federation::BlobError::Backend(
+            "rekey_family_member_add: not re-sourced in v62 (unsupported)".to_owned(),
+        ))
     }
 
     /// Membership-change driver for a **self** occurrence-add (CEG §11.7.1
@@ -1246,7 +1248,9 @@ pub mod orchestrate {
         B: FederationDirectory + BlobStorage + Sync,
     {
         // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: rekey_self_occurrence_add re-sourced on ask::*")
+        Err(crate::federation::BlobError::Backend(
+            "rekey_self_occurrence_add: not re-sourced in v62 (unsupported)".to_owned(),
+        ))
     }
 
     /// Does `device` lack a blob or stream epoch wrap that `others` hold in
@@ -1650,7 +1654,9 @@ pub mod orchestrate {
         B: BlobStorage + crate::federation::FederationDirectory + Sync,
     {
         // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: put_blob_scoped re-sourced on ask::*")
+        Err(crate::federation::BlobError::Backend(
+            "put_blob_scoped: not re-sourced in v62 (unsupported)".to_owned(),
+        ))
     }
 
     /// The decrypt half of [`read_for_viewer`], for a caller that has ALREADY

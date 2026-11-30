@@ -204,8 +204,9 @@ impl RetractionTarget {
     /// The target summary of `row`.
     #[must_use]
     pub fn of(row: &Attestation) -> Self {
-        // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: of re-sourced on ask::*")
+        Self {
+            author: row.attesting_key_id.clone(),
+        }
     }
 }
 

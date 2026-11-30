@@ -1538,21 +1538,122 @@ pub fn signed_occurrence_of(
     }
 }
 
-/// v62: re-sourced on ask::* (was the old door's `state_bind_voice` path, deleted).
-/// Kept signature: `tests/ask_hello.rs` and the hosts' bind flow call it.
+/// v62.0.0 (v62 P8; replaces the earlier `LocalSelfSigner` producer on the
+/// occurrence plane) — **state `signer`'s voice over a bind**: the bind's
+/// payload ([`bind_payload`]) signed by `signer`'s composite key
+/// (`edition2::produce::sign_row`; row type `scores`, family
+/// [`OCCURRENCE_FAMILY`], `sub` the occurrence key) and offered through the
+/// one statement door (`ingest::put_statement`), which runs this module's
+/// occurrence door ([`put_occurrence_voice`]). The signer is the occurrence
+/// key (its own voice, the proof of possession) or the author; for the self
+/// pair (author = identity = occurrence) its one statement is both, and the
+/// bind lands. Nothing is signed over a JCS image.
 ///
 /// # Errors
-/// Always `Unsupported` until the bind producer is re-sourced on `ask::produce`.
+/// `InvalidArgument` for a signer that is neither the occurrence key nor
+/// the author; `composite_signing_unavailable` for a signer without its
+/// ML-DSA-65 half; every refusal of the door (an author's voice offered
+/// before the occurrence key's own is the retryable unknown-signer one).
+pub async fn state_bind_voice<F>(
+    dir: &F,
+    signer: &crate::signing::LocalSigner,
+    terms: &BindTerms,
+) -> Result<StatedBindVoice, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let producer = "identity_occurrence";
+    let (_kid, iss) = super::produce::signer_identity(signer)
+        .await
+        .map_err(|e| super::emit::composite_signing_unavailable(producer, &e.to_string()))?;
+    if iss != terms.occurrence_key_id && iss != terms.author {
+        return Err(Error::InvalidArgument(format!(
+            "{OCCURRENCE_FAMILY}: the signer {iss} is neither the occurrence key {} nor the \
+             bind's author {}",
+            terms.occurrence_key_id, terms.author
+        )));
+    }
+    let statement = super::produce::sign_row(
+        signer,
+        &terms.occurrence_key_id,
+        "scores",
+        OCCURRENCE_FAMILY,
+        &bind_payload(terms)?,
+    )
+    .await
+    .map_err(|e| super::emit::produce_error(producer, e))?;
+    let outcome =
+        super::ingest::put_statement(dir, &statement, None, super::ingest::INGEST_TIER).await?;
+    Ok(StatedBindVoice { statement, outcome })
+}
+
+/// v62.0.0 (v62 P8; CC 3.3.6, CC 3.3.6.2) — **publish a bind**: the
+/// occurrence key's own voice first (the proof of possession), then the
+/// author's, each through [`state_bind_voice`] (`sign_row` →
+/// `put_statement`) when its signer is in hand and DRAFTED
+/// ([`bind_draft`]) when it is not. The self pair (author = identity =
+/// occurrence) is one statement. Without the occurrence key's voice here,
+/// the author's is drafted, never offered (the door takes the author's only
+/// after the own voice over the SAME payload is held).
+///
+/// # Errors
+/// A signer that is not the key it is offered as (`InvalidArgument`); the
+/// door's refusals.
 pub async fn publish_bind<F>(
-    _dir: &F,
-    _occurrence_signer: Option<&crate::signing::LocalSigner>,
-    _author_signer: Option<&crate::signing::LocalSigner>,
-    _terms: &BindTerms,
+    dir: &F,
+    occurrence_signer: Option<&crate::signing::LocalSigner>,
+    author_signer: Option<&crate::signing::LocalSigner>,
+    terms: &BindTerms,
 ) -> Result<OccurrenceBindOutcome, Error>
 where
     F: FederationDirectory + ?Sized,
 {
-    Err(Error::Unsupported {
-        method: "publish_bind",
-    })
+    let check = |signer_iss: &str, as_key: &str, role: &str| {
+        if signer_iss == as_key {
+            Ok(())
+        } else {
+            Err(Error::InvalidArgument(format!(
+                "{OCCURRENCE_FAMILY}: the {role} signer is {signer_iss}, not {as_key}"
+            )))
+        }
+    };
+    let self_pair =
+        terms.author == terms.identity_key_id && terms.identity_key_id == terms.occurrence_key_id;
+    let mut out = OccurrenceBindOutcome::default();
+    let row_id_of = |st: &[u8]| RowId::of_statement(st).map(|r| r.hex()).unwrap_or_default();
+    match occurrence_signer {
+        Some(s) => {
+            check(
+                &s.federation_id().await,
+                &terms.occurrence_key_id,
+                "occurrence",
+            )?;
+            let stated = state_bind_voice(dir, s, terms).await?;
+            out.row_id = row_id_of(&stated.statement);
+            out.landed = matches!(stated.outcome, StatementOutcome::Row { .. });
+            out.own_voice = Some(stated.statement);
+        }
+        None => {
+            let d = bind_draft(terms, &terms.occurrence_key_id)?;
+            out.row_id = row_id_of(&d.assemble(Vec::new()));
+            out.own_draft = Some(d);
+        }
+    }
+    if self_pair {
+        return Ok(out);
+    }
+    match (author_signer, out.own_voice.is_some()) {
+        (Some(a), true) => {
+            check(
+                a.federation_id().await.as_str(),
+                terms.author.as_str(),
+                "author",
+            )?;
+            let stated = state_bind_voice(dir, a, terms).await?;
+            out.landed = matches!(stated.outcome, StatementOutcome::Row { .. });
+            out.author_voice = Some(stated.statement);
+        }
+        _ => out.author_draft = Some(bind_draft(terms, &terms.author)?),
+    }
+    Ok(out)
 }

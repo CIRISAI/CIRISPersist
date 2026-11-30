@@ -2365,6 +2365,79 @@ impl Engine {
         crate::signing::federation_key_id_of(&*self.signer).await
     }
 
+    /// v62 — **the pen of this engine's own composite key** (`kid` its
+    /// thumbprint, `iss` its identity-ref): the signer a draft from
+    /// [`crate::ask::produce`] is made for when the node itself speaks.
+    ///
+    /// # Errors
+    /// `composite_signing_unavailable` (`producer` names the caller).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn own_pen(
+        &self,
+        producer: &str,
+    ) -> Result<crate::ask::produce::Pen, crate::federation::Error> {
+        let signer = self.composite_signer(producer)?;
+        let (kid, iss) = crate::federation::edition2::produce::signer_identity(signer)
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("{producer}: {e}")))?;
+        Ok(crate::ask::produce::Pen { kid, iss })
+    }
+
+    /// v62 — does the crate conclude an owner binding of `agent`? (A held
+    /// owner-binding row of the agent that `ask::seats::row_concluded` reads
+    /// as counted.)
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn agent_is_owned(
+        directory: &dyn crate::federation::FederationDirectory,
+        agent: &str,
+    ) -> Result<bool, crate::federation::Error> {
+        let set = crate::ask::hello::owner_binding_set(
+            directory,
+            agent,
+            &std::collections::BTreeSet::new(),
+        )
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("agent_is_owned: {e}")))?;
+        for b in &set.bindings {
+            if crate::ask::seats::row_concluded(directory, b)
+                .await
+                .map_err(|e| crate::federation::Error::Backend(format!("agent_is_owned: {e}")))?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// v62 — put one signed statement through the statement door and read the
+    /// row's state back.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn put_and_status(
+        &self,
+        statement: &[u8],
+    ) -> Result<
+        (
+            crate::federation::edition2::ingest::StatementOutcome,
+            crate::federation::edition2::second_signer_voice::VoiceOutcome,
+        ),
+        crate::federation::Error,
+    > {
+        let directory = self.federation_directory();
+        let outcome = crate::federation::edition2::ingest::put_statement(
+            directory.as_ref(),
+            statement,
+            None,
+            crate::federation::edition2::ingest::INGEST_TIER,
+        )
+        .await?;
+        let status = crate::federation::edition2::second_signer_voice::outcome_of(
+            directory.as_ref(),
+            &outcome,
+        )
+        .await?;
+        Ok((outcome, status))
+    }
+
     /// The local signer when it can sign a composite (its PQC half is
     /// configured).
     fn composite_local_signer(&self) -> Option<&crate::signing::LocalSigner> {
@@ -2542,9 +2615,44 @@ impl Engine {
         &self,
         founding: crate::federation::edition2::group::CommunityFounding,
     ) -> Result<crate::federation::edition2::group::GroupFounding, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "state_community_founding",
+        // v62: `ask::produce::found_room`, the node as the first founder's voice;
+        // the id is DERIVED (never passed in) and returned with the door's
+        // outcome. `policy_blob` and `charter_digest` have no member of the
+        // new founding row and are not stated.
+        use crate::ask::produce::{found_room, Founder, Founding, GroupKind};
+        let pen = self.own_pen("state_community_founding").await?;
+        let at_ms = u64::try_from(founding.founded_at.timestamp_millis()).unwrap_or(0);
+        let founders: Vec<Founder> = founding
+            .members
+            .iter()
+            .map(|m| Founder {
+                key: m.key_id.clone(),
+                role: m.role.clone(),
+            })
+            .collect();
+        let nonce = crate::federation::edition2::group_id::fresh_nonce()?;
+        let room = found_room(
+            &pen,
+            &Founding {
+                kind: GroupKind::Community,
+                name: &founding.name,
+                founders: &founders,
+                duty_holders: &[],
+                consensus_protocol: &founding.consensus_protocol,
+                founded_at_ms: at_ms,
+                nonce: &nonce,
+                membership: None,
+                cites: &[],
+                voice: None,
+            },
+        )?;
+        let statement = self.sign_draft(&room.draft).await.map_err(|e| {
+            crate::federation::Error::Backend(format!("state_community_founding: {e}"))
+        })?;
+        let (outcome, _) = self.put_and_status(&statement).await?;
+        Ok(crate::federation::edition2::group::GroupFounding {
+            group_id: room.group,
+            outcome,
         })
     }
 
@@ -2752,7 +2860,7 @@ impl Engine {
         ci: &crate::federation::ContextualIntegrity,
         actor: Option<&crate::signing::LocalSigner>,
     ) -> Result<crate::federation::MeshCrossingOutcome, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
+        // v62: retired (the JSON-envelope crossing of a consent-placed row; the clean mesh states a row at its own scope and the door places it); replacement: none
         Err(crate::federation::Error::Unsupported {
             method: "enter_mesh",
         })
@@ -2832,7 +2940,7 @@ impl Engine {
         actor: Option<&crate::signing::LocalSigner>,
         strip: &[String],
     ) -> Result<crate::federation::MeshCrossingOutcome, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
+        // v62: retired (a widening re-states a JSON row at a wider audience; consent rows and consent reads are not on day one); replacement: `ask::produce::counted_widening` for a room roster; none for a row audience
         Err(crate::federation::Error::Unsupported {
             method: "widen_audience",
         })
@@ -2869,7 +2977,7 @@ impl Engine {
     pub async fn promote_consented_backlog(
         &self,
     ) -> Result<crate::federation::ConsentSweepReport, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
+        // v62: retired (the consent sweep over placed JSON rows; no consent rows or consent reads on day one); replacement: none
         Err(crate::federation::Error::Unsupported {
             method: "promote_consented_backlog",
         })
@@ -3050,8 +3158,10 @@ impl Engine {
         crate::federation::edition2::second_signer_voice::VoiceOutcome,
         crate::federation::Error,
     > {
-        // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: emit_attestation_self re-sourced on ask::*")
+        // v62: retired (the JSON-envelope producer; every row is a statement made by an `ask::produce` draft and signed); replacement: `ask::produce::*` + `Engine::sign_draft` + `Engine::put_edition2_statement`
+        Err(crate::federation::Error::Unsupported {
+            method: "emit_attestation_self",
+        })
     }
 
     /// The Engine-only step after an emit (CIRISPersist#509): a SELF-authored
@@ -3160,10 +3270,28 @@ impl Engine {
         owner_kid_hex: &str,
         asserted_at_ms: u64,
     ) -> Result<crate::federation::edition2::emit::Draft, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "owner_binding_draft",
-        })
+        // v62: the owner binding is a draft of `ask::produce::owner_binding`,
+        // at federation scope, authored by the owner (whose key signs it
+        // elsewhere); the node's own voice is added by `submit_owner_binding`.
+        let kid: ciris_verify_core::edition2::Digest32 = hex::decode(owner_kid_hex)
+            .ok()
+            .and_then(|b| <[u8; 32]>::try_from(b).ok())
+            .ok_or_else(|| {
+                crate::federation::Error::InvalidArgument(
+                    "owner_binding_draft: owner_kid_hex is not 32 bytes of hex".to_owned(),
+                )
+            })?;
+        let pen = crate::ask::produce::Pen {
+            kid,
+            iss: owner_iss.to_owned(),
+        };
+        crate::ask::produce::owner_binding(
+            &pen,
+            node_key_id,
+            infra_scopes,
+            &crate::ask::produce::BindingScope::Federation,
+            asserted_at_ms,
+        )
     }
 
     /// v62.0.0 (KR-fix12; CC 3.2, CC 5.4.6) — **who owns `node_key_id`, by
@@ -3229,8 +3357,62 @@ impl Engine {
         crate::federation::edition2::second_signer_voice::VoiceOutcome,
         crate::federation::Error,
     > {
-        // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: submit_owner_binding re-sourced on ask::*")
+        use crate::federation::edition2::emit::{family_of_dimension, family_of_statement};
+        use crate::federation::edition2::liveness::statement_parts;
+        let bad = |what: &str| {
+            crate::federation::Error::InvalidArgument(format!("submit_owner_binding: {what}"))
+        };
+        let (family, row_type) =
+            family_of_statement(statement).ok_or_else(|| bad("not a row statement"))?;
+        if row_type != crate::federation::types::attestation_type::DELEGATES_TO
+            || family_of_dimension(crate::federation::types::owner_binding::DIMENSION).as_deref()
+                != Some(family.as_str())
+        {
+            return Err(bad(
+                "not an owner binding (a delegates_to of the ownership family)",
+            ));
+        }
+        let claim = |label: i64| {
+            statement_parts(statement).and_then(|(protected, _)| {
+                protected
+                    .get_int(15)?
+                    .get_int(label)?
+                    .as_text()
+                    .map(str::to_owned)
+            })
+        };
+        let sub = claim(2).ok_or_else(|| bad("the statement names no sub"))?;
+        let owner_iss = claim(1).ok_or_else(|| bad("the statement names no iss"))?;
+        // The shape: federation scope, `infra:*` scopes only, authored by its signer.
+        if let Err(e) = crate::federation::self_at_login::check_owner_binding_statement(
+            statement,
+            &owner_iss,
+            &sub,
+            &[],
+        ) {
+            return Err(bad(&format!("{e} (nothing kept, the node voiced nothing)")));
+        }
+        // The owner is a person: one row of the owner's own key record.
+        let directory = self.federation_directory();
+        let types = crate::ask::admit::identity_types_of(directory.as_ref(), &owner_iss).await?;
+        if types.is_some_and(|t| !t.iter().any(|x| x == "user")) {
+            return Err(bad(&format!(
+                "{} (nothing kept, the node voiced nothing)",
+                crate::federation::admission::OWNER_BINDING_OWNER_NOT_A_PERSON
+            )));
+        }
+        let (_, out) = self.put_and_status(statement).await?;
+        if out.is_seated() || self.local_derived_key_id().await.ok().as_deref() != Some(&sub) {
+            return Ok(out);
+        }
+        // The node is this Engine's key: add its own voice over the same payload.
+        let pen = self.own_pen("submit_owner_binding").await?;
+        let voice = crate::ask::produce::further_voice(statement, &pen)?;
+        let signed = self
+            .sign_draft(&voice)
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("submit_owner_binding: {e}")))?;
+        Ok(self.put_and_status(&signed).await?.1)
     }
 
     /// The row id (64 hex) a voice surface names, as a [`RowId`].
@@ -3485,8 +3667,64 @@ impl Engine {
         bytes: &[u8],
         scrubber: &dyn Scrubber,
     ) -> Result<crate::ingest::BatchSummary, crate::ingest::IngestError> {
-        // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: receive_and_persist re-sourced on ask::*")
+        self.receive_and_persist_with(bytes, scrubber, crate::ingest::VerifyMode::Full)
+            .await
+    }
+
+    /// v2.0 (CIRISPersist#91) — relay ingest facade for batches that arrived
+    /// **already Edge-verified**: [`Self::receive_and_persist`] under
+    /// [`VerifyMode::TrustPreVerified`](crate::ingest::VerifyMode::TrustPreVerified).
+    /// Legitimate only for a relay holding an Edge `verify_outcome` for the
+    /// batch; the direct-ingest path keeps `VerifyMode::Full`.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn receive_and_persist_pre_verified(
+        &self,
+        bytes: &[u8],
+        scrubber: &dyn Scrubber,
+    ) -> Result<crate::ingest::BatchSummary, crate::ingest::IngestError> {
+        self.receive_and_persist_with(bytes, scrubber, crate::ingest::VerifyMode::TrustPreVerified)
+            .await
+    }
+
+    /// v2.0 (CIRISPersist#91) — [`Self::receive_and_persist`] with an explicit
+    /// [`VerifyMode`](crate::ingest::VerifyMode).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn receive_and_persist_with(
+        &self,
+        bytes: &[u8],
+        scrubber: &dyn Scrubber,
+        verify_mode: crate::ingest::VerifyMode,
+    ) -> Result<crate::ingest::BatchSummary, crate::ingest::IngestError> {
+        // The scrub envelopes' `scrub_key_id` FKs to `federation_keys(key_id)`:
+        // the DERIVED federation key id, the alias only when it cannot resolve.
+        let key_id = self
+            .local_derived_key_id()
+            .await
+            .unwrap_or_else(|_| self.signer.current_alias().to_owned());
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(arc) => {
+                let pipeline = crate::ingest::IngestPipeline {
+                    backend: &**arc,
+                    canonicalizer: &crate::verify::PythonJsonDumpsCanonicalizer,
+                    scrubber,
+                    signer: &*self.signer,
+                    signer_key_id: &key_id,
+                };
+                pipeline.receive_and_persist_with(bytes, verify_mode).await
+            }
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(arc) => {
+                let pipeline = crate::ingest::IngestPipeline {
+                    backend: &**arc,
+                    canonicalizer: &crate::verify::PythonJsonDumpsCanonicalizer,
+                    scrubber,
+                    signer: &*self.signer,
+                    signer_key_id: &key_id,
+                };
+                pipeline.receive_and_persist_with(bytes, verify_mode).await
+            }
+        }
     }
 
     /// #846 (`BLOB_REPLICATION.md` §5) — this node's derived key and the
@@ -3567,7 +3805,7 @@ impl Engine {
         root_key_id: &str,
         scope: &[&str],
     ) -> Result<serde_json::Value, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
+        // v62: retired (a JSON envelope for a `delegates_to` acceptance edge; the edge is a statement); replacement: `ask::produce::accept_root` (`Engine::accept_root`)
         Err(crate::federation::Error::Unsupported {
             method: "trust_acceptance_envelope",
         })
@@ -4143,8 +4381,22 @@ impl Engine {
         crate::federation::community_dek::orchestrate::SeatOutcome,
         crate::federation::BlobError,
     > {
-        // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: seat_community_member re-sourced on ask::*")
+        // v62: the community DEK epoch logic is deleted: epochs are minted by
+        // devices, and a device's `key_grant` is a row it signs (`ask::produce::key_grant`
+        // with a DEK it wrapped). This node mints no epoch in the room, so it
+        // seats no one into one: the report's own word for that is `not_a_minter`.
+        let minter = self.local_derived_key_id().await.map_err(|e| {
+            crate::federation::BlobError::Backend(format!("local derived key id: {e}"))
+        })?;
+        Ok(crate::federation::community_dek::orchestrate::SeatOutcome {
+            seat: crate::federation::community_dek::orchestrate::SeatReport {
+                community_key_id: community_key_id.to_owned(),
+                minter_key_id: minter,
+                skipped: Some("not_a_minter"),
+                ..Default::default()
+            },
+            emission: None,
+        })
     }
 
     /// v6.1.0 (CIRISPersist#161 Ask 2/4, CEG §11.7.1 / §10.1.4) — the
@@ -4242,9 +4494,144 @@ impl Engine {
         &self,
         input: SelfAtLoginInput,
     ) -> Result<SelfAtLoginOutcome, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "self_at_login",
+        use crate::federation::edition2::occurrence::{
+            current_roster_heads, publish_bind, BindTerms,
+        };
+        use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+        // v62: the login's bind step on the new layer. What it did of consent
+        // (the partnership grant and accept), the JSON delegation, the self-DEK
+        // cascade and the `transport_destination` side table has no source in
+        // v62 and is reported neutral (see `SelfAtLoginOutcome` fields below).
+        let now = crate::host::clock::now();
+        let directory = self.federation_directory();
+        if let Some(signer) = &input.identity_signer {
+            let signer_id = signer.federation_id().await;
+            if signer_id != input.identity_key_id {
+                return Err(crate::federation::Error::CustodyIsNotTheActor {
+                    attestation_id: String::new(),
+                    attesting_key_id: input.identity_key_id.clone(),
+                    scrub_key_id: signer_id,
+                });
+            }
+        }
+        for key in [
+            &input.identity_key_id,
+            &input.app.occurrence_key_id,
+            &input.agent.occurrence_key_id,
+        ]
+        .into_iter()
+        .chain(input.app.identity_key_id.iter())
+        .chain(input.agent.identity_key_id.iter())
+        {
+            if crate::federation::edition2::ingest::kid_of_identity_ref(key).is_none() {
+                return Err(crate::federation::Error::malformed_row(
+                    "identity_occurrence",
+                    crate::federation::edition2::token::EARLIER_FORM_OBJECT,
+                    format!("self_at_login: {key} is not an identity-ref (an earlier-form key id)"),
+                ));
+            }
+        }
+        let at_ms = u64::try_from(now.timestamp_millis()).unwrap_or(0);
+        let agent_identity = input
+            .agent
+            .identity_key_id
+            .clone()
+            .unwrap_or_else(|| input.agent.occurrence_key_id.clone());
+        let app_identity = input
+            .app
+            .identity_key_id
+            .clone()
+            .unwrap_or_else(|| input.identity_key_id.clone());
+        let mut occurrences_published = Vec::new();
+        let mut occurrences_pending = Vec::new();
+        let mut bind_drafts = Vec::new();
+        for (occ, identity, agent_leg) in [
+            (&input.app, app_identity, false),
+            (&input.agent, agent_identity.clone(), true),
+        ] {
+            // An agent bound under its OWN identity is authored by its owner:
+            // an owner binding of the agent that the crate concludes. Without
+            // one the agent has no occurrence (CC 3.3.6): pending, nothing stated.
+            let author = if agent_leg && identity != input.identity_key_id {
+                if Self::agent_is_owned(directory.as_ref(), &identity).await? {
+                    input.identity_key_id.clone()
+                } else {
+                    occurrences_pending.push(occ.occurrence_key_id.clone());
+                    continue;
+                }
+            } else {
+                identity.clone()
+            };
+            let decode = |what: &str, b64: &str| {
+                B64.decode(b64).map_err(|e| {
+                    crate::federation::Error::InvalidArgument(format!(
+                        "self_at_login: {what} is not base64: {e}"
+                    ))
+                })
+            };
+            let (head, further_heads) = current_roster_heads(directory.as_ref(), &identity)
+                .await?
+                .map_or((None, Vec::new()), |(h, f)| (Some(h), f));
+            let terms = BindTerms {
+                author: author.clone(),
+                identity_key_id: identity.clone(),
+                occurrence_key_id: occ.occurrence_key_id.clone(),
+                device_class: occ.device_class.clone(),
+                asserted_at_ms: at_ms,
+                hardware_attestation: occ
+                    .hardware_attestation
+                    .as_deref()
+                    .map(|h| decode("hardware_attestation", h))
+                    .transpose()?,
+                encryption_pubkeys: match &occ.encryption_pubkeys {
+                    Some(e) => Some((
+                        decode("encryption_pubkeys.x25519", &e.x25519_base64)?,
+                        decode("encryption_pubkeys.ml_kem_768", &e.ml_kem_768_base64)?,
+                    )),
+                    None => None,
+                },
+                transport: occ.transport.clone(),
+                head,
+                further_heads,
+                ..BindTerms::default()
+            };
+            let author_signer = match &input.identity_signer {
+                Some(signer) if signer.federation_id().await == terms.author => {
+                    Some(signer.as_ref())
+                }
+                _ => None,
+            };
+            let out = publish_bind(
+                directory.as_ref(),
+                occ.occurrence_signer.as_deref(),
+                author_signer,
+                &terms,
+            )
+            .await?;
+            for d in [out.own_draft, out.author_draft].into_iter().flatten() {
+                bind_drafts.push((occ.occurrence_key_id.clone(), d));
+            }
+            if out.landed {
+                occurrences_published.push(occ.occurrence_key_id.clone());
+            } else {
+                occurrences_pending.push(occ.occurrence_key_id.clone());
+            }
+        }
+        Ok(SelfAtLoginOutcome {
+            bind_drafts,
+            agent_identity_key_id: agent_identity,
+            // No source in v62 (consent rows and the JSON delegation are retired).
+            partnership_grant_id: String::new(),
+            partnership_accept_id: String::new(),
+            delegation_id: String::new(),
+            delegation_promoted: false,
+            // The self-DEK cascade is not re-sourced (`rekey_self_occurrence_add`).
+            self_dek_granted: 0,
+            self_dek_excluded: Vec::new(),
+            // The route rides the signed bind's `transport_destination`.
+            transport_destinations_registered: 0,
+            occurrences_published,
+            occurrences_pending,
         })
     }
 
@@ -4846,7 +5233,7 @@ impl Engine {
     /// [`self_roster::execute_due`](crate::federation::self_roster::execute_due).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn execute_self_roster_due(&self) -> Result<usize, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
+        // v62: retired (the old window sweep over self-roster proposals; the crate counts the rows); replacement: `ask::seats::pending_of`
         Err(crate::federation::Error::Unsupported {
             method: "execute_self_roster_due",
         })
@@ -5144,9 +5531,31 @@ impl Engine {
         &self,
         family_key_id: &str,
     ) -> Result<RootAcceptance, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(crate::federation::Error::Unsupported {
-            method: "accept_root",
+        // v62: `ask::produce::accept_root`, signed by this node's own key and put
+        // through the door. When a bundle of the lineage is held its newest tip
+        // is named for audit (`attached_head_digest`).
+        let pen = self.own_pen("accept_root").await?;
+        let dir = self.federation_directory();
+        let tip = crate::federation::edition2::genesis::bundles_in_force(dir.as_ref())
+            .await?
+            .into_iter()
+            .filter(|t| t.family_key_id == family_key_id)
+            .max_by_key(|t| t.asserted_at)
+            .map(|t| t.object_id);
+        let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+        let draft =
+            crate::ask::produce::accept_root(&pen, family_key_id, tip.as_ref(), &[], at_ms)?;
+        let statement = self
+            .sign_draft(&draft)
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("accept_root: {e}")))?;
+        let (outcome, status) = self.put_and_status(&statement).await?;
+        let _ = outcome;
+        Ok(RootAcceptance {
+            root: family_key_id.to_owned(),
+            bundle: tip.map(hex::encode),
+            row_id: status.row_id().to_owned(),
+            landed: status.is_seated(),
         })
     }
 
@@ -5434,8 +5843,10 @@ impl Engine {
         crate::federation::attestation_apply::ReplicatedAttestationOutcome,
         crate::federation::Error,
     > {
-        // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: apply_replicated_attestation re-sourced on ask::*")
+        // v62: retired (the JSON replicated-attestation door; replication delivers statements); replacement: `Engine::put_edition2_statement` (`ingest::put_statement`)
+        Err(crate::federation::Error::Unsupported {
+            method: "apply_replicated_attestation",
+        })
     }
 
     /// v13.0.0 (CIRISPersist#372, CC 3.4.7.1) — is `key_id` a **canonical /
@@ -5664,7 +6075,7 @@ impl Engine {
         key_id: &str,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<crate::federation::QuarantineFold, crate::federation::Error> {
-        // v62: re-sourced on ask::* (was deleted code)
+        // v62: retired (the held-marker quarantine fold; no quarantine rows in v62); replacement: none
         Err(crate::federation::Error::Unsupported {
             method: "resolve_quarantine",
         })

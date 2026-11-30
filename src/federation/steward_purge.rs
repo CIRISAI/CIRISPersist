@@ -949,8 +949,28 @@ struct RowFacts {
 
 impl RowFacts {
     fn of(row: &Attestation) -> Self {
-        // v62: re-sourced on ask::* (was deleted code)
-        unimplemented!("v62: of re-sourced on ask::*")
+        // v55.0.0 (CIRISPersist#989) — the holding claim is `custody:ack:v1`
+        // `here`; a `none` report names bytes the signer does not hold.
+        let holding_claim_sha = super::custody_ack::parse_custody_ack(row)
+            .ok()
+            .flatten()
+            .filter(|a| a.state == super::custody_ack::CustodyState::Here)
+            .map(|a| a.blob_sha256_hex)
+            .filter(|s| is_hex64(s));
+        Self {
+            id: row.attestation_id.clone(),
+            accountability: super::admission::envelope_dimension(&row.attestation_envelope)
+                .and_then(accountability_family),
+            attesting: row.attesting_key_id.clone(),
+            attested: row.attested_key_id.clone(),
+            // v62: the exclusion class and the referenced attestation id read
+            // deleted rule code (`migration::is_exclusion_bearing`, `precedence`): none.
+            exclusion: None,
+            references: None,
+            is_scores: row.attestation_type == attestation_type::SCORES,
+            refs: evidence_refs(&row.attestation_envelope),
+            holding_claim_sha,
+        }
     }
 }
 

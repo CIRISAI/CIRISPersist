@@ -7515,7 +7515,9 @@ pub async fn reachable_under_scope(
     max_depth: usize,
 ) -> Result<bool, Error> {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: reachable_under_scope re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "reachable_under_scope",
+    })
 }
 
 /// v10.0.0 (CIRISPersist#272) — the typed verdict returned by
@@ -7695,7 +7697,9 @@ pub async fn resolve_withdraws_admission_rule(
     target: &super::Attestation,
 ) -> Result<u8, Error> {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: resolve_withdraws_admission_rule re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "resolve_withdraws_admission_rule",
+    })
 }
 
 /// v62.0.0 (FS-kept, FS-kept.fix1) — `target`'s subjects as the
@@ -7917,7 +7921,9 @@ pub async fn check_withdraws_admission_as_admitted(
     row: &super::Attestation,
 ) -> Result<Option<u8>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: check_withdraws_admission_as_admitted re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "check_withdraws_admission_as_admitted",
+    })
 }
 
 /// v62.0.0 (KR-fix20) — the plane [`malformed_row::WITHDRAWS_NEVER_RETRACTS`]
@@ -8726,7 +8732,9 @@ pub async fn steward_bindings_of(
     k: &str,
 ) -> Result<Vec<String>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: steward_bindings_of re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "steward_bindings_of",
+    })
 }
 
 /// v54.1.0 (CIRISPersist#1041) — WHICH clause of [`steward_bindings_of`] put
@@ -8893,7 +8901,9 @@ pub async fn node_owner_binding<F: super::FederationDirectory + ?Sized>(
     node_key_id: &str,
 ) -> Result<Option<NodeOwnerBinding>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: node_owner_binding re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "node_owner_binding",
+    })
 }
 
 /// v62.0.0 (slice C) — **bench hook**: [`owner_of`] as persist answered it
@@ -9103,7 +9113,7 @@ pub async fn owner_of<F: super::FederationDirectory + ?Sized>(
     node: &str,
 ) -> Result<Option<String>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: owner_of re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported { method: "owner_of" })
 }
 
 /// v38.6.0 (CIRISPersist#773, **CC 3.4.7.3 Clause D**) — **may this agent
@@ -9205,7 +9215,9 @@ pub async fn nodes_owned_by<F: super::FederationDirectory + ?Sized>(
     person: &str,
 ) -> Result<Vec<String>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: nodes_owned_by re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "nodes_owned_by",
+    })
 }
 
 /// v60.0.0 (CIRISPersist#1062) — the refusal prefix of
@@ -11205,7 +11217,9 @@ pub async fn steward_binding_chain(
     key_id: &str,
 ) -> Result<Vec<String>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: steward_binding_chain re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "steward_binding_chain",
+    })
 }
 
 /// v62.0.0 (CC rc20 3.2 / 4.4.3.4, CIRISPersist#1274) — (i) of

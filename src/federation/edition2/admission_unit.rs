@@ -368,5 +368,5 @@ where
     F: FederationDirectory + ?Sized,
 {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: stands re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported { method: "stands" })
 }

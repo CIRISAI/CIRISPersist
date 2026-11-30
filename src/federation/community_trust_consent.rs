@@ -100,7 +100,9 @@ pub async fn community_trust_consent_for(
     node: &str,
 ) -> Result<Option<Attestation>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: community_trust_consent_for re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "community_trust_consent_for",
+    })
 }
 
 /// Test seam: the v52 gate (the owner alone in `subject_key_ids`) for the

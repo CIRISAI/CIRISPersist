@@ -1575,7 +1575,7 @@ pub fn withdraws_payload(author: &str, target: &RowId, asserted_at_ms: u64) -> V
 /// `takedown_notice:{basis}`? (`membership:removal` is the roster door's.)
 pub(crate) fn is_floor_family(family: &str) -> bool {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: is_floor_family re-sourced on ask::*")
+    family == namespace_match::family_id(TAKEDOWN_PREFIX)
 }
 
 /// v62.0.0 (T2-fix3) — **the selector keys a typed family's authorship cell

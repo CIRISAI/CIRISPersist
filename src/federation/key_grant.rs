@@ -1607,7 +1607,9 @@ where
     B: BlobStorage + FederationDirectory + Sync,
 {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: publish_self_occurrence_with_local_signer re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "publish_self_occurrence_with_local_signer",
+    })
 }
 
 /// v44.5.0 (§21.3, CIRISPersist#856) — **the one producer of the content-only

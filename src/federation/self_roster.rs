@@ -398,7 +398,9 @@ where
     D: FederationDirectory + ?Sized,
 {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: self_of_at re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "self_of_at",
+    })
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -648,7 +650,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: standing re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported { method: "standing" })
 }
 
 // ─────────────────────────────────────────────────────────────────────────

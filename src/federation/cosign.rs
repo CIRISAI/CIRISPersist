@@ -646,7 +646,9 @@ where
     D: FederationDirectory + ?Sized,
 {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: may_receive re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "may_receive",
+    })
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -837,7 +839,9 @@ where
     D: FederationDirectory + ?Sized,
 {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: edition2_voices re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "edition2_voices",
+    })
 }
 
 /// Test-only: suppress [`after_admission`] on this thread, so a witness of

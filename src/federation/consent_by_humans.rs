@@ -101,7 +101,9 @@ pub async fn consent_peers_by_principals(
     k: &str,
 ) -> Result<Vec<String>, Error> {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: consent_peers_by_principals re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "consent_peers_by_principals",
+    })
 }
 
 /// `k`'s own stance (the existing fold, unchanged) and, for each steward `p`,
@@ -117,7 +119,9 @@ pub async fn resolve_scoped_consent_by_principals(
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<ConsentState, Error> {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: resolve_scoped_consent_by_principals re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "resolve_scoped_consent_by_principals",
+    })
 }
 
 /// v54.1.0 (CIRISPersist#1041) — how a consent row's author stands behind the

@@ -643,7 +643,9 @@ impl AffiliationConfig {
 /// malformed is a refusal, never absence.
 pub fn declared_cohort(c: &Community) -> Result<Cohort, Error> {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: declared_cohort re-sourced on ask::*")
+    Err(crate::federation::Error::Unsupported {
+        method: "declared_cohort",
+    })
 }
 
 /// The record's typed config, if it carries one (no validation).

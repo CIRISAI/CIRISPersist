@@ -134,7 +134,11 @@ pub async fn build_caller_admission(
     occurrence_key_id: &KeyId,
 ) -> Result<CallerAdmission, AdmissionError> {
     // v62: re-sourced on ask::* (was deleted code)
-    unimplemented!("v62: build_caller_admission re-sourced on ask::*")
+    Err(AdmissionError::Resolution(
+        crate::federation::Error::Unsupported {
+            method: "build_caller_admission",
+        },
+    ))
 }
 
 impl CallerAdmission {
