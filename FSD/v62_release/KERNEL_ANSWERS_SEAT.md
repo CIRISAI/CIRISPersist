@@ -168,3 +168,22 @@ voice. The store adds NO check of its own, with ONE exception:
   `present::audience::place_owner_binding` and its guard.
 - Still to merge there: `seat::SeatCut` with the whole seat law; the evicted
   first room key.
+
+## 13. Sub-delegation under a root grant (Kernel, seat.rs about 4762; root.rs 1494-1500)
+
+- The onward hop opens only where `Root::sub_delegation(grant, reader)` is true:
+  the grant must RESOLVE for the reader, and its duty must be in the
+  intersection of `sub_delegation` over the charters of the READER'S HEADS (not
+  the charter of the bundle the grant names).
+- `RootBundle::sub_delegation()` is a LIST OF DUTIES. The wire's ONE
+  `sub_delegation` token in `charter.scope` is presented as EVERY duty that
+  charter carries. A charter without the token presents an empty list.
+- The seat row's own `sub` mark is not read for a root chain.
+- A grant issued on the genesis keeps its grantee's seat when the reader moves
+  to a successor with the same holders; its hop opens once the reader
+  acknowledges a successor carrying `sub_delegation`. With concurrent tips,
+  sub-delegation is what EVERY head carries.
+- In 0.5.1's gate, on the real genesis's shape: a version-2 successor by two of
+  three under their genesis keys adding `sub_delegation` counts and is in force
+  for a reader that acknowledged it; a root grant's onward hop is closed for a
+  reader on the genesis alone and stands for one that acknowledged the successor.
