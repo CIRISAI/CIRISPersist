@@ -26,6 +26,7 @@ pub mod audience;
 pub mod hello;
 pub mod produce;
 pub mod reads;
+pub mod root;
 pub mod route;
 pub mod route_read;
 pub mod rows;

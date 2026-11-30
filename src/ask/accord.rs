@@ -9,7 +9,7 @@
 //! 1. every held signed object of typ `ceg-genesis-bundle/2` that COUNTS on
 //!    this node (all counted bundles of the lineage). "Counts" is Verify's
 //!    reading, not judged here: the object id is among
-//!    `edition2::genesis::genesis_in_force(dir).valid`. A held bundle that is
+//!    `ask::root::counted_bundles(dir)`. A held bundle that is
 //!    not (its count is not met: the bundle is held and concludes nothing) is
 //!    left out with its voices, and so are the rows only it cites; its object
 //!    id is listed in `AccordSet::uncounted`;
@@ -45,9 +45,8 @@
 //! is its length), and `truncated` is set. Because the order is rank first,
 //! rank 0 is never dropped in favour of rank 1.
 
-use crate::ask::route_read::held_object;
+use crate::ask::root::{counted_bundles, held_object};
 use crate::ask::rows::{self, Loaded};
-use crate::federation::edition2::genesis::genesis_in_force;
 use crate::federation::edition2::names::{names_of, RowId};
 use crate::federation::edition2::receipts::statement_id_of;
 use crate::federation::FederationDirectory;
@@ -264,7 +263,7 @@ pub(crate) type HeldBundles =
 
 /// The held bundle objects by object id, and the object ids left out.
 /// `counted_only`: only a bundle Verify reads as counted on this node
-/// (`genesis_in_force(dir).valid`, every valid bundle of the lineage, the one
+/// (`ask::root::counted_bundles`: Verify's reader over every held voice; every valid bundle of the lineage, the one
 /// in force and any superseded one) is returned; the rest are listed second
 /// (a held bundle whose count is not met concludes nothing, CC 2.6.1.11).
 /// Not `counted_only`: every held bundle, none left out.
@@ -277,12 +276,12 @@ where
 {
     let counted: Option<BTreeSet<RowId>> = if counted_only {
         Some(
-            genesis_in_force(dir)
-                .await?
-                .valid
-                .iter()
-                .map(|p| RowId(p.object_id))
-                .collect(),
+            counted_bundles(dir)
+                .await
+                .map_err(|e| AccordError::Present {
+                    id: None,
+                    why: e.to_string(),
+                })?,
         )
     } else {
         None

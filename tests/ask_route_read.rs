@@ -548,21 +548,21 @@ async fn put_second_bundle(d: &dyn FederationDirectory) -> RowId {
     RowId(genesis)
 }
 
-/// Several bundles held and no reader: Undecided. With a reader anchored at
-/// the first bundle (no acknowledgements) the first bundle is in force and
-/// the seat is pinned as before.
+/// A second held bundle voice that Verify does not read Valid (its signature
+/// is not one) is held and does NOT count: with no reader the one valid
+/// bundle is read, and the seat is pinned as before. (Several VALID bundles
+/// with no reader are Undecided: `ask::root::reader_for`, tested in
+/// `tests/ask_root.rs`, since a valid second bundle cannot be forged here.)
 #[tokio::test(flavor = "multi_thread")]
-async fn several_bundles_need_a_reader() {
+async fn an_uncounted_second_bundle_does_not_make_the_reader_undecided() {
     let e = engine().await;
     let d = e.federation_directory();
     let (key, binding, _) = seat();
     let genesis = put_second_bundle(d.as_ref()).await;
-    match pinned_binding_of(d.as_ref(), &key, None).await {
-        Err(RouteReadError::Undecided { what, .. }) => {
-            assert_eq!(what, "several bundles held and no reader supplied");
-        }
-        other => panic!("expected Undecided, got {other:?}"),
-    }
+    assert_eq!(
+        pinned_binding_of(d.as_ref(), &key, None).await.unwrap(),
+        Some(binding)
+    );
     let rd = ciris_persist::ask::route_read::ReaderAcks {
         anchor: Some(genesis),
         thumbs: None,
