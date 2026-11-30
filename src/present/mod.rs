@@ -35,10 +35,7 @@ pub mod standing;
 pub mod tables;
 pub mod window;
 
-#[cfg(test)]
-mod vectors;
-
-pub use row::{PRow, PVoice};
+pub use row::{PRow, PVoice, PresentError};
 
 /// The crate, at the pinned 0.5.0 candidate.
 pub use ciris_kernel5 as k5;

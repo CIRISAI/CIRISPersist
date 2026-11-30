@@ -1,0 +1,51 @@
+# Caller duties and rulings for persist's doors and presentation
+
+Every builder and reviewer reads this file first. It is the one record of what
+Kernel and the Constitution ruled for a store; the newest entry wins where two
+differ. Where Kernel's WIRE_MAP.md and the crate's code disagree, the CODE AT THE
+PINNED TAG is the authority. Updated by the lead as answers land.
+
+
+- Key view to EVERY count, key view first then persons; omit it and there is no key-end cut, silently. Override KeyEndRow::instant on every row. KeyReading::roster MUST be exactly seat::self_roster_ends.
+- A revocation is never an admission refusal; the directory Verify reads at the door holds no revocations. Step 8 (kid is a key of iss) stays a door refusal.
+- A row whose signing key has no covering record is never presented: held, re-asked when a covering record lands. A cover held but not covering IS presented (concludes false).
+- Key records: first record (no target) / renewal (target's key == own key, succ_of None) / rotation (target's key differs). An unresolved target is not presentable.
+- Private rooms: the crate does not map a room key to its voice. Door checks each statement's room key is a live key of that voice's key roster (first key included, key-end cut applied) and presents only those, each as its voice.
+- Owner binding: ONE row, two statements; signer = statement whose iss == sub; not presented until both held.
+- Returning member's acceptance cites the end of its own last stay (refs.also.cites).
+- Root: bundle in force from the crate (Root::in_force), Verify only for each bundle's validity. Charter Word excludes recovery_commitments. Commitment key string must never equal a holder/seat/statement key; no_say may return a commitment string: map back.
+- Root grant: scope() = room founding row id, duty() = one Word; unresolved room or rivals -> not presented, never a made-up id. For a root seat seat_rule_why gives Ok(false) not Wait: DO NOT CACHE; re-read root seats when the grant is presented or the room's founding row lands.
+- 0.5.0 limits: a root grant naming an owned key seats nobody; one naming a person seats only where the person's genesis key signed the acceptance (0.5.1).
+- conferral::answers: ONE STANDING PER CALL: that standing's own room's rows and only the Removals counted under that room's roster. The crate cuts by key alone over whatever is presented.
+- conferral Kind: removal of the holder = End; of another member = Removal (ruled); receipter's seat end = ReceipterEnd; roster version / counted widening = Head.
+- Late voice: same row id re-presented with longer cosigners; drop cached answer, re-conclude row and descendants.
+- Group by id alone: resolve with seat::group_of; rivals conclude nothing (no wait).
+- Finality only via head::purge; prune nothing.
+- Not in 0.5.0 (shut): admission:unit, dismissals, steward purge as counted act, mesh_config, minors/age band, live invitees and declines, community_invite window path, poll, custodian_replace.
+- SHUT DOORS (Constitution, 2026-11-29): a row of a REGISTERED family whose act this release has no rule for is ADMITTED AND HELD, concluding nothing. NO refusal token. Refusals only: (1) a family not in the registry at the pin -> `namespace_family_unregistered` (CC 3.1.7); (2) a row a named rule refuses on its own bytes -> that rule's token. No generic "no rule in this release" token exists. A query with no rule answers empty. Release notes say "held in v62" per item.
+- Election: opening family `ballot:moderator_opening` unregistered at bd4337d -> door refuses it `namespace_family_unregistered`; a room that loses its moderator stays locked until the Constitution's election text slice lands and is re-vendored (needs Eric's go; changes registry, family model, acts table; not governance_policy.json).
+- Workarounds (window unit; root order): each needs a test that FAILS once the crate is fixed; root answers checked against Verify's bundle vectors in wire order, a recovery bundle included.
+- Host-method removals: prepare the list; DO NOT CUT until Eric says (Constitution recommends yes to him).
+- ROOT, FAIL-OPEN TRAP (RULED 11-29): on EVERY root-lane call present every held OWN key:revocation of a seated holder's key as root::Revocation{key,bound}. bound = the bundle named in refs.trusted_through (none -> revoke all); a named bundle whose asserted_at is at/after the stated revoked_after holds nothing good (drop it); several named: newest if in one line, else no bound AND tell Kernel/Constitution; cannot read trusted_through -> no bound. Omitting revocations is fail-open.
+- Root grant voices (RULED interim 11-29): a statement is ISSUANCE (in signers()) only if this node first held it BEFORE it took up any bundle of the lineage newer than the one the grant names; with no newer bundle taken up, every held statement is issuance. A statement first held later is a cosign row (provisional shape). Reader-relative by first-held instants. A grant short when its lineage moves on never exists for that reader; holders re-issue.
+- RootBundle::rotates: None in v62 (rotation residual; 0.5.1).
+- Second recovery: recovers() = (key the predecessor seats the holder at, new key); recovery() keyed by the seated key, not iss.
+- Re-ask triggers where the crate names no row (0.5.0; _why forms in 0.5.1):
+  * election_closed: any new row of the room's roster lane (Ack of a seating of that election; ElectionOpen; withdrawal/unseat of `moderate`; any counted change over the room; the reader's own acks; key-lane and self-roster rows of the electorate's keys).
+  * act_in_force (one-officer affiliation act): any new voice over the act's own id; an end of an overseer's `review` seat over the overseen_by body; any lift, release or reconsideration naming the act; any end of the signer's duty seat over the room.
+  * person_at None: (a) the row did not conclude: ask seat_rule_why on it; (b) no roster has the key live: re-ask on self-roster rows seating the key and its key records; (c) two persons: final until an eviction.
+- Kernel stays on 0.5.x until v62 ships; `route` is after. Node set default: audiences ∘ person_keys ∘ nodes_of.
+- THIRD 0.5.0 DEFECT (workaround until 0.5.1): `audience::audiences` refuses an `ownership:*` owner binding (follows_not_named). Interim: place an owner binding through audience::place() alone, never pass it to audiences, no stand-in row; one wrapper + a test that fails once fixed.
+- AudienceRow::scope order: cohort_scope; else `addressed` if a signed for_key_id; else the family's placement rule. (for_key_id first would refuse every key grant.)
+- A follows-family row with no cohort_scope takes the scope of the row followed_of names; any other family with no cohort_scope: not decided, ScopeUnknown.
+- Content/audience rows presented only once the room resolves to exactly ONE founding row; none or rivals -> the rows wait. content::answers treats all None-room rows in a call as one room.
+- Takedown: audience and content do not read it; a takedown in force changes seat answers only; withholding bytes is the store's deletion DUTY (not a prune). G22 binding: every copy at the scope the duty is over.
+- Node set: a key is a node by its LIVE key record (key_end::live); several live records disagreeing on identity_type -> no node.
+- history_on_join: full has no effect in v62 (safe: less access, never more).
+- Root grant: ONE duty per grant; a root grant with several duty tokens is HELD in 0.5.0 (Root::new keys grants by row id). Ceremony: first grants each name one duty, to persons, accepted under genesis keys.
+- Cosign row (later-held statement of a grant): is_grant false, cosigns = grant row id, Row::id = statement id, signer = its key, names may be empty. A grant short on issuance statements stays short for good.
+- Recovery bundle: recovery() keys the recovering holder by the NEW key with its NEXT commitment; keys must equal holders(). A later bundle carrying a spent commitment concludes nothing (locks the lineage): ceremony tooling must check.
+- NEVER present one row twice under one id in content::answers (id maps: later wins). Reader == member: the member's own content row is Content only (not also Ack); stated cost: it does not extend that reader's line.
+- Residual (0.5.0): a grant voice under a holder key revoked WITH a bound still counts.
+- Root: where a holder key's OWN revocation is held (bound or not), present NO grant voice by THAT KEY (the revoked key only; a holder's new key after recovery stands). Plus the Revocation on every root call.
+- Owner binding: recognised by its FAMILY alone (a delegates_to row whose header family is the ownership family); "either the purpose value or the dimension" is the earlier wire's rule and is gone. DOOR rule (a one-row payload rule, Verify's/persist's): `delegation_purpose = owner_binding` is REQUIRED on a row of the ownership family, and a row carrying it under ANOTHER family is refused: `edition2_payload_invalid`. Persist presents one binding row; no mirror row exists.

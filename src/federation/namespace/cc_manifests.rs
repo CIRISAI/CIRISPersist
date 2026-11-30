@@ -55,20 +55,20 @@ pub(crate) const GOVERNANCE_POLICY_JSON: &str = include_str!("governance_policy.
 
 /// SHA-256 of the vendored `governance_policy.json` FILE bytes.
 pub const VENDORED_GOVERNANCE_POLICY_FILE_SHA256: &str =
-    "72c1cc376461433e7abf78de9b921f7e43fabf5129a4c1c53c7fc46f2bcd5119";
+    "8014d6cb55e025911e72f9586eb67615e7efcd4216fc138f3e770514812ac29b";
 
 /// The table's own `_meta.policy_sha256` (CC's hash over the rows; the
 /// vectors carry the same value, so a vector set is tied to its table).
 pub const VENDORED_GOVERNANCE_POLICY_SHA256: &str =
-    "96edc650156b080724037c9ac7b6cf42a8386a577fd935713b02b77bd8554eaf";
+    "85750784201150059aef28f3db8224deaf8f447f58c8adcce660759de12de99a";
 
 /// SHA-256 of the vendored `governance_policy_vectors.json` FILE bytes.
 pub const VENDORED_GOVERNANCE_POLICY_VECTORS_FILE_SHA256: &str =
-    "0ea7e2313becd3a7456d667738432eaea966028a3a4b5e82594deb018908c801";
+    "bde82c7b08790ff7f5002027c6d83aefdf1968011e1076c0dfc77d919b472d9e";
 
 /// SHA-256 of the vendored `csd4_chain.json` FILE bytes.
 pub const VENDORED_CSD4_CHAIN_FILE_SHA256: &str =
-    "a83070c81779945b878650f5460490519c4f627c45de4bed0859d92e53b4f592";
+    "6237cc97f2eb5e496a70f8935e1c7e7973c0f24130e404e6485fc28d94981644";
 
 /// SHA-256 of the vendored `topology_vocabulary.json` FILE bytes. The chain's
 /// `_meta.pins.vocabulary_sha256` and CIRISServer's catalogue pin
@@ -89,14 +89,14 @@ pub const VENDORED_SIGNED_OBJECT_VECTORS_FILE_SHA256: &str =
 /// stays where it is. This is the tag's file hash, so a re-vendor sees the
 /// document move; I1302 checks it against the CC checkout.
 pub const VENDORED_WIRE_VOCABULARY_FILE_SHA256: &str =
-    "279b282e5d565d3d4378820770f71179dddbe1c8d397ab8f7fbe0e8f51299e77";
+    "342e954ac695cc1901a7b065180ffb3c381f398456ac5c5da7e7f16adeecc6bd";
 
 /// v62.0.0 (FS-step1) — SHA-256 of the vendored `family_model.json` FILE
 /// bytes (CC `v1.0-rc22-pre3`, the family model: 189 rows, with pre3's
 /// `shape` and `descends_on_withdrawal`), compiled in by
 /// [`super::family_table`].
 pub const VENDORED_FAMILY_MODEL_FILE_SHA256: &str =
-    "961ff5839be379556dbabd38c90f263fa26b5343e52f961554086dd35eaeb0b0";
+    "9d49c2a7d197cb95310165ca8052732c6c274b27e09e61da3d43dae6dce66bcc";
 
 /// The six files, `(file under src/federation/namespace/, pinned sha256)`,
 /// in the order `scripts/check_vendored_cc.sh` compares them.
@@ -126,27 +126,27 @@ pub const VENDORED_CC_MANIFEST_FILES: &[(&str, &str)] = &[
 pub const SELF_ROSTER_TRACE_FILE_SHA256: &[(&str, &str)] = &[
     (
         "combined1_stolen.json",
-        "4c01328021fbca54bf14fe67d02d48ee33bb8c6756df83463fa06054113e28d4",
+        "7f9ea03c6e4866b2aa3b9d0333e8f29af09b8ac342bfdba8ad037811628639bd",
     ),
     (
         "combined2_stolen.json",
-        "edb2181bdc36dcbddd59436c9815566cedef29e607e0ea621db97f4e44a788ec",
+        "e5d26b2ed981fd5fa7090382f33a11bb9692a66f904a6d8c0b1b0b303fa6ffdc",
     ),
     (
         "combined3_lost.json",
-        "e0ca6f5dfd3e5d1e63787f77f9c9446569b37823625ce83162d212ce3bef1c0c",
+        "abe4d64deffa3b3bb7761e2ae9604fda9dc09ca2e36b8a7f54a11605c7369467",
     ),
     (
         "combined3_stolen.json",
-        "1ca56beebf06179805406765a5dda807ec37840ae2a718ae6ed63b92dec3d624",
+        "42fb6d8c2cd9da86e337726f4f34e7c521976b645aaaca7e57fbe336c10ce442",
     ),
     (
         "combined4_mixed.json",
-        "417f8baadd44a457d88c89f6b8ccd621797d742e2fa172823b242a660eba16a3",
+        "c1a1daf0d177f0d7c30573a964f33869a1acba97b7f1484e538219cd73ac0690",
     ),
     (
         "unilateral3_stolen.json",
-        "7220d91e1592d5b5e077160a61e34bf9a2b782a2289c7e378646f59f4d87f89d",
+        "610d401f5f49b270962fdb539a7857f5ff8d72193cffe95a6671a185adcf8abf",
     ),
 ];
 
