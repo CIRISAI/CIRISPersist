@@ -22,9 +22,6 @@ pub enum PresentError {
     /// An authored row with no held statement whose `iss` is the author.
     #[error("no statement by the author")]
     NoAuthorStatement,
-    /// Several statements qualify as the author's own: never picked by order.
-    #[error("more than one statement could be the author's own")]
-    AmbiguousAuthor,
     /// `asserted_at` does not fit a signed millisecond count.
     #[error("asserted_at out of range")]
     BadInstant,
@@ -139,21 +136,20 @@ impl PRow {
                 _ => return Err(PresentError::Incomplete),
             }
         } else if let Some(author) = first.author.as_deref() {
-            // `iss` is the stable identity, shared by a rotation's old and
-            // new key statements: the author's own statement is the one that
-            // filled no second-signer role (and, on a key record, is signed
-            // by the key the record is of).
-            let mut own = idx.iter().copied().filter(|&i| {
-                let v = &voices[i];
-                v.iss == author
-                    && v.role.is_none()
-                    && (first.family != "key:record" || identity_ref(&v.kid) == first.sub)
-            });
-            let p = own.next().ok_or(PresentError::NoAuthorStatement)?;
-            if own.next().is_some() {
-                return Err(PresentError::AmbiguousAuthor);
-            }
-            p
+            // Kernel (WIRE_MAP section 1, gap G2): the statement whose `iss`
+            // is the author presents; where several are under different
+            // kids, the least STATEMENT ID among them (`idx` is in
+            // statement-id order). Never arrival order, date or kid order.
+            // On a key record the statement must also be signed by the key
+            // the record is of (a rotation's old key shares the `iss`).
+            idx.iter()
+                .copied()
+                .find(|&i| {
+                    let v = &voices[i];
+                    v.iss == author
+                        && (first.family != "key:record" || identity_ref(&v.kid) == first.sub)
+                })
+                .ok_or(PresentError::NoAuthorStatement)?
         } else {
             idx[0]
         };

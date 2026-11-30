@@ -277,20 +277,32 @@ fn key_record_requires_the_records_own_key() {
 #[test]
 fn occurrence_presents_the_authors_statement() {
     let id = stmt(9, "person", Some("person"), "identity:occurrence", "person");
-    let mut dev = stmt(1, "person", Some("person"), "identity:occurrence", "person");
-    dev.role = Some("occurrence".into());
+    let dev = stmt(1, "node", Some("person"), "identity:occurrence", "person");
     let r = PRow::from_voices(&[dev, id], &[None, None]).unwrap();
     assert_eq!(r.signer, key_of(9));
 }
 
 #[test]
-fn two_author_candidates_are_ambiguous() {
-    let v = [
-        stmt(1, "o", Some("o"), "identity:occurrence", "x"),
-        stmt(2, "o", Some("o"), "identity:occurrence", "x"),
-    ];
-    assert_eq!(
-        PRow::from_voices(&v, &[None, None]).unwrap_err(),
-        PresentError::AmbiguousAuthor
-    );
+fn two_author_candidates_pick_the_least_statement_id() {
+    // RULED (Kernel G2): `AmbiguousAuthor` is gone. Both orders, same row.
+    let a = stmt(2, "o", Some("o"), "identity:occurrence", "x");
+    let b = stmt(1, "o", Some("o"), "identity:occurrence", "x");
+    let c = stmt(5, "dev", Some("o"), "identity:occurrence", "x");
+    let r1 = PRow::from_voices(&[a.clone(), b.clone(), c.clone()], &[None; 3]).unwrap();
+    let r2 = PRow::from_voices(&[c, b, a], &[None; 3]).unwrap();
+    assert_eq!(r1.signer, key_of(1));
+    assert_eq!(r1.signer, r2.signer);
+    let ids = |r: &PRow| r.voices.iter().map(|v| v.statement_id).collect::<Vec<_>>();
+    assert_eq!(ids(&r1), ids(&r2));
+    assert_eq!(ids(&r1), vec![[1; 32], [2; 32], [5; 32]]);
+}
+
+#[test]
+fn counted_row_is_identical_in_either_order() {
+    let a = stmt(5, "a", None, "membership:.stage", "g");
+    let b = stmt(2, "b", None, "membership:.stage", "g");
+    let r1 = PRow::from_voices(&[a.clone(), b.clone()], &[Some(5), Some(2)]).unwrap();
+    let r2 = PRow::from_voices(&[b, a], &[Some(2), Some(5)]).unwrap();
+    assert_eq!(format!("{r1:?}"), format!("{r2:?}"));
+    assert_eq!(r1.signer, key_of(2));
 }
