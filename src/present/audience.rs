@@ -201,25 +201,15 @@ impl super::k5::audience::AudienceRow for PRow {
         self.aud.concluded
     }
     fn evidence(&self) -> Option<&Id> {
-        if is_owner_binding_row(self) {
-            return None;
-        }
         self.aud.evidence.as_ref()
     }
     fn stream(&self) -> Option<&Id> {
-        if is_owner_binding_row(self) {
-            return None;
-        }
         self.aud.stream.as_ref()
     }
     fn purpose(&self) -> Option<&str> {
         self.aud.purpose.as_deref()
     }
     fn cites(&self) -> &[Id] {
-        // an owner binding follows nothing
-        if is_owner_binding_row(self) {
-            return &[];
-        }
         &self.aud.cites
     }
     fn history_on_join(&self) -> Option<History> {
@@ -258,54 +248,13 @@ pub fn place_row(
     super::k5::audience::place(row, roster, person, joins)
 }
 
-/// An owner binding as persist presents it: a row of an `ownership:*` family.
-fn is_owner_binding_row(r: &PRow) -> bool {
-    r.family.starts_with("ownership:")
-}
-
-/// Why a row cannot take a path.
-#[derive(Debug, PartialEq, Eq)]
-pub enum AudienceError {
-    /// An owner binding (`ownership:*`) must take [`place_owner_binding`]
-    /// alone, never `audience::audiences`.
-    OwnerBinding(Id),
-    /// [`place_owner_binding`] was given a row that is no owner binding.
-    NotAnOwnerBinding(Id),
-}
-
-/// Place an owner binding at the scope it states, following nothing.
-///
-/// ciris-kernel 0.5.0: `audience::audiences` refuses an `ownership:*` owner
-/// binding (`follows_not_named`); Kernel sanctioned placing it through
-/// `place()` alone. Remove at the 0.5.1 pin.
-///
-/// # Errors
-/// [`AudienceError::NotAnOwnerBinding`] for any other row.
-pub fn place_owner_binding(
-    row: &PRow,
-    roster: Roster<'_>,
-    person: &PersonsOf<'_, Key>,
-    joins: &Joins<'_, Id, Key>,
-) -> Result<Placed<Key>, AudienceError> {
-    if !is_owner_binding_row(row) {
-        return Err(AudienceError::NotAnOwnerBinding(row.id));
-    }
-    Ok(super::k5::audience::place(row, roster, person, joins))
-}
-
-/// `audience::audiences` over the rows, refusing an owner binding among them
-/// (it takes [`place_owner_binding`] alone; the crate refuses it at 0.5.0).
-///
-/// # Errors
-/// [`AudienceError::OwnerBinding`] naming the first owner binding given.
+/// `audience::audiences` over the rows, passed through: an owner binding
+/// (`ownership:*`) is placed by its own scope like any other row.
 pub fn audiences_of(
     rows: &[&PRow],
     roster: Roster<'_>,
     person: &PersonsOf<'_, Key>,
     joins: &Joins<'_, Id, Key>,
-) -> Result<std::collections::BTreeMap<Id, Placed<Key>>, AudienceError> {
-    if let Some(o) = rows.iter().find(|r| is_owner_binding_row(r)) {
-        return Err(AudienceError::OwnerBinding(o.id));
-    }
-    Ok(super::k5::audience::audiences(rows, roster, person, joins))
+) -> std::collections::BTreeMap<Id, Placed<Key>> {
+    super::k5::audience::audiences(rows, roster, person, joins)
 }

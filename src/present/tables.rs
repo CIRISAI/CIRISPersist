@@ -306,49 +306,24 @@ const MS_PER_SEC: i64 = 1000;
 /// Why [`window_spec`] gave no table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SpecError {
-    /// The crate's refusals, unchanged.
+    /// The crate's refusals, unchanged (a length that overflows `u64` or the
+    /// instant type is one of them: `window_secs` `Unknown`).
     Policy(Vec<PolicyRefusal>),
-    /// The length could not be scaled safely (overflow, or the crate no
-    /// longer returns the table's seconds).
-    Length(TableError),
 }
 
 /// A window's table from its policy row: `k5::window::spec_from_policy`, the
-/// spec or the crate's refusals returned unchanged, with ONE cell touched.
+/// spec or the crate's refusals returned unchanged.
 ///
-/// ciris-kernel 0.5.0 sets a window's length from the policy table's seconds
-/// as the caller's instant type without converting (window.rs:1507; the rule
-/// compares at :714 and :878). Kernel sanctioned scaling `Spec::secs` here, in
-/// this one place, and nowhere else; this is the only cell of a spec persist
-/// touches. Remove at the 0.5.1 pin. No other code in persist may construct or
-/// modify a spec.
-///
-/// Guard against double scaling: the crate's value must equal the row's own
-/// `window_secs` before it is scaled; if it differs the crate has changed and
-/// this wrapper must be revisited (refused, in release builds too).
+/// The crate scales the window's length itself (`secs` is `window_secs *
+/// ticks_per_second`); this wrapper is the one place a spec is built and only
+/// passes persist's ticks per second ([`MS_PER_SEC`]: persist's instants are
+/// milliseconds). No other code in persist may construct or modify a spec.
 pub fn window_spec(
     row: &PolicyRow,
     table: &PolicyTable,
     active: Option<Active>,
     seat: Option<&str>,
 ) -> Result<WindowSpec<super::Ms>, SpecError> {
-    let mut spec =
-        spec_from_policy::<super::Ms>(row, table, active, seat).map_err(SpecError::Policy)?;
-    let bad = |why: &str| {
-        SpecError::Length(TableError {
-            row: row.family.clone(),
-            cell: "window_secs".into(),
-            why: why.into(),
-        })
-    };
-    if u64::try_from(spec.secs).ok() != Some(row.window_secs) {
-        return Err(bad(
-            "the crate's length is not the row's seconds: already scaled? revisit the wrapper",
-        ));
-    }
-    spec.secs = spec
-        .secs
-        .checked_mul(MS_PER_SEC)
-        .ok_or_else(|| bad("the length in milliseconds overflows"))?;
-    Ok(spec)
+    spec_from_policy::<super::Ms>(row, table, active, seat, MS_PER_SEC.unsigned_abs())
+        .map_err(SpecError::Policy)
 }

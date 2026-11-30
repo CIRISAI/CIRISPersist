@@ -928,56 +928,29 @@ fn with_world<T>(
 
 const OWNER: &str = "ownership:.relation:.target_kind:.version";
 
+// Crate fixture `owner_binding_placed_at_self` (tests/fixtures/audience.json,
+// 0.5.1): an ownership row naming `k`, scope self, signer `a`: placed at the
+// signer's own keys and the key it names. `audiences` no longer refuses it.
 #[test]
-fn owner_binding_is_placed_at_its_stated_scope_and_follows_nothing() {
-    let r = aud(refs(
-        row(1, "statement", OWNER, "x", &[("cohort_scope", t("self"))]),
-        "also:cites",
-        &[9],
-    ));
-    assert!(AudienceRow::cites(&r).is_empty());
-    assert!(r.evidence().is_none() && r.stream().is_none());
-    let got = with_world(|ro, pe, jo| audience::place_owner_binding(&r, ro, pe, jo));
-    assert_eq!(
-        got,
-        Ok(Placed::Placed(
-            Placement::SelfCollective,
-            keys(&["a", "a2"])
-        ))
-    );
-    // any other row is refused by the wrapper, and an owner binding by the general helper
-    let other = aud(row(
-        2,
-        "statement",
-        "holon:claim",
-        "x",
-        &[("cohort_scope", t("federation"))],
-    ));
-    assert_eq!(
-        with_world(|ro, pe, jo| audience::place_owner_binding(&other, ro, pe, jo)),
-        Err(audience::AudienceError::NotAnOwnerBinding(rid(2)))
-    );
-    let all = with_world(|ro, pe, jo| audience::audiences_of(&[&r, &other], ro, pe, jo));
-    assert_eq!(all, Err(audience::AudienceError::OwnerBinding(rid(1))));
-    let ok = with_world(|ro, pe, jo| audience::audiences_of(&[&other], ro, pe, jo));
-    assert!(ok.is_ok());
-}
-
-// FAILS when the crate is fixed (0.5.1): then the workaround must come out.
-#[test]
-fn owner_binding_audience_workaround_still_needed() {
+fn owner_binding_is_placed_at_its_stated_scope_by_the_crates_own_audiences() {
     let r = aud(row(
         1,
         "statement",
         OWNER,
         "x",
-        &[("cohort_scope", t("self"))],
+        &[
+            ("cohort_scope", t("self")),
+            ("subject_key_ids", Value::Array(vec![t("k")])),
+        ],
     ));
     let got =
         with_world(|ro, pe, jo| ciris_persist::present::k5::audience::audiences(&[&r], ro, pe, jo));
     assert_eq!(
         got.get(&rid(1)),
-        Some(&Placed::Refused(Refusal::FollowsNotNamed))
+        Some(&Placed::Placed(
+            Placement::SelfCollective,
+            keys(&["a", "a2", "k"])
+        ))
     );
 }
 

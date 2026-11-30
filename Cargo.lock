@@ -851,7 +851,7 @@ source = "git+https://github.com/CIRISAI/CIRISKernel?tag=kernel-v0.2.2#08028c41a
 [[package]]
 name = "ciris-kernel"
 version = "0.5.0"
-source = "git+https://github.com/CIRISAI/CIRISKernel?tag=kernel-v0.5.0#7c83fd7184533e25de81b48d8f0942cdbefa0e0d"
+source = "git+https://github.com/CIRISAI/CIRISKernel?rev=29967905baf299fd7eecc6cc5379509fcf5ebab9#29967905baf299fd7eecc6cc5379509fcf5ebab9"
 
 [[package]]
 name = "ciris-keyring"

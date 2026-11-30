@@ -297,7 +297,6 @@ fn policy_pin_85750784_gives_exactly_these_eight_tables() {
         match window_spec(r, &table, active, seat) {
             Ok(_) => gave.push(r.family.clone()),
             Err(SpecError::Policy(why)) => refused.push((r.family.clone(), why)),
-            Err(e) => panic!("{}: {e:?}", r.family),
         }
     }
     eprintln!("gave a table: {gave:?}");
@@ -370,14 +369,14 @@ fn a_24_hour_row_gives_its_length_in_milliseconds() {
 }
 
 #[test]
-fn a_length_that_overflows_milliseconds_is_refused() {
+fn a_length_that_overflows_milliseconds_is_refused_by_the_crate() {
     let mut t = policy_table(POLICY).unwrap();
     t.window_classes
         .insert("content_24h".into(), i64::MAX as u64);
     let mut r = real_row("default_content");
     r.window_secs = i64::MAX as u64;
     match window_spec(&r, &t, Some(Active::WithinK), None) {
-        Err(SpecError::Length(e)) => assert_eq!(e.cell, "window_secs"),
+        Err(SpecError::Policy(why)) => assert!(!why.is_empty()),
         other => panic!("{other:?}"),
     }
 }

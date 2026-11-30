@@ -701,9 +701,10 @@ ciris-host-abi    = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v23
 # kernel's `Row` / `SeatRow` views).
 ciris-kernel = { git = "https://github.com/CIRISAI/CIRISKernel", tag = "kernel-v0.2.2", version = "0.2" }
 # v62.0.0 (the kernel swap) — `ciris-kernel` 0.5.0 beside 0.2.2 until the
-# doors ask it and `src/kernel/` goes. The TAG `kernel-v0.5.0` (7c83fd7).
-# `src/present/` is its only consumer.
-ciris-kernel5 = { package = "ciris-kernel", git = "https://github.com/CIRISAI/CIRISKernel", tag = "kernel-v0.5.0", version = "0.5" }
+# doors ask it and `src/kernel/` goes. Pinned to the `release-0.5.1` branch
+# commit 2996790 (three of 0.5.1's five items; re-pin to the tag
+# `kernel-v0.5.1` when it exists). `src/present/` is its only consumer.
+ciris-kernel5 = { package = "ciris-kernel", git = "https://github.com/CIRISAI/CIRISKernel", rev = "29967905baf299fd7eecc6cc5379509fcf5ebab9", version = "0.5" }
 # v0.3.6 (CIRISPersist#14) — direct ciris-crypto dep for HybridVerifier
 # in `Engine.verify_hybrid`. Same git source / tag as ciris-keyring +
 # ciris-verify-core so versions are workspace-coherent. Features
