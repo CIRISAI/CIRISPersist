@@ -95,23 +95,6 @@ where
     }
 }
 
-/// **The active occurrences of a human** — the KEM targets of the
-/// self-collective (CC 3.3.6). Read by the read-side `self` gate
-/// (`scope::build_caller_admission_from_directory`, v46.3.1 / #888) beside
-/// [`nodes_of`]: a row targeted at any of them is the caller's own.
-pub(crate) async fn occurrences_of<D>(dir: &D, identity: &str) -> Result<Vec<String>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    Ok(
-        crate::federation::replication_audience::counted_occurrences(dir, identity)
-            .await?
-            .into_iter()
-            .map(|o| o.occurrence_key_id)
-            .collect(),
-    )
-}
-
 /// **Does `signer` speak for `author` on the key plane?** (FSD §4.1) —
 /// `signer` is `author`, or the two share a principal
 /// ([`principals_of`]): the same human owns the node that signed and
@@ -141,70 +124,4 @@ where
     }
     let of_signer = principals_of(dir, signer).await?;
     Ok(of_signer.iter().any(|p| of_author.contains(p)))
-}
-
-/// **The send set of key `k` for a record at `cohort_scope`** (FSD §4).
-///
-/// - every scope: [`consent_peers_by_principals`](super::consent_by_humans::consent_peers_by_principals)`(k)`;
-/// - `self` / `family`: ∪ the NODES owned by every principal of `k`
-///   ([`nodes_of`]; never occurrence keys);
-/// - `family`: ∪ the nodes owned by every active member of every family a
-///   principal of `k` is an active member of;
-/// - never `k` itself. Sorted, deduped.
-///
-/// `community` / `affiliations` / the commons return the consent set
-/// unchanged: those planes are `Cohort` / `Global` projected and their
-/// audience is the roster, not the collective.
-pub async fn send_set_for(
-    dir: &dyn FederationDirectory,
-    k: &str,
-    cohort_scope: &str,
-) -> Result<Vec<String>, Error> {
-    let mut set: BTreeSet<String> = super::consent_by_humans::consent_peers_by_principals(dir, k)
-        .await?
-        .into_iter()
-        .collect();
-    // v53.0.0 (CIRISPersist#963, CC 3.3.7) — a node is in the set only when
-    // its owner's allow list (or, absent one, its class) lets the content
-    // reach it: the sender withholds what the receiver's hold decision
-    // refuses, through the same resolver. A `family` send unions over the
-    // principals' families (the row's own family is not an argument here),
-    // so it can name a node that receives another of those families; the
-    // receiver's `is_audience` decides per row.
-    // v53.1.6 — the owner's allow lists and occurrences are read ONCE per
-    // owner (`OwnerAudience`) and every node of the owner is decided against
-    // them; the per-node door re-read both for each node.
-    use super::replication_audience::{OwnerAudience, OwnerCohort};
-    if cohort_scope == cohort_scope::SELF {
-        for p in &principals_of(dir, k).await? {
-            let audience = OwnerAudience::read(dir, p).await?;
-            for n in nodes_of(dir, p).await? {
-                if audience
-                    .node_receives(dir, &n, OwnerCohort::SelfContent)
-                    .await?
-                {
-                    set.insert(n);
-                }
-            }
-        }
-    } else if cohort_scope == cohort_scope::FAMILY {
-        for p in &principals_of(dir, k).await? {
-            for fam in dir.list_families_for_member_active(p).await? {
-                let cohort = OwnerCohort::Group {
-                    scope: cohort_scope::FAMILY,
-                    target: &fam.family_key_id,
-                };
-                for m in dir.active_family_members(&fam.family_key_id).await? {
-                    let audience = OwnerAudience::read(dir, &m.key_id).await?;
-                    for n in nodes_of(dir, &m.key_id).await? {
-                        if audience.node_receives(dir, &n, cohort).await? {
-                            set.insert(n);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    set.remove(k);
-    Ok(set.into_iter().collect())
 }

@@ -86,7 +86,6 @@ use super::fold::{self, reason, Dep};
 use super::ingest::{json_of, StatementOutcome};
 use super::liveness::statement_parts;
 use super::names::{names_of, single, Name, RowId};
-use crate::federation::cohort::Cohort;
 use crate::federation::group_plane::GroupKind;
 use crate::federation::types::{
     Community, CommunityMember, CommunityMembershipRevocation, CommunityMembershipWidening, Family,
@@ -903,40 +902,6 @@ pub fn record_of_roster(view: &RosterView, prev_head_digest: String) -> Result<G
 /// A version of the held chain: its reading and its typed `persist_row_hash`.
 type Chain = BTreeMap<RowId, (RosterView, String)>;
 
-/// The `persist_row_hash`es this node's lineage of `group` holds: the head's
-/// and every superseded version's (`federation_group_versions`).
-async fn held_lineage<F>(dir: &F, view: &RosterView) -> Result<BTreeSet<String>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let (cohort, head) = match view.kind {
-        GroupKind::Family => (
-            Cohort::Family,
-            dir.lookup_family(&view.group)
-                .await?
-                .map(|f| f.persist_row_hash),
-        ),
-        GroupKind::Community => {
-            let c = dir.lookup_community(&view.group).await?;
-            let cohort = match &c {
-                Some(c) => crate::federation::affiliation_config::declared_cohort(c)?,
-                None => Cohort::Community,
-            };
-            (cohort, c.map(|c| c.persist_row_hash))
-        }
-    };
-    let Some(head) = head else {
-        return Ok(BTreeSet::new());
-    };
-    let mut out = BTreeSet::from([head]);
-    for v in dir.list_group_versions(cohort, &view.group).await? {
-        if let Some(h) = snapshot_hash(&v.snapshot) {
-            out.insert(h);
-        }
-    }
-    Ok(out)
-}
-
 /// **The `prev_head_digest` of a version** from its parents' typed hashes.
 /// One parent: that parent's. A merge (CC 2.7.8) names several tips, and the
 /// typed record names one: the named version this node's lineage holds as
@@ -1024,33 +989,6 @@ where
     Ok(())
 }
 
-/// **The version's `prev_head_digest`**: empty on version 1 (no
-/// `refs.head`); otherwise the typed `persist_row_hash` of the version it
-/// extends, re-derived from the held chain of predecessor statements back to
-/// version 1 (every parent of a merge included). Checks the version is one
-/// past the greatest version it names, and every named version is a roster
-/// of the same group.
-///
-/// # Errors
-/// - for a named version this node does not hold yet: HELD (`link_unheld`)
-///   inside the door's fold attempt, so the voice is kept and lands when the
-///   version arrives; the retryable `federation_withdraws_target_unheld`
-///   outside one;
-/// - `edition2_payload_invalid` for a version that does not follow what it
-///   names (1 with no `refs.head`; `refs.further_heads` with no `refs.head`),
-///   a named version of another group or kind, or a chain past
-///   [`MAX_ROSTER_CHAIN`].
-pub async fn prev_head_digest<F>(
-    dir: &F,
-    view: &RosterView,
-    row_id: &RowId,
-) -> Result<String, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    Ok(merge_reading(dir, view, row_id).await?.prev)
-}
-
 /// What a version names, read against this node's lineage.
 pub struct MergeReading {
     /// The version's `prev_head_digest` ([`chosen_prev`]).
@@ -1058,64 +996,6 @@ pub struct MergeReading {
     /// The typed hashes of the OTHER versions a merge names (empty on any
     /// other version): the tips the merge makes one head with.
     pub merged: Vec<String>,
-}
-
-/// [`prev_head_digest`] with the merged tips' typed hashes.
-///
-/// # Errors
-/// As [`prev_head_digest`].
-pub async fn merge_reading<F>(
-    dir: &F,
-    view: &RosterView,
-    row_id: &RowId,
-) -> Result<MergeReading, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let parents = view.parents();
-    if view.head.is_none() {
-        if view.is_merge() {
-            return Err(invalid(
-                "group:roster: refs.further_heads names tips beside no refs.head",
-            ));
-        }
-        if view.version != 1 {
-            return Err(invalid(format!(
-                "group:roster: version {} names no refs.head (only version 1 has none)",
-                view.version
-            )));
-        }
-        return Ok(MergeReading {
-            prev: String::new(),
-            merged: Vec::new(),
-        });
-    }
-    let lineage = held_lineage(dir, view).await?;
-    let mut chain = Chain::new();
-    load_chain(dir, view, row_id, &parents, &lineage, &mut chain).await?;
-    let greatest = parents
-        .iter()
-        .filter_map(|p| chain.get(p).map(|(v, _)| v.version))
-        .max()
-        .unwrap_or(0);
-    if view.version != greatest.saturating_add(1) {
-        // v62.0.0 (wave GC5; CC 2.7.3) — the named versions' own numbers are
-        // another row's content: the version concludes nothing.
-        return Err(fold::hold(
-            reason::VERSION_DOES_NOT_FOLLOW,
-            invalid(format!(
-                "group:roster: version {} does not follow the greatest version {greatest} it names",
-                view.version
-            )),
-        ));
-    }
-    let prev = chosen_prev(view, &chain, &lineage);
-    let merged = parents
-        .iter()
-        .filter_map(|p| chain.get(p).map(|(_, h)| h.clone()))
-        .filter(|h| *h != prev)
-        .collect();
-    Ok(MergeReading { prev, merged })
 }
 
 /// One counted membership change's reading.
@@ -1395,101 +1275,6 @@ where
     Ok(())
 }
 
-/// The tips a landed merge names leave the tip store, once the merge is the
-/// head this node holds (a merge held as a tip itself merges nothing yet).
-async fn drop_merged_tips<F>(
-    dir: &F,
-    view: &RosterView,
-    offered_hash: &str,
-    merged: &[String],
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let (cohort, head) = match view.kind {
-        GroupKind::Family => (
-            Cohort::Family,
-            dir.lookup_family(&view.group)
-                .await?
-                .map(|f| f.persist_row_hash),
-        ),
-        GroupKind::Community => match dir.lookup_community(&view.group).await? {
-            Some(c) => (
-                crate::federation::affiliation_config::declared_cohort(&c)?,
-                Some(c.persist_row_hash),
-            ),
-            None => (Cohort::Community, None),
-        },
-    };
-    if head.as_deref() != Some(offered_hash) {
-        return Ok(());
-    }
-    dir.drop_group_tips(cohort, &view.group, merged).await
-}
-
-/// **A later version's supersede proof**: the version it extends
-/// (`prior_persist_row_hash`, its typed hash) and the change envelope this
-/// node's held state gives for the offered roster
-/// (`build_membership_change_envelope`). Its signatures are the voices,
-/// counted through the vouch. A group this node does not hold yet waits on
-/// the version `refs.head` names.
-///
-/// A family version that dissolves the family (its payload's
-/// `dissolved_at`, CIRISPersist#956) carries that instant in the change
-/// envelope (`family_dissolution::DISSOLVED_AT_MEMBER`, RFC 3339 at ms), so
-/// the door's own checks read it as the dissolution the voices signed:
-/// `check_dissolution_matches_envelope` (the record's `dissolved_at` is the
-/// signed one) and `check_dissolve_is_terminal_only` (nothing else changes).
-#[allow(clippy::too_many_arguments)]
-async fn supersede_proof<F>(
-    dir: &F,
-    cohort: Cohort,
-    group: &str,
-    member_key_ids: Vec<String>,
-    entrenched: bool,
-    consensus_protocol: &str,
-    dissolved_at: Option<chrono::DateTime<chrono::Utc>>,
-    prior: &str,
-    row: &AdmittedRow,
-    head: &RowId,
-) -> Result<GroupSupersedeProof, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let held = match cohort {
-        Cohort::Family => dir.lookup_family(group).await?.is_some(),
-        _ => dir.lookup_community(group).await?.is_some(),
-    };
-    fold::reads(Dep::key(group));
-    fold::reads(Dep::Row(*head));
-    if !held {
-        // The group lands with the version `refs.head` names (or its own
-        // founding): a change to the group's rows re-folds this one.
-        super::fold::reads(super::fold::Dep::key(group));
-        return Err(unheld(&row.row_id, head));
-    }
-    let mut change_envelope = dir
-        .build_membership_change_envelope(
-            cohort,
-            group,
-            &member_key_ids,
-            entrenched,
-            Some(consensus_protocol),
-        )
-        .await?;
-    if let (Some(at), Some(o)) = (dissolved_at, change_envelope.as_object_mut()) {
-        o.insert(
-            crate::federation::family_dissolution::DISSOLVED_AT_MEMBER.to_owned(),
-            serde_json::Value::String(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
-        );
-    }
-    Ok(GroupSupersedeProof {
-        prior_persist_row_hash: prior.to_owned(),
-        change_envelope,
-        quorum_signatures: Vec::new(),
-    })
-}
-
 /// The roster version a membership change names by `refs.head` must be a
 /// held `group:roster` row of the same group (an unheld one waits).
 async fn check_membership_head<F>(
@@ -1555,78 +1340,6 @@ fn snapshot_members(s: &serde_json::Value) -> BTreeSet<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// v62.0.0 (wave T1; CC 2.7.8, "Two versions of one head wait as tips. The
-/// roster is then the members common to all tips, until a version naming
-/// the tips makes one head again") — **the members the forked tips have in
-/// common**, or `None` when the head is not forked.
-///
-/// The tips are the leaves of the held version graph: the head
-/// (`head_hash`, which no held tip names) and each held tip
-/// (`federation_group_tips`, K1) that descends from a held version (the
-/// head, a version in `federation_group_versions`, or another such tip) and
-/// that no other such tip names. A tip waiting on a version this node does
-/// not hold is not in the graph yet and narrows nothing. The caller keeps,
-/// of the head's own authorized roster, only the members in the returned
-/// set: the roster is the members common to all tips.
-///
-/// v62.0.0 (PX-fix3) — a directory with no tip store (`list_group_tips`
-/// `Unsupported`) is an ERROR, never "no fork": read as `None`, a forked
-/// group's roster was the head's own (fail-open, through the capsule proxy
-/// before it routed the read; I2190, I2191).
-///
-/// # Errors
-/// Directory read failures.
-pub async fn forked_tip_members<F>(
-    dir: &F,
-    cohort: Cohort,
-    group: &str,
-    head_hash: &str,
-) -> Result<Option<BTreeSet<String>>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let tips = dir.list_group_tips(cohort, group).await?;
-    if tips.is_empty() {
-        return Ok(None);
-    }
-    // A version naming none (`""`) is a root, as the head's own lineage is.
-    let mut rooted: BTreeSet<String> = BTreeSet::from([head_hash.to_owned(), String::new()]);
-    for v in dir.list_group_versions(cohort, group).await? {
-        if let Some(h) = snapshot_hash(&v.snapshot) {
-            rooted.insert(h);
-        }
-    }
-    let mut in_graph: Vec<usize> = Vec::new();
-    loop {
-        let before = in_graph.len();
-        for (i, t) in tips.iter().enumerate() {
-            if !in_graph.contains(&i) && rooted.contains(&t.prev_head_digest) {
-                rooted.insert(t.persist_row_hash.clone());
-                in_graph.push(i);
-            }
-        }
-        if in_graph.len() == before {
-            break;
-        }
-    }
-    let named: BTreeSet<&str> = in_graph
-        .iter()
-        .map(|&i| tips[i].prev_head_digest.as_str())
-        .collect();
-    let mut common: Option<BTreeSet<String>> = None;
-    for &i in &in_graph {
-        if named.contains(tips[i].persist_row_hash.as_str()) {
-            continue;
-        }
-        let members = snapshot_members(&tips[i].snapshot);
-        common = Some(match common {
-            None => members,
-            Some(c) => c.intersection(&members).cloned().collect(),
-        });
-    }
-    Ok(common)
 }
 
 // ─────────────────────────────────────────────────────────────────────────

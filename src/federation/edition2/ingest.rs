@@ -41,7 +41,7 @@ use ciris_verify_core::edition2::keys::KEY_RECORD_FAMILY;
 use ciris_verify_core::edition2::{identity_ref, Digest32};
 use sha2::Digest as _;
 
-use super::door::{admit_row, AdmittedRow, PLANE};
+use super::door::{AdmittedRow, PLANE};
 use super::liveness::{statement_parts, HeldKeys, Liveness, KEY_REVOCATION_FAMILY};
 use crate::federation::types::{attestation_tier, Attestation};
 use crate::federation::{malformed_row, Error, FederationDirectory};

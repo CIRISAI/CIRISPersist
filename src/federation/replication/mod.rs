@@ -71,10 +71,7 @@ pub use eviction::{
     EvictionCandidate, EvictionDecay, EvictionSweeper, SweepReport, DEFAULT_SWEEP_BATCH,
     MIN_SWEEP_INTERVAL,
 };
-pub use hold::{
-    audience_memberships, is_audience, is_audience_of, is_proxy_content, would_hold,
-    BlobProvenance, HoldBreadth, HoldContext,
-};
+pub use hold::{is_audience_of, is_proxy_content, BlobProvenance, HoldBreadth, HoldContext};
 pub use trust_scoring::{
     aggregate_trust_score, MemoryTrustScoring, TrustScoring, TrustScoringError,
 };

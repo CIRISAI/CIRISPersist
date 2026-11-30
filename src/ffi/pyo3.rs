@@ -1475,29 +1475,6 @@ impl PyEngine {
         Ok(engine)
     }
 
-    /// v6.8.0 (CIRISPersist#149) / #846 — the accept decision for a COMMONS
-    /// write from Python, through the one WILL door
-    /// ([`Engine::would_hold`](crate::Engine::would_hold)): everyone is
-    /// party to the commons, so this is the #149 pressure rule — a proxy
-    /// write is refused at the stop tier, local + family never. Reads the
-    /// cached snapshot; no statvfs per write.
-    ///
-    /// Async on purpose — see [`Self::local_derived_key_id_async`]: the
-    /// caller blocks on it inside its own `py.detach` span.
-    async fn would_hold_commons_async(&self, attesting_key_id: &str) -> PyResult<()> {
-        let engine = self.hold_engine_view()?;
-        let provenance = crate::federation::BlobProvenance {
-            author_key_id: attesting_key_id.to_owned(),
-            cohort_scope: crate::federation::types::cohort_scope::FEDERATION.to_owned(),
-            community_key_id: None,
-            epoch: None,
-            tier: crate::federation::types::cohort_scope::CryptoTier::Plaintext,
-            // #876 — a plaintext commons probe mints no epoch.
-            minter_key_id: None,
-        };
-        engine.would_hold(&provenance).await.map_err(blob_err_to_py)
-    }
-
     /// v4.0 (FSD §11) — map this PyEngine's backend dispatch to the
     /// crate-level [`crate::engine::BackendDispatch`] so a thin
     /// [`crate::engine::Engine`] view can be built for
@@ -2073,84 +2050,6 @@ impl PyEngine {
     //  reach persist through this FFI, so a signal with no binding is a
     //  signal that does not exist for them (AV-77, #444, #589).
     // ─────────────────────────────────────────────────────────────────
-
-    /// CIRISServer#356 — **is this key withheld from serving?** Returns the
-    /// [`QuarantineFold`](crate::federation::QuarantineFold) as JSON:
-    /// `{key_id, state, marker_id?, decided_by?, delegation_id?,
-    /// effective_at?, grounds?, marker_ids}`.
-    ///
-    /// `state` is one of three stable tokens, and the third one is the point:
-    ///
-    /// - `"not_quarantined"` — no marker about this key has taken effect here.
-    /// - `"withheld"` — the governing marker withholds; the serve paths skip
-    ///   this key's rows.
-    /// - `"released"` — a quarantine was raised and lifted. **Serving, and it
-    ///   was not always.** Deliberately distinct from `"not_quarantined"`:
-    ///   "never withheld" and "withheld and released" are different facts, and
-    ///   an operator reviewing a key deserves the second one.
-    ///
-    /// The fold names its whole evidence set (`marker_ids`), not only the
-    /// winner — that enumeration is what a compromised-authority review reads.
-    ///
-    /// `now` is RFC 3339 and defaults to the current instant.
-    /// **Clock-dependent**: a marker whose `effective_at` has not arrived does
-    /// not count yet.
-    ///
-    /// # `"withheld"` is a TRUTHY Python string
-    ///
-    /// So is every other arm. Do not truth-test the return; parse it and read
-    /// `["state"]`. The serve decision itself is `state == "withheld"` and
-    /// nothing else — `"released"` does NOT withhold.
-    ///
-    /// **Read-only.** This never records a marker — admitting one is
-    /// `Engine::record_quarantine_marker` on the Rust surface, which has no
-    /// FFI binding as of this cut.
-    #[pyo3(signature = (key_id, now=None))]
-    fn resolve_quarantine_json(
-        &self,
-        py: Python<'_>,
-        key_id: &str,
-        now: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let key = key_id.to_owned();
-        let at = parse_rfc3339_arg("now", now)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let fold = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::quarantine::resolve_quarantine(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &key,
-                                at,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::quarantine::resolve_quarantine(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &key,
-                                at,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(&fold)
-                    .map_err(|e| PyValueError::new_err(format!("quarantine serialize: {e}")))
-            })
-        })
-    }
 
     /// CIRISServer#356 — the peer-write-quota **tail-squeeze tripwire**, as
     /// JSON: `{process_local, tracked_peers, slot_denials}`, or `null` when
@@ -5011,57 +4910,6 @@ impl PyEngine {
         })
     }
 
-    /// v62.0.0 (P2c; CC 2.7, CC 3.1.5) — **the standing of every identity
-    /// amendment about `agent`**, read now: FFI mirror of
-    /// [`amendment_standings_for`](crate::federation::identity_amendment::amendment_standings_for).
-    /// An amendment is admitted and HELD when the approval it cites does not
-    /// authorise it (not held, not approved, a different `amendment_digest`,
-    /// about another agent, signed by an unseated WA); nothing is stored, so
-    /// a later read sees a later approval. Consumers ask THIS, never the bare
-    /// row's presence. Retraction is the reader's usual fold, not applied.
-    ///
-    /// Returns a JSON list: `[{"row_id": str, "standing": "in_force"|"held",
-    /// "token": str|null, "reason": str|null, "detail": str|null}]`
-    /// (`token` is `identity_amendment_unauthorized` or
-    /// `amendment_digest_mismatch`). Directory read failures raise as the
-    /// other federation reads.
-    fn amendment_standings_json(&self, py: Python<'_>, agent: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let dir = self.federation_directory_arc();
-            let runtime = self.runtime.clone();
-            let agent = agent.to_owned();
-            let standings = py.detach(move || {
-                runtime.block_on(async move {
-                    crate::federation::identity_amendment::amendment_standings_for(
-                        dir.as_ref(),
-                        &agent,
-                    )
-                    .await
-                    .map_err(federation_err_to_py)
-                })
-            })?;
-            let out: Vec<serde_json::Value> = standings
-                .iter()
-                .map(|(row, standing)| {
-                    use crate::federation::identity_amendment::AmendmentStanding;
-                    let detail = match standing {
-                        AmendmentStanding::InForce => None,
-                        AmendmentStanding::Held { detail, .. } => Some(detail.as_str()),
-                    };
-                    serde_json::json!({
-                        "row_id": row.attestation_id,
-                        "standing": if standing.is_in_force() { "in_force" } else { "held" },
-                        "token": standing.token(),
-                        "reason": standing.reason(),
-                        "detail": detail,
-                    })
-                })
-                .collect();
-            Ok(serde_json::Value::Array(out).to_string())
-        })
-    }
-
     /// v62.0.0 (JSON-cut slice D) — **serve the held edition-2 statements**
     /// after `cursor`, in THIS node's admission order, at most `limit`
     /// (clamped to 1000 by the store): FFI mirror of
@@ -5169,30 +5017,6 @@ impl PyEngine {
                 })
             })?;
             Ok(serde_json::Value::Array(rows.iter().map(|h| h.to_json()).collect()).to_string())
-        })
-    }
-
-    /// v61 (CC 2.6.2) — **run the open-time instant-form pass now and return
-    /// its counts** as JSON: `{scanned, violations, healed, already_healed,
-    /// heal_refused, own_left, kept_in_force, set_aside}`. The pass already
-    /// runs at `Engine(...)` (logged at `tracing::info` when it finds
-    /// anything); this lets an operator read the counts after the open.
-    /// Idempotent: a second call re-states nothing (`healed` 0, the earlier
-    /// re-statements counted `already_healed`). FFI mirror of
-    /// [`Engine::settle_instant_forms`](crate::engine::Engine::settle_instant_forms).
-    fn settle_instant_forms_json(&self, py: Python<'_>) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let engine = shared_view(
-                self.engine_dispatch(),
-                self.signer.clone(),
-                self.local_signer.clone(),
-            )?;
-            let pass = py
-                .detach(|| self.runtime.block_on(engine.settle_instant_forms()))
-                .map_err(federation_err_to_py)?;
-            serde_json::to_string(&pass)
-                .map_err(|e| PyRuntimeError::new_err(format!("InstantFormPass JSON encode: {e}")))
         })
     }
 
@@ -8972,101 +8796,6 @@ impl PyEngine {
         })
     }
 
-    /// v11.5.0 (CIRISPersist#306, CC 3.3.12 / CC 1.15.6) — the **I1 age band**
-    /// of `key_id`, resolved from its incoming age attestations (witness
-    /// `age_assurance:*` OUTRANKS self-declared `age_self_declared:*`; a
-    /// self-declared adult is ignored — the one-way ratchet). Returns one of
-    /// `"minor"` / `"adult"` / `"unknown"` (a key with no usable age proof
-    /// resolves to `"unknown"` — presumption of sovereignty). Wraps
-    /// [`age_band`](crate::federation::age::age_band). The three-valued band
-    /// is exposed verbatim so a consumer (#309) can layer a content-protective
-    /// `unknown → minor` resolution on the CONTENT axis without changing this
-    /// primitive.
-    fn age_band_json(&self, py: Python<'_>, key_id: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let key_id = key_id.to_owned();
-            py.detach(move || {
-                let band = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::age::age_band(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &key_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::age::age_band(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &key_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(band.as_str())
-                    .map_err(|e| PyValueError::new_err(format!("age_band serialize: {e}")))
-            })
-        })
-    }
-
-    /// v11.9.0 (CIRISPersist#309, CC 3.4.13 Q1) — the **finer four-band** age
-    /// resolution of `key_id`, the policy vocabulary ABOVE the binary
-    /// [`age_band_json`]. Returns one of `"under_13"` / `"13_15"` / `"16_17"`
-    /// / `"adult"` / `"unknown"`. The three sub-18 bands are all `minor` on
-    /// the binary wire predicate. Same witness-outranks-self one-way ratchet.
-    /// Wraps [`age_band_fine`](crate::federation::age::age_band_fine). The
-    /// `"unknown"` value is exposed verbatim: a CONTENT-axis consumer floors
-    /// it to the most-protective `"under_13"` (CC 3.4.13 Q1 fail-secure), the
-    /// steward-binding axis treats it as self-sovereign.
-    fn age_band_fine_json(&self, py: Python<'_>, key_id: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let key_id = key_id.to_owned();
-            py.detach(move || {
-                let band = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::age::age_band_fine(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &key_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::age::age_band_fine(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &key_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(band.as_str())
-                    .map_err(|e| PyValueError::new_err(format!("age_band_fine serialize: {e}")))
-            })
-        })
-    }
-
     /// v13.0.0 (CIRISPersist#365, CC 3.4.7.2 `consent-counter`) — resolve the
     /// **Counter-RII `consent_role`** of `key_id`. Returns a JSON string: the
     /// assigned role token (`"temporary"` / `"partnered"` / `"anonymous"` /
@@ -9458,55 +9187,6 @@ impl PyEngine {
         })
     }
 
-    /// v54.1.0 (CIRISPersist#1046, CSD-108) — **dry run** a steward purge.
-    /// `selection_json` is a tagged selection: `{"kind": "by_actor",
-    /// "key_id": …}`, `{"kind": "by_ids", "ids": ["attestation:…", …]}`,
-    /// `{"kind": "mock_model_traces", "model": "mock-model"}` (#1040) or
-    /// `{"kind": "refused_today"}` (#1043). Returns the JSON `PurgeDryRun`:
-    /// per-table counts, the selection digest the notice must name, the first
-    /// 20 record ids in JCS order, what a class withheld, the ledger TSV and
-    /// the notice template to cosign. Writes nothing.
-    fn purge_dry_run_json(&self, py: Python<'_>, selection_json: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        let selection: crate::federation::steward_purge::PurgeSelection =
-            serde_json::from_str(selection_json)
-                .map_err(|e| PyValueError::new_err(format!("purge selection_json: {e}")))?;
-        self.purge_engine_call(py, move |engine| async move {
-            engine.purge_dry_run(&selection).await
-        })
-    }
-
-    /// v54.1.0 (CIRISPersist#1046, CIRISConstitution#165) — **execute** a
-    /// steward purge. `notice_json` is `{"envelope": {…takedown_notice…},
-    /// "cosignatures": [ThresholdSignature, …]}`, every cosignature over the
-    /// envelope's JCS bytes (`purge_notice_signing_payload_json`). Refuses
-    /// with a `ValueError(token, body_json)`: `purge_unauthorised`,
-    /// `purge_selection_count_mismatch` `{table, expected, found}`,
-    /// `purge_selection_digest_mismatch`, `purge_retraction_inadmissible`
-    /// `{record_id, plane, index, total}`. There is no override. Tombstones
-    /// only; returns the JSON `PurgeReport`.
-    fn purge_rows_json(
-        &self,
-        py: Python<'_>,
-        selection_json: &str,
-        notice_json: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        // v62.0.0 (JSON-cut slice D) — an earlier-form object, refused by name
-        // before it is decoded once the switch is on (inert until slice F).
-        crate::federation::edition2::door::refuse_earlier_form("purge")
-            .map_err(federation_err_to_py)?;
-        let selection: crate::federation::steward_purge::PurgeSelection =
-            serde_json::from_str(selection_json)
-                .map_err(|e| PyValueError::new_err(format!("purge selection_json: {e}")))?;
-        let notice: crate::federation::steward_purge::StewardPurgeNotice =
-            serde_json::from_str(notice_json)
-                .map_err(|e| PyValueError::new_err(format!("purge notice_json: {e}")))?;
-        self.purge_engine_call(py, move |engine| async move {
-            engine.purge_rows(&selection, &notice).await
-        })
-    }
-
     /// v54.1.0 (CIRISPersist#1046) — the bytes a founder cosigns for a purge
     /// notice and the notice id they hash to: `{"signing_bytes_b64": …,
     /// "notice_id": …}`. The notice id is `sha256(JCS(envelope))`.
@@ -9522,18 +9202,6 @@ impl PyEngine {
             "notice_id": hex::encode(sha2::Sha256::digest(&bytes)),
         })
         .to_string())
-    }
-
-    /// v54.1.0 (CIRISPersist#1046) — a purge's state on this node's clock
-    /// (`incomplete` / `executed` / `settled` / `finalized`), its settle
-    /// instant, its tombstone counts and the `voided` record ids. `ValueError(purge_notice_unknown, …)` for a notice
-    /// this node never executed or applied.
-    fn purge_status_json(&self, py: Python<'_>, notice_id: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        let notice_id = notice_id.to_owned();
-        self.purge_engine_call(py, move |engine| async move {
-            engine.purge_status(&notice_id).await
-        })
     }
 
     /// v54.1.0 (CIRISPersist#1046) — the executed purge's ledger as TSV (for
@@ -9688,54 +9356,6 @@ impl PyEngine {
                     "readable_by_nobody": readable_by_nobody,
                 })
                 .to_string())
-            })
-        })
-    }
-
-    /// v43.0.0 (§11.6) — transition a community DEK epoch's key state:
-    /// `enabled` / `disabled` / `destroyed`. Destroy refuses while any
-    /// object on this node is still sealed under the epoch (§11.4).
-    fn community_dek_set_key_state(
-        &self,
-        py: Python<'_>,
-        community_key_id: &str,
-        epoch: u64,
-        state: &str,
-    ) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use crate::federation::community_dek::orchestrate::set_key_state;
-            let runtime = self.runtime.clone();
-            let st = crate::federation::DekKeyState::parse_str(state).map_err(blob_err_to_py)?;
-            let comm = community_key_id.to_owned();
-            let signer = self.signer.clone();
-            py.detach(move || {
-                // #848 — key state is per minter; only this node's own epochs
-                // have key state here, so the minter is this node's key.
-                let minter = runtime
-                    .block_on(crate::signing::federation_key_id_of(&*signer))
-                    .map_err(|e| {
-                        blob_err_to_py(crate::federation::BlobError::Backend(format!(
-                            "local derived key id: {e}"
-                        )))
-                    })?;
-                match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            set_key_state(backend.as_ref(), &comm, &minter, epoch, st).await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            set_key_state(backend.as_ref(), &comm, &minter, epoch, st).await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)
             })
         })
     }
@@ -9981,42 +9601,6 @@ impl PyEngine {
                     .block_on(async move { engine.abandon_stream(&stream).await })
                     .map_err(blob_err_to_py)?;
                 serde_json::to_string(&out).map_err(|e| PyValueError::new_err(e.to_string()))
-            })
-        })
-    }
-
-    /// #846 (`BLOB_REPLICATION.md` §6.3) — **the WILL decision as a door**,
-    /// asked before a fetch: would this node hold content with this
-    /// provenance, now? Writes nothing. Payload JSON is the provenance
-    /// half of `adopt_sealed_blob_json` (`author_key_id`, `cohort_scope`,
-    /// `community_key_id`, `epoch`, `tier`). Returns `{"hold": true}` or
-    /// `{"hold": false, "kind": "<blob_not_party_to | blob_disk_pressure_proxy_refused>",
-    /// "reason": "<message>"}` — a refusal is the ANSWER, not an error; a
-    /// backend failure raises with its `BlobError` class.
-    fn would_hold_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let wire: ProvenanceWire = serde_json::from_str(payload_json)
-                .map_err(|e| PyValueError::new_err(format!("would_hold_json decode: {e}")))?;
-            let provenance = wire.into_provenance("would_hold_json")?;
-            let engine = self.hold_engine_view()?;
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let decision =
-                    runtime.block_on(async move { engine.would_hold(&provenance).await });
-                match decision {
-                    Ok(()) => Ok(serde_json::json!({ "hold": true }).to_string()),
-                    Err(
-                        e @ (crate::federation::BlobError::NotPartyTo { .. }
-                        | crate::federation::BlobError::DiskPressureProxyRefused { .. }),
-                    ) => Ok(serde_json::json!({
-                        "hold": false,
-                        "kind": e.kind(),
-                        "reason": e.to_string(),
-                    })
-                    .to_string()),
-                    Err(e) => Err(blob_err_to_py(e)),
-                }
             })
         })
     }
@@ -10476,19 +10060,6 @@ impl PyEngine {
         })
     }
 
-    /// v60.0.0 — the goals projection's from-rows rebuild check. Returns
-    /// JSON `{"live": n, "rebuilt": n}` when byte-equal; raises naming the
-    /// first row that differs (CLM-silo-projection-rebuildable).
-    fn cirisnode_check_goal_projection(&self, py: Python<'_>) -> PyResult<String> {
-        self.ensure_usable()?;
-        self.purge_engine_call(py, move |engine| async move {
-            let r = engine
-                .check_silo_projection(crate::federation::silo_projection::SiloProjection::Goals)
-                .await?;
-            Ok(serde_json::json!({"live": r.live.len(), "rebuilt": r.rebuilt.len()}))
-        })
-    }
-
     /// v7.0.0 (CIRISPersist#222) — GDPR Art. 17 / DSAR **full erasure**
     /// of an agent's trace corpus, keyed on `agent_id_hash` alone (all
     /// signing keys). Unlike `delete_traces_for_agent` (per-signing-key),
@@ -10561,10 +10132,6 @@ impl PyEngine {
             dict.set_item(
                 "detection_events_tombstoned",
                 summary.detection_events_tombstoned,
-            )?;
-            dict.set_item(
-                "detection_rows_refused",
-                erasure_refusals_to_py(py, &summary.detection_rows_refused)?,
             )?;
             dict.set_item("erased_at", summary.erased_at.to_rfc3339())?;
             Ok(dict)
@@ -15536,33 +15103,6 @@ impl PyEngine {
             .map_err(|e| PyRuntimeError::new_err(format!("rehome count: {e}")))
     }
 
-    /// v60.0.0 — the ledger projection's from-rows rebuild check:
-    /// `projection` is `credits_ledger` or `expertise_ledger`. Returns JSON
-    /// `{"live": n, "rebuilt": n}` when byte-equal; raises naming the first
-    /// row that differs (CLM-silo-projection-rebuildable).
-    #[cfg(feature = "cirisnode")]
-    fn cirisnode_check_ledger_projection(
-        &self,
-        py: Python<'_>,
-        projection: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        use crate::federation::silo_projection::SiloProjection;
-        let p = match projection {
-            "credits_ledger" => SiloProjection::CreditsLedger,
-            "expertise_ledger" => SiloProjection::ExpertiseLedger,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "projection {other:?} is not credits_ledger / expertise_ledger"
-                )))
-            }
-        };
-        self.purge_engine_call(py, move |engine| async move {
-            let r = engine.check_silo_projection(p).await?;
-            Ok(serde_json::json!({"live": r.live.len(), "rebuilt": r.rebuilt.len()}))
-        })
-    }
-
     // ── v2.1 (CIRISPersist#101) — Federation Delivery Attestation surface ──
 
     /// v2.1 (CIRISPersist#101) — List all delivery attestations for an
@@ -16634,489 +16174,9 @@ impl PyEngine {
         Ok(tier.to_string())
     }
 
-    /// #249 Cut G1 (§1) — active roster of `group_key_id` in `cohort`. Returns
-    /// a JSON array of [`crate::federation::cohort::RosterMember`].
-    fn cohort_active_members_json(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let rows = b
-                                .active_members(cohort, &group_key_id)
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            serde_json::to_string(&rows).map_err(|e| {
-                                PyValueError::new_err(format!(
-                                    "cohort active_members serialize: {e}"
-                                ))
-                            })
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G1 (§2) — active roster of `group_key_id` resolved to pinned
-    /// hybrid pubkeys. Returns a JSON array of
-    /// [`crate::federation::types::KeyRecord`]. Raises `ValueError` if a roster
-    /// member has no `federation_keys` row (fail-secure — see
-    /// [`FederationDirectory::active_member_keys`](crate::federation::FederationDirectory::active_member_keys)).
-    fn cohort_active_member_keys_json(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let rows = b
-                                .active_member_keys(cohort, &group_key_id)
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            serde_json::to_string(&rows).map_err(|e| {
-                                PyValueError::new_err(format!(
-                                    "cohort active_member_keys serialize: {e}"
-                                ))
-                            })
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G1 (§1) — look up a group uniformly. Returns the
-    /// [`crate::federation::cohort::GroupRef`] JSON, or `None` if unknown.
-    fn cohort_lookup_group_json(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-    ) -> PyResult<Option<String>> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let row = b
-                                .lookup_group(cohort, &group_key_id)
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            match row {
-                                Some(g) => serde_json::to_string(&g).map(Some).map_err(|e| {
-                                    PyValueError::new_err(format!(
-                                        "cohort lookup_group serialize: {e}"
-                                    ))
-                                }),
-                                None => Ok(None),
-                            }
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G1 (§1) — every group in `cohort` that `member_key_id` is
-    /// currently a member of. Returns a JSON array of
-    /// [`crate::federation::cohort::GroupRef`].
-    fn cohort_groups_of_json(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        member_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let member_key_id = member_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let rows = b
-                                .groups_of(cohort, &member_key_id)
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            serde_json::to_string(&rows).map_err(|e| {
-                                PyValueError::new_err(format!("cohort groups_of serialize: {e}"))
-                            })
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G1 (§1) — admit a [`crate::federation::cohort::RosterMember`]
-    /// (JSON) into a `family`/`community` roster. Returns `True` on a genuine
-    /// add, `False` if already present. Raises `ValueError` for the `self`
-    /// cohort (occurrences are added via `put_identity_occurrence`).
-    ///
-    /// v31.0.0 (CIRISPersist#654) — `admit_spec_json` is a
-    /// [`crate::federation::cohort::AdmitSpec`]
-    /// (`{authority_key_id, scrub_signature_classical, scrub_signature_pqc?}`),
-    /// the authority signature over `JCS(signing_envelope())` of the GROWN
-    /// group record. This surface WAS the reachable half of #654: roster growth
-    /// with no authority check at all, on the list that is both numerator and
-    /// denominator of every family quorum.
-    fn cohort_add_member(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-        member_json: &str,
-        admit_spec_json: &str,
-    ) -> PyResult<bool> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        let member: crate::federation::cohort::RosterMember = serde_json::from_str(member_json)
-            .map_err(|e| PyValueError::new_err(format!("cohort_add_member member JSON: {e}")))?;
-        let spec: crate::federation::cohort::AdmitSpec = serde_json::from_str(admit_spec_json)
-            .map_err(|e| PyValueError::new_err(format!("cohort_add_member AdmitSpec JSON: {e}")))?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            b.add_member(cohort, &group_key_id, member.clone(), &spec)
-                                .await
-                                .map_err(federation_err_to_py)
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G1 (§1) — remove `removed_key_id` from a `cohort` roster via the
-    /// append-only revocation table. `revoke_spec_json` is a
-    /// [`crate::federation::cohort::RevokeSpec`] (`{effective_at, reason?,
-    /// witness_set?, authority_key_id, scrub_signature_classical,
-    /// scrub_signature_pqc?, cosignatures?}`); `effective_at` may be
-    /// future-dated.
-    ///
-    /// v61.1.0 (CIRISPersist#1226; CC rc14 4.4.3.2.8,
-    /// `CLM-affiliation-one-voice-countersign`) — `cosignatures` is a list of
-    /// `{authority_key_id, scrub_signature_classical, scrub_signature_pqc?}`,
-    /// each over the SAME revocation `signing_envelope()` the primary signs
-    /// (the shape `put_community_json` takes). It is how a one-founder
-    /// affiliation's removal carries its designated official's countersign:
-    /// the door verifies each against its signer's registered keys and
-    /// counts only verified signers. Absent = none; malformed is refused
-    /// (`ValueError`); a `self` removal carrying one is refused.
-    fn cohort_revoke_member(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-        removed_key_id: &str,
-        revoke_spec_json: &str,
-    ) -> PyResult<()> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        let spec: crate::federation::cohort::RevokeSpec = serde_json::from_str(revoke_spec_json)
-            .map_err(|e| PyValueError::new_err(format!("revoke_spec_json: {e}")))?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            let removed_key_id = removed_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            b.revoke_member(cohort, &group_key_id, &removed_key_id, spec.clone())
-                                .await
-                                .map_err(federation_err_to_py)
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G1 (§6) — atomically swap `out_key_id` for the
-    /// [`crate::federation::cohort::RosterMember`] in `in_member_json` (revoke
-    /// then add) in a `family`/`community` roster. `revoke_spec_json` is a
-    /// [`crate::federation::cohort::RevokeSpec`]. Returns the add result.
-    ///
-    /// v31.0.0 (CIRISPersist#654) — `admit_spec_json` is the addition's own
-    /// authority signature ([`crate::federation::cohort::AdmitSpec`]); a swap is
-    /// two authorized acts and now carries two authorizations. That is the
-    /// eighth argument, and the eighth is the one that makes the removal and
-    /// the addition each carry its own proof — collapsing the pair back into
-    /// one blob to please an argument count would re-create exactly the
-    /// "one authorization covers two acts" shape this fix removes.
-    #[allow(clippy::too_many_arguments)]
-    fn cohort_swap_member(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-        out_key_id: &str,
-        in_member_json: &str,
-        revoke_spec_json: &str,
-        admit_spec_json: &str,
-    ) -> PyResult<bool> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        let in_member: crate::federation::cohort::RosterMember =
-            serde_json::from_str(in_member_json).map_err(|e| {
-                PyValueError::new_err(format!("cohort_swap_member in_member JSON: {e}"))
-            })?;
-        let spec: crate::federation::cohort::RevokeSpec = serde_json::from_str(revoke_spec_json)
-            .map_err(|e| PyValueError::new_err(format!("revoke_spec_json: {e}")))?;
-        let admit_spec: crate::federation::cohort::AdmitSpec =
-            serde_json::from_str(admit_spec_json)
-                .map_err(|e| PyValueError::new_err(format!("admit_spec_json: {e}")))?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            let out_key_id = out_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            b.swap_member(
-                                cohort,
-                                &group_key_id,
-                                &out_key_id,
-                                in_member.clone(),
-                                spec.clone(),
-                                &admit_spec,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
     // ── #249 Cut G2 ── supersede + versioning FFI (CIRISServer #249 §3/§8) ──
 
-    /// #249 Cut G2 (§8) — the full version chain of a `family`/`community`
-    /// (superseded history + the live current). Returns a JSON array of
-    /// [`crate::federation::cohort::GroupVersion`].
-    fn cohort_group_history(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let rows = b
-                                .group_history(cohort, &group_key_id)
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            serde_json::to_string(&rows).map_err(|e| {
-                                PyValueError::new_err(format!("group_history serialize: {e}"))
-                            })
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G2 (§8) — the `family`/`community` at a specific `version`.
-    /// Returns the [`crate::federation::cohort::GroupVersion`] JSON or `None`.
-    fn cohort_group_at(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-        version: u32,
-    ) -> PyResult<Option<String>> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let row = b
-                                .group_at(cohort, &group_key_id, version)
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            match row {
-                                Some(v) => serde_json::to_string(&v).map(Some).map_err(|e| {
-                                    PyValueError::new_err(format!("group_at serialize: {e}"))
-                                }),
-                                None => Ok(None),
-                            }
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
     // ── #249 Cut G3 ── quorum-authorized membership gate FFI (§4/§5) ──
-
-    /// #249 Cut G3.5 (§5) — build the canonical membership-change payload for a
-    /// roster change on `group_key_id` (verify v6.9.0's `build_membership_change`,
-    /// with the anti-replay `supersedes` binding). `new_member_key_ids_json` is
-    /// a JSON array of key_ids; `consensus_protocol` `None` ⇒ strict-majority
-    /// for the new count. Returns the envelope JSON — the prior roster cosigns
-    /// its JCS bytes, then submit it to `cohort_supersede_group_with_quorum`.
-    #[pyo3(signature = (cohort, group_key_id, new_member_key_ids_json, entrenched, consensus_protocol=None))]
-    fn cohort_build_membership_change_envelope(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-        new_member_key_ids_json: &str,
-        entrenched: bool,
-        consensus_protocol: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        let new_member_key_ids: Vec<String> = serde_json::from_str(new_member_key_ids_json)
-            .map_err(|e| PyValueError::new_err(format!("new_member_key_ids_json: {e}")))?;
-        let cp = consensus_protocol.map(|s| s.to_owned());
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let env = b
-                                .build_membership_change_envelope(
-                                    cohort,
-                                    &group_key_id,
-                                    &new_member_key_ids,
-                                    entrenched,
-                                    cp.as_deref(),
-                                )
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            serde_json::to_string(&env).map_err(|e| {
-                                PyValueError::new_err(format!("change envelope serialize: {e}"))
-                            })
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
 
     /// #249 Cut B — the `user`-role key(s) that steward-bind `key_id` (who
     /// `key_id` is steward-bound TO). Returns a JSON array of key_ids; empty
@@ -17150,37 +16210,6 @@ impl PyEngine {
                 serde_json::to_string(&bindings).map_err(|e| {
                     PyValueError::new_err(format!("steward_bindings_of serialize: {e}"))
                 })
-            })
-        })
-    }
-
-    /// v46.3.0 (CIRISPersist#884, `FSD/SELF_COLLECTIVE_TRANSFER.md` §4) — **the
-    /// send set of `key_id` for a record at `cohort_scope`**: the consent peers
-    /// (`consent_peers_by_principals`) plus, for `self` / `family`, the active
-    /// occurrences of every principal of the key (the self-collective, CC
-    /// 3.3.6 — no consent row is read or needed, CC 3.2), and for `family`
-    /// the members' collectives too. `community` / `affiliations` / the
-    /// commons return the consent set unchanged. JSON `[key_id, …]`, sorted,
-    /// the key itself excluded. Edge's `resolved_peer_set` calls this for
-    /// `SelfOwn` planes so a self row reaches the owner's other devices.
-    fn send_set_for_json(
-        &self,
-        py: Python<'_>,
-        key_id: &str,
-        cohort_scope: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let key_id = key_id.to_owned();
-            let scope = cohort_scope.to_owned();
-            let engine = self.hold_engine_view()?;
-            py.detach(move || {
-                let peers = self
-                    .runtime
-                    .block_on(engine.send_set_for(&key_id, &scope))
-                    .map_err(federation_err_to_py)?;
-                serde_json::to_string(&peers)
-                    .map_err(|e| PyRuntimeError::new_err(format!("Vec<String> JSON encode: {e}")))
             })
         })
     }
@@ -17521,41 +16550,6 @@ impl PyEngine {
         })
     }
 
-    /// v61 (CIRISPersist#1101; CC 5.4.6, `CLM-serve-seat-announced`) —
-    /// **is `node_key_id`'s owner announced?** `True` while a live owner
-    /// binding for the node is carried at `cohort_scope: federation` (directly,
-    /// or by its granter's live widening). Judged now: a later announcement
-    /// satisfies it and a withdrawn one does not. A node holding a serve seat in
-    /// an infrastructure community serves only while this is `True`; persist's
-    /// seating doors refuse `serve_seat_owner_unannounced` otherwise.
-    fn serve_seat_owner_announced(&self, py: Python<'_>, node_key_id: &str) -> PyResult<bool> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let node = node_key_id.to_owned();
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        crate::federation::admission::serve_seat_owner_announced(&*backend, &node)
-                            .await
-                            .map_err(federation_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        crate::federation::admission::serve_seat_owner_announced(&*backend, &node)
-                            .await
-                            .map_err(federation_err_to_py)
-                    })
-                }
-            })
-        })
-    }
-
     /// CIRISPersist#299 — the OUTBOUND steward-binding reader: the nodes
     /// `steward_user_key_id` owns (exact inverse of `steward_bindings_of_json` —
     /// `n ∈ nodes_stewarded_by(U)` ⟺ `U ∈ steward_bindings_of(n)`). Returns a JSON
@@ -17687,80 +16681,6 @@ impl PyEngine {
                     })
                 }
             })
-        })
-    }
-
-    /// v10.0.0 (CIRISPersist#272) — the refusal-reason companion of
-    /// [`reachable_under_scope`](Self::reachable_under_scope). Same
-    /// scope-bearing `delegates_to` walk, but returns a stable
-    /// snake_case verdict token instead of a bool so a Python consumer
-    /// can route a distinct audit entry per refusal reason. Tokens:
-    /// `"reachable"`, `"retracted_at_root"`, `"missing_scope"`,
-    /// `"signer_unreached"`, `"substrate_unavailable"`, `"no_trust_roots"`,
-    /// and (v50.0.0, CIRISPersist#928) `"beyond_depth_cap"` — a scope-bearing
-    /// chain continues past `max_depth`: too deep to confer (CC 4.1.1
-    /// self_verify), distinct from `"signer_unreached"`.
-    fn reachable_under_scope_with_reasons(
-        &self,
-        py: Python<'_>,
-        issuer_key_id: &str,
-        target_key_id: &str,
-        scope: &str,
-        max_depth: usize,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let issuer_key_id = issuer_key_id.to_owned();
-            let target_key_id = target_key_id.to_owned();
-            let scope = scope.to_owned();
-            let verdict = py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        crate::federation::admission::reachable_under_scope_with_reasons(
-                            &*backend,
-                            &issuer_key_id,
-                            &target_key_id,
-                            &scope,
-                            max_depth,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        crate::federation::admission::reachable_under_scope_with_reasons(
-                            &*backend,
-                            &issuer_key_id,
-                            &target_key_id,
-                            &scope,
-                            max_depth,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)
-                    })
-                }
-            })?;
-            // Same-crate match on the `#[non_exhaustive]` enum is exhaustive
-            // (the attribute only forces a wildcard in downstream crates).
-            let token = match verdict {
-                crate::federation::ReachabilityVerdict::Reachable => "reachable",
-                crate::federation::ReachabilityVerdict::RetractedAtRoot => "retracted_at_root",
-                crate::federation::ReachabilityVerdict::MissingScope => "missing_scope",
-                crate::federation::ReachabilityVerdict::SignerUnreached => "signer_unreached",
-                crate::federation::ReachabilityVerdict::SubstrateUnavailable => {
-                    "substrate_unavailable"
-                }
-                crate::federation::ReachabilityVerdict::NoTrustRoots => "no_trust_roots",
-                // v50.0.0 (CIRISPersist#928, CC 4.1.1) — too deep, not absent.
-                crate::federation::ReachabilityVerdict::BeyondDepthCap => "beyond_depth_cap",
-            };
-            Ok(token.to_owned())
         })
     }
 
@@ -22948,68 +21868,6 @@ impl PyEngine {
         })
     }
 
-    /// v25.1.0 (CIRISPersist#582) — Run one **vocabulary tightening**: retire
-    /// every federation-tier attestation carrying a non-conformant wire value
-    /// at a named envelope field, by emitting a tightened replacement plus a
-    /// `supersedes` composer naming the original. The old rows stay — signed,
-    /// superseded, auditable. Nothing is rewritten in place.
-    ///
-    /// `target_json` decodes to a `VocabularyTightening`:
-    ///
-    /// ```json
-    /// {
-    ///   "tightening_id": "cc-5.1-key-grant-algorithm-v2-snake-case",
-    ///   "citation": "CC 5.1 (class rule CC 3.3.2) / CIRISVerify#234",
-    ///   "family": {"kind": "prefix", "value": "key_grant:"},
-    ///   "field_path": "payload.wrap_algorithm",
-    ///   "non_conformant": "x25519-mlkem768-aes256-gcm-hkdf-sha256",
-    ///   "conformant": "x25519_mlkem768_aes256_gcm_hkdf_sha256"
-    /// }
-    /// ```
-    ///
-    /// `family.kind` is `"exact"` / `"prefix"` (with `value`) or `"any"`
-    /// (no `value`). Comparison against `non_conformant` is **exact** and is
-    /// never separator-normalized — folding `-` → `_` would make two distinct
-    /// wire identifiers compare equal and defeat CC 5.1's single-identifier
-    /// rule outright.
-    ///
-    /// `dry_run=True` examines and classifies but writes nothing. Returns a
-    /// JSON-encoded `VocabularyTighteningReport` — always, including for a run
-    /// that changed nothing, so a no-op is distinguishable from a run that
-    /// never happened. Requires the engine's composed hybrid signer (the
-    /// replacement rows are freshly signed).
-    #[pyo3(signature = (target_json, dry_run=false))]
-    fn maintenance_tighten_vocabulary(
-        &self,
-        py: Python<'_>,
-        target_json: &str,
-        dry_run: bool,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let target: crate::maintenance::VocabularyTightening =
-                serde_json::from_str(target_json).map_err(|e| {
-                    PyValueError::new_err(format!("VocabularyTightening JSON decode: {e}"))
-                })?;
-            let runtime = self.runtime.clone();
-            let backend = self.engine_dispatch();
-            let signer = self.signer.clone();
-            let local_signer = self.local_signer.clone();
-            let engine = shared_view(backend, signer, local_signer)?;
-            py.detach(move || {
-                runtime.block_on(async move {
-                    let report = engine
-                        .tighten_vocabulary(&target, dry_run)
-                        .await
-                        .map_err(|e| translate_error_kind(e.kind(), e.to_string()))?;
-                    serde_json::to_string(&report).map_err(|e| {
-                        PyRuntimeError::new_err(format!("VocabularyTighteningReport encode: {e}"))
-                    })
-                })
-            })
-        })
-    }
-
     /// v1.2.0 (CIRISPersist#48) — Run the maintenance umbrella:
     /// vacuum → archive_expired(SubstrateDefault). Returns a
     /// JSON-encoded `MaintenanceReport`. Prune is intentionally not
@@ -24666,17 +23524,6 @@ fn derived_err_to_py(e: crate::derived::Error) -> PyErr {
     }
 }
 
-/// #249 Cut G1 / CC 4.4.3.2.8 #308 — parse a cohort wire token
-/// (`"self"`/`"family"`/`"community"`/`"affiliations"`) for the uniform cohort
-/// FFI. `ValueError` for a non-rostered scope.
-fn cohort_from_token(cohort: &str) -> PyResult<crate::federation::cohort::Cohort> {
-    crate::federation::cohort::Cohort::from_token(cohort).map_err(|bad| {
-        PyValueError::new_err(format!(
-            "unknown cohort {bad:?} (expected one of: self | family | community | affiliations)"
-        ))
-    })
-}
-
 /// v16 (CIRISPersist#431) — decode a JSON array of base64 strings into
 /// raw leaf byte-vectors (the §19.1 Merkle leaf input shape shared by
 /// `wholeness_witness_root_hex` and `put_wholeness_witness_json`).
@@ -24976,22 +23823,6 @@ where
     };
     serde_json::to_string(&page)
         .map_err(|e| PyRuntimeError::new_err(format!("AttestationListPage encode: {e}")))
-}
-
-/// v58.0.0 (CIRISPersist#1094 item 2) — the rows a DSAR door refused, as a
-/// list of `{"record_id", "reason"}` dicts (Art. 17(3) refused-with-reason).
-fn erasure_refusals_to_py<'py>(
-    py: Python<'py>,
-    refused: &[crate::federation::subject_erasure::ErasureRefusal],
-) -> PyResult<Bound<'py, pyo3::types::PyList>> {
-    let list = pyo3::types::PyList::empty(py);
-    for r in refused {
-        let d = PyDict::new(py);
-        d.set_item("record_id", &r.record_id)?;
-        d.set_item("reason", &r.reason)?;
-        list.append(d)?;
-    }
-    Ok(list)
 }
 
 /// v57.0.0 (CIRISPersist#988 item 2) — an erasure door's store error: the
@@ -25484,9 +24315,6 @@ fn federation_err_typed_to_py(e: crate::federation::Error) -> PyErr {
         }
         // v49.0.0 (#908) — the same standing-not-signature refusal as #734;
         // `roster_authority_not_established` is the retryable rule.
-        crate::federation::Error::RosterAuthorityUnauthorized { rule, .. } => {
-            PyValueError::new_err(rule_refusal_message(kind, rule))
-        }
         // v52.0.0 (#955) — the member's consent is missing or does not hold;
         // the sibling standing refusal's type, `membership_*_unresolved` retryable.
         crate::federation::Error::MembershipAcceptanceRefused { rule, .. } => {
@@ -30243,23 +29071,6 @@ impl ScoringFactorStream {
     fn __len__(&self) -> usize {
         self.items.len()
     }
-}
-
-/// v21.7.0 (CIRISPersist#519 / CIRISConformance#83) — run persist's
-/// manifest-driven field-conformance harness against the LIVE wheel and
-/// return the violations (an empty list ⇒ conformant). This is the surface a
-/// shared CIRISConformance harness calls to drive the REAL persist wheel
-/// against exactly the `field_processor_matrix` fields persist is tagged to
-/// own (the "same table generates every processor's tests" pattern). Pure —
-/// no engine handle needed.
-#[pyfunction]
-fn persist_field_conformance() -> PyResult<Vec<String>> {
-    Ok(
-        match crate::federation::namespace::conformance::run_persist_field_conformance() {
-            Ok(()) => Vec::new(),
-            Err(violations) => violations,
-        },
-    )
 }
 
 /// v21.7.0 (CIRISPersist#519) — the vendored namespace-supersets manifest

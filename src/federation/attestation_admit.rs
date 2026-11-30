@@ -250,31 +250,10 @@ pub(crate) trait AttestationStore:
     /// transaction.
     async fn store_planned_hard_case(&self, planned: PlannedHardCase) -> Result<(), Error>;
 
-    /// v57.0.0 (CIRISPersist#988; CLM-silo-projection-rebuildable) — the
-    /// projection's live rows and its from-rows rebuild through the same
-    /// writer, rendered for a byte comparison
-    /// ([`super::silo_projection::check_projection_rebuild`]).
-    #[cfg_attr(not(any(feature = "sqlite", feature = "postgres")), allow(dead_code))]
-    async fn projection_rebuild(
-        &self,
-        projection: super::silo_projection::SiloProjection,
-    ) -> Result<super::silo_projection::ProjectionRebuild, Error>;
-
     /// v58.0.0 (CIRISPersist#1094 item 2) — the `agent_id_hash` of the trace
     /// `trace_id` as this node holds it (`trace_events`), `None` when no row of
     /// it is held.
     async fn trace_agent_id_hash(&self, trace_id: &str) -> Result<Option<String>, Error>;
-
-    /// v58.0.0 (CIRISPersist#1094 item 2) — the ids of the `detection:*` rows
-    /// whose detection names (by its body's `trace_id`) a trace of
-    /// `agent_id_hash` this node holds, restricted to traces signed by
-    /// `signing_key_id` when given (the key-scoped DSAR door). What a DSAR
-    /// erasure of that agent reaches on the attestation plane. Sorted.
-    async fn detection_row_ids_for_agent(
-        &self,
-        agent_id_hash: &str,
-        signing_key_id: Option<&str>,
-    ) -> Result<Vec<String>, Error>;
 }
 
 tokio::task_local! {
@@ -343,43 +322,6 @@ where
     Ok(super::edition2::fold::why_held(dir, &row_id)
         .await?
         .is_some())
-}
-
-/// v62.0.0 (wave GC2; CC 2.7.3) — **a `withdraws` naming a cosignature**:
-/// a cosignature already sent is irrevocable (CIRISPersist#1252), but the
-/// target is ANOTHER row, so this is a fold condition, never a refusal. The
-/// target is a declared read whether or not it is held (`row:<target>`), so a
-/// withdrawal admitted before its target lands is re-folded, and
-/// un-concluded, when the target turns out to be a cosignature; one that
-/// names a held cosignature is HELD with reason
-/// `cosign_signature_irrevocable`. A no-op for every other row.
-///
-/// # Errors
-/// The held refusal ([`super::cosign::check_withdraws_target`]); reads.
-async fn check_cosign_withdraws_target<D>(dir: &D, row: &Attestation) -> Result<(), Error>
-where
-    D: AttestationStore,
-{
-    if row.attestation_type != super::types::attestation_type::WITHDRAWS {
-        return Ok(());
-    }
-    let Some(target_id) =
-        super::precedence::references_attestation_id_from_envelope(&row.attestation_envelope)
-    else {
-        return Ok(());
-    };
-    if let Some(id) = row_id_of_hex(target_id) {
-        super::edition2::fold::reads(super::edition2::fold::Dep::Row(id));
-    }
-    if let Some(target) = dir.get_attestation(target_id).await? {
-        super::cosign::check_withdraws_target(&target).map_err(|e| {
-            super::edition2::fold::hold(
-                super::edition2::fold::reason::COSIGN_SIGNATURE_IRREVOCABLE,
-                e,
-            )
-        })?;
-    }
-    Ok(())
 }
 
 /// An edition-2 row id from its hex spelling (`None` for an earlier-form id).
@@ -607,24 +549,6 @@ where
         resealed: resealed.clone(),
         received_at,
     })
-}
-
-/// v56.0.0 (CIRISPersist#934 step 1, door 5) — `purge_attestation_v31`,
-/// decided once: the exclusion gate (`migration::check_purge_admission`) over
-/// the row as read, then the delete. The read and the delete are two steps on
-/// every backend, as they were before (no backend re-asks under its lock).
-pub(crate) async fn purge_attestation_planned<D>(
-    dir: &D,
-    attestation_id: &str,
-) -> Result<bool, Error>
-where
-    D: AttestationStore,
-{
-    if let Some(row) = dir.get_attestation(attestation_id).await? {
-        crate::federation::migration::check_purge_admission(&row)?;
-    }
-    let gone = dir.delete_attestation(attestation_id, None).await?;
-    Ok(gone)
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -861,33 +785,6 @@ where
 //  own statement (`derived::detection_row::state_detection`); the subject
 //  reader below is that producer's.
 // ─────────────────────────────────────────────────────────────────────────
-
-/// v58.0.0 (CIRISPersist#1094 item 2, CC 4.5.3) — **whose detection this
-/// is**: the canonical subject
-/// ([`subject_erasure::agent_subject`](super::subject_erasure::agent_subject))
-/// of the agent whose trace it scored, read from the trace as THIS node holds
-/// it. `None` when the trace is not held (or names an agent outside the CC
-/// 2.3.2.1 `{id}` production): the door never guesses a subject. One reader
-/// for the live door and the legacy rehome.
-///
-/// # Errors
-///
-/// Directory reads.
-pub(crate) async fn detection_subject<D>(
-    dir: &D,
-    trace_id: Option<&str>,
-) -> Result<Option<String>, Error>
-where
-    D: AttestationStore,
-{
-    let Some(trace_id) = trace_id else {
-        return Ok(None);
-    };
-    Ok(dir
-        .trace_agent_id_hash(trace_id)
-        .await?
-        .and_then(|agent| super::subject_erasure::agent_subject(&agent).ok()))
-}
 
 /// v62.0.0 (wave GC2; CC 2.7.3) — I3710–I3713: the attestation door's fold
 /// conversions (held, concluded on arrival, un-concluded on withdrawal, the

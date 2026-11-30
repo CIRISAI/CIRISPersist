@@ -44,24 +44,6 @@ pub fn is_consent_replication_grant(row: &super::Attestation) -> bool {
     crate::federation::admission::envelope_dimension(&row.attestation_envelope) == Some(DIMENSION)
 }
 
-/// The upstream attestation id a structural composer's revocation fold
-/// should DELETE `consent_peer_set` rows for (matched on
-/// `source_attestation_id`), or `None` if `row` is not a structural
-/// composer ([`super::precedence::is_structural_composer`]) or carries no
-/// `references_attestation_id`.
-///
-/// No existence check against `consent_peer_set` is needed here: the
-/// DELETE is a no-op if the referenced id never sourced a row (e.g. a
-/// `withdraws` against an unrelated attestation), so this is safe to call
-/// unconditionally for every structural composer.
-#[must_use]
-pub fn revocation_fold_target(row: &super::Attestation) -> Option<&str> {
-    if !super::precedence::is_structural_composer(&row.attestation_type) {
-        return None;
-    }
-    super::precedence::references_attestation_id_from_envelope(&row.attestation_envelope)
-}
-
 /// v21.0.0 (CIRISPersist#502 E7) — the shared, backend-agnostic
 /// `consent_peer_set` revocation-fold witness, run by the sqlite / postgres
 /// test suites against `&dyn FederationDirectory` so the two SQL backends

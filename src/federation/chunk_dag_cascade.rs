@@ -210,9 +210,7 @@ pub use orchestrate::{terminator_seq, TERMINATOR_SEQ_BASE};
 /// one body.
 pub mod orchestrate {
     use super::*;
-    use crate::federation::at_rest_cascade::orchestrate::{
-        authorize_viewer_by_tier, read_for_viewer_sealed,
-    };
+    use crate::federation::at_rest_cascade::orchestrate::read_for_viewer_sealed;
     use crate::federation::at_rest_cascade::{
         fresh_dek, seal, sealed_plaintext_len, unwrap_dek_for_persist, AtRestEnvelope, AtRestError,
         PERSIST_SELF_RECIPIENT,
@@ -221,9 +219,6 @@ pub mod orchestrate {
         BlobHead, ChunkManifest, ChunkRef, EpochBinding, ManifestChildRef, ManifestChildRow,
         ManifestRowSpec, NestedManifest, ParsedManifest, StreamChunkRef, StreamClaim,
         CHUNK_MANIFEST_VERSION, CHUNK_MANIFEST_VERSION_SEALED,
-    };
-    use crate::federation::community_dek::orchestrate::{
-        open_community_row_for_viewer, read_for_community_viewer_sealed,
     };
     use crate::federation::{FederationDirectory, StorageFloor};
     use sha2::{Digest, Sha256};
@@ -1022,58 +1017,6 @@ pub mod orchestrate {
         pub announced: bool,
     }
 
-    /// v52.0.0 (#954) — **open child `index` of a v3 root for a viewer.** The
-    /// child row must be held (else `NotHeld` naming the CHILD — fetch it and
-    /// adopt it with `adopt_sealed_manifest_child`), recorded at the root's
-    /// tier as an inline envelope; the viewer is authorized on the child row
-    /// itself; it opens under `manifest_child_aad(caller_aad, stream_id,
-    /// index)` and must be exactly the v2 manifest the root's entry names.
-    pub(crate) async fn open_manifest_child<B>(
-        backend: &B,
-        root: &NestedManifest,
-        index: usize,
-        viewer_key_id: &str,
-        caller_aad: Option<&[u8]>,
-    ) -> Result<ChunkManifest, BlobError>
-    where
-        B: BlobStorage + crate::federation::FederationDirectory + Sync,
-    {
-        let Some(entry) = root.children.get(index) else {
-            return Err(BlobError::InvalidArgument(format!(
-                "child index {index} is outside the root's {} children",
-                root.children.len()
-            )));
-        };
-        let Some(head) = backend.blob_head(&entry.sha).await? else {
-            return Err(BlobError::NotHeld {
-                sha256_hex: hex::encode(entry.sha),
-            });
-        };
-        if head.crypto_tier != root.chunk_tier || head.storage_kind != "inline" {
-            return Err(BlobError::Backend(format!(
-                "manifest child {index} ({}) is a {:?} row at {:?}, not an inline envelope at \
-                 the root's {:?}",
-                hex::encode(entry.sha),
-                head.storage_kind,
-                head.crypto_tier,
-                root.chunk_tier
-            )));
-        }
-        authorize_viewer_by_tier(backend, &entry.sha, head.crypto_tier, viewer_key_id).await?;
-        let aad = manifest_child_aad(caller_aad, &root.stream_id, index as u64);
-        let jcs = read_sealed_inline_authorized(
-            backend,
-            &entry.sha,
-            head.crypto_tier,
-            viewer_key_id,
-            Some(&aad),
-        )
-        .await?;
-        let child = ChunkManifest::from_manifest_bytes(&jcs)?;
-        root.check_child(index, &child)?;
-        Ok(child)
-    }
-
     fn chunk_views(m: &ChunkManifest) -> Vec<SealedManifestChunk> {
         m.chunks
             .iter()
@@ -1130,66 +1073,6 @@ pub mod orchestrate {
                 | BlobError::Evicted { .. }
                 | BlobError::NotHeld { .. }
         )
-    }
-
-    /// The promote's checks over a held manifest: every chunk it names held
-    /// at its `seq` with the named sha, size and tier, every v3 child held and
-    /// recorded, and a stream-keyed DAG's epochs whole.
-    async fn promote_checks<B>(
-        backend: &B,
-        sha256: &[u8; 32],
-        m: &ParsedManifest,
-        stream_id: &str,
-        tier: CryptoTier,
-        viewer_key_id: &str,
-        caller_aad: Option<&[u8]>,
-    ) -> Result<(), BlobError>
-    where
-        B: BlobStorage + crate::federation::FederationDirectory + Sync,
-    {
-        let stream_id = stream_id.to_owned();
-        let listing = backend.stream_chunks(&stream_id).await?;
-        let by_seq: std::collections::HashMap<u64, &StreamChunkRef> =
-            listing.chunks.iter().map(|r| (r.seq, r)).collect();
-        // v53.0.0 (#969) — a stream-keyed DAG's chunks, for the structure
-        // check below (read from the stored nonces: I45, nothing is opened).
-        let mut keyed_chunks: Vec<ChunkRef> = Vec::new();
-        match m {
-            ParsedManifest::Flat(f) => {
-                check_chunks_held(&by_seq, &f.chunks, sha256, &stream_id, tier)?;
-                if f.is_stream_keyed() {
-                    keyed_chunks.extend(f.chunks.iter().cloned());
-                }
-            }
-            ParsedManifest::Nested(root) => {
-                // #954 — every child held AND recorded (so eviction finds it
-                // without opening the root), then every chunk it lists.
-                let recorded = backend.manifest_children(sha256).await?;
-                for (i, entry) in root.children.iter().enumerate() {
-                    if !recorded.contains(&(i as u64, entry.sha)) {
-                        return Err(BlobError::InvalidArgument(format!(
-                            "child {i} ({}) of manifest {} is not held: fetch it by that sha and \
-                             adopt it with adopt_sealed_manifest_child before promoting",
-                            hex::encode(entry.sha),
-                            hex::encode(sha256)
-                        )));
-                    }
-                }
-                for i in 0..root.children.len() {
-                    let child =
-                        open_manifest_child(backend, root, i, viewer_key_id, caller_aad).await?;
-                    check_chunks_held(&by_seq, &child.chunks, sha256, &stream_id, tier)?;
-                    if child.is_stream_keyed() {
-                        keyed_chunks.extend(child.chunks.iter().cloned());
-                    }
-                }
-            }
-        }
-        if !keyed_chunks.is_empty() {
-            check_held_stream_structure(backend, sha256, &keyed_chunks).await?;
-            refuse_community_bound_stream_keyed_chunks(backend, &stream_id, &keyed_chunks).await?;
-        }
-        Ok(())
     }
 
     /// v55.0.0 (CIRISPersist#977; CIRISEdge's v55 adopt) — **the promote's
@@ -1423,45 +1306,6 @@ pub mod orchestrate {
         Ok(end_inclusive.min(size - 1))
     }
 
-    /// Open a sealed INLINE row for a viewer the caller has already
-    /// authorized at the row (the door's step 2). Community rows open under
-    /// their own binding's epoch via `read_for_community_viewer_sealed`
-    /// (which re-checks the grant — defense in depth); self/family rows via
-    /// the self-retention grant.
-    async fn read_sealed_inline_authorized<B>(
-        backend: &B,
-        sha256: &[u8; 32],
-        tier: CryptoTier,
-        viewer_key_id: &str,
-        aad: Option<&[u8]>,
-    ) -> Result<Vec<u8>, BlobError>
-    where
-        B: BlobStorage + crate::federation::FederationDirectory + Sync,
-    {
-        let Some(BlobBody::Inline(bytes)) = backend.get_blob(sha256).await? else {
-            return Err(BlobError::NotHeld {
-                sha256_hex: hex::encode(sha256),
-            });
-        };
-        let envelope = AtRestEnvelope::from_bytes(&bytes).map_err(|e| {
-            BlobError::Backend(format!(
-                "blob {} is recorded at tier {tier:?} but its body is not an at-rest envelope \
-                 ({e}) — corruption, not plaintext",
-                hex::encode(sha256)
-            ))
-        })?;
-        match tier {
-            CryptoTier::Plaintext => Ok(bytes),
-            CryptoTier::InvisibleEncrypted => {
-                read_for_viewer_sealed(backend, sha256, viewer_key_id, &envelope, aad).await
-            }
-            CryptoTier::CommunityDek => {
-                read_for_community_viewer_sealed(backend, sha256, viewer_key_id, &envelope, aad)
-                    .await
-            }
-        }
-    }
-
     /// v53.0.0 (CIRISPersist#969) — which keys sealed a chunk, as the reader
     /// knows it: from the manifest (`PerChunk` for v2, `StreamEpoch` for v4,
     /// with the epoch the manifest names), or — for a live chunk read by
@@ -1509,52 +1353,6 @@ pub mod orchestrate {
         stream_slots: Vec<(u64, u64, crate::federation::StreamKeySlot)>,
     }
 
-    /// v53.0.0 (#969) — the viewer's wrap of `(stream_id, epoch)`, taken only
-    /// from a sealer that speaks for the stream's owner as THIS node records
-    /// it (a set for another owner's stream id grants nothing), and the DEK
-    /// it carries: through the epoch's self-retention when this node sealed
-    /// the stream, else by opening the viewer's wrap with this node's
-    /// content-KEM identity. `None` when the viewer holds no such wrap.
-    pub(crate) async fn stream_dek_for_viewer<B>(
-        backend: &B,
-        stream_id: &str,
-        epoch: u64,
-        viewer_key_id: &str,
-    ) -> Result<Option<[u8; 32]>, BlobError>
-    where
-        B: BlobStorage + FederationDirectory + Sync,
-    {
-        // v55.0.0 (#981) — the stream's own writer reads its epoch through the
-        // self-retention on the epoch's DEK row, a wrap or not: an UNKEPT
-        // supplied epoch is wrapped to nobody, its writer included.
-        if let Some(rec) = writers_own_epoch(backend, stream_id, epoch, viewer_key_id).await? {
-            return stream_epoch_dek(backend, &rec).await.map(Some);
-        }
-        let Some(sealer) = stream_grant_sealer(backend, stream_id, epoch, viewer_key_id).await?
-        else {
-            return Ok(None);
-        };
-        let (sealer, wrap) = sealer;
-        if let Some(rec) = backend
-            .stream_dek_list(stream_id)
-            .await?
-            .into_iter()
-            .find(|r| r.epoch == epoch && r.owner_key_id == sealer)
-        {
-            return stream_epoch_dek(backend, &rec).await.map(Some);
-        }
-        let private = backend.load_content_kem_private_halves().await?;
-        crate::federation::at_rest_cascade::unwrap_dek_v2_json(&private, &wrap.wrapped_dek)
-            .map(Some)
-            .map_err(|e| {
-                BlobError::Backend(format!(
-                    "stream {stream_id} epoch {epoch}: the wrap addressed to {viewer_key_id:?} \
-                     does not open with this node's content-KEM identity — that occurrence's \
-                     private half lives on another device ({e})"
-                ))
-            })
-    }
-
     /// v55.0.0 (#981) — the epoch's DEK row when `viewer_key_id` is the
     /// stream epoch's own writer on this node (it sealed under that DEK).
     pub(crate) async fn writers_own_epoch<B>(
@@ -1571,55 +1369,6 @@ pub mod orchestrate {
             .await?
             .into_iter()
             .find(|r| r.epoch == epoch && r.owner_key_id == viewer_key_id))
-    }
-
-    /// v53.0.0 (#969) — the viewer's admissible wrap of `(stream_id, epoch)`
-    /// with its sealer, WITHOUT opening it: what authorization and the
-    /// readiness door ask.
-    pub(crate) async fn stream_grant_sealer<B>(
-        backend: &B,
-        stream_id: &str,
-        epoch: u64,
-        viewer_key_id: &str,
-    ) -> Result<Option<(String, crate::federation::GrantWrap)>, BlobError>
-    where
-        B: BlobStorage + FederationDirectory + Sync,
-    {
-        let Some(owner) = backend.stream_key_state(stream_id).await?.owner_key_id else {
-            return Ok(None);
-        };
-        for (sealer, wrap) in backend
-            .stream_dek_grants_for_recipient(stream_id, epoch, viewer_key_id)
-            .await?
-        {
-            if sealer == owner {
-                return Ok(Some((sealer, wrap)));
-            }
-            // v54.0.0 (#1033) — the admission predicate, so a row admitted
-            // under the `grant`-delegate arm is not then refused here.
-            // v60.0.0 (CIRISPersist#1049) — judged at the stored grant row's
-            // signed instant, the instant admission judged it at
-            // (`admission::grant_chain_instant`): a delegate whose chain was
-            // withdrawn after it sealed keeps the wrap it lawfully issued.
-            let instants = crate::federation::key_grant::stream_grant_row_instants(
-                backend,
-                &sealer,
-                stream_id,
-                epoch,
-                viewer_key_id,
-            )
-            .await
-            .map_err(|e| BlobError::Backend(format!("stream grant sealer: {e}")))?;
-            for at in instants {
-                if crate::federation::key_grant::may_issue_grant_for(backend, &sealer, &owner, at)
-                    .await
-                    .map_err(|e| BlobError::Backend(format!("stream grant sealer: {e}")))?
-                {
-                    return Ok(Some((sealer, wrap)));
-                }
-            }
-        }
-        Ok(None)
     }
 }
 

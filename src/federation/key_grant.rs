@@ -454,56 +454,6 @@ pub fn is_retired_key_grant_set_type(attestation_type: &str) -> bool {
         && crate::federation::row_type::retired_carrier(attestation_type).is_some()
 }
 
-/// v54.0.0 (CIRISPersist#1033, CC 2.4.1.2.1 / CC 4.4.3.4.3) — **may `signer`
-/// issue a `key_grant` over an asset `owner` holds?**
-///
-/// CC 2.4.1.2.1: an onward grant is *"a new grant issued by the asset's owner
-/// or steward, or by a holder of a `grant`-scoped delegation from them"*, and a
-/// substrate MUST refuse one whose issuer is neither. The first arm is
-/// [`speaks_for`] (the owner, or one of the owner's active occurrences —
-/// #884); the second is a live `grant`-scoped chain to `signer` rooted at
-/// `owner` or at one of its principals, via
-/// [`holds_grant_delegation`](crate::federation::admission::holds_grant_delegation),
-/// judged at `chain_instant` ([`crate::federation::admission::grant_chain_instant`]).
-///
-/// The ONE predicate every signer check on the content and stream axes asks —
-/// at admission, at the pending projection, and on the stream read path's
-/// sealer filter — so a row admitted under the delegate arm is never then
-/// refused by a sibling that asks only the first.
-pub async fn may_issue_grant_for<D>(
-    dir: &D,
-    signer: &str,
-    owner: &str,
-    chain_instant: chrono::DateTime<chrono::Utc>,
-) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    if speaks_for(dir, signer, owner).await? {
-        return Ok(true);
-    }
-    // The chain may be rooted at the owner key or at one of its principals —
-    // the same reading `speaks_for` gives the first arm: what a node seals is
-    // its human's (#884), so the human's `grant` delegate speaks for it too.
-    let mut roots = crate::federation::self_collective::principals_of(dir, owner).await?;
-    if !roots.iter().any(|r| r == owner) {
-        roots.insert(0, owner.to_owned());
-    }
-    for root in &roots {
-        if crate::federation::admission::holds_grant_delegation(
-            dir.as_dyn_directory(),
-            root,
-            signer,
-            chain_instant,
-        )
-        .await?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 fn member_str<'a>(env: &'a serde_json::Value, name: &str) -> Result<&'a str, Error> {
     env.get(name)
         .and_then(|v| v.as_str())
@@ -824,37 +774,6 @@ fn check_target(env: &serde_json::Value, scope: &str, group: &str) -> Result<(),
     Ok(())
 }
 
-/// v55.0.0 (#989, CC 3.3.2 / #963) — **may `recipient` hold the key of
-/// content placed at `scope` in `group`?** The fan-out's own rule, asked of
-/// one recipient: an ACTIVE occurrence of the owner (`self`), of an active
-/// family member (`family`), or of a member on the community's authorized
-/// roster now (`community` / `affiliations`) that
-/// [`occurrence_may_hold_key`](crate::federation::replication_audience::occurrence_may_hold_key)
-/// (the room variant for a room) admits. A member whose own key is its
-/// occurrence keeps its wrap.
-pub async fn recipient_may_hold_key<D>(
-    dir: &D,
-    scope: &str,
-    group: &str,
-    recipient: &str,
-) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let (room, members) = audience_members(dir, scope, group).await?;
-    for member in &members {
-        for o in crate::federation::replication_audience::devices_of(dir, member).await? {
-            if o.occurrence_key_id != recipient {
-                continue;
-            }
-            if occurrence_in_audience(dir, scope, group, room, member, &o).await? {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
-}
-
 /// v61.4.0 — **the audience of `(scope, group)` read ONCE**: the members
 /// [`recipient_may_hold_key`] walks and each member's active occurrences.
 /// [`AudienceSnapshot::admits`] then asks exactly
@@ -880,36 +799,13 @@ impl AudienceSnapshot {
     {
         let (room, members) = audience_members(dir, scope, group).await?;
         let mut out = Vec::with_capacity(members.len());
-        for member in members {
-            let occ = crate::federation::replication_audience::devices_of(dir, &member).await?;
-            out.push((member, occ));
-        }
+        for member in members {}
         Ok(Self {
             scope: scope.to_owned(),
             group: group.to_owned(),
             room,
             members: out,
         })
-    }
-
-    /// [`recipient_may_hold_key`] for `recipient`, over this snapshot.
-    pub(crate) async fn admits<D>(&self, dir: &D, recipient: &str) -> Result<bool, Error>
-    where
-        D: FederationDirectory + ?Sized,
-    {
-        for (member, occurrences) in &self.members {
-            for o in occurrences {
-                if o.occurrence_key_id != recipient {
-                    continue;
-                }
-                if occurrence_in_audience(dir, &self.scope, &self.group, self.room, member, o)
-                    .await?
-                {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
     }
 }
 
@@ -937,36 +833,6 @@ where
         _ => Vec::new(),
     };
     Ok((room, members))
-}
-
-/// May `member`'s active occurrence `o` hold the key of `scope` content in
-/// `group`? The room variant for a room; the owner's allow list otherwise.
-async fn occurrence_in_audience<D>(
-    dir: &D,
-    scope: &str,
-    group: &str,
-    room: bool,
-    member: &str,
-    o: &crate::federation::types::IdentityOccurrence,
-) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    use crate::federation::replication_audience::{
-        occurrence_may_hold_key, occurrence_may_hold_room_key, OwnerCohort,
-    };
-    if room {
-        return occurrence_may_hold_room_key(dir, member, o, group).await;
-    }
-    let cohort = if scope == cohort_scope::SELF {
-        OwnerCohort::SelfContent
-    } else {
-        OwnerCohort::Group {
-            scope,
-            target: group,
-        }
-    };
-    occurrence_may_hold_key(dir, member, o, cohort).await
 }
 
 /// §12 / §20.1 — is `signer` an ACTIVE member of `community_key_id` at
@@ -1041,146 +907,6 @@ where
     Ok(false)
 }
 
-/// v55.0.0 (#989) — **the sealer rule, asked of `signer` for `axis` at
-/// `asserted_at`** (CC 3.1.3 `key_grant:{axis}`, "Reserved — sealer-only").
-///
-/// - epoch: the minter, or a holder of a live `grant` delegation from it
-///   (`signer_not_minter`), and an active member occurrence of the community
-///   at `asserted_at` (`signer_not_active_member`);
-/// - content / stream: where THIS node holds the blob or the stream
-///   ([`FederationDirectory::key_grant_held_owner`]), a key that speaks for
-///   its author / owner, or its `grant` delegate (`signer_not_author` /
-///   `signer_not_stream_owner`, terminal); then at `self` a key that speaks
-///   for the owner, or its `grant` delegate (`SignerDoesNotActFor`, plane
-///   `key_grant`, retryable: the occurrence may not have landed). At a group
-///   scope the write gate's membership check is the owner rule.
-///
-/// Asked by the admission gate and by the emitter (which withholds rows it
-/// could no longer sign as sealer).
-pub async fn check_sealer(
-    dir: &dyn FederationDirectory,
-    signer: &str,
-    axis: &KeyGrantAxis,
-    asserted_at: chrono::DateTime<chrono::Utc>,
-    chain_instant: chrono::DateTime<chrono::Utc>,
-) -> Result<(), Error> {
-    // v62.0.0 (wave GC8; CC 2.7.3) — every leg below past "the signer IS the
-    // minter" reads OTHER rows (delegations, the roster fold, occurrences,
-    // the blob / stream this node holds, owner bindings): each unmet leg is a
-    // fold condition. At the edition-2 door the row is HELD with the leg's
-    // token and re-folds when those rows change; outside a fold attempt (the
-    // emitter, the read path) each is the refusal it was.
-    e2fold::reads(e2fold::Dep::key(signer));
-    match axis {
-        KeyGrantAxis::Epoch {
-            community_key_id,
-            minter_key_id,
-            ..
-        } => {
-            e2fold::reads(e2fold::Dep::key(minter_key_id));
-            e2fold::reads(e2fold::Dep::key(community_key_id));
-            // v54.0.0 (#1033, CC 2.4.1.2.1) — the minter, or a holder of a
-            // live `grant`-scoped chain from the minter.
-            if signer != minter_key_id
-                && !crate::federation::admission::holds_grant_delegation(
-                    dir,
-                    minter_key_id,
-                    signer,
-                    chain_instant,
-                )
-                .await?
-            {
-                return Err(e2fold::hold(
-                    e2fold::reason::gc8::SIGNER_NOT_MINTER,
-                    refuse(
-                        KeyGrantRefusalReason::SignerNotMinter,
-                        format!(
-                            "signer {signer:?} is not the row's minter {minter_key_id:?} and holds \
-                             no live `grant`-scoped delegation from it; only M, or M's `grant` \
-                             delegate, issues a grant over M's counter (BLOB_REPLICATION.md §11; \
-                             CC 2.4.1.2.1)"
-                        ),
-                    ),
-                ));
-            }
-            if !is_active_member_at(dir, community_key_id, signer, asserted_at).await? {
-                return Err(e2fold::hold(
-                    e2fold::reason::gc8::SIGNER_NOT_ACTIVE_MEMBER,
-                    refuse(
-                        KeyGrantRefusalReason::SignerNotActiveMember,
-                        format!(
-                            "signer {signer:?} is not an active member occurrence of community \
-                             {community_key_id:?} at {} per this node's roster fold",
-                            asserted_at.to_rfc3339()
-                        ),
-                    ),
-                ));
-            }
-            Ok(())
-        }
-        KeyGrantAxis::Content {
-            cohort_scope: scope,
-            owner_key_id,
-            at_rest_sha256: id,
-        }
-        | KeyGrantAxis::Stream {
-            cohort_scope: scope,
-            owner_key_id,
-            stream_id: id,
-            ..
-        } => {
-            let content = matches!(axis, KeyGrantAxis::Content { .. });
-            e2fold::reads(e2fold::Dep::key(owner_key_id));
-            // The held-state leg first: where this node holds the content its
-            // verdict is definitive (terminal), where the owner leg below may
-            // only be an ordering gap (retryable).
-            if let Some(held) = dir.key_grant_held_owner(axis).await? {
-                e2fold::reads(e2fold::Dep::key(&held));
-                if !may_issue_grant_for(dir, signer, &held, chain_instant).await? {
-                    return Err(if content {
-                        e2fold::hold(
-                            e2fold::reason::gc8::SIGNER_NOT_AUTHOR,
-                            refuse(
-                                KeyGrantRefusalReason::SignerNotAuthor,
-                                format!(
-                                    "signer {signer:?} is neither the author {held:?} of blob \
-                                     {id} nor an active occurrence of them"
-                                ),
-                            ),
-                        )
-                    } else {
-                        e2fold::hold(
-                            e2fold::reason::gc8::SIGNER_NOT_STREAM_OWNER,
-                            refuse(
-                                KeyGrantRefusalReason::SignerNotStreamOwner,
-                                format!(
-                                    "signer {signer:?} does not speak for the owner {held:?} of \
-                                     stream {id:?} on this node; a stream's keys are \
-                                     granted by its single sender (CC 5.3.3.1)"
-                                ),
-                            ),
-                        )
-                    });
-                }
-            }
-            if scope == cohort_scope::SELF
-                && !may_issue_grant_for(dir, signer, owner_key_id, chain_instant).await?
-            {
-                return Err(e2fold::hold(
-                    e2fold::reason::SIGNER_NOT_ACTING_FOR,
-                    Error::SignerDoesNotActFor {
-                        attesting_key_id: signer.to_owned(),
-                        identity_key_id: owner_key_id.clone(),
-                        plane: KEY_GRANT_PLANE,
-                        reason: super::SignerNotActingReason::NotBound,
-                    },
-                ));
-            }
-            Ok(())
-        }
-    }
-}
-
 /// The `plane` a key-grant `SignerDoesNotActFor` refusal names.
 pub const KEY_GRANT_PLANE: &str = "key_grant";
 
@@ -1224,109 +950,6 @@ pub(crate) async fn stream_grant_row_instants(
         }
     }
     Ok(out)
-}
-
-/// v55.0.0 (CIRISPersist#989, CC 3.3.2 rc7) — **the key-grant admission
-/// rule**, asked of every federation-tier row by
-/// `check_reserved_prefix_admission` on every backend:
-///
-/// - (a retired key-grant SET never reaches it: the row-type gate refuses a
-///   retired carrier first, and [`KeyGrantRow::from_attestation`] answers
-///   `set_retired` at the key-grant door);
-/// - a `scores` row on `key_grant:` must parse ([`KeyGrantRow::from_attestation`]),
-///   carry a v2 wrap, be self-signed (`attesting_key_id == scrub_key_id`),
-///   meet the sealer rule ([`check_sealer`], at the row's `asserted_at`, its
-///   delegation chain at [`grant_chain_instant`](crate::federation::admission::grant_chain_instant);
-///   v60.0.0, #1049: a row signed more than W ago must also meet it at
-///   receipt, else `asserted_at_stale`),
-///   and name a recipient [`recipient_may_hold_key`] admits
-///   (`recipient_not_in_audience`).
-///
-/// Every other row passes untouched.
-pub async fn check_key_grant_row_admission(
-    dir: &dyn FederationDirectory,
-    row: &Attestation,
-) -> Result<(), Error> {
-    let Some(dimension) =
-        crate::federation::admission::envelope_dimension(&row.attestation_envelope)
-    else {
-        return Ok(());
-    };
-    if !dimension.starts_with(KEY_GRANT_DIMENSION_PREFIX) {
-        return Ok(());
-    }
-    // A `key_grant:` dimension rides `scores` only: a composer naming one
-    // states nothing CC 3.3.2 defines.
-    let parsed = KeyGrantRow::from_attestation(row)?;
-    check_wrap_algorithm(&parsed.wrap)?;
-    let signer = row.scrub_key_id.as_str();
-    if signer.is_empty() || signer != row.attesting_key_id {
-        return Err(refuse(
-            KeyGrantRefusalReason::SignerNotSelf,
-            format!(
-                "attesting_key_id {:?} != scrub_key_id {:?}; a key_grant row is signed by the \
-                 party it speaks for",
-                row.attesting_key_id, row.scrub_key_id
-            ),
-        ));
-    }
-    // v61.4.0 — a row of THIS task's own emission, at the emission's one
-    // instant, is judged against the emission's one fold (the sealer leg at
-    // that instant, the audience folded once); every other row, a peer's
-    // included, takes the per-row path below.
-    if let Some(verdict) = judged_by_emission_fold(signer, &parsed, row, crate::host::clock::now())
-    {
-        return verdict;
-    }
-    check_sealer(
-        dir,
-        signer,
-        &parsed.axis,
-        row.asserted_at,
-        crate::federation::admission::grant_chain_instant(row),
-    )
-    .await?;
-    // v60.0.0 (CIRISPersist#1049, CC 2.6.7 W) — the sealer rule (its `grant`
-    // chain and the epoch axis's membership) is judged at the row's signed
-    // `asserted_at`; that instant stands alone only inside W. Older, the
-    // signer must ALSO be a sealer at receipt, or the row is
-    // `asserted_at_stale`: a withdrawn delegate cannot backdate a grant into
-    // its old window.
-    let now = crate::host::clock::now();
-    if crate::federation::self_roster::outside_past_freshness_window(row.asserted_at, now)
-        && e2fold::unmarked(check_sealer(dir, signer, &parsed.axis, now, now))
-            .await
-            .is_err()
-    {
-        // v62.0.0 (wave GC8) — the re-run of the sealer rule at receipt read
-        // the same rows (its marks discarded, its reads kept): a fold
-        // condition, held `asserted_at_stale`.
-        return Err(e2fold::hold(
-            e2fold::reason::gc8::ASSERTED_AT_STALE,
-            Error::AssertedAtStale {
-                author: signer.to_owned(),
-                standing_for: parsed.axis.group_key_id().to_owned(),
-                plane: KEY_GRANT_PLANE,
-                asserted_at: row.asserted_at,
-                w_secs: crate::federation::self_roster::PAST_FRESHNESS_W_SECS,
-            },
-        ));
-    }
-    // v62.0.0 (wave GC8) — the audience is the recipient's occurrences, the
-    // group's roster and the owner's allow list: other rows.
-    e2fold::reads(e2fold::Dep::key(parsed.recipient()));
-    e2fold::reads(e2fold::Dep::key(parsed.axis.group_key_id()));
-    if !recipient_may_hold_key(
-        dir,
-        parsed.axis.emission_cohort_scope(),
-        parsed.axis.group_key_id(),
-        parsed.recipient(),
-    )
-    .await?
-    {
-        return Err(recipient_not_in_audience(&parsed));
-    }
-    Ok(())
 }
 
 /// The `recipient_not_in_audience` refusal for `parsed`: one text for the
@@ -1723,136 +1346,6 @@ pub struct KeyGrantEmission {
     pub misbuilt: Option<String>,
 }
 
-/// v55.0.0 (#989) — **plan the rows `signer` owes for `axis`**: the
-/// watermark first (§14), then the wraps; per wrap, skip one this signer
-/// already holds as a row with the same identity, and withhold one whose
-/// recipient [`recipient_may_hold_key`] no longer admits. When `signer` can
-/// no longer sign as the axis's sealer ([`check_sealer`] at now), nothing is
-/// planned and `sealer_refused` says why. `None` when no wrap is held.
-pub async fn plan_key_grant_emission<B>(
-    backend: &B,
-    signer: &str,
-    axis: &KeyGrantAxis,
-) -> Result<Option<KeyGrantEmissionPlan>, Error>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    Ok(Box::pin(plan_with_fold(backend, signer, axis))
-        .await?
-        .map(|(plan, _)| plan))
-}
-
-/// [`plan_key_grant_emission`], and the [`EmissionFold`] its rows are judged
-/// by when they are put (`None` when the sealer rule refused: nothing is
-/// emitted). v61.4.0: the sealer rule is judged ONCE, at the emission's one
-/// instant (the instant every row is stamped with), and the audience is read
-/// ONCE ([`AudienceSnapshot`]); every wrap not yet held is judged against
-/// that one read, where each wrap used to re-fold the roster.
-pub(crate) async fn plan_with_fold<B>(
-    backend: &B,
-    signer: &str,
-    axis: &KeyGrantAxis,
-) -> Result<Option<(KeyGrantEmissionPlan, Option<std::sync::Arc<EmissionFold>>)>, Error>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    let watermark = watermark_for_axis(backend, axis).await?;
-    let Some(set) = build_set_for_axis(backend, axis)
-        .await
-        .map_err(map_blob_err)?
-    else {
-        return Ok(None);
-    };
-    // The emission's one instant, at the signed-instant resolution so the
-    // rows' `asserted_at` reads back exactly this value.
-    let at =
-        crate::federation::admission::truncate_to_substrate_resolution(crate::host::clock::now());
-    let mut plan = KeyGrantEmissionPlan {
-        axis: axis.clone(),
-        rows: Vec::new(),
-        already_emitted: Vec::new(),
-        withheld: Vec::new(),
-        deferred: Vec::new(),
-        sealer_refused: None,
-        watermark,
-        misbuilt: None,
-    };
-    // v62.0.0 (wave GC8; G0 v3 §4) — the emitter turns the refusal into a
-    // plan field: its marks are discarded.
-    match e2fold::unmarked(check_sealer(
-        backend.as_dyn_directory(),
-        signer,
-        axis,
-        at,
-        at,
-    ))
-    .await
-    {
-        Ok(()) => {}
-        Err(e @ (Error::KeyGrantRefused { .. } | Error::SignerDoesNotActFor { .. })) => {
-            plan.sealer_refused = Some(e.to_string());
-            return Ok(Some((plan, None)));
-        }
-        Err(e) => return Err(e),
-    }
-    let rows = set.rows();
-    let held = held_recipients(backend, signer, axis, &rows).await?;
-    // Read only when a wrap is not yet held: a re-emission that owes
-    // nothing reads no audience.
-    let mut audience: Option<AudienceSnapshot> = None;
-    let mut judged = std::collections::BTreeMap::new();
-    for row in rows {
-        if held.contains(row.recipient()) {
-            plan.already_emitted.push(row.recipient().to_owned());
-            continue;
-        }
-        let snapshot = match &audience {
-            Some(a) => a,
-            None => audience.insert(
-                AudienceSnapshot::read(backend, axis.emission_cohort_scope(), axis.group_key_id())
-                    .await?,
-            ),
-        };
-        let admitted = snapshot.admits(backend, row.recipient()).await?;
-        judged.insert(row.recipient().to_owned(), admitted);
-        if !admitted {
-            plan.withheld.push(row.recipient().to_owned());
-            continue;
-        }
-        if backend.lookup_public_key(row.recipient()).await?.is_none() {
-            plan.deferred.push(row.recipient().to_owned());
-            continue;
-        }
-        plan.rows.push(row);
-    }
-    // A plan that withholds EVERY recipient, this signer's own wrap among
-    // them, is a construction error, not an audience change: a signer that
-    // passed the sealer rule speaks for the owner, so the audience rule
-    // refusing the signer itself means the axis names the wrong group. A
-    // plan that withholds SOME recipients (a removed device or member) is
-    // the audience rule working, and clears as before; so does one where
-    // the signer holds no wrap of its own (nothing proves the group wrong).
-    if plan.rows.is_empty()
-        && plan.already_emitted.is_empty()
-        && plan.deferred.is_empty()
-        && plan.withheld.iter().any(|r| r == signer)
-    {
-        plan.misbuilt = Some(format!(
-            "every recipient of {axis:?} was withheld, this signer's own wrap among them: the \
-             axis names the wrong group ({})",
-            axis.group_key_id()
-        ));
-    }
-    let fold = std::sync::Arc::new(EmissionFold {
-        signer: signer.to_owned(),
-        axis: axis.clone(),
-        at,
-        judged,
-        served: std::sync::atomic::AtomicUsize::new(0),
-    });
-    Ok(Some((plan, Some(fold))))
-}
-
 /// v61.4.0 — the recipients among `rows` this node already holds a row for,
 /// signed by `signer` on `axis` ([`key_grant_row_held`], asked of the whole
 /// set). On the epoch axis ONE walk of `signer`'s rows in the room, newest
@@ -1935,92 +1428,6 @@ where
         }
     }
     Ok(false)
-}
-
-/// §14 — the full emission through `emit_one`: plan, sign and store each row,
-/// then mark the axis clean when every planned row was stored and none waits
-/// on a recipient's key record (or nothing was owed). A community with no
-/// live moderator stores nothing and leaves the axis dirty
-/// ([`emission_outcome`]).
-async fn emit_planned<B, F, Fut>(
-    backend: &B,
-    signer: &str,
-    axis: &KeyGrantAxis,
-    emit_one: F,
-) -> Result<Option<KeyGrantEmission>, Error>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-    F: FnMut(KeyGrantRow, u64) -> Fut,
-    Fut: std::future::Future<Output = Result<String, Error>>,
-{
-    // v61.4.0 — the plan and every put share one task's roster reads
-    // (`with_roster_read_memo`): each gate still folds at its own instant.
-    // Boxed: the put path each row takes is deep; the scopes must not
-    // inline it into a caller's future (2 MiB worker stacks).
-    crate::federation::with_roster_read_memo(Box::pin(emit_planned_body(
-        backend, signer, axis, emit_one,
-    )))
-    .await
-}
-
-async fn emit_planned_body<B, F, Fut>(
-    backend: &B,
-    signer: &str,
-    axis: &KeyGrantAxis,
-    mut emit_one: F,
-) -> Result<Option<KeyGrantEmission>, Error>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-    F: FnMut(KeyGrantRow, u64) -> Fut,
-    Fut: std::future::Future<Output = Result<String, Error>>,
-{
-    let Some((plan, fold)) = Box::pin(plan_with_fold(backend, signer, axis)).await? else {
-        return Ok(None);
-    };
-    let mut ids = Vec::with_capacity(plan.rows.len());
-    let mut skipped = false;
-    // v61.4.0 — every row carries the emission's one instant, and is put
-    // inside the emission's fold scope (`EmissionFold`): admission judges it
-    // against the fold the plan was judged by.
-    let at = fold.as_ref().map(|f| f.at());
-    let body = async {
-        // v62.0.0 (v62 P8 triage 2) — each row is stated in its family's
-        // payload (`edition2::typed::key_grant_payload`: `wrapped_dek` a
-        // bstr, `community` / `minter` / `owner` members, the fixed6 score),
-        // never the earlier envelope read generically (`emit_input` →
-        // `payload_from_envelope`, which the door refuses: `wrapped_dek is
-        // not bstr`).
-        let at_ms = u64::try_from(
-            at.unwrap_or_else(crate::host::clock::now)
-                .timestamp_millis(),
-        )
-        .unwrap_or(0);
-        for row in &plan.rows {
-            match emission_outcome(Box::pin(emit_one(row.clone(), at_ms)).await)? {
-                Some(id) => ids.push(id),
-                None => skipped = true,
-            }
-        }
-        Ok::<(), Error>(())
-    };
-    match fold {
-        Some(f) => f.scope(Box::pin(body)).await?,
-        None => Box::pin(body).await?,
-    }
-    if !skipped && plan.deferred.is_empty() && plan.misbuilt.is_none() {
-        if let Some(watermark) = plan.watermark {
-            mark_emitted(backend, &plan.axis, watermark).await?;
-        }
-    }
-    Ok(Some(KeyGrantEmission {
-        axis: plan.axis,
-        attestation_ids: ids,
-        already_emitted: plan.already_emitted,
-        withheld: plan.withheld,
-        deferred: plan.deferred,
-        sealer_refused: plan.sealer_refused,
-        misbuilt: plan.misbuilt,
-    }))
 }
 
 /// v55.0.0 (CIRISEdge v55 adopt) — how long a MIS-BUILT axis
@@ -2166,22 +1573,6 @@ where
         }
     }
     report
-}
-
-/// §14 — the Engine's emitter: the same plan, each row through
-/// `emit_attestation_self`-shaped `emit_one`.
-pub async fn emit_key_grant_axis_with<B, F, Fut>(
-    backend: &B,
-    signer_key_id: &str,
-    axis: &KeyGrantAxis,
-    emit_one: F,
-) -> Result<Option<KeyGrantEmission>, Error>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-    F: FnMut(KeyGrantRow, u64) -> Fut,
-    Fut: std::future::Future<Output = Result<String, Error>>,
-{
-    emit_planned(backend, signer_key_id, axis, emit_one).await
 }
 
 /// #851 (§20.3) — **publish this node's own occurrence under

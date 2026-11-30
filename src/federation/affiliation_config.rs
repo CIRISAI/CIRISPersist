@@ -642,23 +642,8 @@ impl AffiliationConfig {
 /// [`Error::AffiliationConfigInvalid`] (`cohort_unknown`) for any other value:
 /// malformed is a refusal, never absence.
 pub fn declared_cohort(c: &Community) -> Result<Cohort, Error> {
-    let Some(v) = c
-        .policy_blob
-        .as_ref()
-        .and_then(serde_json::Value::as_object)
-        .and_then(|o| o.get(POLICY_COHORT_FIELD))
-    else {
-        return Ok(Cohort::Community);
-    };
-    match v.as_str() {
-        Some("community") => Ok(Cohort::Community),
-        Some("affiliations") => Ok(Cohort::Affiliations),
-        _ => Err(invalid(
-            &c.community_key_id,
-            rule::COHORT_UNKNOWN,
-            format!("policy_blob.{POLICY_COHORT_FIELD} = {v}; expected \"community\" or \"affiliations\""),
-        )),
-    }
+    // v62: re-sourced on ask::* (was deleted code)
+    unimplemented!("v62: declared_cohort re-sourced on ask::*")
 }
 
 /// The record's typed config, if it carries one (no validation).
@@ -679,23 +664,6 @@ pub fn affiliation_config_of(c: &Community) -> Result<Option<AffiliationConfig>,
         .map_err(|e| invalid(&c.community_key_id, rule::CONFIG_MALFORMED, e.to_string()))
 }
 
-/// The resolved config of an affiliation record (`None` for a community).
-/// An affiliation that declares no config resolves to the no-op default.
-///
-/// # Errors
-/// As [`check_community_record`].
-pub fn resolved_affiliation_config(
-    c: &Community,
-) -> Result<Option<ResolvedAffiliationConfig>, Error> {
-    check_community_record(c)?;
-    if declared_cohort(c)? != Cohort::Affiliations {
-        return Ok(None);
-    }
-    Ok(Some(
-        affiliation_config_of(c)?.unwrap_or_default().resolve(),
-    ))
-}
-
 /// v54.0.0 (CIRISPersist#1034) — **the record-shape gate**, at founding (every
 /// backend's community door) and on supersession: the declared cohort parses,
 /// a config rides only on an affiliation, and an affiliation's config
@@ -707,12 +675,6 @@ pub fn check_community_record(c: &Community) -> Result<(), Error> {
     let cohort = declared_cohort(c)?;
     let config = affiliation_config_of(c)?;
     match (cohort, config) {
-        (Cohort::Affiliations, config) => {
-            let roster: BTreeSet<&str> = c.members.iter().map(|m| m.key_id.as_str()).collect();
-            config
-                .unwrap_or_default()
-                .validate(&c.community_key_id, &roster)
-        }
         (_, Some(_)) => Err(invalid(
             &c.community_key_id,
             rule::CONFIG_ON_COMMUNITY,
@@ -723,66 +685,6 @@ pub fn check_community_record(c: &Community) -> Result<(), Error> {
             ),
         )),
         (_, None) => Ok(()),
-    }
-}
-
-/// v60.0.0 (CIRISPersist#1048, CC 4.4.3.2.8 C) — the longest term, in
-/// seconds, an edge in `c`'s hierarchy may carry: the charter's `role_term ×
-/// 86400` when `c` is an affiliation that declares one, else `None` (only the
-/// constitutional [`ROLE_TERM_CEILING_SECONDS`] binds). Never above the
-/// ceiling: a record past it is refused at its door
-/// ([`rule::ROLE_TERM_OUT_OF_RANGE`]), and the `min` keeps a record admitted
-/// before that door from widening it.
-///
-/// # Errors
-/// As [`check_community_record`]: a record whose cohort or config does not
-/// parse is a refusal, never "no bound".
-pub fn role_term_seconds(c: &Community) -> Result<Option<i64>, Error> {
-    if declared_cohort(c)? != Cohort::Affiliations {
-        return Ok(None);
-    }
-    Ok(affiliation_config_of(c)?
-        .and_then(|cfg| cfg.role_term)
-        .map(|t| (i64::from(t) * 86_400).min(ROLE_TERM_CEILING_SECONDS)))
-}
-
-/// Refuse when `c` declares a cohort other than `addressed`.
-///
-/// # Errors
-/// [`Error::AffiliationCohortMismatch`]; [`declared_cohort`]'s refusal.
-pub fn check_record_is(c: &Community, addressed: Cohort) -> Result<(), Error> {
-    let declared = declared_cohort(c)?;
-    if declared == addressed {
-        return Ok(());
-    }
-    Err(Error::AffiliationCohortMismatch {
-        group_key_id: c.community_key_id.clone(),
-        declared: declared.as_str(),
-        addressed: addressed.as_str(),
-    })
-}
-
-/// v54.0.0 (CIRISPersist#1034) — **a door that addresses a held
-/// community-plane record under `cohort` must find it declared so.** A no-op
-/// for `family` / `self`, and for a record this node does not hold (each door
-/// answers absence its own way).
-///
-/// # Errors
-/// [`Error::AffiliationCohortMismatch`].
-pub async fn check_group_cohort<F>(dir: &F, cohort: Cohort, group_key_id: &str) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    if !matches!(cohort, Cohort::Community | Cohort::Affiliations) {
-        return Ok(());
-    }
-    // v62.0.0 (wave GC5; CC 2.7.3) — the held record is another row: its
-    // cohort is an input (declared), and a mismatch holds the row,
-    // concluding nothing, never refused.
-    super::edition2::fold::reads(super::edition2::fold::Dep::key(group_key_id));
-    match dir.lookup_community(group_key_id).await? {
-        Some(held) => check_record_is(&held, cohort).map_err(hold_cohort_mismatch),
-        None => Ok(()),
     }
 }
 

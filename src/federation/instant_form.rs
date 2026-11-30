@@ -74,25 +74,6 @@ pub const TAKE_AWAY_DIMENSION_PREFIXES: &[&str] = &[
     "consent:state:revoked",
 ];
 
-/// Does `row` stay in force when refused for the form of an instant alone?
-/// Every structural composer, every delegation (the exclusion acts hang off
-/// the delegation plane), revocation, quarantine, moderation,
-/// reconsideration, slashing, objection and the accountability record
-/// ([`super::migration::is_exclusion_bearing`], which also answers yes for an
-/// unreadable dimension), and [`TAKE_AWAY_DIMENSION_PREFIXES`]. Fail-secure:
-/// refusing an exclusion at read is the direction that re-admits.
-#[must_use]
-pub fn keeps_force(row: &Attestation) -> bool {
-    if super::migration::is_exclusion_bearing(row).is_some() {
-        return true;
-    }
-    super::admission::envelope_dimension(&row.attestation_envelope).is_some_and(|d| {
-        TAKE_AWAY_DIMENSION_PREFIXES
-            .iter()
-            .any(|p| d.starts_with(p))
-    })
-}
-
 /// The disposition of one row that fails the form, decided from the row
 /// alone (the "already healed" question needs the store and is asked by the
 /// pass).
@@ -106,36 +87,6 @@ pub enum Disposition {
     KeepInForce,
     /// Another producer's row, refused at read.
     SetAside,
-}
-
-/// Decide what the pass does with `row`, which fails the form.
-#[must_use]
-pub fn disposition(
-    row: &Attestation,
-    self_key_id: &str,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Disposition {
-    if row.attesting_key_id != self_key_id {
-        return if keeps_force(row) {
-            Disposition::KeepInForce
-        } else {
-            Disposition::SetAside
-        };
-    }
-    let restatable_type = matches!(
-        row.attestation_type.as_str(),
-        attestation_type::SCORES | attestation_type::DELEGATES_TO | attestation_type::SUPERSEDES
-    );
-    let live = row.expires_at.is_none_or(|t| t > now);
-    if restatable_type
-        && row.tier == attestation_tier::FEDERATION
-        && row.additional_scrubs.is_empty()
-        && live
-    {
-        Disposition::Heal
-    } else {
-        Disposition::OwnLeft
-    }
 }
 
 /// The canonical `supersedes` of `row`: its envelope with every signed
@@ -218,95 +169,6 @@ pub trait InstantFormStore {
         row: &Attestation,
         violation: &InstantFormViolation,
     ) -> Result<bool, Error>;
-}
-
-/// Run the pass over every stored attestation row.
-///
-/// # Errors
-/// A store error on the corpus walk or the composer read. A refusal of one
-/// row's re-statement or set-aside is counted, never returned.
-pub async fn run_pass<S: InstantFormStore>(
-    store: &S,
-    self_key_id: &str,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<InstantFormPass, Error> {
-    let mut pass = InstantFormPass::default();
-    let mut after: Option<String> = None;
-    loop {
-        let page = store.corpus_page(after.as_deref(), PAGE_SIZE).await?;
-        let Some(last) = page.last() else {
-            return Ok(pass);
-        };
-        after = Some(last.attestation_id.clone());
-        pass.scanned += page.len() as u64;
-        let failing: Vec<(Attestation, InstantFormViolation)> = page
-            .into_iter()
-            .filter_map(|r| signed_instant_form_violation(&r).map(|v| (r, v)))
-            .collect();
-        if failing.is_empty() {
-            continue;
-        }
-        pass.violations += failing.len() as u64;
-        let own_ids: Vec<String> = failing
-            .iter()
-            .filter(|(r, _)| r.attesting_key_id == self_key_id)
-            .map(|(r, _)| r.attestation_id.clone())
-            .collect();
-        let restated: std::collections::BTreeSet<String> = if own_ids.is_empty() {
-            std::collections::BTreeSet::new()
-        } else {
-            store
-                .own_composers_citing(&own_ids, self_key_id)
-                .await?
-                .into_iter()
-                .filter(|c| c.attestation_type == attestation_type::SUPERSEDES)
-                .filter_map(|c| {
-                    super::precedence::references_attestation_id_from_envelope(
-                        &c.attestation_envelope,
-                    )
-                    .map(str::to_owned)
-                })
-                .collect()
-        };
-        for (row, violation) in failing {
-            match disposition(&row, self_key_id, now) {
-                Disposition::Heal if restated.contains(&row.attestation_id) => {
-                    pass.already_healed += 1;
-                }
-                Disposition::Heal => match heal_input(&row) {
-                    Ok(input) => match store.emit_own(input).await {
-                        Ok(_) => pass.healed += 1,
-                        Err(e) => {
-                            pass.heal_refused += 1;
-                            tracing::warn!(
-                                attestation_id = %row.attestation_id,
-                                member = %violation.member,
-                                error = %e,
-                                "CC 2.6.2: this node's row could not be re-stated in the \
-                                 canonical form; it stays, and the next open retries"
-                            );
-                        }
-                    },
-                    Err(e) => {
-                        pass.heal_refused += 1;
-                        tracing::warn!(attestation_id = %row.attestation_id, error = %e,
-                            "CC 2.6.2: this node's row has no instant to re-state");
-                    }
-                },
-                Disposition::OwnLeft => pass.own_left += 1,
-                Disposition::KeepInForce => pass.kept_in_force += 1,
-                Disposition::SetAside => match store.set_aside(&row, &violation).await {
-                    Ok(true) => pass.set_aside += 1,
-                    Ok(false) => {}
-                    Err(e) => tracing::warn!(
-                        attestation_id = %row.attestation_id,
-                        error = %e,
-                        "CC 2.6.2: a refused row could not be set aside; the next open retries"
-                    ),
-                },
-            }
-        }
-    }
 }
 
 /// The engine's store for the pass: the backend's corpus and set-aside doors,

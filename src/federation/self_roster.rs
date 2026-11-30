@@ -294,9 +294,6 @@ where
 {
     let mut roster = BTreeSet::new();
     let now = roster_clock();
-    if !genesis_evicted_at(dir, identity, now).await? {
-        roster.insert(identity.to_owned());
-    }
     // v62.0.0 (wave O1) — an occurrence past its `valid_until` is not a
     // roster key: its window is half-open (`kernel::key_end::within_record`),
     // not only its revocation ends it (CC 3.3.6.4: "A roster key's occurrence
@@ -308,50 +305,6 @@ where
         }
     }
     Ok(roster)
-}
-
-/// Was `key` a live roster key of `identity` at `at`? The genesis key always
-/// is. Another key is when it is user-role and some admitted assertion of the
-/// pair (the V161 history, or the held row) was signed at or before `at`,
-/// unexpired at `at`, and not revoked by a revocation in effect at `at` that
-/// came after it (the #421 rule, read at `at`).
-pub async fn is_roster_key_at<D>(
-    dir: &D,
-    identity: &str,
-    key: &str,
-    at: DateTime<Utc>,
-) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    if key == identity {
-        return Ok(!genesis_evicted_at(dir, identity, at).await?);
-    }
-    if !is_user_key(dir, key).await? {
-        return Ok(false);
-    }
-    let mut asserted: Vec<(DateTime<Utc>, Option<DateTime<Utc>>)> = dir
-        .list_identity_occurrence_history_by_occurrence(key)
-        .await?
-        .into_iter()
-        .filter(|h| h.identity_key_id == identity)
-        .map(|h| (h.asserted_at, h.valid_until))
-        .collect();
-    asserted.extend(
-        dir.list_identity_occurrences_by_occurrence_key(key)
-            .await?
-            .into_iter()
-            .filter(|o| o.identity_key_id == identity)
-            .map(|o| (o.asserted_at, o.valid_until)),
-    );
-    let revocations: Vec<DateTime<Utc>> = dir
-        .list_identity_occurrence_revocations_for(identity)
-        .await?
-        .into_iter()
-        .filter(|r| r.occurrence_key_id == key)
-        .map(|r| r.effective_at)
-        .collect();
-    Ok(roster_assertion_live(&asserted, &revocations, at))
 }
 
 /// **The roster rule, pure** (the #421 rule, read at `at`): some assertion
@@ -369,119 +322,6 @@ pub(crate) fn roster_assertion_live(
                 .iter()
                 .any(|effective| *effective <= at && *effective >= *asserted_at)
     })
-}
-
-/// **THE steward predicate** (CC 3.3.6.3, `CLM-self-roster-authority`;
-/// CIRISServer#793): does `author` act as `steward` at `at`? It does when it
-/// IS the steward, or when it is a live roster key of the steward's self at
-/// `at` (the row's signed `asserted_at`) — any live roster key signs as the
-/// fedID for every owner act; nothing is reserved to the genesis key. A key of
-/// another self, or a key evicted before `at`, does not.
-///
-/// The consent fold's steward check
-/// ([`grant_is_authored_for`](super::consent_by_humans::grant_is_authored_for),
-/// and through it
-/// [`consent_peers_by_principals`](super::consent_by_humans::consent_peers_by_principals))
-/// and the owner seat ([`owner_of`](super::admission::owner_of), through
-/// [`self_of_at`]) ask this, and nothing else. (v62.0.0: the
-/// one-responsible-steward gate that asked it at the door is deleted; the
-/// kernel's owner seat reads two selves as unowned.)
-pub async fn acts_as_steward_at<D>(
-    dir: &D,
-    steward: &str,
-    author: &str,
-    at: DateTime<Utc>,
-) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    is_roster_key_at(dir, steward, author, at).await
-}
-
-/// **Was the genesis key of `identity` evicted by `at`?** (CC 3.3.6.3: "the
-/// genesis key is roster key one and nothing more … the string survives as
-/// the self's name if that key is later evicted"; rc9 69fd22e). Its eviction
-/// is an identity-occurrence revocation of the pair `(fedID, fedID)` by
-/// another live roster key, LANDING under the two paths: a `withdraws`
-/// against the self pair's `identity:occurrence:v1` row (the transport
-/// self-occurrence), signed by a key other than the genesis key at or before
-/// `at` ([`genesis_withdrawal_of`]), whose proposal THIS node's door settled
-/// as landed (V199 `lands_quorum` / `lands_lone`), and which is held.
-///
-/// Nothing else evicts it: a revocation of the pair admitted before the
-/// door (a v58 `withdraws`, or a framed occurrence revocation kept as
-/// `legacy_framed`) keeps its old meaning, retiring the transport
-/// self-occurrence only; the genesis key's own `withdraws` of that row is the
-/// same; a `withdraws` of its `key:record:v1` row is no eviction (the record
-/// stays a valid key). The key record stays held, so every row the key signed
-/// while live still verifies. It is terminal: no later assertion
-/// re-establishes it.
-pub async fn genesis_evicted_at<D>(
-    dir: &D,
-    identity: &str,
-    at: DateTime<Utc>,
-) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    Ok(genesis_evicted_since(dir, identity)
-        .await?
-        .is_some_and(|since| since <= at))
-}
-
-/// The earliest instant [`genesis_evicted_at`] answers yes, if any.
-pub(crate) async fn genesis_evicted_since<D>(
-    dir: &D,
-    identity: &str,
-) -> Result<Option<DateTime<Utc>>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    // The held rows of the eviction's shape…
-    let mut candidates = std::collections::BTreeMap::new();
-    let mut pages = super::attestation_query::AttestationQuery::to(
-        identity,
-        super::attestation_query::FOLD_PAGE,
-    )
-    .types(&[attestation_type::WITHDRAWS])
-    .pages();
-    while let Some(page) = pages.next(dir).await? {
-        for w in page {
-            if w.attesting_key_id != identity
-                && genesis_withdrawal_of(dir, &w).await?.as_deref() == Some(identity)
-            {
-                candidates.insert(w.attestation_id, w.asserted_at);
-            }
-        }
-    }
-    // …that THIS node's door landed (a pre-door one has no landed receipt).
-    let landed = [
-        landed_outcome(LandingPath::Quorum),
-        landed_outcome(LandingPath::Lone),
-    ];
-    // v62.0.0 (wave O1; I3640) — the edition-2 eviction: an
-    // `identity:occurrence_revocation` of the pair `(F, F)` proposed by
-    // another roster key, landed through the self-roster door (this node's
-    // receipt settled `lands_*`). Its instant is the revocation's
-    // `asserted_at`.
-    let mut since = genesis_evicted_since_edition2(dir, identity, &landed).await?;
-    if candidates.is_empty() {
-        return Ok(since);
-    }
-    for r in dir.list_settled_self_roster_proposals(identity).await? {
-        if !r.outcome.as_deref().is_some_and(|o| landed.contains(&o)) {
-            continue;
-        }
-        let Some(proposal) = dir.get_attestation(&r.proposal_id).await? else {
-            continue;
-        };
-        if let Ok(Carried::Withdraws { row, .. }) = carried_of_row(dir, &proposal).await {
-            if let Some(asserted) = candidates.get(&row.attestation_id) {
-                since = Some(since.map_or(*asserted, |s| s.min(*asserted)));
-            }
-        }
-    }
-    Ok(since)
 }
 
 /// v62.0.0 (wave O1; I3640) — the earliest `asserted_at` of an edition-2
@@ -532,41 +372,6 @@ where
     Ok(since)
 }
 
-/// The self whose genesis key `row` would evict, when it is that shape: a
-/// `withdraws` naming the held `identity:occurrence:v1` row of a user-role
-/// self's pair `(F, F)`, signed by a key other than `F`. `None` for any other
-/// row — the genesis key withdrawing its own pair retires its transport
-/// self-occurrence and evicts nothing; a `withdraws` of `F`'s `key:record:v1`
-/// row is not this shape. Whether it LANDED is [`genesis_evicted_at`]'s.
-pub async fn genesis_withdrawal_of<D>(dir: &D, row: &Attestation) -> Result<Option<String>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    if row.attestation_type != attestation_type::WITHDRAWS {
-        return Ok(None);
-    }
-    let Some(target_id) =
-        super::precedence::references_attestation_id_from_envelope(&row.attestation_envelope)
-    else {
-        return Ok(None);
-    };
-    let Some(target) = dir.get_attestation(target_id).await? else {
-        return Ok(None);
-    };
-    let Some(signed) = super::key_plane::occurrence_of_row(&target) else {
-        return Ok(None);
-    };
-    let pair = &signed.identity_occurrence;
-    if pair.identity_key_id != pair.occurrence_key_id {
-        return Ok(None);
-    }
-    let f = pair.identity_key_id.clone();
-    if row.attesting_key_id == f || !is_user_key(dir, &f).await? {
-        return Ok(None);
-    }
-    Ok(Some(f))
-}
-
 /// W, the past-freshness window (CIRISPersist#1049; CC 2.6.7, ruled 72 h):
 /// the furthest in the past a row's signed `asserted_at` may sit when the
 /// row is admitted on a roster key's standing at that instant.
@@ -585,54 +390,6 @@ pub fn outside_past_freshness_window(asserted_at: DateTime<Utc>, now: DateTime<U
     asserted_at < now - chrono::Duration::seconds(PAST_FRESHNESS_W_SECS)
 }
 
-/// **The bound on [`acts_as_steward_at`]'s instant, at admission**
-/// (CIRISPersist#1049; CC 2.6.7 W as ruled in 3.3.6.3, rc9 69fd22e): a row
-/// whose author stands for one of `stewards` as a roster key at the row's
-/// signed `asserted_at` but is NOT a live roster key of that self at receipt
-/// (evicted or revoked since) is refused [`ASSERTED_AT_STALE`] when that
-/// instant is more than [`PAST_FRESHNESS_W_SECS`] behind this node's clock —
-/// so an evicted key cannot sign into the window in which it was still live.
-/// A key that is live now is admitted at any age: a new device or node
-/// syncing a self's history admits its legitimate old rows. A steward's own
-/// row, and a row whose author is no roster key of any of them, pass (the
-/// latter fails the steward check on its own terms).
-///
-/// # Errors
-///
-/// [`Error::AssertedAtStale`] (`kind()` `federation_invalid_argument`,
-/// Display `asserted_at_stale: …`).
-pub async fn check_roster_act_fresh<D>(
-    dir: &D,
-    stewards: &[String],
-    author: &str,
-    asserted_at: DateTime<Utc>,
-) -> Result<(), Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    if stewards.iter().any(|s| s == author) {
-        return Ok(());
-    }
-    let now = roster_clock();
-    if !outside_past_freshness_window(asserted_at, now) {
-        return Ok(());
-    }
-    for s in stewards {
-        if is_roster_key_at(dir, s, author, asserted_at).await?
-            && !is_roster_key_at(dir, s, author, now).await?
-        {
-            return Err(Error::AssertedAtStale {
-                author: author.to_owned(),
-                standing_for: s.clone(),
-                plane: "roster",
-                asserted_at,
-                w_secs: PAST_FRESHNESS_W_SECS,
-            });
-        }
-    }
-    Ok(())
-}
-
 /// The self `key` signs as at `at`: the one user-role identity other than
 /// `key` whose roster holds `key` at `at` ([`acts_as_steward_at`]), else `key`
 /// itself (no such identity, or more than one: no single self to name).
@@ -640,31 +397,8 @@ pub async fn self_of_at<D>(dir: &D, key: &str, at: DateTime<Utc>) -> Result<Stri
 where
     D: FederationDirectory + ?Sized,
 {
-    let mut candidates: BTreeSet<String> = dir
-        .list_identity_occurrence_history_by_occurrence(key)
-        .await?
-        .into_iter()
-        .map(|h| h.identity_key_id)
-        .collect();
-    candidates.extend(
-        dir.list_identity_occurrences_by_occurrence_key(key)
-            .await?
-            .into_iter()
-            .map(|o| o.identity_key_id),
-    );
-    let mut selves = Vec::new();
-    for identity in candidates {
-        if identity != key
-            && is_user_key(dir, &identity).await?
-            && acts_as_steward_at(dir, &identity, key, at).await?
-        {
-            selves.push(identity);
-        }
-    }
-    Ok(match selves.as_slice() {
-        [only] => only.clone(),
-        _ => key.to_owned(),
-    })
+    // v62: re-sourced on ask::* (was deleted code)
+    unimplemented!("v62: self_of_at re-sourced on ask::*")
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -843,32 +577,6 @@ where
                 super::types::compute_persist_row_hash(&s.identity_occurrence)?;
             Carried::Occurrence(s)
         }
-        carrier::WITHDRAWS => {
-            let mut inner = inner;
-            if let Some(o) = inner.as_object_mut() {
-                o.insert("persist_row_hash".to_owned(), String::new().into());
-            }
-            let mut w: Attestation = serde_json::from_value(inner)
-                .map_err(|e| malformed(row, &format!("withdraws: {e}")))?;
-            w.persist_row_hash = super::types::compute_persist_row_hash(&w)?;
-            let (identity_key_id, target_key_id) =
-                if let Some(rev) = super::key_plane::occurrence_withdrawal_of(dir, &w).await? {
-                    (rev.identity_key_id, rev.occurrence_key_id)
-                } else if let Some(genesis) = genesis_withdrawal_of(dir, &w).await? {
-                    (genesis.clone(), genesis)
-                } else {
-                    return Err(Error::InvalidArgument(format!(
-                        "{DIMENSION_PROPOSAL} row {}: the withdraws it carries names no held \
-                         identity:occurrence:v1 or key:record:v1 row — re-offer once it is held",
-                        row.attestation_id
-                    )));
-                };
-            Carried::Withdraws {
-                row: w,
-                identity_key_id,
-                target_key_id,
-            }
-        }
         other => return Err(malformed(row, &format!("unknown carrier {other:?}"))),
     };
     if str_of(field::IDENTITY_KEY_ID) != Some(carried.identity_key_id())
@@ -946,46 +654,6 @@ where
 // ─────────────────────────────────────────────────────────────────────────
 //  The gate: every door that can change a roster asks it
 // ─────────────────────────────────────────────────────────────────────────
-
-/// Is `carried` a change to the self's roster? An addition of a user-role key
-/// not on it; an eviction of a key on it other than the genesis key.
-async fn is_roster_change<D>(
-    dir: &D,
-    carried: &Carried,
-    roster: &BTreeSet<String>,
-) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let (identity, target) = (carried.identity_key_id(), carried.target_key_id());
-    // A self is a person (CC 3.3.6.3): a node or agent identity's
-    // occurrences are not a roster.
-    if !is_user_key(dir, identity).await? {
-        return Ok(false);
-    }
-    // v62.0.0 (wave O1, S1b) — an edition-2 eviction: of a key on the
-    // roster; of the genesis key only when ANOTHER roster key proposes it
-    // (the genesis key revoking the self pair retires its transport
-    // self-occurrence and evicts nothing, CC 3.3.6.4).
-    if let Carried::Edition2Eviction { proposer, .. } = carried {
-        return Ok(roster.contains(target) && !(target == identity && proposer == identity));
-    }
-    if target == identity {
-        // The genesis key's eviction: a `withdraws` of the self pair's
-        // `identity:occurrence:v1` row signed by ANOTHER roster key
-        // ([`genesis_withdrawal_of`]). The genesis key's own `withdraws` of
-        // that row retires the transport self-occurrence, as before, and
-        // evicts nothing.
-        let Carried::Withdraws { row, .. } = carried else {
-            return Ok(false);
-        };
-        return Ok(genesis_withdrawal_of(dir, row).await?.is_some() && roster.contains(identity));
-    }
-    Ok(match carried.kind() {
-        ProposalKind::Add => !roster.contains(target) && is_user_key(dir, target).await?,
-        ProposalKind::Evict => roster.contains(target),
-    })
-}
 
 /// `c` with this proposer (an edition-2 proposal; others unchanged).
 fn with_proposer(mut c: Carried, k: String) -> Carried {

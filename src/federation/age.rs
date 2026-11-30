@@ -225,45 +225,6 @@ fn parse_age_band_fine_token(attestation_type: &str) -> Option<AgeBandFine> {
     found
 }
 
-/// Resolve the [`AgeBand`] of key `k` from its INCOMING age attestations
-/// (attestations ABOUT `k`, i.e. `attested_key_id == k`): exactly
-/// [`age_band_fine`]`(..).coarsen()`, the CC 3.4.11 read-union
-/// (`band_fine_of_rows`), with the presumption-of-sovereignty `Unknown`
-/// default when no age row is held.
-///
-/// A PRESENT-TENSE read: a row is live iff unexpired by the reader's own
-/// clock and not retracted. A fold that must converge never asks this; it
-/// asks [`age_band_as_of`] (v62.0.0, K2-fix14).
-pub async fn age_band(directory: &dyn FederationDirectory, k: &str) -> Result<AgeBand, Error> {
-    Ok(age_band_fine(directory, k).await?.coarsen())
-}
-
-/// v62.0.0 (K2-fix14, K2-fix16; the T8 pattern, CC 2.7.9) — the CURRENT age
-/// band of `k` AS OF the signer-stamped instant `t`: the asserted_at of the
-/// act being judged. Never the reader's clock, so two nodes holding the same
-/// rows agree whenever they ask. Each signer's current row at `t` is its
-/// newest non-retracted age row dated at or before `t`
-/// (`current_age_rows`); it counts only if it COVERS `t` (half-open:
-/// `asserted_at <= t < expires_at`, an absent `expires_at` covers every
-/// later `t`); a retraction counts only if asserted at or before `t` (a
-/// retraction is not retroactive, CC 2.4.1). Then the cross-signer read-union
-/// (`band_fine_of_rows`).
-///
-/// A host display with no act to judge passes its own clock explicitly at
-/// the edge (CC 2.7.9: such a reading means nothing beyond that node).
-///
-/// # Errors
-/// Directory reads.
-pub async fn age_band_as_of(
-    directory: &dyn FederationDirectory,
-    k: &str,
-    t: chrono::DateTime<chrono::Utc>,
-) -> Result<AgeBand, Error> {
-    super::edition2::fold::reads(super::edition2::fold::Dep::key(k));
-    let rows = age_rows_about(directory, k).await?;
-    Ok(band_as_of_rows(&rows, t).coarsen())
-}
-
 /// v62.0.0 (K2-fix20; CC 3.5.1 rule 3, ruled 2026-11-20) — **the ONE
 /// same-signer same-instant tie-break** of the current band: when one
 /// signer holds two age rows with the same `asserted_at`, the row with the
@@ -280,67 +241,6 @@ fn same_instant_tie_replaces(
     current: &super::types::Attestation,
 ) -> bool {
     candidate.attestation_id < current.attestation_id
-}
-
-/// v62.0.0 (K2-fix17; CC 5.4.6, CC 3.2 l.961, CC 3.4.13 Q5) — **the
-/// HELD-ROW band**, for a STANDING PROTECTION keyed to a minor band (class 2
-/// of the three, K2-fix17.md): judged against the rows HELD NOW, for as long
-/// as the minor row stands. Each signer's current row is its newest
-/// non-retracted held row (`current_age_rows`, every retraction held
-/// counting); `expires_at` is NOT consulted, so the reading is a function of
-/// the held rows alone (a fold hold over it re-folds only when an age row or
-/// a retraction about `k` lands: `key:<k>`), and it fails toward
-/// protection: a minor row does not stop standing by lapsing. A later minor
-/// row takes effect at once; its withdrawal, or being outranked, restores.
-/// No age row reads `Unknown`, which no standing protection treats as minor.
-///
-/// Contrast [`age_band_as_of`] (class 1: an ACT judged at its own instant)
-/// and [`duty_edge_void_for_minor`] (class 3: the appointment's history).
-///
-/// # Errors
-/// Directory reads.
-pub async fn age_band_held<F: FederationDirectory + ?Sized>(
-    directory: &F,
-    k: &str,
-) -> Result<AgeBand, Error> {
-    super::edition2::fold::reads(super::edition2::fold::Dep::key(k));
-    let mut rows = Vec::new();
-    let mut pages = AttestationQuery::to(k, FOLD_PAGE).pages();
-    while let Some(page) = pages.next(directory).await? {
-        rows.extend(page);
-    }
-    let retired = retired_age_rows(&rows, None);
-    Ok(band_fine_of_rows(&rows, &retired, |_| true, |_| true).coarsen())
-}
-
-/// [`age_band_as_of`] over rows already read, at the finer grain.
-fn band_as_of_rows(
-    rows: &[super::types::Attestation],
-    t: chrono::DateTime<chrono::Utc>,
-) -> AgeBandFine {
-    let retired = retired_age_rows(rows, Some(t));
-    band_fine_of_rows(
-        rows,
-        &retired,
-        |r| r.asserted_at <= t,
-        |r| r.expires_at.is_none_or(|exp| exp > t),
-    )
-}
-
-/// v62.0.0 (K2-fix14) — the ids of `rows` a retraction among `rows` retires
-/// (`precedence::retired_ids`: the ONE composer precedence, with its
-/// entitlement gate: a subject withdraws its own declaration, a witness its
-/// own verdict). Under `Some(t)` only retractions asserted at or before `t`
-/// count.
-fn retired_age_rows(
-    rows: &[super::types::Attestation],
-    as_of: Option<chrono::DateTime<chrono::Utc>>,
-) -> std::collections::HashSet<String> {
-    let considered: Vec<&super::types::Attestation> = rows
-        .iter()
-        .filter(|r| as_of.is_none_or(|t| r.asserted_at <= t))
-        .collect();
-    super::precedence::retired_ids(&considered)
 }
 
 /// Every row about `k` (`attested_key_id == k`), newest first
@@ -516,59 +416,6 @@ fn band_fine_of_rows(
     }
 }
 
-/// v62.0.0 (K2-fix11; Eric's ruling: **an appointment made to a minor is
-/// VOID**; if the person is later proven adult it is made again, never
-/// revived) — **is the duty edge `edge` void for minority?** The ONE
-/// predicate the write gate
-/// (`admission::check_user_target_steward_binding_admission`) and the duty
-/// walk (`admission::scoped_delegation_reach_at`) both ask.
-///
-/// `edge` is a `delegates_to` carrying ANY duty scope onto `T` (its
-/// `attested_key_id`): a scope of the duty set in force for the edge's
-/// `community_id` (`admission::duty_set_in_force`: the four core duties plus
-/// any the community's record declares, CC 4.5.4; matched by
-/// `admission::is_duty_scope`). It is VOID iff:
-///
-/// 1. a MINOR-band age row about `T` is held: an assurance rung
-///    (`age_assurance:*`, not self-emitted) or a self-declaration
-///    (`age_self_declared:*`), whatever its liveness (a retraction or an
-///    expiry does not launder an appointment made during minority); AND
-/// 2. no ASSURED-adult row about `T` (an `age_assurance:*` rung parsing to
-///    adult; a self-declared adult never counts, the one-way ratchet) is
-///    dated before `edge`'s `asserted_at`. v62.0.0 (K2-fix16; CC rc21 3.2
-///    wording, CIRISKernel MinorVoid.tla): NO expiry appears. Age only
-///    increases, so a proof's later lapse un-proves nothing; and an expiry
-///    clause broke "backdating can only void" (an earlier D could dodge a
-///    proof that had lapsed by a later D). Whether a RETRACTED proof still
-///    lifts is [`RETRACTED_ADULT_PROOF_LIFTS_VOID`].
-///
-/// Why it converges (CC 2.7): it is a function of the held rows `{edge, T's
-/// age rows}` alone, never of arrival order or of what this node saw first.
-/// A node missing a row reads it when it lands: this declares the fold read
-/// `key:<T>`. Why a backdate does not help (CC 2.6.7): an EARLIER
-/// `asserted_at` can only make `edge` void; to seat, `edge` must post-date an
-/// adult proof the WITNESS signed. A pure guardianship (no duty scope) is
-/// never judged here. A minor row asserted after an assured-adult proof that
-/// precedes `edge` leaves `edge` NOT void. (Whether it still seats is the
-/// walk's [`duty_edge_standing`]: while T's band resolves `minor` from an
-/// age row the edge is SUSPENDED, and it counts again, unrevived because it
-/// was never void, once that reading lifts.)
-///
-/// # Errors
-/// Directory reads.
-pub async fn duty_edge_void_for_minor(
-    directory: &dyn FederationDirectory,
-    edge: &super::types::Attestation,
-) -> Result<bool, Error> {
-    if !is_duty_edge(directory, edge).await? {
-        return Ok(false);
-    }
-    let t = edge.attested_key_id.as_str();
-    super::edition2::fold::reads(super::edition2::fold::Dep::key(t));
-    let rows = age_rows_about(directory, t).await?;
-    Ok(void_over_rows(edge, &rows))
-}
-
 /// v62.0.0 (K2-fix14; CC 3.2 rc21 + CC 4.5.4 as ruled for rc22) — **the
 /// standing of the duty edge `edge` onto T**, as the duty walk counts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -587,37 +434,6 @@ pub enum DutyEdgeStanding {
     /// person with NO age row is never suspended (the band is `Unknown`,
     /// not the CC 3.4.11 `under_13` default: Eric's ruling, rc22 4.5.4).
     Suspended,
-}
-
-/// v62.0.0 (K2-fix14, K2-fix16) — [`DutyEdgeStanding`] of `edge`, the seat
-/// judged at `band_at`: the asserted_at of the act being judged (the T8
-/// pattern; the walk's `band_at`, else its `as_of`). `Some(t)`: VOID, else
-/// SUSPENDED iff T's band at `t` ([`age_band_as_of`]) is minor from a row,
-/// else COUNTED. `None` (a walk that judges no act, e.g. a bare
-/// reachability question): only VOID applies. Neither arm reads the
-/// reader's clock. Both declare `key:<T>`, so a T age row or retraction
-/// landing re-folds the walk.
-///
-/// # Errors
-/// Directory reads.
-pub async fn duty_edge_standing(
-    directory: &dyn FederationDirectory,
-    edge: &super::types::Attestation,
-    band_at: Option<chrono::DateTime<chrono::Utc>>,
-) -> Result<DutyEdgeStanding, Error> {
-    if !is_duty_edge(directory, edge).await? {
-        return Ok(DutyEdgeStanding::Counted);
-    }
-    let t = edge.attested_key_id.as_str();
-    super::edition2::fold::reads(super::edition2::fold::Dep::key(t));
-    let rows = age_rows_about(directory, t).await?;
-    Ok(if void_over_rows(edge, &rows) {
-        DutyEdgeStanding::Void
-    } else if band_at.is_some_and(|t| band_as_of_rows(&rows, t).is_minor()) {
-        DutyEdgeStanding::Suspended
-    } else {
-        DutyEdgeStanding::Counted
-    })
 }
 
 /// v62.0.0 (K2-fix11, K2-fix14) — does `edge` (a `delegates_to`) carry a
@@ -663,14 +479,6 @@ async fn is_duty_edge(
 /// `RETRACTED_ADULT_LIFTS` (`TRUE` today; `FALSE` in
 /// `MinorVoid_retracted_adult`).
 pub const RETRACTED_ADULT_PROOF_LIFTS_VOID: bool = true;
-
-/// v62.0.0 (K2-fix11, K2-fix14, K2-fix16; CC rc21 3.2) — the void rule over
-/// T's held age `rows`, as `void_over_rows_with` under
-/// [`RETRACTED_ADULT_PROOF_LIFTS_VOID`].
-fn void_over_rows(edge: &super::types::Attestation, rows: &[super::types::Attestation]) -> bool {
-    let retired = retired_age_rows(rows, None);
-    void_over_rows_with(edge, rows, &retired, RETRACTED_ADULT_PROOF_LIFTS_VOID)
-}
 
 /// The void rule, the switch passed in (so a table can witness both
 /// values). D (`edge`, `d` = its `asserted_at`) is void iff
@@ -721,38 +529,6 @@ fn void_over_rows_with(
         }
     }
     minor && !adult_before
-}
-
-/// v11.9.0 (CIRISPersist#309, CC 3.4.13 Q1) — resolve the finer
-/// [`AgeBandFine`] of key `k` from its INCOMING age attestations, the policy
-/// layer ABOVE [`age_band`]. v62.0.0 (K2-fix14): the CC 3.4.11 read-union
-/// of `band_fine_of_rows` (the highest witness level wins, the most
-/// protective band at that level, a self-declared minor band lowers the
-/// reading and never raises it), over the rows unexpired by the reader's
-/// clock and not retracted. [`AgeBandFine::Unknown`] (no usable proof) is
-/// returned verbatim; a CONTENT-axis consumer floors it to
-/// [`AgeBandFine::Under13`], the steward-binding axis treats it as
-/// self-sovereign.
-///
-/// [`age_band`] is exactly `age_band_fine(..).coarsen()`; both are kept so a
-/// consumer can pick the grain it needs without re-deriving liveness.
-pub async fn age_band_fine(
-    directory: &dyn FederationDirectory,
-    k: &str,
-) -> Result<AgeBandFine, Error> {
-    // v62.0.0 (wave G0; CC 2.7.3) — a fold reading k's age read every row
-    // about k: a witness that lands or is withdrawn re-folds it.
-    super::edition2::fold::reads(super::edition2::fold::Dep::key(k));
-    // A PRESENT-TENSE read (the reader's clock judges expiry). v62.0.0
-    // (K2-fix14): retractions now count, and the resolution is CC 3.4.11's
-    // (`band_fine_of_rows`).
-    // K2-fix16 — HOST EDGE (CC 2.7.9): no act is judged, so the reading is
-    // taken at this node's own clock, explicitly, and means nothing beyond
-    // this node. A fold or a gate asks `age_band_as_of` with the act's
-    // instant instead.
-    let now = crate::host::clock::now();
-    let rows = age_rows_about(directory, k).await?;
-    Ok(band_as_of_rows(&rows, now))
 }
 
 #[cfg(test)]

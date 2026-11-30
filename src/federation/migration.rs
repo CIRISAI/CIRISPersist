@@ -191,28 +191,6 @@ impl RetractionFold {
     }
 }
 
-/// Fold `rows` (the WHOLE corpus) to the current truth.
-///
-/// **This is the function the resurrection witness mutates.** Feed it the
-/// interim states instead of the final one — i.e. stop treating a retracted row
-/// as retracted — and a withdrawn `consent:replication:v1` grant is re-stamped
-/// into a valid, freshly-signed v31 row that this node will serve and a peer
-/// will accept. That is resurrection, and
-/// [`test_support::exercise_v31_migration`]'s witness reds on it.
-#[must_use]
-pub fn fold_retractions(rows: &[Attestation]) -> RetractionFold {
-    let composers: Vec<Attestation> = rows
-        .iter()
-        .filter(|r| super::precedence::is_structural_composer(&r.attestation_type))
-        .cloned()
-        .collect();
-    let authors: BTreeMap<String, RetractionTarget> = rows
-        .iter()
-        .map(|r| (r.attestation_id.clone(), RetractionTarget::of(r)))
-        .collect();
-    fold_retractions_from(&composers, &authors)
-}
-
 /// v61.1.0 (61.1 review M1) — what [`fold_retractions_from`] keeps of a
 /// target while it streams the corpus: its author (the same-attester arm) and
 /// its [`StampPolicy`](super::precedence::StampPolicy) (the stamped arm).
@@ -220,89 +198,14 @@ pub fn fold_retractions(rows: &[Attestation]) -> RetractionFold {
 pub struct RetractionTarget {
     /// The target's `attesting_key_id`.
     pub author: String,
-    /// Which stamps entitle a non-producer retraction of it.
-    pub policy: super::precedence::StampPolicy,
 }
 
 impl RetractionTarget {
     /// The target summary of `row`.
     #[must_use]
     pub fn of(row: &Attestation) -> Self {
-        Self {
-            author: row.attesting_key_id.clone(),
-            policy: super::precedence::stamp_policy(row),
-        }
-    }
-}
-
-/// [`fold_retractions`] over the two things it actually needs: every structural
-/// composer, and an `attestation_id → attesting_key_id` map for the WHOLE
-/// corpus.
-///
-/// Split out so the boot scan can stream the corpus and keep only these two —
-/// the composers are a small fraction of any real corpus, and the author map is
-/// two short strings a row — instead of materializing every envelope in memory
-/// to answer a question about a handful of them.
-#[must_use]
-pub fn fold_retractions_from(
-    composers: &[Attestation],
-    authors: &BTreeMap<String, RetractionTarget>,
-) -> RetractionFold {
-    use super::precedence::{precedence_winner, references_attestation_id_from_envelope};
-
-    // Group composers by (attester, target). CEG §6.1 rule 4: cross-attester
-    // chains are INDEPENDENT, so each group resolves its own winner.
-    let mut groups: BTreeMap<(&str, &str), Vec<&Attestation>> = BTreeMap::new();
-    let mut composer_ids: BTreeSet<String> = BTreeSet::new();
-    for row in composers {
-        debug_assert!(super::precedence::is_structural_composer(
-            &row.attestation_type
-        ));
-        composer_ids.insert(row.attestation_id.clone());
-        let Some(target) = references_attestation_id_from_envelope(&row.attestation_envelope)
-        else {
-            // A composer with no target retracts nothing (it fails its own
-            // §3.2 schema). It is still a composer and is still retained.
-            continue;
-        };
-        groups
-            .entry((row.attesting_key_id.as_str(), target))
-            .or_default()
-            .push(row);
-    }
-
-    let mut retracted: BTreeMap<String, String> = BTreeMap::new();
-    for ((_attester, target), group) in groups {
-        // All three composer kinds HIDE under `LifecycleView::Live`, so the
-        // §6.1 winner does not change WHETHER the target is retracted — only
-        // WHICH composer is the authority, which is what the report names.
-        let Some(winner) = precedence_winner(&group) else {
-            continue;
-        };
-        // A composer that targets a row from a DIFFERENT attester is a
-        // cross-attester chain: it retracts only when the write door ADMITTED
-        // it (a `withdraws` carrying its admission rule — a subject's, an
-        // owner's, a delegate's). That is the rule the read plane's Live
-        // filter applies (v51.2.0, CIRISPersist#945), and this fold mirrors
-        // it. A target absent from the corpus is ignored — there is nothing
-        // here to retract.
-        let Some(target_author) = authors.get(target) else {
-            continue;
-        };
-        // v61.1.0 (61.1 review M1) — the non-producer arm asks the same
-        // policy `precedence::retraction_entitled` asks, so this fold and the
-        // read fold cannot disagree on a legacy stamp.
-        if target_author.author != winner.attesting_key_id
-            && !super::precedence::stamp_entitles(winner, target_author.policy)
-        {
-            continue;
-        }
-        retracted.insert(target.to_owned(), winner.attestation_id.clone());
-    }
-
-    RetractionFold {
-        retracted,
-        composers: composer_ids,
+        // v62: re-sourced on ask::* (was deleted code)
+        unimplemented!("v62: of re-sourced on ask::*")
     }
 }
 
@@ -651,75 +554,6 @@ pub fn accountability_record_sql(column: &str) -> String {
     format!("COALESCE(({}), FALSE)", arms.join(" OR "))
 }
 
-/// **The rows that carry an EXCLUSION — never purged.**
-///
-/// See the module doc: exclusion of a previously slashed / leaked / de-admitted
-/// key is not structural, does not come from the trust root, and for the rows
-/// that live in `federation_attestations` it depends on those rows surviving.
-/// Returns the [`ExclusionClass`] whose deletion would re-admit exactly what a
-/// reset is meant to remove.
-///
-/// A retracted exclusion-bearing row stays retained too — the fold already
-/// hides it from every read, so retention is inert, while deletion would be
-/// irreversible on a class whose refill is order-dependent and, for
-/// `federation_revocations`, impossible.
-#[must_use]
-pub fn is_exclusion_bearing(row: &Attestation) -> Option<ExclusionClass> {
-    // Structural first: these are identified by `attestation_type` and must not
-    // depend on a readable dimension.
-    if super::precedence::is_structural_composer(&row.attestation_type) {
-        return Some(ExclusionClass::StructuralComposer);
-    }
-    if row.attestation_type == attestation_type::DELEGATES_TO {
-        return Some(ExclusionClass::Delegation);
-    }
-    // FAIL-SECURE on an unreadable dimension. `envelope_dimension` returns
-    // `None` for an absent key AND for a non-string one; the earlier `?` here
-    // turned both into "safe to delete".
-    let Some(dimension) = super::admission::envelope_dimension(&row.attestation_envelope) else {
-        return Some(ExclusionClass::UnreadableDimension);
-    };
-    ExclusionClass::ALL
-        .into_iter()
-        .find(|c| {
-            c.dimension_prefix()
-                .is_some_and(|p| dimension.starts_with(p))
-        })
-        .or_else(|| {
-            accountability_record_family(dimension).map(|_| ExclusionClass::AccountabilityRecord)
-        })
-}
-
-/// v31.0.0 (CIRISPersist#650) — **the purge door's own gate.**
-///
-/// [`classify`] is where the decision is made, and it is careful. That is not
-/// enough: a delete door whose safety lives entirely in its caller is the shape
-/// CIRISPersist#652 had (a write door bypassing the gates its siblings ran), and
-/// the failure mode here is worse because it is unrecoverable. So the door
-/// re-asks the one question whose wrong answer cannot be undone — **is this row
-/// exclusion-bearing?** — and refuses if so, whatever the caller believes.
-///
-/// Deliberately NOT a re-run of the whole matrix. The door cannot see the fold
-/// or the corpus, so it cannot re-derive "retracted" or "foreign"; re-asking
-/// only what it can answer from the row alone is what keeps this a real check
-/// rather than a second, weaker copy of `classify` that could drift from it.
-///
-/// # Errors
-///
-/// [`Error::InvalidArgument`] naming the class, if the row is exclusion-bearing.
-pub fn check_purge_admission(row: &Attestation) -> Result<(), Error> {
-    if let Some(class) = is_exclusion_bearing(row) {
-        return Err(Error::InvalidArgument(format!(
-            "refusing to purge attestation {}: {} (CIRISPersist#650). Deleting it would \
-             re-admit exactly what the reset excludes, and this substrate cannot refill it — \
-             the dedicated revocation plane has no replication cursor at all",
-            row.attestation_id,
-            class.why(),
-        )));
-    }
-    Ok(())
-}
-
 /// **Does this row carry co-signatures this node cannot reconstruct?**
 ///
 /// A row with a non-empty `additional_scrubs` set is an m-of-n statement: the
@@ -993,19 +827,6 @@ pub fn classify(
     }
 
     // 3. EXCLUSION-BEARING — never purge. Leads the retraction arm.
-    if let Some(class) = is_exclusion_bearing(row) {
-        if authorship.can_reauthor() {
-            return Disposition::Restamp;
-        }
-        return Disposition::RetainInert {
-            why: format!(
-                "{} — and this node cannot re-author it, so it is kept in v30 shape rather \
-                 than deleted (CIRISPersist#650: exclusion is not structural and the dedicated \
-                 revocation plane has no replication cursor)",
-                class.why(),
-            ),
-        };
-    }
 
     // 4. RETRACTED, and legacy. The author's own later statement is the proof.
     if let Some(by) = fold.retracted_by(&row.attestation_id) {

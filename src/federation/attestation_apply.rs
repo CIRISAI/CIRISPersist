@@ -397,54 +397,6 @@ fn envelope_content_hash(envelope: &serde_json::Value) -> Result<String, Error> 
     Ok(hex::encode(sha2::Sha256::digest(&canonical)))
 }
 
-/// v50.0.0 (CIRISPersist#917) — **the one body both typed Attestation-plane
-/// doors run**: fetch the stored row, run
-/// [`plan_replicated_attestation_apply`], act on the plan, and write an
-/// admitted row through the stored-write door under `origin`.
-///
-/// [`apply_replicated_attestation`](super::FederationDirectory::apply_replicated_attestation)
-/// passes [`WriteOrigin::Wire`](super::replication::admission::WriteOrigin::Wire);
-/// [`put_attestation_synced`](super::FederationDirectory::put_attestation_synced)
-/// passes [`WriteOrigin::Sync`](super::replication::admission::WriteOrigin::Sync)
-/// naming the authenticated peer. Origin changes WHICH budget a fresh row is
-/// metered against (the cohort question stays inside the write door) and
-/// nothing else, so the same bytes classify to the same outcome on both
-/// doors by construction — before #917 the synced door ran a binary
-/// `persist_row_hash` verdict instead and booked a decoration-only
-/// re-delivery as `Error::Conflict` while this body booked it as a duplicate.
-/// v61 (CIRISPersist#1148) — may THIS node store a replicated `row`? `true`
-/// for a key-plane row (every node verifies against the key plane), and on a
-/// directory that has not declared its node key (it cannot ask); else
-/// [`super::replication_audience::may_receive`] for the node's own key.
-///
-/// # Errors
-///
-/// Directory reads.
-pub(crate) async fn replicated_row_in_audience<D>(dir: &D, row: &Attestation) -> Result<bool, Error>
-where
-    D: super::FederationDirectory + ?Sized,
-{
-    if super::key_plane::is_key_plane_row(row) {
-        return Ok(true);
-    }
-    // v61 S2 (the release lead's ruling on #1148) — a `key_grant:{axis}:v1`
-    // row is exempt as the key plane is. Its audience gate is the key-grant
-    // door's own rule (`check_key_grant_row_admission`,
-    // `recipient_not_in_audience`), which knows the occurrences a node hosts.
-    // The key follows the bytes to the owner's occurrences (#848/#963). The
-    // serve-side node-key comparison below would refuse every self-axis grant
-    // to a person's other devices (I1519).
-    if super::key_grant::is_key_grant_row(row) {
-        return Ok(true);
-    }
-    let Some(me) = dir.node_key_id() else {
-        return Ok(true);
-    };
-    Ok(super::replication_audience::may_receive(dir, &me, row)
-        .await?
-        .allowed())
-}
-
 #[cfg(all(test, feature = "sqlite"))]
 mod tests {
     use super::*;

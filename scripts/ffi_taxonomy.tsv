@@ -147,8 +147,6 @@ Engine	active_community_members_json	empirical
 Engine	active_family_members_json	empirical	
 Engine	add_peer_record_json	deontic	
 Engine	admission_cache_stats	empirical	
-Engine	age_band_fine_json	epistemic	
-Engine	age_band_json	epistemic	
 Engine	aggregate_audit_chain	axiotic	
 Engine	aggregate_llm_costs	axiotic	
 Engine	aggregate_scoring_factors	axiotic	
@@ -189,7 +187,6 @@ Engine	audit_verify_chain	testimonial	self_audit
 Engine	backfill_trace_attestations	procedural	
 Engine	cache_stats	empirical	
 Engine	cirisnode_amend_goal_json	empirical	
-Engine	cirisnode_check_goal_projection	empirical	
 Engine	cirisnode_recant_goal_json	empirical	
 Engine	blackhole_list_json	empirical	
 Engine	blackhole_prune_expired_iso	deontic	
@@ -204,7 +201,6 @@ Engine	bundles_in_force_json	deontic
 # grants or withholds constitutional authority.
 Engine	put_genesis_bundle	deontic	
 Engine	verify_composite_via_directory	epistemic	
-Engine	amendment_standings_json	deontic	
 # v62.0.0 (ceremony gap 2) — the pre-roll gate's re-bind read is DEONTIC like
 # bundles_in_force_json: a wrong answer makes a key live a seat's holders never counted.
 Engine	rebind_held_for_json	deontic	
@@ -236,7 +232,6 @@ Engine	cirisgraph_traverse_k_hop	empirical
 Engine	cirisgraph_upsert_edge	empirical	
 Engine	cirisgraph_upsert_node	empirical	
 Engine	cirisnode_cast_vote	deontic	
-Engine	cirisnode_check_ledger_projection	empirical	
 Engine	cirisnode_count_delivery_attestations	empirical	
 Engine	cirisnode_get_credits_ledger	axiotic	
 Engine	cirisnode_get_expertise_ledger	axiotic	
@@ -262,18 +257,7 @@ Engine	claim_pending_outbound	procedural
 Engine	clear_active_halt	deontic	
 Engine	close	structural	
 Engine	close_blocking	structural	
-Engine	cohort_active_member_keys_json	empirical	
-Engine	cohort_active_members_json	empirical	
-Engine	cohort_add_member	deontic	
-Engine	cohort_build_membership_change_envelope	deontic	
-Engine	cohort_group_at	empirical	
-Engine	cohort_group_history	empirical	
-Engine	cohort_groups_of_json	empirical	
-Engine	cohort_lookup_group_json	empirical	
-Engine	cohort_revoke_member	deontic	
 Engine	cohort_scope_crypto_tier	nomological	
-Engine	cohort_swap_member	deontic	
-Engine	community_dek_set_key_state	deontic	
 Engine	community_dek_set_retain_past_epochs	deontic	
 Engine	compare_wholeness_witnesses_json	testimonial	equivocation_evidence
 Engine	conscience_override_rates	axiotic	
@@ -424,7 +408,6 @@ Engine	blob_provenance_from_attestation_json	empirical
 # they report who a record reaches / who sealed bytes, from rows this node
 # already admitted; they permit nothing. The two re-key doors are DEONTIC:
 # they wrap a DEK to a newcomer and emit the set — a wrong stub grants a key.
-Engine	send_set_for_json	empirical	
 Engine	minter_of_blob_json	empirical	
 Engine	rekey_self_occurrence_add_json	deontic	
 Engine	rekey_family_member_add_json	deontic	
@@ -469,7 +452,6 @@ Engine	lookup_signed_record_by_content_hash	testimonial	upstream_attestation
 Engine	maintain	procedural	
 Engine	maintenance_archive_expired	testimonial	erasure_effect
 Engine	maintenance_prune_audit_chain	testimonial	self_audit
-Engine	maintenance_tighten_vocabulary	nomological	
 Engine	maintenance_vacuum	procedural	
 Engine	mark_ack_received	procedural	
 Engine	mark_replay_resolved	procedural	
@@ -505,7 +487,6 @@ Engine	put_revocation	deontic
 Engine	put_scope_blob	deontic	
 Engine	put_wholeness_witness_json	testimonial	equivocation_evidence
 Engine	reachable_under_scope	deontic	
-Engine	reachable_under_scope_with_reasons	deontic	
 Engine	rebuild_signed_wire_index	testimonial	upstream_attestation
 Engine	receive_and_persist	testimonial	upstream_attestation
 Engine	register_consumer	structural	
@@ -516,7 +497,6 @@ Engine	register_self_federation_key	ontological
 Engine	rematerialize_role_withdrawals	deontic
 Engine	remove_peer_record	deontic	
 Engine	replay_abandoned	procedural	
-Engine	resolve_quarantine_json	deontic	
 Engine	resolve_scores	axiotic	
 Engine	respond_classical_kex_b64	ontological	
 Engine	respond_hybrid_kex_b64	ontological	
@@ -551,7 +531,6 @@ Engine	secrets_test_encryption	epistemic
 Engine	secrets_update_filter_config	deontic	
 Engine	self_enc_pubkeys	ontological	
 Engine	self_key_id	ontological	
-Engine	serve_seat_owner_announced	deontic	
 Engine	service_token_revocation_check	deontic	
 Engine	service_token_revocation_list	empirical	
 Engine	service_token_revocation_record	deontic	
@@ -642,7 +621,6 @@ Engine	wa_cert_update_last_login	empirical
 Engine	wa_cert_upsert	deontic	
 Engine	wholeness_witness_root_hex	pragmatic	
 Engine	widen_audience	deontic	
-Engine	would_hold_json	deontic	
 Engine	wrap_dek_for_recipient_v2_b64	deontic	
 MODULE	_test_inject_panic	structural	
 MODULE	accord_threshold_for	deontic	
@@ -654,7 +632,6 @@ MODULE	key_grant_refusal_is_retryable	procedural
 MODULE	earlier_form_doors_shut	procedural	
 MODULE	namespace_manifest_version	axiomatic	
 MODULE	panic_count	structural	
-MODULE	persist_field_conformance	axiomatic	
 MODULE	reset_engine	structural	
 MODULE	set_caller_scope	empirical	
 MODULE	transform_algebra_hash	axiomatic	
@@ -699,9 +676,6 @@ Engine	outbound_counts	empirical
 # `list_signed_*_since` readers: a short answer is re-fetched, the notice's
 # cosignatures make it byte-exact. The signing payload is NOMOLOGICAL: a
 # derivation rule (JCS bytes, their hash), like `ledger_derive_id`.
-Engine	purge_rows_json	deontic
-Engine	purge_dry_run_json	empirical
-Engine	purge_status_json	empirical
 Engine	purge_ledger_tsv	empirical
 Engine	list_purge_bundles_since_json	epistemic
 Engine	purge_notice_signing_payload_json	nomological
@@ -712,7 +686,6 @@ Engine	purge_notice_signing_payload_json	nomological
 # v61 (CC 2.6.2) — the open-time instant-form pass on demand, beside
 # the (since-deleted) run_pqc_sweep: a maintenance pass that re-signs this node's own rows; what
 # stands is decided by the pass, not by calling it.
-Engine	settle_instant_forms_json	procedural
 # v61.3.0 (CIRISPersist#1252) — the cosign sweep acts (lands, expires, ends a
 # hold): deontic, as execute_self_roster_due. The wire ref is a derivation
 # rule (the act's bytes, their hash): nomological, as ledger_derive_id.

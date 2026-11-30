@@ -209,24 +209,6 @@ pub fn typed_plane_of_row(row: &AdmittedRow) -> Option<TypedPlane> {
 /// `namespace_match::family_id` of it.
 const SLASHING_NAMESPACE_FAMILY: &str = "slashing:{outcome}";
 
-/// v62.0.0 (K2-fix13, SL-fix1) — is `family` (a header family id) one of the
-/// two `slash` duty families, `quarantine:{state}` or `slashing:{outcome}`?
-/// CC's family model states ONE authorship cell for both (`group=affiliations
-/// & seats=one => counted ; authored`), so the door supplies both the same
-/// context.
-fn is_slash_family(family: &str) -> bool {
-    family == namespace_match::family_id(crate::federation::quarantine::NAMESPACE_FAMILY)
-        || family == namespace_match::family_id(SLASHING_NAMESPACE_FAMILY)
-}
-
-/// v62.0.0 (SL-fix3a; CC 4.4.3.12) — is `family` (a header family id) one of
-/// the families an act against a member rides that the one-seat floor
-/// reaches at this door: the two `slash` families and
-/// `takedown_notice:{basis}`? (`membership:removal` is the roster door's.)
-pub(crate) fn is_floor_family(family: &str) -> bool {
-    is_slash_family(family) || family == namespace_match::family_id(TAKEDOWN_PREFIX)
-}
-
 /// The input of `affiliation_config::floor_affiliation` a floor family's
 /// payload names, owned: a slash act's `community_id`, a takedown's content
 /// digest (64 hex).
@@ -246,83 +228,6 @@ impl FloorInput {
             Self::Slash(c) => FloorAct::Slash { community_id: c },
             Self::Takedown(d) => FloorAct::Takedown { content_sha256: d },
         }
-    }
-}
-
-/// The floor input `payload` names under `family`, or `None` (not a floor
-/// family, or a takedown naming no readable digest).
-pub(crate) fn floor_act_of_payload(family: &str, payload: &Value) -> Option<FloorInput> {
-    if is_slash_family(family) {
-        return Some(FloorInput::Slash(
-            text_of(payload, crate::federation::quarantine::field::COMMUNITY_ID)
-                .unwrap_or("")
-                .to_owned(),
-        ));
-    }
-    if family == namespace_match::family_id(TAKEDOWN_PREFIX) {
-        return payload
-            .get_text("content_sha256")
-            .and_then(digest_hex)
-            .map(FloorInput::Takedown);
-    }
-    None
-}
-
-/// v62.0.0 (T2-fix3) — **the selector keys a typed family's authorship cell
-/// reads, from the statement's bytes alone**, for an admit that supplies
-/// none (`door::door_context`; a key already `Some` is kept):
-///
-/// - `takedown_notice:{basis}`: `group` from the payload's `cohort_scope`
-///   when it names a group scope; a notice at no group has no deciding seats
-///   (`seats = 0`), so the affiliation arm reads false, not unknown.
-/// - `identity:occurrence_revocation` (`identity=user => counted ;
-///   authored`): a statement with no `author` is the user self's counted
-///   row, `identity = {user}`; one with an `author` is authored (`identity
-///   = {}`). The put door supplied the identity's TRUE types
-///   ([`family_context`]) when the row was first admitted, and a counted row
-///   carries no author by CC 2.6.1.3, so a re-admission of held bytes reaches
-///   the verdict it was admitted under.
-/// - `quarantine:{state}` and (v62.0.0, SL-fix1) `slashing:{outcome}`: an
-///   AUTHORED statement is the authored arm's (`seats = 0`); a COUNTED one
-///   (no `author`, v62.0.0 SL-fix2) is the counted arm's (`group =
-///   affiliations`, `seats = 1`), the only arm a counted row can have been
-///   admitted under.
-pub fn fill_context_from_bytes(
-    bytes: &[u8],
-    ctx: &mut ciris_verify_core::edition2::family::SelectContext,
-) {
-    use ciris_verify_core::edition2::family::select::Group;
-    let Some((protected, payload)) = super::liveness::statement_parts(bytes) else {
-        return;
-    };
-    let Some(family) = protected.get_int(-70002).and_then(Value::as_text) else {
-        return;
-    };
-    if is_floor_family(family) && ctx.group.is_none() && ctx.seats.is_none() {
-        // v62.0.0 (K2-fix13, SL-fix2, SL-fix3a) — a re-admission of a held
-        // statement of a family CC 4.4.3.12's floor reaches, with no
-        // directory: an `author` is the authored arm's own column, so the
-        // one-seat-affiliation arm reads false; a counted statement carries
-        // no author (CC 2.6.1.3), and the cell's only counted arm (beside a
-        // takedown's `steward_purge` leaf) is `group=affiliations &
-        // seats=one`, so its held bytes read that arm again, the verdict they
-        // were admitted under. Never the statement's own `cohort_scope`: a
-        // signer-chosen member does not decide how many seats it needs.
-        if payload.get_text("author").is_some() {
-            ctx.group = Some(Group::Community);
-            ctx.seats = Some(0);
-        } else {
-            ctx.group = Some(Group::Affiliations);
-            ctx.seats = Some(1);
-        }
-    } else if family == namespace_match::family_id(OCCURRENCE_REVOCATION_PREFIX)
-        && ctx.identity.is_none()
-    {
-        ctx.identity = Some(if payload.get_text("author").is_some() {
-            Vec::new()
-        } else {
-            vec![crate::federation::types::identity_type::USER.to_owned()]
-        });
     }
 }
 
@@ -1662,4 +1567,71 @@ pub fn withdraws_payload(author: &str, target: &RowId, asserted_at_ms: u64) -> V
         ("author", text(author)),
         ("refs", refs_naming(TARGET_ROLE, target)),
     ])
+}
+
+/// v62.0.0 (SL-fix3a; CC 4.4.3.12) — is `family` (a header family id) one of
+/// the families an act against a member rides that the one-seat floor
+/// reaches at this door: the two `slash` families and
+/// `takedown_notice:{basis}`? (`membership:removal` is the roster door's.)
+pub(crate) fn is_floor_family(family: &str) -> bool {
+    // v62: re-sourced on ask::* (was deleted code)
+    unimplemented!("v62: is_floor_family re-sourced on ask::*")
+}
+
+/// v62.0.0 (T2-fix3) — **the selector keys a typed family's authorship cell
+/// reads, from the statement's bytes alone**, for an admit that supplies
+/// none (`door::door_context`; a key already `Some` is kept):
+///
+/// - `takedown_notice:{basis}`: `group` from the payload's `cohort_scope`
+///   when it names a group scope; a notice at no group has no deciding seats
+///   (`seats = 0`), so the affiliation arm reads false, not unknown.
+/// - `identity:occurrence_revocation` (`identity=user => counted ;
+///   authored`): a statement with no `author` is the user self's counted
+///   row, `identity = {user}`; one with an `author` is authored (`identity
+///   = {}`). The put door supplied the identity's TRUE types
+///   ([`family_context`]) when the row was first admitted, and a counted row
+///   carries no author by CC 2.6.1.3, so a re-admission of held bytes reaches
+///   the verdict it was admitted under.
+/// - `quarantine:{state}` and (v62.0.0, SL-fix1) `slashing:{outcome}`: an
+///   AUTHORED statement is the authored arm's (`seats = 0`); a COUNTED one
+///   (no `author`, v62.0.0 SL-fix2) is the counted arm's (`group =
+///   affiliations`, `seats = 1`), the only arm a counted row can have been
+///   admitted under.
+pub fn fill_context_from_bytes(
+    bytes: &[u8],
+    ctx: &mut ciris_verify_core::edition2::family::SelectContext,
+) {
+    use ciris_verify_core::edition2::family::select::Group;
+    let Some((protected, payload)) = super::liveness::statement_parts(bytes) else {
+        return;
+    };
+    let Some(family) = protected.get_int(-70002).and_then(Value::as_text) else {
+        return;
+    };
+    if is_floor_family(family) && ctx.group.is_none() && ctx.seats.is_none() {
+        // v62.0.0 (K2-fix13, SL-fix2, SL-fix3a) — a re-admission of a held
+        // statement of a family CC 4.4.3.12's floor reaches, with no
+        // directory: an `author` is the authored arm's own column, so the
+        // one-seat-affiliation arm reads false; a counted statement carries
+        // no author (CC 2.6.1.3), and the cell's only counted arm (beside a
+        // takedown's `steward_purge` leaf) is `group=affiliations &
+        // seats=one`, so its held bytes read that arm again, the verdict they
+        // were admitted under. Never the statement's own `cohort_scope`: a
+        // signer-chosen member does not decide how many seats it needs.
+        if payload.get_text("author").is_some() {
+            ctx.group = Some(Group::Community);
+            ctx.seats = Some(0);
+        } else {
+            ctx.group = Some(Group::Affiliations);
+            ctx.seats = Some(1);
+        }
+    } else if family == namespace_match::family_id(OCCURRENCE_REVOCATION_PREFIX)
+        && ctx.identity.is_none()
+    {
+        ctx.identity = Some(if payload.get_text("author").is_some() {
+            Vec::new()
+        } else {
+            vec![crate::federation::types::identity_type::USER.to_owned()]
+        });
+    }
 }

@@ -32,7 +32,6 @@
 //! matter of one row's shape, before the kernel; CIRISKernel
 //! `DIFFERENCES.md` row 8).
 
-use super::cohort::Cohort;
 use super::group_plane::{self, GroupKind, GroupRowLink, GroupSigned};
 use super::types::{GroupSupersedeProof, SignedCommunity, SignedFamily};
 use super::{Error, FederationDirectory};
@@ -124,45 +123,6 @@ pub(crate) fn unheld_group(planned: &PlannedSupersede) -> Error {
             planned.head.group_key_id()
         ),
     )
-}
-
-/// The versioned cohorts: `self` is not versioned (occurrences are managed
-/// individually). Returns the version-history discriminator.
-pub(crate) fn check_supersede_cohort(cohort: Cohort) -> Result<&'static str, Error> {
-    match cohort {
-        Cohort::SelfId => Err(Error::InvalidArgument(
-            "supersede: the `self` cohort is not versioned (manage occurrences via \
-             put_identity_occurrence / put_identity_occurrence_revocation)"
-                .to_string(),
-        )),
-        Cohort::Family | Cohort::Community | Cohort::Affiliations => Ok(cohort.as_str()),
-    }
-}
-
-/// v31.0.0 (CIRISPersist#651) — the snapshot is the SIGNED wrapper: decoding
-/// the bare record is what silently stranded the caller's signature while
-/// every field `signing_envelope()` covers was replaced. Refuses a snapshot
-/// that is not one; stamps the record's `persist_row_hash`.
-pub(crate) fn decode_planned_head(
-    cohort: Cohort,
-    new_snapshot: serde_json::Value,
-) -> Result<PlannedHead, Error> {
-    Ok(match cohort {
-        Cohort::Family => {
-            let mut f: SignedFamily = serde_json::from_value(new_snapshot).map_err(|e| {
-                Error::InvalidArgument(format!("supersede family snapshot decode: {e}"))
-            })?;
-            f.family.persist_row_hash = super::types::compute_persist_row_hash(&f.family)?;
-            PlannedHead::Family(f)
-        }
-        _ => {
-            let mut c: SignedCommunity = serde_json::from_value(new_snapshot).map_err(|e| {
-                Error::InvalidArgument(format!("supersede community snapshot decode: {e}"))
-            })?;
-            c.community.persist_row_hash = super::types::compute_persist_row_hash(&c.community)?;
-            PlannedHead::Community(c)
-        }
-    })
 }
 
 /// The supersede executor. Storage only.

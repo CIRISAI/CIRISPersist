@@ -272,30 +272,6 @@ pub fn refuse_edition_one(payload: &Value) -> Result<(), Error> {
     }
 }
 
-/// The selector context the door supplies: `act` from the author column
-/// (an authored row's payload carries `author`; a counted row's does not,
-/// CC 2.6.1.3). Every other key is unknown unless the caller supplies it.
-fn door_context(bytes: &[u8], mut ctx: SelectContext) -> SelectContext {
-    if ctx.act.is_none() {
-        ctx.act = statement_parts(bytes).map(|(_, p)| {
-            if p.get_text("author").is_some() {
-                Act::Own
-            } else {
-                Act::Group
-            }
-        });
-    }
-    // v62.0.0 (T2-fix3) — the keys a typed family's authorship cell reads,
-    // from the bytes, for every admit that supplies none: a re-admission of
-    // a held statement (the fold's re-fold, a voice fold, the fixtures'
-    // `admit`) reaches the same verdict it was admitted under. A caller
-    // with the directory supplies the true context first
-    // (`typed::family_context`, the put door), and only keys left `None`
-    // are filled here.
-    super::typed::fill_context_from_bytes(bytes, &mut ctx);
-    ctx
-}
-
 /// v62.0.0 (wave P1c) — the largest edition-2 statement a door reads, in
 /// bytes: [`MAX_ATTESTATION_ENVELOPE_BYTES`](crate::federation::admission::MAX_ATTESTATION_ENVELOPE_BYTES),
 /// the attestation plane's one size cap. The signed thing is the sized
@@ -471,257 +447,6 @@ pub fn pure_statement_gates(bytes: &[u8], keys: &dyn KeyDirectory) -> Result<(),
     Ok(())
 }
 
-/// Judge one edition-2 row statement at a door (steps 1 to 5).
-///
-/// `offered_id` is an id the carrier names the row by, if any. It is
-/// compared with the computed one, and never used.
-///
-/// # Errors
-/// The door's named refusals (module docs). A statement that waits on a key
-/// is `Error::AttesterKeyUnknown` (retryable).
-pub fn admit_row(
-    bytes: &[u8],
-    keys: &dyn KeyDirectory,
-    offered_id: Option<&Digest32>,
-    ctx: SelectContext,
-) -> Result<AdmittedRow, Error> {
-    // Steps 1 and 2: the pure gates. A door that reads the directory runs
-    // them first itself; repeated here, they cost a decode, and keep this
-    // function whole for every caller.
-    pure_statement_gates(bytes, keys)?;
-    // The header, for the key-of-issuer refusal's names (the pure gates have
-    // decoded it already, so this cannot fail; it is not unwrapped).
-    let Some((protected, _)) = statement_parts(bytes) else {
-        return Err(refuse(token::STATEMENT_INVALID, "not_cose_sign1"));
-    };
-
-    let ctx = door_context(bytes, ctx);
-    // v62.0.0 (VA-cc-cut; CIRISVerify 23.3.3, CC v1.0-rc21 b016df4) — CC's
-    // vendored model, read directly: it now names the occurrence key's own
-    // voice on `identity:occurrence` (the cell persist's `PersistCells`
-    // overlay stated until 23.3.3).
-    let model = VendoredFamilyModel;
-    let (row, role) = match verify_row_in_family_with(bytes, keys, &model, &ctx) {
-        FamilyVerdict::Valid { row, role } => (row, role),
-        // Verify's own key-of-issuer check (23.3.0), through `keys.key_of`
-        // (23.3.1: `keys.key_of_at` at the statement's instant; persist's
-        // directories keep the provided default, which answers `key_of`).
-        FamilyVerdict::Invalid(Invalid::KidNotOfIss) => {
-            let kid = protected
-                .get_int(4)
-                .and_then(Value::as_bytes)
-                .and_then(|b| <[u8; 32]>::try_from(b).ok());
-            let iss = protected
-                .get_int(15)
-                .and_then(|c| c.get_int(1))
-                .and_then(Value::as_text)
-                .unwrap_or("<unread iss>")
-                .to_owned();
-            return Err(kid_not_of_iss(kid.as_ref(), &iss));
-        }
-        // v62.0.0 (R1; CIRISVerify 23.3.1, CC 2.6.1.8 step 4) — Verify's
-        // reader now refuses a span that covers no instant itself. The pure
-        // gate ([`check_valid_until_after_asserted_at`]) refuses it first at
-        // this door; a caller that reaches Verify's verdict without the pure
-        // gate gets persist's token, not `edition2_statement_invalid`.
-        FamilyVerdict::Invalid(Invalid::ValidUntilNotAfterAssertedAt) => {
-            return Err(refuse(
-                crate::federation::malformed_row::VALID_UNTIL_NOT_AFTER_ASSERTED_AT,
-                "valid_until is not after asserted_at: the window [asserted_at, \
-                 valid_until) covers no instant (CC 2.6.1.8 step 4)",
-            ));
-        }
-        // v62.0.0 (R1-v2332; CIRISVerify 23.3.2) — Verify's reader refuses a
-        // body number outside CBOR's integer range itself; the pure gate
-        // (`payloads::check_body_numbers`) refuses it first at this door, by
-        // the same token. A caller reaching Verify's verdict without the pure
-        // gate gets persist's token, not `edition2_statement_invalid`.
-        FamilyVerdict::Invalid(Invalid::BodyNumberUnrepresentable) => {
-            return Err(refuse(
-                crate::federation::malformed_row::BODY_NUMBER_UNREPRESENTABLE,
-                "a body number outside CBOR's integer range (CC 2.6.1.4)",
-            ));
-        }
-        FamilyVerdict::Invalid(i) => {
-            return Err(refuse(token::STATEMENT_INVALID, invalid_label(&i)));
-        }
-        // v62.0.0 (wave V1b; R1b) — CC's COUNT cell for an owner binding
-        // (CIRISConstitution v1.0-rc21-wire `formal/derivation/count_text.tsv`
-        // rows 44–45, `ownership:{relation}:{target_kind}:{version}`:
-        // `act=group & group=affiliations` → `cosigned_act@subject_group`,
-        // else `none`; CC 3.2): a binding that names an affiliation is cosigned under that
-        // affiliation's protocol, so the members' voices are the count and the
-        // steward stays the author; CC 2.6.1.3 accepts a voice of the count on
-        // an authored row. CIRISVerify 23.3.1 applies only the authorship and
-        // `second_signers` cells, so it reads a member's voice
-        // `iss_not_in_role`, and a `FamilyModel` cannot state this cell for it
-        // (`RoleParty` is `Sub` or a payload member naming `iss`; a roster
-        // member is neither). So the count voice is admitted here: the
-        // statement itself must be Valid, and persist's counted rule
-        // (`admission::check_owner_binding_counted`) counts only the roster at
-        // the head the binding names. This arm implements CC's count cell; it
-        // is not an override of a ruled model (ruled 2026-11-18). Drop when
-        // Verify applies count cells.
-        FamilyVerdict::FamilyInvalid(FamilyFault::IssNotInRole)
-            if names_an_affiliation_on_the_bond(bytes) =>
-        {
-            match verify_row_statement(bytes, keys) {
-                Verdict::Valid(row) => (row, Some(AFFILIATION_MEMBER_ROLE.to_owned())),
-                Verdict::Invalid(i) => {
-                    return Err(refuse(token::STATEMENT_INVALID, invalid_label(&i)));
-                }
-                Verdict::Waiting { missing } => return Err(waiting_at(bytes, &missing)),
-            }
-        }
-        // v62.0.0 (R1; CIRISVerify 23.3.1, CC 4.4.3.12 "two consents") —
-        // an affiliation's officer appointment (a `self:delegates_to` with no
-        // `author`) reads counted under rc21-wire's vendored arm
-        // `act=group => counted` ([`door_context`] derives `act` from
-        // `author`), so Verify's verdict is `Valid { role: None }` and the
-        // persist-side `author_column` override is gone. The counted rule
-        // (`admission::check_officer_appointment_counted`) still counts it.
-        // v62.0.0 (K2-fix12; CC 2.6.1.9, authorship_text.tsv:44, CC
-        // 4.4.3.19) — the `delegate_owner` role of an own-act delegation onto
-        // a MACHINE sub is `owner_of_sub`: the owner the sub's live owner
-        // binding names. Verify 23.3.1 drops that member as unresolvable from
-        // the row (`family::UNRESOLVED_MEMBERS`), and a `FamilyModel` cannot
-        // state it (`RoleParty` is `Sub` or a payload member), so the owner's
-        // voice reads `iss_not_in_role`. Who the owner is reads another row
-        // (CC 2.7.3: a fold, never a door refusal), so the door admits a
-        // Valid voice on a statement whose own roles name `owner_of_sub`, in
-        // that role; the gate (`admission::check_second_signers_voiced`)
-        // counts it only when its issuer IS the resolved owner
-        // ([`resolved_second_signer_roles`]). Any other issuer's voice is
-        // kept and fills no role. Drop when Verify resolves `owner_of_sub`.
-        FamilyVerdict::FamilyInvalid(FamilyFault::IssNotInRole)
-            if owner_of_sub_role(bytes).is_some() =>
-        {
-            let Some(owner_role) = owner_of_sub_role(bytes) else {
-                return Err(refuse(
-                    token::FAMILY_INVALID,
-                    fault_label(&FamilyFault::IssNotInRole),
-                ));
-            };
-            match verify_row_statement(bytes, keys) {
-                Verdict::Valid(row) => (row, Some(owner_role)),
-                Verdict::Invalid(i) => {
-                    return Err(refuse(token::STATEMENT_INVALID, invalid_label(&i)));
-                }
-                Verdict::Waiting { missing } => return Err(waiting_at(bytes, &missing)),
-            }
-        }
-        // v62.0.0 (SL-fix3c; CC 4.4.3.12) — a floor family's act stated in
-        // the wrong form for the room it is taken in names the form the door
-        // wants, so a host whose view of the room was stale knows what to
-        // re-draft.
-        FamilyVerdict::FamilyInvalid(FamilyFault::AuthorColumn)
-            if protected
-                .get_int(-70002)
-                .and_then(Value::as_text)
-                .is_some_and(super::typed::is_floor_family) =>
-        {
-            let wants = if ctx.seats == Some(1)
-                && ctx.group
-                    == Some(ciris_verify_core::edition2::family::select::Group::Affiliations)
-            {
-                "this act is COUNTED here (an affiliation with one deciding seat, CC \
-                 4.4.3.12): state it with no `author`, as the seat's voice, and have a \
-                 designated official add its voice over the same payload"
-            } else {
-                "this act is AUTHORED here (no one-seat affiliation floor applies): state it \
-                 with `author` = its signer"
-            };
-            return Err(refuse(
-                token::FAMILY_INVALID,
-                format!("{}: {wants}", fault_label(&FamilyFault::AuthorColumn)),
-            ));
-        }
-        FamilyVerdict::FamilyInvalid(f) => {
-            return Err(refuse(token::FAMILY_INVALID, fault_label(&f)));
-        }
-        // v62.0.0 (PIN-fix5b; CIRISVerify 23.4.1) — a `withdraws` / `recants`
-        // waiting ONLY on its TARGET row (`MissingKey::Row`: its leaf, and so
-        // its authorship, are the target's, which is not held). The statement
-        // itself must be Valid; it is admitted pending its target, and the
-        // put door's FIRST gate (`ingest::check_composer_target`, inside the
-        // fold attempt) holds it `link_unheld`, statement kept, reading the
-        // target row: when the target lands the row re-folds and is admitted
-        // again WITH its target (`SelectContext.target`), Verify's full
-        // verdict. Never a missing signer key.
-        FamilyVerdict::Waiting(missing)
-            if !missing.is_empty() && missing.iter().all(|m| matches!(m, MissingKey::Row(_))) =>
-        {
-            match verify_row_statement(bytes, keys) {
-                Verdict::Valid(row) => (row, None),
-                Verdict::Invalid(i) => {
-                    return Err(refuse(token::STATEMENT_INVALID, invalid_label(&i)));
-                }
-                Verdict::Waiting { missing } => return Err(waiting_at(bytes, &missing)),
-            }
-        }
-        FamilyVerdict::Waiting(missing) => return Err(waiting_at(bytes, &missing)),
-    };
-    // Step 3b: the key is of the identity it signs as. Verify's reader has
-    // asked the same directory already (23.3.0); this is the same answer.
-    require_key_of_iss(keys, &row.kid, &row.iss)?;
-
-    // Step 4: the row id, from the bytes as received.
-    let payload_bytes = raw_payload(bytes)
-        .ok_or_else(|| refuse(token::STATEMENT_INVALID, "not_cose_sign1: no payload bytes"))?;
-    let computed = RowId::of_row(
-        &row.row_type,
-        &row.family,
-        &row.sub,
-        row.author.as_deref(),
-        &payload_bytes,
-    );
-    if computed.0 != row.row_id {
-        return Err(refuse(
-            token::ROW_ID_MISMATCH,
-            "the reader's row id is not the id computed over the bytes received",
-        ));
-    }
-    if let Some(offered) = offered_id {
-        if *offered != computed.0 {
-            return Err(refuse(
-                token::ROW_ID_MISMATCH,
-                format!(
-                    "the row was offered as {}, but its bytes name it {}: a row is stored under \
-                     the id this node computes, never a given one (CC 2.6.1.3)",
-                    hex::encode(offered),
-                    computed.hex()
-                ),
-            ));
-        }
-    }
-
-    // Step 5: the key record's end rule.
-    if row.family == KEY_RECORD_FAMILY {
-        check_identity_set_exclusive(&row.sub, &row.payload)?;
-        if let Err(e) = check_key_record(&row.payload) {
-            return Err(key_record_refusal(&row.sub, &row.payload, &e));
-        }
-    }
-
-    let names = names_of(&row.payload)
-        .map_err(|e| refuse(token::STATEMENT_INVALID, format!("refs: {e:?}")))?;
-    Ok(AdmittedRow {
-        row_id: computed,
-        statement_id: row.statement_id,
-        kid: row.kid,
-        iss: row.iss,
-        sub: row.sub,
-        row_type: row.row_type,
-        family: row.family,
-        author: row.author,
-        asserted_at_ms: row.asserted_at,
-        payload: row.payload,
-        names,
-        role,
-        bytes: bytes.to_vec(),
-    })
-}
-
 /// v62.0.0 (wave V1b) — the role a member of the affiliation an owner
 /// binding names fills when it voices the binding (CC 3.2 ruling (a)).
 /// CC's count cell names the door `cosigned_act@subject_group`; this role
@@ -778,190 +503,6 @@ pub struct SecondSignerRole {
     /// role naming a payload member that is absent has none: it cannot be
     /// filled, and the row waits.
     pub parties: Vec<SecondSignerParty>,
-}
-
-/// v62.0.0 (K2-fix4, K2-fix6; CC 2.6.1.9 (P2:1147): "The second consent of a
-/// scoped delegates_to is a second statement over the same payload, signed
-/// by the delegate, the row's sub. A scoped delegation seats only with that
-/// statement."; CC 2.7.3) — **the second-signer roles of this row
-/// statement, read UNDER THE ACT SELECTOR** as Verify's reader reads them
-/// (`family::select::second_signers` over the vendored entries, with the
-/// row's leaf and the door's context: `act` from the bytes, the typed keys).
-///
-/// - **act = own** (the payload carries `author`): the entries whose `when`
-///   holds. `self:delegates_to` gives `delegate` = `sub`
-///   (authorship_text.tsv:43) and `delegate_owner` = `owner_of_sub`
-///   (authorship_text.tsv:44, [`SecondSignerParty::OwnerOf`]: Verify's model
-///   drops it as unresolvable from the row; persist resolves it from the live
-///   owner binding).
-/// - **act = group** (no `author`: a counted row, an affiliation's counted
-///   appointment, count_text.tsv:40 / authorship_text.tsv:56): no role. Its
-///   own count decides it, and an appointee's consent is a separate
-///   `membership:acceptance` row.
-/// - a `subject` family, a family the model leaves undecided, a cell whose
-///   `when` is unknown: no role. A `gap` / `target` member is not resolved.
-/// - A family the vendored model registers with no `second_signers` entry
-///   reads its rule's roles. (v62.0.0 VA-cc-cut: persist's own cells,
-///   `occurrence::PersistCells`, are deleted; at CC b016df4
-///   `identity:occurrence` lists `occurrence` / `occurrence_key_id` in the
-///   vendored entries, so its role is the model's.)
-#[must_use]
-pub fn second_signer_roles(bytes: &[u8]) -> Vec<SecondSignerRole> {
-    second_signer_roles_with(bytes, None)
-}
-
-/// v62.0.0 (PIN-fix2; CIRISVerify 23.4.1, CC rc22) — [`second_signer_roles`]
-/// with a composer's TARGET: a composer (Verify's `is_composer`: `withdraws`
-/// / `recants`) carries no `dimension`, so its leaf is its target's (`ciris_verify_core::edition2::family::dimension_leaf`
-/// over the held target's family and payload). `None` for a composer leaves
-/// the leaf unknown (a leaf-conditioned cell then names no role).
-#[must_use]
-pub fn second_signer_roles_with(
-    bytes: &[u8],
-    target: Option<&ciris_verify_core::edition2::family::TargetRow>,
-) -> Vec<SecondSignerRole> {
-    use ciris_verify_core::edition2::family::{
-        select::{second_signers, Signers},
-        vendored_family, FamilyModel as _, RoleParty, RuleAnswer, AUTHOR_IS_SUBJECT,
-    };
-    let Some((protected, payload)) = statement_parts(bytes) else {
-        return Vec::new();
-    };
-    let Some(family) = protected.get_int(-70002).and_then(Value::as_text) else {
-        return Vec::new();
-    };
-    let sub = protected
-        .get_int(15)
-        .and_then(|c| c.get_int(2))
-        .and_then(Value::as_text)
-        .map(str::to_owned);
-    // v62.0.0 (PIN-fix2) — a composer's leaf is its target's, never a
-    // dimension of its own (CIRISVerify 23.4.1 refuses one).
-    let composer = protected
-        .get_int(-70001)
-        .and_then(Value::as_text)
-        .is_some_and(super::emit::carries_no_dimension);
-    let leaf = if composer {
-        target.and_then(|t| {
-            ciris_verify_core::edition2::family::dimension_leaf(&t.family_id, &t.payload)
-        })
-    } else {
-        payload
-            .get_text("dimension")
-            .and_then(Value::as_text)
-            .and_then(|d| {
-                let prefix = ciris_verify_core::namespace_match::prefix_of_family_id(family)?;
-                ciris_verify_core::namespace_match::bind_leaf(prefix, d)
-                    .ok()
-                    .map(|b| b.leaf)
-            })
-    };
-    // v62.0.0 (WD-fix1; CC 2.4.1.1 / CC 3.2.3 rules 1–4) — a RETRACTION
-    // composer (`withdraws`, `recants`) carries its TARGET's family and sub
-    // but is its own author's act: it takes NO second-signer role from the
-    // target's family. WHO may author it is the withdraws admission rules'
-    // (the producer, a listed subject, the consent-revocation proxies, a
-    // holder's resignation), never the target family's voice roles. A
-    // COUNTED withdrawal (no author, act = group) is untouched: it falls to
-    // the group carve-out below and keeps its count (`check_counted_withdrawal`).
-    // `supersedes` is a composer too but restates content, so it keeps the
-    // family's roles.
-    let row_type = protected.get_int(-70001).and_then(Value::as_text);
-    // v62.0.0 (FS-step1) — a retraction (CC 2.4.1.1) concludes on its own
-    // author's voice and takes no second-signer role from the target's
-    // family: the two-type predicate, `emit::carries_no_dimension`.
-    if row_type.is_some_and(super::emit::carries_no_dimension) {
-        return Vec::new();
-    }
-    let ctx = door_context(bytes, SelectContext::default());
-    // CC's carve-out: a group act (a counted row) has no second signer.
-    if ctx.act != Some(Act::Own) {
-        return Vec::new();
-    }
-    let model = VendoredFamilyModel;
-    let RuleAnswer::Rule(rule) = model.rule_for(family, leaf.as_deref(), &ctx) else {
-        return Vec::new();
-    };
-    if !rule.authored
-        || rule
-            .roles
-            .iter()
-            .any(|(r, p)| r == AUTHOR_IS_SUBJECT && *p == RoleParty::Sub)
-    {
-        return Vec::new();
-    }
-    // (role, member): the vendored entries under the selector, else the
-    // rule's own roles.
-    let entries: Vec<(String, String)> = match vendored_family(family) {
-        Some(f) => match second_signers(&f.second_signers, leaf.as_deref(), &ctx) {
-            Signers::Roles(rs) => rs
-                .into_iter()
-                .map(|e| (e.role.clone(), e.member.clone()))
-                .collect(),
-            Signers::Unknown => Vec::new(),
-        },
-        None => rule
-            .roles
-            .iter()
-            .map(|(r, p)| {
-                let m = match p {
-                    RoleParty::Sub => "sub".to_owned(),
-                    RoleParty::Member(m) => m.clone(),
-                };
-                (r.clone(), m)
-            })
-            .collect(),
-    };
-    let named = |m: &str| -> Vec<SecondSignerParty> {
-        match payload.get_text(m) {
-            Some(Value::Text(t)) => vec![SecondSignerParty::Key(t.clone())],
-            Some(Value::Array(a)) => a
-                .iter()
-                .filter_map(Value::as_text)
-                .map(|t| SecondSignerParty::Key(t.to_owned()))
-                .collect(),
-            _ => Vec::new(),
-        }
-    };
-    entries
-        .into_iter()
-        .filter_map(|(role, member)| {
-            let parties = match member.as_str() {
-                "sub" => sub
-                    .clone()
-                    .map(SecondSignerParty::Key)
-                    .into_iter()
-                    .collect(),
-                "owner_of_sub" => sub
-                    .clone()
-                    .map(SecondSignerParty::OwnerOf)
-                    .into_iter()
-                    .collect(),
-                // Not resolvable by the row's statement and not asked of
-                // persist by CC: never required here.
-                "gap" | "target" => return None,
-                m => named(m),
-            };
-            Some(SecondSignerRole { role, parties })
-        })
-        .collect()
-}
-
-/// v62.0.0 (K2-fix12; CC 2.6.1.9, authorship_text.tsv:44) — the name of
-/// the role of `bytes` filled by the owner of its machine sub
-/// ([`SecondSignerParty::OwnerOf`]; `delegate_owner` on `self:delegates_to`),
-/// read from the statement alone ([`second_signer_roles`]). `None` when the
-/// row's roles name no `owner_of_sub`.
-#[must_use]
-pub fn owner_of_sub_role(bytes: &[u8]) -> Option<String> {
-    second_signer_roles(bytes)
-        .into_iter()
-        .find(|r| {
-            r.parties
-                .iter()
-                .any(|p| matches!(p, SecondSignerParty::OwnerOf(_)))
-        })
-        .map(|r| r.role)
 }
 
 /// The family of a `delegates_to` that is not an owner binding or another
@@ -1212,4 +753,195 @@ pub fn refuse_earlier_form_row(
         return Ok(());
     }
     refuse_earlier_form(plane)
+}
+
+/// v62.0.0 (K2-fix4, K2-fix6; CC 2.6.1.9 (P2:1147): "The second consent of a
+/// scoped delegates_to is a second statement over the same payload, signed
+/// by the delegate, the row's sub. A scoped delegation seats only with that
+/// statement."; CC 2.7.3) — **the second-signer roles of this row
+/// statement, read UNDER THE ACT SELECTOR** as Verify's reader reads them
+/// (`family::select::second_signers` over the vendored entries, with the
+/// row's leaf and the door's context: `act` from the bytes, the typed keys).
+///
+/// - **act = own** (the payload carries `author`): the entries whose `when`
+///   holds. `self:delegates_to` gives `delegate` = `sub`
+///   (authorship_text.tsv:43) and `delegate_owner` = `owner_of_sub`
+///   (authorship_text.tsv:44, [`SecondSignerParty::OwnerOf`]: Verify's model
+///   drops it as unresolvable from the row; persist resolves it from the live
+///   owner binding).
+/// - **act = group** (no `author`: a counted row, an affiliation's counted
+///   appointment, count_text.tsv:40 / authorship_text.tsv:56): no role. Its
+///   own count decides it, and an appointee's consent is a separate
+///   `membership:acceptance` row.
+/// - a `subject` family, a family the model leaves undecided, a cell whose
+///   `when` is unknown: no role. A `gap` / `target` member is not resolved.
+/// - A family the vendored model registers with no `second_signers` entry
+///   reads its rule's roles. (v62.0.0 VA-cc-cut: persist's own cells,
+///   `occurrence::PersistCells`, are deleted; at CC b016df4
+///   `identity:occurrence` lists `occurrence` / `occurrence_key_id` in the
+///   vendored entries, so its role is the model's.)
+#[must_use]
+pub fn second_signer_roles(bytes: &[u8]) -> Vec<SecondSignerRole> {
+    second_signer_roles_with(bytes, None)
+}
+
+/// v62.0.0 (PIN-fix2; CIRISVerify 23.4.1, CC rc22) — [`second_signer_roles`]
+/// with a composer's TARGET: a composer (Verify's `is_composer`: `withdraws`
+/// / `recants`) carries no `dimension`, so its leaf is its target's (`ciris_verify_core::edition2::family::dimension_leaf`
+/// over the held target's family and payload). `None` for a composer leaves
+/// the leaf unknown (a leaf-conditioned cell then names no role).
+#[must_use]
+pub fn second_signer_roles_with(
+    bytes: &[u8],
+    target: Option<&ciris_verify_core::edition2::family::TargetRow>,
+) -> Vec<SecondSignerRole> {
+    use ciris_verify_core::edition2::family::{
+        select::{second_signers, Signers},
+        vendored_family, FamilyModel as _, RoleParty, RuleAnswer, AUTHOR_IS_SUBJECT,
+    };
+    let Some((protected, payload)) = statement_parts(bytes) else {
+        return Vec::new();
+    };
+    let Some(family) = protected.get_int(-70002).and_then(Value::as_text) else {
+        return Vec::new();
+    };
+    let sub = protected
+        .get_int(15)
+        .and_then(|c| c.get_int(2))
+        .and_then(Value::as_text)
+        .map(str::to_owned);
+    // v62.0.0 (PIN-fix2) — a composer's leaf is its target's, never a
+    // dimension of its own (CIRISVerify 23.4.1 refuses one).
+    let composer = protected
+        .get_int(-70001)
+        .and_then(Value::as_text)
+        .is_some_and(super::emit::carries_no_dimension);
+    let leaf = if composer {
+        target.and_then(|t| {
+            ciris_verify_core::edition2::family::dimension_leaf(&t.family_id, &t.payload)
+        })
+    } else {
+        payload
+            .get_text("dimension")
+            .and_then(Value::as_text)
+            .and_then(|d| {
+                let prefix = ciris_verify_core::namespace_match::prefix_of_family_id(family)?;
+                ciris_verify_core::namespace_match::bind_leaf(prefix, d)
+                    .ok()
+                    .map(|b| b.leaf)
+            })
+    };
+    // v62.0.0 (WD-fix1; CC 2.4.1.1 / CC 3.2.3 rules 1–4) — a RETRACTION
+    // composer (`withdraws`, `recants`) carries its TARGET's family and sub
+    // but is its own author's act: it takes NO second-signer role from the
+    // target's family. WHO may author it is the withdraws admission rules'
+    // (the producer, a listed subject, the consent-revocation proxies, a
+    // holder's resignation), never the target family's voice roles. A
+    // COUNTED withdrawal (no author, act = group) is untouched: it falls to
+    // the group carve-out below and keeps its count (`check_counted_withdrawal`).
+    // `supersedes` is a composer too but restates content, so it keeps the
+    // family's roles.
+    let row_type = protected.get_int(-70001).and_then(Value::as_text);
+    // v62.0.0 (FS-step1) — a retraction (CC 2.4.1.1) concludes on its own
+    // author's voice and takes no second-signer role from the target's
+    // family: the two-type predicate, `emit::carries_no_dimension`.
+    if row_type.is_some_and(super::emit::carries_no_dimension) {
+        return Vec::new();
+    }
+    let ctx = door_context(bytes, SelectContext::default());
+    // CC's carve-out: a group act (a counted row) has no second signer.
+    if ctx.act != Some(Act::Own) {
+        return Vec::new();
+    }
+    let model = VendoredFamilyModel;
+    let RuleAnswer::Rule(rule) = model.rule_for(family, leaf.as_deref(), &ctx) else {
+        return Vec::new();
+    };
+    if !rule.authored
+        || rule
+            .roles
+            .iter()
+            .any(|(r, p)| r == AUTHOR_IS_SUBJECT && *p == RoleParty::Sub)
+    {
+        return Vec::new();
+    }
+    // (role, member): the vendored entries under the selector, else the
+    // rule's own roles.
+    let entries: Vec<(String, String)> = match vendored_family(family) {
+        Some(f) => match second_signers(&f.second_signers, leaf.as_deref(), &ctx) {
+            Signers::Roles(rs) => rs
+                .into_iter()
+                .map(|e| (e.role.clone(), e.member.clone()))
+                .collect(),
+            Signers::Unknown => Vec::new(),
+        },
+        None => rule
+            .roles
+            .iter()
+            .map(|(r, p)| {
+                let m = match p {
+                    RoleParty::Sub => "sub".to_owned(),
+                    RoleParty::Member(m) => m.clone(),
+                };
+                (r.clone(), m)
+            })
+            .collect(),
+    };
+    let named = |m: &str| -> Vec<SecondSignerParty> {
+        match payload.get_text(m) {
+            Some(Value::Text(t)) => vec![SecondSignerParty::Key(t.clone())],
+            Some(Value::Array(a)) => a
+                .iter()
+                .filter_map(Value::as_text)
+                .map(|t| SecondSignerParty::Key(t.to_owned()))
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    entries
+        .into_iter()
+        .filter_map(|(role, member)| {
+            let parties = match member.as_str() {
+                "sub" => sub
+                    .clone()
+                    .map(SecondSignerParty::Key)
+                    .into_iter()
+                    .collect(),
+                "owner_of_sub" => sub
+                    .clone()
+                    .map(SecondSignerParty::OwnerOf)
+                    .into_iter()
+                    .collect(),
+                // Not resolvable by the row's statement and not asked of
+                // persist by CC: never required here.
+                "gap" | "target" => return None,
+                m => named(m),
+            };
+            Some(SecondSignerRole { role, parties })
+        })
+        .collect()
+}
+
+/// The selector context the door supplies: `act` from the author column
+/// (an authored row's payload carries `author`; a counted row's does not,
+/// CC 2.6.1.3). Every other key is unknown unless the caller supplies it.
+fn door_context(bytes: &[u8], mut ctx: SelectContext) -> SelectContext {
+    if ctx.act.is_none() {
+        ctx.act = statement_parts(bytes).map(|(_, p)| {
+            if p.get_text("author").is_some() {
+                Act::Own
+            } else {
+                Act::Group
+            }
+        });
+    }
+    // v62.0.0 (T2-fix3) — the keys a typed family's authorship cell reads,
+    // from the bytes, for every admit that supplies none: a re-admission of
+    // a held statement (the fold's re-fold, a voice fold, the fixtures'
+    // `admit`) reaches the same verdict it was admitted under. A caller
+    // with the directory supplies the true context first
+    // (`typed::family_context`, the put door), and only keys left `None`
+    // are filled here.
+    super::typed::fill_context_from_bytes(bytes, &mut ctx);
+    ctx
 }

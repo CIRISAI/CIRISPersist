@@ -129,14 +129,15 @@ pub(crate) use bounded_reads_table::gates::blank_comments_and_strings;
 pub mod canonical_at_rest;
 pub mod capacity;
 pub mod cohort;
-pub mod consensus;
+pub mod community_dek;
+pub mod quarantine;
+pub mod replication_audience;
 // CIRISPersist#832 (BLOB_ENCRYPTION_AT_REST.md §12) — chunked
 // content under the envelope: the per-chunk seal, the sealed manifest, the
 // decrypting range read and the live-stream chunk listing.
 /// v51.1.0 (CIRISPersist#942) — the custody view (who can open a blob; known copies).
 pub mod blob_custody;
 pub mod chunk_dag_cascade;
-pub mod community_dek;
 pub mod consent;
 pub mod consent_grammar;
 pub mod consent_peer_set;
@@ -155,9 +156,6 @@ pub mod holding_claim;
 mod holding_claim_invariants;
 /// v51.0.0 (CIRISPersist#938/#937) — the lineage-head cosign object and predicates.
 pub mod lineage_witness;
-/// v55.0.0 (CIRISPersist#1053, CC 3.2, CIRISConstitution#142) — the `public`
-/// room: Commons tier, open admission, the `community:listing:v1` door.
-pub mod public_room;
 /// v53.0.0 (CC 3.2 T6, rc7 `36432c6`) — roster rows and the head: a version
 /// must reflect the fold, an uncovered row lags the head.
 pub mod roster_head;
@@ -538,7 +536,6 @@ pub mod occurrence_revocation_carrier;
 // rotates by the holders' quorum re-bind.
 #[cfg(test)]
 mod occurrence_revocation_carrier_invariants;
-pub mod transport_rebind;
 // v58.0.0 (CIRISPersist#991) — I975–I980.
 // v62.0.0 (P13) — every item inside is test-gated; so is the module.
 #[cfg(test)]
@@ -646,7 +643,6 @@ pub(crate) mod optional_capability;
 #[cfg(any(test, feature = "test-anchor"))]
 pub use operational::test_support as accord_test_support;
 pub mod perceptual_hash;
-pub mod precedence;
 // v8.8.0 (CIRISPersist#234, CEG 1.0-RC28/RC29 §5.6.8.15) — the single
 // canonical federation-key registration admission gate (hybrid-verify
 // the registration + §7 reserved-prefix identity rules + fail-secure).
@@ -659,18 +655,6 @@ pub mod envelope;
 // v62.0.0 (P13) — every item inside is test-gated; so is the module.
 #[cfg(test)]
 pub mod envelope_bytes;
-// v21.6.0 (CIRISPersist#519 item 2a-iii) — the signed `fresh_as_of`
-// freshness floor: SignedTouchClaim's storage + monotonic-max merge
-// (persist's half; the producer surface is edge/agent's, documented for
-// adoption, not built here). See `namespace/namespace_supersets.json` §
-// `freshness_floor`.
-pub mod deletion_window;
-// CIRISPersist#573 / CIRISVerify#241 / CIRISConstitution#78 — erasability is a
-// MINT-time property. An object is either SEALED (payload inside the signed
-// envelope, permanent by arithmetic) or ERASABLE (payload beside it as salted
-// disclosures, erasable without touching a single signed byte). The module doc
-// carries the containment ruling and the evidence for it.
-pub mod erasable;
 pub mod freshness;
 // v24.2.0 (CIRISPersist#564 stage 1) — the reachability primitive: is a CEG
 // object load-bearing on THIS node? Read-only, fail-secure, and gated for
@@ -814,11 +798,6 @@ pub mod durability_invariants;
 // the CC-blocked registry finding + the replication decision.
 pub mod regime;
 pub mod replication;
-// v53.0.0 (CIRISPersist#963 / CIRISEdge#761) — the one audience resolver:
-// per-node cohort allow lists, public groups, `may_receive`.
-pub mod replication_audience;
-#[cfg(test)]
-pub mod replication_audience_invariants;
 // v53.1.5 — the bounded reads behind the audience resolver and the consent
 // fold, held to their v53.1.4 whole-slice bodies.
 #[cfg(test)]
@@ -831,9 +810,6 @@ pub mod bounded_reads_invariants;
 pub mod read_probe;
 pub mod replication_policy;
 pub mod rooting;
-// v25.1.0 (CIRISPersist#570 ask 5) — quarantine: withhold from serving.
-// Tier 2 of the graded response set; a marker, never a command.
-pub mod quarantine;
 // v28.3.0 (CIRISPersist#570 ask 1) — the mesh_config plane: a trust root turns
 // a knob on the nodes that subscribe to it, bounded by CC 4.2.1's
 // relieve-never-expand and most-restrictive-across-roots.
@@ -956,11 +932,6 @@ pub mod takedown_tombstone;
 // v62.0.0 (SD-fix3) — I5304: no consensus rubric is built in (uniform_half removed).
 #[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
 mod weighted_rubric_invariants;
-// v58.0.0 (CIRISPersist#1094 item 2, CC 4.5.3) — erasure is the subject's
-// withdraws; the replicated fact is the tombstone.
-pub mod subject_erasure;
-#[cfg(test)]
-pub(crate) mod subject_erasure_invariants;
 /// v62.0.0 (WD-fix1) — an admitted withdrawal's target descends.
 pub mod withdrawn_content;
 /// v62.0.0 (WD-fix1) — I4400–I4406: the descent, the void lift, the sweep.
@@ -1096,12 +1067,9 @@ pub use hard_case::{
     ConsentWatchReport, HardCaseEvent, HardCaseFilter,
 };
 pub use holding_claim::{holding_claim_row, ClaimScope, HoldingClaimOutcome};
+pub use quarantine::{QuarantineFold, QuarantineOutcome, QuarantineRefusalReason, QuarantineState};
 // v25.1.0 (CIRISPersist#570 ask 5) — the quarantine marker plane. Exported
 // beside the refusal taxonomies above; downstream keys on the `as_str` tokens.
-pub use quarantine::{
-    fold_quarantine, is_withheld, resolve_quarantine, QuarantineFold, QuarantineOutcome,
-    QuarantineRefusalReason, QuarantineState,
-};
 // v28.3.0 (CIRISPersist#570 ask 1) — the mesh-config plane. Same export
 // discipline: downstream keys on the `as_str` tokens, which are append-only.
 pub use mesh_config::{
@@ -1139,9 +1107,7 @@ pub use replication::admission::{PeerQuotaRefusal, PeerQuotaRefused};
 // adopt doors and the breadth answer it reads; named here so a Rust consumer
 // does not have to path into `replication::hold`.
 pub use adopt_cascade::{AdoptChunkItem, AdoptDisposition, AdoptOutcome};
-pub use replication::hold::{
-    is_audience, is_proxy_content, would_hold, BlobProvenance, HoldBreadth, HoldContext,
-};
+pub use replication::hold::{is_proxy_content, BlobProvenance, HoldBreadth, HoldContext};
 // v25.1.0 (CIRISPersist#569) — same rationale as `PeerQuotaRefusal` above:
 // `Error::ConsentGateRefused` carries these, so a consumer must not have to
 // name a path into `admission` to match on the error it was handed.
@@ -1823,30 +1789,6 @@ pub struct RosterEvent {
 pub enum StandingVerdict {
     /// The event has standing.
     Admit,
-    /// The ONLY reason it has none is the protocol's count: every signer is an
-    /// ACTIVE member of the group immediately before the event, the protocol is
-    /// evaluable and not met, and the last-founder rule, evaluated as if the
-    /// event were admitted, holds. More cosignatures from members can mend it.
-    ConsensusShort {
-        /// The evaluator's detail.
-        detail: String,
-        /// v61.4.0 (CIRISPersist#1250) — the evaluator's count, when the
-        /// protocol is a count of voices.
-        shortfall: Option<consensus::ConsensusShortfall>,
-    },
-    /// Any other refusal: the rule token and its detail, exactly as
-    /// [`roster_event_standing`] returned before the split.
-    Refuse {
-        /// The refusing rule token.
-        rule: &'static str,
-        /// A human-readable detail.
-        detail: String,
-        /// v61.4.0 (CIRISPersist#1250) — under
-        /// [`ROSTER_CONSENSUS_INSUFFICIENT`] from the count (a signer who is no
-        /// active member, so the hold does not apply), the evaluator's count;
-        /// `None` otherwise.
-        shortfall: Option<consensus::ConsensusShortfall>,
-    },
 }
 
 fn sort_roster_events(events: &mut [RosterEvent]) {
@@ -2024,26 +1966,6 @@ fn collect_event_keys(
     }
 }
 
-/// v62.0.0 (wave T1; CC 2.7.8) — [`edition2::group::forked_tip_members`]
-/// for a stored room, under the cohort its record declares (an
-/// affiliation's versions are `affiliations`).
-async fn community_forked_tip_members<F>(
-    directory: &F,
-    community: &Community,
-) -> Result<Option<std::collections::BTreeSet<String>>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let cohort = affiliation_config::declared_cohort(community)?;
-    edition2::group::forked_tip_members(
-        directory,
-        cohort,
-        &community.community_key_id,
-        &community.persist_row_hash,
-    )
-    .await
-}
-
 /// v61.4.0 — the directory reads [`authorized_community_roster_at`] folds:
 /// everything it reads, nothing that depends on the instant. The fold itself
 /// ([`authorized_roster_at`]) is pure over these and `as_of`.
@@ -2162,8 +2084,6 @@ impl RosterAuthority {
 /// unchanged either way (a plain refusal outside an attempt).
 pub(crate) fn hold_by_own_rule(err: Error) -> Error {
     let reason = match &err {
-        Error::RosterAuthorityUnauthorized { rule, .. }
-        | Error::MembershipAcceptanceRefused { rule, .. } => *rule,
         Error::GroupDissolved { .. } => edition2::fold::reason::GROUP_DISSOLVED,
         _ => return err,
     };
@@ -2180,25 +2100,6 @@ pub fn roster_row_signer_set(
     std::iter::once(primary.to_owned())
         .chain(cosignatures.iter().map(|c| c.authority_key_id.clone()))
         .collect()
-}
-
-/// v49.0.0 (CIRISPersist#910) — a family widening's `effective_at` may not be
-/// future-dated beyond the same skew bound a room's is: the fold orders by
-/// instant, and a far-future instant would let a row sit unadmitted-in-effect
-/// for as long as its signer chose.
-pub fn reject_future_dated_family_widening(
-    effective_at: chrono::DateTime<chrono::Utc>,
-) -> Result<(), Error> {
-    let max_allowed = crate::host::clock::now()
-        + chrono::Duration::seconds(community_dek::COMMUNITY_REVOCATION_MAX_FUTURE_SKEW_SECS);
-    if effective_at > max_allowed {
-        return Err(Error::InvalidArgument(format!(
-            "family membership widening effective_at {effective_at} is future-dated \
-             (> now + {}s)",
-            community_dek::COMMUNITY_REVOCATION_MAX_FUTURE_SKEW_SECS
-        )));
-    }
-    Ok(())
 }
 
 /// v48.0.0 (CIRISPersist#860) — the roster a READ-TIME gate judges: the one
@@ -2228,53 +2129,6 @@ pub(crate) fn owner_binding_of(row: &Attestation) -> Option<(String, String)> {
         && admission::is_owner_binding_envelope(&row.attestation_envelope)
         && !row.attested_key_id.is_empty())
     .then(|| (row.attesting_key_id.clone(), row.attested_key_id.clone()))
-}
-
-/// v53.0.0 (#963) — `(owner, node)` when `row` changes `owner`'s cohort allow
-/// list for `node`: a `consent:replication` grant `owner` authored FOR `node`,
-/// or `owner`'s `withdraws` / `recants` / `supersedes` of one. The write doors
-/// re-wrap on it ([`rewrap_after_admission`]), so a cohort the owner allows
-/// after the fact reaches the node with its earlier keys; a deny needs no walk
-/// here (the next write rolls the epochs the node held). A lookup that fails
-/// is logged and treated as no change: the row stands, and the pending sweep
-/// is where a missed re-wrap is retried.
-///
-/// v56.0.0 (CIRISPersist#934) — no longer feature-gated: the shared
-/// attestation door (`attestation_admit::put_attestation_planned`) asks it on
-/// every backend. Memory's re-wrap is the trait's no-op default, so a memory
-/// store observes the same outcome it did when it never asked.
-pub(crate) async fn consent_list_change_of<F>(
-    directory: &F,
-    row: &Attestation,
-) -> Option<(String, String)>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let grant_for = |g: &Attestation| -> Option<String> {
-        (admission::envelope_dimension(&g.attestation_envelope)
-            == Some(consent_grammar::GRANT_DIMENSION))
-        .then(|| consent_by_humans::for_key_id_of(&g.attestation_envelope))
-        .flatten()
-        .filter(|node| *node != g.attesting_key_id)
-        .map(str::to_owned)
-    };
-    if let Some(node) = grant_for(row) {
-        return Some((row.attesting_key_id.clone(), node));
-    }
-    if !precedence::is_structural_composer(&row.attestation_type) {
-        return None;
-    }
-    let target = precedence::references_attestation_id_from_envelope(&row.attestation_envelope)?;
-    match directory.get_attestation(target).await {
-        Ok(Some(g)) if g.attesting_key_id == row.attesting_key_id => {
-            grant_for(&g).map(|node| (g.attesting_key_id.clone(), node))
-        }
-        Ok(_) => None,
-        Err(e) => {
-            tracing::warn!(error = %e, target = %target, "consent list change: lookup failed (#963)");
-            None
-        }
-    }
 }
 
 /// v50.0.0 (CIRISPersist#916) — run
@@ -4353,126 +4207,6 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v38.4.0 (CIRISPersist#768) — **reap attestations whose stated shelf
-    /// life has passed.** Bounded batch, driven by the caller's cadence,
-    /// purging through [`Self::purge_attestation_v31`] so that door's
-    /// refusals still apply to every row.
-    ///
-    /// # The question this answers, and why the gate already answered it
-    ///
-    /// #768 asked persist to decide once, rather than let every consumer
-    /// infer it: *is an expired attestation still evidence?* Measured, the
-    /// problem was real — one node held 49,292 expired rows of 52,107 (95%),
-    /// another had rows expired for two weeks — and `expires_at` was written
-    /// by producers and enforced by nothing anywhere in the tree.
-    ///
-    /// The answer is not a new policy: [`check_purge_admission`] already
-    /// discriminates, per row, and it is the correct discriminator.
-    /// `supersedes` / `withdraws` / `recants` are structural composers, a
-    /// `delegates_to` is a standing grant, and an exclusion-bearing row is
-    /// the thing a reset excludes — all REFUSED, whatever the caller
-    /// believes, and refused fail-secure when the dimension cannot even be
-    /// read. What remains reapable is the class that actually motivated the
-    /// ask: a re-derivable claim whose producer signed a shelf life. So a
-    /// `withdraws` carrying an `expires_at` is not deleted here — not
-    /// because this loop is careful, but because the door refuses it.
-    ///
-    /// That distinction is the whole reason this drives the per-row door
-    /// instead of issuing `DELETE ... WHERE expires_at < now`: a bulk
-    /// statement would be faster and would silently delete every one of
-    /// those rows. It is also why this is NOT the disk-pressure prune #767
-    /// explicitly did not ask for — the producer's own instruction is the
-    /// authority, not free space.
-    ///
-    /// Returns `(purged, refused)`. A refusal is expected traffic, not an
-    /// error: it means the gate protected a row this sweep should not have
-    /// offered. Both counts are reported so a caller can see a sweep that
-    /// is refusing everything instead of reading it as "nothing to do".
-    async fn reap_expired_attestations(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-        max_rows: usize,
-    ) -> Result<(usize, usize), Error> {
-        if max_rows == 0 {
-            return Ok((0, 0));
-        }
-        let (mut purged, mut refused) = (0usize, 0usize);
-        // PR #769 review — PAGE PAST REFUSALS.
-        //
-        // The first shape asked for the oldest `max_rows` expired ids every
-        // time. Refusals are DETERMINISTIC (a `withdraws` is refused today
-        // and forever), so a prefix of expired-but-unpurgeable rows wedged
-        // the sweep permanently: every invocation re-offered the same ids,
-        // counted them refused, and never reached a single purgeable row
-        // behind them. On a node that is 95% expired that is not a corner
-        // case, it is the expected state.
-        //
-        // The offset advances by exactly the refusals seen, so each pass
-        // starts after the immovable prefix; `attempts` bounds the walk so a
-        // store of nothing but refusals terminates instead of scanning to
-        // the end.
-        let mut offset = 0usize;
-        let mut attempts = 0usize;
-        while purged < max_rows && attempts < MAX_REAP_PAGES {
-            attempts += 1;
-            let ids = self
-                .list_expired_attestation_ids(now, max_rows - purged, offset)
-                .await?;
-            if ids.is_empty() {
-                break;
-            }
-            let mut refused_this_page = 0usize;
-            for id in ids {
-                // RE-READ before mutating (PR #769 review round 2). One load
-                // answers three questions the candidate list cannot:
-                //
-                // 1. Is it still there? (a concurrent sweep may have taken it)
-                // 2. Is it still EXPIRED? `reseal_attestation_v31` can move
-                //    `expires_at` forward between the page read and here, and
-                //    the purge door checks admission, never expiry — so
-                //    without this the reaper could delete a row that is
-                //    current by the time it is deleted.
-                // 3. Will the door refuse it? Asking HERE, before touching
-                //    the projections, is what keeps a refused row from
-                //    losing them: ordering the projection delete after a
-                //    successful purge instead would orphan them permanently
-                //    whenever the projection step failed, since the id is no
-                //    longer listed on the next sweep and could never be
-                //    retried.
-                let Some(row) = self.get_attestation(&id).await? else {
-                    continue;
-                };
-                if row.expires_at.is_none_or(|e| e >= now) {
-                    continue;
-                }
-                if crate::federation::migration::check_purge_admission(&row).is_err() {
-                    refused += 1;
-                    refused_this_page += 1;
-                    continue;
-                }
-                // Projections first, then the row. If the purge fails here
-                // the row simply survives with its projections dropped, and
-                // the NEXT sweep re-offers it and completes — self-healing,
-                // where the other order is not.
-                self.purge_attestation_projections(&id).await?;
-                match self.purge_attestation_v31(&id).await {
-                    Ok(true) => purged += 1,
-                    Ok(false) => {}
-                    Err(Error::InvalidArgument(_)) => {
-                        refused += 1;
-                        refused_this_page += 1;
-                    }
-                    Err(e) => return Err(e),
-                }
-            }
-            if refused_this_page == 0 {
-                break;
-            }
-            offset += refused_this_page;
-        }
-        Ok((purged, refused))
-    }
-
     /// v31.0.0 (CIRISPersist#650) — **hard-delete ONE attestation row** by id.
     /// `Ok(true)` if a row was removed, `Ok(false)` if it was already gone (so
     /// a re-run of an interrupted migration is a no-op, not an error).
@@ -6544,15 +6278,6 @@ pub trait FederationDirectory: Send + Sync {
             // under a person's identity (an upgraded store's) resolves
             // nothing: that node's human is its OWNER
             // ([`admission::owner_of`]), never an occurrence of the person.
-            if !replication_audience::occurrence_counts(
-                self,
-                &io.identity_key_id,
-                occurrence_key_id,
-            )
-            .await?
-            {
-                continue;
-            }
             // #932 — consent or local trust, never the identity's word alone.
             let signed_for_pair: Vec<SignedIdentityOccurrence> = self
                 .list_signed_identity_occurrences_for(&io.identity_key_id)
@@ -6692,33 +6417,9 @@ pub trait FederationDirectory: Send + Sync {
         cohort: cohort::Cohort,
         group_key_id: &str,
     ) -> Result<Vec<cohort::RosterMember>, Error> {
-        Ok(match cohort {
-            cohort::Cohort::Family => self
-                .active_family_members(group_key_id)
-                .await?
-                .into_iter()
-                .map(cohort::RosterMember::from)
-                .collect(),
-            // CC 4.4.3.2.8 / #308: `affiliations` shares the community roster.
-            // v54.0.0 (Codex round 2 on PR #1050) — but a held record is ONE of
-            // the two (CIRISPersist#1034): read under the other cohort, it is
-            // refused `federation_affiliation_cohort_mismatch`, never answered
-            // with the other variant's roster.
-            cohort::Cohort::Community | cohort::Cohort::Affiliations => {
-                affiliation_config::check_group_cohort(self, cohort, group_key_id).await?;
-                self.active_community_members(group_key_id)
-                    .await?
-                    .into_iter()
-                    .map(cohort::RosterMember::from)
-                    .collect()
-            }
-            cohort::Cohort::SelfId => {
-                crate::federation::replication_audience::devices_of(self, group_key_id)
-                    .await?
-                    .into_iter()
-                    .map(cohort::RosterMember::from)
-                    .collect()
-            }
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "active_members",
         })
     }
 
@@ -6813,141 +6514,9 @@ pub trait FederationDirectory: Send + Sync {
         cohort: cohort::Cohort,
         group_key_id: &str,
     ) -> Result<Vec<types::KeyRecord>, Error> {
-        let members = self.active_members(cohort, group_key_id).await?;
-        let mut out = Vec::with_capacity(members.len());
-        for m in members {
-            let rec = self.lookup_public_key(&m.key_id).await?.ok_or_else(|| {
-                Error::InvalidArgument(format!(
-                    "active_member_keys: roster member {:?} of {} {:?} has no federation_keys \
-                     row (broken roster — refusing to undercount a quorum)",
-                    m.key_id,
-                    cohort.as_str(),
-                    group_key_id
-                ))
-            })?;
-            out.push(rec);
-        }
-        Ok(out)
-    }
-
-    /// #249 Cut G1 (§1) — look up a group's identity uniformly. Dispatches to
-    /// [`Self::lookup_family`] / [`Self::lookup_community`]; for `self` the
-    /// identity_key IS the group, so it returns a metadata-free [`GroupRef`]
-    /// when `group_key_id` is a known key ([`Self::lookup_public_key`] is
-    /// `Some`). `Ok(None)` if the group/key is unknown.
-    async fn lookup_group(
-        &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
-    ) -> Result<Option<cohort::GroupRef>, Error> {
-        Ok(match cohort {
-            cohort::Cohort::Family => self
-                .lookup_family(group_key_id)
-                .await?
-                .map(cohort::GroupRef::from),
-            // CC 4.4.3.2.8 / #308: `affiliations` resolves via the community row.
-            // v54.0.0 (Codex round 2 on PR #1050) — the held record must declare
-            // `cohort`, and the reference reports the cohort it declares.
-            cohort::Cohort::Community | cohort::Cohort::Affiliations => {
-                match self.lookup_community(group_key_id).await? {
-                    Some(c) => {
-                        affiliation_config::check_record_is(&c, cohort)?;
-                        Some(cohort::GroupRef {
-                            cohort,
-                            ..cohort::GroupRef::from(c)
-                        })
-                    }
-                    None => None,
-                }
-            }
-            cohort::Cohort::SelfId => {
-                self.lookup_public_key(group_key_id)
-                    .await?
-                    .map(|_| cohort::GroupRef {
-                        cohort: cohort::Cohort::SelfId,
-                        group_key_id: group_key_id.to_string(),
-                        name: None,
-                        consensus_protocol: None,
-                        founded_at: None,
-                    })
-            }
-        })
-    }
-
-    /// #249 Cut G1 (§1) — every group in `cohort` that `member_key_id` is
-    /// **currently** a member of (the active reverse lookup). Dispatches to
-    /// [`Self::list_families_for_member_active`] /
-    /// [`Self::list_communities_for_member_active`]; for `self` it resolves the
-    /// occurrence → its identity via [`Self::lookup_identity_for_occurrence`].
-    async fn groups_of(
-        &self,
-        cohort: cohort::Cohort,
-        member_key_id: &str,
-    ) -> Result<Vec<cohort::GroupRef>, Error> {
-        Ok(match cohort {
-            cohort::Cohort::Family => self
-                .list_families_for_member_active(member_key_id)
-                .await?
-                .into_iter()
-                .map(cohort::GroupRef::from)
-                .collect(),
-            // CC 4.4.3.2.8 / #308: `affiliations` shares the community reverse lookup.
-            // v54.0.0 (Codex round 2 on PR #1050) — filtered to the records that
-            // DECLARE `cohort`, each reported under it. A record whose declared
-            // cohort does not parse is a refusal, not a silent omission.
-            cohort::Cohort::Community | cohort::Cohort::Affiliations => {
-                let mut out = Vec::new();
-                for c in self
-                    .list_communities_for_member_active(member_key_id)
-                    .await?
-                {
-                    if affiliation_config::declared_cohort(&c)? == cohort {
-                        out.push(cohort::GroupRef {
-                            cohort,
-                            ..cohort::GroupRef::from(c)
-                        });
-                    }
-                }
-                out
-            }
-            // v62.0.0 (v62 P5c; CC rc21 3.3.6) — the self a key is in: the
-            // identity its occurrence row binds it under, when that row
-            // counts (never a machine key under a person once the earlier
-            // form is shut), else its OWNER's (a node or agent is the
-            // owner's device by its owner binding).
-            cohort::Cohort::SelfId => {
-                let counted = match self.lookup_identity_for_occurrence(member_key_id).await? {
-                    Some(o)
-                        if replication_audience::occurrence_counts(
-                            self,
-                            &o.identity_key_id,
-                            member_key_id,
-                        )
-                        .await? =>
-                    {
-                        Some(o.identity_key_id)
-                    }
-                    _ => None,
-                };
-                let identity = match counted {
-                    Some(i) => Some(i),
-                    None => match admission::owner_of(self, member_key_id).await {
-                        Ok(owner) => owner,
-                        Err(Error::AmbiguousNodeOwner { .. }) => None,
-                        Err(e) => return Err(e),
-                    },
-                };
-                identity
-                    .into_iter()
-                    .map(|i| cohort::GroupRef {
-                        cohort: cohort::Cohort::SelfId,
-                        group_key_id: i,
-                        name: None,
-                        consensus_protocol: None,
-                        founded_at: None,
-                    })
-                    .collect()
-            }
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "active_member_keys",
         })
     }
 
@@ -7028,17 +6597,10 @@ pub trait FederationDirectory: Send + Sync {
         revoke_spec: cohort::RevokeSpec,
         admit_spec: &cohort::AdmitSpec,
     ) -> Result<bool, Error> {
-        if cohort == cohort::Cohort::SelfId {
-            return Err(Error::InvalidArgument(
-                "swap_member: the `self` cohort manages occurrences via \
-                 put_identity_occurrence / put_identity_occurrence_revocation"
-                    .to_string(),
-            ));
-        }
-        self.revoke_member(cohort, group_key_id, out_key_id, revoke_spec)
-            .await?;
-        self.add_member(cohort, group_key_id, in_member, admit_spec)
-            .await
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "swap_member",
+        })
     }
 
     // ── #249 Cut G2 ── supersede + versioning (CIRISServer #249 §3/§8) ──
@@ -7056,56 +6618,6 @@ pub trait FederationDirectory: Send + Sync {
     // primitives (the supersede is one transaction: snapshot prior → replace
     // live → bump version); the typed `supersede_family` / `supersede_community`
     // and the `group_history` / `group_at` reads are default methods.
-
-    /// #249 Cut G2 (§8) — the full version chain of a `family`/`community`:
-    /// every superseded prior version (from `federation_group_versions`) plus
-    /// the live current version, ascending by `version`. Empty for an unknown
-    /// group; the live version always has `is_current = true` and
-    /// `superseded_at = None`.
-    async fn list_group_versions(
-        &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
-    ) -> Result<Vec<cohort::GroupVersion>, Error>;
-
-    /// v62.0.0 (kernel pass 2, K1, I2812; CC 2.7.8 "Two versions of one head
-    /// wait as tips") — the versions of a `family` / `community` /
-    /// `affiliations` group this node holds as TIPS beside its head
-    /// (`federation_group_tips`): offered versions whose `prev_head_digest`
-    /// did not name the held head, held rather than refused. Ascending by
-    /// `held_at`, then `persist_row_hash`. Empty for an unknown group or one
-    /// with no tip. [`Error::InvalidArgument`] for the `self` cohort.
-    /// Default = `Unsupported`; the sqlite and postgres backends override.
-    async fn list_group_tips(
-        &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
-    ) -> Result<Vec<cohort::GroupTip>, Error> {
-        let _ = (cohort, group_key_id);
-        Err(Error::Unsupported {
-            method: "list_group_tips",
-        })
-    }
-
-    /// v62.0.0 (wave T1; CC 2.7.8 "until a version naming the tips makes one
-    /// head again") — **the tips a merge made one head with leave the tip
-    /// store**: delete the `federation_group_tips` rows of `group_key_id`
-    /// under `cohort` whose `persist_row_hash` is in `persist_row_hashes`.
-    /// Idempotent; a hash held as no tip is no change. Called by the
-    /// edition-2 roster door ([`edition2::group`]) after a merge version
-    /// became the head. Storage only. Default = `Unsupported`; the sqlite and
-    /// postgres backends override.
-    async fn drop_group_tips(
-        &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
-        persist_row_hashes: &[String],
-    ) -> Result<(), Error> {
-        let _ = (cohort, group_key_id, persist_row_hashes);
-        Err(Error::Unsupported {
-            method: "drop_group_tips",
-        })
-    }
 
     /// #249 Cut G2 (§3) — supersede a family with new content (a re-baselined
     /// roster and/or a new `consensus_protocol`) as a new version. Validates
@@ -7131,23 +6643,10 @@ pub trait FederationDirectory: Send + Sync {
         cohort: cohort::Cohort,
         group_key_id: &str,
     ) -> Result<Vec<cohort::GroupVersion>, Error> {
-        self.list_group_versions(cohort, group_key_id).await
-    }
-
-    /// #249 Cut G2 (§8) — the `family`/`community` at a specific `version`
-    /// (historical or current). Default filters [`Self::list_group_versions`];
-    /// `Ok(None)` if that version does not exist.
-    async fn group_at(
-        &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
-        version: u32,
-    ) -> Result<Option<cohort::GroupVersion>, Error> {
-        Ok(self
-            .list_group_versions(cohort, group_key_id)
-            .await?
-            .into_iter()
-            .find(|v| v.version == version))
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "group_history",
+        })
     }
 
     // ── #249 Cut G3 ── quorum-authorized membership gate (§4/§5) ──
@@ -7325,19 +6824,7 @@ pub trait FederationDirectory: Send + Sync {
                     )),
                 )
             })?;
-        crossing::check_widening(&prior, &signed.attestation)
-            .map_err(|e| edition2::fold::hold(edition2::fold::reason::WIDENING_NOT_OF_PRIOR, e))?;
         let now = crate::host::clock::now();
-        crossing::check_contextual_integrity(
-            self,
-            &signed.attestation,
-            &prior,
-            ci,
-            &signed.attestation.cohort_scope,
-            true,
-            now,
-        )
-        .await?;
         let row = signed.attestation.clone();
         // v61 (CIRISPersist#1155 / #1157) — a placement is idempotent PER
         // AUDIENCE. The put door no longer swallows a second `supersedes` from
@@ -8248,45 +7735,6 @@ pub trait FederationDirectory: Send + Sync {
         Ok(records)
     }
 
-    /// CEG §8.1.11.1 — effective consent stance of subject `s` over
-    /// target Contribution `T` at `now`. Default impl over
-    /// [`list_attestations_for`](crate::federation::attestation_query::AttestationQuery::to): the latest
-    /// non-expired `consent:state:*` attestation whose `attesting_key_id`
-    /// is `s`, by `asserted_at`. `Unspecified` if `s` never declared a
-    /// stance against `T`.
-    ///
-    /// v1 resolves the **direct** subject only; the `delegates_to` proxy
-    /// chain (§8.1.11.1 `attesting_key_id ∈ delegates_to(s).proxies`) is
-    /// a follow-up — a delegate-emitted stance is not yet folded in.
-    ///
-    /// v31.0.0 (CIRISPersist#598) — the winner is picked through
-    /// [`consent::fold_ordering_key`]: still latest-wins on the `asserted_at`
-    /// COLUMN (which every admitted `consent:state:*` row now proves equals
-    /// its own signed envelope instant), with a deterministic
-    /// RESTRICTION-WINS tie-break. Read that function's doc for why re-keying
-    /// this fold to the envelope instant is the wrong fix.
-    ///
-    /// v36.0.0 (CIRISPersist#642) — the clock is now the FALLBACK, not the key.
-    /// The body is [`consent::fold_stance`], shared with
-    /// [`Self::resolve_scoped_consent`]: a `consent:state:*` row that NAMES the
-    /// statement it supersedes (the signed
-    /// [`consent_supersedes`](envelope::paths::CONSENT_SUPERSEDES) key) is
-    /// ordered causally, and `asserted_at` decides only what causality leaves
-    /// incomparable. Read [`consent::ConsentCausalEdge`] for
-    /// why a 300s skew window is the wrong axis, and [`consent::fold_stance`]
-    /// for the ratchet that keeps the new plane unable to loosen an answer.
-    async fn resolve_consent_state(
-        &self,
-        target_key_id: &str,
-        subject_key_id: &str,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<hard_case::ConsentState, Error> {
-        // v53.1.5 — the rows the fold can use, not every row about the
-        // target (see `consent::scoped_fold_rows`).
-        let rows = consent::scoped_fold_rows(self, target_key_id, &[subject_key_id]).await?;
-        Ok(consent::fold_stance(&rows, subject_key_id, now, None))
-    }
-
     /// v16.1.0 (CIRISPersist#389, CC 4.5.13) — the **scope/class-scoped**
     /// consent resolver: the same latest-wins/expiry fold as
     /// [`Self::resolve_consent_state`], but folded ONLY over `consent:state:*`
@@ -8328,41 +7776,10 @@ pub trait FederationDirectory: Send + Sync {
         qualifier: Option<&str>,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<hard_case::ConsentState, Error> {
-        Ok(self
-            .resolve_scoped_stance(target_key_id, subject_key_id, scope, qualifier, now)
-            .await?
-            .state)
-    }
-
-    /// v44.8.0 (CIRISPersist#866 C1b, `FSD/CONTEXTUAL_INTEGRITY_ENVELOPE.md`
-    /// §4.2) — [`resolve_scoped_consent`](Self::resolve_scoped_consent) WITH
-    /// its bound: the same fold, returning the end of the covering
-    /// `retain:<window>` when the winning row named one
-    /// ([`consent::ScopedStance`]). The sweeps that must honour a retention
-    /// window (fountain eviction, the deletion-window watch) ask here; a
-    /// caller that only needs the stance keeps asking the door above, which
-    /// is this one's `.state`. Past the window the stance is `Expired`.
-    async fn resolve_scoped_stance(
-        &self,
-        target_key_id: &str,
-        subject_key_id: &str,
-        scope: &str,
-        qualifier: Option<&str>,
-        now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<consent::ScopedStance, Error> {
-        crate::observe::fold(crate::observe::Fold::ResolveScopedStance, async {
-            // v53.1.5 — the rows the fold can use, not every row about the
-            // target (see `consent::scoped_fold_rows`).
-            let rows = consent::scoped_fold_rows(self, target_key_id, &[subject_key_id]).await?;
-            Ok(consent::fold_scoped_stance(
-                &rows,
-                subject_key_id,
-                now,
-                scope,
-                qualifier,
-            ))
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "resolve_scoped_consent",
         })
-        .await
     }
 
     /// Subject-side revocations (consent observability scan, §8.1.11.3 /
@@ -9667,45 +9084,6 @@ pub enum Error {
         offered_authority_key_id: String,
         /// Which clause refused: `tier_ingest::LOCATION_AUTHORITY_RULE_NOT_SUBJECT`.
         rule: &'static str,
-    },
-
-    /// v49.0.0 (CIRISPersist#908, #910; FSD `ROOM_ROSTER_AUTHORITY.md` §2, §4) —
-    /// a membership widening or revocation (a community's or a family's) whose
-    /// signatures verified, but whose signer set does not give it STANDING in
-    /// the group at the row's `effective_at`: the group's `consensus_protocol`
-    /// is not met by the signers who are active members (CC 4.4.3.2.3), the
-    /// row is not a member leaving on their own signature, no signer is a
-    /// named moderator live at that instant, or the change would leave members
-    /// with no founder. The row is not stored and a revocation does not rotate
-    /// the epoch. Stable `kind()` token `federation_roster_authority_unauthorized`.
-    ///
-    /// `rule` is one of [`ROSTER_AUTHORITY_RULE_NOT_ESTABLISHED`] (RETRYABLE: a
-    /// signer has no event in the group yet — rows arrive out of order),
-    /// [`ROSTER_CONSENSUS_INSUFFICIENT`], [`ROSTER_CONSENSUS_UNEVALUABLE`] or
-    /// [`ROSTER_LAST_FOUNDER`].
-    #[error(
-        "roster change in group {group_key_id:?} signed by {offered_authority_key_id:?} \
-         has no standing ({rule}): a valid signature proves who signed, not that the \
-         group's consensus_protocol is met (CIRISPersist#908)"
-    )]
-    RosterAuthorityUnauthorized {
-        /// The community or family whose roster the row would change.
-        group_key_id: String,
-        /// The primary signer (every signature, co-signers included, verified).
-        offered_authority_key_id: String,
-        /// Which clause refused; one of the rule tokens above.
-        rule: &'static str,
-        /// v61.4.0 (CIRISPersist#1250; CC 4.4.3.4.2) — under
-        /// [`ROSTER_CONSENSUS_INSUFFICIENT`], the door's own count: the voices
-        /// counted (`have`), the voices the protocol needs at this roster
-        /// (`need`) and the keys whose signature would count
-        /// ([`consensus::ConsensusShortfall`]). `None` under every other rule,
-        /// under a protocol whose tally is not a count (a weighted rubric), for
-        /// a short event that would also leave no founder (more signatures do
-        /// not mend it), and for the accord charter quorum a trust root's
-        /// birth is judged by (it counts accord holders, not this record's
-        /// ballot).
-        shortfall: Option<consensus::ConsensusShortfall>,
     },
 
     /// v52.0.0 (CIRISPersist#956) — a write naming a family that a
@@ -12021,7 +11399,6 @@ impl Error {
             Error::LocationAuthorityUnauthorized { .. } => {
                 "federation_location_authority_unauthorized"
             }
-            Error::RosterAuthorityUnauthorized { .. } => "federation_roster_authority_unauthorized",
             Error::MembershipAcceptanceRefused { .. } => "federation_membership_acceptance_refused",
             Error::GroupDissolved { .. } => "federation_group_dissolved",
             Error::DeviceRekeyRefused { .. } => "federation_device_rekey_refused",
@@ -12168,9 +11545,6 @@ impl Error {
             // GC8: the delegation clauses are fold holds now; the one refusal
             // left (`not_subject`) is never a wait.
             Error::LocationAuthorityUnauthorized { .. } => false,
-            Error::RosterAuthorityUnauthorized { rule, .. } => {
-                *rule == ROSTER_AUTHORITY_RULE_NOT_ESTABLISHED
-            }
             Error::MembershipAcceptanceRefused { rule, .. } => {
                 membership_acceptance::is_retryable_rule(rule)
             }

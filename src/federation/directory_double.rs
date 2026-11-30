@@ -134,7 +134,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 200 delegations, generated. Every one: fault first, then delegate.
+// 197 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -300,19 +300,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.drop_cosign_rows(quorum_key).await
-    }
-    async fn drop_group_tips(
-        &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
-        persist_row_hashes: &[String],
-    ) -> Result<(), Error> {
-        if let Some(e) = self.faulted("drop_group_tips") {
-            return Err(e);
-        }
-        self.inner
-            .drop_group_tips(cohort, group_key_id, persist_row_hashes)
-            .await
     }
     async fn drop_held_row(&self, row_id: &edition2::names::RowId) -> Result<u64, Error> {
         if let Some(e) = self.faulted("drop_held_row") {
@@ -886,26 +873,6 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.list_goals(filter).await
-    }
-    async fn list_group_tips(
-        &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
-    ) -> Result<Vec<cohort::GroupTip>, Error> {
-        if let Some(e) = self.faulted("list_group_tips") {
-            return Err(e);
-        }
-        self.inner.list_group_tips(cohort, group_key_id).await
-    }
-    async fn list_group_versions(
-        &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
-    ) -> Result<Vec<cohort::GroupVersion>, Error> {
-        if let Some(e) = self.faulted("list_group_versions") {
-            return Err(e);
-        }
-        self.inner.list_group_versions(cohort, group_key_id).await
     }
     async fn list_hard_case_events(
         &self,

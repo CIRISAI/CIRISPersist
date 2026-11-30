@@ -356,29 +356,6 @@ fn trust_depth(edge: &Attestation) -> u64 {
         .min(ADMISSION_WALK_MAX_HOPS)
 }
 
-/// The concluded row's withdrawal: is it retired, by `at`, by an entitled
-/// composer (the consolidated fold)?
-async fn withdrawn_by<F>(
-    dir: &F,
-    row: &Attestation,
-    at: chrono::DateTime<chrono::Utc>,
-) -> Result<bool, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let composers: Vec<Attestation> = dir
-        .list_composers_referencing_any(std::slice::from_ref(&row.attestation_id), None, None)
-        .await?
-        .into_iter()
-        .filter(|c| c.asserted_at <= at)
-        .collect();
-    if composers.is_empty() {
-        return Ok(false);
-    }
-    let refs: Vec<&Attestation> = std::iter::once(row).chain(composers.iter()).collect();
-    Ok(crate::federation::precedence::retired_ids(&refs).contains(&row.attestation_id))
-}
-
 /// Does `owner` (when there is one) stand behind `target` at `at`: the
 /// owner's own key, or its `admission` walk ([`admission_walk_reaches`])?
 async fn stands<F>(

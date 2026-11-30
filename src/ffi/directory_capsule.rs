@@ -112,13 +112,13 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::federation::admission::{reachable_under_scope_with_reasons, ReachabilityVerdict};
+use crate::federation::admission::ReachabilityVerdict;
 use crate::federation::types::{
     Attestation, Community, CommunityMembershipRevocation, Family, FamilyMembershipRevocation,
     IdentityOccurrence, IdentityOccurrenceRevocation, KeyRecord, LocationProof, PeerMetadataRow,
     Revocation, SignedCommunityMembershipRevocation, SignedFamilyMembershipRevocation,
 };
-use crate::federation::{accord_quorum, cohort, self_at_login, shared_instance, types, Error};
+use crate::federation::{accord_quorum, self_at_login, shared_instance, types, Error};
 use crate::federation::{
     FederationDirectory, SignedAttestation, SignedCommunity, SignedFamily,
     SignedIdentityOccurrence, SignedKeyRecord, SignedLocationProof, SignedRevocation,
@@ -1490,26 +1490,6 @@ pub enum DirectoryOp {
         /// `community_key_id`.
         community_key_id: String,
     },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::add_community_member`]; the proxy answered
-    /// `Unsupported`. Result rides `Bool`. APPEND-ONLY (Growth).
-    AddCommunityMember {
-        /// `community_key_id`.
-        community_key_id: String,
-        /// `member`.
-        member: types::CommunityMember,
-        /// `spec`.
-        spec: cohort::AdmitSpec,
-    },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::add_family_member`]; the proxy answered
-    /// `Unsupported`. Result rides `Bool`. APPEND-ONLY (Growth).
-    AddFamilyMember {
-        /// `family_key_id`.
-        family_key_id: String,
-        /// `member`.
-        member: types::FamilyMember,
-        /// `spec`.
-        spec: cohort::AdmitSpec,
-    },
     /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::attestation_insert_local`]; the proxy answered
     /// `Unsupported`. Result rides `AttestationId`. APPEND-ONLY (Growth).
     AttestationInsertLocal {
@@ -1595,14 +1575,6 @@ pub enum DirectoryOp {
         /// `member_identity_key_id`.
         member_identity_key_id: String,
     },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::list_group_versions`]; the proxy answered
-    /// `Unsupported`. Result rides `GroupVersions`. APPEND-ONLY (Growth).
-    ListGroupVersions {
-        /// `cohort`.
-        cohort: cohort::Cohort,
-        /// `group_key_id`.
-        group_key_id: String,
-    },
     /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::list_location_proofs_for`]; the proxy answered
     /// `Unsupported`. Result rides `LocationProofs`. APPEND-ONLY (Growth).
     ListLocationProofsFor {
@@ -1684,16 +1656,6 @@ pub enum DirectoryOp {
         key_id: String,
         /// `consent_role`.
         consent_role: Option<String>,
-    },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::supersede_group_row`]; the proxy answered
-    /// `Unsupported`. Result rides `GroupRowVersion`. APPEND-ONLY (Growth).
-    SupersedeGroupRow {
-        /// `cohort`.
-        cohort: cohort::Cohort,
-        /// `new_snapshot`.
-        new_snapshot: serde_json::Value,
-        /// `authorization`.
-        authorization: Option<serde_json::Value>,
     },
     /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::withdraw_location_proof`]; the proxy answered
     /// `Unsupported`. Result rides `Unit`. APPEND-ONLY (Growth).
@@ -2031,18 +1993,6 @@ pub enum DirectoryOp {
         /// The owner binding's voices.
         binding: Vec<Vec<u8>>,
     },
-    /// v62.0.0 (PX-fix3) — [`FederationDirectory::list_group_tips`]: the
-    /// versions held as TIPS beside a group's head. The authorized roster
-    /// fold a consumer composes over the proxy (`active_family_members`, the
-    /// room rosters) reads it to keep only the members common to all tips;
-    /// its `Unsupported` was read as "not forked". Result rides `GroupTips`.
-    /// APPEND-ONLY (Growth).
-    ListGroupTips {
-        /// `cohort`.
-        cohort: cohort::Cohort,
-        /// `group_key_id`.
-        group_key_id: String,
-    },
     /// v62.0.0 (K2-fix20; CC 5.4.6 as ruled for rc22, CC 3.4.13 Q5) —
     /// [`may_publish_federation_rendezvous`](crate::federation::age::may_publish_federation_rendezvous),
     /// run inside persist's `.so`: the producing node's authoring check
@@ -2367,8 +2317,6 @@ pub enum DirectoryOpResult {
     AccordProposal(Option<accord_quorum::StoredProposal>),
     /// v61.4.2 (the capsule stub sweep) — `list_accord_participations`. APPEND-ONLY (Growth).
     AccordParticipations(Vec<accord_quorum::StoredParticipation>),
-    /// v61.4.2 (the capsule stub sweep) — `list_group_versions`. APPEND-ONLY (Growth).
-    GroupVersions(Vec<cohort::GroupVersion>),
     /// v61.4.2 (the capsule stub sweep) — `list_location_proofs_for`. APPEND-ONLY (Growth).
     LocationProofs(Vec<LocationProof>),
     /// v61.4.2 (the capsule stub sweep) — `supersede_group_row`: the new version. APPEND-ONLY (Growth).
@@ -2429,8 +2377,6 @@ pub enum DirectoryOpResult {
     PreSealAdmission(Edition2PreSealAdmission),
     /// v62.0.0 (RL-fix3) — `AdmitContactOwnerRows`. APPEND-ONLY (Growth).
     ContactOwner(Edition2ContactOwner),
-    /// v62.0.0 (PX-fix3) — `list_group_tips`. APPEND-ONLY (Growth).
-    GroupTips(Vec<cohort::GroupTip>),
     /// v62.0.0 (RL-fix2c) — `ServeStanding`. APPEND-ONLY (Growth).
     ServeStanding(crate::federation::edition2::serve::ServeStanding),
 }
@@ -3100,265 +3046,6 @@ pub fn typed_error_string(e: &Error) -> String {
             message,
         } => format!("{}: {plane}: {reason}: {message}", e.kind()),
         other => format!("{}: {other}", other.kind()),
-    }
-}
-
-/// v62.0.0 (JSON-cut slice D, CC 2.6.1.12) — **the earlier-form refusal at
-/// the capsule.** Each op that carries an earlier-form signed object (a JSON
-/// object signed over its JCS image) answers
-/// [`crate::federation::edition2::door::refuse_earlier_form`]'s refusal
-/// before dispatch, under the plane the Rust door names. It is inert until
-/// [`crate::federation::edition2::door::EARLIER_FORM_DOORS_SHUT`] is `true`.
-/// A row that carries its edition-2 statement (`ceg_statement`) is the
-/// edition-2 door's mapping and passes
-/// ([`crate::federation::edition2::door::refuse_earlier_form_row`]).
-///
-/// # Errors
-/// `federation_malformed_row` / `earlier_form_object` once the doors are shut.
-pub fn refuse_earlier_form_op(op: &DirectoryOp) -> Result<(), Error> {
-    use crate::federation::edition2::door::{refuse_earlier_form, refuse_earlier_form_row};
-    match op {
-        DirectoryOp::PutAttestation { attestation }
-        | DirectoryOp::PutAttestationAuthored { attestation }
-        | DirectoryOp::ApplyReplicatedAttestation { attestation }
-        | DirectoryOp::PutAttestationSynced { attestation, .. }
-        | DirectoryOp::ApplyReplicatedAttestationSynced { attestation, .. } => {
-            refuse_earlier_form_row("attestation", &attestation.attestation)
-        }
-        other => match earlier_form_op_plane(other) {
-            Some(plane) => refuse_earlier_form(plane),
-            None => Ok(()),
-        },
-    }
-}
-
-/// v62.0.0 (JSON-cut slice D) — the door plane of each [`DirectoryOp`] that
-/// carries an earlier-form signed object, `None` for the rest. Exhaustive, so
-/// an appended op must be classified here before it compiles.
-#[must_use]
-pub fn earlier_form_op_plane(op: &DirectoryOp) -> Option<&'static str> {
-    match op {
-        // ── inbound earlier-form signed objects ──
-        DirectoryOp::PutPublicKey { .. } | DirectoryOp::ApplyReplicatedKeyRecord { .. } => {
-            Some("key_record")
-        }
-        DirectoryOp::PutRevocation { .. } => Some("revocation"),
-        DirectoryOp::PutLocationProof { .. } => Some("location_proof"),
-        DirectoryOp::PutIdentityOccurrence { .. } => Some("identity_occurrence"),
-        DirectoryOp::PutIdentityOccurrenceRevocation { .. } => {
-            Some("identity_occurrence_revocation")
-        }
-        DirectoryOp::PutFamily { .. } => Some("family"),
-        DirectoryOp::PutCommunity { .. } => Some("community"),
-        DirectoryOp::PutTransportDestination { .. }
-        | DirectoryOp::PutSignedTransportDestination { .. } => Some("transport_destination"),
-        DirectoryOp::ApplyReplicatedAccordEvidence { .. } => Some("accord_evidence"),
-        DirectoryOp::PutLineageHeadCosign { .. } => Some("lineage_head_cosign"),
-        DirectoryOp::PutAttestation { .. }
-        | DirectoryOp::PutAttestationAuthored { .. }
-        | DirectoryOp::PutAttestationSynced { .. }
-        | DirectoryOp::ApplyReplicatedAttestation { .. }
-        | DirectoryOp::ApplyReplicatedAttestationSynced { .. } => Some("attestation"),
-        // v61.4.2 (the capsule stub sweep) — the group-plane, accord and
-        // crossing writes carry an earlier-form signed object, on the plane
-        // their store door refuses by.
-        DirectoryOp::PutCommunityMembershipRevocation { .. }
-        | DirectoryOp::PutCommunityMembershipWidening { .. } => Some("community"),
-        DirectoryOp::PutFamilyMembershipRevocation { .. }
-        | DirectoryOp::PutFamilyMembershipWidening { .. } => Some("family"),
-        DirectoryOp::PutAccordProposal { .. }
-        | DirectoryOp::PutAccordParticipation { .. }
-        | DirectoryOp::PutAccordDecision { .. } => Some("accord_quorum"),
-        DirectoryOp::EnterMesh { .. } => Some("enter_mesh"),
-        // ── reads, folds and node-local writes: no signed object in ──
-        DirectoryOp::LookupPublicKey { .. }
-        | DirectoryOp::ListTransportDestinationsFor { .. }
-        | DirectoryOp::LookupSharedInstanceLease { .. }
-        | DirectoryOp::AcquireSharedInstanceLease { .. }
-        | DirectoryOp::HeartbeatSharedInstance { .. }
-        | DirectoryOp::ReleaseSharedInstanceLease { .. }
-        | DirectoryOp::ListAccordHolders { .. }
-        | DirectoryOp::PeerMetadataFor { .. }
-        | DirectoryOp::ListHeldFountainContent { .. }
-        | DirectoryOp::EvictFountainContentToTier { .. }
-        | DirectoryOp::EvictFountainContentHardDelete { .. }
-        | DirectoryOp::ReachableUnderScope { .. }
-        | DirectoryOp::BuildDelegationGraph { .. }
-        | DirectoryOp::AddPeerRecord { .. }
-        | DirectoryOp::RemovePeerRecord { .. }
-        | DirectoryOp::UpdatePeerAlias { .. }
-        | DirectoryOp::UpdatePeerTrust { .. }
-        | DirectoryOp::UpdatePeerNotes { .. }
-        | DirectoryOp::UpdatePeerPolicy { .. }
-        | DirectoryOp::LookupIdentityForOccurrence { .. }
-        | DirectoryOp::ListAllTransportDestinations { .. }
-        | DirectoryOp::ListTransportDestinationsByDestination { .. }
-        | DirectoryOp::ListSignedIdentityOccurrencesFor { .. }
-        | DirectoryOp::ListSignedRecords { .. }
-        | DirectoryOp::ListSignedTransportDestinationsFor { .. }
-        | DirectoryOp::ResolveEncryptionKeys { .. }
-        | DirectoryOp::ListIdentityOccurrenceRevocationsFor { .. }
-        | DirectoryOp::ListScores { .. }
-        | DirectoryOp::ResolveScores { .. }
-        | DirectoryOp::ListAttestationLog { .. }
-        | DirectoryOp::RecordAnnouncedPeer { .. }
-        | DirectoryOp::ListAnnouncedPeers
-        | DirectoryOp::TrustRootValid { .. }
-        | DirectoryOp::CapabilityRootsToTrustedRoot { .. }
-        | DirectoryOp::ListConsentPeers { .. }
-        | DirectoryOp::ListSignedLocationProofsSince { .. }
-        | DirectoryOp::ListSignedTransportDestinationsSince { .. }
-        | DirectoryOp::ListAttestationsSince { .. }
-        | DirectoryOp::LookupSignedRecordByContentHash { .. }
-        | DirectoryOp::RebuildSignedWireIndex
-        | DirectoryOp::ResolveTransitEligibility { .. }
-        | DirectoryOp::RevocationsFor { .. }
-        | DirectoryOp::ListSignedAccordQuorumEvidenceSince { .. }
-        | DirectoryOp::ListWireHashesSince { .. }
-        | DirectoryOp::InsertKnownWireHash { .. }
-        | DirectoryOp::KnownWireHashContains { .. }
-        | DirectoryOp::ListKnownWireHashesSince { .. }
-        | DirectoryOp::EvictKnownWireHashes { .. }
-        | DirectoryOp::WithdrawsAdmissionDepth { .. }
-        | DirectoryOp::RevocationsForSubject { .. }
-        | DirectoryOp::TrustDirectionHeldAmong { .. }
-        | DirectoryOp::ListKeyPlaneWireHashesSince { .. }
-        | DirectoryOp::ExecuteAttestationQuery { .. }
-        | DirectoryOp::ListComposersReferencingAny { .. }
-        | DirectoryOp::ListIdentityOccurrenceHistoryByOccurrence { .. }
-        | DirectoryOp::ListIdentityOccurrencesByOccurrenceKey { .. }
-        | DirectoryOp::ListAttestationsNamingByDimension { .. }
-        | DirectoryOp::ListAttestationsSinceByPrefixes { .. }
-        | DirectoryOp::ListOwnerBindingsSince { .. }
-        | DirectoryOp::ListKeysByIdentityType { .. }
-        | DirectoryOp::ListAllTransportDestinationsUnfolded { .. }
-        | DirectoryOp::ListTransportDestinationsByDestinationUnfolded { .. }
-        | DirectoryOp::BlackholeList { .. }
-        | DirectoryOp::BlackholeUpsert { .. }
-        | DirectoryOp::BlackholeRemove { .. }
-        | DirectoryOp::BlackholeRecordHit { .. }
-        | DirectoryOp::BlackholePruneExpired { .. }
-        | DirectoryOp::ListAttestationsReferencing { .. }
-        | DirectoryOp::GetAttestation { .. }
-        | DirectoryOp::ListSettledSelfRosterProposals { .. }
-        | DirectoryOp::ListIdentityOccurrencesFor { .. }
-        | DirectoryOp::GetActiveHalt { .. }
-        | DirectoryOp::LookupRoleWithdrawal { .. }
-        | DirectoryOp::LookupFamily { .. }
-        | DirectoryOp::LookupCommunity { .. }
-        | DirectoryOp::ListFamiliesForMember { .. }
-        | DirectoryOp::FamilyRosterSigners { .. }
-        | DirectoryOp::CommunityRosterSigners { .. }
-        | DirectoryOp::ListFamilyMembershipRevocationsFor { .. }
-        | DirectoryOp::ListFamilyMembershipWideningsFor { .. }
-        | DirectoryOp::ListCommunityMembershipRevocationsFor { .. }
-        | DirectoryOp::ListCommunityMembershipWideningsFor { .. }
-        | DirectoryOp::AddCommunityMember { .. }
-        | DirectoryOp::AddFamilyMember { .. }
-        | DirectoryOp::AttestationInsertLocal { .. }
-        | DirectoryOp::AttestationTypeCensus { .. }
-        | DirectoryOp::AttestationUpsertLocal { .. }
-        | DirectoryOp::AttestationsBindingContent { .. }
-        | DirectoryOp::AttestationsBindingContentWithPlacements { .. }
-        | DirectoryOp::ClearActiveHalt { .. }
-        | DirectoryOp::CommunitiesContaining { .. }
-        | DirectoryOp::DagManifestsOfChunk { .. }
-        | DirectoryOp::GetAccordProposal { .. }
-        | DirectoryOp::ListAccordParticipations { .. }
-        | DirectoryOp::ListAttestationsByDimensionCiting { .. }
-        | DirectoryOp::ListCommunitiesForMember { .. }
-        | DirectoryOp::ListGroupVersions { .. }
-        | DirectoryOp::ListLocationProofsFor { .. }
-        | DirectoryOp::LookupKeysForIdentity { .. }
-        | DirectoryOp::SetActiveHalt { .. }
-        | DirectoryOp::SetConsentRole { .. }
-        | DirectoryOp::SupersedeGroupRow { .. }
-        | DirectoryOp::WithdrawLocationProof { .. }
-        | DirectoryOp::ListLiveConsentGrantsBy { .. }
-        | DirectoryOp::ListSettledEdition2RosterProposals { .. }
-        | DirectoryOp::Edition2RosterProposal { .. }
-        | DirectoryOp::ListLineageHeadCosignsFor { .. }
-        | DirectoryOp::LookupSignedCommunity { .. }
-        | DirectoryOp::LookupCanonicalWithdrawal { .. }
-        | DirectoryOp::ListCanonicalWithdrawals { .. }
-        | DirectoryOp::VoteWindowFirstHeld { .. }
-        | DirectoryOp::ListCosignAliases { .. }
-        | DirectoryOp::CosignAlias { .. }
-        | DirectoryOp::GetAccordDecision { .. }
-        | DirectoryOp::ListAccordProposalsByAnchor { .. }
-        | DirectoryOp::PurgeTombstoned { .. }
-        | DirectoryOp::PurgeTombstoneNotices { .. }
-        | DirectoryOp::ListTargetedByDimensionPrefix { .. }
-        | DirectoryOp::KeyGrantHeldOwner { .. }
-        | DirectoryOp::NodeKeyId { .. }
-        | DirectoryOp::WithdrawsDelegationDepth { .. }
-        | DirectoryOp::HardwareAttestationPolicy { .. } => None,
-        // ── the edition-2 doors and reads ──
-        DirectoryOp::PutEdition2Statement { .. }
-        | DirectoryOp::ApplyReplicatedStatement { .. }
-        | DirectoryOp::Edition2StatementsSince { .. }
-        | DirectoryOp::BundlesInForce { .. }
-        // v62.0.0 (v62 P8-fix5) — edition-2 reads and the edition-2 door
-        // (`SubmitVoice` puts through `put_statement`, which refuses an
-        // earlier-form object itself): no earlier-form object.
-        | DirectoryOp::HeldRowsFor { .. }
-        | DirectoryOp::VoiceStatus { .. }
-        | DirectoryOp::SubmitVoice { .. }
-        // v62.0.0 (ceremony gap 4) — the genesis import door.
-        | DirectoryOp::PutGenesisBundle { .. }
-        // v62.0.0 (ceremony gap 2) — the seat re-bind read.
-        | DirectoryOp::RebindHeldFor { .. }
-        // v62.0.0 (PX-fix1) — the edition-2 and fold store reads: they read
-        // held statements and fold records, and carry no signed object.
-        | DirectoryOp::Edition2StatementsAbout { .. }
-        | DirectoryOp::Edition2Voices { .. }
-        | DirectoryOp::Edition2RowsNaming { .. }
-        | DirectoryOp::Edition2Objects { .. }
-        | DirectoryOp::Edition2Statement { .. }
-        | DirectoryOp::Edition2StatementIdsSince { .. }
-        | DirectoryOp::FoldHeld { .. }
-        | DirectoryOp::FoldHeldPage { .. }
-        | DirectoryOp::FoldDependents { .. }
-        | DirectoryOp::FoldState { .. }
-        | DirectoryOp::FoldSlotRows { .. }
-        | DirectoryOp::FoldSlotHeld { .. }
-        | DirectoryOp::FoldAnyRefolding { .. }
-        // v62.0.0 (PX-fix1) — the node-local touch and its floor: unsigned,
-        // this node's own state; no signed object rides them.
-        | DirectoryOp::PutTouchClaimLocal { .. }
-        | DirectoryOp::FreshnessFloor { .. }
-        // v62.0.0 (PX-fix3) — a read of held tips; no signed object rides it.
-        | DirectoryOp::ListGroupTips { .. } => None,
-        // v62.0.0 (RL-fix1) — the replicated edition-2 door with a feed
-        // position, and the accord-rescan watermark read and ack.
-        | DirectoryOp::ApplyReplicatedStatementAtFeed { .. }
-        | DirectoryOp::AccordRescanNeeded { .. }
-        | DirectoryOp::AckAccordRescan { .. }
-        // v62.0.0 (RL-fix3) — the contact path: a local unsigned record, and
-        // two edition-2 doors that refuse an earlier-form object themselves.
-        | DirectoryOp::RecordDialHints { .. }
-        | DirectoryOp::DialHintsFor { .. }
-        | DirectoryOp::ListDialHints { .. }
-        | DirectoryOp::RemoveDialHints { .. }
-        | DirectoryOp::AdmitPreSealAnswer { .. }
-        | DirectoryOp::AdmitContactOwnerRows { .. }
-        // v62.0.0 (RL-fix2c) — a read of this store's serve standing.
-        | DirectoryOp::ServeStanding { .. } => None,
-        // TODO(json-cut): detection events are MESH (RULINGS "Planes"), but
-        // no edition-2 detection door exists yet and the Rust door
-        // (`derived::put_edge_detection_event`) is not wired to the
-        // switch; the capsule follows the Rust door rather than diverge.
-        DirectoryOp::PutEdgeDetectionEvent { .. } => None,
-        // v62.0.0 (F0-cp5) — signature checks, not doors: the earlier one is
-        // a retired arm that reads nothing, the composite one admits nothing.
-        DirectoryOp::VerifyHybridViaDirectory { .. }
-        | DirectoryOp::VerifyCompositeViaDirectory { .. } => None,
-        // v62.0.0 (PR-fix1) — the edition-2 peer verdict: a read.
-        DirectoryOp::PeerRooting { .. } => None,
-        // v62.0.0 (AU-fix2) — edition-2 reads: no earlier-form object.
-        DirectoryOp::AdmissionUnitRows { .. } | DirectoryOp::AdmissionUnitRunnable { .. } => None,
-        // v62.0.0 (K2-fix20) — an authoring read: carries no signed object.
-        DirectoryOp::MayPublishFederationRendezvous { .. } => None,
     }
 }
 
@@ -6376,49 +6063,7 @@ impl FederationDirectory for OpsDirectory {
             )),
         }
     }
-    /// v62.0.0 (PX-fix3) — the held tips, proxied: the roster fold composed
-    /// over this proxy reads them, and their `Unsupported` read as "not
-    /// forked" (a forked group's roster read as its head's).
-    async fn list_group_tips(
-        &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
-    ) -> Result<Vec<cohort::GroupTip>, Error> {
-        match self
-            .run_op(&DirectoryOp::ListGroupTips {
-                cohort,
-                group_key_id: group_key_id.to_owned(),
-            })
-            .await?
-        {
-            DirectoryOpResult::GroupTips(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
 
-    async fn list_group_versions(
-        &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
-    ) -> Result<Vec<cohort::GroupVersion>, Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::ListGroupVersions {
-                cohort,
-                group_key_id: group_key_id.to_string(),
-            })
-            .await?
-        {
-            DirectoryOpResult::GroupVersions(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
     async fn get_attestation(&self, attestation_id: &str) -> Result<Option<Attestation>, Error> {
         // v61.4.0 (CIRISPersist#1244 round 2, the rooting view).
         match self

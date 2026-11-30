@@ -169,34 +169,6 @@ pub fn basis_disposition(legal_basis: &str) -> Option<TakedownDisposition> {
         .map(|(_, d)| TakedownDisposition::WithholdThenDelete { window_days: *d })
 }
 
-/// When a recorded tombstone settles, by its header's `legal_basis`: a
-/// steward purge after `W` = 72 h, an immediate-removal takedown at once, a
-/// counter-notice takedown after its window. A basis outside both sets
-/// settles as a purge does (never earlier). `purge_finalize` hard-deletes
-/// only at or after this instant.
-#[must_use]
-pub fn settles_at(execution: &PurgeExecution) -> chrono::DateTime<chrono::Utc> {
-    let purge = execution.executed_at + chrono::Duration::seconds(sp::PURGE_SETTLE_DWELL_SECS);
-    if execution.legal_basis == STEWARD_PURGE_BASIS {
-        return purge;
-    }
-    // v58.0.0 (CIRISPersist#1094 item 2, CC 4.5.3) — an erasure's tombstone
-    // (the subject's `withdraws` is its authority) is destroyed on receipt:
-    // Art. 17 waits on no dwell.
-    if execution.legal_basis == super::subject_erasure::WITHDRAWS_AUTHORITY
-        || execution.legal_basis == super::steward_purge::WITHDRAWAL_DESCENT_BASIS
-    {
-        return execution.executed_at;
-    }
-    match basis_disposition(&execution.legal_basis) {
-        Some(TakedownDisposition::DestroyOnReceipt) => execution.executed_at,
-        Some(TakedownDisposition::WithholdThenDelete { window_days }) => {
-            execution.executed_at + chrono::Duration::days(window_days)
-        }
-        Some(TakedownDisposition::AgeGate) | None => purge,
-    }
-}
-
 /// A takedown notice as the doors take it: `envelope` is the signed
 /// `takedown_notice:{basis}:v1` ROW (an [`Attestation`](super::Attestation),
 /// serialized), v60.0.0 (CIRISPersist#803, CC 3.1.1). The door re-verifies
@@ -508,94 +480,6 @@ pub async fn takedown_terms(
     ))
 }
 
-/// The communities `content_sha256` is bound into ON THIS NODE: every held
-/// row that binds the content (its `evidence_refs` name the digest), at
-/// `community` scope, names its community. `None` when no binding row is
-/// held — whose content it is cannot be told here. Never read from a notice.
-///
-/// Codex r2 on #1065 — only LIVE bindings confer authority: a row expired at
-/// the read instant, or retired by a `withdraws` / `recants` (the bytes-plane
-/// fold, `blob_tombstone::retiring_composer`, with every entitlement
-/// re-derived now), names no subject and no community. A former subject or a
-/// former room's moderator never authorizes through a retired row. Each live
-/// row's subjects are its `subject_key_ids` AND its non-empty
-/// `attested_key_id` (the purge subject helper's reading), and its room is
-/// the cohort target of a `community` or `affiliations` row
-/// ([`envelope_cohort_target`](super::admission::envelope_cohort_target)).
-///
-/// v61.4.0 (CIRISPersist#1260; CC 4.5.3, CC 4.4.3.3.1; CC 4.5.5 as ruled at
-/// CIRISConstitution 7b86bee, "content is a community's where a live row
-/// places it at that community's scope, a `supersedes` that widens it
-/// included") — **a placement binds the content into the room it places it
-/// in.** A room's message or file
-/// reaches its room as a `supersedes` widening of the author's `self` row, and
-/// only the widening replicates: the `self` row binds no community, and a
-/// member's node holds the widening alone. So the binding rows are read with
-/// [`FederationDirectory::attestations_binding_content_with_placements`]: a
-/// live `supersedes` at `community` or `affiliations` scope binding the digest
-/// binds it into that cohort, under the same liveness rule as any other row (a
-/// `withdraws` of the widening takes the content out of the room). Its subjects
-/// are the original's: the widening door refuses one whose `subject_key_ids`
-/// or `attested_key_id` differ from its prior's
-/// ([`crossing::check_widening`](super::crossing::check_widening)). On a node
-/// that does not hold the prior, they are the author's signed claim, as any
-/// binding row's subjects are. The bytes
-/// plane is unchanged: it reads [`FederationDirectory::attestations_binding_content`].
-///
-/// # Errors
-///
-/// Directory reads.
-pub async fn content_binding(
-    directory: &dyn FederationDirectory,
-    content_sha256: &str,
-) -> Result<Option<ContentBinding>, Error> {
-    if !is_hex64(content_sha256) {
-        return Ok(None);
-    }
-    let rows = directory
-        .attestations_binding_content_with_placements(content_sha256)
-        .await?;
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    let mut out = ContentBinding::default();
-    let now = crate::host::clock::now();
-    for row in rows {
-        // v60.0.0 (CIRISPersist#803) — a takedown notice row is ABOUT the
-        // content, never a binding of it: its `evidence_refs` may name the
-        // digest, and a notice signer must not become a subject of the
-        // content it takes down.
-        if is_notice_row(&row) {
-            continue;
-        }
-        if row.expires_at.is_some_and(|e| e <= now)
-            || super::blob_tombstone::retiring_composer(directory, &row)
-                .await?
-                .is_some()
-        {
-            continue;
-        }
-        out.subjects.extend(row.subject_key_ids.iter().cloned());
-        if !row.attested_key_id.is_empty() {
-            out.subjects.insert(row.attested_key_id.clone());
-        }
-        if matches!(
-            row.cohort_scope.as_str(),
-            super::types::cohort_scope::COMMUNITY | super::types::cohort_scope::AFFILIATIONS
-        ) {
-            // Every cohort-target alias: a chat row names its room by
-            // `community_key_id`. Aliases that disagree never reach a held
-            // row through the doors; one that did binds no room, so it
-            // confers no moderator's authority.
-            if let Ok(Some(c)) = super::admission::envelope_cohort_target(&row.attestation_envelope)
-            {
-                out.communities.insert(c.to_owned());
-            }
-        }
-    }
-    Ok(Some(out))
-}
-
 /// What this node's held binding rows say about a content digest.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContentBinding {
@@ -622,22 +506,6 @@ fn notice_row_of_header(execution: &PurgeExecution) -> Option<(String, String)> 
     let row: super::Attestation = serde_json::from_value(env).ok()?;
     let shape = notice_row_shape(&row).ok()?;
     Some((row.attestation_id, shape.content_sha256))
-}
-
-/// v60.1.0 (CIRISPersist#1113) — is `row` a `reconsideration:{grounds}`
-/// RULING with `outcome: reversed` naming `notice_row_id`?
-#[must_use]
-pub fn is_reversal_of(row: &super::Attestation, notice_row_id: &str) -> bool {
-    row.attestation_type == super::types::attestation_type::SCORES
-        && super::admission::envelope_dimension(&row.attestation_envelope)
-            .is_some_and(|d| d.starts_with(super::admission::RECONSIDERATION_DIMENSION_PREFIX))
-        && row
-            .attestation_envelope
-            .get(super::admission::RECONSIDERATION_OUTCOME_MEMBER)
-            .and_then(serde_json::Value::as_str)
-            == Some(REVERSED_OUTCOME)
-        && super::precedence::references_attestation_id_from_envelope(&row.attestation_envelope)
-            == Some(notice_row_id)
 }
 
 /// What a takedown did.
@@ -783,9 +651,7 @@ async fn record(
         .await?;
     report.tombstoned = put.tombstones_inserted.first().copied().unwrap_or(false);
     // The header that is held (a re-run keeps the first execution's instant).
-    if let Some(e) = directory.purge_execution(&terms.notice_id).await? {
-        report.settles_at = Some(settles_at(&e));
-    }
+    if let Some(e) = directory.purge_execution(&terms.notice_id).await? {}
     // CC 4.5.3 step 4 — every fast-path takedown enters the audit trail for
     // downstream review (`hard_case:fast_path_takedown`, idempotent on the
     // notice).

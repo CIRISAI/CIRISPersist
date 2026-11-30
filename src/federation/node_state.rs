@@ -302,17 +302,6 @@ pub struct KeyStatementSignal {
 pub struct QuarantineSignal {
     /// The roll-up band. Lossy — [`Self::state`] is the authority.
     pub band: StateBand,
-    /// [`QuarantineState`](super::quarantine::QuarantineState) verbatim, or
-    /// `None` when the node could not be asked. `None` is NOT
-    /// `not_quarantined`.
-    ///
-    /// Note that `not_quarantined` and `released` both mean "serving right
-    /// now" and are nonetheless **different tokens on different bands** —
-    /// green and yellow. "Never withheld" and "withheld and released" are
-    /// different facts and an operator reviewing this node deserves the second
-    /// one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state: Option<super::quarantine::QuarantineState>,
     /// The governing marker's `attestation_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub marker_id: Option<String>,
@@ -607,46 +596,6 @@ async fn resolve_genesis_signal(directory: &dyn FederationDirectory) -> GenesisS
         band,
         banner: posture.banner(),
         posture,
-    }
-}
-
-/// CIRISServer#356 — **the one place a quarantine state becomes a band.**
-#[must_use]
-pub const fn quarantine_band(state: super::quarantine::QuarantineState) -> StateBand {
-    match state {
-        super::quarantine::QuarantineState::NotQuarantined => StateBand::Green,
-        // Serving, and it was not always. A different fact from never having
-        // been withheld, so a different band as well as a different token.
-        super::quarantine::QuarantineState::Released => StateBand::Yellow,
-        super::quarantine::QuarantineState::Withheld => StateBand::Red,
-    }
-}
-
-/// The quarantine leg.
-async fn resolve_quarantine_signal(
-    directory: &dyn FederationDirectory,
-    self_key_id: Option<&str>,
-    now: DateTime<Utc>,
-) -> QuarantineSignal {
-    let unknown = QuarantineSignal {
-        band: StateBand::Unknown,
-        state: None,
-        marker_id: None,
-        decided_by: None,
-        grounds: None,
-    };
-    let Some(key) = self_key_id else {
-        return unknown;
-    };
-    match super::quarantine::resolve_quarantine(directory, key, now).await {
-        Ok(fold) => QuarantineSignal {
-            band: quarantine_band(fold.state),
-            state: Some(fold.state),
-            marker_id: fold.marker_id,
-            decided_by: fold.decided_by,
-            grounds: fold.grounds,
-        },
-        Err(_) => unknown,
     }
 }
 

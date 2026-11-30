@@ -37,7 +37,7 @@ use ciris_verify_core::edition2::family::SelectContext;
 use ciris_verify_core::edition2::{identity_ref, is_identity_ref, Digest32};
 use sha2::Digest as _;
 
-use super::door::{admit_row, PLANE};
+use super::door::PLANE;
 use super::ingest::{attestation_of, held_keys_for_kid, STATEMENT_MEMBER};
 use super::liveness::{HeldKeys, HonouredRevocation, RevokerStanding, SelfOnly, ValidRecord};
 use crate::federation::types::attestation_tier;

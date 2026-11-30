@@ -412,13 +412,6 @@ pub struct DeleteSummary {
     /// referencing the agent's key. Always 0 unless
     /// `include_federation_key=true`.
     pub federation_revocations_deleted: u64,
-    /// v58.0.0 (CIRISPersist#1094 item 2, CC 4.5.3) — the row-backed
-    /// detections of the erased traces this door did NOT erase, each with its
-    /// reason (CC 4.4 `erasure_policy`'s refused-with-reason, GDPR Art.
-    /// 17(3)): today only `erasure_producer_key_not_held` — the host holds no
-    /// live record of the producer key, so its rule-1 `withdraws` cannot be
-    /// made. Empty when everything was erased.
-    pub detection_rows_refused: Vec<crate::federation::subject_erasure::ErasureRefusal>,
     /// Wall-clock when the delete transaction committed.
     pub deleted_at: chrono::DateTime<chrono::Utc>,
 }
@@ -454,11 +447,6 @@ pub struct ErasureSummary {
     /// hard-deleted under their producer's rule-1 `withdraws` (v58.0.0,
     /// CC 4.5.3), each leaving a tombstone that replicates.
     pub detection_events_tombstoned: u64,
-    /// v58.0.0 (CIRISPersist#1094 item 2, CC 4.5.3) — the row-backed
-    /// detections this erasure did NOT erase, each with its reason (CC 4.4
-    /// `erasure_policy`'s refused-with-reason, GDPR Art. 17(3)); see
-    /// [`DeleteSummary::detection_rows_refused`].
-    pub detection_rows_refused: Vec<crate::federation::subject_erasure::ErasureRefusal>,
     /// Wall-clock when the erasure transaction committed.
     pub erased_at: chrono::DateTime<chrono::Utc>,
 }

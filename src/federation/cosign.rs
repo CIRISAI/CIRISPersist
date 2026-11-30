@@ -375,15 +375,6 @@ pub struct CosignRowRead {
 //  Membership at the event's instant
 // ─────────────────────────────────────────────────────────────────────────
 
-fn not_member(group: &str, signer: &str) -> Error {
-    Error::RosterAuthorityUnauthorized {
-        group_key_id: group.to_owned(),
-        offered_authority_key_id: signer.to_owned(),
-        rule: COSIGN_SIGNER_NOT_MEMBER,
-        shortfall: None,
-    }
-}
-
 fn settled_refusal(quorum_key: &str, outcome: &str) -> Error {
     Error::InvalidArgument(format!(
         "{COSIGN_PENDING_SETTLED}: the hold {quorum_key} was settled `{outcome}` on this node — a \
@@ -533,22 +524,6 @@ where
 //  The executor
 // ─────────────────────────────────────────────────────────────────────────
 
-/// Did the proposer withdraw the pending row `quorum_key`?
-async fn withdrawn_by_proposer<D>(dir: &D, quorum_key: &str, proposer: &str) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let composers = dir
-        .list_composers_referencing_any(&[quorum_key.to_owned()], None, None)
-        .await?;
-    Ok(composers.iter().any(|w| {
-        w.attestation_type == attestation_type::WITHDRAWS
-            && w.attesting_key_id == proposer
-            && super::precedence::references_attestation_id_from_envelope(&w.attestation_envelope)
-                == Some(quorum_key)
-    }))
-}
-
 /// Does this node hold the act `event` names as its assembled row?
 async fn assembled_held<D>(dir: &D, event: &GroupSigned) -> Result<bool, Error>
 where
@@ -646,12 +621,6 @@ pub(crate) fn check_withdraws_target(target: &Attestation) -> Result<(), Error> 
         ));
     }
     Ok(())
-}
-
-/// Is `standing` a hold candidate (for a caller holding a raw verdict)?
-#[must_use]
-pub fn is_short(standing: &StandingVerdict) -> bool {
-    matches!(standing, StandingVerdict::ConsensusShort { .. })
 }
 
 // ─────────────────────────────────────────────────────────────────────────

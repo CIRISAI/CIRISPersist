@@ -31,7 +31,6 @@
 //!   re-derives from the receiving node's verified state; the proof carries
 //!   no authority of its own.
 
-use super::cohort::Cohort;
 use super::edition2::fold::{self, reason, Dep};
 use super::group_supersede_admit::HeadVerdict;
 use super::types::{GroupSupersedeProof, SignedCommunity, SignedFamily};
@@ -163,7 +162,6 @@ pub(crate) enum OccupiedRoute {
 
 /// The shape both group kinds share for the decision.
 struct Offer<'a> {
-    cohort: Cohort,
     kind: &'static str,
     group_key_id: &'a str,
     offered_hash: String,
@@ -210,14 +208,6 @@ pub(crate) enum OccupiedCommunity {
     /// A trust-root row (offered or held): applied by its CHAIN, version by
     /// version, through the shared supersede door.
     TrustRootChain,
-    /// An amendment this node's own state authorizes: applied as a supersede
-    /// under `cohort`, its history row carrying `authorization`.
-    Supersede {
-        /// The cohort the held record declares (#1034).
-        cohort: Cohort,
-        /// The history row's `change_authorization`.
-        authorization: serde_json::Value,
-    },
 }
 
 /// v52.0.0 (CIRISPersist#955, Q1) — a founding family admits only the members
@@ -408,23 +398,6 @@ pub(crate) fn check_family_entrenchment(
         )));
     }
     Ok(())
-}
-
-/// The group id a `supersede_group_row` snapshot (a signed wrapper) names —
-/// read before the backend consumes the snapshot, for the stale message and
-/// the re-index after commit. Empty for a snapshot that does not decode; the
-/// backend's own decode refuses that one.
-pub(crate) fn snapshot_group_key_id(cohort: Cohort, snapshot: &serde_json::Value) -> String {
-    let (record, key) = match cohort {
-        Cohort::Family => ("family", "family_key_id"),
-        _ => ("community", "community_key_id"),
-    };
-    snapshot
-        .get(record)
-        .and_then(|r| r.get(key))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_owned()
 }
 
 #[cfg(test)]

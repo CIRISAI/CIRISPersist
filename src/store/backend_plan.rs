@@ -25,7 +25,6 @@ use super::types::{DeleteSummary, ErasureSummary};
 use super::Error;
 use crate::federation::attestation_admit::{self, AttestationStore, HardCaseAttester};
 use crate::federation::hard_case::{self, HardCaseEvent, TraceErasureCounts};
-use crate::federation::subject_erasure::{self, ErasurePlan};
 use crate::fountain::{AggregationMetaV1, FountainManifestV1, FountainSymbolV1};
 
 /// Which erasure the door asked for.
@@ -56,8 +55,6 @@ pub(crate) struct PlannedTraceErasure {
     pub(crate) scope: TraceErasureScope,
     /// The node key the audit row is attested under.
     pub(crate) attester: HardCaseAttester,
-    /// The row-backed detections reached, read before the transaction.
-    pub(crate) plan: ErasurePlan,
     /// The door's one clock read.
     pub(crate) received_at: DateTime<Utc>,
 }
@@ -101,36 +98,6 @@ impl PlannedTraceErasure {
                 ..
             }
         )
-    }
-
-    /// v38.0.0 (#721) / v58.0.0 (#1094 item 2, CC 4.5.3) — **the audit row,
-    /// announced inside the transaction**: the subject-free
-    /// `hard_case:trace_erasure` event for what moved, or `None` when nothing
-    /// did (an idempotent re-run stays a clean no-op). The executor writes it
-    /// with the erased citations before it commits.
-    #[must_use]
-    pub(crate) fn audit_event(&self, erased: &ErasedTraces) -> Option<HardCaseEvent> {
-        let counts = TraceErasureCounts {
-            op: match self.scope {
-                TraceErasureScope::OneKey { .. } => hard_case::trace_erasure_op::ONE_KEY,
-                TraceErasureScope::Full => hard_case::trace_erasure_op::FULL,
-            },
-            trace_events: erased.trace_events,
-            trace_llm_calls: erased.trace_llm_calls,
-            detection_events_tombstoned: erased.detection_rows_erased,
-            detection_rows_erased: erased.detection_rows_erased,
-            detection_rows_refused: self.plan.refused.len() as u64,
-            federation_keys: erased.federation_keys,
-            federation_attestations: erased.federation_attestations,
-            federation_revocations: erased.federation_revocations,
-        };
-        let moved = counts.trace_events > 0
-            || counts.trace_llm_calls > 0
-            || counts.detection_events_tombstoned > 0
-            || counts.federation_keys > 0
-            || counts.federation_attestations > 0
-            || counts.federation_revocations > 0;
-        moved.then(|| hard_case::trace_erasure_event(&counts, self.received_at))
     }
 }
 

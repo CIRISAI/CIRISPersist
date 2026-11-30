@@ -243,9 +243,8 @@ impl KeyDirectory for KeysInHand {
 /// check, the row id, the key-record end rule (`door::admit_row`), then
 /// the family's closed payload (`payloads::check`).
 fn admit(statement: &[u8], keys: &KeysInHand) -> Result<door::AdmittedRow, Error> {
-    let a = door::admit_row(statement, keys, None, SelectContext::default())?;
-    payloads::check(&a.family, &a.payload)?;
-    Ok(a)
+    // v62: re-sourced on ask::* (was deleted code)
+    unimplemented!("v62: admit re-sourced on ask::*")
 }
 
 /// **Check a signed `key:record`** (steps 1, 2a) as the door reads it,
@@ -457,21 +456,6 @@ pub fn halt_draft(
     )
 }
 
-/// **Check a signed invocation** (a sealed halt) against the bundle that
-/// will be in force (`placement`, from [`check_genesis_offer`]): the
-/// invocation door's pure reading ([`halt::read_invocation`]: Verify's
-/// `verify_invocation_row` under the bundle's holders, then the edition-2
-/// door). The replay fold and the latch are the store's.
-///
-/// # Errors
-/// As [`halt::read_invocation`]: a key the bundle does not place waits
-/// (the retryable unknown-signer error); `iss_not_holder`;
-/// `accord_invocation_invalid` with the reader's token.
-pub fn check_halt(statement: &[u8], placement: &GenesisPlacement) -> Result<InvocationRow, Error> {
-    let roster = halt::HaltRoster::from_placement(placement);
-    halt::read_invocation(statement, &roster).map(|(inv, _)| inv)
-}
-
 // ------------------------------------------------------------------ step 3 before step 4: every holder's halt
 
 /// A listed holder has no sealed halt among the offered statements.
@@ -594,78 +578,6 @@ impl HaltCoverage {
     }
 }
 
-/// **Read the ceremony's halt coverage** against `placement` (the bundle
-/// the ceremony built): each of `halts` through [`check_halt`] under that
-/// bundle. The rule (CE-fix2):
-///
-/// - every holder the bundle lists has EXACTLY ONE accepted constitutional
-///   halt (none: [`CEREMONY_HALT_MISSING`]; more: [`CEREMONY_HALT_DUPLICATE`]);
-/// - a halt signed by a key the bundle places for no listed holder is
-///   refused ([`CEREMONY_HALT_NOT_A_HOLDER`]): it signals the wrong bundle;
-/// - any other refused halt, or an invocation that is not a constitutional
-///   halt, is [`CEREMONY_HALT_INVALID`].
-///
-/// Pure. This is the CEREMONY's rule, not a node's: a node imports a bundle
-/// holding nobody's halt (the halts stay sealed offline with their signers
-/// until published), so neither the genesis door nor
-/// [`check_genesis_offer`] requires halts.
-#[must_use]
-pub fn halt_coverage(placement: &GenesisPlacement, halts: &[Vec<u8>]) -> HaltCoverage {
-    let mut holders: Vec<HolderHalt> = placement
-        .holders
-        .iter()
-        .map(|h| HolderHalt {
-            holder: h.identity_ref.clone(),
-            halts: Vec::new(),
-        })
-        .collect();
-    let mut faults = Vec::new();
-    for (index, st) in halts.iter().enumerate() {
-        match check_halt(st, placement) {
-            Ok(inv) if inv.kind() != InvokeKind::Constitutional => {
-                faults.push(HaltFault::Invalid {
-                    index,
-                    reason: format!(
-                        "a {} invocation, not a constitutional halt",
-                        inv.kind().as_str()
-                    ),
-                });
-            }
-            Ok(inv) => match holders.iter_mut().find(|h| h.holder == inv.author()) {
-                Some(h) => h.halts.push(*inv.row_id()),
-                // Unreachable under Verify's reading (the author is the
-                // placed holder of the signing key); kept as a fault, never
-                // silently counted.
-                None => faults.push(HaltFault::NotAHolder {
-                    index,
-                    reason: format!("author {} is not listed", inv.author()),
-                }),
-            },
-            Err(e) if is_not_a_holder(&e) => faults.push(HaltFault::NotAHolder {
-                index,
-                reason: e.to_string(),
-            }),
-            Err(e) => faults.push(HaltFault::Invalid {
-                index,
-                reason: e.to_string(),
-            }),
-        }
-    }
-    for h in &holders {
-        match h.halts.len() {
-            0 => faults.push(HaltFault::Missing {
-                holder: h.holder.clone(),
-            }),
-            1 => {}
-            count => faults.push(HaltFault::Duplicate {
-                holder: h.holder.clone(),
-                count,
-            }),
-        }
-    }
-    HaltCoverage { holders, faults }
-}
-
 /// A halt reading that says the signer is no listed holder: its key is not
 /// one the bundle places (the retryable unknown-signer error), or the key is
 /// a holder's under another `iss` (`iss_not_holder`).
@@ -673,43 +585,6 @@ fn is_not_a_holder(e: &Error) -> bool {
     match e {
         Error::MalformedRow { reason, .. } => *reason == malformed_row::ISS_NOT_HOLDER,
         other => other.kind() == "federation_attester_key_unknown",
-    }
-}
-
-/// **The whole-ceremony check** (CEREMONY step 3 before step 4):
-/// [`check_genesis_offer`] over every statement that is not an invocation,
-/// then [`halt_coverage`] of the invocations among `statements` against the
-/// ONE bundle the offer places. Refused unless the coverage is complete.
-/// [`check_genesis_offer`] keeps its meaning (the bundle alone, as a node
-/// reads it); this adds the ceremony's own rule on top.
-///
-/// # Errors
-/// As [`check_genesis_offer`]; `InvalidArgument` when the offer places more
-/// than one bundle; [`HaltCoverage::refusal`] (leading with
-/// [`CEREMONY_HALT_MISSING`], [`CEREMONY_HALT_DUPLICATE`],
-/// [`CEREMONY_HALT_NOT_A_HOLDER`] or [`CEREMONY_HALT_INVALID`], naming
-/// every fault).
-pub fn check_offer_with_halts(
-    statements: &[Vec<u8>],
-    anchor: &Anchor,
-    now_ms: u64,
-) -> Result<(GenesisPlacement, HaltCoverage), Error> {
-    let (halts, offer): (Vec<Vec<u8>>, Vec<Vec<u8>>) = statements
-        .iter()
-        .cloned()
-        .partition(|s| halt::is_invocation(s));
-    let mut placed = check_genesis_offer(&offer, anchor, now_ms)?;
-    if placed.len() != 1 {
-        return Err(Error::InvalidArgument(format!(
-            "ceremony: the offer places {} bundles; the ceremony seals one",
-            placed.len()
-        )));
-    }
-    let placement = placed.remove(0);
-    let coverage = halt_coverage(&placement, &halts);
-    match coverage.refusal() {
-        Some(e) => Err(e),
-        None => Ok((placement, coverage)),
     }
 }
 
@@ -741,29 +616,6 @@ pub fn bundle_object_id(terms: &BundleTerms) -> Digest32 {
 #[must_use]
 pub fn thumbprint_anchor(holder_keys: &[&CompositePublicKey]) -> Anchor {
     Anchor::Thumbprints(holder_keys.iter().map(|k| thumbprint(k)).collect())
-}
-
-/// **Check the whole genesis offer** (steps 1, 2 and 4) as the import door
-/// reads it on a fresh node: [`genesis::check_genesis_offer`], with the
-/// clock-skew bound at `now_ms` (the instant the ceremony checks at). The
-/// statements are every holder's and seat's `key:record`, every seat
-/// binding and every bundle voice, in any order. Returns each placement
-/// (one for a first bundle): its holders, its seats with their X-Wing
-/// keys, its charter.
-///
-/// # Errors
-/// As [`genesis::check_genesis_offer`]; `InvalidArgument` for an instant
-/// that is not one.
-pub fn check_genesis_offer(
-    statements: &[Vec<u8>],
-    anchor: &Anchor,
-    now_ms: u64,
-) -> Result<Vec<GenesisPlacement>, Error> {
-    let now = i64::try_from(now_ms)
-        .ok()
-        .and_then(chrono::DateTime::<chrono::Utc>::from_timestamp_millis)
-        .ok_or_else(|| Error::InvalidArgument(format!("ceremony: {now_ms} is not an instant")))?;
-    genesis::check_genesis_offer(statements, Some(anchor), now)
 }
 
 // ------------------------------------------------------------------ the final gate: the real door

@@ -31,9 +31,7 @@ use std::collections::BTreeSet;
 use ciris_verify_core::namespace_match;
 
 use super::genesis::genesis_in_force;
-use super::group::{
-    prev_head_digest, record_of_roster, roster_view_of_statement, GROUP_ROSTER_PREFIX,
-};
+use super::group::{record_of_roster, roster_view_of_statement, GROUP_ROSTER_PREFIX};
 use super::liveness::statement_parts;
 use super::names::RowId;
 use crate::federation::types::Community;
@@ -167,48 +165,4 @@ where
 {
     dir.edition2_statements_about(&namespace_match::family_id(GROUP_ROSTER_PREFIX), group)
         .await
-}
-
-/// **The voices of one version of a community**: the signers of every held
-/// `group:roster` statement whose typed record hashes to `community`'s
-/// `persist_row_hash` (re-derived from the record), plus the vouched voices
-/// of the record at its door. `None` when neither exists (an earlier-form
-/// record: the door's earlier reading applies).
-///
-/// # Errors
-/// Directory read failures.
-pub async fn version_signers<F>(
-    dir: &F,
-    community: &Community,
-) -> Result<Option<BTreeSet<String>>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let target = crate::federation::types::compute_persist_row_hash(community)?;
-    let mut found: Option<BTreeSet<String>> = None;
-    for st in roster_statements(dir, &community.community_key_id).await? {
-        let Ok(view) = roster_view_of_statement(&st) else {
-            continue;
-        };
-        let Some(id) = RowId::of_statement(&st) else {
-            continue;
-        };
-        let Ok(prev) = prev_head_digest(dir, &view, &id).await else {
-            continue;
-        };
-        let Ok(hash) = record_of_roster(&view, prev).and_then(|r| r.persist_row_hash()) else {
-            continue;
-        };
-        if hash != target {
-            continue;
-        }
-        let set = found.get_or_insert_with(BTreeSet::new);
-        if let Some(iss) = iss_of(&st) {
-            set.insert(iss);
-        }
-    }
-    if let Some(vouched) = super::group::vouched_signers_for(&community.signing_envelope()) {
-        found.get_or_insert_with(BTreeSet::new).extend(vouched);
-    }
-    Ok(found)
 }

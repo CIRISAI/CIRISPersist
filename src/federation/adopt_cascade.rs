@@ -22,7 +22,7 @@
 //! the AAD beside the bytes has one call shape, and it is deliberately unused.
 
 use crate::federation::at_rest_cascade::AtRestEnvelope;
-use crate::federation::replication::hold::{would_hold, BlobProvenance, HoldContext};
+use crate::federation::replication::hold::{BlobProvenance, HoldContext};
 use crate::federation::types::cohort_scope::CryptoTier;
 use crate::federation::{BlobError, BlobStorage, EpochBinding, FederationDirectory, StorageFloor};
 

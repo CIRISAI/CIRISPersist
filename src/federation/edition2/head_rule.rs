@@ -720,51 +720,6 @@ pub struct HeadAsk<'a> {
     pub asserted_at_ms: u64,
 }
 
-/// **The roster version this node holds as `group`'s head**: the row id of
-/// the `group:roster` statement whose typed record is the one the group
-/// table holds (`federation_families` / `federation_communities`). `None`
-/// when the group is not held, or no held statement maps to its head (an
-/// earlier-form record). The production twin of the fixtures'
-/// `group_fixtures::held_head`.
-///
-/// # Errors
-/// Directory reads.
-pub async fn roster_head_row<F>(dir: &F, group: &str) -> Result<Option<RowId>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    use super::group::{prev_head_digest, record_of_roster, roster_view_of_statement};
-    let held = match dir.lookup_family(group).await? {
-        Some(f) => Some(f.persist_row_hash),
-        None => dir
-            .lookup_community(group)
-            .await?
-            .map(|c| c.persist_row_hash),
-    };
-    let Some(held) = held.filter(|h| !h.is_empty()) else {
-        return Ok(None);
-    };
-    let family = namespace_match::family_id(super::group::GROUP_ROSTER_PREFIX);
-    for st in dir.edition2_statements_about(&family, group).await? {
-        let Ok(view) = roster_view_of_statement(&st) else {
-            continue;
-        };
-        let Some(id) = RowId::of_statement(&st) else {
-            continue;
-        };
-        let Ok(prev) = prev_head_digest(dir, &view, &id).await else {
-            continue;
-        };
-        let Ok(hash) = record_of_roster(&view, prev).and_then(|r| r.persist_row_hash()) else {
-            continue;
-        };
-        if hash == held {
-            return Ok(Some(id));
-        }
-    }
-    Ok(None)
-}
-
 /// The signer of a statement (its CWT `iss`).
 fn statement_iss(statement: &[u8]) -> Option<String> {
     let (protected, _) = super::liveness::statement_parts(statement)?;
@@ -875,69 +830,6 @@ where
         .await?
         .into_iter()
         .find(|st| RowId::of_statement(st) == Some(*id)))
-}
-
-/// **The head an end names** (HEAD-3; CC 2.4.1.1, "A row that ends a
-/// standing carries `refs.head` beside its target ... That head is the newest
-/// its signer holds"), read from the TARGET it ends:
-///
-/// - a row of the trust family (a root's grant, an acceptance of it): the
-///   bundle in force;
-/// - any other `delegates_to` (a delegation, an owner binding, a seat's
-///   appointment): the target itself, the one row that is the whole record;
-/// - a row placed in a room or a family: that roster's version, as this node
-///   holds it;
-/// - anything else (a claim at self, a key record): none.
-///
-/// A payload that already names a head (the root's counted withdrawal names
-/// its bundle) is kept. `target_statement` is the target's statement, when
-/// the producer holds it.
-///
-/// # Errors
-/// Directory reads; `edition2_payload_invalid` for a malformed `refs`.
-pub async fn state_end_head<F>(
-    dir: &F,
-    target: &RowId,
-    target_statement: Option<&[u8]>,
-    payload: Value,
-) -> Result<Value, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    if names_a_head(&payload) {
-        return Ok(payload);
-    }
-    let held;
-    let st = match target_statement {
-        Some(st) => st,
-        None => {
-            held = held_statement(dir, target).await?;
-            match held.as_deref() {
-                Some(st) => st,
-                None => return Ok(payload),
-            }
-        }
-    };
-    let Some((protected, target_payload)) = super::liveness::statement_parts(st) else {
-        return Ok(payload);
-    };
-    let text_at = |label: i64| protected.get_int(label).and_then(Value::as_text);
-    let head = if text_at(-70002).is_some_and(super::typed::is_trust_family) {
-        super::genesis::bundle_head_in_force(dir).await?.map(RowId)
-    } else if text_at(-70001) == Some(attestation_type::DELEGATES_TO) {
-        Some(*target)
-    } else if Placement::of_payload(&target_payload).in_a_roster() {
-        match group_of(&target_payload) {
-            Some(g) => roster_head_row(dir, &g).await?,
-            None => None,
-        }
-    } else {
-        None
-    };
-    match head {
-        Some(h) => with_head(payload, &h),
-        None => Ok(payload),
-    }
 }
 
 /// Does the held roster version `from` descend from `to` (`to` is in its

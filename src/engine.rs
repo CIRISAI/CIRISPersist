@@ -2722,30 +2722,6 @@ impl Engine {
         Ok(report)
     }
 
-    /// v57.0.0 (CIRISPersist#988; CC 2.4.2, CLM-silo-projection-rebuildable)
-    /// — **the projection gate, live**: rebuild `projection` from the rows on
-    /// this node through the same writer, into a scratch table, and compare it
-    /// byte for byte with the live table. `Ok` carries both renderings; a
-    /// divergence is an `Error::Backend` naming the first row that differs.
-    /// Read-only (the scratch table goes with the transaction's rollback).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn check_silo_projection(
-        &self,
-        projection: crate::federation::silo_projection::SiloProjection,
-    ) -> Result<crate::federation::silo_projection::ProjectionRebuild, crate::federation::Error>
-    {
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(b) => {
-                crate::federation::silo_projection::check_projection_rebuild(&**b, projection).await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => {
-                crate::federation::silo_projection::check_projection_rebuild(&**b, projection).await
-            }
-        }
-    }
-
     /// "The payload follows the consent edge" (v21.2.0, CIRISPersist#509) —
     /// v39.0.0 — **enter the mesh**: flip a local-tier row to the federation
     /// tier over the SAME bytes (CC 5.3.2.4.2). Replaces `attestation_promote`,
@@ -2893,61 +2869,10 @@ impl Engine {
     pub async fn promote_consented_backlog(
         &self,
     ) -> Result<crate::federation::ConsentSweepReport, crate::federation::Error> {
-        let mut report = crate::federation::ConsentSweepReport::default();
-        let (active, prefixes) = self.load_active_egress_grants(&mut report).await?;
-        if active.is_empty() || prefixes.is_empty() {
-            return Ok(report);
-        }
-        let dir = self.federation_directory();
-
-        let mut cursor: Option<String> = None;
-        loop {
-            let page = dir
-                .list_local_tier_attestations(cursor.as_deref(), 512)
-                .await?;
-            if page.is_empty() {
-                break;
-            }
-            // Advance past this page regardless of per-row outcomes — a
-            // poisoned row must not wedge the walk.
-            cursor = page.last().map(|r| r.attestation_id.clone());
-            for row in &page {
-                let Some(placement) = resolve_row_placement(&active, &prefixes, row) else {
-                    note_if_grammar_stranded(&prefixes, row, &mut report);
-                    continue;
-                };
-                if self.sweep_enter(row, &placement, &mut report).await {
-                    self.sweep_widen(row, &placement, &mut report).await;
-                }
-            }
-        }
-
-        let mut cursor: Option<String> = None;
-        loop {
-            let page = dir.list_widening_candidates(cursor.as_deref(), 512).await?;
-            if page.is_empty() {
-                break;
-            }
-            cursor = page.last().map(|r| r.attestation_id.clone());
-            for row in &page {
-                let Some(placement) = resolve_row_placement(&active, &prefixes, row) else {
-                    note_if_grammar_stranded(&prefixes, row, &mut report);
-                    continue;
-                };
-                self.sweep_widen(row, &placement, &mut report).await;
-            }
-        }
-        if report.skipped_unmatched_dimension > 0 {
-            tracing::warn!(
-                count = report.skipped_unmatched_dimension,
-                examples = ?report.unmatched_dimension_examples,
-                "consent sweep: rows a live grant's prefix covers were NOT promoted or widened \
-                 because their dimension fails the CC 3.1.7 R3 grammar (typically stored before \
-                 v50.0.0 on a pre-rc5 shape; CIRISPersist#924). Re-emit them on the conformant \
-                 dimension."
-            );
-        }
-        Ok(report)
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "promote_consented_backlog",
+        })
     }
 
     /// Pass-1 step: enter the mesh. Returns whether the row is now in the mesh
@@ -3092,98 +3017,6 @@ impl Engine {
                 report.skipped += 1;
             }
         }
-    }
-
-    /// Load this node's LIVE egress consent grants → `(active, prefixes)`:
-    /// the fail-closed-parsed grants that survived the
-    /// direction=Egress / kinds∋Attestation / not-expired pre-filter, plus
-    /// the deduped union of their `attestation_prefixes`. The shared front
-    /// half of BOTH #530 consent-repair motions — extracted so
-    /// `promote_consented_backlog` and `repair_stranded_scope_backlog`
-    /// select the same "still counts" grant set.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn load_active_egress_grants(
-        &self,
-        report: &mut crate::federation::ConsentSweepReport,
-    ) -> Result<(Vec<ConsentActiveGrant>, Vec<String>), crate::federation::Error> {
-        use crate::federation::{consent_grammar, Error};
-
-        let self_key = self
-            .local_derived_key_id()
-            .await
-            .map_err(|e| Error::Backend(format!("load_active_egress_grants derive key_id: {e}")))?;
-
-        // v48.0.0 (CIRISPersist#905) — BY PRINCIPALS: since v44.6.0 the grants
-        // that cover a claimed machine are authored by its HUMAN and name it in
-        // `for_key_id`; a sweep that read only self-authored grants saw zero
-        // on every claimed node and never promoted an owned agent's rows.
-        let grants = {
-            let dir = self.federation_directory();
-            crate::federation::consent_by_humans::live_egress_grants_by_principals(&*dir, &self_key)
-                .await?
-        };
-
-        let now = crate::host::clock::now();
-        let mut active: Vec<ConsentActiveGrant> = Vec::new();
-        for grant in &grants {
-            let policy = match consent_grammar::parse_grant_payload(&grant.attestation_envelope) {
-                Ok(p) => p,
-                Err(reason) => {
-                    tracing::warn!(
-                        attestation_id = %grant.attestation_id,
-                        reason = %reason,
-                        "consent sweep: live grant failed the closed #510 grammar; \
-                         treating it as covering nothing (fail-closed)"
-                    );
-                    continue;
-                }
-            };
-            if policy.direction != consent_grammar::Direction::Egress {
-                continue;
-            }
-            // v44.8.0 (CIRISPersist#867 C2) — the principle is READ: a grant
-            // that does not authorize transmission covers nothing here, and
-            // the report says so by count, the log by id.
-            if !policy.principle.propagates() {
-                tracing::info!(
-                    attestation_id = %grant.attestation_id,
-                    principle = policy.principle.as_str(),
-                    "consent sweep: live egress grant declined — its principle does not \
-                     authorize propagation (only `share` / `publish` do)"
-                );
-                report.declined_by_principle += 1;
-                continue;
-            }
-            if !policy.kinds.iter().any(|k| k == "Attestation") {
-                continue;
-            }
-            if let Some(valid_until) = policy.valid_until {
-                if valid_until <= now {
-                    continue;
-                }
-            }
-            if let Some(expires_at) = grant.expires_at {
-                if expires_at <= now {
-                    continue;
-                }
-            }
-            let cohort_target =
-                crate::federation::admission::envelope_cohort_target(&grant.attestation_envelope)
-                    .ok()
-                    .flatten()
-                    .map(str::to_owned);
-            active.push(ConsentActiveGrant {
-                attestation_id: grant.attestation_id.clone(),
-                policy,
-                cohort_target,
-            });
-        }
-
-        let mut prefix_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-        for g in &active {
-            prefix_set.extend(g.policy.attestation_prefixes.iter().cloned());
-        }
-        Ok((active, prefix_set.into_iter().collect()))
     }
 
     /// v9.4.0 (CIRISPersist#253) — node-self emit over the engine's OWN
@@ -3331,25 +3164,6 @@ impl Engine {
         Err(crate::federation::Error::Unsupported {
             method: "owner_binding_draft",
         })
-    }
-
-    /// v62.0.0 (KR-fix11; CC 5.4.6, CC 3.1.3.2) — **is `node_key_id`'s owner
-    /// announced at federation scope?** What a host reads to confirm a serve
-    /// seat's owner binding landed where a seat needs it
-    /// ([`serve_seat_owner_announced`](crate::federation::admission::serve_seat_owner_announced)).
-    ///
-    /// # Errors
-    /// Directory reads.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn serve_seat_owner_announced(
-        &self,
-        node_key_id: &str,
-    ) -> Result<bool, crate::federation::Error> {
-        crate::federation::admission::serve_seat_owner_announced(
-            self.federation_directory().as_ref(),
-            node_key_id,
-        )
-        .await
     }
 
     /// v62.0.0 (KR-fix12; CC 3.2, CC 5.4.6) — **who owns `node_key_id`, by
@@ -3634,63 +3448,6 @@ impl Engine {
         }
     }
 
-    /// v25.1.0 (CIRISPersist#582) — run one **vocabulary tightening** over
-    /// this node's federation-tier attestations: retire every row carrying
-    /// `target`'s non-conformant value at `target.field_path` by emitting a
-    /// tightened replacement plus a `supersedes` composer naming the original.
-    ///
-    /// The old rows **stay** — signed, superseded, auditable. Nothing is
-    /// rewritten in place, because a signed row rewritten in place no longer
-    /// matches its own signature (CIRISPersist#541).
-    ///
-    /// This is the host-reachable entry point for the maintenance action; the
-    /// sweep itself lives in [`crate::maintenance::vocabulary`] and is
-    /// backend-generic. Emission goes through
-    /// [`Self::emit_attestation_self`] — the node's real signed-emit path —
-    /// so the sweep cannot certify a recipe no host actually runs.
-    ///
-    /// - `dry_run = true` examines and classifies but writes nothing.
-    /// - Only rows attested by THIS node's derived key are retired; anything
-    ///   else is skipped and reported
-    ///   ([`TighteningSkip::ForeignAttester`](crate::maintenance::TighteningSkip::ForeignAttester)).
-    /// - Idempotent: a second run over an already-tightened corpus writes
-    ///   nothing and says so
-    ///   ([`VocabularyTighteningReport::wrote_nothing`](crate::maintenance::VocabularyTighteningReport::wrote_nothing)).
-    ///
-    /// The first caller is CC 5.1's snake_case key-grant identifier —
-    /// [`VocabularyTightening::key_grant_algorithm_v2`](crate::maintenance::VocabularyTightening::key_grant_algorithm_v2)
-    /// — but the sweep hardcodes neither that field nor that value: the next
-    /// tightening is a call, not a new sweep.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn tighten_vocabulary(
-        &self,
-        target: &crate::maintenance::VocabularyTightening,
-        dry_run: bool,
-    ) -> Result<crate::maintenance::VocabularyTighteningReport, crate::maintenance::Error> {
-        let attester = self.local_derived_key_id().await.map_err(|e| {
-            crate::maintenance::Error::Backend(format!(
-                "tighten_vocabulary derive attester key_id: {e} — a tightening emits SIGNED \
-                 replacement rows, so it needs the node's own hybrid signer"
-            ))
-        })?;
-        let dir = self.federation_directory();
-        crate::maintenance::run_vocabulary_tightening(
-            &*dir,
-            &attester,
-            target,
-            dry_run,
-            |input| async move {
-                self.emit_attestation_self(input)
-                    .await
-                    // VD-step2b: this verb still answers the row id alone.
-                    .map(
-                        crate::federation::edition2::second_signer_voice::VoiceOutcome::into_row_id,
-                    )
-            },
-        )
-        .await
-    }
-
     /// v1.11.0 (CIRISPersist#89) — Rust-public ingest facade: run the
     /// FSD §3.3 pipeline (`schema → verify → scrub → decompose →
     /// backend insert`) over a raw wire body.
@@ -3762,44 +3519,6 @@ impl Engine {
             BackendDispatch::Postgres(arc) => arc.blob_provenance(sha256).await,
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(arc) => arc.blob_provenance(sha256).await,
-        }
-    }
-
-    /// #846 (`BLOB_REPLICATION.md` §4, §6.3, I46) — **the WILL decision as a
-    /// door of its own.** Given content this node MAY hold (Edge's
-    /// `admit_blob_store` decided that), would it hold it *now*? Writes
-    /// nothing, so Edge can ask before fetching whether the fetch is worth
-    /// making. The adopt doors and [`put_blob_signing`](Self::put_blob_signing)
-    /// call the same function; there are not two copies.
-    ///
-    /// `Ok(())` = hold. Refusals are typed and name the axis:
-    /// [`BlobError::NotPartyTo`](crate::federation::BlobError::NotPartyTo) —
-    /// persist never stores data this node is not party to, whatever its
-    /// serve standing; [`BlobError::DiskPressureProxyRefused`](crate::federation::BlobError::DiskPressureProxyRefused)
-    /// `{ operation: "accept" }` — at the stop tier, content held for others
-    /// is refused. A local or family author is always held. Serve standing
-    /// is not consulted here: it governs [`hold_breadth`](Self::hold_breadth),
-    /// never acceptance.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn would_hold(
-        &self,
-        provenance: &crate::federation::BlobProvenance,
-    ) -> Result<(), crate::federation::BlobError> {
-        let (our_key, fam) = self.local_or_family_parts().await?;
-        let ctx = crate::federation::HoldContext {
-            pressure: self.current_disk_pressure(),
-            is_local_or_family: local_or_family_predicate(our_key.clone(), fam),
-            our_key_id: &our_key,
-        };
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => {
-                crate::federation::would_hold(arc.as_ref(), &ctx, provenance).await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => {
-                crate::federation::would_hold(arc.as_ref(), &ctx, provenance).await
-            }
         }
     }
 
@@ -4199,58 +3918,6 @@ impl Engine {
         self.resolve_minter_sentinels_at_boot().await
     }
 
-    /// #848 §14 (V146) — the boot leg of [`emit_pending_key_grants`]
-    /// (Self::emit_pending_key_grants): best effort, logged, never an abort —
-    /// a node that cannot emit right now must still boot, and every write
-    /// door retries the dirty axis on its own path.
-    /// v61 (CC 2.6.2; the steward's strict ruling) — the open-time pass
-    /// over stored attestation rows whose signed instants are not
-    /// `.sssZ` ([`crate::federation::instant_form`]). Idempotent, logged,
-    /// never an abort: a node that cannot finish the pass still boots, and
-    /// the next open resumes it.
-    pub async fn settle_instant_forms(
-        &self,
-    ) -> Result<crate::federation::instant_form::InstantFormPass, crate::federation::Error> {
-        #[cfg(any(feature = "postgres", feature = "sqlite"))]
-        {
-            use crate::federation::instant_form::{run_pass, EngineStore};
-            let self_key_id = self.local_derived_key_id().await.map_err(|e| {
-                crate::federation::Error::Backend(format!("instant form pass: key id: {e}"))
-            })?;
-            let now = crate::host::clock::now();
-            match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(b) => {
-                    run_pass(
-                        &EngineStore {
-                            engine: self,
-                            backend: b.as_ref(),
-                        },
-                        &self_key_id,
-                        now,
-                    )
-                    .await
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(b) => {
-                    run_pass(
-                        &EngineStore {
-                            engine: self,
-                            backend: b.as_ref(),
-                        },
-                        &self_key_id,
-                        now,
-                    )
-                    .await
-                }
-            }
-        }
-        #[cfg(not(any(feature = "postgres", feature = "sqlite")))]
-        {
-            Ok(crate::federation::instant_form::InstantFormPass::default())
-        }
-    }
-
     /// v61 (CIRISPersist#1122) — the boot leg of
     /// [`transport_routes::sweep_agent_routes`](crate::federation::transport_routes::sweep_agent_routes):
     /// a route an agent key published before v61 is deleted. Logged, never an
@@ -4270,49 +3937,6 @@ impl Engine {
                     "agent-key route sweep could not run at open; the next open retries (#1122)"
                 ),
             }
-        }
-    }
-
-    /// v62.0.0 (HALT-235; CIRISVerify 23.5.0) — the accord halt's latch at
-    /// open: a stored halt is advanced to this process's fuse reading and
-    /// stored; a halt stored without a latch (an upgraded store) re-derives
-    /// it from the invocation it names at zero elapsed (never un-halted); a
-    /// halt whose fuse has run is cleared. Never boot-fatal.
-    async fn checkpoint_halt_latch_at_open(&self) {
-        #[cfg(any(feature = "postgres", feature = "sqlite"))]
-        {
-            let dir = self.federation_directory();
-            let accord = ciris_verify_core::accord_genesis::HUMANITY_ACCORD_FAMILY_KEY_ID;
-            if let Err(e) =
-                crate::federation::edition2::halt::checkpoint_fuse(dir.as_ref(), accord).await
-            {
-                tracing::warn!(
-                    error = %e,
-                    "the accord halt latch could not be checkpointed at open; the next accord \
-                     row's door does it"
-                );
-            }
-        }
-    }
-
-    async fn settle_instant_forms_at_boot(&self) {
-        match self.settle_instant_forms().await {
-            Ok(pass) if pass.violations == 0 => {}
-            Ok(pass) => tracing::info!(
-                scanned = pass.scanned,
-                violations = pass.violations,
-                healed = pass.healed,
-                already_healed = pass.already_healed,
-                heal_refused = pass.heal_refused,
-                own_left = pass.own_left,
-                kept_in_force = pass.kept_in_force,
-                set_aside = pass.set_aside,
-                "CC 2.6.2 instant-form pass at open"
-            ),
-            Err(e) => tracing::warn!(
-                error = %e,
-                "CC 2.6.2 instant-form pass could not run at open; the next open retries"
-            ),
         }
     }
 
@@ -4344,40 +3968,6 @@ impl Engine {
             }
         }
         Ok(())
-    }
-
-    /// v43.0.0 (§11.6) — transition a community DEK epoch's key state.
-    /// Routes through `set_key_state`, which enforces the DESTROY
-    /// precondition at the door; the backend's conditional UPDATE enforces
-    /// it again by statement.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    ///
-    /// #848 (§11) — key state is per `(community, minter, epoch)`, and the
-    /// only epochs with key state on this node are the ones THIS node
-    /// minted, so the minter is this node's derived key.
-    pub async fn community_dek_set_key_state(
-        &self,
-        community_key_id: &str,
-        epoch: u64,
-        state: crate::federation::DekKeyState,
-    ) -> Result<(), crate::federation::BlobError> {
-        self.ensure_minter_sentinels_resolved().await.map_err(|e| {
-            crate::federation::BlobError::Backend(format!("V145 minter sentinel (#848): {e}"))
-        })?;
-        use crate::federation::community_dek::orchestrate::set_key_state;
-        let minter = self.local_derived_key_id().await.map_err(|e| {
-            crate::federation::BlobError::Backend(format!("local derived key id: {e}"))
-        })?;
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => {
-                set_key_state(arc.as_ref(), community_key_id, &minter, epoch, state).await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => {
-                set_key_state(arc.as_ref(), community_key_id, &minter, epoch, state).await
-            }
-        }
     }
 
     /// v43.0.0 (§11.6) — **the retention policy the sweep enforces.**
@@ -4553,30 +4143,8 @@ impl Engine {
         crate::federation::community_dek::orchestrate::SeatOutcome,
         crate::federation::BlobError,
     > {
-        self.ensure_minter_sentinels_resolved().await.map_err(|e| {
-            crate::federation::BlobError::Backend(format!("V145 minter sentinel (#848): {e}"))
-        })?;
-        use crate::federation::community_dek::orchestrate::seat_community_member;
-        let minter = self.local_derived_key_id().await.map_err(|e| {
-            crate::federation::BlobError::Backend(format!("local derived key id: {e}"))
-        })?;
-        let now = crate::host::clock::now();
-        let seat = match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => {
-                seat_community_member(arc.as_ref(), community_key_id, &minter, member_key_id, now)
-                    .await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => {
-                seat_community_member(arc.as_ref(), community_key_id, &minter, member_key_id, now)
-                    .await
-            }
-        }?;
-        let emission = match (seat.emit, seat.epoch) {
-            _ => None,
-        };
-        Ok(crate::federation::community_dek::orchestrate::SeatOutcome { seat, emission })
+        // v62: re-sourced on ask::* (was deleted code)
+        unimplemented!("v62: seat_community_member re-sourced on ask::*")
     }
 
     /// v6.1.0 (CIRISPersist#161 Ask 2/4, CEG §11.7.1 / §10.1.4) — the
@@ -4934,50 +4502,6 @@ impl Engine {
     // generic door cannot: this node's derived key id (the ledger's actor)
     // and the bytes plane's retract-then-delete (`evict_blob`).
 
-    /// v54.1.0 (CIRISPersist#1046) — **dry run** a steward purge selection:
-    /// per-table counts, the selection digest the notice must name, the first
-    /// 20 record ids, the ledger TSV and the notice template. Writes nothing.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn purge_dry_run(
-        &self,
-        selection: &crate::federation::steward_purge::PurgeSelection,
-    ) -> Result<crate::federation::steward_purge::PurgeDryRun, crate::federation::Error> {
-        let directory = self.federation_directory();
-        crate::federation::steward_purge::purge_dry_run(directory.as_ref(), selection).await
-    }
-
-    /// v54.1.0 (CIRISPersist#1046) — **execute** a steward purge under a
-    /// cosigned `takedown_notice` (basis `steward_purge`): authorise, re-count,
-    /// re-digest, then tombstone every record in JCS order. Typed refusals:
-    /// `purge_unauthorised`, `purge_selection_count_mismatch`,
-    /// `purge_selection_digest_mismatch`, `purge_retraction_inadmissible`.
-    /// Deletes nothing (see [`Self::purge_finalize`]).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn purge_rows(
-        &self,
-        selection: &crate::federation::steward_purge::PurgeSelection,
-        notice: &crate::federation::steward_purge::StewardPurgeNotice,
-    ) -> Result<crate::federation::steward_purge::PurgeReport, crate::federation::Error> {
-        let node = self
-            .local_derived_key_id()
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("purge_rows signer: {e}")))?;
-        let directory = self.federation_directory();
-        crate::federation::steward_purge::purge_rows(directory.as_ref(), selection, notice, &node)
-            .await
-    }
-
-    /// v54.1.0 (CIRISPersist#1046) — a purge's state now (this node's clock):
-    /// executed, settled or finalized, with its tombstone counts.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn purge_status(
-        &self,
-        notice_id: &str,
-    ) -> Result<crate::federation::steward_purge::PurgeStatus, crate::federation::Error> {
-        let directory = self.federation_directory();
-        crate::federation::steward_purge::purge_status(directory.as_ref(), notice_id).await
-    }
-
     /// v54.1.0 (CIRISPersist#1046) — the executed purge's ledger as TSV, for
     /// `evidence/purges/<date>-<selection-digest>.tsv`.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -5189,20 +4713,6 @@ impl Engine {
         crate::federation::genesis::genesis_posture(dir.as_ref()).await
     }
 
-    /// v11.5.0 (CIRISPersist#306, CC 3.3.12 / CC 1.15.6) — the **I1 age
-    /// band** of `key_id`, resolved from its incoming age attestations
-    /// (witness `age_assurance:*` OUTRANKS self-declared `age_self_declared:*`;
-    /// a self-declared adult is ignored — the one-way ratchet). A key with no
-    /// usable age proof resolves to [`crate::federation::age::AgeBand::Unknown`]
-    /// (presumption of sovereignty). See [`crate::federation::age::age_band`].
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn age_band(
-        &self,
-        key_id: &str,
-    ) -> Result<crate::federation::age::AgeBand, crate::federation::Error> {
-        crate::federation::age::age_band(&*self.federation_directory(), key_id).await
-    }
-
     /// v53.0.0 (CIRISPersist#975, CC 2.4 ask 4) — what the closed row-type
     /// slot sees on this node: held rows of an unregistered `attestation_type`
     /// (by exact type, never deleted), and since process start the unregistered
@@ -5342,25 +4852,6 @@ impl Engine {
         })
     }
 
-    /// v46.3.0 (CIRISPersist#884, `FSD/SELF_COLLECTIVE_TRANSFER.md` §4) — the
-    /// send set of `key_id` for a record at `cohort_scope`: the consent peers
-    /// plus, for `self` / `family`, the NODES the key's principals own (and
-    /// the family members' nodes for `family`) — never occurrence keys. See
-    /// [`self_collective::send_set_for`](crate::federation::self_collective::send_set_for).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn send_set_for(
-        &self,
-        key_id: &str,
-        cohort_scope: &str,
-    ) -> Result<Vec<String>, crate::federation::Error> {
-        crate::federation::self_collective::send_set_for(
-            self.federation_directory().as_ref(),
-            key_id,
-            cohort_scope,
-        )
-        .await
-    }
-
     /// v44.6.0 (#857 §4) — see
     /// [`consent_by_humans::resolve_scoped_consent_by_principals`](crate::federation::consent_by_humans::resolve_scoped_consent_by_principals).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -5408,31 +4899,6 @@ impl Engine {
         max_depth: usize,
     ) -> Result<bool, crate::federation::Error> {
         crate::federation::admission::reachable_under_scope(
-            self.federation_directory().as_ref(),
-            issuer_key_id,
-            target_key_id,
-            scope,
-            max_depth,
-        )
-        .await
-    }
-
-    /// v10.0.0 (CIRISPersist#272) — the refusal-reason companion of
-    /// [`reachable_under_scope`](Self::reachable_under_scope): the same
-    /// scope-bearing `delegates_to` walk, returning a typed
-    /// [`ReachabilityVerdict`](crate::federation::ReachabilityVerdict) so
-    /// callers route a distinct forensic audit-trail entry per refusal
-    /// reason. See
-    /// [`admission::reachable_under_scope_with_reasons`](crate::federation::admission::reachable_under_scope_with_reasons).
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn reachable_under_scope_with_reasons(
-        &self,
-        issuer_key_id: &str,
-        target_key_id: &str,
-        scope: &str,
-        max_depth: usize,
-    ) -> Result<crate::federation::ReachabilityVerdict, crate::federation::Error> {
-        crate::federation::admission::reachable_under_scope_with_reasons(
             self.federation_directory().as_ref(),
             issuer_key_id,
             target_key_id,
@@ -6193,8 +5659,10 @@ impl Engine {
         key_id: &str,
         now: chrono::DateTime<chrono::Utc>,
     ) -> Result<crate::federation::QuarantineFold, crate::federation::Error> {
-        let directory = self.federation_directory();
-        crate::federation::quarantine::resolve_quarantine(directory.as_ref(), key_id, now).await
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported {
+            method: "resolve_quarantine",
+        })
     }
 
     /// v28.3.0 (CIRISPersist#570 ask 1) — admit and store one **mesh-config**
@@ -6393,39 +5861,6 @@ impl Engine {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => crate::retention::sqlite::storage_summary_sqlite(b).await,
         }
-    }
-
-    /// v38.7.0 (CIRISPersist#779) — **reap attestations whose producer-stated
-    /// expiry has passed.** Bounded batch, driven at the caller's cadence.
-    ///
-    /// The capability shipped in v38.4.0 on
-    /// [`FederationDirectory::reap_expired_attestations`] and this facade did
-    /// NOT, so a consumer holding an ordinary `Engine` could not call it
-    /// without feature-gated backend extraction. Downstream read that as "no
-    /// bounded prune for expired attestations exists" and documented an
-    /// attestation-heavy store as bounded only by disk — which is what an
-    /// unreachable capability IS, from outside.
-    ///
-    /// The omission has a precise shape worth recording: PR #769's review
-    /// asked for exactly this facade for the two OBSERVATION prunes, and it
-    /// was added for those two while the reaper sitting beside them was left
-    /// out. Fixing the instances a reviewer names, rather than the class the
-    /// reviewer described, is how a gap survives its own fix.
-    ///
-    /// Returns `(purged, refused)`. A refusal is expected traffic, not an
-    /// error — it means the purge door protected a row this sweep should not
-    /// have offered (a `withdraws`, a delegation, an exclusion-bearing row).
-    /// Both counts are returned so a sweep that is refusing everything cannot
-    /// read as "nothing to do".
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn reap_expired_attestations(
-        &self,
-        now: chrono::DateTime<chrono::Utc>,
-        max_rows: usize,
-    ) -> Result<(usize, usize), crate::federation::Error> {
-        let dir = self.federation_directory();
-        crate::federation::FederationDirectory::reap_expired_attestations(&*dir, now, max_rows)
-            .await
     }
 
     /// v38.4.0 (CIRISPersist#767 Ask 2, PR #769 review) — prune `announced_peers` rows not seen since `cutoff`, bounded.

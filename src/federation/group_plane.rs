@@ -1000,42 +1000,6 @@ fn unknown_group(group: &str) -> Error {
     )
 }
 
-/// v61 (CIRISPersist#991) — **the projection follows a retraction**: once a
-/// cosigned `withdraws` of a widening, removal or resignation row is stored,
-/// the roster event it retracts leaves its table (the fold then reads the
-/// roster as if the event had not happened). The row stays on the plane,
-/// withdrawn; the rebuild skips a withdrawn row the same way.
-///
-/// # Errors
-///
-/// The executor's.
-pub(crate) async fn after_withdraws<D>(dir: &D, row: &Attestation) -> Result<(), Error>
-where
-    D: GroupPlaneStore + ?Sized,
-{
-    if row.attestation_type != attestation_type::WITHDRAWS {
-        return Ok(());
-    }
-    let Some(target_id) =
-        super::precedence::references_attestation_id_from_envelope(&row.attestation_envelope)
-    else {
-        return Ok(());
-    };
-    // v61.3.0 (CIRISPersist#1252) — through an alias, the same act held here
-    // under another id.
-    let Some(target) = super::cosign::resolve_withdraws_target(dir, target_id).await? else {
-        return Ok(());
-    };
-    if GroupPlaneFamily::of_row(&target).is_none_or(|f| f == GroupPlaneFamily::Roster) {
-        return Ok(());
-    }
-    if let Some(signed) = group_signed_of_row(&target)? {
-        dir.drop_group_projection_row(signed.link(), &target.attestation_id)
-            .await?;
-    }
-    Ok(())
-}
-
 /// The projection gate for one group table (`check_projection_rebuild`'s
 /// group arm).
 ///

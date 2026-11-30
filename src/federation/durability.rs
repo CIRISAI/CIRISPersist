@@ -34,7 +34,6 @@
 
 use std::collections::BTreeSet;
 
-use super::replication_audience::{audience_nodes, Audience};
 use super::types::cohort_scope as cs;
 use super::{Error, FederationDirectory};
 
@@ -93,55 +92,6 @@ pub enum ContentAudience {
     Unresolvable,
 }
 
-/// **The audience of content stored at `cohort_scope`**, from the row's own
-/// provenance (`author_key_id`, and `group_key_id` — the family or community
-/// the row is bound to). One resolver
-/// ([`audience_nodes`](super::replication_audience::audience_nodes)); this
-/// only chooses its `target`:
-///
-/// - `self`: the author's principals (the human behind an occurrence or a
-///   node, [`principals_of`](super::self_collective::principals_of)) — the
-///   union of each principal's own nodes that `self` content reaches;
-/// - `family` / `community` / `affiliations`: the named group;
-/// - the commons: every peer.
-pub async fn content_audience<D>(
-    dir: &D,
-    cohort_scope: &str,
-    author_key_id: Option<&str>,
-    group_key_id: Option<&str>,
-) -> Result<ContentAudience, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let Some(scope) = cs::Scope::parse(cohort_scope) else {
-        return Ok(ContentAudience::Unresolvable);
-    };
-    let from = |a: Audience| match a {
-        Audience::Everyone => ContentAudience::Everyone,
-        Audience::Nodes(n) => ContentAudience::Nodes(n),
-    };
-    match scope.placement() {
-        cs::Placement::Commons => Ok(ContentAudience::Everyone),
-        cs::Placement::SelfCollective => {
-            let Some(author) = author_key_id.filter(|a| !a.is_empty()) else {
-                return Ok(ContentAudience::Unresolvable);
-            };
-            let mut out = BTreeSet::new();
-            for p in super::self_collective::principals_of(dir, author).await? {
-                match audience_nodes(dir, cohort_scope, Some(&p)).await? {
-                    Audience::Everyone => return Ok(ContentAudience::Everyone),
-                    Audience::Nodes(n) => out.extend(n),
-                }
-            }
-            Ok(ContentAudience::Nodes(out))
-        }
-        cs::Placement::Targeted(_) => match group_key_id.filter(|g| !g.is_empty()) {
-            Some(group) => Ok(from(audience_nodes(dir, cohort_scope, Some(group)).await?)),
-            None => Ok(ContentAudience::Unresolvable),
-        },
-    }
-}
-
 /// The deficit's audience, as far as it can be enumerated.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "nodes")]
@@ -180,43 +130,6 @@ pub struct DurabilityDeficit {
     /// operator sees whose content it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withheld: Option<String>,
-}
-
-/// v54.0.0 (Codex round 2 on PR #1050) — **the audience of a plaintext row
-/// over every room it was written into** (its V184 associations): the union
-/// of each room's [`content_audience`].
-///
-/// v54.0.0 (Codex round 3 on PR #1050) — each association is resolved with
-/// ITS OWN principal. A `self` room's principal is the group that write named
-/// (V177: the owner identity, for `self`), and the row's author only when the
-/// association names none. `author_key_id` is the FIRST content-addressed
-/// writer's, so resolving every association with it put a later owner's nodes
-/// in no audience: never a target, never missing. The storage floor refuses
-/// plaintext at `self` today (`StorageFloor::check_scope`), so no door writes
-/// such an association; this keeps the fold right for the shape the table
-/// can hold, rather than leaning on a refusal two layers away.
-pub(crate) async fn associations_audience<D>(
-    dir: &D,
-    associations: &[(String, Option<String>)],
-    author_key_id: Option<&str>,
-) -> Result<ContentAudience, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let mut audience: Option<ContentAudience> = None;
-    for (scope, group) in associations {
-        let group = group.as_deref().filter(|g| !g.is_empty());
-        let self_room =
-            cs::Scope::parse(scope).is_some_and(|s| s.placement() == cs::Placement::SelfCollective);
-        let principal = if self_room {
-            group.or(author_key_id)
-        } else {
-            author_key_id
-        };
-        let room = content_audience(dir, scope, principal, group).await?;
-        audience = Some(union_audience(audience, room));
-    }
-    Ok(audience.unwrap_or(ContentAudience::Unresolvable))
 }
 
 /// v54.0.0 (Codex round 2 on PR #1050) — two rooms' audiences as one: any
