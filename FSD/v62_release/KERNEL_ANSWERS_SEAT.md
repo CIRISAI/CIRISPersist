@@ -560,3 +560,25 @@ Limits the Constitution has persist name in the v62.0 notes:
 
 The door switch and the bulk delete of persist's folds are one step, on
 Kernel 0.5.2.
+
+## 27. Second correction to section 20: the minter is a device (2026-11-30)
+
+Relayed by Kernel as the Constitution's correction (not read direct):
+
+- The MINTER is a DEVICE: the minting occurrence's key (a room key in a
+  private room), not the person.
+- The epoch is per minter: one more than the count of that minter's own
+  mints in its past.
+- A writer seals only under ITS OWN mint, and that mint must have every held
+  removal in the past of every one of its rows; else the writer mints first.
+  A removal here includes a resignation and a device revoked from a member
+  who stays.
+- WITHDRAWN from section 20: the least-row-id pick between two keys of one
+  name (it cannot arise) and "a reader tries each".
+
+Persist's producer is unchanged: the caller supplies minter and epoch.
+
+Kernel 0.5.2, the kind of a concluded roster change: `seat::roster_change(
+seats, room, row)` gives Admission / Removal / Resignation / Both / Other,
+attributed to the row that completes the change. Persist's signal to the
+host reads the kind from it.
