@@ -450,3 +450,10 @@ party; "retracted" for every family; the route row in force; the kind and
 member of a concluded roster change; the next epoch and the removal-past
 test. 0.5.3: the accord rows beyond the halt. Owed with no release: the
 mapping and minted cases for room-key rows.
+
+Addition to section 22 (Kernel, same day): on a `key:record` the wire fact
+kid = `sub` picks the signer: the presenting statement is the one signed by
+the key the record is of, and the predecessor's statement is in
+`cosigned_by()`. This holds in the key lane and in the seat lane's view of
+the same row. On an `identity:occurrence` where one voice is the occurrence
+key itself the plain counted rule stands.
