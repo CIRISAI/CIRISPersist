@@ -527,6 +527,15 @@ where
     // Store: the statement as received, this node's first-held instant and
     // admission position (the store's), and the names it carries.
     let d = decode(statement)?;
+    // Verify 23.9.0: a key not yet proven of its `iss`, where nothing held
+    // disproves it, WAITS as `MissingKey::Proof` (23.8 answered
+    // `KidNotOfIss`). It is the same held reason for the host.
+    if waits.as_ref().is_some_and(|w| {
+        w.iter()
+            .any(|m| matches!(m, MissingKey::Proof { kid, .. } if *kid == d.kid))
+    }) {
+        not_of_iss = true;
+    }
     let not_of_iss = not_of_iss.then(|| KeyNotYetOfIss {
         iss: d.iss.clone(),
         key: identity_ref(&d.kid),

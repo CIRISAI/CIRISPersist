@@ -4,7 +4,7 @@
 `ciris-kernel` every question over more than one row. The earlier model's
 code is deleted. A v62 mesh is a fresh mesh; no v61 data is migrated.
 
-Pins: CIRISVerify `v23.8.2`, `ciris-kernel` `kernel-v0.5.6`.
+Pins: CIRISVerify `v23.9.0`, `ciris-kernel` `kernel-v0.5.6`.
 
 ## What a host calls now
 
@@ -90,9 +90,10 @@ door and no standing proposal.
   `trace_sealing_unsupported`.
 - `publish_bind` takes no `room_binding_xwing_pubkey`; a device add made
   with `ask::produce::occurrence` does.
-- One seat answer is known to differ from Kernel's expected answer (Kernel: persist does not count p1b's statement on a1c):
-  `ask::seats::person_keys` after a device's revocation can omit a later
-  device's key (`persons.keys_device_revoked`). It omits; it never adds.
+- One minted seat vector is known to be wrong (`persons.keys_device_revoked`:
+  its revocation carries no `revoked_after`, which the wire reads as
+  revoke-all). Persist's answer is right for the row as minted; the test
+  names it until Verify re-mints.
 - A file's bytes are cut only by a withdraw or recant signed by the key
   that signed the file row. A withdrawal the author signs from another of its
   devices, one by a party the file names, or a moderator's removal does NOT

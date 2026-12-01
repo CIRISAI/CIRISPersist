@@ -685,7 +685,13 @@ fn counted_word(
         // ADOPTING: "Under `founder_only` state `counted()` `founder`": a
         // family's body is read off the protocol in force in the row's past
         // (`seat::protocol_of`).
-        CommunityKind::Family => founder_only(law, done, row).then(|| "founder".to_owned()),
+        // Kernel (2026-11-30): the crate's `counted_body` is `member` for a
+        // family row that is not founder_only.
+        CommunityKind::Family => Some(if founder_only(law, done, row) {
+            "founder".to_owned()
+        } else {
+            "member".to_owned()
+        }),
         CommunityKind::Infrastructure => Some("founder".to_owned()),
         CommunityKind::Accord => Some("holder".to_owned()),
         CommunityKind::Affiliation => {

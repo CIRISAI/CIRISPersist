@@ -1660,6 +1660,10 @@ pub struct KeyRecord<'a> {
     pub evidence: Option<&'a serde_json::Value>,
     /// The room-key members, for a room key's record.
     pub room: Option<RoomKeyFacts<'a>>,
+    /// The identity the record is issued under, where it is not the key's own:
+    /// a person issuing a device key's record (the device add). `None` for a
+    /// self-issued record. A room key's `voice` takes precedence.
+    pub issuer: Option<&'a str>,
 }
 
 /// **A KEY RECORD**: `key:record` (row type `scores`), `sub` the key's identity
@@ -1687,7 +1691,12 @@ pub fn key_record(r: &KeyRecord<'_>) -> Result<Draft, Error> {
     use ciris_verify_core::edition2::{identity_ref, thumbprint};
     let kid = thumbprint(r.key);
     let own = identity_ref(&kid);
-    let iss = r.room.and_then(|f| f.voice).unwrap_or(&own).to_owned();
+    let iss = r
+        .room
+        .and_then(|f| f.voice)
+        .or(r.issuer)
+        .unwrap_or(&own)
+        .to_owned();
     let mut payload = key_record_payload(
         r.key,
         r.identity_types,

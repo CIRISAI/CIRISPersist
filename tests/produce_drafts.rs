@@ -218,8 +218,9 @@ async fn person(seed: u8) -> Person {
         .expect("engine");
     let (kid, iss) = signer_identity(&signer).await.expect("identity");
     let key = composite_public_key(&signer).await.expect("key");
-    // The person's own key record: a `user`, asserted before every row below.
-    let rec: Draft = key_record_draft(&key, &["user"], 500, None, None).expect("record draft");
+    // The person's own key record: a `user`, asserted at 0, before every row
+    // below (Verify 23.9.0 checks that a record covers each statement's instant).
+    let rec: Draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
     let record = engine.sign_draft(&rec).await.expect("sign record");
     Person {
         engine,
@@ -1565,6 +1566,7 @@ async fn key_records_equal_what_the_old_producer_stores_and_read_valid() {
             valid_until_ms: None,
             evidence: None,
             room: None,
+            issuer: None,
         })
         .unwrap();
         let (old_protected, old_payload) = raw_parts(old);
@@ -1601,6 +1603,7 @@ async fn a_room_key_record_has_the_shape_of_the_vector_and_the_voice_form_is_wha
             seat_commitment: &commit,
             voice: None,
         }),
+        issuer: None,
     })
     .unwrap();
     let st = sign(&a, &first).await;
@@ -1626,10 +1629,12 @@ async fn a_room_key_record_has_the_shape_of_the_vector_and_the_voice_form_is_wha
         asserted_at_ms: 600,
         valid_until_ms: None,
         evidence: None,
+        issuer: None,
     })
     .is_err());
     // A FURTHER room key: iss = the voice. Verify answers per the add order
-    // of section 25 (the key is not yet of the voice); printed and asserted.
+    // of section 25: the key is not yet of the voice, so it waits for the
+    // proof (`MissingKey::Proof`, Verify 23.9.0); printed and asserted.
     let further = key_record(&KeyRecord {
         key: &b.key,
         identity_types: &["user"],
@@ -1642,6 +1647,7 @@ async fn a_room_key_record_has_the_shape_of_the_vector_and_the_voice_form_is_wha
             seat_commitment: &commit,
             voice: Some(&a.pen.iss),
         }),
+        issuer: None,
     })
     .unwrap();
     let fst = sign(&b, &further).await;
@@ -1654,9 +1660,10 @@ async fn a_room_key_record_has_the_shape_of_the_vector_and_the_voice_form_is_wha
     assert!(
         matches!(
             got,
-            FamilyVerdict::Invalid(ciris_verify_core::edition2::Invalid::KidNotOfIss)
+            FamilyVerdict::Waiting(ref w)
+                if w.iter().any(|m| matches!(m, ciris_verify_core::edition2::MissingKey::Proof { .. }))
         ),
-        "{got:?}"
+        "Verify 23.9.0: a key not yet proven of its iss waits for the proof: {got:?}"
     );
 }
 

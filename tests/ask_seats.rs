@@ -241,12 +241,16 @@ const NOT_ANSWERED: [(&str, &str); 7] = [
     ("persons.nodes_two_owners", "nodes_of / Seats::owner, as above"),
 ];
 
-/// Questions whose answer differs from the crate's expected answer, open for
-/// v62.1, each as the exact failure line. The oracle asserts the differing
-/// set equals this list: a new difference fails, and so does a fixed one
-/// (remove it here).
+/// Questions whose minted vector is known to be wrong, each as the exact
+/// failure line. The oracle asserts the differing set equals this list: a
+/// new difference fails, and so does a fixed one (remove it here).
 const OPEN_DISAGREEMENTS: [&str; 1] = [
-    // seat::person_keys omits p1c after p1b's device is revoked; it adds no key.
+    // A VECTOR DEFECT (Kernel, 2026-11-30): Verify minted `brv` as a
+    // `key:revocation` with no `revoked_after`, which on the wire is
+    // revoke-all (WIRE_MAP) and voids p1b's statement on a1c; the abstract
+    // case ends p1b by its past alone. For the wire row, [p1] is right.
+    // Re-minted with `revoked_after` = brv's own instant the answer is
+    // [p1, p1c]; drop this line when Verify re-mints.
     r#"persons.keys_device_revoked: "seat::person_keys" {"key":"p1"}: expected ["p1","p1c"], got ["p1"]"#,
 ];
 

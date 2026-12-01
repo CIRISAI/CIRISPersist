@@ -614,6 +614,24 @@ where
         return Ok(true);
     }
     let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), peer).await?;
+    // A private room's wrap set holds ROOM keys. A room key maps to its
+    // voice, never to the person behind it (CC 3.1.3.2: that binding is not
+    // a row). So a node receives a room's rows only if it holds one of the
+    // room keys (handled above) or is owned IN-ROOM by one: a concluded owner
+    // binding of this node authored by a key in the audience. Stand-in until
+    // the crate's `audience::receives` (Kernel 0.6).
+    for id in &ids {
+        if let Loaded::Row(r) = rows::load_row(dir, id).await? {
+            let in_room = r.payload.as_ref().is_some_and(|p| {
+                p.get_text("community_id").is_some() || p.get_text("family_id").is_some()
+            });
+            let by = r.author.as_deref().unwrap_or(r.signer.as_str());
+            if in_room && audience.contains(by) && crate::ask::seats::row_concluded(dir, id).await?
+            {
+                return Ok(true);
+            }
+        }
+    }
     let reading = crate::ask::seats::owner_reading(dir, peer, &ids).await?;
     let Some(owner) = reading.owner else {
         return Ok(false);
@@ -639,5 +657,8 @@ where
         return Ok(true);
     }
     let keys = crate::ask::seats::person_keys(dir, &person).await?;
-    Ok(keys.iter().any(|k| audience.contains(k)))
+    if keys.iter().any(|k| audience.contains(k)) {
+        return Ok(true);
+    }
+    Ok(false)
 }
