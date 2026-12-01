@@ -6165,6 +6165,194 @@ impl Engine {
         directory.list_canonical_withdrawals().await
     }
 
+    /// v62.0.3 — **this node's root reader**: its acknowledgements of genesis
+    /// bundles (the attached head of each `trust:accepts:v1` edge this
+    /// engine's composite key authored), anchored at the baked genesis
+    /// ([`crate::ask::accord_root::node_reader`]). `None` where it authored
+    /// none, or holds no composite key to author one: it reads at the anchor.
+    ///
+    /// # Errors
+    /// The root lane's read.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn node_root_reader(
+        &self,
+    ) -> Result<Option<crate::ask::root::ReaderAcks>, crate::ask::root::RootError> {
+        let Ok(pen) = self.own_pen("node_root_reader").await else {
+            return Ok(None);
+        };
+        crate::ask::accord_root::node_reader(self.federation_directory().as_ref(), &pen.iss).await
+    }
+
+    /// v62.0.3 — **the accord holders in force** for this node's reader, as the
+    /// kernel's root lane answers them, each with Verify's placement (its
+    /// identity-ref and composite key). Replaces the deleted
+    /// `genesis::effective_accord_holder_records()` (the baked roster): the
+    /// host's "is this key a holder" check reads this.
+    ///
+    /// # Errors
+    /// The root lane's read ([`crate::ask::root::RootError`]).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn accord_holders(
+        &self,
+    ) -> Result<Vec<crate::federation::edition2::genesis::PlacedHolder>, crate::ask::root::RootError>
+    {
+        let reader = self.node_root_reader().await?;
+        crate::ask::accord_root::holders_in_force(
+            self.federation_directory().as_ref(),
+            reader.as_ref(),
+        )
+        .await
+    }
+
+    /// v62.0.3 — **verify an accord holder's signature over exact bytes**: the
+    /// kernel says `identity_ref` is a holder in force for this node, and ONE
+    /// composite (ML-DSA-65-Ed25519) signature verifies under the holder's
+    /// live edition-2 key now
+    /// ([`crate::ask::accord_root::verify_holder_signature`]). The host's
+    /// self-verify after `accord sign-bytes`. Replaces the earlier
+    /// `verify_bound_hybrid` two-half check, which the composite rule retires.
+    ///
+    /// # Errors
+    /// [`crate::ask::accord_root::HolderSignatureError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn verify_accord_holder_signature(
+        &self,
+        message: &[u8],
+        identity_ref: &str,
+        composite_sig: &[u8],
+    ) -> Result<
+        crate::federation::edition2::composite_verify::LiveSigner,
+        crate::ask::accord_root::HolderSignatureError,
+    > {
+        let reader = self.node_root_reader().await?;
+        crate::ask::accord_root::verify_holder_signature(
+            self.federation_directory().as_ref(),
+            message,
+            identity_ref,
+            composite_sig,
+            crate::federation::edition2::composite_verify::now_ms(),
+            reader.as_ref(),
+        )
+        .await
+    }
+
+    /// v62.0.3 (restored #377 onto v62) — **withdraw the canonical seat
+    /// `key_id`**: the holders' later genesis bundle that drops the seat
+    /// (`bundle_statements`: its voices and the rows it names, as
+    /// [`Self::put_genesis_bundle`] takes them). The bundle is imported, this
+    /// node acknowledges it (its own `trust:accepts:v1` edge naming the
+    /// bundle), and the kernel's root lane is asked whether the bundle is a
+    /// head in force and `key_id` no seat in force
+    /// ([`crate::ask::accord_root::seat_change`]). The authority is the
+    /// bundle's count (the crate's), never a caller's proposal digest: the
+    /// V095 tombstone and the separate-pair tally are retired (CC rc21 4.2.1).
+    ///
+    /// # Errors
+    /// [`crate::federation::Error::CanonicalWithdrawalAuthorityInvalid`]
+    /// leading with the token (`canonical_bundle_not_placed`,
+    /// `canonical_bundle_seats_it`, `canonical_bundle_not_in_force`,
+    /// `canonical_still_seated`, `canonical_never_seated`, or the root lane's);
+    /// the import door's and the acknowledgement's refusals.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn withdraw_canonical_role(
+        &self,
+        key_id: &str,
+        bundle_statements: &[Vec<u8>],
+    ) -> Result<crate::ask::accord_root::SeatChange, crate::federation::Error> {
+        self.canonical_seat_change(key_id, None, bundle_statements)
+            .await
+    }
+
+    /// v62.0.3 (restored #377 onto v62) — **supersede the canonical seat
+    /// `old_key_id` by `new_key_id`**: as [`Self::withdraw_canonical_role`],
+    /// and the bundle must seat `new_key_id` (its key record and binding are
+    /// rows the bundle names, so they arrive in `bundle_statements`; the
+    /// earlier `SignedKeyRecord` argument is retired with the earlier form).
+    ///
+    /// # Errors
+    /// As [`Self::withdraw_canonical_role`], and
+    /// `canonical_successor_not_seated`.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn supersede_canonical(
+        &self,
+        old_key_id: &str,
+        new_key_id: &str,
+        bundle_statements: &[Vec<u8>],
+    ) -> Result<crate::ask::accord_root::SeatChange, crate::federation::Error> {
+        self.canonical_seat_change(old_key_id, Some(new_key_id), bundle_statements)
+            .await
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn canonical_seat_change(
+        &self,
+        key_id: &str,
+        successor: Option<&str>,
+        bundle_statements: &[Vec<u8>],
+    ) -> Result<crate::ask::accord_root::SeatChange, crate::federation::Error> {
+        use crate::federation::edition2::names::RowId;
+        let refused =
+            |reason: String| crate::federation::Error::CanonicalWithdrawalAuthorityInvalid {
+                key_id: key_id.to_owned(),
+                reason,
+            };
+        // 1. import: exactly one bundle placed (Verify read it Valid).
+        let adm = self.put_genesis_bundle(bundle_statements, None).await?;
+        let [placed] = adm.placed.as_slice() else {
+            return Err(refused(format!(
+                "canonical_bundle_not_placed: {} bundle(s) placed, {} not placed ({:?})",
+                adm.placed.len(),
+                adm.not_placed.len(),
+                adm.not_placed
+            )));
+        };
+        // 2. the bundle's own seats (one statement's content, Verify's
+        //    placement): refuse before acknowledging a bundle that does not
+        //    make the change asked for.
+        if placed.seats.iter().any(|s| s.identity_ref == key_id) {
+            return Err(refused(format!(
+                "canonical_bundle_seats_it: bundle {} seats {key_id}",
+                hex::encode(placed.object_id)
+            )));
+        }
+        if let Some(s) = successor {
+            if !placed.seats.iter().any(|p| p.identity_ref == s) {
+                return Err(refused(format!(
+                    "canonical_successor_not_seated: bundle {} does not seat {s}",
+                    hex::encode(placed.object_id)
+                )));
+            }
+        }
+        // 3. this node acknowledges THAT bundle.
+        let pen = self.own_pen("canonical_seat_change").await?;
+        let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+        let draft = crate::ask::produce::accept_root(
+            &pen,
+            &placed.family_key_id,
+            Some(&placed.object_id),
+            &[],
+            at_ms,
+        )?;
+        let statement = self.sign_draft(&draft).await.map_err(|e| {
+            crate::federation::Error::Backend(format!("canonical_seat_change: {e}"))
+        })?;
+        self.put_and_status(&statement).await?;
+        // 4. ask the kernel, for this node's reader.
+        let dir = self.federation_directory();
+        let reader = crate::ask::accord_root::node_reader(dir.as_ref(), &pen.iss)
+            .await
+            .map_err(|e| refused(e.to_string()))?;
+        crate::ask::accord_root::seat_change(
+            dir.as_ref(),
+            key_id,
+            successor,
+            &RowId(placed.object_id),
+            reader.as_ref(),
+        )
+        .await
+        .map_err(|e| refused(e.to_string()))
+    }
+
     // ── v31.1.0 (CIRISPersist#655 / CIRISPersist#662) — the exclusion
     //    planes' carriage, host-reachable.
     //
