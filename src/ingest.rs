@@ -2415,6 +2415,76 @@ pub fn prepare_trace_row(
     Ok((blob, payload))
 }
 
+/// v62.0.2 — what [`keep_trace_local`] stored.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeptLocal {
+    /// `trace_events` rows newly stored (a replay stores none).
+    pub events: usize,
+    /// `trace_llm_calls` rows newly stored.
+    pub llm_calls: usize,
+}
+
+/// v62.0.2 (Eric's ruling: "scrub only should happen for traces re-stamped
+/// to federation level for sharing") — refusal: [`keep_trace_local`] takes a
+/// trace at `federation` cohort scope only. A `self` / `family` /
+/// `community` trace names a target this door does not resolve.
+pub const TRACE_LOCAL_SCOPE_UNSUPPORTED: &str = "trace_local_scope_unsupported";
+
+/// v62.0.2 — **keep this node's own trace, as the agent emitted it.** The
+/// trace's `trace_events` and `trace_llm_calls` rows are stored with its
+/// text unchanged: no scrub, no named-entity requirement at any trace level,
+/// no `trace:complete:v1` row. Without a row it never crosses to a peer
+/// (a statement-less trace is local-only, [`refuse_unsigned_trace_crossing`]).
+/// Sharing is a separate step: [`seal_trace_row`] scrubs at the trace's
+/// level and signs the federation copy, which the batch door admits.
+///
+/// The format gate runs as on every door
+/// ([`crate::schema::trace_format::check_trace_format`]). The rows are
+/// stored `signature_verified = false`: persist verified no signature, the
+/// host vouches for its own agent. Idempotent: the rows' dedup key makes a
+/// replay store nothing.
+///
+/// # Errors
+/// [`IngestError::Schema`] for a trace that does not parse, decompose or meet
+/// its declared format; [`TRACE_LOCAL_SCOPE_UNSUPPORTED`] for a cohort scope
+/// other than `federation`; [`IngestError::Store`] for the backend's.
+pub async fn keep_trace_local<B: Backend>(
+    backend: &B,
+    trace: &serde_json::Value,
+) -> Result<KeptLocal, IngestError> {
+    let parsed: CompleteTrace =
+        serde_json::from_value(trace.clone()).map_err(|e| IngestError::Schema(e.into()))?;
+    crate::schema::trace_format::check_trace_format(&parsed)?;
+    if parsed.cohort_scope != crate::federation::types::cohort_scope::FEDERATION {
+        return Err(trace_statement_refused(
+            TRACE_LOCAL_SCOPE_UNSUPPORTED,
+            format!(
+                "trace_id={}: a {:?} trace is not kept by the local door",
+                parsed.trace_id, parsed.cohort_scope
+            ),
+        ));
+    }
+    let mut d = crate::store::decompose(&parsed).map_err(|e| match e {
+        crate::store::Error::Schema(s) => IngestError::Schema(s),
+        other => IngestError::Store(other),
+    })?;
+    for row in &mut d.events {
+        row.signature_verified = false;
+    }
+    let report = backend
+        .insert_trace_events_batch(&d.events)
+        .await
+        .map_err(IngestError::Store)?;
+    let llm_calls = backend
+        .insert_trace_llm_calls_batch(&d.llm_calls)
+        .await
+        .map_err(IngestError::Store)?;
+    Ok(KeptLocal {
+        events: report.inserted,
+        llm_calls,
+    })
+}
+
 /// v62.0.0 (wave P7) — **persist's trace producer**: scrub `trace` at
 /// `level` with persist's own scrubber, then seal the SCRUBBED bytes as the
 /// trace's `trace:complete:v1` row, signed once by `signer`'s composite key

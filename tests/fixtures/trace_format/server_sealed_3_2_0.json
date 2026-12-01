@@ -1,0 +1,157 @@
+{
+ "agent_id_hash": "d2dbf0d6fe3d174b",
+ "completed_at": "2026-12-01T16:01:00.867192+00:00",
+ "components": [
+  {
+   "agent_id_hash": "d2dbf0d6fe3d174b",
+   "component_type": "observation",
+   "data": {
+    "attempt_index": 0,
+    "identity_profile_sha256": "[IDENTIFIER]",
+    "identity_profile_status": "verified",
+    "round_number": 1,
+    "run_kind": "mock",
+    "runtime_instance_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "thought_depth": 0,
+    "thought_type": "standard"
+   },
+   "event_type": "THOUGHT_START",
+   "timestamp": "2026-12-01T16:00:59.867192+00:00"
+  },
+  {
+   "agent_id_hash": "d2dbf0d6fe3d174b",
+   "component_type": "rationale",
+   "data": {
+    "attempt_index": 0,
+    "is_recursive": false,
+    "run_kind": "mock",
+    "selected_action": "tool",
+    "selected_action_sha256": "8fcf2239571255fe71c708f4fa02e89df2c00ecb629fdbaff27c7e2372114a9b",
+    "selection_confidence": 0.9
+   },
+   "event_type": "ASPDMA_RESULT",
+   "timestamp": "2026-12-01T16:01:00.067192+00:00"
+  },
+  {
+   "agent_id_hash": "d2dbf0d6fe3d174b",
+   "component_type": "verb_second_pass",
+   "data": {
+    "attempt_index": 0,
+    "final_action": "tool",
+    "final_action_sha256": "605c46bc6390b55c6ce2055bfffe8883c301c036e15435db591c3ad7f02f4281",
+    "original_action": "tool",
+    "run_kind": "mock",
+    "verb": "tool"
+   },
+   "event_type": "VERB_SECOND_PASS_RESULT",
+   "timestamp": "2026-12-01T16:01:00.267192+00:00"
+  },
+  {
+   "agent_id_hash": "d2dbf0d6fe3d174b",
+   "component_type": "llm_call",
+   "data": {
+    "attempt_count": 1,
+    "attempt_index": 0,
+    "context_manifest": {
+     "segments": [
+      {
+       "authz": {
+        "approved_sha256": "6146edccd0f9e2ae4aae38dfc3229e4340f3950a37fa1232ca1cc7ee3db1610a",
+        "authorizer_id": "wa-1",
+        "grant_id": "agent/identity/amendment/x",
+        "grant_kind": "amendment",
+        "signature_verified": true,
+        "text_sha256": "6146edccd0f9e2ae4aae38dfc3229e4340f3950a37fa1232ca1cc7ee3db1610a",
+        "text_span": [
+         2,
+         53
+        ]
+       },
+       "kind": "amendment",
+       "segment_id": "identity:amendment:0"
+      }
+     ],
+     "stage": "conscience",
+     "subject_id_form": "hmac_sha256_16"
+    },
+    "duration_ms": 3,
+    "handler_name": "ConscienceEntropy",
+    "model": "mock-model",
+    "parent_attempt_index": 0,
+    "parent_event_type": "CONSCIENCE_RESULT",
+    "retry_count": 0,
+    "run_kind": "mock",
+    "service_name": "llm",
+    "status": "ok"
+   },
+   "event_type": "LLM_CALL",
+   "timestamp": "2026-12-01T16:01:00.467192+00:00"
+  },
+  {
+   "agent_id_hash": "d2dbf0d6fe3d174b",
+   "component_type": "conscience",
+   "data": {
+    "action_was_overridden": false,
+    "attempt_index": 0,
+    "conscience_passed": true,
+    "final_action_sha256": "605c46bc6390b55c6ce2055bfffe8883c301c036e15435db591c3ad7f02f4281",
+    "is_recursive": false,
+    "judged_action_sha256": "605c46bc6390b55c6ce2055bfffe8883c301c036e15435db591c3ad7f02f4281",
+    "run_kind": "mock"
+   },
+   "event_type": "CONSCIENCE_RESULT",
+   "timestamp": "2026-12-01T16:01:00.667192+00:00"
+  },
+  {
+   "agent_id_hash": "d2dbf0d6fe3d174b",
+   "component_type": "action",
+   "data": {
+    "action_executed": "tool",
+    "attempt_index": 0,
+    "carbon_grams": 0,
+    "cost_cents": 0,
+    "effect_refs": [
+     {
+      "handed_sha256": "605c46bc6390b55c6ce2055bfffe8883c301c036e15435db591c3ad7f02f4281",
+      "id": "PROP-7F3A21",
+      "kind": "ticket"
+     }
+    ],
+    "energy_mwh": 0,
+    "executed_action_sha256": "ffe0c0cdbc296c0ec16a85ac5302e0db25b955abdc8ba92ed295cbc9a0394b71",
+    "execution_success": true,
+    "has_execution_error": false,
+    "has_positive_moment": false,
+    "llm_calls": 0,
+    "parameter_sources": {
+     "channel_id": "engine",
+     "name": "drafter",
+     "parameters.goal_description": "second_pass",
+     "parameters.notes": "second_pass"
+    },
+    "run_kind": "mock",
+    "success": true,
+    "tokens_input": 0,
+    "tokens_output": 0,
+    "tokens_total": 0
+   },
+   "event_type": "ACTION_RESULT",
+   "timestamp": "2026-12-01T16:01:00.867192+00:00"
+  }
+ ],
+ "deployment_profile": {
+  "agent_role": "unknown",
+  "agent_template": "unknown-default-unspecified",
+  "deployment_domain": "general",
+  "deployment_region": null,
+  "deployment_trust_mode": "sovereign",
+  "deployment_type": "mock",
+  "trace_format_version": "3.2.0"
+ },
+ "started_at": "2026-12-01T16:00:59.867192+00:00",
+ "task_id": "task_pairing_320",
+ "thought_id": "th_pairing_320",
+ "trace_id": "th_pairing_320",
+ "trace_level": "detailed",
+ "trace_schema_version": "3.2.0"
+}

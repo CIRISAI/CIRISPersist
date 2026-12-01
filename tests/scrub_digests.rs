@@ -60,3 +60,36 @@ fn text_beside_a_digest_is_still_scrubbed() {
     let note = out["data"]["note"].as_str().unwrap();
     assert!(note.contains("[IDENTIFIER]"), "{out}");
 }
+
+/// v62.0.2 — `trace_format` 3.2.0's identifier-kind members pass the scrub
+/// untouched: a store id with a year-like window, a parameter source token,
+/// a digest member whatever its value.
+#[test]
+fn identifier_members_pass_the_detailed_scrub_untouched() {
+    let refs =
+        json!([{ "kind": "ticket", "id": "PROP-E3C1989F09D85", "handed_sha256": DIGESTS[1] }]);
+    let sources = json!({ "channel_id": "ctx_1999_thread", "content": "user" });
+    let out = scrubbed(json!({ "data": {
+        "effect_refs": refs,
+        "parameter_sources": sources,
+        "runtime_instance_id": "rt_2019abc",
+        "approved_sha256": "pending_1989x",
+        "note": "source: foo_1989_bar",
+    } }));
+    assert_eq!(out["data"]["effect_refs"], refs, "{out}");
+    assert_eq!(out["data"]["parameter_sources"], sources, "{out}");
+    assert_eq!(
+        out["data"]["runtime_instance_id"],
+        json!("rt_2019abc"),
+        "{out}"
+    );
+    assert_eq!(
+        out["data"]["approved_sha256"],
+        json!("pending_1989x"),
+        "{out}"
+    );
+    assert!(out["data"]["note"]
+        .as_str()
+        .unwrap()
+        .contains("[IDENTIFIER]"));
+}

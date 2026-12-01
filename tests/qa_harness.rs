@@ -1037,3 +1037,72 @@ async fn av26_cold_boot(dsn: String) {
          schema_history has {count} migration rows"
     );
 }
+
+// ─── v62.0.2: the local door keeps the agent's trace as emitted ──────────
+
+/// Eric's ruling: "scrub only should happen for traces re-stamped to
+/// federation level for sharing". `ingest::keep_trace_local` stores a
+/// `full_traces` trace with its text unchanged (no scrub, no named-entity
+/// requirement), unverified, and a replay stores nothing; a `self` trace is
+/// refused by name.
+async fn local_door_keeps_the_trace_as_emitted_on<B: QaBackend>(backend: Arc<B>) {
+    use ciris_persist::ingest::{keep_trace_local, TRACE_LOCAL_SCOPE_UNSUPPORTED};
+    const TEXT: &str = "Event in 1989 for alice@example.com";
+    let start = chrono::DateTime::parse_from_rfc3339("2026-06-01T00:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let mut trace = trace_value("hash-local", "trace-local", "th-local", 3, start, |i| {
+        let mut d = seq_data(i);
+        d.insert("content".into(), serde_json::json!(TEXT));
+        d
+    });
+    trace["trace_level"] = serde_json::json!("full_traces");
+    let kept = keep_trace_local(&*backend, &trace)
+        .await
+        .expect("kept locally");
+    assert_eq!(kept.events, 3, "{kept:?}");
+    let rows = events(&*backend).await;
+    let mine: Vec<_> = rows
+        .iter()
+        .filter(|r| r.trace_id == "trace-local")
+        .collect();
+    assert_eq!(mine.len(), 3);
+    for r in &mine {
+        assert_eq!(
+            r.payload["content"],
+            serde_json::json!(TEXT),
+            "stored as emitted"
+        );
+        assert!(!r.signature_verified, "persist verified no signature");
+    }
+    let again = keep_trace_local(&*backend, &trace).await.expect("a replay");
+    assert_eq!(again.events, 0, "a replay stores nothing");
+
+    let mut own = trace.clone();
+    own["trace_id"] = serde_json::json!("trace-local-self");
+    own["cohort_scope"] = serde_json::json!("self");
+    let e = keep_trace_local(&*backend, &own)
+        .await
+        .expect_err("a self trace");
+    assert!(
+        e.to_string().contains(TRACE_LOCAL_SCOPE_UNSUPPORTED)
+            || format!("{e:?}").contains(TRACE_LOCAL_SCOPE_UNSUPPORTED),
+        "{e:?}"
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn local_door_keeps_the_trace_as_emitted() {
+    local_door_keeps_the_trace_as_emitted_on(sqlite()).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn local_door_keeps_the_trace_as_emitted_postgres() {
+    on_fresh_pg(
+        "qa_local_door",
+        local_door_keeps_the_trace_as_emitted_on::<ciris_persist::store::PostgresBackend>,
+    )
+    .await;
+}
