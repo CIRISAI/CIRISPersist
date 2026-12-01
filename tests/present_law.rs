@@ -7,9 +7,9 @@
 //! `crates/ciris-kernel/tests/fixtures/seat.json` at ciris-kernel
 //! `93c6a81` (tag kernel-v0.5.5; 0.5.4 makes every two-thirds enact fraction
 //! strict), sha256
-//! `58df1273f033629c334d5c3c5a06497e1aa8b6ebe6030813941396302f000498`.
+//! `2c0e5428fc342031160ed174322582a477d8f3d064553ea81bef795355d60029`.
 //! The sibling `key_person.json` (same tag) has sha256
-//! `c93c2e58dd33d2a893fb57c6e75cdaf9c69b76ae7360c79d0744a88db76fa18b` (93c6a81).
+//! `fffb87cb2883b327e5896832530aa496fae271ee7bd7c2bd48e4cfc2c0f941ee` (93c6a81).
 
 use ciris_persist::present::k5::seat::{
     Act, ActRule, Choice, CommunityKind, Over, Policy, ScopeClass, SeatLaw,

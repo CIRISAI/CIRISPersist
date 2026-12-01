@@ -90,6 +90,10 @@ door and no standing proposal.
   and serves inline files (`digest`) only. No holder listing, no owed list,
   no delivery receipts.
 - No standing read for who may be shown a node's address.
+- No referral read (CC 5.4.6): persist does not list the announced nodes
+  whose owners offer relay, with their routes, for a full node to hand to a
+  peer it refuses. A host's referral list is empty in 62.0. The read is
+  planned for 62.1.
 - The secrets server refuses every capability request
   (`conferrer_unresolved`): the owner's conferral is not read in 62.0.
 - `Engine::seal_trace_as` (the `scrub` feature) refuses with
@@ -114,9 +118,14 @@ door and no standing proposal.
   event and LLM call of the agent, its orphaned thought signatures and its
   rollup groups, in one transaction (CC 2.4.1.1 rule 5). It no longer
   tombstones detections: v62 keeps no pre-v57 detection rows.
+- Kernel 0.6.0: a community duty seat conferred by a lone duty holder
+  (`Conf::Seat` or `Conf::Own` over the room), once accepted, reads ENDED
+  when its conferrer later withdraws. The Constitution says it stands
+  (CC 2.7.5, 4.5.4 iv). Kernel 0.6.1 restores it, with no API change; a
+  62.0.x re-pins it.
 - Identity amendments: none is authorised in 62.0 (the agent runs its
   template alone, `profile_unanchored`). The drafts and `ask::reads::
-  deferrals_of` are in; the verdict is the crate's, in Kernel 0.5.7.
+  deferrals_of` are in; the verdict is the crate's, in a later Kernel release.
 - In-library tests that named deleted code were removed with it. Some of
   those modules also held witnesses of surviving code; they are rebuilt in
   62.1.
@@ -128,7 +137,7 @@ door and no standing proposal.
 state. That row is already held: asking again does not change the answer.
 Treat this `Undecided` as NO ROUTE, never as a fetch to retry. In 62.0 this
 also covers a key re-added as a device under another identity after an
-eviction; Kernel 0.5.6's eviction reading removes it in 62.1.
+eviction; a later release reads the crate's eviction for it.
 
 ## Python
 

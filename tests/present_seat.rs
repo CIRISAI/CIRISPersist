@@ -1587,7 +1587,7 @@ fn seating_kinds_never_leave_conf_none() {
 // ---------------------------------------------------------------------------
 // Oracle: the crate's `person_keys` cases, `tests/fixtures/kernel/key_person.json`
 // (vendored from the crate at tag kernel-v0.5.5, commit 93c6a81; sha256
-// c93c2e58dd33d2a893fb57c6e75cdaf9c69b76ae7360c79d0744a88db76fa18b).
+// fffb87cb2883b327e5896832530aa496fae271ee7bd7c2bd48e4cfc2c0f941ee).
 // EVERY case whose rows persist presents is run: each row is built as a wire
 // row, presented through `derive`, concluded by the crate's `seat::conclude`
 // with `SeatCut` and the law of persist's vendored tables (`seat_law`), and
