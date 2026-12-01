@@ -2551,6 +2551,7 @@ pub struct GenesisWrite {
     /// Each seat binding's typed occurrence row (`federation_identity_
     /// occurrences` + its history), planned by the occurrence door's own
     /// plan (wave O1), written in the same transaction.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub(crate) occurrences: Vec<crate::federation::occurrence_admit::PlannedOccurrence>,
     /// The witnesses' seam.
     pub fault: WriteFault,
@@ -2804,62 +2805,13 @@ where
     for p in &placed {
         plan_keys(dir, p, &write.rows, &mut write.keys).await?;
     }
-    // Each seat binding's typed occurrence row, planned by the occurrence
-    // door's own plan (pure): the bundle's count is its author's authority.
-    let mut after = Vec::new();
+    // v62: a seat binding is read for its shape only; no occurrence read model
+    // or route projection is written: the kernel reads the held binding.
     for a in write.rows.iter().filter(|a| a.family == BINDING_FAMILY) {
-        let occurrence = super::occurrence::read_payload(a)?;
-        let pair = (
-            occurrence.identity_key_id.clone(),
-            occurrence.occurrence_key_id.clone(),
-        );
-        let bind = super::occurrence::OccurrenceBind {
-            occurrence,
-            author_key_id: ciris_verify_core::edition2::identity_ref(&a.kid),
-            row_id: a.row_id,
-            statements: vec![a.bytes.clone()],
-        };
-        let (planned, route) = crate::federation::occurrence_admit::plan_edition2_occurrence(bind)?;
-        // v62: no occurrence read model is written; the kernel reads the held binding.
-        let _ = planned;
-        after.push((pair, route));
+        super::occurrence::read_payload(a)?;
     }
-    // Every row, every key read model, every occurrence row and every voice:
-    // one transaction. It answers whether each occurrence upsert applied.
-    let applied = dir.put_edition2_genesis(&write).await?;
-    // The routes the bindings project go through their own door after the
-    // commit (wave O1's `after_edition2_occurrence`; no re-wrap for a seat,
-    // whose pair is itself). A failure here leaves the genesis held with a
-    // seat's route missing.
-    for (((identity, occurrence), route), applied) in after.iter().zip(applied) {
-        crate::federation::occurrence_admit::after_edition2_occurrence(
-            dir,
-            applied,
-            identity,
-            occurrence,
-            route.as_ref(),
-        )
-        .await?;
-    }
-    // v62.0.0 (SR-fix2; I2111) — offering the same bundle again projects a
-    // missing route. A named row this node already holds is not admitted
-    // again (`admit_named`), so a held binding plans no occurrence and the
-    // loop above never sees it: each placed seat whose binding this offer
-    // did not write has the routes of its held occurrences projected again
-    // (the route table's monotonic upsert: nothing changes over a held
-    // route, and a newer route is never replaced).
-    let written: BTreeSet<&str> = after
-        .iter()
-        .map(|((_, occurrence), _)| occurrence.as_str())
-        .collect();
-    let mut reprojected: BTreeSet<&str> = BTreeSet::new();
-    for seat in placed.iter().flat_map(|p| p.seats.iter()) {
-        let key = seat.identity_ref.as_str();
-        if written.contains(key) || !reprojected.insert(key) {
-            continue;
-        }
-        crate::federation::occurrence_admit::reproject_held_occurrence_routes(dir, key).await?;
-    }
+    // Every row and every voice: one transaction.
+    dir.put_edition2_genesis(&write).await?;
     // v62.0.0 (wave GC5) — a bundle held short that this offer completed
     // concludes: its hold is cleared (after the write, so its voices never
     // read as concluded before they are stored).

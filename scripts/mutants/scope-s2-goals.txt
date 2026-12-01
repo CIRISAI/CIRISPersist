@@ -22,5 +22,3 @@ tests: test(/i117[4-9]|i118[0-2]|canonicalize_collapses_whitespace|m1_dimension_
 
 src/federation/goal.rs
 src/federation/goal_projection.rs
-src/store/sqlite.rs get_goal list_goals sqlite_row_to_goal sqlite_project_goal sqlite_goal_projection_rebuild
-src/store/postgres.rs get_goal list_goals pg_row_to_goal pg_project_goal pg_goal_projection_rebuild

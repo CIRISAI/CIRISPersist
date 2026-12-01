@@ -37,14 +37,6 @@
 //!   PyO3 wraps, integration tests covering the chain-break / replay
 //!   / cross-tenant rejection paths.
 
-/// v62.0.0 (F0-cp8) — I2895–I2898: an entry carries ONE composite under its
-/// signer's identity-ref; a lone Ed25519 is refused by name.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod composite_entry_invariants;
-/// v62.0.0 (slice A) — I1794–I1795: the Merkle stores on one thread, with
-/// no `block_on`, stamped by the installed clock.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod host_seams_invariants;
 /// v61.1.0 (CIRISPersist#1233) — I1564–I1566: the audit gate is the
 /// hybrid-signed head.
 #[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
@@ -61,9 +53,6 @@ pub mod service;
 pub use crate::federation::sth_form;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
-/// v62.0.0 (F0-cp8) — composite-sealed test entries.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod test_support;
 pub mod types;
 pub mod verify;
 

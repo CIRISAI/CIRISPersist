@@ -319,6 +319,32 @@ impl SignerStanding {
     }
 }
 
+/// v62: re-sourced on ask::* (see ).
+///
+/// # Errors
+/// [], each by its token.
+#[allow(clippy::result_large_err)] // the error type is composite_verify's
+pub async fn verify_domain_composite_via_directory<F>(
+    dir: &F,
+    domain: SigningDomain,
+    message: &[u8],
+    identity_ref: &str,
+    composite_sig: &[u8],
+    at_ms: u64,
+) -> Result<LiveSigner, CompositeVerifyError>
+where
+    F: FederationDirectory + ?Sized,
+{
+    super::composite_verify::verify_composite_via_directory(
+        dir,
+        &domain_preimage(domain, message),
+        identity_ref,
+        composite_sig,
+        at_ms,
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -451,30 +477,4 @@ mod tests {
             other => panic!("I2060: a retired tag is refused by name: {other:?}"),
         }
     }
-}
-
-/// v62: re-sourced on ask::* (see ).
-///
-/// # Errors
-/// [], each by its token.
-#[allow(clippy::result_large_err)] // the error type is composite_verify's
-pub async fn verify_domain_composite_via_directory<F>(
-    dir: &F,
-    domain: SigningDomain,
-    message: &[u8],
-    identity_ref: &str,
-    composite_sig: &[u8],
-    at_ms: u64,
-) -> Result<LiveSigner, CompositeVerifyError>
-where
-    F: FederationDirectory + ?Sized,
-{
-    super::composite_verify::verify_composite_via_directory(
-        dir,
-        &domain_preimage(domain, message),
-        identity_ref,
-        composite_sig,
-        at_ms,
-    )
-    .await
 }

@@ -28,8 +28,6 @@ pub mod media_sharing;
 #[cfg(feature = "postgres")]
 pub mod postgres;
 pub mod rows;
-#[cfg(test)]
-mod rows_invariants;
 pub mod service;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;

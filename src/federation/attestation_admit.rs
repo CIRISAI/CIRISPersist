@@ -785,10 +785,3 @@ where
 //  own statement (`derived::detection_row::state_detection`); the subject
 //  reader below is that producer's.
 // ─────────────────────────────────────────────────────────────────────────
-
-/// v62.0.0 (wave GC2; CC 2.7.3) — I3710–I3713: the attestation door's fold
-/// conversions (held, concluded on arrival, un-concluded on withdrawal, the
-/// same in either arrival order).
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-#[path = "attestation_fold_invariants.rs"]
-mod attestation_fold_invariants;

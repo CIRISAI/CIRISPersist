@@ -28,7 +28,6 @@ src/federation/read_plan.rs
 src/federation/directory_admit.rs
 src/federation/blob_admit.rs
 src/store/backend_plan.rs
-src/federation/consent_admit.rs revoke_trust_planned
 src/federation/steward_purge.rs refuse_tombstoned_at_write refuse_standing_notice
 src/store/postgres.rs checkout_bounded fmt
 src/audit/merkle_store.rs from_backend

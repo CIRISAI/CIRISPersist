@@ -132,17 +132,6 @@ async fn displaces<F: FederationDirectory + ?Sized>(
     Ok(owners.of(&newer.occurrence_key_id).await? == Some(owner))
 }
 
-/// [`fold_one_live_key`] and how many owner reads it took.
-#[cfg(test)]
-pub(crate) async fn fold_counting_owner_reads<F: FederationDirectory + ?Sized>(
-    dir: &F,
-    rows: Vec<TransportDestination>,
-) -> Result<(Vec<TransportDestination>, usize), Error> {
-    let mut owners = Owners::new(dir);
-    let kept = fold_with(dir, &mut owners, rows).await?;
-    Ok((kept, owners.reads))
-}
-
 /// Delete every stored route whose key is `agent`-typed; the count deleted.
 ///
 /// # Errors

@@ -18,9 +18,6 @@ pub mod backend;
 /// per-backend `BackendStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod backend_plan;
-/// v60.0.0 (CIRISPersist#1002) — the tests the retired memory backend carried, on SQLite.
-#[cfg(all(test, feature = "sqlite"))]
-mod backend_suite;
 pub mod decompose;
 /// v8.0.0 (CIRISPersist#227) — the shared fountain read assembler.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -83,8 +80,6 @@ mod foreign_runtime_1231_invariants;
 /// and shutdown only through `src/host/`.
 #[cfg(test)]
 mod host_seams_gate;
-#[cfg(all(test, feature = "postgres"))]
-mod one_connection_pool_invariants;
 /// v61 (CIRISPersist#1166) — from disk: every Postgres checkout is the
 /// bounded one.
 #[cfg(test)]
@@ -111,11 +106,6 @@ mod restatement_key_gate;
 /// per process: the test constructor (the genesis scratch is deleted, v62.0.0).
 #[cfg(feature = "sqlite")]
 pub(crate) mod sqlite_scratch;
-/// v61.1.0 (CIRISPersist#1238): I1660–I1663. Every SQLite write transaction
-/// begins `IMMEDIATE`. The from-disk gate runs under every feature set; the
-/// two-connection witness needs `sqlite`.
-#[cfg(test)]
-mod sqlite_write_tx_1238_invariants;
 #[cfg(feature = "sqlite")]
 pub mod test_backend;
 /// v50.0.0 (PR #921 review) — test-only hooks inside a backend's own door.

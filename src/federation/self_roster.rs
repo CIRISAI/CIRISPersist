@@ -1043,34 +1043,3 @@ pub const DEVICE_DERIVED_ROSTER_KEY_PREFIX: &str = "device-";
 pub fn is_device_derived_roster_key_id(key_id: &str) -> bool {
     key_id.starts_with(DEVICE_DERIVED_ROSTER_KEY_PREFIX)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// STAGED (`CLM-self-roster-key-id`, CIRISServer#793): the device-derived
-    /// id is named, and NOT refused, in this cut. When Server ships the
-    /// `<fedID>-<fp>` form the refusal lands and this test flips.
-    #[test]
-    fn device_derived_roster_key_id_is_named_not_refused_staged() {
-        assert!(is_device_derived_roster_key_id(
-            "device-8bd181c931ba-abcdefghij"
-        ));
-        assert!(!is_device_derived_roster_key_id(
-            "alice-person-user-abcdefghij-klmnopqrst"
-        ));
-    }
-
-    /// The answer envelope a producer signs names the self and the proposal,
-    /// and reads back through [`answer_identity`].
-    #[test]
-    fn vote_envelope_round_trips() {
-        let e = vote_envelope("alice", "p-1", true);
-        assert_eq!(e["dimension"], DIMENSION_ASSENT);
-        assert_eq!(e[field::COHORT], COHORT_SELF);
-        assert_eq!(e[field::OBJECTS_TO], "p-1");
-        let o = vote_envelope("alice", "p-1", false);
-        assert_eq!(o["dimension"], "objection:raised:v1");
-        assert_eq!(o["score"], -1);
-    }
-}

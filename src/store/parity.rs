@@ -639,7 +639,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("community_insert", Class::Plumbing),
     // The `cfg(test)` rival write, reached through the executor trait; never
     // armed outside a test.
-    ("rival_community_write_at", Class::Plumbing),
     // The replicated door's typed verdict: a refusal of the caller's record
     // (a #758 conflict, a degrading supersede) becomes the typed `Refused`
     // outcome a cursor records. It decides the door's answer: a Gate.

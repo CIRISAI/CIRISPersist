@@ -1,9 +1,9 @@
 name: v62 lane (lint + integration tests on runners)
 
 # v62 — the integration test files under tests/ and the light lint, run on
-# GitHub runners for the release branch and every `v62-int*` lane branch, so
-# the shared build box is not the bottleneck while the swap is in work. The
-# in-library suite is `lib-lane.yml` (same branch pattern).
+# GitHub runners when the lead pushes the ONE branch `v62-run`. Runners are
+# few: nothing else triggers this. The in-library suite is `lib-lane.yml`,
+# dispatched by hand on the same commit when wanted.
 #
 # `push` is the trigger because a workflow file that exists only on a branch
 # cannot be dispatched.
@@ -11,8 +11,7 @@ name: v62 lane (lint + integration tests on runners)
 on:
   push:
     branches:
-      - 'v62-int*'
-      - 'release/v62'
+      - 'v62-run'
 
 permissions:
   contents: read

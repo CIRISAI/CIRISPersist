@@ -496,22 +496,6 @@ where
     dir.set_active_halt(accord_root, halt_id, Some(&json)).await
 }
 
-/// [`checkpoint_fuse`] at an explicit fuse `reading` (the witnesses' seam).
-///
-/// # Errors
-/// As [`checkpoint_fuse`].
-#[cfg(test)]
-pub(crate) async fn checkpoint_fuse_with<F>(
-    dir: &F,
-    accord_root: &str,
-    reading: MonotonicReading,
-) -> Result<Option<HaltInForce>, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    settle_latch(dir, accord_root, crate::host::clock::now(), reading).await
-}
-
 /// What [`put_lifecycle`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LifecycleOutcome {

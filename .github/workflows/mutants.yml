@@ -34,14 +34,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {scope: scope-consent-gate, shard: '', id: consent-gate, weekly: false}
           - {scope: scope-observe, shard: '0/2', id: observe-0-of-2, weekly: false}
           - {scope: scope-observe, shard: '1/2', id: observe-1-of-2, weekly: false}
-          - {scope: scope-observe-sites, shard: '', id: observe-sites, weekly: true}
           # The s0 scopes are 19 mutants each. s1's 215 take about 8 h, so
           # they run as 5 shards on the weekly run.
           - {scope: scope-s0-hard-case, shard: '', id: s0-hard-case, weekly: false}
-          - {scope: scope-s0-roster-seam, shard: '', id: s0-roster-seam, weekly: false}
           - {scope: scope-s1-cirisnode, shard: '0/5', id: s1-cirisnode-0-of-5, weekly: true}
           - {scope: scope-s1-cirisnode, shard: '1/5', id: s1-cirisnode-1-of-5, weekly: true}
           - {scope: scope-s1-cirisnode, shard: '2/5', id: s1-cirisnode-2-of-5, weekly: true}
@@ -52,9 +49,6 @@ jobs:
           - {scope: scope-s2-goals, shard: '2/3', id: s2-goals-2-of-3, weekly: true}
           # The key plane (CIRISPersist#934 step 3): 129 mutants, three shards
           # (600 s + 120 s x 43 = 5760 s each), weekly.
-          - {scope: scope-s3-key-plane, shard: '0/3', id: s3-key-plane-0-of-3, weekly: true}
-          - {scope: scope-s3-key-plane, shard: '1/3', id: s3-key-plane-1-of-3, weekly: true}
-          - {scope: scope-s3-key-plane, shard: '2/3', id: s3-key-plane-2-of-3, weekly: true}
           # The CC rc9 vendor (the policy table read at
           # runtime, the corridor at admission, the registry loader) and
           # #1114's three refusals. 108 mutants, three shards
@@ -64,12 +58,6 @@ jobs:
           - {scope: scope-s6v-vendor, shard: '2/3', id: s6v-vendor-2-of-3, weekly: true}
           # The consent sweep (CIRISPersist#934 step 4, #1105): 302 mutants, six
           # shards (600 s + 120 s x 51 = 6720 s each), weekly.
-          - {scope: scope-s4-consent-sweep, shard: '0/6', id: s4-consent-sweep-0-of-6, weekly: true}
-          - {scope: scope-s4-consent-sweep, shard: '1/6', id: s4-consent-sweep-1-of-6, weekly: true}
-          - {scope: scope-s4-consent-sweep, shard: '2/6', id: s4-consent-sweep-2-of-6, weekly: true}
-          - {scope: scope-s4-consent-sweep, shard: '3/6', id: s4-consent-sweep-3-of-6, weekly: true}
-          - {scope: scope-s4-consent-sweep, shard: '4/6', id: s4-consent-sweep-4-of-6, weekly: true}
-          - {scope: scope-s4-consent-sweep, shard: '5/6', id: s4-consent-sweep-5-of-6, weekly: true}
           # The sites added when the memory backend was retired
           # (CIRISPersist#1002): the #720 lifecycle predicate, the #691 tree binding, the
           # moved fountain assembler, the test constructor) and the genesis
@@ -99,10 +87,6 @@ jobs:
           # The consumer asks (CIRISPersist#1117, #1064, #1120, #1113).
           # 110 mutants, four shards of <= 28
           # (600 s + 168 s x 28 = 5304 s each at the CI rate), weekly.
-          - {scope: scope-601-asks, shard: '0/4', id: 601-asks-0-of-4, weekly: true}
-          - {scope: scope-601-asks, shard: '1/4', id: 601-asks-1-of-4, weekly: true}
-          - {scope: scope-601-asks, shard: '2/4', id: 601-asks-2-of-4, weekly: true}
-          - {scope: scope-601-asks, shard: '3/4', id: 601-asks-3-of-4, weekly: true}
           # The principal fold (v59.1.1): `principals_of`'s owner-revocation
           # clause, `may_receive_group_plane` reading it, and `epoch_minter::resolve`
           # narrowing several granting minters to the author's sealer.

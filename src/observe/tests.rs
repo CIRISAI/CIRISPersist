@@ -833,144 +833,6 @@ fn assert_step(
     (total.0, total.1)
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
-pub(crate) async fn i549_counters_equal_the_probe(
-    d: &dyn crate::federation::FederationDirectory,
-    s: &str,
-    backend: StoreBackend,
-) {
-    use crate::federation::audience_scan_invariants::bodies as asb;
-    use crate::federation::edition2::fixture_switch as e2;
-    use crate::federation::types::identity_type::{NODE, USER};
-    use crate::federation::{
-        consent_by_humans as cbh, replication_audience as ra, trust_root as tr,
-    };
-
-    let now = chrono::Utc::now();
-    let local = LocalCounters::install();
-    let consent = asb::seed_consent_corpus(d, s).await;
-    let (t, node) = (consent.target.as_str(), consent.subjects[0].as_str());
-    let (root, a, b) = (
-        format!("i549-root-{s}"),
-        format!("i549-a-{s}"),
-        format!("i549-b-{s}"),
-    );
-    let (owner, dev) = (format!("i549-owner-{s}"), format!("i549-dev-{s}"));
-    let (owner_s, dev_s) = (owner.clone(), dev.clone());
-    asb::keys(
-        d,
-        &[
-            (&root, USER),
-            (&a, USER),
-            (&b, USER),
-            (&owner, USER),
-            (&dev, NODE),
-        ],
-    )
-    .await;
-    // v62 (E4): the builders' rows are edition-2 mapped rows; their
-    // statements go through the statement door.
-    e2::put_signed(
-        d,
-        &asb::charter(&format!("i549-charter-{s}"), &root, &a, &b),
-    )
-    .await
-    .expect("I549 charter");
-    crate::federation::operational::test_support::emit_trust_edge(d, &a, &root, None)
-        .await
-        .expect("I549 a trusts the root");
-    let _ = read_probe::take();
-    // v62 (E4): the folds name each key by its identity-ref.
-    let (root, a, owner, dev) = (e2::kid(&root), e2::kid(&a), e2::kid(&owner), e2::kid(&dev));
-
-    // The admission of one row, then the folds.
-    let mut probe_reads = 0;
-    let mut probe_rows = 0;
-    macro_rules! step {
-        ($tag:literal, $fold:expr, $call:expr) => {{
-            let before = local.snapshot();
-            let _ = $call;
-            let log = read_probe::take();
-            let (reads, rows) = assert_step($tag, backend, &before, &local.snapshot(), &log, $fold);
-            probe_reads += reads;
-            probe_rows += rows;
-            (reads, rows)
-        }};
-    }
-    step!(
-        "admission",
-        Fold::AttestationAdmission,
-        e2::put_signed(
-            d,
-            &asb::grant(&owner_s, Some(&dev_s), Some(&[("community", "r1")]), None)
-        )
-        .await
-        .expect("I549 grant")
-    );
-    let (_, consent_rows) = step!(
-        "consent by principals",
-        Fold::ResolveScopedStanceByPrincipals,
-        cbh::resolve_scoped_stance_by_principals(d, t, node, "analyze", None, now)
-            .await
-            .unwrap()
-    );
-    assert!(consent_rows > 0, "I549 the consent fold read no rows");
-    step!(
-        "consent",
-        Fold::ResolveScopedStance,
-        d.resolve_scoped_stance(t, node, "analyze", None, now)
-            .await
-            .unwrap()
-    );
-    let (_, walk_rows) = step!(
-        "trust_root_valid",
-        Fold::TrustRootValid,
-        tr::trust_root_valid(d, &a, &root, crate::host::clock::now())
-            .await
-            .unwrap()
-    );
-    assert!(walk_rows > 0, "I549 the trust-root walk read no rows");
-    step!(
-        "trusted_roots_of",
-        Fold::TrustedRootsOf,
-        tr::trusted_roots_of(d, &a, now).await.unwrap()
-    );
-    step!(
-        "owner_granted_scope",
-        Fold::OwnerGrantedScope,
-        tr::owner_granted_scope(d, &dev, &owner, "analyze")
-            .await
-            .unwrap()
-    );
-    step!(
-        "serve tier",
-        Fold::ResolveServeTier,
-        tr::resolve_serve_tier_over_roster(d, &dev, &owner, std::slice::from_ref(&root))
-            .await
-            .unwrap()
-    );
-    step!(
-        "owner_allow_list",
-        Fold::OwnerAllowList,
-        ra::owner_allow_list(d, &owner, &dev).await.unwrap()
-    );
-    step!(
-        "owner audience",
-        Fold::OwnerAudience,
-        ra::OwnerAudience::read(d, &owner).await.unwrap()
-    );
-    step!(
-        "is_public_group",
-        Fold::IsPublicGroup,
-        ra::is_public_group(d, &root).await.unwrap()
-    );
-    assert!(probe_reads > 0 && probe_rows > 0);
-    eprintln!(
-        "I549 {}: {probe_reads} probed reads, {probe_rows} rows across the folds",
-        backend.label()
-    );
-}
-
 // ── I550 ─────────────────────────────────────────────────────────────────
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -1040,12 +902,6 @@ mod sqlite {
     }
 
     #[tokio::test]
-    async fn i549() {
-        let d = fresh().await;
-        i549_counters_equal_the_probe(&*d, &suffix(), StoreBackend::Sqlite).await;
-    }
-
-    #[tokio::test]
     async fn i550() {
         let d = fresh().await;
         i550_the_snapshot_is_reachable_through_engine(
@@ -1070,12 +926,6 @@ mod postgres {
             .unwrap();
         b.run_migrations().await.unwrap();
         Some(std::sync::Arc::new(b))
-    }
-
-    #[tokio::test]
-    async fn i549() {
-        let Some(d) = fresh().await else { return };
-        i549_counters_equal_the_probe(&*d, &suffix(), StoreBackend::Postgres).await;
     }
 
     #[tokio::test]

@@ -186,8 +186,10 @@ class CargoMutantsRealArtifact(unittest.TestCase):
             with contextlib.redirect_stdout(buf):
                 self.assertEqual(uw.main(["uw", str(out / "matrix.json"), str(scope)]), 0)
         report = buf.getvalue()
-        # 13 I548 witnesses (an *_invariants.rs) + 9 in src/observe/tests.rs.
-        self.assertIn("22 witnesses ran;", report)
+        # The witnesses in src/observe/tests.rs (v62.0.0: the 13 I548 witnesses
+        # lived in the consent model's capacity_consent_invariants.rs, deleted
+        # with consent).
+        self.assertIn("9 witnesses ran;", report)
         self.assertNotIn(" 0 witnesses ran", report)
         self.assertIn("ZERO SO FAR", report)
 

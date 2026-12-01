@@ -130,14 +130,6 @@ pub(crate) trait CommunityStore:
         &self,
         planned: PlannedCommunityWidening,
     ) -> Result<(), Error>;
-
-    /// Test-only (PR #921 review, F3): apply the rival community write armed
-    /// for `at`, if any, through this backend's own replicated door.
-    #[cfg(test)]
-    async fn rival_community_write_at(
-        &self,
-        at: crate::store::test_hooks::RivalPoint,
-    ) -> Result<(), Error>;
 }
 
 /// The row as inserted: its hash stamped. v61 (CIRISPersist#991): no

@@ -68,6 +68,36 @@ yet held. It reads kept when that arrives. Do not re-offer it.
 - `ask::audience::may_receive` loads its context on each call. For a batch
   use `may_receive_many`, or load one `AudienceContext` and call
   `may_receive_in`. A context is valid until the next statement is stored.
+- `ask::audience::may_receive` answers `Undecided` for a room's rows: room
+  rows are not placed from the room's roster yet, so they do not replicate
+  to members' nodes. First item of 62.1.
+- No blob plane: the blob write doors, holder listing and the at-rest
+  cascade return `Unsupported`. A file row's address member is `digest`
+  (or `stream_id`), per CC; the blob verbs come in 62.1.
+- No standing read for who may be shown a node's address, and no class on a
+  feed item.
+- The secrets server refuses every capability request
+  (`conferrer_unresolved`): the owner's conferral is not read in 62.0.
+- `Engine::seal_trace_as` (the `scrub` feature) refuses with
+  `trace_sealing_unsupported`.
+- Producers missing: `found_room` cannot declare open admission; there is no
+  standing-proposal, membership-proposal or decline draft; occurrence
+  producers take no `room_binding_xwing_pubkey`.
+- One seat answer is known to differ from Kernel's expected answer:
+  `ask::seats::person_keys` after a device's revocation can omit a later
+  device's key (`persons.keys_device_revoked`). It omits; it never adds.
+- In-library tests that named deleted code were removed with it. Some of
+  those modules also held witnesses of surviving code; they are rebuilt in
+  62.1.
+
+## Routes after an eviction
+
+`ask::route_read` answers `Undecided`, naming the row, whenever an
+`identity:occurrence_revocation` naming the node key is held, whatever its
+state. That row is already held: asking again does not change the answer.
+Treat this `Undecided` as NO ROUTE, never as a fetch to retry. In 62.0 this
+also covers a key re-added as a device under another identity after an
+eviction; Kernel 0.5.6's eviction reading removes it in 62.1.
 
 ## Python
 

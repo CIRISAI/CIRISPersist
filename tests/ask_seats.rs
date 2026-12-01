@@ -230,7 +230,7 @@ async fn stored(id: &str, withhold: &[&str]) -> (Engine, Case) {
 
 /// The cases this lane does not answer, by name, with the reason. The test
 /// asserts the skipped set equals this list.
-const NOT_ANSWERED: [(&str, &str); 8] = [
+const NOT_ANSWERED: [(&str, &str); 7] = [
     ("seat.root.r8_grant_seats_grantee", "the root lane: the case names a genesis bundle (a signed object, not a row) and trust:confers rows; the ask answers Waiting or Undecided, never over fewer rows"),
     ("seat.root.r9_hop_not_accepted", "the root lane, as above"),
     ("seat.root.r10_depth_cap", "the root lane, as above"),
@@ -238,7 +238,15 @@ const NOT_ANSWERED: [(&str, &str); 8] = [
     ("persons.nodes_rebound_new_owner", "nodes_of / Seats::owner, as above"),
     ("persons.nodes_rebound_old_owner", "nodes_of / Seats::owner, as above"),
     ("persons.nodes_two_owners", "nodes_of / Seats::owner, as above"),
-    ("persons.keys_device_revoked", "OPEN DISAGREEMENT, v62.1: seat::person_keys(p1) answers [p1] where the crate expects [p1, p1c]; the answer omits a key, it adds none"),
+];
+
+/// Questions whose answer differs from the crate's expected answer, open for
+/// v62.1, each as the exact failure line. The oracle asserts the differing
+/// set equals this list: a new difference fails, and so does a fixed one
+/// (remove it here).
+const OPEN_DISAGREEMENTS: [&str; 1] = [
+    // seat::person_keys omits p1c after p1b's device is revoked; it adds no key.
+    r#"persons.keys_device_revoked: "seat::person_keys" {"key":"p1"}: expected ["p1","p1c"], got ["p1"]"#,
 ];
 
 /// A question about a DUTY seat in a case that confers duties by an authored
@@ -491,7 +499,14 @@ async fn oracle_every_answerable_question_equals_the_crates_expected_answer() {
     for f in &failures {
         println!("FAILURE {f}");
     }
-    assert!(failures.is_empty(), "{} questions differ", failures.len());
+    let mut open: Vec<&str> = OPEN_DISAGREEMENTS.to_vec();
+    open.sort_unstable();
+    let mut differ: Vec<&str> = failures.iter().map(String::as_str).collect();
+    differ.sort_unstable();
+    assert_eq!(
+        differ, open,
+        "the questions that differ are exactly the open list"
+    );
     let mut want_skipped: Vec<String> = NOT_ANSWERED.iter().map(|(n, _)| (*n).to_owned()).collect();
     want_skipped.sort();
     skipped.sort();

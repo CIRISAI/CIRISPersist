@@ -314,3 +314,14 @@ From CC 3.3.13 and CC 5.3.3.8, as CC answered Server and Persist.
 - Withdrawal at the bytes: inline, cut the blob at `digest`; chunked, cut
   every chunk whose 48-byte header carries that stream id, and its head rows.
 - The bytes follow the row's audience. The inline threshold is not ruled.
+
+## 34. A device's room-binding KEM key (CC, 2026-11-30; for v62.1)
+
+`room_binding_xwing_pubkey`, a bstr of 1216 bytes (ML-KEM-768, 1184 bytes,
+then X25519, 32 bytes), is a member of the device's `identity:occurrence`
+row (CC 3.3.6.1, 3.1.3.2). It is present where the identity makes bindings
+in private rooms. It is per device, not per person, and not in the key
+record. Refusals: `room_binding_ml_kem_768_reuse` and
+`room_binding_x25519_reuse` (neither half may repeat another KEM half on
+the row). It follows the occurrence's placement; nothing new is placed.
+The occurrence producers take it as an input; the host mints it per device.

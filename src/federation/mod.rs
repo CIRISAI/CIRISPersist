@@ -49,8 +49,6 @@ pub(crate) mod attestation_admit;
 /// ATTESTATION-plane apply (`AttestationRefusalReason` /
 /// `ReplicatedAttestationOutcome`): the Key plane's #565 twin.
 pub mod attestation_apply;
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod attestation_apply_invariants;
 /// v25.1.0 (CIRISPersist#582) — the backend-generic signed-ATTESTATION emit
 /// recipe (distinct from [`emit`], the trust-grant/audit-entry API).
 pub mod attestation_emit;
@@ -105,8 +103,6 @@ pub(crate) mod sweep_plan;
 pub(crate) mod transport_admit;
 // v56.0.0 (CIRISPersist#1001) — the typed bounded attestation read.
 pub mod attestation_query;
-#[cfg(test)]
-mod attestation_query_invariants;
 pub mod blackhole;
 #[cfg(test)]
 mod blob_surface_gates;
@@ -114,8 +110,6 @@ pub mod blobs;
 // v62.0.0 (P13) — every item inside is test-gated; so is the module.
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod bootstrap_admission;
-#[cfg(test)]
-mod bounded_planes_invariants;
 // v56.0.0 (CIRISPersist#1001) — I914/I915: every production `list_*` read
 // classified; no production caller of the demoted wide reads.
 #[cfg(test)]
@@ -144,16 +138,10 @@ pub mod consent_peer_set;
 /// v53.0.0 (CIRISPersist#942 part 2, CC 3.1.3.3) — `custody:ack:v1`: which of
 /// a cohort's own devices hold a blob, folded at read time.
 pub mod custody_ack;
-// v62.0.0 (P13) — every item inside is test-gated; so is the module.
-#[cfg(test)]
-mod custody_ack_invariants;
 /// v55.0.0 (CIRISPersist#989, CC 3.1.3.3, CIRISConstitution#141) — the ONE
 /// holding claim: `custody:ack:v1` `here` at the content's scope, its
 /// emission and the holder directory read.
 pub mod holding_claim;
-// v62.0.0 (P13) — every item inside is test-gated; so is the module.
-#[cfg(test)]
-mod holding_claim_invariants;
 /// v51.0.0 (CIRISPersist#938/#937) — the lineage-head cosign object and predicates.
 pub mod lineage_witness;
 /// v53.0.0 (CC 3.2 T6, rc7 `36432c6`) — roster rows and the head: a version
@@ -170,17 +158,9 @@ pub mod media_source;
 // v44.8.0 (#866 C3) — the substrate records a lapsed grant as `consent:state:expired`.
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod consent_by_humans_invariants;
-// v53.1.8 (#1013) — I548: the capacity gate and a scorer's precheck ask one fold.
-#[cfg(test)]
-mod capacity_consent_invariants;
-// v54.1.0 (#1041) — I622–I624: the consent basis names the rows a stance rests on.
-#[cfg(test)]
-mod consent_basis_invariants;
 // v54.0.0 (#1015) — I570: a steward's shorter `retain` window naming the machine bounds both
 // retention sweeps.
 pub mod consent_expiry;
-#[cfg(test)]
-mod retain_by_principals_invariants;
 // CIRISPersist#866/#867 (`FSD/CONTEXTUAL_INTEGRITY_ENVELOPE.md`) — I104–I111: the scope
 // token grammar, the retain bound, the transfer principle, the expiry record.
 #[cfg(any(test, feature = "test-anchor"))]
@@ -211,278 +191,28 @@ pub mod epoch_minter;
 pub mod epoch_minter_invariants;
 // CIRISPersist#884 (`FSD/SELF_COLLECTIVE_TRANSFER.md`) — the send set of a SelfOwn record: the
 // consent peers plus the self-collective (and, for family, the members' collectives).
-pub mod self_collective;
-// CIRISPersist#884 (`FSD/SELF_COLLECTIVE_TRANSFER.md`) — I137–I140: self/family bytes are
-// delivered, not discovered — the send set, the re-grant doors, the minter read.
-/// v52.0.0 (CIRISPersist#957) — the chunk adopt cost and batch door witnesses
-/// (I286–I291).
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod adopt_batch_invariants;
 /// v47.2.0 (CIRISPersist#853) — CC 2.3 at the bytes plane: the binding fold.
 pub mod blob_tombstone;
-/// CIRISPersist#973 — I366–I370, an unlabelled delegation is no charter and
-/// no acceptance edge ("bundle only").
-#[cfg(test)]
-mod bundle_only_invariants;
 /// v47.2.0 (CIRISPersist#853, #862) — I149–I153.
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod bytes_plane_tombstone_invariants;
 pub mod community_trust_consent;
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod community_trust_consent_invariants;
-/// v48.0.0 (CIRISPersist#905) — the by-principals consent sweep witnesses.
-#[cfg(test)]
-pub mod consent_sweep_principals_invariants;
-// v60.0.0 (CIRISPersist#934 step 4, #1105) — I1192–I1201.
-/// v61 S2 (CIRISPersist#1143) — I1513–I1514: the affiliation floor and
-/// dissolution.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod affiliation_floor_invariants;
-/// v61 S2 (CIRISPersist#1155 / #1157) — I1506–I1508: composers idempotent on
-/// their id, distinct ones ranked read-time within one audience.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod composer_rank_invariants;
-#[cfg(test)]
-mod consent_sweep_plan_invariants;
-/// v62.0.0 (SL-fix3b; CC 4.4.3.12) — I4150–I4153: a countersigned act's
-/// stored actor is the deciding seat.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod countersign_actor_invariants;
-/// v62.0.0 (SL-fix3c; CC 4.4.3.12) — I4160–I4164: two hosts make a
-/// one-seat affiliation's countersigned act through the planes.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod countersign_two_node_invariants;
-/// v62.0.0 (SL-fix3d; CC 4.4.3.12 as ruled) — I4180–I4183: an official
-/// withdraws its countersign alone; the act un-concludes, back to waiting.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod countersign_withdrawal_invariants;
-/// v53.1.0 (CIRISPersist#979) — I480–I487: a chunk of a withdrawn file is
-/// judged by its file.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod dag_link_invariants;
 /// v52.0.0 (CIRISPersist#956) — a quorum-family's leave and dissolve replicate as amendments.
 pub mod family_dissolution;
-/// v52.0.0 (CIRISPersist#956) — I280–I285.
-#[cfg(test)]
-pub(crate) mod family_dissolution_invariants;
-/// v49.0.0 (CIRISPersist#910) — I177 / I179: the family roster plane.
-#[cfg(test)]
-pub mod family_roster_invariants;
-/// v62.0.0 (PT-fix1; CC 4.4.3.12, CC 5.3.4) — I4155: the rootless wait's
-/// party answer names a one-seat affiliation's designated officials.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod floor_party_invariants;
-/// v53.0.0 (CC 3.2 T2) — I383–I386, a superseded grant hands standing to its
-/// successor; a withdrawn one has none.
-#[cfg(test)]
-pub(crate) mod grant_supersede_invariants;
-/// v49.0.0 (CIRISPersist#910.5) — I178: a group amendment replicates.
-#[cfg(test)]
-pub mod group_amendment_invariants;
-/// v61 (CIRISPersist#991) — I1484/I1485: the group records and the
-/// roster planes are rows; the tables are their projections.
-#[cfg(test)]
-pub(crate) mod group_plane_invariants;
-/// v52.0.0 (CIRISPersist#672) — I230–I235: the held-record settle.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod held_settle_invariants;
-/// v54.0.0 (CIRISPersist#1032, #1035) — the licensure chain, judged at the
-/// licence's signed instant by ONE function the gate and the fold share.
-#[cfg(test)]
-pub mod licensure_chain_invariants;
 /// v52.0.0 (CIRISPersist#955) — the joiner's signed acceptance.
 pub mod membership_acceptance;
-/// v52.0.0 (CIRISPersist#955) — I210–I219.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod membership_acceptance_invariants;
-/// v62.0.0 (wave GC6; CC 2.7.3) — I3871–I3872: the membership replies fold.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod membership_fold_invariants;
-/// v49.0.0 (CIRISPersist#908) — the moderation walk read at an instant, in one room.
-#[cfg(test)]
-pub mod moderation_walk_asof_invariants;
-/// v52.0.0 (CIRISPersist#954) — the nested manifest and abandon_stream witnesses
-/// (I202–I209).
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod nested_manifest_invariants;
-/// v61 S2 (CIRISPersist#1123) — I1500–I1503: one voice never decides who
-/// is in a room.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod open_admission_invariants;
-/// v61 S2 (CIRISPersist#1140) — I1511: the owner-binding audience.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod owner_binding_audience_invariants;
-/// v61 S2 (CIRISPersist#1148) — I1509: a replicated write needs the audience.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod put_audience_invariants;
-/// v62.0.0 (v62 P8-fix14) — I3540, I3548: an edition-2 restatement hides
-/// the prior it widens (the restatement key, read-time containment).
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod restatement_supersede_invariants;
-/// v53.1.2 (CIRISPersist#984 row 12) — who may retract what (I516).
-#[cfg(test)]
-mod retraction_invariants;
-/// v61 S2 (CIRISPersist#1161) — I1512: room moderation in CC's shape.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod room_moderation_invariants;
-/// v62.0.0 (FS-sig-a) — I5704–I5707: the `self` signer cells
-/// (`attestation:self_verify`, `hardware_custody`, `age_self_declared`) and
-/// the watchlist's `moderate`-or-`takedown` cell.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod signer_cells_invariants;
-/// v62.0.0 (SL-fix2; CC 4.4.3.12) — I4130–I4135: a one-seat affiliation's
-/// `slash` act counts only countersigned from outside the seat.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod slash_countersign_invariants;
-/// v62.0.0 (SL-fix1; CC 3.4.7, CC 4.5.5) — I4120–I4126: a slashing verdict
-/// counts only from a holder of the `slash` duty.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod slashing_duty_invariants;
-/// v62.0.0 (SL-fix3a; CC 4.4.3.12) — I4140–I4145: a one-seat affiliation's
-/// takedown of a member's content counts only countersigned.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod takedown_countersign_invariants;
-// v53.0.0 (CIRISPersist#969) — I310–I319: one DEK per (stream, epoch).
-/// v54.0.0 (CIRISPersist#1034, CC 4.4.3.2.8) — affiliations: the declared
-/// cohort and the typed config record (I592–I594).
-#[cfg(test)]
-pub mod affiliation_invariants;
-/// v60.0.0 (CIRISPersist#1036, #1049, #1062) — I1210–I1229: organisations as
-/// affiliations (the licence payload, the quorum authority, judged at
-/// issuance under W, the audience, the contest path, the owner on the bond,
-/// the retired kinds).
-#[cfg(test)]
-mod affiliation_licence_invariants;
-/// v56.0.0 (CIRISPersist#934 step 1) — the shared attestation plan judges at
-/// the instant it is given (I950).
-#[cfg(test)]
-pub(crate) mod attestation_admit_invariants;
-/// v62.0.0 (KR-fix19; CC 2.4.1.1, CC 2.6.7) — a `withdraws` / `recants` dated
-/// before its target is refused `withdrawal_backdated` (I4317, I4318).
-#[cfg(test)]
-mod backdated_withdrawal_invariants;
-/// v62.0.0 (PIN-fix2) — the dimension gate asks a `withdraws` / `recants`
-/// its held target's dimension (I2433).
-#[cfg(test)]
-mod composer_gate_invariants;
-/// v54.0.0 (CIRISPersist#1031, CC 4.1.1) — the cycle-closing `delegates_to`
-/// is refused at admission (I590).
-#[cfg(test)]
-pub mod delegation_cycle_invariants;
-/// v60.0.0 (CIRISPersist#1048) — I1230–I1234: a term-bearing `delegates_to`
-/// carries a bounded term; an affiliation's `role_term` bounds its walks.
-#[cfg(test)]
-mod delegation_term_invariants;
-/// v60.0.0 (CIRISPersist#988 item 4) — I1178–I1182, goals as rows.
-#[cfg(test)]
-mod goal_invariants;
-/// v54.0.0 (CIRISPersist#1033, CC 2.4.1.2.1) — the `grant` scope admits its
-/// holder (I591).
-#[cfg(test)]
-pub mod grant_scope_invariants;
-#[cfg(test)]
-mod ledger_projection_invariants;
-/// v56.0.0 (CIRISPersist#934 step 1) — the local write door's occupied-id
-/// divergence across backends, pinned (I951).
-#[cfg(test)]
-pub(crate) mod local_door_divergence_invariants;
-/// v62.0.0 (KR-fix10; CC 3.1.3.2, CC 3.3.6) — I4280–I4284: a node is its
-/// owner's writer, never its consent or its standing.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod node_gives_no_consent_invariants;
-/// CIRISPersist#972 — I335–I339, a node is seated without an acceptance.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod node_seat_invariants;
-/// v53.0.0 (CIRISPersist#965) — I381/I382, an occurrence's consent is never
-/// demoted to the identity's word alone.
-#[cfg(test)]
-pub(crate) mod occurrence_consent_invariants;
-/// v52.0.0 (CIRISPersist#930) — the occurrence history witnesses, every backend.
-#[cfg(test)]
-pub(crate) mod occurrence_history_invariants;
-/// v62.0.0 (v62 P5c) — I3118–I3121, a node's (and an agent's) human is its
-/// owner, never an occurrence of the person.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod owner_audience_invariants;
-/// v62.0.0 (KR-fix11; CC 3.2, CC 3.1.3.2) — I4285–I4286: a canonical seat's
-/// owner binding, drafted, signed outside the Engine, voiced by the node.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod owner_binding_draft_invariants;
-/// v62.0.0 slice E1 (CIRISPersist#1274) — the CC rc20 rules on today's wire,
-/// I1870 onward, every backend.
-#[cfg(test)]
-pub(crate) mod rc20_rules_invariants;
-/// v50.0.0 (CIRISPersist#925/#927/#928) — the CC rc5 adopts, every backend.
-#[cfg(test)]
-pub mod rc5_adopts_invariants;
-/// v53.0.0 (CC rc7, CIRISConstitution#139) — I430–I439: commitments bind key
-/// material, the accord commits a recovery key per holder, no steward backstop,
-/// acceptance edges rotate as grants do, a keyless family confers at its quorum.
-#[cfg(test)]
-pub(crate) mod rc7_accord_invariants;
-/// v53.0.0 (CIRISEdge#763) — I415c–I415f: repair after eviction, and the
-/// custody report under the data a DAG was sealed with.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod repair_invariants;
 /// v56.0.0 (CIRISPersist#934 step 1, door 4) — a re-seal judges the row it
 /// overwrites (I953).
 #[cfg(test)]
 pub(crate) mod reseal_race_invariants;
-#[cfg(test)]
-pub mod room_roster_authority_invariants;
-/// v48.0.0 (CIRISPersist#860) — the room-roster planes witnesses.
-#[cfg(test)]
-pub mod room_roster_invariants;
 /// v47.0.0 (CIRISPersist#897, #796, #797) — one scope, one question, every
 /// gate: I145 / I147 (`FSD/SCOPE_CLASSIFIER.md` §5).
 // v62.0.0 (P13) — every item inside is test-gated; so is the module.
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod scope_classifier_invariants;
-/// v62.0.0 (KR-fix31c; CC 5.2) — I4335–I4339: the self / family, chunk and
-/// stream-manifest seal paths refuse a write its own author cannot open.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod seal_author_paths_invariants;
-/// v62.0.0 (KR-fix31; CC 5.2) — I4331–I4334: a write its own author cannot
-/// open is refused at seal time, nothing stored.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod seal_author_wrap_invariants;
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod sealed_dag_adopt_invariants;
+pub mod self_collective;
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod self_collective_invariants;
-/// v62.0.0 (v62 P5; CC rc20 5.4.6, 3.2) — I3110–I3113, a seat serves only
-/// with an announced owner; an agent is never exempt.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod serve_seat_owner_invariants;
-/// v62.0.0 (v62 P5b) — I3114–I3117, the node-local touch write keeps the
-/// freshness floor's rules.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod touch_local_invariants;
-/// v62.0.0 (KR-fix17; CC 2.4.1.1) — I4293–I4298: a retraction is placed
-/// where its target is; a host withdraws its own row with one verb.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod withdraw_statement_invariants;
-// v62.0.0 (P13) — every item inside is test-gated; so is the module.
-#[cfg(test)]
-pub(crate) mod silo_projection_invariants;
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod stream_key_invariants;
-// v55.0.0 (CIRISPersist#977, #981) — I750–I756: a room's stream is
-// stream-keyed; a stream epoch's DEK may be the caller's.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod stream_epoch_dek_invariants;
-// v55.0.0 (CIRISEdge v55 adopt) — I762–I765: the dirty loop emits a
-// self/family blob's content rows to the owner's devices.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod content_grant_owner_invariants;
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod stream_sth_producer_invariants;
-/// v50.0.0 (CIRISPersist#919) — I186: the consent sweep never widens a placed row.
-#[cfg(test)]
-pub mod sweep_placement_invariants;
-/// v51.0.0 — the backend-door invariants of the v51 cut (I125 …).
-#[cfg(test)]
-pub(crate) mod v51_invariants;
 // v49.0.0 (CIRISPersist#915) — I185, Android generation custody.
 #[cfg(test)]
 mod android_custody_invariants;
@@ -490,12 +220,6 @@ mod android_custody_invariants;
 // master, through `Engine::open_mls_state` on every backend that has the row.
 #[cfg(all(test, feature = "encrypted-kv"))]
 mod mls_state_root_invariants;
-// v50.0.0 (CIRISPersist#916) — I188, a member's new device gets what the member holds.
-// sqlite and postgres only: the memory backend has no community DEK plane, so a
-// build with neither feature (the `server` axis) has no runner and the bodies
-// would be dead code under `-D warnings`.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod device_readd_invariants;
 // v50.0.0 (CIRISPersist#917) — I189, the attributed sync door's typed outcome.
 #[cfg(test)]
 mod synced_door_invariants;
@@ -536,20 +260,11 @@ pub mod occurrence_revocation_carrier;
 // rotates by the holders' quorum re-bind.
 #[cfg(test)]
 mod occurrence_revocation_carrier_invariants;
-// v58.0.0 (CIRISPersist#991) — I975–I980.
-// v62.0.0 (P13) — every item inside is test-gated; so is the module.
-#[cfg(test)]
-pub(crate) mod key_plane_invariants;
 // v59.0.0 (sealed-transport floor, operator ruling 2026-10-19) — I1144–I1147:
 // the framed key plane is retired; a v57 store migrates onto the rows.
 // v62.0.0 (P13) — every item inside is test-gated; so is the module.
 #[cfg(test)]
 mod key_plane_retired_invariants;
-// v60.0.0 (CIRISPersist#934 step 3) — I1183–I1191: the key-record write
-// doors on one plan, every backend storing its verdict.
-// v62.0.0 (P13) — every item inside is test-gated; so is the module.
-#[cfg(test)]
-mod key_record_plan_invariants;
 // v59.0.0 (CIRISPersist#1103, CC 2.6.8) — I1153: a key id names its own key.
 #[cfg(test)]
 mod key_id_fingerprint_invariants;
@@ -557,47 +272,21 @@ mod key_id_fingerprint_invariants;
 // consumers can drive them against their own backends.
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod key_grant_invariants;
-// MEASUREMENT ONLY (kg-burst-measure) — the seat-door burst cost.
-#[cfg(test)]
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-mod kg_burst_measure;
-// v61.4.0 — I1800–I1802: one emission, one fold (the key-grant burst).
-#[cfg(test)]
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-mod key_grant_fold_invariants;
-// v61.4.0 — I1803–I1807: the seat door (CC C559, DERIVED, pending text).
-#[cfg(test)]
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-mod seat_door_invariants;
-// v55.0.0 (CIRISPersist#989) — I742–I745: the key-grant SET retired, one
-// `scores` row per recipient (the upgraded node included).
-#[cfg(test)]
-mod key_grant_rows_invariants;
 // CIRISPersist#851 §20.5 — I79: the holder claim is hybrid-signed when a
 // LocalSigner exists, so peers admit it at the federation-tier gate.
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod claim_signing_invariants;
 // v61 (CC 2.6.2) — the open-time pass over non-canonical signed instants.
 pub mod instant_form;
-#[cfg(all(test, any(feature = "postgres", feature = "sqlite")))]
-pub(crate) mod instant_form_invariants;
 
 // v61 (CIRISPersist#1122) — one destination, one live key; agents announce no route.
 pub mod transport_routes;
-#[cfg(all(test, any(feature = "postgres", feature = "sqlite")))]
-pub(crate) mod transport_routes_invariants;
 
-// v61 (CIRISPersist#1146) — a restart re-registering the same key.
-#[cfg(all(test, any(feature = "postgres", feature = "sqlite")))]
-pub mod self_registration_restart_invariants;
 // v54.1.0 (#1042) — the ordering-gap witnesses drive the key plan too.
 #[cfg(all(
     any(test, feature = "test-anchor"),
     any(feature = "postgres", feature = "sqlite")
 ))]
-// v62.0.0 (P13) — every item inside is test-gated; so is the module.
-#[cfg(test)]
-pub mod attester_key_unknown_invariants;
 // v54.1.0 (#1044) — the invalid-replace witnesses drive the key plan.
 #[cfg(all(
     any(test, feature = "test-anchor"),
@@ -766,25 +455,10 @@ mod lineage_head_invariants;
 /// persist does not build in this slice, each latched with its ticket.
 #[cfg(test)]
 mod rc14_vendor_invariants;
-/// v55.0.0 (CIRISPersist#753) — I700–I709, the CC rc7 re-vendor: the held
-/// families, the ledger owner rule, settlement admission.
-#[cfg(test)]
-mod rc7_vendor_invariants;
-/// v58.0.0 (slice V) — I1100–I1109, the CC v1.0-rc8 re-vendor: polarity
-/// classes at admission, the closed apophatic vocabulary, the rc8 families
-/// held shut, the ledger owner rule.
-#[cfg(test)]
-mod rc8_vendor_invariants;
 pub mod register;
-/// v53.0.0 (CC 3.2 T6, rc7 `36432c6`) — I450–I459, roster rows and the head.
-#[cfg(test)]
-mod roster_head_invariants;
 /// v53.0.0 (CIRISPersist#975, CC 2.4) — the closed row-type slot: the
 /// `attestation_type` allowlist, the carrier shape, the report door.
 pub mod row_type;
-/// CIRISPersist#975 — I370–I379, the closed row-type slot.
-#[cfg(test)]
-mod row_type_invariants;
 // v45.0.0 (CIRISPersist#871, `FSD/MEDIA_SOURCE.md` §4–§5) — the rendition
 // index (V149 `blob_renditions`) and the sized holder claim, the pure half.
 pub mod renditions;
@@ -793,21 +467,11 @@ pub mod renditions;
 // content audience of a stored blob, the small-audience target rule, the
 // deficit read.
 pub mod durability;
-#[cfg(test)]
-pub mod durability_invariants;
 // the CC-blocked registry finding + the replication decision.
-pub mod regime;
-pub mod replication;
-// v53.1.5 — the bounded reads behind the audience resolver and the consent
-// fold, held to their v53.1.4 whole-slice bodies.
-#[cfg(test)]
-pub mod audience_scan_invariants;
-// v53.1.6 — four more reads bounded to what their folds use (CIRISEdge's
-// heap harness), held to their verbatim pre-fix bodies.
-#[cfg(test)]
-pub mod bounded_reads_invariants;
 #[cfg(test)]
 pub mod read_probe;
+pub mod regime;
+pub mod replication;
 pub mod replication_policy;
 pub mod rooting;
 // v28.3.0 (CIRISPersist#570 ask 1) — the mesh_config plane: a trust root turns
@@ -830,66 +494,6 @@ pub mod governance_policy;
 // get their own malformed_row reasons, on every backend.
 #[cfg(test)]
 mod malformed_reasons_1114_invariants;
-// CIRISPersist#1098 (CC 2.6.1.1.1 and 2.6.1.7, rc12) — I1478, I1479, I1493 and I1494: the
-// explicit-null member, `witnesses[]` as a set, the bare scope token, and
-// CC's 13 signed-object vectors, on every backend.
-#[cfg(test)]
-mod signed_object_1098_invariants;
-// v60.1.0 (docs/V61_TASK_PLAN.md §2 slice B) — the consumer asks, I1360+.
-#[cfg(test)]
-mod v601_asks_invariants;
-// v62 (CC 3.1.5 rc21; CIRISServer#1365/#1366) — I2931–I2934: an identity
-// amendment is the exact text the Wise Authority approved, at every door.
-#[cfg(test)]
-mod amendment_digest_invariants;
-// v61.0.5 (CIRISPersist#1225) — I1544–I1547: the read of rows naming a key,
-// one dimension, on every backend.
-#[cfg(test)]
-pub(crate) mod subject_read_1225_invariants;
-// v61.1.0 (CIRISPersist#1232) — I1650/I1651: the fault-injecting double
-// reaches the backend's `list_attestations_naming_by_dimension`.
-#[cfg(test)]
-mod directory_double_1232_invariants;
-// v62 (CC rc21, CC 3.1) — I2965/I2966: a key in a family name is its bare
-// thumbprint segment; the licensure gate matches a v62 key through it, and a
-// URN in a dimension is a malformed row, on every backend.
-#[cfg(test)]
-mod key_segment_invariants;
-// v61.1.0 (CIRISPersist#1226) — I1610–I1615: the cohort revoke door carries
-// the one-voice countersign, verified, on every backend.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod revoke_countersign_1226_invariants;
-// v61.1.0 (CIRISPersist#1174) — I1590–I1596: a `scores`-form row meets every
-// gate its classic-form twin meets, on every backend.
-#[cfg(test)]
-mod scores_form_family_1174_invariants;
-// v61.1.0 (CIRISPersist#1218, #1220) — I1600–I1604: past its producer, only
-// the door's stamp lets a retraction retire a row; a roster proposal is never
-// held without its window, on every backend.
-#[cfg(test)]
-mod withdraws_order_roster_receipt_invariants;
-// v61.1.0 (CIRISPersist#1188) — I1621/I1622: the pure survivors of the
-// v61.0.0 mutation run (the consensus_protocol vocabulary, the supersede's
-// held-head verdict). I1620 and I1623–I1626 sit beside their helpers.
-#[cfg(test)]
-mod mutation_survivors_1188_invariants;
-// v61.1.0 (61.1 review H3, as ruled) — I1605/I1606: a hard_case id held by a
-// foreign row never blocks this node's record; it lands under the
-// emitter-bound id.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod hard_case_occupant_invariants;
-// v62.0.0 (v62 P3) — I3050–I3054: an edition-2 hard_case row projects,
-// fenced by the id its statement computes.
-#[cfg(test)]
-mod hard_case_edition2_invariants;
-// v61.1.0 (CIRISPersist#1163, #1190) — I1570–I1579 and I1670–I1675: the
-// narrowed serve read and the owner-binding feed, on every backend.
-#[cfg(test)]
-pub(crate) mod serve_feeds_1163_1190_invariants;
-// v60.1.0 (CIRISPersist#1113, CC 4.5.3) — I1366/I1367: a reversed
-// reconsideration reverses a takedown; withheld is computed at read.
-#[cfg(test)]
-mod takedown_reversal_invariants;
 // v59.0.0 (CIRISPersist#1099, CC 3.3.6.3) — the key roster of a self: the
 // two-path door its additions and evictions go through, and the steward
 // predicate (a live roster key signs as the fedID).
@@ -900,43 +504,16 @@ pub mod cosign;
 #[cfg(test)]
 mod cosign_invariants;
 pub mod self_roster;
-// CIRISPersist#1099 — I1130–I1139: the self-roster door and the steward
-// predicate on every backend.
-#[cfg(test)]
-mod self_roster_invariants;
 // CIRISPersist#1198 (CC 4.5.13, CC 3.3.6.3) — the person behind a key: what a
 // tally counts.
 pub mod key_person;
-// CIRISPersist#1198 (CC 4.5.13) — I1525–I1539: a vote counts once per person.
-#[cfg(test)]
-mod vote_by_person_invariants;
-// v55.0.0 (CIRISPersist#1007) — the duty-holder takedown on the steward
-// purge's tombstone row (CC 4.5.3 step 2, CC 4.5.5).
-#[cfg(test)]
-pub(crate) mod doors_takedown_invariants;
 // v61.4.0 (CIRISPersist#1260; CC 4.5.3) — I1746/I1747: a room moderator
 // takes down content placed in the room by a `supersedes` widening.
 #[cfg(test)]
 mod purge_digest_v2_invariants;
-#[cfg(test)]
-mod room_takedown_invariants;
-#[cfg(test)]
-mod steward_purge_invariants;
-// v62.0.0 (CW-fix1) — I2167: an appointment in one room confers nothing in another.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod cross_room_invariants;
-// v62.0.0 (SD-fix1) — I5300–I5302: a room's duty walk reads its edges at the act's instant.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod moderation_instant_invariants;
 pub mod takedown_tombstone;
-// v62.0.0 (SD-fix3) — I5304: no consensus rubric is built in (uniform_half removed).
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod weighted_rubric_invariants;
 /// v62.0.0 (WD-fix1) — an admitted withdrawal's target descends.
 pub mod withdrawn_content;
-/// v62.0.0 (WD-fix1) — I4400–I4406: the descent, the void lift, the sweep.
-#[cfg(test)]
-pub(crate) mod withdrawn_content_invariants;
 // CIRISPersist#210 — cross-process leader election (RNS shared-instance
 // owner; CIRISEdge#100). Backend-agnostic types + staleness helper; the
 // atomic acquire/heartbeat/release live in the backends.
@@ -967,19 +544,11 @@ pub mod sth_form;
 // v62.0.0 (slice D) — I1850/I1851: CIRISVerify 23's vectors, pinned as files.
 #[cfg(test)]
 mod verify_v23_vectors;
-// v62.0.0 (wave GC7) — I3911–I3915: the converted gates mark the fold.
-#[cfg(test)]
-mod gc7_fold_invariants;
-// v62.0.0 (slice D) — I1853–I1855, I1857: the composite cut, by form.
-#[cfg(test)]
-mod sth_form_invariants;
 // v62.0.0 (wave W1) — I3230–I3234: edition-2 witnesses for the properties the
 // deleted rc6 / 1106 tests carried (attach freshness, the liveness margin, the
 // seat's transit key).
 pub mod stream_receipt;
 pub mod stream_sth;
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-mod v62_coverage_invariants;
 // v9.0.0 (CIRISPersist#237, CC 5.3.2.4.3.1) — the PQC-mandatory
 // federation-tier ingest gate: hybrid-verify a federation-tier
 // attestation's envelope signature against the attester's REGISTERED

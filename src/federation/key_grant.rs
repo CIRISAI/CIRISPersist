@@ -1024,39 +1024,6 @@ impl EmissionFold {
         EMISSION_FOLD.scope(self, f).await
     }
 
-    /// Test-only: the fold an emission by `signer` on `axis` at `at` would
-    /// judge `recipients` by (the plan's own pieces: [`check_sealer`] at
-    /// `at`, one [`AudienceSnapshot`], [`AudienceSnapshot::admits`] per
-    /// recipient), for any recipient set a witness names, or the sealer
-    /// refusal that stops an emission building one.
-    #[cfg(test)]
-    pub(crate) async fn for_witness<B>(
-        backend: &B,
-        signer: &str,
-        axis: &KeyGrantAxis,
-        at: chrono::DateTime<chrono::Utc>,
-        recipients: &[&str],
-    ) -> Result<Self, Error>
-    where
-        B: BlobStorage + FederationDirectory + Sync,
-    {
-        check_sealer(backend.as_dyn_directory(), signer, axis, at, at).await?;
-        let snapshot =
-            AudienceSnapshot::read(backend, axis.emission_cohort_scope(), axis.group_key_id())
-                .await?;
-        let mut judged = std::collections::BTreeMap::new();
-        for r in recipients {
-            judged.insert((*r).to_owned(), snapshot.admits(backend, r).await?);
-        }
-        Ok(Self {
-            signer: signer.to_owned(),
-            axis: axis.clone(),
-            at,
-            judged,
-            served: std::sync::atomic::AtomicUsize::new(0),
-        })
-    }
-
     /// Test-only: the per-recipient verdicts, for a witness to corrupt.
     #[cfg(test)]
     pub(crate) fn judged_mut(&mut self) -> &mut std::collections::BTreeMap<String, bool> {
