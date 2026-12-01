@@ -331,7 +331,7 @@ fn answer_of(
     key_state: KeyState,
     pinned: Option<&RowId>,
 ) -> Result<RouteAnswer, ReadError> {
-    use crate::present::k5::route::{in_force, Answer};
+    use crate::present::k5::route::{in_force, Answer, Pin};
     let refs: Vec<&PRoute> = g.rows.iter().collect();
     let route_of_id = |id: &RowId| -> Result<Box<NodeRoute>, ReadError> {
         g.rows
@@ -346,7 +346,13 @@ fn answer_of(
             })
     };
     Ok(
-        match in_force(&refs, node_key, key_state, pinned, &g.oracle) {
+        match in_force(
+            &refs,
+            node_key,
+            key_state,
+            pinned.map(Pin::Cited),
+            &g.oracle,
+        ) {
             Answer::None => RouteAnswer::None,
             Answer::InForce(id) => RouteAnswer::InForce(id, route_of_id(&id)?),
             Answer::Pinned(id) => RouteAnswer::Pinned(id, route_of_id(&id)?),

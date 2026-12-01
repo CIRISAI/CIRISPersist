@@ -12,8 +12,8 @@ over rows. One statement's validity is CIRISVerify's. Every rule over more
 than one row is `ciris-kernel`'s. Nothing derived that encodes a verdict is
 written at admission.
 
-Pins: CIRISVerify `v23.9.0`; `ciris-kernel` `kernel-v0.5.6`; Constitution
-`v1.0-rc23-pre2`. A v62 mesh is a fresh mesh: no data is migrated from v61.
+Pins: CIRISVerify `v23.9.0`; `ciris-kernel` 0.6.0; Constitution
+`v1.0-rc23-pre7`. A v62 mesh is a fresh mesh: no data is migrated from v61.
 
 ### Changed
 

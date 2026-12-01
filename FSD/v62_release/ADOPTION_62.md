@@ -4,7 +4,7 @@
 `ciris-kernel` every question over more than one row. The earlier model's
 code is deleted. A v62 mesh is a fresh mesh; no v61 data is migrated.
 
-Pins: CIRISVerify `v23.9.0`, `ciris-kernel` `kernel-v0.5.6`.
+Pins: CIRISVerify `v23.9.0`, `ciris-kernel` 0.6.0, Constitution `v1.0-rc23-pre7`.
 
 ## What a host calls now
 

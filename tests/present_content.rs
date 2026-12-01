@@ -771,14 +771,14 @@ fn world() -> (BTreeMap<Id, BTreeSet<Key>>, BTreeMap<Key, BTreeSet<Key>>) {
     )
 }
 
-fn place(r: &PRow) -> Placed<Key> {
+fn place(r: &PRow) -> Placed<Id, Key> {
     let (rosters, keys) = world();
     let roster = |room: &Id| rosters.get(room).cloned().unwrap_or_default();
     let voice = |k: &Key| keys.contains_key(k).then(|| k.clone());
     let pk = |p: &Key| keys.get(p).cloned().unwrap_or_default();
     let persons = audience::persons(&voice, &pk);
     let history = |_: &Id| None;
-    let at_head = |room: &Id, _: &Id| rosters.get(room).cloned().unwrap_or_default();
+    let at_head = |room: &Id, _: &Id| Ok(rosters.get(room).cloned().unwrap_or_default());
     let joins = audience::joins(&history, &at_head);
     audience::place_row(r, &roster, &persons, &joins)
 }
@@ -921,7 +921,7 @@ fn with_world<T>(
     let pk = |p: &Key| keys.get(p).cloned().unwrap_or_default();
     let persons = audience::persons(&voice, &pk);
     let history = |_: &Id| None;
-    let at_head = |room: &Id, _: &Id| rosters.get(room).cloned().unwrap_or_default();
+    let at_head = |room: &Id, _: &Id| Ok(rosters.get(room).cloned().unwrap_or_default());
     let joins = audience::joins(&history, &at_head);
     f(&roster, &persons, &joins)
 }

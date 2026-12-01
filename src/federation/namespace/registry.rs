@@ -101,11 +101,11 @@ impl CcTag {
 /// `scripts/check_vendored_cc.sh` and `scripts/release_ship.sh` read this
 /// line's text (`pub const VENDORED_CC_TAG: CcTag = CcTag::Pending;` or
 /// `... CcTag::Recorded("<tag>");`): keep it on one line.
-pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc23-pre2");
+pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc23-pre7");
 /// SHA-256 of the CC `part_3_the_namespace.md` bytes the manifest was generated
 /// from (the manifest's `_meta.source_sha256`). Pins the exact source cut.
 pub const VENDORED_SOURCE_SHA256: &str =
-    "e0f060c90352069b21ad8a72d4a8795c8c0b4b3778414b26ff632cf9e332d1ba";
+    "f55855b8e5318bb1cb0eaa9f128d6962c37d9e097f37826330cf9cb4ea3ec629";
 /// The number of prefix families in this vendored cut (the enumerated leaf
 /// count; CC 3.1's "83" summary is stale — see CIRISConstitution#30).
 pub const VENDORED_N_FAMILIES: usize = 189;
@@ -159,13 +159,13 @@ pub const VENDORED_REGISTRY_SHA256: &str =
 /// `scripts/check_vendored_cc.sh` byte-compares all of them against the
 /// commit (pending) or the tag (recorded) before a persist release is tagged,
 /// and refuses the release while the tag is pending.
-pub const VENDORED_CC_COMMIT: &str = "13e13bf65f340ee15ed0b0277254c7f7ebf0b4e0";
+pub const VENDORED_CC_COMMIT: &str = "66bdf477ea086a148d6ae457470d6f7c00e4268d";
 
 /// SHA-256 of the vendored `namespace_registry.json` FILE bytes (the whole file,
 /// unlike [`VENDORED_REGISTRY_SHA256`], which is CC's hash of the grammar).
 /// What `scripts/check_vendored_cc.sh` compares against the tag.
 pub const VENDORED_REGISTRY_FILE_SHA256: &str =
-    "29d541c8dab0f79ceac7358d758b7c70501398069a0c8a190097ecfd81569c99";
+    "85014418975ef1cecb1899657e4ba07b1499fa1909e0871ec628e4e814900eed";
 
 /// SHA-256 of the vendored `namespace_match_vectors.json` FILE bytes.
 pub const VENDORED_VECTORS_FILE_SHA256: &str =

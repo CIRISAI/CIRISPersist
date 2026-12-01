@@ -350,11 +350,15 @@ pub fn persons<'a>(
     PersonsOf { voice, keys }
 }
 
+/// The members at a row's own head (`Joins::at_head`, Kernel 0.6): waits
+/// when the head is not held.
+pub type AtHead<'a> = dyn Fn(&Id, &Id) -> Result<BTreeSet<Key>, super::k5::Wait<Id>> + 'a;
+
 /// `Joins`: the room record's `history_on_join` and the members at a row's
 /// own head (`seat::members_at`). Passed through.
 pub fn joins<'a>(
     history: &'a dyn Fn(&Id) -> Option<History>,
-    at_head: &'a dyn Fn(&Id, &Id) -> BTreeSet<Key>,
+    at_head: &'a AtHead<'a>,
 ) -> Joins<'a, Id, Key> {
     Joins { history, at_head }
 }
@@ -365,7 +369,7 @@ pub fn place_row(
     roster: Roster<'_>,
     person: &PersonsOf<'_, Key>,
     joins: &Joins<'_, Id, Key>,
-) -> Placed<Key> {
+) -> Placed<Id, Key> {
     super::k5::audience::place(row, roster, person, joins)
 }
 
@@ -376,6 +380,6 @@ pub fn audiences_of(
     roster: Roster<'_>,
     person: &PersonsOf<'_, Key>,
     joins: &Joins<'_, Id, Key>,
-) -> std::collections::BTreeMap<Id, Placed<Key>> {
+) -> std::collections::BTreeMap<Id, Placed<Id, Key>> {
     super::k5::audience::audiences(rows, roster, person, joins)
 }

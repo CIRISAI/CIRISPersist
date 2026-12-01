@@ -207,11 +207,25 @@ fn world(case: &J, pools: &BTreeMap<String, String>, held_records: bool) -> Worl
             .and_then(|p| p.get_text("room"))
             .is_some()
     };
+    // Kernel 0.6: a membership row names its room through the group id its
+    // founding declares; resolve it as the seat lane does.
+    let founding_of_gid: BTreeMap<RowId, RowId> = rows
+        .iter()
+        .filter(|r| r.family == "group:roster")
+        .filter_map(|r| {
+            let g = r.payload.as_ref()?.get_text("group")?.as_text()?;
+            Some((group_id_bytes(g)?, r.id))
+        })
+        .collect();
+    let resolve = |x: &RowId| founding_of_gid.get(x).copied();
     let rows = rows
         .iter()
         .map(|r| {
             let mut r = r.clone();
-            let mut ctx = SeatCtx::default();
+            let mut ctx = SeatCtx {
+                resolve_group: Some(&resolve),
+                ..Default::default()
+            };
             if r.family.starts_with("identity:occurrence") {
                 let f = by_id[&founding_of(&r)];
                 ctx.self_roster_founding = Some(f.id);

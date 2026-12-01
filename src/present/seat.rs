@@ -305,6 +305,16 @@ pub struct SeatFacts {
     pub outcome: Option<Word>,
     /// `agent_registration`.
     pub agent_registration: bool,
+    /// Kernel 0.6 `answers`: the proposal an acceptance or decline answers.
+    pub answers: Option<Id>,
+    /// Kernel 0.6 `expires`: a proposal's `expires_at` (ms).
+    pub expires: Option<i64>,
+    /// Kernel 0.6 `asserted`: the row's `asserted_at` (ms).
+    pub asserted: Option<i64>,
+    /// Kernel 0.6 `user_registration`: a key's own record typed `user`.
+    pub user_registration: bool,
+    /// Kernel 0.6 `resigns`: a membership resignation (no target).
+    pub resigns: bool,
     /// `target_key`.
     pub target_key: Option<Key>,
     /// `protocol_entrenched`.
@@ -396,6 +406,11 @@ impl Default for SeatFacts {
             family_param: None,
             outcome: None,
             agent_registration: false,
+            answers: None,
+            expires: None,
+            asserted: None,
+            user_registration: false,
+            resigns: false,
             target_key: None,
             protocol_entrenched: None,
             admission_quorum_basis: None,
@@ -536,6 +551,8 @@ fn facts_of(row: &PRow, ctx: &SeatCtx<'_>) -> Result<SeatFacts, SeatPresentError
     let mut f = SeatFacts::default();
     let empty = Value::Null;
     let p = row.payload.as_ref().unwrap_or(&empty);
+    // Kernel 0.6: every row's stated instant.
+    f.asserted = member(p, "asserted_at").and_then(Value::as_i64);
 
     // Common cells: voices, refs, the table cells the caller supplies.
     let mut cos: Vec<Key> = row
@@ -680,6 +697,7 @@ fn by_family(
                 // (WIRE_MAP `agent_registration`; section 25 item 7): the
                 // crate then seats no further key under it.
                 f.agent_registration = role == KeyRecordRole::RoomFirst && is("agent");
+                f.user_registration = role == KeyRecordRole::GenesisFirst && is("user");
             }
             KeyRecordRole::Registered => {
                 f.kind = SeatKind::Offer;
@@ -690,6 +708,7 @@ fn by_family(
                 f.agent_registration = texts_of(member(p, "identity_type"))
                     .iter()
                     .any(|t| t == "agent");
+                f.user_registration = row.signer == row.sub && is("user");
             }
             KeyRecordRole::KeyLaneOnly => {}
         }
@@ -1019,27 +1038,40 @@ fn membership(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
                 .into()
             }));
             f.obj = group_obj_;
+            // Kernel 0.6: the proposal it answers.
+            f.answers = one_of(&row.refs, ROLE_ANSWERS);
             if ctx.answered_is_grant {
                 f.of_row = one_of(&row.refs, ROLE_ANSWERS);
             }
         }
         Some("decline") => {
+            f.kind = SeatKind::Decline;
+            f.answers = one_of(&row.refs, ROLE_ANSWERS);
             if ctx.answered_is_election_opening {
-                f.kind = SeatKind::Decline;
                 f.of_row = one_of(&row.refs, ROLE_ANSWERS);
                 // No head, no target (N1).
                 f.head.clear();
             } else {
-                f.kind = SeatKind::Withdraw;
-                f.target = one_of(&row.refs, ROLE_ANSWERS);
+                f.obj = group_obj_;
             }
         }
         Some("resignation") => {
+            // Kernel 0.6: the crate derives what a resignation ends.
             f.kind = SeatKind::Withdraw;
-            f.target = ctx.resignation_target;
+            f.resigns = true;
+            f.target = None;
+            f.scope = None;
+            f.obj = group_obj_;
         }
-        // `proposal` is an invitation the crate reads none of; `keeps` is
-        // `Other` with the group as its object.
+        Some("proposal") => {
+            // Kernel 0.6: the invitation (CC 3.1.3.2 Admission).
+            f.kind = SeatKind::Proposal;
+            f.obj = group_obj_;
+            f.to = texts_of(member(p, "subject_key_ids"));
+            f.role = text_of(p, "role");
+            f.expires = member(p, "expires_at").and_then(Value::as_i64);
+        }
+        // `keeps` is `Other` with the group as its object.
         Some("keeps") => {
             f.obj = group_obj_;
         }
@@ -1231,6 +1263,21 @@ impl super::k5::seat::SeatRow for PRow {
     }
     fn agent_registration(&self) -> bool {
         self.seat.agent_registration
+    }
+    fn answers(&self) -> Option<&Id> {
+        self.seat.answers.as_ref()
+    }
+    fn expires(&self) -> Option<i64> {
+        self.seat.expires
+    }
+    fn asserted(&self) -> Option<i64> {
+        self.seat.asserted
+    }
+    fn user_registration(&self) -> bool {
+        self.seat.user_registration
+    }
+    fn resigns(&self) -> bool {
+        self.seat.resigns
     }
     fn target_key(&self) -> Option<&Key> {
         self.seat.target_key.as_ref()

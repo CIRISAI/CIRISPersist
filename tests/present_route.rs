@@ -18,7 +18,7 @@
 //! `a_past_that_cannot_tell`.
 
 use ciris_persist::federation::edition2::names::{Name, RowId};
-use ciris_persist::present::k5::route::{in_force, Answer, KeyState, Kind, RouteRow};
+use ciris_persist::present::k5::route::{in_force, Answer, KeyState, Kind, Pin, RouteRow};
 use ciris_persist::present::route::PRoute;
 use ciris_persist::present::{Id, PRow, PVoice};
 use ciris_verify_core::cde::Value;
@@ -221,9 +221,13 @@ fn in_past(by: &BTreeMap<Id, &PRoute>, hidden: Option<Id>, a: &Id, b: &Id) -> Re
 
 fn run(rows: &[&PRoute], key: KeyState, pinned: Option<&Id>, hidden: Option<Id>) -> Answer<Id> {
     let by: BTreeMap<Id, &PRoute> = rows.iter().map(|r| (*r.id(), *r)).collect();
-    in_force(rows, &"N".to_owned(), key, pinned, &|a: &Id, b: &Id| {
-        in_past(&by, hidden, a, b)
-    })
+    in_force(
+        rows,
+        &"N".to_owned(),
+        key,
+        pinned.map(Pin::Cited),
+        &|a: &Id, b: &Id| in_past(&by, hidden, a, b),
+    )
 }
 
 fn want(j: &J) -> Answer<Id> {

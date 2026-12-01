@@ -47,6 +47,7 @@ use crate::present::k5::audience::{
     bundle_placed, place, place_occurrence, Audience, Joins, OccurrenceOwner, OccurrencePlaced,
     PersonsOf, Placed, Placement,
 };
+use crate::present::k5::Wait;
 use crate::present::route::PRoute;
 use crate::present::{Id, Key};
 use ciris_verify_core::namespace_match::family_id;
@@ -154,7 +155,7 @@ impl AudienceContext {
 /// [`AudienceError::Waiting`] for a row not held or not yet presentable;
 /// [`AudienceError::SignedObject`]; [`AudienceError::RoomUnresolved`];
 /// [`AudienceError::Gather`].
-pub async fn placement_of<D>(dir: &D, row: &RowId) -> Result<Placed<Key>, AudienceError>
+pub async fn placement_of<D>(dir: &D, row: &RowId) -> Result<Placed<Id, Key>, AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -170,7 +171,7 @@ pub async fn placement_of_in<D>(
     dir: &D,
     ctx: &AudienceContext,
     row: &RowId,
-) -> Result<Placed<Key>, AudienceError>
+) -> Result<Placed<Id, Key>, AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -195,7 +196,7 @@ pub async fn placement_of_resolving<D>(
     dir: &D,
     row: &RowId,
     room_of_group: &(dyn Fn(&str) -> Option<Id> + Sync),
-) -> Result<Placed<Key>, AudienceError>
+) -> Result<Placed<Id, Key>, AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -212,7 +213,7 @@ pub async fn placement_of_resolving_in<D>(
     ctx: &AudienceContext,
     row: &RowId,
     room_of_group: &(dyn Fn(&str) -> Option<Id> + Sync),
-) -> Result<Placed<Key>, AudienceError>
+) -> Result<Placed<Id, Key>, AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -234,7 +235,7 @@ pub async fn placement_with_roster_in<D>(
     row: &RowId,
     room_of_group: &(dyn Fn(&str) -> Option<Id> + Sync),
     roster_of: &(dyn Fn(&Id) -> BTreeSet<Key> + Sync),
-) -> Result<Placed<Key>, AudienceError>
+) -> Result<Placed<Id, Key>, AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -305,7 +306,7 @@ where
         keys: &keys,
     };
     let history = |_: &Id| None;
-    let at_head = |r: &Id, _: &Id| -> BTreeSet<Key> { roster_of(r) };
+    let at_head = |r: &Id, _: &Id| -> Result<BTreeSet<Key>, Wait<Id>> { Ok(roster_of(r)) };
     let joins = Joins {
         history: &history,
         at_head: &at_head,
@@ -413,7 +414,7 @@ where
     };
     let nodes = |k: &Key| -> BTreeSet<Key> { reading.nodes_of.get(k).cloned().unwrap_or_default() };
     let history = |_: &Id| None;
-    let at_head = |_: &Id, _: &Id| -> BTreeSet<Key> { BTreeSet::new() };
+    let at_head = |_: &Id, _: &Id| -> Result<BTreeSet<Key>, Wait<Id>> { Ok(BTreeSet::new()) };
     let joins = Joins {
         history: &history,
         at_head: &at_head,
@@ -584,6 +585,8 @@ where
                 MayReceive::No
             }
         }
+        // Kernel 0.6: the members at the row's head need a row not held.
+        Ok(Placed::Wait(w)) => MayReceive::Waiting { lacks: vec![w.0] },
         Ok(_) => MayReceive::Undecided { why: ONLY_COMMONS },
         Err(AudienceError::Waiting { lacks }) => MayReceive::Waiting { lacks },
         Err(AudienceError::SignedObject(_)) => MayReceive::Undecided {

@@ -452,7 +452,9 @@ fn acceptance_of_a_grant_names_it() {
 }
 
 #[test]
-fn decline_is_a_withdrawal_of_what_it_answers() {
+fn decline_answers_its_proposal() {
+    // Kernel 0.6: a membership decline is a Decline naming the proposal it
+    // answers (`answers()`), never a withdrawal of it.
     let r = d(membership(
         "decline",
         vec![],
@@ -460,8 +462,9 @@ fn decline_is_a_withdrawal_of_what_it_answers() {
         Some(&key(5)),
         &[5],
     ));
-    assert_eq!(r.seat_kind(), SeatKind::Withdraw);
-    assert_eq!(r.target(), Some(&rid(4)));
+    assert_eq!(r.seat_kind(), SeatKind::Decline);
+    assert_eq!(r.answers(), Some(&rid(4)));
+    assert_eq!(r.target(), None);
 }
 
 #[test]
@@ -490,8 +493,10 @@ fn resignation_is_a_withdrawal_with_the_bridge_targets() {
         membership("resignation", vec![], &[("head", 1)], Some(&key(5)), &[5]),
         &ctx,
     );
+    // Kernel 0.6: a resignation names no target; the crate derives what it ends.
     assert_eq!(r.seat_kind(), SeatKind::Withdraw);
-    assert_eq!(r.target(), Some(&rid(6)));
+    assert!(r.resigns());
+    assert_eq!(r.target(), None);
     assert_eq!(r.head(), &[rid(1)]);
     let r = d(membership(
         "resignation",
@@ -505,8 +510,8 @@ fn resignation_is_a_withdrawal_with_the_bridge_targets() {
 
 #[test]
 fn a_resignation_over_several_tips_is_one_row() {
-    // Section 31 item 4: ONE Withdraw, the target the member's own acceptance
-    // at `refs.head`; every named head stays in `head()` and `names()`.
+    // Section 31 item 4: ONE Withdraw; every named head stays in `head()` and
+    // `names()`.
     let ctx = SeatCtx {
         resignation_target: Some(rid(6)),
         ..Default::default()
@@ -522,13 +527,15 @@ fn a_resignation_over_several_tips_is_one_row() {
         &ctx,
     );
     assert_eq!(r.seat_kind(), SeatKind::Withdraw);
-    assert_eq!(r.target(), Some(&rid(6)));
+    assert!(r.resigns());
+    assert_eq!(r.target(), None);
     assert_eq!(r.head(), &[rid(1), rid(2)]);
     assert!(r.names.contains(&rid(1)) && r.names.contains(&rid(2)));
 }
 
 #[test]
-fn proposal_and_keeps_are_other() {
+fn a_proposal_is_a_proposal_and_keeps_is_other() {
+    // Kernel 0.6: a membership proposal is `SeatKind::Proposal`.
     let r = d(membership(
         "proposal",
         vec![],
@@ -536,7 +543,7 @@ fn proposal_and_keeps_are_other() {
         Some(&key(0)),
         &[0],
     ));
-    assert_eq!(r.seat_kind(), SeatKind::Other);
+    assert_eq!(r.seat_kind(), SeatKind::Proposal);
     let r = d(membership(
         "keeps",
         vec![],
@@ -1575,7 +1582,7 @@ fn seating_kinds_never_leave_conf_none() {
 // ---------------------------------------------------------------------------
 // Oracle: the crate's `person_keys` cases, `tests/fixtures/kernel/key_person.json`
 // (vendored from the crate at tag kernel-v0.5.5, commit 93c6a81; sha256
-// a1b0f30cdedf7d7621c17d221714910133619e5759701e82274a225e4dcc770b).
+// c93c2e58dd33d2a893fb57c6e75cdaf9c69b76ae7360c79d0744a88db76fa18b).
 // EVERY case whose rows persist presents is run: each row is built as a wire
 // row, presented through `derive`, concluded by the crate's `seat::conclude`
 // with `SeatCut` and the law of persist's vendored tables (`seat_law`), and

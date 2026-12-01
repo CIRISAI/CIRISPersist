@@ -132,7 +132,7 @@ fn peer() -> String {
     key_ref(0x77)
 }
 
-fn commons() -> Placed<String> {
+fn commons() -> Placed<Id, String> {
     Placed::Placed(
         ciris_persist::present::k5::audience::Placement::Commons,
         Audience::Everyone,
@@ -722,7 +722,7 @@ fn fixture_row(family: &str, scope: &str, room: Option<&str>, named: &[&str]) ->
     r
 }
 
-fn enc(p: &Placed<String>) -> serde_json::Value {
+fn enc(p: &Placed<Id, String>) -> serde_json::Value {
     use serde_json::json;
     match p {
         Placed::Placed(pl, Audience::Everyone) => json!(["placed", pl.word(), "everyone"]),
@@ -731,6 +731,7 @@ fn enc(p: &Placed<String>) -> serde_json::Value {
         }
         Placed::Refused(r) => json!(["refused", r.as_str()]),
         Placed::Undecided(f) => json!(["undecided", f]),
+        Placed::Wait(w) => json!(["wait", hex::encode(w.0 .0)]),
     }
 }
 
@@ -778,7 +779,7 @@ fn the_crates_generated_placements_replay_through_the_presentation() {
     };
     let joins = Joins {
         history: &|_: &Id| None,
-        at_head: &|rm: &Id, _: &Id| ro(rm),
+        at_head: &|rm: &Id, _: &Id| Ok(ro(rm)),
     };
     let generated = fx["generated"].as_array().unwrap();
     assert!(generated.len() > 900);
@@ -819,7 +820,7 @@ fn the_crates_key_room_cases_replay_through_the_presentation() {
     let bytes = std::fs::read(&path).unwrap();
     assert_eq!(hex::encode(Sha256::digest(&bytes)), AUDIENCE_JSON_SHA256);
     let fx: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(enc(&bundle_placed::<String>()), fx["bundle"]);
+    assert_eq!(enc(&bundle_placed::<Id, String>()), fx["bundle"]);
     let ro = |_: &Id| BTreeSet::new();
     let (vo, pk) = (
         |k: &String| Some(k.clone()),
@@ -831,7 +832,7 @@ fn the_crates_key_room_cases_replay_through_the_presentation() {
     };
     let joins = Joins {
         history: &|_: &Id| None,
-        at_head: &|_: &Id, _: &Id| BTreeSet::new(),
+        at_head: &|_: &Id, _: &Id| Ok(BTreeSet::new()),
     };
     for c in fx["key_records"].as_array().unwrap() {
         let rooms: Vec<Option<Id>> = c["rooms"]
