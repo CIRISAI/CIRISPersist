@@ -1209,6 +1209,71 @@ impl Engine {
         Ok(engine)
     }
 
+    /// v62.0.3 — **the split home's node engine**: an engine over THIS
+    /// engine's backend whose signer is `node`, the node key split off from
+    /// this engine's key (CIRISServer's split home: the engine signs as the
+    /// agent, the node key signs every row a peer must admit as this
+    /// machine's). It restores what `from_shared_with_local(backend,
+    /// adapter(node), Some(node))` was before v62 made the shared
+    /// constructor refuse a second identity-ref on one handle.
+    ///
+    /// The backend's node key becomes `node`'s identity-ref when the handle
+    /// holds none, an earlier-form id, `node`'s own identity-ref, or THIS
+    /// engine's own identity-ref (the key the node was split from hands the
+    /// node seat to it). Nothing else moves it: a handle holding any other
+    /// identity-ref is [`EngineError::NodeKeyConflict`], as
+    /// [`Self::try_from_shared_with_local`]. The host states which key is the
+    /// node; persist decides no owner or seat here (those are the rule
+    /// crate's, asked through `ask::seats`).
+    ///
+    /// # Errors
+    /// [`EngineError::NodeKeyConflict`] as above. A signer that does not
+    /// answer its identity-ref on the first poll tells nothing (the lazy
+    /// path, as the shared constructors).
+    pub fn try_split_node_engine(&self, node: Arc<LocalSigner>) -> Result<Engine, EngineError> {
+        let engine = Engine {
+            backend: self.backend.clone(),
+            signer: Arc::new(crate::signing::LocalSignerHardwareAdapter::new(
+                node.clone(),
+            )),
+            local_signer: Some(node),
+            replication_config: None,
+            disk_pressure_config: None,
+            disk_pressure_state: None,
+            trace_signers: Arc::from(Vec::new()),
+            withdrawn_sweep: Arc::default(),
+            file_park: Arc::default(),
+            withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
+        };
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        {
+            let poll = |e: &Engine| -> Option<String> {
+                let local = e.composite_local_signer()?;
+                let fut = std::pin::pin!(local.federation_id());
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                match std::future::Future::poll(fut, &mut cx) {
+                    std::task::Poll::Ready(i) => Some(i),
+                    std::task::Poll::Pending => None,
+                }
+            };
+            let Some(node_ref) = poll(&engine) else {
+                return Ok(engine);
+            };
+            let held = engine.backend_node_key_id();
+            let mine = poll(self);
+            let held = match held {
+                Some(h) if mine.as_deref() == Some(h.as_str()) => None,
+                other => other,
+            };
+            match node_key_to_tell(held.as_deref(), &node_ref) {
+                Ok(Some(k)) => engine.set_backend_node_key_id(&k),
+                Ok(None) => {}
+                Err((held, local)) => return Err(EngineError::NodeKeyConflict { held, local }),
+            }
+        }
+        Ok(engine)
+    }
+
     /// v53.0.0 (CIRISPersist#966) — a shared constructor tells the backend
     /// its node key, as [`Engine::with_signer`] does (#607): the backend's
     /// receive doors (an owner-binding or a device's occurrence landing over
