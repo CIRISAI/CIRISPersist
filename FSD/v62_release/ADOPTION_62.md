@@ -28,6 +28,12 @@ Pins: CIRISVerify `v23.9.0`, `ciris-kernel` `kernel-v0.5.6`.
 `Pending` from a put means the statement is kept and waits on something not
 yet held. It reads kept when that arrives. Do not re-offer it.
 
+A statement dated before its signer's key record (or before the record's
+`valid_until` ends, or under a key not yet proven of its issuer) waits on a
+covering record and stays `Pending`: `Engine::edition2_held_reason(row)`
+answers reason `waits_on_key` (detail names `CoveringRecord` or `Proof`).
+Never backdate a statement before its signer's key record.
+
 `may_receive` answers `Yes`, `No`, `Waiting` or `Undecided`. A peer node
 receives a row placed for a set of keys when the node key is in the set, or
 its one live owner is, or one of that owner's live keys is. A room's rows

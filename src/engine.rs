@@ -221,6 +221,10 @@ pub struct Engine {
     /// open and read by every descent BEFORE it deletes. Default: descend
     /// (both `false`); WD-fix2 adds the host's setter and the kept copy.
     withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy,
+    /// v62.0.0 — file bytes offered before their file row is held
+    /// ([`Self::park_file_bytes`]): in memory, bounded, expiring; handed to
+    /// the blob plane when a file row naming their digest is admitted.
+    file_park: Arc<std::sync::Mutex<crate::ask::blobs::FilePark>>,
 }
 
 /// v2.12.0 (CIRISPersist#112) — error from [`Engine::sign_composite`].
@@ -616,6 +620,7 @@ impl Engine {
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
+            file_park: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // v30.2.0 (CIRISPersist#607) — a node knows who it IS at construction,
@@ -683,6 +688,7 @@ impl Engine {
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
+            file_park: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // v30.2.0 (CIRISPersist#607) — a node knows who it IS at construction,
@@ -946,6 +952,7 @@ impl Engine {
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
+            file_park: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // CIRISPersist#848 (I66) — see `with_signer`.
@@ -1032,6 +1039,7 @@ impl Engine {
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
+            file_park: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // CIRISPersist#848 (I66) — see `with_signer`.
@@ -1149,6 +1157,7 @@ impl Engine {
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
+            file_park: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         // v62.0.0 (LF-fix2, P4) — an engine with no composite local signer
@@ -1193,6 +1202,7 @@ impl Engine {
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
+            file_park: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         engine.tell_shared_backend_its_node_key()?;
@@ -5643,14 +5653,18 @@ impl Engine {
         crate::federation::Error,
     > {
         let directory = self.federation_directory();
-        self.with_own_bytes(
-            crate::federation::edition2::ingest::apply_replicated_statement(
-                directory.as_ref(),
-                statement,
-                offered_row_id,
-            ),
-        )
-        .await
+        let out = self
+            .with_own_bytes(
+                crate::federation::edition2::ingest::apply_replicated_statement(
+                    directory.as_ref(),
+                    statement,
+                    offered_row_id,
+                ),
+            )
+            .await?;
+        self.cut_retracted_file_bytes(statement).await;
+        self.adopt_parked_file_bytes(statement).await;
+        Ok(out)
     }
 
     /// v62.0.0 (RL-fix1, lead ruling (B)) — **the feeds to re-pull** for
@@ -5876,13 +5890,100 @@ impl Engine {
     {
         // v62: the statement door (`ask::admit`), through `ingest::put_statement`.
         let directory = self.federation_directory();
-        crate::federation::edition2::ingest::put_statement(
+        let out = crate::federation::edition2::ingest::put_statement(
             directory.as_ref(),
             statement,
             offered_row_id.as_ref(),
             crate::federation::edition2::ingest::INGEST_TIER,
         )
-        .await
+        .await?;
+        self.cut_retracted_file_bytes(statement).await;
+        self.adopt_parked_file_bytes(statement).await;
+        Ok(out)
+    }
+
+    /// v62.0.0 — **park a file's bytes before its file row is held**: they are
+    /// kept in memory (bounded, expiring after ten minutes) and handed to the
+    /// blob plane when a file row naming their digest is admitted here. The
+    /// digest is returned; the writer puts it in the row.
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::ParkRefusal`]: the park is full, or the bytes are
+    /// over the inline cap.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub fn park_file_bytes(
+        &self,
+        bytes: &[u8],
+    ) -> Result<[u8; 32], crate::ask::blobs::ParkRefusal> {
+        let cap = crate::federation::DEFAULT_INLINE_BYTES_CAP;
+        self.file_park
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .park(bytes, cap)
+    }
+
+    /// A file row just admitted whose digest is parked: its bytes go to the
+    /// blob plane now. Best effort, as [`Self::cut_retracted_file_bytes`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn adopt_parked_file_bytes(&self, statement: &[u8]) {
+        let Some(row) = crate::federation::edition2::names::RowId::of_statement(statement) else {
+            return;
+        };
+        let directory = self.federation_directory();
+        let Ok(Some(f)) = crate::ask::blobs::file_row_of(directory.as_ref(), &row).await else {
+            return;
+        };
+        let crate::ask::blobs::FileAddress::Digest(sha) = f.address else {
+            return;
+        };
+        let parked = self
+            .file_park
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take(&sha);
+        if let Some(bytes) = parked {
+            if let Err(e) = self.put_file_bytes(&row, &bytes).await {
+                tracing::warn!(error = %e, "a parked file's bytes could not be kept");
+            }
+        }
+    }
+
+    /// v62.0.0 — a `withdraws` or `recants` just admitted that names a held
+    /// file row: that file's bytes are cut now, not at the next read
+    /// (`ask::blobs::cut_if_withdrawn`, which cuts only for the file row's
+    /// author). Best effort: a failure here leaves the bytes to the next
+    /// read's check, which refuses to serve them.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn cut_retracted_file_bytes(&self, statement: &[u8]) {
+        let Some((_, row_type)) = crate::federation::edition2::emit::family_of_statement(statement)
+        else {
+            return;
+        };
+        if !matches!(row_type.as_str(), "withdraws" | "recants") {
+            return;
+        }
+        let Some((_, payload)) = crate::federation::edition2::liveness::statement_parts(statement)
+        else {
+            return;
+        };
+        let Ok(names) = crate::federation::edition2::names::names_of(&payload) else {
+            return;
+        };
+        for n in names.iter().filter(|n| n.role == "target") {
+            let cut = match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), &n.row).await
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), &n.row).await
+                }
+            };
+            if let Err(e) = cut {
+                tracing::warn!(error = %e, "cutting a retracted file's bytes failed; the read refuses them");
+            }
+        }
     }
 
     /// v62.0.0 (wave G0; CC 2.7.3) — **why a held edition-2 row concludes
@@ -5896,13 +5997,19 @@ impl Engine {
         row_id: [u8; 32],
     ) -> Result<Option<crate::federation::edition2::fold::HeldReason>, crate::federation::Error>
     {
-        // KR-fix2 rev 5 — a seat re-bind's answer is recomputed, never the
-        // stored (arrival-order) state (`fold::why_held_listed`).
-        crate::federation::edition2::fold::why_held_listed(
-            self.federation_directory().as_ref(),
-            &crate::federation::edition2::names::RowId(row_id),
+        // v62.0.0: the row's state is read from the held rows and the door
+        // (`verdict::row_state`); nothing is stored for it.
+        Ok(
+            match crate::federation::edition2::verdict::row_state(
+                self.federation_directory().as_ref(),
+                &crate::federation::edition2::names::RowId(row_id),
+            )
+            .await?
+            {
+                crate::federation::edition2::verdict::RowState::Held(h) => Some(h),
+                _ => None,
+            },
         )
-        .await
     }
 
     /// v62.0.0 (wave G0) — the held edition-2 rows that conclude nothing, in
@@ -7228,6 +7335,7 @@ mod shared_node_key_tests {
             disk_pressure_state: None,
             trace_signers: Arc::from(Vec::new()),
             withdrawn_sweep: Arc::default(),
+            file_park: Arc::default(),
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         lazy.ensure_backend_node_key().await;

@@ -1998,7 +1998,9 @@ async fn a_node_is_claimed_and_the_owner_binding_seats() {
             &["infra:serve".to_owned()],
             &owner.pen.iss,
             &hex::encode(owner.pen.kid),
-            1_000,
+            // Now, after both key records: a statement dated before its
+            // signer's key record waits on a covering record (Verify 23.9.0).
+            u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() + 1_000,
         )
         .await
         .expect("the binding draft");
@@ -2356,11 +2358,21 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
         may_serve(d.as_ref(), &b.pen.iss, &row, &sha).await.unwrap(),
         MayServe::No
     );
-    assert!(
-        cut_if_withdrawn(backend.as_ref(), &row).await.unwrap(),
-        "the bytes are cut"
+    // The withdraw's admission already cut the bytes: nothing is left to cut.
+    assert_eq!(
+        get(backend.as_ref(), &sha).await.unwrap(),
+        None,
+        "the bytes are cut when the withdraw is admitted"
     );
-    assert_eq!(get(backend.as_ref(), &sha).await.unwrap(), None);
+    assert!(!cut_if_withdrawn(backend.as_ref(), &row).await.unwrap());
+    // A row this node does not hold is a wait, not a refusal.
+    let unheld = RowId([0x5A; 32]);
+    assert_eq!(
+        may_serve(d.as_ref(), &b.pen.iss, &unheld, &sha)
+            .await
+            .unwrap(),
+        MayServe::Waiting(vec![unheld])
+    );
 }
 
 /// Server / Agent 3.0 (v62.0.0, CC 3.1.5): a deferral request, an approved
@@ -2438,4 +2450,120 @@ async fn the_deferral_and_amendment_chain_passes_verify() {
     assert_eq!(got.requests.len(), 1, "{got:?}");
     assert_eq!(got.responses.len(), 1, "{got:?}");
     assert_eq!(got.amendments.len(), 2, "{got:?}");
+}
+
+/// Edge ask (v62.0.0): bytes parked before their file row are kept when the
+/// row is admitted, with no second call.
+#[tokio::test(flavor = "multi_thread")]
+async fn parked_file_bytes_are_kept_when_their_row_lands() {
+    use ciris_persist::ask::blobs::get;
+    use sha2::Digest as _;
+    let a = person(0xA1).await;
+    let kd = keys_of(&[&a]);
+    let e = &a.engine;
+    e.put_edition2_statement(&a.record, None)
+        .await
+        .expect("record");
+    let bytes = b"parked first".to_vec();
+    let sha = e.park_file_bytes(&bytes).expect("parked");
+    assert_eq!(sha, <[u8; 32]>::from(sha2::Sha256::digest(&bytes)));
+    let digest = format!("sha256:{}", hex::encode(sha));
+    let head = hash(0xA2);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: GROUP,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2000,
+    };
+    let body = FileBody::Public {
+        format: "text/plain",
+        name: "p.txt",
+        codec: None,
+    };
+    let fr = sign(
+        &a,
+        &file_row(
+            &a.pen,
+            FileAddress::Digest(&digest),
+            bytes.len() as u64,
+            &body,
+            &facts,
+        )
+        .expect("file row"),
+    )
+    .await;
+    verdict("parked file row", &fr, &kd, None);
+    e.put_edition2_statement(&fr, None)
+        .await
+        .expect("file row kept");
+    let backend = e.sqlite_backend().expect("sqlite").clone();
+    assert_eq!(
+        get(backend.as_ref(), &sha).await.unwrap(),
+        Some(bytes),
+        "the parked bytes are kept when their row lands"
+    );
+}
+
+/// Edge's fixture (v62.0.0): a node that registered its key founds a public
+/// room it is the only member of, through the engine. Founded at or after the
+/// key record's instant it lands; dated before it (Verify 23.9.0: no record
+/// covers that instant) it waits on a covering record, never lands.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sole_node_founder_lands_its_room() {
+    use ciris_persist::federation::edition2::group::CommunityFounding;
+    use ciris_persist::federation::edition2::ingest::StatementOutcome;
+    use ciris_persist::federation::types::CommunityMember;
+    let node = person(0xB1).await;
+    let e = &node.engine;
+    let key = e
+        .register_self_federation_key("node", None, None)
+        .await
+        .expect("key record");
+    let found = |at: chrono::DateTime<chrono::Utc>, name: &str| CommunityFounding {
+        name: name.into(),
+        members: vec![CommunityMember {
+            key_id: key.clone(),
+            joined_at: at,
+            role: Some("founder".into()),
+        }],
+        founded_at: at,
+        consensus_protocol: "majority".into(),
+        policy_blob: None,
+        charter_digest: String::new(),
+    };
+    let now = chrono::Utc::now() + chrono::Duration::seconds(1);
+    let landed = e
+        .state_community_founding(found(now, "solo"))
+        .await
+        .expect("founding");
+    assert!(
+        matches!(landed.outcome, StatementOutcome::Row { .. }),
+        "founded after the key record: {:?}",
+        landed.outcome
+    );
+    let early = chrono::Utc::now() - chrono::Duration::minutes(5);
+    let held = e
+        .state_community_founding(found(early, "early"))
+        .await
+        .expect("founding");
+    assert!(
+        matches!(held.outcome, StatementOutcome::Pending { .. }),
+        "founded before its key record: {:?}",
+        held.outcome
+    );
+    // A host can see why: the held reason names the key wait.
+    let StatementOutcome::Pending { row_id, .. } = held.outcome else {
+        unreachable!()
+    };
+    let why = e
+        .edition2_held_reason(row_id.0)
+        .await
+        .expect("read")
+        .expect("held");
+    assert_eq!(why.reason, "waits_on_key", "{why:?}");
+    assert!(why.detail.contains("CoveringRecord"), "{why:?}");
 }

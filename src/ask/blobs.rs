@@ -242,7 +242,13 @@ where
     D: FederationDirectory + ?Sized,
 {
     let Some(f) = file_row_of(dir, row).await? else {
-        return Ok(MayServe::No);
+        // Not held, or not presentable yet: a wait, not a refusal. A held row
+        // that is not a file row is a refusal.
+        return Ok(match rows::load_row(dir, row).await? {
+            Loaded::Row(_) => MayServe::No,
+            Loaded::Absent | Loaded::NotPresentable { .. } => MayServe::Waiting(vec![*row]),
+            Loaded::Object { .. } => MayServe::No,
+        });
     };
     match f.address {
         FileAddress::Digest(d) if d == *sha256 => {}
@@ -286,7 +292,8 @@ where
 }
 
 /// Cut the bytes of a withdrawn or recanted file row: the blob at its
-/// address is deleted. A row not withdrawn is left alone (`false`).
+/// address is deleted. `false` when the row is not withdrawn or no bytes
+/// were held.
 ///
 /// # Errors
 /// [`BlobPlaneError`].
@@ -303,6 +310,78 @@ where
     if !withdrawn(dir, row).await? {
         return Ok(false);
     }
-    dir.delete_blob(&sha).await?;
-    Ok(true)
+    // `true` only when bytes were held and are now gone.
+    Ok(dir.has_blob(&sha).await? && dir.delete_blob(&sha).await?)
+}
+
+/// The most bytes [`FilePark`] holds at once (all parked files together).
+pub const PARK_MAX_BYTES: usize = 64 * 1024 * 1024;
+/// How long a parked file waits for its file row.
+pub const PARK_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// File bytes held in memory until a file row naming their digest is
+/// admitted. Bounded by [`PARK_MAX_BYTES`]; an entry older than [`PARK_TTL`]
+/// is dropped. Never written to the store: unreferenced bytes are not kept.
+#[derive(Debug, Default)]
+pub struct FilePark {
+    items: std::collections::BTreeMap<[u8; 32], (Vec<u8>, std::time::Instant)>,
+    bytes: usize,
+}
+
+/// Why [`FilePark::park`] refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParkRefusal {
+    /// The park is full; try again once a file row lands or entries expire.
+    Full,
+    /// One file larger than the inline cap is not parked (chunked files are
+    /// not served in 62.0).
+    TooLarge,
+}
+
+impl FilePark {
+    fn expire(&mut self) {
+        let now = std::time::Instant::now();
+        let gone: Vec<[u8; 32]> = self
+            .items
+            .iter()
+            .filter(|(_, (_, at))| now.duration_since(*at) > PARK_TTL)
+            .map(|(k, _)| *k)
+            .collect();
+        for k in gone {
+            if let Some((b, _)) = self.items.remove(&k) {
+                self.bytes -= b.len();
+            }
+        }
+    }
+
+    /// Park `bytes` under their SHA-256 (computed here); the digest is
+    /// returned. Parking the same bytes twice is one entry.
+    ///
+    /// # Errors
+    /// [`ParkRefusal`].
+    pub fn park(&mut self, bytes: &[u8], inline_cap: usize) -> Result<[u8; 32], ParkRefusal> {
+        self.expire();
+        if bytes.len() > inline_cap {
+            return Err(ParkRefusal::TooLarge);
+        }
+        let sha: [u8; 32] = Sha256::digest(bytes).into();
+        if self.items.contains_key(&sha) {
+            return Ok(sha);
+        }
+        if self.bytes + bytes.len() > PARK_MAX_BYTES {
+            return Err(ParkRefusal::Full);
+        }
+        self.bytes += bytes.len();
+        self.items
+            .insert(sha, (bytes.to_vec(), std::time::Instant::now()));
+        Ok(sha)
+    }
+
+    /// Take the parked bytes at `sha`, if any.
+    pub fn take(&mut self, sha: &[u8; 32]) -> Option<Vec<u8>> {
+        self.expire();
+        let (b, _) = self.items.remove(sha)?;
+        self.bytes -= b.len();
+        Some(b)
+    }
 }

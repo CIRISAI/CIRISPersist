@@ -122,6 +122,39 @@ where
     let is = |f: &str| {
         family == f || family == ciris_verify_core::namespace_match::family_id(f).as_str()
     };
+    // The door first: a statement it still holds on a key (no key record
+    // of the signer covers its instant, or the key is not yet proven of its
+    // issuer) is held whatever the seat lane concludes over its rows.
+    if let Some(sid) = super::receipts::statement_id_of(own) {
+        let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+        let concluded = crate::ask::concluded::SeatsConcluded::new(dir.as_dyn_directory());
+        if let Ok(crate::ask::admit::Admitted::Held {
+            waits_on_key,
+            key_not_yet_of_iss,
+            ..
+        }) = crate::ask::admit::recheck(dir, &sid, &concluded, now_ms).await
+        {
+            let (reason, detail) = if let Some(w) = waits_on_key {
+                ("waits_on_key", format!("{w:?}"))
+            } else if let Some(k) = key_not_yet_of_iss {
+                ("key_not_yet_of_iss", format!("{k:?}"))
+            } else {
+                ("", String::new())
+            };
+            if !reason.is_empty() {
+                return Ok(RowState::Held(super::fold::HeldReason {
+                    row_id: *row_id,
+                    family,
+                    tier: String::new(),
+                    replicated: false,
+                    plane: String::new(),
+                    reason: reason.to_owned(),
+                    detail,
+                    since_us: 0,
+                }));
+            }
+        }
+    }
     if is(ciris_verify_core::edition2::keys::KEY_RECORD_FAMILY)
         || is(super::liveness::KEY_REVOCATION_FAMILY)
     {
