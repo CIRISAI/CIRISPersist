@@ -2170,3 +2170,114 @@ where
         }
     }))
 }
+
+/// v62.0.0 — **the room a room key is in**: the `room` member of a held
+/// `key:record` of `key_thumbprint`'s key (a room key's record names its room;
+/// an ordinary key record names none). `None` when no held record of the key
+/// names a room. Several rooms named by several records: the first held.
+///
+/// # Errors
+/// [`AskError::Gather`].
+pub async fn room_of_key<D>(
+    dir: &D,
+    key_thumbprint: [u8; 32],
+) -> Result<Option<GroupId32>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let key = identity_ref(&key_thumbprint);
+    for id in rows::rows_about_in_family(dir, &family_id(P_KEY_RECORD), &key).await? {
+        if let rows::Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            if let Some(g) = r
+                .payload
+                .as_ref()
+                .and_then(|p| p.get_text("room"))
+                .and_then(Value::as_text)
+                .and_then(group_id32)
+            {
+                return Ok(Some(g));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// How a node stands in a room ([`node_member`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NodeStanding {
+    /// The node's own key is a member.
+    Itself(Member),
+    /// The node is owned in-room by a member room key: the concluded in-room
+    /// owner binding and that key's answer.
+    Through {
+        /// The concluded owner binding of the node, authored by the room key.
+        binding: RowId,
+        /// The room key's answer ([`Member::Member`]).
+        member: Member,
+    },
+    /// Neither.
+    NotMember,
+    /// A row the answer needs is not held or not presentable yet.
+    Waiting {
+        /// The rows.
+        lacks: Vec<RowId>,
+    },
+}
+
+/// v62.0.0 — **does a NODE stand in a room, and through which room key**: its
+/// own key is a member ([`room_member`]), or a concluded owner binding of the
+/// node naming the room is authored by a key that is a member (a private
+/// room's in-room binding). Composed from the seat lane's answers.
+///
+/// # Errors
+/// [`AskError`] other than a wait.
+pub async fn node_member<D>(
+    dir: &D,
+    room: &GroupId32,
+    node_thumbprint: [u8; 32],
+) -> Result<NodeStanding, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match room_member(dir, room, node_thumbprint).await? {
+        m @ Member::Member { .. } => return Ok(NodeStanding::Itself(m)),
+        Member::Waiting { lacks } => return Ok(NodeStanding::Waiting { lacks }),
+        Member::NotMember => {}
+    }
+    let node = identity_ref(&node_thumbprint);
+    let room_text = group_text(room);
+    let bindings = rows::rows_about_in_family(
+        dir,
+        &family_id("ownership:{relation}:{target_kind}:{version}"),
+        &node,
+    )
+    .await?;
+    for b in bindings {
+        let rows::Loaded::Row(r) = rows::load_row(dir, &b).await? else {
+            continue;
+        };
+        let names_room = r.payload.as_ref().is_some_and(|p| {
+            ["community_id", "family_id"]
+                .iter()
+                .any(|m| p.get_text(m).and_then(Value::as_text) == Some(room_text.as_str()))
+        });
+        if !names_room || !row_concluded(dir, &b).await? {
+            continue;
+        }
+        let by = r.author.clone().unwrap_or_else(|| r.signer.clone());
+        let Some(thumb) = identity_ref_thumbprint(&by) else {
+            continue;
+        };
+        match room_member(dir, room, thumb).await? {
+            m @ Member::Member { .. } => {
+                return Ok(NodeStanding::Through {
+                    binding: b,
+                    member: m,
+                })
+            }
+            Member::Waiting { lacks } => return Ok(NodeStanding::Waiting { lacks }),
+            Member::NotMember => {}
+        }
+    }
+    Ok(NodeStanding::NotMember)
+}

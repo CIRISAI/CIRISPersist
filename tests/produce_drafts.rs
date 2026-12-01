@@ -1973,6 +1973,17 @@ async fn a_room_row_is_served_to_a_member_and_not_to_a_stranger() {
         MayReceive::No,
         "a stranger does not"
     );
+    // The node-standing read: a founder stands itself; a stranger does not.
+    use ciris_persist::ask::seats::{group_id32, node_member, NodeStanding};
+    let gid = group_id32(&founded.group).expect("group id");
+    assert!(matches!(
+        node_member(d.as_ref(), &gid, b.pen.kid).await.unwrap(),
+        NodeStanding::Itself(_)
+    ));
+    assert_eq!(
+        node_member(d.as_ref(), &gid, x.pen.kid).await.unwrap(),
+        NodeStanding::NotMember
+    );
 }
 
 /// Server ask 2 (v62.0.0): the claim. A node registers its key; a person's

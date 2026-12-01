@@ -380,6 +380,7 @@ where
         return Ok(None);
     }
     let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), &node).await?;
+    let ids = not_by_room_keys(dir, &ids).await?;
     let reading = crate::ask::seats::owner_reading(dir, &node, &ids).await?;
     if ids.is_empty() && reading.owner.is_none() {
         return Ok(Some(OccurrencePlaced::Unowned));
@@ -632,7 +633,15 @@ where
             }
         }
     }
-    let reading = crate::ask::seats::owner_reading(dir, peer, &ids).await?;
+    let federation_ids = not_by_room_keys(dir, &ids).await?;
+    // The peer's ownership rows not all held here: whether it receives for an
+    // owner cannot be shown, so it does not (fail closed). The transport asks
+    // again when an identity row lands.
+    let reading = match crate::ask::seats::owner_reading(dir, peer, &federation_ids).await {
+        Ok(r) => r,
+        Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    };
     let Some(owner) = reading.owner else {
         return Ok(false);
     };
@@ -661,4 +670,41 @@ where
         return Ok(true);
     }
     Ok(false)
+}
+
+/// The owner bindings among `ids` NOT authored by a room key. A room key's
+/// in-room binding of a node (a member's device owning it inside one room) is
+/// another axis than the node's owner: counted with the owner's bindings, a
+/// node in a private room would read as having two owners, i.e. none.
+async fn not_by_room_keys<D>(dir: &D, ids: &[RowId]) -> Result<Vec<RowId>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let key_record = family_id("key:record");
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        // A binding not presentable yet stays in: the owner reading then
+        // waits on it (fail closed), never reads the node as unowned.
+        let Loaded::Row(r) = rows::load_row(dir, id).await? else {
+            out.push(*id);
+            continue;
+        };
+        let by = r.author.clone().unwrap_or_else(|| r.signer.clone());
+        let mut room_key = false;
+        for rec in rows::rows_about_in_family(dir, &key_record, &by).await? {
+            if let Loaded::Row(k) = rows::load_row(dir, &rec).await? {
+                if k.payload
+                    .as_ref()
+                    .is_some_and(|p| p.get_text("room").is_some())
+                {
+                    room_key = true;
+                    break;
+                }
+            }
+        }
+        if !room_key {
+            out.push(*id);
+        }
+    }
+    Ok(out)
 }

@@ -1394,12 +1394,46 @@ impl Backend for SqliteBackend {
 
     async fn delete_traces_for_agent_id_hash(
         &self,
-        _agent_id_hash: &str,
+        agent_id_hash: &str,
     ) -> Result<super::types::ErasureSummary, Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(super::Error::Backend(
-            "delete_traces_for_agent_id_hash: not re-sourced in v62 (unsupported)".to_owned(),
-        ))
+        // v62.0.0 — every trace of the agent erased in ONE transaction, each
+        // by the purge's own steps (`sqlite_erase_trace_in_tx`).
+        let agent = agent_id_hash.to_owned();
+        let ((events, calls), buckets) = self
+            .write(
+                move |conn| -> Result<((u64, u64), Vec<String>), rusqlite::Error> {
+                    let tx = write_tx(conn)?;
+                    let ids: Vec<String> = {
+                        let mut stmt = tx.prepare(
+                            "SELECT DISTINCT trace_id FROM trace_events WHERE agent_id_hash = ?1",
+                        )?;
+                        let rows = stmt.query_map([&agent], |r| r.get::<_, String>(0))?;
+                        rows.collect::<Result<_, _>>()?
+                    };
+                    let (mut events, mut calls, mut buckets) = (0u64, 0u64, Vec::new());
+                    for id in &ids {
+                        let ((e, c), b) = sqlite_erase_trace_in_tx(&tx, id)?;
+                        events += e;
+                        calls += c;
+                        buckets.extend(b);
+                    }
+                    tx.commit()?;
+                    Ok(((events, calls), buckets))
+                },
+            )
+            .await
+            .map_err(|e| Error::Backend(format!("delete_traces_for_agent_id_hash: {e}")))?;
+        for bucket in buckets {
+            let ms = parse_rfc3339(&bucket).timestamp_millis();
+            self.scoring_factors_cache.invalidate_write(ms);
+            self.repo_stats_cache.invalidate_write(ms);
+        }
+        Ok(super::types::ErasureSummary {
+            trace_events: events,
+            trace_llm_calls: calls,
+            detection_events_tombstoned: 0,
+            erased_at: crate::host::clock::now(),
+        })
     }
 
     async fn fetch_trace_events_page(
@@ -3358,64 +3392,9 @@ impl crate::federation::FederationDirectory for SqliteBackend {
                     if person_signed {
                         return Ok(((0, 0), Vec::new()));
                     }
-                    // Codex on PR #1057 — the rollup groups this trace was
-                    // folded into, read BEFORE its rows go. The lazy refresh
-                    // revisits only the watermark tail and only upserts groups
-                    // that still have source rows, so the purge itself
-                    // recomputes exactly these groups, in this transaction.
-                    let groups: Vec<RollupGroup> = {
-                        let mut stmt = tx.prepare(
-                            "SELECT DISTINCT strftime('%Y-%m-%dT%H:00:00Z', ts), \
-                                agent_id_hash, deployment_domain, cohort_scope, \
-                                cohort_target_id \
-                             FROM trace_events \
-                             WHERE trace_id = ?1 AND cohort_scope NOT IN ('self','family')",
-                        )?;
-                        let rows = stmt.query_map([&id], |r| {
-                            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
-                        })?;
-                        rows.collect::<Result<_, _>>()?
-                    };
-                    // Codex round 3 on PR #1057 — the trace's thoughts, read
-                    // before its rows go: their signature row is removed
-                    // below once no remaining event cites the thought, so a
-                    // later trace reusing the thought_id stores its own (the
-                    // insert is ON CONFLICT DO NOTHING).
-                    let thought_ids: Vec<String> = {
-                        let mut stmt = tx.prepare(
-                            "SELECT DISTINCT thought_id FROM trace_events WHERE trace_id = ?1",
-                        )?;
-                        let rows = stmt.query_map([&id], |r| r.get::<_, String>(0))?;
-                        rows.collect::<Result<_, _>>()?
-                    };
-                    // v62.0.0 (P8-fix9) — no in-place detection tombstone
-                    // here: a V300 store holds no pre-v57 (row-less)
-                    // detection, and a row-backed one is derived by the purge
-                    // from its `evidence_refs` (I825).
-                    let calls = tx
-                        .execute("DELETE FROM trace_llm_calls WHERE trace_id = ?1", [&id])?
-                        as u64;
-                    let events =
-                        tx.execute("DELETE FROM trace_events WHERE trace_id = ?1", [&id])? as u64;
-                    sqlite_drop_orphaned_thought_signatures(&tx, &thought_ids)?;
-                    let recompute = sqlite_factor_rollup_upsert_sql(
-                        "AND strftime('%Y-%m-%dT%H:00:00Z', te.ts) = ?1 \
-                         AND te.agent_id_hash IS ?2 AND te.deployment_domain IS ?3 \
-                         AND te.cohort_scope IS ?4 AND te.cohort_target_id IS ?5",
-                    );
-                    for (bucket, agent, domain, scope, target) in &groups {
-                        let key = rusqlite::params![bucket, agent, domain, scope, target];
-                        tx.execute(
-                            "DELETE FROM trace_events_factor_rollup_1h \
-                             WHERE bucket_start = ?1 AND agent_id_hash IS ?2 \
-                               AND deployment_domain IS ?3 AND cohort_scope IS ?4 \
-                               AND cohort_target_id IS ?5",
-                            key,
-                        )?;
-                        tx.execute(&recompute, key)?;
-                    }
+                    let out = sqlite_erase_trace_in_tx(&tx, &id)?;
                     tx.commit()?;
-                    Ok(((events, calls), groups.into_iter().map(|g| g.0).collect()))
+                    Ok(out)
                 },
             )
             .await
@@ -13450,6 +13429,71 @@ fn sqlite_drop_orphaned_thought_signatures(
         stmt.execute([thought])?;
     }
     Ok(())
+}
+
+/// v62.0.0 — one trace's rows erased inside `tx`: its LLM calls and events,
+/// the thought signatures no remaining event cites, and the factor-rollup
+/// groups it was folded into, recomputed. Returns `((events, calls), the
+/// rollup buckets touched)`. Shared by the tombstone purge and the agent
+/// erasure (`delete_traces_for_agent_id_hash`).
+fn sqlite_erase_trace_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+) -> Result<((u64, u64), Vec<String>), rusqlite::Error> {
+    let id = id.to_owned();
+    // Codex on PR #1057 — the rollup groups this trace was
+    // folded into, read BEFORE its rows go. The lazy refresh
+    // revisits only the watermark tail and only upserts groups
+    // that still have source rows, so the purge itself
+    // recomputes exactly these groups, in this transaction.
+    let groups: Vec<RollupGroup> = {
+        let mut stmt = tx.prepare(
+            "SELECT DISTINCT strftime('%Y-%m-%dT%H:00:00Z', ts), \
+                    agent_id_hash, deployment_domain, cohort_scope, \
+                    cohort_target_id \
+                 FROM trace_events \
+                 WHERE trace_id = ?1 AND cohort_scope NOT IN ('self','family')",
+        )?;
+        let rows = stmt.query_map([&id], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?;
+        rows.collect::<Result<_, _>>()?
+    };
+    // Codex round 3 on PR #1057 — the trace's thoughts, read
+    // before its rows go: their signature row is removed
+    // below once no remaining event cites the thought, so a
+    // later trace reusing the thought_id stores its own (the
+    // insert is ON CONFLICT DO NOTHING).
+    let thought_ids: Vec<String> = {
+        let mut stmt =
+            tx.prepare("SELECT DISTINCT thought_id FROM trace_events WHERE trace_id = ?1")?;
+        let rows = stmt.query_map([&id], |r| r.get::<_, String>(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    // v62.0.0 (P8-fix9) — no in-place detection tombstone
+    // here: a V300 store holds no pre-v57 (row-less)
+    // detection, and a row-backed one is derived by the purge
+    // from its `evidence_refs` (I825).
+    let calls = tx.execute("DELETE FROM trace_llm_calls WHERE trace_id = ?1", [&id])? as u64;
+    let events = tx.execute("DELETE FROM trace_events WHERE trace_id = ?1", [&id])? as u64;
+    sqlite_drop_orphaned_thought_signatures(tx, &thought_ids)?;
+    let recompute = sqlite_factor_rollup_upsert_sql(
+        "AND strftime('%Y-%m-%dT%H:00:00Z', te.ts) = ?1 \
+             AND te.agent_id_hash IS ?2 AND te.deployment_domain IS ?3 \
+             AND te.cohort_scope IS ?4 AND te.cohort_target_id IS ?5",
+    );
+    for (bucket, agent, domain, scope, target) in &groups {
+        let key = rusqlite::params![bucket, agent, domain, scope, target];
+        tx.execute(
+            "DELETE FROM trace_events_factor_rollup_1h \
+                 WHERE bucket_start = ?1 AND agent_id_hash IS ?2 \
+                   AND deployment_domain IS ?3 AND cohort_scope IS ?4 \
+                   AND cohort_target_id IS ?5",
+            key,
+        )?;
+        tx.execute(&recompute, key)?;
+    }
+    Ok(((events, calls), groups.into_iter().map(|g| g.0).collect()))
 }
 
 /// One `trace_events_factor_rollup_1h` group key: `(bucket_start,

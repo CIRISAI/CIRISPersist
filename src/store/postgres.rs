@@ -5945,12 +5945,48 @@ impl Backend for PostgresBackend {
 
     async fn delete_traces_for_agent_id_hash(
         &self,
-        _agent_id_hash: &str,
+        agent_id_hash: &str,
     ) -> Result<super::types::ErasureSummary, Error> {
-        // v62: re-sourced on ask::* (was deleted code)
-        Err(super::Error::Backend(
-            "delete_traces_for_agent_id_hash: not re-sourced in v62 (unsupported)".to_owned(),
-        ))
+        // v62.0.0 — every trace of the agent erased in ONE transaction, each
+        // by the purge's own steps (`pg_erase_trace_in_tx`).
+        let fed = |e: crate::federation::Error| Error::Backend(e.to_string());
+        let mut client = self.get_client().await?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| Error::Backend(format!("begin tx: {e}")))?;
+        let ids: Vec<String> = tx
+            .query(
+                "SELECT DISTINCT trace_id FROM cirislens.trace_events WHERE agent_id_hash = $1",
+                &[&agent_id_hash],
+            )
+            .await
+            .map_err(|e| Error::Backend(format!("erasure trace ids: {e}")))?
+            .iter()
+            .map(|r| r.safe_get_with::<String, _, _, _>(0, Error::Backend))
+            .collect::<Result<_, _>>()?;
+        let (mut events, mut calls, mut buckets) = (0u64, 0u64, Vec::new());
+        for id in &ids {
+            let ((e, c), b) = pg_erase_trace_in_tx(&tx, id).await.map_err(fed)?;
+            events += e;
+            calls += c;
+            buckets.extend(b);
+        }
+        tx.commit()
+            .await
+            .map_err(|e| Error::Backend(format!("commit: {e}")))?;
+        for bucket in buckets {
+            self.scoring_factors_cache
+                .invalidate_write(bucket.timestamp_millis());
+            self.repo_stats_cache
+                .invalidate_write(bucket.timestamp_millis());
+        }
+        Ok(super::types::ErasureSummary {
+            trace_events: events,
+            trace_llm_calls: calls,
+            detection_events_tombstoned: 0,
+            erased_at: crate::host::clock::now(),
+        })
     }
 
     async fn fetch_trace_events_page(
@@ -7057,6 +7093,107 @@ fn pg_row_to_purge_tombstone(
     })
 }
 
+/// v62.0.0 — one trace's rows erased inside `tx`: its LLM calls and events,
+/// the thought signatures no remaining event cites, and its factor-rollup
+/// groups, recomputed (under the refreshers' advisory lock). Returns
+/// `((events, calls), the rollup buckets touched)`. Shared by the tombstone
+/// purge and the agent erasure (`delete_traces_for_agent_id_hash`).
+async fn pg_erase_trace_in_tx(
+    tx: &tokio_postgres::Transaction<'_>,
+    trace_id: &str,
+) -> Result<((u64, u64), Vec<chrono::DateTime<chrono::Utc>>), crate::federation::Error> {
+    // Codex on PR #1057 — the rollup groups this trace was folded into,
+    // read BEFORE its rows go, and recomputed in this transaction: the
+    // lazy refresh revisits only the watermark tail and only upserts
+    // groups that still have source rows. The refreshers' advisory lock,
+    // taken blocking, so no refresh computed over the pre-purge rows
+    // commits after this one.
+    tx.execute(
+        "SELECT pg_advisory_xact_lock($1)",
+        &[&ROLLUP_REFRESH_LOCK_ID],
+    )
+    .await
+    .map_err(|e| crate::federation::Error::Backend(format!("purge rollup lock: {e}")))?;
+    let groups = tx
+        .query(
+            "SELECT DISTINCT date_trunc('hour', ts) AS bucket_start, agent_id_hash, \
+                deployment_domain, cohort_scope, cohort_target_id \
+             FROM cirislens.trace_events \
+             WHERE trace_id = $1 AND cohort_scope NOT IN ('self','family')",
+            &[&trace_id],
+        )
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("purge rollup groups: {e}")))?;
+    // Codex round 3 on PR #1057 — the trace's thoughts, read before its
+    // rows go: their signature row is removed below once no remaining
+    // event cites the thought, so a later trace reusing the thought_id
+    // stores its own (the insert is ON CONFLICT DO NOTHING).
+    let thought_ids: Vec<String> = tx
+        .query(
+            "SELECT DISTINCT thought_id FROM cirislens.trace_events WHERE trace_id = $1",
+            &[&trace_id],
+        )
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("purge thoughts: {e}")))?
+        .iter()
+        .map(|r| r.safe_get_with::<String, _, _, _>(0, crate::federation::Error::Backend))
+        .collect::<Result<_, _>>()?;
+    // v62.0.0 (P8-fix9) — no in-place detection tombstone here: a V300
+    // store holds no pre-v57 (row-less) detection, and a row-backed one is
+    // derived by the purge from its `evidence_refs` (I825).
+    let calls = tx
+        .execute(
+            "DELETE FROM cirislens.trace_llm_calls WHERE trace_id = $1",
+            &[&trace_id],
+        )
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("purge trace calls: {e}")))?;
+    let events = tx
+        .execute(
+            "DELETE FROM cirislens.trace_events WHERE trace_id = $1",
+            &[&trace_id],
+        )
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("purge trace events: {e}")))?;
+    pg_drop_orphaned_thought_signatures(tx, &thought_ids)
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("purge signatures: {e}")))?;
+    let recompute = pg_factor_rollup_upsert_sql(
+        "WHERE te.cohort_scope NOT IN ('self','family') \
+           AND date_trunc('hour', te.ts) = $1 \
+           AND te.agent_id_hash IS NOT DISTINCT FROM $2 \
+           AND te.deployment_domain IS NOT DISTINCT FROM $3 \
+           AND te.cohort_scope IS NOT DISTINCT FROM $4 \
+           AND te.cohort_target_id IS NOT DISTINCT FROM $5",
+    );
+    let mut buckets = Vec::with_capacity(groups.len());
+    for g in &groups {
+        let bucket: chrono::DateTime<chrono::Utc> =
+            g.safe_get_with(0, crate::federation::Error::Backend)?;
+        let agent: Option<String> = g.safe_get_with(1, crate::federation::Error::Backend)?;
+        let domain: Option<String> = g.safe_get_with(2, crate::federation::Error::Backend)?;
+        let scope: Option<String> = g.safe_get_with(3, crate::federation::Error::Backend)?;
+        let target: Option<String> = g.safe_get_with(4, crate::federation::Error::Backend)?;
+        let key: [&(dyn tokio_postgres::types::ToSql + Sync); 5] =
+            [&bucket, &agent, &domain, &scope, &target];
+        tx.execute(
+            "DELETE FROM cirislens.trace_events_factor_rollup_1h \
+             WHERE bucket_start = $1 AND agent_id_hash IS NOT DISTINCT FROM $2 \
+               AND deployment_domain IS NOT DISTINCT FROM $3 \
+               AND cohort_scope IS NOT DISTINCT FROM $4 \
+               AND cohort_target_id IS NOT DISTINCT FROM $5",
+            &key,
+        )
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("purge rollup delete: {e}")))?;
+        tx.execute(recompute.as_str(), &key).await.map_err(|e| {
+            crate::federation::Error::Backend(format!("purge rollup recompute: {e}"))
+        })?;
+        buckets.push(bucket);
+    }
+    Ok(((events, calls), buckets))
+}
+
 #[async_trait::async_trait]
 impl crate::federation::FederationDirectory for PostgresBackend {
     fn as_dyn_directory(&self) -> &dyn crate::federation::FederationDirectory {
@@ -7925,95 +8062,7 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         if person_signed {
             return Ok((0, 0));
         }
-        // Codex on PR #1057 — the rollup groups this trace was folded into,
-        // read BEFORE its rows go, and recomputed in this transaction: the
-        // lazy refresh revisits only the watermark tail and only upserts
-        // groups that still have source rows. The refreshers' advisory lock,
-        // taken blocking, so no refresh computed over the pre-purge rows
-        // commits after this one.
-        tx.execute(
-            "SELECT pg_advisory_xact_lock($1)",
-            &[&ROLLUP_REFRESH_LOCK_ID],
-        )
-        .await
-        .map_err(|e| crate::federation::Error::Backend(format!("purge rollup lock: {e}")))?;
-        let groups = tx
-            .query(
-                "SELECT DISTINCT date_trunc('hour', ts) AS bucket_start, agent_id_hash, \
-                    deployment_domain, cohort_scope, cohort_target_id \
-                 FROM cirislens.trace_events \
-                 WHERE trace_id = $1 AND cohort_scope NOT IN ('self','family')",
-                &[&trace_id],
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("purge rollup groups: {e}")))?;
-        // Codex round 3 on PR #1057 — the trace's thoughts, read before its
-        // rows go: their signature row is removed below once no remaining
-        // event cites the thought, so a later trace reusing the thought_id
-        // stores its own (the insert is ON CONFLICT DO NOTHING).
-        let thought_ids: Vec<String> = tx
-            .query(
-                "SELECT DISTINCT thought_id FROM cirislens.trace_events WHERE trace_id = $1",
-                &[&trace_id],
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("purge thoughts: {e}")))?
-            .iter()
-            .map(|r| r.safe_get_with::<String, _, _, _>(0, crate::federation::Error::Backend))
-            .collect::<Result<_, _>>()?;
-        // v62.0.0 (P8-fix9) — no in-place detection tombstone here: a V300
-        // store holds no pre-v57 (row-less) detection, and a row-backed one is
-        // derived by the purge from its `evidence_refs` (I825).
-        let calls = tx
-            .execute(
-                "DELETE FROM cirislens.trace_llm_calls WHERE trace_id = $1",
-                &[&trace_id],
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("purge trace calls: {e}")))?;
-        let events = tx
-            .execute(
-                "DELETE FROM cirislens.trace_events WHERE trace_id = $1",
-                &[&trace_id],
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("purge trace events: {e}")))?;
-        pg_drop_orphaned_thought_signatures(&tx, &thought_ids)
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("purge signatures: {e}")))?;
-        let recompute = pg_factor_rollup_upsert_sql(
-            "WHERE te.cohort_scope NOT IN ('self','family') \
-               AND date_trunc('hour', te.ts) = $1 \
-               AND te.agent_id_hash IS NOT DISTINCT FROM $2 \
-               AND te.deployment_domain IS NOT DISTINCT FROM $3 \
-               AND te.cohort_scope IS NOT DISTINCT FROM $4 \
-               AND te.cohort_target_id IS NOT DISTINCT FROM $5",
-        );
-        let mut buckets = Vec::with_capacity(groups.len());
-        for g in &groups {
-            let bucket: chrono::DateTime<chrono::Utc> =
-                g.safe_get_with(0, crate::federation::Error::Backend)?;
-            let agent: Option<String> = g.safe_get_with(1, crate::federation::Error::Backend)?;
-            let domain: Option<String> = g.safe_get_with(2, crate::federation::Error::Backend)?;
-            let scope: Option<String> = g.safe_get_with(3, crate::federation::Error::Backend)?;
-            let target: Option<String> = g.safe_get_with(4, crate::federation::Error::Backend)?;
-            let key: [&(dyn tokio_postgres::types::ToSql + Sync); 5] =
-                [&bucket, &agent, &domain, &scope, &target];
-            tx.execute(
-                "DELETE FROM cirislens.trace_events_factor_rollup_1h \
-                 WHERE bucket_start = $1 AND agent_id_hash IS NOT DISTINCT FROM $2 \
-                   AND deployment_domain IS NOT DISTINCT FROM $3 \
-                   AND cohort_scope IS NOT DISTINCT FROM $4 \
-                   AND cohort_target_id IS NOT DISTINCT FROM $5",
-                &key,
-            )
-            .await
-            .map_err(|e| crate::federation::Error::Backend(format!("purge rollup delete: {e}")))?;
-            tx.execute(recompute.as_str(), &key).await.map_err(|e| {
-                crate::federation::Error::Backend(format!("purge rollup recompute: {e}"))
-            })?;
-            buckets.push(bucket);
-        }
+        let ((events, calls), buckets) = pg_erase_trace_in_tx(&tx, trace_id).await?;
         tx.commit()
             .await
             .map_err(|e| crate::federation::Error::Backend(format!("commit: {e}")))?;

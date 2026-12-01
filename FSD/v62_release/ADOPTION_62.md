@@ -110,10 +110,10 @@ door and no standing proposal.
   is refused, never widened.
 - `Engine::evict_actor` returns `Unsupported`: it withdrew an actor's
   earlier holding claims, which v62 does not keep.
-- Trace erasure (`Engine::delete_traces_for_agent_id_hash`,
-  `delete_traces_for_agent`) returns `Unsupported` in 62.0: its plan was
-  part of the deleted subject-erasure model. A host that must erase an
-  agent's traces stays on 61.4 LTS for that route until 62.x restores it.
+- Trace erasure (`delete_traces_for_agent_id_hash`) deletes every trace
+  event and LLM call of the agent, its orphaned thought signatures and its
+  rollup groups, in one transaction (CC 2.4.1.1 rule 5). It no longer
+  tombstones detections: v62 keeps no pre-v57 detection rows.
 - Identity amendments: none is authorised in 62.0 (the agent runs its
   template alone, `profile_unanchored`). The drafts and `ask::reads::
   deferrals_of` are in; the verdict is the crate's, in Kernel 0.5.7.

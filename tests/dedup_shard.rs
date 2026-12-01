@@ -269,3 +269,55 @@ async fn postgres_legacy_backfill_and_reingest_dedup() {
     let rep = backend.insert_trace_events_batch(&[r]).await.unwrap();
     assert_eq!(rep.inserted, 0, "re-ingest of backfilled legacy row dedups");
 }
+
+/// v62.0.0 (CC 2.4.1.1 rule 5; DSAR): erasing one agent's traces deletes
+/// every trace event of that agent and none of another agent's.
+async fn erasure_body<B: Backend>(backend: &B, erased: &str, kept: &str) {
+    let ts: DateTime<Utc> = "2026-04-30T00:16:00Z".parse().unwrap();
+    let rows = [
+        row(erased, "e-1", "th-1", ts),
+        row(erased, "e-2", "th-2", ts),
+        row(kept, "k-1", "th-3", ts),
+    ];
+    let rep = backend.insert_trace_events_batch(&rows).await.unwrap();
+    assert_eq!(rep.inserted, 3);
+    let summary = backend
+        .delete_traces_for_agent_id_hash(erased)
+        .await
+        .expect("erasure");
+    assert_eq!(
+        summary.trace_events, 2,
+        "both of the agent's events are gone"
+    );
+    let again = backend
+        .delete_traces_for_agent_id_hash(erased)
+        .await
+        .expect("erasure again");
+    assert_eq!(again.trace_events, 0, "nothing of the agent is left");
+    // The other agent's event survives: inserting it again is a conflict.
+    let rep = backend.insert_trace_events_batch(&rows[2..]).await.unwrap();
+    assert_eq!(rep.inserted, 0, "the other agent's event was not erased");
+}
+
+#[tokio::test]
+async fn sqlite_erasure_deletes_one_agents_traces_only() {
+    let backend = ciris_persist::store::SqliteBackend::open_in_memory()
+        .await
+        .expect("open sqlite");
+    backend.run_migrations().await.expect("sqlite migrations");
+    erasure_body(&backend, "ah-erase", "ah-keep").await;
+}
+
+#[tokio::test]
+async fn postgres_erasure_deletes_one_agents_traces_only() {
+    let Some(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
+        eprintln!("postgres_erasure skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let backend = ciris_persist::store::PostgresBackend::connect(&dsn)
+        .await
+        .expect("connect postgres");
+    backend.run_migrations().await.expect("pg migrations");
+    let u = uuid::Uuid::new_v4().simple().to_string();
+    erasure_body(&backend, &format!("ah-erase-{u}"), &format!("ah-keep-{u}")).await;
+}
