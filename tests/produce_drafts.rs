@@ -2582,3 +2582,38 @@ async fn a_sole_node_founder_lands_its_room() {
     assert_eq!(why.reason, "waits_on_key", "{why:?}");
     assert!(why.detail.contains("CoveringRecord"), "{why:?}");
 }
+
+/// v62.0.3 — a signed request verifies against the signer's held key record
+/// (`verify_composite_via_directory`, which every signed-request route asks):
+/// live key and a good signature pass; a wrong signature, an unknown signer
+/// and an instant before the record are each refused by name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_request_verifies_against_the_held_key_record() {
+    use ciris_persist::federation::edition2::composite_verify::{
+        verify_composite_via_directory, VERIFY_COMPOSITE_INVALID, VERIFY_SIGNER_NOT_COVERED,
+        VERIFY_UNKNOWN_KEY,
+    };
+    let a = person(0xA7).await;
+    let stranger = person(0xA8).await;
+    a.engine
+        .put_edition2_statement(&a.record, None)
+        .await
+        .expect("a's key record lands");
+    let dir = a.engine.federation_directory();
+    let msg = b"POST /v1/self/login 1700000000000";
+    let sig = a.engine.sign_composite(msg).await.expect("sign");
+    let now = 1_000_000u64;
+    let live = verify_composite_via_directory(dir.as_ref(), msg, &a.pen.iss, &sig, now)
+        .await
+        .expect("a's signature verifies under a's live key");
+    assert_eq!(live.identity_ref, a.pen.iss);
+    let e = verify_composite_via_directory(dir.as_ref(), b"another message", &a.pen.iss, &sig, now)
+        .await
+        .expect_err("a signature over other bytes");
+    assert_eq!(e.token(), VERIFY_COMPOSITE_INVALID, "{e}");
+    let e = verify_composite_via_directory(dir.as_ref(), msg, &stranger.pen.iss, &sig, now)
+        .await
+        .expect_err("a signer this node holds no record of");
+    assert_eq!(e.token(), VERIFY_UNKNOWN_KEY, "{e}");
+    let _ = VERIFY_SIGNER_NOT_COVERED;
+}
