@@ -5,6 +5,28 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.0.1] - 2026-12-01
+
+- **Kernel `kernel-v0.6.2`** (0.6.1's fix; 0.6.2 changes vectors only): a
+  community duty seat conferred by a lone duty holder (`Conf::Seat` or
+  `Conf::Own` over the room), once accepted, stands when its conferrer later
+  withdraws (CC 2.7.5, 4.5.4 iv). Kernel 0.6.0 ended it. A single key's
+  delegation, owner binding or grant still ends on its conferrer's
+  withdrawal. No API change. The Kernel `seat.json` fixture is re-vendored
+  from the tag, with its digest re-pinned.
+- **The detailed scrub keeps hash digests and UUIDs.** A string that is
+  exactly a 64-hex digest or a canonical UUID passes the regex scrub
+  untouched. The year-identifier pattern read a digest as one word and
+  replaced the whole digest with `[IDENTIFIER]` whenever a 4-digit window in
+  1700–2023 sat beside a hex letter: Server measured 25.9% of random sha256
+  digests and 6.7% of uuid4s, including shipping `context_manifest` digests.
+  Text around a digest is still scrubbed. Witness: `tests/scrub_digests.rs`.
+- **`trace_schema_version` "3.2.0"** is admitted as a JCS-epoch label on
+  3.0.0's path, like 3.1.0 and 3.1.1. The agent's trace enhancements (E1–E5)
+  are optional members inside component `data`, stored verbatim. The
+  `trace_format` "3.2.0" schema file and its `run_kind` reading follow when
+  the agent publishes the file.
+
 ## [62.0.0] - 2026-11-30
 
 The kernel swap. Persist stores signed statements and asks; it holds no rule

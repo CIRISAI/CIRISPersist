@@ -4,7 +4,7 @@
 `ciris-kernel` every question over more than one row. The earlier model's
 code is deleted. A v62 mesh is a fresh mesh; no v61 data is migrated.
 
-Pins: CIRISVerify `v23.9.0`, `ciris-kernel` 0.6.0, Constitution `v1.0-rc23-pre7`.
+Pins: CIRISVerify `v23.9.0`, `ciris-kernel` 0.6.1, Constitution `v1.0-rc23-pre7`.
 
 ## What a host calls now
 
@@ -118,11 +118,6 @@ door and no standing proposal.
   event and LLM call of the agent, its orphaned thought signatures and its
   rollup groups, in one transaction (CC 2.4.1.1 rule 5). It no longer
   tombstones detections: v62 keeps no pre-v57 detection rows.
-- Kernel 0.6.0: a community duty seat conferred by a lone duty holder
-  (`Conf::Seat` or `Conf::Own` over the room), once accepted, reads ENDED
-  when its conferrer later withdraws. The Constitution says it stands
-  (CC 2.7.5, 4.5.4 iv). Kernel 0.6.1 restores it, with no API change; a
-  62.0.x re-pins it.
 - Identity amendments: none is authorised in 62.0 (the agent runs its
   template alone, `profile_unanchored`). The drafts and `ask::reads::
   deferrals_of` are in; the verdict is the crate's, in a later Kernel release.
