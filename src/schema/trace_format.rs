@@ -1,48 +1,54 @@
-//! v56.0.0 (CIRISPersist#1089, CIRISAgent#1255; CC 3.1.5) — the
-//! `trace_format` admission gate.
+//! v56.0.0 (CIRISPersist#1089; CC 3.1.5) — the `trace_format` admission
+//! gate. v62.0.2: the vendored format is `3.2.0` (CIRISAgent's generated
+//! schema, the trace enhancements E1–E5); `2.8.0`, from an agent branch that
+//! never merged and that no agent emits, is withdrawn.
 //!
 //! A trace identifies its FORMAT by the signed member
 //! `deployment_profile.trace_format_version`, distinct from
 //! `trace_schema_version`, which stays the canonicalization epoch (major ≥ 3
-//! selects JCS; the v2.8.0 agent stamps `"3.0.0"`). The gate keys on the
+//! selects JCS; a 3.2.0-format trace stamps `"3.2.0"`). The gate keys on the
 //! format member:
 //!
-//! - **absent** (and no `deployment_profile.run_kind`): a v2.7.x trace,
-//!   admitted exactly as before;
+//! - **absent** (and no `deployment_profile.run_kind`): a v2.7.x/3.x trace,
+//!   admitted exactly as before, its component `data` kept verbatim;
 //! - **a vendored format** ([`VENDORED_TRACE_FORMATS`]): the whole trace
 //!   validates against that format's pinned schema, or is refused
-//!   (`schema_trace_format_violation`) — never truncated to fit;
+//!   (`schema_trace_format_violation`), never truncated to fit;
 //! - **any other value**: refused BY NAME (`schema_unsupported_trace_format`,
 //!   the offending string in `detail`), the batch whole, nothing stored.
 //!
 //! `deployment_profile.run_kind` without a format member is refused
-//! (`schema_missing_field`, `deployment_profile.trace_format_version`): the
-//! v2.8.0 schema says `run_kind` exists only where the format is declared, and
-//! at 2.7.0 the profile is NOT in the signed bytes, so an unsigned `run_kind`
-//! must never reach a run-kind gate.
+//! (`schema_missing_field`, `deployment_profile.trace_format_version`).
 //!
-//! **The vendored schema.** `trace_format_v2_8_0.json` is copied byte-exact
-//! from CIRISAgent and pinned by ONE constant, [`TRACE_FORMAT_V2_8_0_PIN`]:
-//! the file name, its SHA-256 (the hash CIRISAgent publishes in
-//! `schemas/SCHEMA_SHA256` and on CIRISPersist#1089), the source commit, and
-//! the bytes (`include_str!` of that same file name). The bytes and the pin
-//! move together. **Re-vendoring the v2.8.0 re-cut** (the operator's
-//! `prod-personal` / `prod-managed` amendment on #1089) is: replace the file,
-//! and swap the hash and source in that one constant. I1035 then checks the
-//! new bytes against the new hash, and I1037 flips from "refused" to
-//! "admitted".
+//! **run_kind at 3.2.0** is in every component's signed `data` (the schema
+//! requires it there and closes `deployment_profile` without it). The gate
+//! refuses a 3.2.0 trace whose components disagree, or whose top-level
+//! `run_kind` disagrees with them (`schema_run_kind_conflict`);
+//! [`CompleteTrace::signed_run_kind`] reads the components' value for a
+//! trace that declares a format.
+//!
+//! **Signature members** are not part of the format: the instance validated
+//! is the trace less [`crate::ingest::TRACE_SIGNATURE_MEMBERS`] (an inline
+//! trace carries them beside the content; a row-form blob carrying any is
+//! refused `trace_blob_carries_signature` before this gate).
+//!
+//! **The vendored schema.** `trace_format_v3_2_0.json` is copied byte-exact
+//! from CIRISAgent and pinned by ONE constant, [`TRACE_FORMAT_V3_2_0_PIN`]:
+//! the file name, its SHA-256, the source commit, and the bytes
+//! (`include_str!` of that same file name). The bytes and the pin move
+//! together.
 
 use std::sync::OnceLock;
 
 use super::trace::{CompleteTrace, RUN_KINDS};
 use super::Error;
 
-/// The `trace_format` v2.8.0 identifier (`deployment_profile.trace_format_version`).
-pub const TRACE_FORMAT_V2_8_0: &str = "2.8.0";
+/// The `trace_format` v3.2.0 identifier (`deployment_profile.trace_format_version`).
+pub const TRACE_FORMAT_V3_2_0: &str = "3.2.0";
 
 /// Every `trace_format_version` this build has vendored a schema for. A value
 /// outside this set is refused by name.
-pub const VENDORED_TRACE_FORMATS: &[&str] = &[TRACE_FORMAT_V2_8_0];
+pub const VENDORED_TRACE_FORMATS: &[&str] = &[TRACE_FORMAT_V3_2_0];
 
 /// One vendored trace-format schema: everything that moves on a re-vendor.
 #[derive(Debug, Clone, Copy)]
@@ -73,32 +79,48 @@ macro_rules! vendored_trace_format {
     };
 }
 
-/// THE v2.8.0 pin (CIRISPersist#1089). The source commit is the head of
-/// CIRISAgent#1255 (`feat/trace-format-v2-8-0`), cut before the operator's
-/// run_kind amendment. A re-vendor swaps this one constant and the file.
-pub const TRACE_FORMAT_V2_8_0_PIN: VendoredTraceFormat = vendored_trace_format!(
-    TRACE_FORMAT_V2_8_0,
-    "trace_format_v2_8_0.json",
-    "8c51028c8983741f0e14c89c32988df6aacc0981db5a173814e31d9f461c9f81",
-    "CIRISAI/CIRISAgent@e7d9115180e8910999901f4805c31b617b34e8d5:ciris_adapters/ciris_accord_metrics/schemas/trace_format_v2_8_0.json"
+/// THE v3.2.0 pin (v62.0.2). Generated by CIRISAgent's
+/// `tools/dev/gen_trace_format_schema.py` from its enforced egress schema.
+pub const TRACE_FORMAT_V3_2_0_PIN: VendoredTraceFormat = vendored_trace_format!(
+    TRACE_FORMAT_V3_2_0,
+    "trace_format_v3_2_0.json",
+    "e8fd5e95bc804e7502559fd027767da235c430b4ff0c3995a5d7e6c962d89f30",
+    "CIRISAI/CIRISAgent@9628e80636d3964795a0ef5d5bd0a8d676616a5f:ciris_adapters/ciris_accord_metrics/schemas/trace_format_v3_2_0.json"
 );
 
 /// The compiled validator for a vendored format, built once.
 fn validator_for(format: &str) -> Option<(&'static str, &'static jsonschema::Validator)> {
-    static V2_8_0: OnceLock<jsonschema::Validator> = OnceLock::new();
+    static V3_2_0: OnceLock<jsonschema::Validator> = OnceLock::new();
     match format {
-        TRACE_FORMAT_V2_8_0 => Some((
-            TRACE_FORMAT_V2_8_0,
-            V2_8_0.get_or_init(|| {
+        TRACE_FORMAT_V3_2_0 => Some((
+            TRACE_FORMAT_V3_2_0,
+            V3_2_0.get_or_init(|| {
                 let schema: serde_json::Value =
-                    serde_json::from_str(TRACE_FORMAT_V2_8_0_PIN.schema)
-                        .expect("the vendored trace_format v2.8.0 schema is JSON (pinned test)");
+                    serde_json::from_str(TRACE_FORMAT_V3_2_0_PIN.schema)
+                        .expect("the vendored trace_format v3.2.0 schema is JSON (pinned test)");
                 jsonschema::validator_for(&schema)
-                    .expect("the vendored trace_format v2.8.0 schema compiles (pinned test)")
+                    .expect("the vendored trace_format v3.2.0 schema compiles (pinned test)")
             }),
         )),
         _ => None,
     }
+}
+
+/// The `run_kind` every component of a trace states in its signed `data`,
+/// when they all state the same one: `Ok(None)` when none states one,
+/// `Err((first, other))` when two disagree.
+pub(crate) fn components_run_kind(trace: &CompleteTrace) -> Result<Option<&str>, (String, String)> {
+    let mut seen: Option<&str> = None;
+    for c in &trace.components {
+        if let Some(k) = c.data.get("run_kind").and_then(serde_json::Value::as_str) {
+            match seen {
+                None => seen = Some(k),
+                Some(s) if s == k => {}
+                Some(s) => return Err((s.to_owned(), k.to_owned())),
+            }
+        }
+    }
+    Ok(seen)
 }
 
 /// The longest `detail` a format violation carries (paths only, never
@@ -148,7 +170,28 @@ pub fn check_trace_format(trace: &CompleteTrace) -> Result<(), Error> {
             }
         }
     }
-    let instance = serde_json::to_value(trace)?;
+    // 3.2.0: run_kind is in each component's signed data; the components
+    // agree, and the top level (when stated) agrees with them.
+    let in_data = components_run_kind(trace).map_err(|(a, b)| Error::RunKindConflict {
+        top_level: a,
+        profile: b,
+    })?;
+    if let Some(kind) = in_data {
+        if let Some(top) = trace.run_kind.as_deref() {
+            if top != kind {
+                return Err(Error::RunKindConflict {
+                    top_level: top.to_owned(),
+                    profile: kind.to_owned(),
+                });
+            }
+        }
+    }
+    let mut instance = serde_json::to_value(trace)?;
+    if let Some(obj) = instance.as_object_mut() {
+        for m in crate::ingest::TRACE_SIGNATURE_MEMBERS {
+            obj.remove(m);
+        }
+    }
     if let Some(e) = validator.iter_errors(&instance).next() {
         let mut at = format!("{} ({})", e.instance_path(), e.schema_path());
         if at.len() > VIOLATION_DETAIL_MAX {
@@ -167,20 +210,20 @@ pub fn check_trace_format(trace: &CompleteTrace) -> Result<(), Error> {
 mod tests {
     use super::*;
 
-    /// I1035 — the vendored v2.8.0 schema's file bytes hash to the ONE pin,
+    /// I1035 — the vendored v3.2.0 schema's file bytes hash to the ONE pin,
     /// the schema compiles, and it keys on the member the gate reads. The
     /// bytes and the pin move together.
     #[test]
-    fn i1035_vendored_trace_format_v2_8_0_sha256_is_pinned() {
+    fn i1035_vendored_trace_format_v3_2_0_sha256_is_pinned() {
         use sha2::{Digest, Sha256};
-        let pin = TRACE_FORMAT_V2_8_0_PIN;
+        let pin = TRACE_FORMAT_V3_2_0_PIN;
         assert_eq!(
             hex::encode(Sha256::digest(pin.schema.as_bytes())),
             pin.sha256,
-            "I1035: {} bytes moved without TRACE_FORMAT_V2_8_0_PIN.sha256",
+            "I1035: {} bytes moved without TRACE_FORMAT_V3_2_0_PIN.sha256",
             pin.file
         );
-        assert_eq!(pin.format, TRACE_FORMAT_V2_8_0);
+        assert_eq!(pin.format, TRACE_FORMAT_V3_2_0);
         assert!(
             pin.source.ends_with(&format!("/{}", pin.file)),
             "I1035: the source path names the vendored file"
@@ -192,13 +235,13 @@ mod tests {
         );
         let schema: serde_json::Value = serde_json::from_str(pin.schema).unwrap();
         assert_eq!(
-            schema["$id"], "https://ciris.ai/schemas/trace_format_v2.8.0.json",
-            "I1035: the vendored file is the v2.8.0 contract"
+            schema["$id"], "https://ciris.ai/schemas/trace_format_v3.2.0.json",
+            "I1035: the vendored file is the v3.2.0 contract"
         );
         assert_eq!(
             schema["definitions"]["DeploymentProfile"]["properties"]["trace_format_version"]
                 ["const"],
-            TRACE_FORMAT_V2_8_0,
+            TRACE_FORMAT_V3_2_0,
             "I1035: the schema keys on the member the gate reads"
         );
         // Every run_kind the vendored schema admits is in persist's
@@ -209,9 +252,9 @@ mod tests {
                 "I1035: the vendored schema admits {v}, outside RUN_KINDS"
             );
         }
-        assert!(validator_for(TRACE_FORMAT_V2_8_0).is_some());
-        assert!(validator_for("2.9.0").is_none());
-        assert_eq!(VENDORED_TRACE_FORMATS, &[TRACE_FORMAT_V2_8_0]);
+        assert!(validator_for(TRACE_FORMAT_V3_2_0).is_some());
+        assert!(validator_for("2.8.0").is_none(), "2.8.0 is withdrawn");
+        assert_eq!(VENDORED_TRACE_FORMATS, &[TRACE_FORMAT_V3_2_0]);
     }
 
     /// A one-trace batch body: `trace_schema_version` `epoch`, with `run_kind`
@@ -329,71 +372,5 @@ mod tests {
         // Outside the vocabulary: refused.
         let e = parsed_run_kind(&batch("2.7.0", Some("prod-other"), None)).unwrap_err();
         assert_eq!(e.kind(), "schema_unknown_run_kind", "I1036: {e}");
-    }
-
-    /// The hash of the v2.8.0 cut vendored at v56.0.0, which predates the
-    /// operator's run_kind amendment on #1089 (its RunKind enum has four
-    /// values). Not a pin: the identity of the cut I1037 describes.
-    const PRE_AMENDMENT_V2_8_0_SHA256: &str =
-        "8c51028c8983741f0e14c89c32988df6aacc0981db5a173814e31d9f461c9f81";
-
-    /// I1037 (CIRISPersist#1089) — the schema-level fact, stated honestly.
-    /// Under the pre-amendment v2.8.0 cut, a v2.8.0 trace carrying
-    /// `prod-personal` or `prod-managed` passes the run_kind gate but is
-    /// refused BY SCHEMA VALIDATION, by name (`schema_trace_format_violation`
-    /// at `/deployment_profile/run_kind`), never truncated or relabelled.
-    /// This leg FLIPS when the re-cut schema is vendored: under any other pin
-    /// both values must admit.
-    #[test]
-    fn i1037_the_vendored_v28_cut_refuses_the_new_prod_values_until_re_vendored() {
-        let schema: serde_json::Value =
-            serde_json::from_str(TRACE_FORMAT_V2_8_0_PIN.schema).unwrap();
-        let schema_kinds: Vec<&str> = schema["definitions"]["RunKind"]["enum"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap())
-            .collect();
-        // The same trace with `production` admits under every cut.
-        parsed_run_kind(&batch(
-            "3.0.0",
-            None,
-            Some((Some("production"), Some(TRACE_FORMAT_V2_8_0))),
-        ))
-        .expect("I1037: a v2.8.0 production trace parses");
-        for kind in ["prod-personal", "prod-managed"] {
-            let got = parsed_run_kind(&batch(
-                "3.0.0",
-                None,
-                Some((Some(kind), Some(TRACE_FORMAT_V2_8_0))),
-            ));
-            if TRACE_FORMAT_V2_8_0_PIN.sha256 == PRE_AMENDMENT_V2_8_0_SHA256 {
-                assert!(
-                    !schema_kinds.contains(&kind),
-                    "I1037: the pre-amendment cut does not list {kind}"
-                );
-                let e = got.expect_err("I1037: refused by the vendored schema");
-                assert_eq!(
-                    e.kind(),
-                    "schema_trace_format_violation",
-                    "I1037 {kind}: {e}"
-                );
-                let detail = e.detail().unwrap();
-                assert!(
-                    detail.starts_with("2.8.0:/deployment_profile/run_kind"),
-                    "I1037 {kind}: refused at the member, by name: {detail}"
-                );
-            } else {
-                assert!(
-                    schema_kinds.contains(&kind),
-                    "I1037: the re-vendored cut lists {kind}"
-                );
-                assert_eq!(
-                    got.unwrap_or_else(|e| panic!("I1037: re-vendored, {kind} admits: {e}"))
-                        .as_deref(),
-                    Some(kind)
-                );
-            }
-        }
     }
 }

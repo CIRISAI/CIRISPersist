@@ -3900,6 +3900,26 @@ impl Engine {
         }
     }
 
+    /// v62.0.2 — keep this node's own trace as the agent emitted it, unscrubbed
+    /// and local-only ([`crate::ingest::keep_trace_local`]). Share it with
+    /// [`crate::ingest::seal_trace_row`] (scrubs at the trace's level and
+    /// signs the federation copy) and the batch door.
+    ///
+    /// # Errors
+    /// As [`crate::ingest::keep_trace_local`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn keep_trace_local(
+        &self,
+        trace: &serde_json::Value,
+    ) -> Result<crate::ingest::KeptLocal, crate::ingest::IngestError> {
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(arc) => crate::ingest::keep_trace_local(&**arc, trace).await,
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(arc) => crate::ingest::keep_trace_local(&**arc, trace).await,
+        }
+    }
+
     /// #846 (`BLOB_REPLICATION.md` §5) — this node's derived key and the
     /// operator's family predicate: the two halves of "local-or-family",
     /// as the one predicate every proxy classification runs.

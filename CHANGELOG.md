@@ -5,6 +5,36 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.0.2] - 2026-12-01
+
+Persist's half of the release set (persist 62.0.2, Edge 47.0.0, Server 0.6.0).
+
+- **`trace_format` 3.2.0 is vendored; 2.8.0 is withdrawn.**
+  `trace_format_v3_2_0.json` (CIRISAgent@9628e806, sha256 `e8fd5e95…`) is
+  pinned beside the gate; 2.8.0 came from an agent branch that never merged,
+  and no agent emits it. At 3.2.0 `run_kind` is in every component's signed
+  `data`: the gate refuses components that disagree, or a top-level
+  `run_kind` that disagrees with them, and `CompleteTrace::signed_run_kind`
+  reads it there. Signature members are not part of the format: the gate
+  validates the trace less them. Witness: `tests/trace_format_320.rs`, over
+  Server 0.6's real sealed trace.
+- **A local trace is kept as the agent emitted it** (Eric's ruling: "scrub
+  only should happen for traces re-stamped to federation level for
+  sharing"). `Engine::keep_trace_local` / `ingest::keep_trace_local` stores
+  a trace's events with its text unchanged: no scrub and no named-entity
+  requirement at any level, no signed row, so it never crosses to a peer.
+  Sharing stays `ingest::seal_trace_row` (scrubs at the trace's level, signs
+  the federation copy) and the batch door. A `self` / `family` /
+  `community` trace is refused `trace_local_scope_unsupported`. Witness: a
+  `tests/qa_harness.rs` scenario on both backends.
+- **The scrub leaves identifier members alone.** Any `*_sha256` member,
+  `runtime_instance_id`, `effect_refs` and `parameter_sources` pass the
+  scrub untouched, with everything under them: 3.2.0 types them as
+  identifiers, and a bracketed placeholder there makes the shared copy an
+  invalid 3.2.0 trace.
+- **`FeedItem.family`**: the row's family as signed, so a host tells a key
+  grant from a removal within one feed class.
+
 ## [62.0.1] - 2026-12-01
 
 - **Kernel `kernel-v0.6.2`** (0.6.1's fix; 0.6.2 changes vectors only): a

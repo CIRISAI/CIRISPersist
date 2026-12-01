@@ -164,6 +164,9 @@ fn collect_ner_inputs(
         }
         Value::Object(obj) => {
             for (key, val) in obj {
+                if is_identifier_member(key) {
+                    continue;
+                }
                 let child_in_scope = in_scope || scrub_fields.contains(key.as_str());
                 collect_ner_inputs(val, scrub_fields, child_in_scope, inputs, depth + 1)?;
             }
@@ -222,6 +225,10 @@ fn inject_walk(
         Value::Object(obj) => {
             let mut out = Map::with_capacity(obj.len());
             for (key, val) in obj {
+                if is_identifier_member(&key) {
+                    out.insert(key, val);
+                    continue;
+                }
                 let child_in_scope = in_scope || scrub_fields.contains(key.as_str());
                 let scrubbed_val = inject_walk(
                     val,
@@ -237,6 +244,22 @@ fn inject_walk(
         }
         other => Ok(other),
     }
+}
+
+/// v62.0.2 — a member whose value is an identifier or token, never text: it
+/// passes the scrub untouched, with everything under it. `trace_format`
+/// 3.2.0 types these as identifier-kind (pattern `^[A-Za-z0-9_.:/@+=\-]+$`),
+/// so a bracketed placeholder written into one makes the scrubbed copy an
+/// invalid 3.2.0 trace. Any `*_sha256` member, `runtime_instance_id`,
+/// `effect_refs` (`kind`, `id` — a store id such as `PROP-E3C294709D85` —
+/// and `handed_sha256`) and `parameter_sources` (parameter name → source
+/// token).
+fn is_identifier_member(key: &str) -> bool {
+    key.ends_with("_sha256")
+        || matches!(
+            key,
+            "runtime_instance_id" | "effect_refs" | "parameter_sources"
+        )
 }
 
 // ─── No-NER fast path ───
@@ -274,6 +297,10 @@ fn walk_regex_only(
         Value::Object(obj) => {
             let mut out = Map::with_capacity(obj.len());
             for (key, val) in obj {
+                if is_identifier_member(&key) {
+                    out.insert(key, val);
+                    continue;
+                }
                 out.insert(key, walk_regex_only(val, stats, depth + 1)?);
             }
             Ok(Value::Object(out))

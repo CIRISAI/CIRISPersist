@@ -240,7 +240,7 @@ pub struct DeploymentProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_kind: Option<String>,
     /// v56.0.0 (CIRISPersist#1089) — the trace FORMAT this trace declares
-    /// (`"2.8.0"`), a signed member distinct from `trace_schema_version`
+    /// (`"3.2.0"`), a signed member distinct from `trace_schema_version`
     /// (which stays the canonicalization epoch). The admission gate keys on
     /// it: a vendored format validates against its pinned schema
     /// ([`super::trace_format::VENDORED_TRACE_FORMATS`]); any other value is
@@ -508,11 +508,25 @@ impl CompleteTrace {
     /// on a trace that never passed that gate.
     #[must_use]
     pub fn signed_run_kind(&self) -> Option<&str> {
-        self.run_kind.as_deref().or_else(|| {
-            self.deployment_profile
-                .as_ref()
-                .and_then(|p| p.run_kind.as_deref())
-        })
+        self.run_kind
+            .as_deref()
+            .or_else(|| {
+                self.deployment_profile
+                    .as_ref()
+                    .and_then(|p| p.run_kind.as_deref())
+            })
+            .or_else(|| {
+                // v62.0.2 — a trace that DECLARES a format (3.2.0) states its
+                // run_kind in every component's signed data; the gate has
+                // checked they agree. A trace with no format keeps v62.0.0's
+                // reading.
+                self.deployment_profile
+                    .as_ref()
+                    .and_then(|p| p.trace_format_version.as_ref())?;
+                super::trace_format::components_run_kind(self)
+                    .ok()
+                    .flatten()
+            })
     }
 
     /// v62.0.0 (P7-fix9; CIRISAgent#1370, CC 3.1.5) — **does ANY signed place

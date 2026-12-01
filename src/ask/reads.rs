@@ -666,6 +666,9 @@ pub struct FeedItem {
     /// The serving order of its family. Changes nothing about validity or
     /// audience.
     pub class: FeedClass,
+    /// v62.0.2 — the row's family as signed (`key_grant:epoch:v1`,
+    /// `membership:removal:v1`, ...): the class groups several families.
+    pub family: String,
 }
 
 /// Name and class one held statement from its bytes. The class is decided
@@ -689,6 +692,7 @@ pub fn feed_item(bytes: &[u8]) -> Result<FeedItem, ReadError> {
         statement_id: a.statement_id,
         row: a.row_id,
         class: feed_class_of(&a.family),
+        family: a.family.to_string(),
     })
 }
 

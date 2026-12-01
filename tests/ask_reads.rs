@@ -654,6 +654,10 @@ async fn feed_item_names_the_row_and_its_class() {
         assert_eq!(item.row, a.row_id, "{family}");
         assert_eq!(item.statement_id, a.statement_id, "{family}");
         assert_eq!(item.class, class, "{family}");
+        // v62.0.2 — the family as signed, so a host tells a grant from a
+        // removal within one class.
+        assert_eq!(item.family, a.family.to_string(), "{family}");
+        assert_eq!(item.family, family, "{family}");
     }
     assert!(matches!(
         feed_item(b"not a statement"),
