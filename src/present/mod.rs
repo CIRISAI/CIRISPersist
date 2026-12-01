@@ -25,6 +25,7 @@
 //! Layout: one file per view, so each can be built and reviewed alone.
 
 pub mod audience;
+pub mod blind;
 pub mod content;
 pub mod keys;
 pub mod kind;

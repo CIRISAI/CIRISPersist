@@ -297,6 +297,21 @@ fn one_row_checks(bytes: &[u8]) -> Result<(), Error> {
         if !ciris_verify_core::namespace_match::is_registered_family_id(family) {
             return Err(unregistered(family));
         }
+        // (b2) v62.0.3 (CC 2.6.1.10; Kernel 0.6.6 `blind`): a member the
+        // family blinds is never carried in clear. The crate decides; the
+        // door states how the row carries each member.
+        if let super::super::present::k5::blind::Answer::Refused(r) =
+            super::super::present::k5::blind::admits(&crate::present::blind::BlindView::new(
+                family, &payload,
+            ))
+        {
+            return Err(refuse(
+                r.as_str(),
+                format!(
+                    "the family `{family}` blinds a member this row carries in clear, or                      names no family pattern (CC 2.6.1.10)"
+                ),
+            ));
+        }
         // (c) `delegation_purpose = owner_binding` is the ownership family's
         // alone (Verify checks the other half).
         let purpose = payload

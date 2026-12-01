@@ -575,16 +575,12 @@ fn group_kind_of(p: &Value) -> Result<GroupKind, Error> {
 }
 
 /// `reason`: a code of the closed registry (P1: uint) or the base table's
-/// text, else `body.note` (P1's free text).
+/// text. `body.note` is blinded (CC 2.6.1.10) and never read here.
 fn reason_of(p: &Value) -> Option<String> {
     match p.get_text("reason") {
         Some(Value::Uint(n)) => Some(n.to_string()),
         Some(Value::Text(t)) => Some(t.clone()),
-        _ => p
-            .get_text("body")
-            .and_then(|b| b.get_text("note"))
-            .and_then(Value::as_text)
-            .map(str::to_owned),
+        _ => None,
     }
 }
 
@@ -1751,10 +1747,15 @@ pub fn membership_payload(record: &MembershipRecord, head: Option<&RowId>) -> Re
     ) -> Result<(), Error> {
         p.push(("removed_at", ms_of("removed_at", removed_at)?));
         if let Some(r) = reason {
-            match r.parse::<u64>() {
-                Ok(code) => p.push(("reason", Value::Uint(code))),
-                Err(_) => p.push(("body", det_map(vec![("note", text(r))]))),
-            }
+            // A coded reason only: free text is `body.note`, which the family
+            // blinds (CC 2.6.1.10), so it is never written here in clear.
+            let code = r.parse::<u64>().map_err(|_| {
+                Error::InvalidArgument(format!(
+                    "a removal's reason is a code of the closed registry; free text \
+                     ({r:?}) is a blinded note, minted as a disclosure"
+                ))
+            })?;
+            p.push(("reason", Value::Uint(code)));
         }
         if !witness_set.is_empty() {
             let mut w: Vec<Value> = witness_set.iter().map(|k| text(k)).collect();

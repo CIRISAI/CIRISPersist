@@ -360,14 +360,6 @@ fn identity_refs_of(p: &Value, member: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// `body.note`, the free text a coded `reason` leaves (CC 2.6.1.10).
-fn note_of(p: &Value) -> Option<String> {
-    p.get_text("body")
-        .and_then(|b| b.get_text("note"))
-        .and_then(Value::as_text)
-        .map(str::to_owned)
-}
-
 /// The `n`-th segment of the payload's `dimension` (0 is the stem).
 fn dimension_segment(p: &Value, n: usize) -> Option<&str> {
     text_of(p, "dimension")?.split(':').nth(n)
@@ -560,7 +552,7 @@ pub fn unproject_payload(family_id: &str, m: &mut Vec<(Value, Value)>) {
 
 /// **An `identity:occurrence_revocation` statement as the revocation it
 /// states**: `identity_key_id`, `occurrence_key_id` (the row's `sub`),
-/// `revoked_at`, `effective_at`, the coded `reason` (or `body.note`), the
+/// `revoked_at`, `effective_at`, the coded `reason` (`body.note` is blinded and never read), the
 /// `witness_set`. `persist_row_hash` is the store's.
 ///
 /// # Errors
@@ -579,7 +571,8 @@ pub fn occurrence_revocation_of(row: &AdmittedRow) -> Result<IdentityOccurrenceR
     }
     let reason = match p.get_text("reason") {
         Some(Value::Uint(n)) => Some(n.to_string()),
-        _ => note_of(p),
+        // `body.note` is blinded (CC 2.6.1.10): never read here.
+        _ => None,
     };
     Ok(IdentityOccurrenceRevocation {
         identity_key_id: identity.to_owned(),
@@ -601,7 +594,7 @@ const REVOCATION_INSTANTS: [&str; 4] =
 /// [`Revocation`] it states**, for an entity with a key (the row's `sub`, an
 /// identity-ref): the subject digest (`revoked_key_sha256_ed25519_raw`, the
 /// sub's held Ed25519 half, read by the caller), the revoker (`iss`), the
-/// instants, the reason (`body.note`, else the coded `{reason}` leaf). The
+/// instants, the reason (the coded `{reason}` leaf; `body.note` is blinded). The
 /// envelope is the payload's projection with the earlier binding stamped
 /// in (`admission::bind_revocation_into_envelope`); the signature columns
 /// hold the statement's composite (base64), which the vouch names.
@@ -623,7 +616,8 @@ pub fn revocation_of(
             }
         }
     }
-    let reason = note_of(p).or_else(|| dimension_segment(p, 2).map(str::to_owned));
+    // The coded `{reason}` leaf; `body.note` is blinded and never read.
+    let reason = dimension_segment(p, 2).map(str::to_owned);
     let marker = composite_signature_b64(&row.bytes);
     let mut revocation = Revocation {
         revocation_id: row.row_id.hex(),
@@ -1264,7 +1258,7 @@ pub fn occurrence_revocation_payload(
 }
 
 /// The payload of a `revocation:{entity_type}:{reason}` row by `author`.
-/// `note` rides `body.note` (the free text); `target` names a revoked row.
+/// `target` names a revoked row. No `body.note`: a note is minted as a disclosure.
 ///
 /// # Errors
 /// An instant before 1970.
@@ -1276,7 +1270,6 @@ pub fn revocation_payload(
     revoked_at: chrono::DateTime<chrono::Utc>,
     effective_at: chrono::DateTime<chrono::Utc>,
     revoked_after: Option<chrono::DateTime<chrono::Utc>>,
-    note: Option<&str>,
     target: Option<&RowId>,
     asserted_at_ms: u64,
 ) -> Result<Value, Error> {
@@ -1293,9 +1286,8 @@ pub fn revocation_payload(
     if let Some(after) = revoked_after {
         m.push(("revoked_after", ms_of(after)?));
     }
-    if let Some(n) = note {
-        m.push(("body", det_map(vec![("note", text(n))])));
-    }
+    // v62.0.3: no `body.note`. The family blinds it (CC 2.6.1.10), so a note
+    // is minted as a disclosure, never written here in clear.
     if let Some(t) = target {
         m.push(("refs", refs_naming(TARGET_ROLE, t)));
     }
