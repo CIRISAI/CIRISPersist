@@ -399,6 +399,69 @@ struct Seed {
     founding: Option<RowId>,
     rows: Vec<RowId>,
     keys: Vec<Key>,
+    /// v62.0.3 (Kernel's ruling on Server's three-node room): a room read
+    /// leaves out a row whose past is not all held, and every row over it,
+    /// instead of waiting on the whole room. Such a row cannot conclude, so
+    /// the concluded set is the same; one stalled row never stalls the room.
+    /// Only the founding row stalling still waits.
+    prune_stalled: bool,
+}
+
+/// A gathered row left out of a room read because its past is not all held:
+/// the row, and the rows it waits on (lacking or held-not-presentable).
+#[derive(Clone, Debug)]
+struct Stalled {
+    row: PRow,
+    lacks: Vec<RowId>,
+}
+
+/// Split the rows of `set` whose past (by `names`, within the set) reaches a
+/// lacking or not-presentable row off it. Returns them with what each waits
+/// on; `set` is left complete.
+fn prune_stalled(set: &mut RowSet) -> Vec<Stalled> {
+    let mut bad: BTreeSet<RowId> = set.lacks.iter().copied().collect();
+    bad.extend(set.not_presentable.iter().map(|(id, _)| *id));
+    if bad.is_empty() {
+        return Vec::new();
+    }
+    // waits[r]: the bad rows r's past reaches; to a fixpoint over the set.
+    let mut waits: BTreeMap<RowId, BTreeSet<RowId>> = BTreeMap::new();
+    loop {
+        let mut changed = false;
+        for (id, r) in &set.rows {
+            let mut w: BTreeSet<RowId> = r
+                .names
+                .iter()
+                .filter(|n| bad.contains(n))
+                .copied()
+                .collect();
+            for n in &r.names {
+                if let Some(nw) = waits.get(n) {
+                    w.extend(nw.iter().copied());
+                }
+            }
+            if !w.is_empty() && waits.get(id) != Some(&w) {
+                waits.insert(*id, w);
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    for (id, lacks) in waits {
+        if let Some(row) = set.rows.remove(&id) {
+            set.statements.remove(&id);
+            out.push(Stalled {
+                row,
+                lacks: lacks.into_iter().collect(),
+            });
+        }
+    }
+    set.lacks.clear();
+    set.not_presentable.clear();
+    out
 }
 
 /// A set of ids closed under what each NAMES, by the scan.
@@ -417,7 +480,7 @@ fn close(scan: &Scan, ids: BTreeSet<RowId>) -> BTreeSet<RowId> {
     out
 }
 
-async fn gather<D>(dir: &D, seed: &Seed) -> Result<RowSet, AskError>
+async fn gather<D>(dir: &D, seed: &Seed) -> Result<(GatheredSet, Vec<Stalled>), AskError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -482,7 +545,39 @@ where
             .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == windows)),
     );
     let all = close(&scan, all);
-    let set = RowSet::gather(dir, &all.into_iter().collect::<Vec<_>>()).await?;
+    let mut set = RowSet::gather(dir, &all.into_iter().collect::<Vec<_>>()).await?;
+    let over = set.key();
+    let founding_stalls = seed.founding.is_some_and(|f| {
+        set.lacks.contains(&f) || set.not_presentable.iter().any(|(id, _)| *id == f)
+    });
+    // Only a stalled MEMBERSHIP change (a proposal, widening, removal,
+    // acceptance...) is left out: Kernel's ruling is that a pending change is
+    // shown as pending, never as a member. Any other row with an unheld past
+    // (a root-lane row naming an unheld bundle, a key-lane row) still waits.
+    let membership = family_id(P_MEMBERSHIP);
+    let only_membership_stalls = {
+        let mut probe = set.clone();
+        let st = prune_stalled(&mut probe);
+        !st.is_empty() && st.iter().all(|s| s.row.family == membership)
+    };
+    let stalled = if seed.prune_stalled && !founding_stalls && only_membership_stalls {
+        let stalled = prune_stalled(&mut set);
+        if seed
+            .founding
+            .is_some_and(|f| stalled.iter().any(|s| s.row.id == f))
+        {
+            return Err(AskError::Waiting {
+                lacks: stalled
+                    .iter()
+                    .flat_map(|s| s.lacks.iter().copied())
+                    .collect(),
+                not_presentable: Vec::new(),
+            });
+        }
+        stalled
+    } else {
+        Vec::new()
+    };
     set.complete()?;
     // A row naming a signed object (a genesis bundle) is a root-lane matter:
     // the crate would silently leave it out of its kept set.
@@ -495,7 +590,14 @@ where
             what: WHAT_OBJECT_NAMED,
         });
     }
-    Ok(set)
+    Ok((GatheredSet { set, over }, stalled))
+}
+
+/// A gathered set and the key of the set as gathered (before any stalled row
+/// was left out): a lacking row landing changes it.
+struct GatheredSet {
+    set: RowSet,
+    over: [u8; 32],
 }
 
 // ---------------------------------------------------------------------------
@@ -1111,6 +1213,8 @@ pub struct Presented {
     rows: Vec<PRow>,
     over: [u8; 32],
     law: &'static SeatLaw,
+    /// Rows left out because their past is not all held (room reads only).
+    stalled: Vec<Stalled>,
 }
 
 impl Presented {
@@ -1217,7 +1321,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let law = law()?;
-    let set = gather(dir, seed).await?;
+    let (GatheredSet { set, over }, stalled) = gather(dir, seed).await?;
     let rows = present_rows(&set.rows, law)?;
     // Held, not presented: a device's (or a further room key's) own record
     // whose add has not concluded, with the one drop of names Kernel rules.
@@ -1241,8 +1345,9 @@ where
         .collect();
     Ok(Presented {
         rows,
-        over: set.key(),
+        over,
         law,
+        stalled,
     })
 }
 
@@ -1430,6 +1535,7 @@ where
     let founding = find_room(dir, room).await?;
     let seed = Seed {
         founding: Some(founding),
+        prune_stalled: true,
         ..Seed::default()
     };
     let presented = present_for(dir, &seed).await?;
@@ -2064,6 +2170,10 @@ pub struct Pending {
     pub leaf: String,
     /// The keys of the statements held on it so far.
     pub voices: Vec<Key>,
+    /// v62.0.3 — rows its past names that this node does not hold (or holds
+    /// and cannot present yet): the room read leaves it out until they land.
+    /// Empty for a row whose past is all held.
+    pub waiting_on: Vec<RowId>,
 }
 
 /// The room's held `membership:widening` / `membership:removal` rows the crate
@@ -2077,21 +2187,36 @@ where
 {
     let cr = concluded_room(dir, room).await?;
     let rows = cr.presented().rows();
-    Ok(cr.read(|_, c| {
-        rows.iter()
-            .filter(|r| fam(r, P_MEMBERSHIP))
-            .filter_map(|r| {
-                let leaf = membership_leaf(r)?;
-                (matches!(leaf.as_str(), "widening" | "removal") && !c.concluded_id(&r.id)).then(
-                    || Pending {
-                        row: r.id,
-                        leaf,
-                        voices: r.voices.iter().map(|v| v.key.clone()).collect(),
-                    },
-                )
+    Ok(cr
+        .read(|_, c| {
+            rows.iter()
+                .filter(|r| fam(r, P_MEMBERSHIP))
+                .filter_map(|r| {
+                    let leaf = membership_leaf(r)?;
+                    (matches!(leaf.as_str(), "widening" | "removal") && !c.concluded_id(&r.id))
+                        .then(|| Pending {
+                            row: r.id,
+                            leaf,
+                            voices: r.voices.iter().map(|v| v.key.clone()).collect(),
+                            waiting_on: Vec::new(),
+                        })
+                })
+                .collect::<Vec<_>>()
+        })
+        .into_iter()
+        .chain(cr.presented().stalled.iter().filter_map(|st| {
+            if !fam(&st.row, P_MEMBERSHIP) {
+                return None;
+            }
+            let leaf = membership_leaf(&st.row)?;
+            matches!(leaf.as_str(), "widening" | "removal").then(|| Pending {
+                row: st.row.id,
+                leaf,
+                voices: st.row.voices.iter().map(|v| v.key.clone()).collect(),
+                waiting_on: st.lacks.clone(),
             })
-            .collect()
-    }))
+        }))
+        .collect())
 }
 
 // ---------------------------------------------------------------------------

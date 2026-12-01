@@ -970,4 +970,36 @@ async fn pending_of_lists_a_widening_that_has_not_concluded() {
     assert_eq!(p[0].row, c.row("az"));
     assert_eq!(p[0].leaf, "widening");
     assert_eq!(p[0].voices.len(), 2);
+    assert!(p[0].waiting_on.is_empty(), "its past is all held");
+}
+
+/// v62.0.3 (Kernel's ruling on Server's three-node room) — a member that does
+/// not hold the proposal a pending widening cites reads the CONCLUDED room,
+/// not "waiting": the widening (and the acceptance over the same proposal)
+/// is left out, and `pending_of` lists the widening with what it waits on.
+/// One stalled row never stalls the room.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_widening_whose_proposal_is_not_held_does_not_stall_the_room() {
+    let (eng, c) = stored(SPEAKS, &["prop.az/p1b"]).await;
+    let d = eng.federation_directory();
+    let v = group_view(d.as_ref(), &c.row("gc").0)
+        .await
+        .expect("the concluded room reads; it does not wait");
+    assert!(v.roster.contains(&c.key("p1")));
+    assert!(
+        !v.roster.contains(&c.key("z")),
+        "the pending widening seats nobody"
+    );
+    let p = pending_of(d.as_ref(), &c.row("gc").0)
+        .await
+        .expect("pending");
+    let az = p
+        .iter()
+        .find(|x| x.row == c.row("az"))
+        .expect("the widening is listed as pending");
+    assert_eq!(az.leaf, "widening");
+    assert!(
+        az.waiting_on.contains(&c.row("prop.az")),
+        "it names the proposal it waits on: {az:?}"
+    );
 }

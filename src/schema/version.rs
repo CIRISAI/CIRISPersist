@@ -70,6 +70,9 @@ use serde::{Deserialize, Serialize};
 ///   - **`"3.2.0"` (v62.0.1; Server 0.6, Agent, Eric)** is a JCS-epoch LABEL
 ///     on the same path: the agent's trace enhancements (E1–E5) are optional
 ///     members inside component `data`, which persist stores verbatim.
+///   - **`"3.3.0"` (v62.0.3; Eric's release set)** is a JCS-epoch LABEL on
+///     the same path: the agent's 3.3.0 trace (the IRIS conscience shards in
+///     `CONSCIENCE_RESULT` data), stored verbatim.
 ///
 /// `"2.7.legacy"` covers the pre-2.7.8.9 2-field
 /// `{components, trace_level}` canonical shape (no
@@ -92,6 +95,7 @@ pub const SUPPORTED_VERSIONS: &[&str] = &[
     "3.1.0",
     "3.1.1",
     "3.2.0",
+    "3.3.0",
 ];
 
 /// Type-checked wrapper around a schema version string.
@@ -238,7 +242,8 @@ mod tests {
                         "3.0.0",
                         "3.1.0",
                         "3.1.1",
-                        "3.2.0"
+                        "3.2.0",
+                        "3.3.0"
                     ]
                 );
             }
@@ -269,7 +274,8 @@ mod tests {
         assert!(SchemaVersion::parse("3.0.1").is_err());
         assert!(SchemaVersion::parse("3.1.2").is_err());
         assert!(SchemaVersion::parse("3.2.1").is_err());
-        assert!(SchemaVersion::parse("3.3.0").is_err());
+        assert!(SchemaVersion::parse("3.3.1").is_err());
+        assert!(SchemaVersion::parse("3.4.0").is_err());
     }
 
     #[test]

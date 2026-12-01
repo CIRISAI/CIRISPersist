@@ -5,6 +5,28 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.0.3] - 2026-12-01
+
+- **One stalled membership change no longer stalls a room.** A room read
+  (`concluded_room`, and every read over it: `group_view`, `wrap_set`,
+  `room_member`, `node_member`, `pending_of`, and the room resolution inside
+  `ask::audience::may_receive`) waited on the WHOLE room when any gathered
+  row's past was not held. Kernel's ruling: present the concluded roster and
+  leave the pending change out. A membership change (proposal, acceptance,
+  widening, removal...) whose past is not all held is now left out of the
+  read; the concluded set is the same, since such a row cannot conclude.
+  Any other row with an unheld past, or the founding row, still waits.
+  `seats::Pending` gains `waiting_on: Vec<RowId>`: `pending_of` lists such a
+  change with the rows it waits on. Witness:
+  `ask_seats::a_widening_whose_proposal_is_not_held_does_not_stall_the_room`
+  (Server's three-node case, on Kernel's `persons.device_speaks_for_person`).
+- **`trace_schema_version` "3.3.0"** is admitted as a JCS-epoch label on
+  3.0.0's path (the stamp of the agent's 3.3.0 trace).
+- **Known limit:** while a widening is pending, Kernel 0.6.2's
+  `audience::place` refuses its `membership:proposal:v1` (the invitee is a
+  named party off the roster), so `may_receive` answers `Undecided` for it to
+  every member until the widening concludes. The rule is with Kernel.
+
 ## [62.0.2] - 2026-12-01
 
 Persist's half of the release set (persist 62.0.2, Edge 47.0.0, Server 0.6.0).
