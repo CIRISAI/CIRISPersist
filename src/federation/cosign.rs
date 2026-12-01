@@ -10,7 +10,12 @@
 //!
 //! # When an event is held
 //!
-//! Only when every condition holds ([`hold`]):
+//! v62.0.0 (WD-fix7): the earlier-form hold this section describes (the
+//! minted pending row, `cosign::hold`) is retired; an edition-2 group change
+//! is counted voices, kept and `Pending` at the statement door (T1). The
+//! conditions below are the earlier form's, kept as the record of the rule.
+//!
+//! Only when every condition held (the retired `cosign::hold`):
 //!
 //! - the standing verdict is [`StandingVerdict::ConsensusShort`]
 //!   (`roster_event_verdict`): detected structurally, every signer an ACTIVE
@@ -45,6 +50,26 @@
 //! or kept different randomised ML-DSA bytes, name it alike (CC 2.6.1.8,
 //! built so v62 changes the encoding and not the mechanism).
 //!
+//! **The edition-2 name (v62.0.0 slice E2a).** An edition-2 counted act is
+//! several statements over one payload, found by the row id (CC 2.6.1.9).
+//! Its pending hold IS its row, named by the event's edition-2 row id:
+//! [`event_row_id`], and the fold [`edition2_voices`] keys on
+//! `(event_row_id, attesting_key_id)`, CC 3.1.3's token, by person. There
+//! the token is spelled as CC spells it. The `quorum_key` below is the
+//! earlier form's name and goes with the earlier store (`TODO(json-cut)`).
+//!
+//! **The name, at CC rc20 (v62.0.0, CIRISPersist#1274).** CC rc20's
+//! `cosign:{state}` fold keys on `event_row_id,attesting_key_id` (CC 8.x,
+//! citing CC 3.1.3): the edition-2 name of the act, the event's row id of
+//! CC 2.6.1.3. On today's earlier-form wire the act is named by the quorum
+//! key, and CC 8.11.18 keeps that name: "A `cosign:{state}` row … of the
+//! earlier form names its event by the event's **quorum key**". So every
+//! `quorum_key` here stays: the signature row's member [`field::QUORUM_KEY`]
+//! is an earlier-form wire member, and `quorum_key` is a V214 column on both
+//! backends. Persist holds no fold text that spells the token. The rename
+//! arrives with the edition-2 row id, which is a different digest (CC
+//! 2.6.1.3), not a re-spelling of this one.
+//!
 //! A cosignature is over the event's own signing bytes, the same bytes the
 //! primary signed. A vote signed over its own row (the `objection:assent`
 //! family) is never read as one.
@@ -71,9 +96,9 @@
 use chrono::{DateTime, Utc};
 
 use super::group_plane::{GroupKind, GroupPlaneFamily, GroupSigned};
-use super::key_plane::{MintedFamily, MintedPlacement, PlaneSignature};
-use super::types::{attestation_type, Attestation, RosterCosignature, ScrubSig};
-use super::{Error, FederationDirectory, StandingVerdict};
+use super::key_plane::{MintedFamily, PlaneSignature};
+use super::types::{attestation_type, Attestation, RosterCosignature};
+use super::{Error, FederationDirectory};
 
 /// The pending row's dimension (CC 3.1.3 `cosign:{state}`).
 pub const DIMENSION_PENDING: &str = "cosign:pending:v1";
@@ -289,37 +314,6 @@ fn subject_of(signed: &GroupSigned) -> Result<&str, Error> {
         .ok_or_else(|| Error::InvalidArgument("cosign: a group record is not held".into()))
 }
 
-/// **The pending row** of an event (pure): attested by its primary about the
-/// member it adds or removes, named by the quorum key, signed with the
-/// primary's own signature over the event's signing bytes, asserted at the
-/// event's signed instant. The event's cosignatures are not in it: each
-/// rides alone ([`signature_row`]).
-///
-/// # Errors
-///
-/// A record, or an Ed25519-only primary signature, is refused.
-pub fn pending_row(signed: &GroupSigned) -> Result<Attestation, Error> {
-    if !is_cosignable(signed) {
-        return Err(Error::InvalidArgument(format!(
-            "cosign: a {} is never held (CIRISPersist#1252)",
-            signed.family().dimension()
-        )));
-    }
-    let base = signed.with_cosignatures(Vec::new());
-    let at = base.signed_instant();
-    let (classical, pqc) = primary_signature(&base);
-    super::key_plane::minted_row_named(
-        PENDING_FAMILY,
-        base.authority_key_id(),
-        subject_of(&base)?,
-        serde_json::Value::Object(object_of(&base)?),
-        at,
-        hybrid_of(base.authority_key_id(), &classical, pqc.as_deref(), at)?,
-        MintedPlacement::federation(),
-        quorum_key_of(&base)?,
-    )
-}
-
 fn primary_signature(signed: &GroupSigned) -> (String, Option<String>) {
     let v = signed.object().unwrap_or_default();
     let classical = v
@@ -332,66 +326,6 @@ fn primary_signature(signed: &GroupSigned) -> (String, Option<String>) {
         .and_then(serde_json::Value::as_str)
         .map(str::to_owned);
     (classical, pqc)
-}
-
-/// **A cosignature row** (pure): attested by the cosigner about the member,
-/// named by `quorum key ‖ signer`, carrying the unsigned event so a receiver
-/// verifies it alone. Its statement is the signer's hybrid signature over the
-/// event's signing bytes: the row's own scrub, and its exactly one
-/// `additional_scrubs` entry (CC 2.4's carrier shape, so a fold that counts
-/// statements by signer reads it unchanged).
-///
-/// # Errors
-///
-/// A record, the primary signing as a cosigner, or an Ed25519-only signature.
-pub fn signature_row(
-    signed: &GroupSigned,
-    cosignature: &RosterCosignature,
-) -> Result<Attestation, Error> {
-    if !is_cosignable(signed) {
-        return Err(Error::InvalidArgument(format!(
-            "cosign: a {} collects no cosignature (CIRISPersist#1252)",
-            signed.family().dimension()
-        )));
-    }
-    let base = signed.with_cosignatures(Vec::new());
-    if cosignature.authority_key_id == base.authority_key_id() {
-        return Err(Error::InvalidArgument(
-            "cosign: the primary signer is no cosigner of its own event — a signature is \
-             counted once"
-                .into(),
-        ));
-    }
-    let quorum_key = quorum_key_of(&base)?;
-    let signer = cosignature.authority_key_id.as_str();
-    let mut object = object_of(&base)?;
-    object.insert(field::QUORUM_KEY.to_owned(), quorum_key.clone().into());
-    object.insert(field::SIGNER_KEY_ID.to_owned(), signer.into());
-    let at = base.signed_instant();
-    let signature = hybrid_of(
-        signer,
-        &cosignature.scrub_signature_classical,
-        cosignature.scrub_signature_pqc.as_deref(),
-        at,
-    )?;
-    super::key_plane::minted_row_named(
-        SIGNATURE_FAMILY,
-        signer,
-        subject_of(&base)?,
-        serde_json::Value::Object(object),
-        at,
-        signature,
-        MintedPlacement {
-            additional_scrubs: vec![ScrubSig {
-                scrub_key_id: signer.to_owned(),
-                scrub_signature_classical: cosignature.scrub_signature_classical.clone(),
-                scrub_signature_pqc: cosignature.scrub_signature_pqc.clone(),
-                cosigned_at: None,
-            }],
-            ..MintedPlacement::federation()
-        },
-        signature_row_id(&quorum_key, signer),
-    )
 }
 
 /// Which cosign row, by its signed dimension.
@@ -437,186 +371,9 @@ pub struct CosignRowRead {
     pub cosignature: Option<RosterCosignature>,
 }
 
-/// Read a cosign row back to its event (and cosignature), and require the row
-/// to be EXACTLY what that object mints (one byte off — a re-wrap of the
-/// pending row on another node, a second scrub — is a refusal). `Ok(None)`
-/// for a row that is not a cosign row.
-///
-/// # Errors
-///
-/// A malformed-row refusal.
-pub fn read_row(row: &Attestation) -> Result<Option<CosignRowRead>, Error> {
-    let Some(kind) = cosign_row_kind(row) else {
-        return Ok(None);
-    };
-    let member = match kind {
-        CosignRow::Pending => PENDING_MEMBER,
-        CosignRow::Signature => SIGNATURE_MEMBER,
-    };
-    let object = row
-        .attestation_envelope
-        .get(member)
-        .ok_or_else(|| malformed(row, &format!("no {member} member")))?;
-    let str_of = |k: &str| object.get(k).and_then(serde_json::Value::as_str);
-    let family = str_of(field::EVENT_FAMILY)
-        .and_then(GroupPlaneFamily::of_dimension)
-        .ok_or_else(|| malformed(row, "no readable event_family"))?;
-    let group_kind = match str_of(field::GROUP_KIND) {
-        Some(super::types::cohort_scope::FAMILY) => GroupKind::Family,
-        Some(super::types::cohort_scope::COMMUNITY) => GroupKind::Community,
-        _ => return Err(malformed(row, "no readable group_kind")),
-    };
-    let mut event = object
-        .get(field::EVENT)
-        .cloned()
-        .ok_or_else(|| malformed(row, "no event"))?;
-    let o = event
-        .as_object_mut()
-        .ok_or_else(|| malformed(row, "the event is not an object"))?;
-    if kind == CosignRow::Pending {
-        o.insert(
-            "scrub_signature_classical".into(),
-            row.scrub_signature_classical.clone().into(),
-        );
-        if let Some(pqc) = &row.scrub_signature_pqc {
-            o.insert("scrub_signature_pqc".into(), pqc.clone().into());
-        }
-    }
-    let event = GroupSigned::of_object(family, group_kind, &event)
-        .ok_or_else(|| malformed(row, "the event does not read as its family's object"))?;
-    if !is_cosignable(&event) {
-        return Err(malformed(row, "the event is not a widening or removal"));
-    }
-    let quorum_key = quorum_key_of(&event)?;
-    let (cosignature, planned) = match kind {
-        CosignRow::Pending => (None, pending_row(&event)?),
-        CosignRow::Signature => {
-            if str_of(field::QUORUM_KEY) != Some(quorum_key.as_str()) {
-                return Err(malformed(row, "quorum_key is not the event's"));
-            }
-            let signer =
-                str_of(field::SIGNER_KEY_ID).ok_or_else(|| malformed(row, "no signer_key_id"))?;
-            let c = RosterCosignature {
-                authority_key_id: signer.to_owned(),
-                scrub_signature_classical: row.scrub_signature_classical.clone(),
-                scrub_signature_pqc: row.scrub_signature_pqc.clone(),
-            };
-            let planned = signature_row(&event, &c)?;
-            (Some(c), planned)
-        }
-    };
-    super::group_plane::check_canonical_group_row(row, &planned)?;
-    Ok(Some(CosignRowRead {
-        kind,
-        event,
-        quorum_key,
-        cosignature,
-    }))
-}
-
-/// **A cosign row's signature rule, at the attestation plane's generic
-/// verify** (`tier_ingest::verify_row_hybrid_signature`): the row is exactly
-/// what its object mints, and its one statement verifies — the primary's over
-/// the event's signing bytes (the event's own door verification, with no
-/// cosignature), or the cosigner's over the same bytes. `Ok(false)` for a row
-/// that is not a cosign row.
-pub(crate) async fn verify_row<D>(dir: &D, row: &Attestation) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let Some(read) = read_row(row)? else {
-        return Ok(false);
-    };
-    match read.kind {
-        CosignRow::Pending => {
-            super::group_plane::verify_signed_object(dir, &read.event).await?;
-        }
-        CosignRow::Signature => {
-            let c = read
-                .cosignature
-                .as_ref()
-                .ok_or_else(|| malformed(row, "no cosignature"))?;
-            let envelope = read
-                .event
-                .plane_signing_envelope()
-                .ok_or_else(|| malformed(row, "a record carries no cosignature"))?;
-            super::tier_ingest::verify_envelope_hybrid_signature(
-                dir,
-                &c.authority_key_id,
-                &envelope,
-                &c.scrub_signature_classical,
-                c.scrub_signature_pqc.as_deref(),
-            )
-            .await?;
-        }
-    }
-    Ok(true)
-}
-
-/// The receipt seed a pending row opens, for the attestation plan (pure).
-pub(crate) fn receipt_seed_of(
-    row: &Attestation,
-    received_at: DateTime<Utc>,
-) -> Option<ReceiptSeed> {
-    let read = read_row(row).ok().flatten()?;
-    (read.kind == CosignRow::Pending).then(|| ReceiptSeed {
-        group_kind: read.event.kind().as_str(),
-        group_key_id: read.event.group_key_id().to_owned(),
-        proposer_key_id: read.event.authority_key_id().to_owned(),
-        received_at,
-    })
-}
-
-/// The `(quorum key, signer)` a signature row records, for the attestation
-/// plan (pure).
-pub(crate) fn signature_seed_of(row: &Attestation) -> Option<(String, String)> {
-    let read = read_row(row).ok().flatten()?;
-    let c = read.cosignature?;
-    Some((read.quorum_key, c.authority_key_id))
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 //  Membership at the event's instant
 // ─────────────────────────────────────────────────────────────────────────
-
-/// The group's active members at `at` (the authorized fold).
-pub(crate) async fn active_members_at<D>(
-    dir: &D,
-    kind: GroupKind,
-    group_key_id: &str,
-    at: DateTime<Utc>,
-) -> Result<Vec<String>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    Ok(match kind {
-        GroupKind::Community => match dir.lookup_community(group_key_id).await? {
-            Some(c) => Box::pin(super::authorized_community_roster_at(dir, &c, at))
-                .await?
-                .into_iter()
-                .map(|m| m.key_id)
-                .collect(),
-            None => Vec::new(),
-        },
-        GroupKind::Family => match dir.lookup_family(group_key_id).await? {
-            Some(f) => Box::pin(super::authorized_family_roster_at(dir, &f, at))
-                .await?
-                .into_iter()
-                .map(|m| m.key_id)
-                .collect(),
-            None => Vec::new(),
-        },
-    })
-}
-
-fn not_member(group: &str, signer: &str) -> Error {
-    Error::RosterAuthorityUnauthorized {
-        group_key_id: group.to_owned(),
-        offered_authority_key_id: signer.to_owned(),
-        rule: COSIGN_SIGNER_NOT_MEMBER,
-        shortfall: None,
-    }
-}
 
 fn settled_refusal(quorum_key: &str, outcome: &str) -> Error {
     Error::InvalidArgument(format!(
@@ -633,117 +390,6 @@ pub(crate) enum CosignAdmit {
     Held,
     /// The row passes the hold's gates; the generic plan stores it.
     Store,
-}
-
-/// **The cosign rows' own gates**, at the attestation door ahead of the
-/// generic plan (which verifies the statement through [`verify_row`]):
-///
-/// - a held id settles as held (one act, one pending row; one signer, one
-///   signature row), never as a conflict;
-/// - the row is exactly what its object mints (a re-wrap is refused);
-/// - a settled hold is not held again ([`COSIGN_PENDING_SETTLED`]);
-/// - the signer is an ACTIVE member of the group at the event's signed
-///   instant (a stranger, or a removed member, cannot fill a hold), and a
-///   signer who is no member at receipt signed inside W (CC 2.6.7:
-///   [`Error::AssertedAtStale`]);
-/// - a pending row: its event was signed within one hold window of this
-///   node's receipt ([`COSIGN_PENDING_TOO_OLD`]);
-/// - a pending row: its proposer holds no other open hold in the group
-///   ([`COSIGN_OPEN_PENDING_EXISTS`]);
-/// - a signature row: its pending row is held (an ordering gap is the
-///   retryable `roster_authority_not_established`).
-///
-/// # Errors
-///
-/// The refusals above.
-pub(crate) async fn admit_row<D>(dir: &D, row: &Attestation) -> Result<CosignAdmit, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    if dir.get_attestation(&row.attestation_id).await?.is_some() {
-        return Ok(CosignAdmit::Held);
-    }
-    let Some(read) = read_row(row)? else {
-        return Ok(CosignAdmit::Store);
-    };
-    if let Some(r) = dir.cosign_receipt(&read.quorum_key).await? {
-        if let Some(o) = r.outcome.as_deref() {
-            return Err(settled_refusal(&read.quorum_key, o));
-        }
-    }
-    let group = read.event.group_key_id().to_owned();
-    let signed_at = read.event.signed_instant();
-    let now = super::self_roster::roster_clock();
-    let members = active_members_at(dir, read.event.kind(), &group, signed_at).await?;
-    let signer = match &read.cosignature {
-        Some(c) => c.authority_key_id.clone(),
-        None => read.event.authority_key_id().to_owned(),
-    };
-    // rc18 (CC 2.6.7 W, in the form CC 3.3.6.3 gives it) — a signer who is no
-    // longer an active member at receipt counts only while the signed instant
-    // is inside W: an evicted member cannot sign into the window in which it
-    // was still a member. A member still standing signs at any age.
-    if super::self_roster::outside_past_freshness_window(signed_at, now)
-        && !active_members_at(dir, read.event.kind(), &group, now)
-            .await?
-            .contains(&signer)
-    {
-        return Err(Error::AssertedAtStale {
-            author: signer,
-            standing_for: group,
-            plane: "cosign",
-            asserted_at: signed_at,
-            w_secs: super::self_roster::PAST_FRESHNESS_W_SECS,
-        });
-    }
-    if !members.contains(&signer) {
-        return Err(not_member(&group, &signer));
-    }
-    match read.kind {
-        CosignRow::Pending => {
-            // rc18 (CC 3.3.4) — no hold BEGINS for an event signed more than
-            // one hold window before this node's receipt.
-            let blob = match read.event.kind() {
-                GroupKind::Community => dir
-                    .lookup_community(&group)
-                    .await?
-                    .and_then(|c| c.policy_blob),
-                GroupKind::Family => None,
-            };
-            let window = window_secs(read.event.kind(), read.event.family(), blob.as_ref())?;
-            if now - signed_at > chrono::Duration::seconds(window) {
-                return Err(Error::InvalidArgument(format!(
-                    "{COSIGN_PENDING_TOO_OLD}: the event of hold {} was signed at {signed_at}, \
-                     more than its {window} s window before this node's receipt — a proposer \
-                     that still wants the change signs it anew (CIRISPersist#1252, CC 3.3.4)",
-                    read.quorum_key
-                )));
-            }
-            let open = dir.list_open_cosign_receipts().await?;
-            if open.iter().any(|r| {
-                r.group_key_id == group
-                    && r.group_kind == read.event.kind().as_str()
-                    && r.proposer_key_id == signer
-                    && r.quorum_key != read.quorum_key
-            }) {
-                return Err(Error::InvalidArgument(format!(
-                    "{COSIGN_OPEN_PENDING_EXISTS}: {signer} already holds an open cosign hold in \
-                     {group} — one open proposal per proposer (CIRISPersist#1252)"
-                )));
-            }
-        }
-        CosignRow::Signature => {
-            if dir.get_attestation(&read.quorum_key).await?.is_none() {
-                return Err(Error::RosterAuthorityUnauthorized {
-                    group_key_id: group,
-                    offered_authority_key_id: signer,
-                    rule: super::ROSTER_AUTHORITY_RULE_NOT_ESTABLISHED,
-                    shortfall: None,
-                });
-            }
-        }
-    }
-    Ok(CosignAdmit::Store)
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -763,16 +409,6 @@ tokio::task_local! {
 #[must_use]
 pub(crate) fn executing_received_at() -> Option<DateTime<Utc>> {
     EXECUTING.try_with(|t| *t).ok()
-}
-
-/// Test-only: run `f` as the executor runs a held event's door (its hold
-/// first received at `received_at`).
-#[cfg(test)]
-pub(crate) async fn test_executing<F: std::future::Future>(
-    received_at: DateTime<Utc>,
-    f: F,
-) -> F::Output {
-    EXECUTING.scope(received_at, f).await
 }
 
 /// The window of a group's holds, in seconds (CC 3.3.4, 4.5.13).
@@ -841,108 +477,6 @@ pub fn check_community_record_window(row: &super::types::Community) -> Result<()
     Ok(())
 }
 
-/// **The hold, at a typed door** whose standing check returned
-/// [`RosterAuthority::ConsensusShort`](super::RosterAuthority::ConsensusShort)
-/// and whose later checks were all met. `signed` is the event as offered;
-/// `shortfall` the refusal the door returns when it does not hold.
-///
-/// Holds — mints the pending row and a signature row for every cosignature
-/// the event carries, through the attestation door, and returns
-/// [`Error::RosterChangeNotLanded`] — only at the LOCAL door, outside the
-/// executor, on the node that speaks for the primary, with no other open hold
-/// of the primary in the group. Otherwise returns `shortfall`: exactly the
-/// pre-#1252 refusal.
-pub(crate) async fn hold<D>(dir: &D, signed: GroupSigned, shortfall: Error) -> Error
-where
-    D: FederationDirectory + ?Sized,
-{
-    match hold_inner(dir, &signed).await {
-        Ok(Some(held)) => held,
-        Ok(None) => shortfall,
-        Err(e) => {
-            tracing::warn!(error = %e, group = signed.group_key_id(), "cosign hold not taken");
-            match e {
-                // A policy refusal of the window is the door's answer.
-                Error::GovernancePolicyRefused { .. } => e,
-                _ => shortfall,
-            }
-        }
-    }
-}
-
-async fn hold_inner<D>(dir: &D, signed: &GroupSigned) -> Result<Option<Error>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    if !is_cosignable(signed)
-        || super::group_plane::applying_replicated_group_row()
-        || executing_received_at().is_some()
-    {
-        return Ok(None);
-    }
-    let Some(me) = dir.node_key_id() else {
-        return Ok(None);
-    };
-    let primary = signed.authority_key_id().to_owned();
-    if !super::self_collective::speaks_for(dir, &me, &primary).await? {
-        return Ok(None);
-    }
-    // The window is read (and a bad one refused) before anything is held.
-    let blob = match signed.kind() {
-        GroupKind::Community => dir
-            .lookup_community(signed.group_key_id())
-            .await?
-            .and_then(|c| c.policy_blob),
-        GroupKind::Family => None,
-    };
-    window_secs(signed.kind(), signed.family(), blob.as_ref())?;
-    let pending = pending_row(signed)?;
-    let quorum_key = pending.attestation_id.clone();
-    if let Some(r) = dir.cosign_receipt(&quorum_key).await? {
-        if r.outcome.is_some() {
-            return Ok(None);
-        }
-    }
-    let open = dir.list_open_cosign_receipts().await?;
-    if open.iter().any(|r| {
-        r.group_key_id == signed.group_key_id()
-            && r.group_kind == signed.kind().as_str()
-            && r.proposer_key_id == primary
-            && r.quorum_key != quorum_key
-    }) {
-        tracing::info!(
-            group = signed.group_key_id(),
-            proposer = %primary,
-            "cosign: the proposer holds another open hold in the group; refused as before"
-        );
-        return Ok(None);
-    }
-    if dir.get_attestation(&quorum_key).await?.is_none() {
-        dir.put_attestation(super::SignedAttestation {
-            attestation: pending,
-        })
-        .await?;
-    }
-    for c in signed.cosignatures() {
-        let row = signature_row(signed, c)?;
-        if dir.get_attestation(&row.attestation_id).await?.is_none() {
-            dir.put_attestation(super::SignedAttestation { attestation: row })
-                .await?;
-        }
-    }
-    let signers = 1 + dir.list_cosign_signatures(&quorum_key).await?.len();
-    Ok(Some(Error::RosterChangeNotLanded {
-        group_key_id: signed.group_key_id().to_owned(),
-        member_key_id: subject_of(signed)?.to_owned(),
-        direction: match signed.family() {
-            GroupPlaneFamily::Removal => "removal",
-            _ => "widening",
-        },
-        quorum_key,
-        signers,
-    }))
-}
-
 /// A door's later check refused under a short verdict: the short event keeps
 /// the shortfall refusal it met first before the split (`e` otherwise).
 pub(crate) fn keep_shortfall(short: &mut Option<Error>, e: Error) -> Error {
@@ -950,12 +484,13 @@ pub(crate) fn keep_shortfall(short: &mut Option<Error>, e: Error) -> Error {
 }
 
 /// The door's step after its plan: with no shortfall, the event goes on to
-/// the write (`Ok(signed)`); with one, it is [`hold`]'s answer
-/// (`RosterChangeNotLanded`, or the shortfall refusal unchanged).
+/// the write (`Ok(signed)`); with one, the shortfall refusal unchanged (the
+/// edition-2 door reads it, `edition2::group::note_short`). v62.0.0
+/// (WD-fix7): the earlier-form hold is retired.
 ///
 /// # Errors
 ///
-/// [`hold`]'s answer.
+/// The shortfall refusal.
 pub(crate) async fn hold_if_short<D>(
     dir: &D,
     short: Option<Error>,
@@ -966,69 +501,28 @@ where
 {
     match short {
         None => Ok(signed),
-        Some(shortfall) => Err(hold(dir, signed, shortfall).await),
+        // v62.0.0 (wave T1) — an edition-2 group statement's typed record is
+        // never held as an earlier-form object: its voices are kept in
+        // `ceg_statements`, and the edition-2 door reads the shortfall
+        // (`edition2::group`).
+        // v62.0.0 (WD-fix7; the lead's ruling) — the earlier-form hold
+        // (`hold` / `hold_inner`: a minted pending row and signature rows, no
+        // statement) is retired: this door runs only under the edition-2
+        // vouch (`door::refuse_earlier_form` refuses every other caller
+        // first), where a short change is counted voices, kept and `Pending`.
+        Some(shortfall) => {
+            if super::edition2::group::vouched() {
+                super::edition2::group::note_short();
+            }
+            let _ = (dir, signed);
+            Err(shortfall)
+        }
     }
 }
 
 // ─────────────────────────────────────────────────────────────────────────
 //  The executor
 // ─────────────────────────────────────────────────────────────────────────
-
-/// The quorum key a cosign row (or a `withdraws` of a pending row) concerns.
-async fn quorum_key_concerned<D>(dir: &D, row: &Attestation) -> Option<String>
-where
-    D: FederationDirectory + ?Sized,
-{
-    if let Ok(Some(read)) = read_row(row) {
-        return Some(read.quorum_key);
-    }
-    if row.attestation_type == attestation_type::WITHDRAWS {
-        let target =
-            super::precedence::references_attestation_id_from_envelope(&row.attestation_envelope)?;
-        return dir
-            .cosign_receipt(target)
-            .await
-            .ok()
-            .flatten()
-            .map(|r| r.quorum_key);
-    }
-    None
-}
-
-/// After a row is admitted (the attestation door's hook): execute the hold it
-/// concerns. Never fails the admission that called it: the row is stored; a
-/// failure to execute is logged and the sweep retries.
-pub(crate) async fn after_admission<D>(dir: &D, row: &Attestation)
-where
-    D: FederationDirectory + ?Sized,
-{
-    #[cfg(test)]
-    if test_hook::suppressed() {
-        return;
-    }
-    let Some(quorum_key) = quorum_key_concerned(dir, row).await else {
-        return;
-    };
-    if let Err(e) = Box::pin(execute_for(dir, &quorum_key)).await {
-        tracing::warn!(quorum_key = %quorum_key, error = %e, "cosign execute");
-    }
-}
-
-/// Did the proposer withdraw the pending row `quorum_key`?
-async fn withdrawn_by_proposer<D>(dir: &D, quorum_key: &str, proposer: &str) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let composers = dir
-        .list_composers_referencing_any(&[quorum_key.to_owned()], None, None)
-        .await?;
-    Ok(composers.iter().any(|w| {
-        w.attestation_type == attestation_type::WITHDRAWS
-            && w.attesting_key_id == proposer
-            && super::precedence::references_attestation_id_from_envelope(&w.attestation_envelope)
-                == Some(quorum_key)
-    }))
-}
 
 /// Does this node hold the act `event` names as its assembled row?
 async fn assembled_held<D>(dir: &D, event: &GroupSigned) -> Result<bool, Error>
@@ -1037,7 +531,7 @@ where
 {
     match dir.read_group_plane_object(&event.link()).await {
         Ok(Some((held, _))) => same_act(&held, event),
-        Ok(None) | Err(Error::Unsupported { .. }) => Ok(false),
+        Ok(None) => Ok(false),
         Err(e) => Err(e),
     }
 }
@@ -1076,7 +570,7 @@ where
 {
     let held = match dir.read_group_plane_object(&offered.link()).await {
         Ok(Some((held, Some(id)))) => (held, id),
-        Ok(_) | Err(Error::Unsupported { .. }) => return Ok(None),
+        Ok(_) => return Ok(None),
         Err(e) => return Err(e),
     };
     if held.1 == offered_row.attestation_id || !same_act(&held.0, offered)? {
@@ -1100,117 +594,6 @@ pub enum Executed {
     NotOpen,
 }
 
-/// **Execute one hold**: settle it when its proposer withdrew it, when its
-/// window closed, or when the act is already held assembled; otherwise union
-/// its signature rows by signer and offer the merged event through its typed
-/// door. The door decides; nothing here re-derives standing.
-pub async fn execute_for<D>(dir: &D, quorum_key: &str) -> Result<Executed, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let Some(receipt) = dir.cosign_receipt(quorum_key).await? else {
-        return Ok(Executed::NotOpen);
-    };
-    if receipt.outcome.is_some() {
-        return Ok(Executed::NotOpen);
-    }
-    let now = super::self_roster::roster_clock();
-    let Some(pending) = dir.get_attestation(quorum_key).await? else {
-        return Ok(Executed::NotOpen);
-    };
-    let Some(read) = read_row(&pending)? else {
-        return Ok(Executed::NotOpen);
-    };
-    let event = read.event;
-    if withdrawn_by_proposer(dir, quorum_key, event.authority_key_id()).await? {
-        dir.drop_cosign_rows(quorum_key).await?;
-        dir.settle_cosign_receipt(quorum_key, outcome::WITHDRAWN, now)
-            .await?;
-        return Ok(Executed::Withdrawn);
-    }
-    if assembled_held(dir, &event).await? {
-        dir.settle_cosign_receipt(quorum_key, outcome::LANDED, now)
-            .await?;
-        return Ok(Executed::Landed);
-    }
-    let blob = match event.kind() {
-        GroupKind::Community => dir
-            .lookup_community(event.group_key_id())
-            .await?
-            .and_then(|c| c.policy_blob),
-        GroupKind::Family => None,
-    };
-    let window = window_secs(event.kind(), event.family(), blob.as_ref())?;
-    if now > receipt.received_at + chrono::Duration::seconds(window) {
-        dir.drop_cosign_rows(quorum_key).await?;
-        dir.settle_cosign_receipt(quorum_key, outcome::EXPIRED, now)
-            .await?;
-        return Ok(Executed::Expired);
-    }
-    let mut cosignatures = Vec::new();
-    for (id, _) in dir.list_cosign_signatures(quorum_key).await? {
-        let Some(row) = dir.get_attestation(&id).await? else {
-            continue;
-        };
-        match read_row(&row) {
-            Ok(Some(CosignRowRead {
-                cosignature: Some(c),
-                ..
-            })) => cosignatures.push(c),
-            _ => tracing::warn!(attestation_id = %id, "cosign: held signature row unreadable"),
-        }
-    }
-    cosignatures.sort_by(|a, b| a.authority_key_id.cmp(&b.authority_key_id));
-    cosignatures.dedup_by(|a, b| a.authority_key_id == b.authority_key_id);
-    let merged = event.with_cosignatures(cosignatures);
-    let offered = EXECUTING
-        .scope(receipt.received_at, offer(dir, merged))
-        .await;
-    match offered {
-        Ok(()) => {
-            dir.settle_cosign_receipt(quorum_key, outcome::LANDED, now)
-                .await?;
-            Ok(Executed::Landed)
-        }
-        Err(e) => {
-            tracing::debug!(quorum_key, error = %e, "cosign: the merged event did not land yet");
-            Ok(Executed::Open)
-        }
-    }
-}
-
-/// Offer `merged` through the typed door its object names.
-async fn offer<D>(dir: &D, merged: GroupSigned) -> Result<(), Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    match merged {
-        GroupSigned::CommunityWidening(w) => dir.put_community_membership_widening(w).await,
-        GroupSigned::CommunityRevocation(r) => dir.put_community_membership_revocation(r).await,
-        GroupSigned::FamilyWidening(w) => dir.put_family_membership_widening(w).await,
-        GroupSigned::FamilyRevocation(r) => dir.put_family_membership_revocation(r).await,
-        GroupSigned::Family(_) | GroupSigned::Community(_) => Err(Error::InvalidArgument(
-            "cosign: a group record is never held".into(),
-        )),
-    }
-}
-
-/// **The sweep**: [`execute_for`] every open hold on this node — what met
-/// its protocol lands, what lapsed expires, what was withdrawn ends. Returns
-/// how many landed.
-pub async fn execute_due<D>(dir: &D) -> Result<usize, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let mut landed = 0;
-    for r in dir.list_open_cosign_receipts().await? {
-        if Box::pin(execute_for(dir, &r.quorum_key)).await? == Executed::Landed {
-            landed += 1;
-        }
-    }
-    Ok(landed)
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 //  Withdrawal
 // ─────────────────────────────────────────────────────────────────────────
@@ -1224,19 +607,20 @@ where
 /// [`Error::InvalidArgument`] ([`COSIGN_SIGNATURE_IRREVOCABLE`]).
 pub(crate) fn check_withdraws_target(target: &Attestation) -> Result<(), Error> {
     if cosign_row_kind(target) == Some(CosignRow::Signature) {
-        return Err(Error::InvalidArgument(format!(
-            "{COSIGN_SIGNATURE_IRREVOCABLE}: withdraws names the cosignature row {} — a \
-             cosignature already sent is irrevocable (CIRISPersist#1252, CC 3.1.3)",
-            target.attestation_id
-        )));
+        // v62.0.0 (wave GC5; CC 2.7.3) — the named target's kind is another
+        // row's content: the `withdraws` is held, concluding nothing (it
+        // withdraws nothing), never refused. Outside a fold attempt it is
+        // the refusal it was.
+        return Err(super::edition2::fold::hold(
+            super::edition2::fold::reason::COSIGN_SIGNATURE_IRREVOCABLE,
+            Error::InvalidArgument(format!(
+                "{COSIGN_SIGNATURE_IRREVOCABLE}: withdraws names the cosignature row {} — a \
+                 cosignature already sent is irrevocable (CIRISPersist#1252, CC 3.1.3)",
+                target.attestation_id
+            )),
+        ));
     }
     Ok(())
-}
-
-/// Is `standing` a hold candidate (for a caller holding a raw verdict)?
-#[must_use]
-pub fn is_short(standing: &StandingVerdict) -> bool {
-    matches!(standing, StandingVerdict::ConsensusShort { .. })
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1254,50 +638,17 @@ pub fn is_short(standing: &StandingVerdict) -> bool {
 ///
 /// The roster fold's and the principal fold's.
 pub async fn may_receive<D>(
-    dir: &D,
-    recipient: &str,
-    row: &Attestation,
+    _dir: &D,
+    _recipient: &str,
+    _row: &Attestation,
 ) -> Result<Option<super::replication_audience::Verdict>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    use super::replication_audience::{Reason, Verdict};
-    if !is_cosign_row(row) {
-        return Ok(None);
-    }
-    let Ok(Some(read)) = read_row(row) else {
-        return Ok(Some(Verdict::No(Reason::Malformed)));
-    };
-    // rc18 (CC 3.3.4) — a member at the event's signed instant who is a
-    // member still: a member removed since is served nothing.
-    let now_members = active_members_at(
-        dir,
-        read.event.kind(),
-        read.event.group_key_id(),
-        chrono::Utc::now(),
-    )
-    .await?;
-    let members: Vec<String> = active_members_at(
-        dir,
-        read.event.kind(),
-        read.event.group_key_id(),
-        read.event.signed_instant(),
-    )
-    .await?
-    .into_iter()
-    .filter(|m| now_members.contains(m))
-    .collect();
-    let mut principals: std::collections::HashSet<String> =
-        super::self_collective::principals_of(dir, recipient)
-            .await?
-            .into_iter()
-            .collect();
-    principals.insert(recipient.to_owned());
-    Ok(Some(if members.iter().any(|m| principals.contains(m)) {
-        Verdict::Yes(Reason::Cohort)
-    } else {
-        Verdict::No(Reason::NotInAudience)
-    }))
+    // v62: re-sourced on ask::* (was deleted code)
+    Err(crate::federation::Error::Unsupported {
+        method: "may_receive",
+    })
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -1324,9 +675,69 @@ where
     }
     match dir.cosign_alias(target_id).await {
         Ok(Some((_, held))) => dir.get_attestation(&held).await,
-        Ok(None) | Err(Error::Unsupported { .. }) => Ok(None),
+        Ok(None) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// v62.0.0 (LF-fix2, P5; CC 2.4.1.1 "Never withdrawn") — **is `target_id` a
+/// statement held on a plane no `withdraws` retracts?** For a target
+/// [`resolve_withdraws_target`] does not find (no attestation row, no alias),
+/// the edition-2 statement store is read under the same id, on every plane.
+/// Answers the held statement's family when it is one of:
+///
+/// - an entity revocation (`revocation:{entity_type}:{reason}`; a peer
+///   DE-ADMISSION, which rides the attestation plane, is not one);
+/// - an occurrence revocation (`identity:occurrence_revocation`);
+/// - a cosignature (`cosign:{state}`);
+/// - a key grant (`key_grant:{axis}`).
+///
+/// CC 2.4.1.1: "An entity revocation, an occurrence revocation, a key grant
+/// and a cosignature already sent are never withdrawn". Such a target is
+/// held and simply not retractable, so the withdrawal SETTLES (not admitted)
+/// instead of waiting for an attestation row that never comes. `None` when
+/// no statement is held under the id (the withdrawal still waits), or the
+/// held one is on a retractable plane (it behaves as before). An id that is
+/// not an edition-2 row id (64 hex) names no statement.
+///
+/// # Errors
+///
+/// The read's.
+pub async fn held_unretractable_target<D>(dir: &D, target_id: &str) -> Result<Option<String>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use super::edition2::typed::{typed_plane_of, TypedPlane};
+    let Some(row_id) = hex::decode(target_id)
+        .ok()
+        .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+        .map(super::edition2::names::RowId)
+    else {
+        return Ok(None);
+    };
+    for statement in dir.edition2_voices(&row_id).await? {
+        let Some((family, row_type)) = super::edition2::emit::family_of_statement(&statement)
+        else {
+            continue;
+        };
+        let never_withdrawn = match typed_plane_of(&row_type, &family) {
+            Some(TypedPlane::Revocation) => !super::edition2::liveness::statement_parts(&statement)
+                .and_then(|(_, payload)| {
+                    payload
+                        .get_text("dimension")
+                        .and_then(ciris_verify_core::cde::Value::as_text)
+                        .map(super::admission::is_peer_deadmission_dimension)
+                })
+                .unwrap_or(false),
+            Some(TypedPlane::OccurrenceRevocation | TypedPlane::Cosign | TypedPlane::KeyGrant) => {
+                true
+            }
+            Some(TypedPlane::Takedown | TypedPlane::Custody | TypedPlane::DeliveryReceipt)
+            | None => false,
+        };
+        return Ok(never_withdrawn.then_some(family));
+    }
+    Ok(None)
 }
 
 /// v61.3.0 (CIRISPersist#1252, CC 2.4.1.1 rule 0) — **is the act `signed`
@@ -1364,7 +775,6 @@ where
                 ids.push(held);
             }
         }
-        Err(Error::Unsupported { .. }) => {}
         Err(e) => return Err(e),
     }
     ids.sort();
@@ -1386,18 +796,13 @@ pub(crate) async fn held_rows_of_act<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let rows = match dir
+    let rows = dir
         .list_targeted_by_dimension_prefix(
             &[signed.kind().as_str()],
             signed.group_key_id(),
             signed.family().dimension(),
         )
-        .await
-    {
-        Ok(rows) => rows,
-        Err(Error::Unsupported { .. }) => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
+        .await?;
     let mut out = Vec::new();
     for row in rows {
         if let Ok(Some(held)) = super::group_plane::group_signed_of_row(&row) {
@@ -1409,44 +814,34 @@ where
     Ok(out)
 }
 
-// ─────────────────────────────────────────────────────────────────────────
-//  At open: the ref of a cosigned row moves once
-// ─────────────────────────────────────────────────────────────────────────
+/// v62.0.0 (slice E2a; CC 3.1.3 `cosign:{state}`, CC 2.6.1.9) — **the
+/// edition-2 name of a counted act**: the event's row id, the same for every
+/// voice (signatures are outside it, CC 2.6.1.3). The pending hold of an
+/// edition-2 event is named by this, never by a quorum key.
+#[must_use]
+pub fn event_row_id(event: &super::edition2::door::AdmittedRow) -> super::edition2::names::RowId {
+    event.row_id
+}
 
-/// The `attestation_id`s of every held cosignable group row that carries a
-/// cosignature: rows indexed before v61.3.0 under `sha256(bytes)`, whose ref
-/// moves once to [`attestation_wire_hash`](super::wire_index::attestation_wire_hash)
-/// when the backend re-indexes them at open. Their ids are not re-keyed.
+/// v62.0.0 (slice E2a; CC 3.1.3, CC 4.5.13) — **the fold of a held edition-2
+/// event's voices**, keyed `(event_row_id, attesting_key_id)`: the distinct
+/// signers (`iss`, by person) whose statement over the event verifies under
+/// the edition-2 key plane and names exactly `event_row_id`. A voice that
+/// does not verify, or waits, is not counted.
 ///
 /// # Errors
-///
-/// The group-plane read's.
-pub(crate) async fn cosigned_group_row_ids<D>(dir: &D) -> Result<Vec<String>, Error>
+/// Directory read failures.
+pub async fn edition2_voices<D>(
+    _dir: &D,
+    _event_row_id: &super::edition2::names::RowId,
+) -> Result<std::collections::BTreeSet<String>, Error>
 where
-    D: super::group_plane::GroupPlaneStore + ?Sized,
+    D: FederationDirectory + ?Sized,
 {
-    use super::group_plane::GroupPlaneTable as T;
-    if !dir.group_plane_present().await? {
-        return Ok(Vec::new());
-    }
-    let mut ids = Vec::new();
-    for table in [
-        T::FamilyWidenings,
-        T::CommunityWidenings,
-        T::FamilyRevocations,
-        T::CommunityRevocations,
-    ] {
-        for row in dir.read_group_plane(table).await?.rows {
-            if let Ok(Some(signed)) = super::group_plane::group_signed_of_row(&row) {
-                if is_cosignable(&signed) && !signed.cosignatures().is_empty() {
-                    ids.push(row.attestation_id);
-                }
-            }
-        }
-    }
-    ids.sort();
-    ids.dedup();
-    Ok(ids)
+    // v62: re-sourced on ask::* (was deleted code)
+    Err(crate::federation::Error::Unsupported {
+        method: "edition2_voices",
+    })
 }
 
 /// Test-only: suppress [`after_admission`] on this thread, so a witness of
@@ -1456,10 +851,6 @@ pub(crate) mod test_hook {
     use std::cell::Cell;
     thread_local! {
         static OFF: Cell<bool> = const { Cell::new(false) };
-    }
-    /// Suppress (`true`) or restore the hook on this thread.
-    pub(crate) fn suppress(off: bool) {
-        OFF.with(|c| c.set(off));
     }
     pub(super) fn suppressed() -> bool {
         OFF.with(Cell::get)

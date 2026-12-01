@@ -22,7 +22,7 @@
 //! the AAD beside the bytes has one call shape, and it is deliberately unused.
 
 use crate::federation::at_rest_cascade::AtRestEnvelope;
-use crate::federation::replication::hold::{would_hold, BlobProvenance, HoldContext};
+use crate::federation::replication::hold::BlobProvenance;
 use crate::federation::types::cohort_scope::CryptoTier;
 use crate::federation::{BlobError, BlobStorage, EpochBinding, FederationDirectory, StorageFloor};
 
@@ -154,143 +154,6 @@ fn adopt_group<'a>(
         .or(provenance.community_key_id.as_deref())
 }
 
-/// #846 (§6.1) — **adopt a received sealed blob.** See the module doc for
-/// the order; `ctx` is the Engine's hold context (pressure, local-or-family,
-/// this node's key), and `signer` signs the holder claim when `disposition`
-/// is [`AdoptDisposition::Announce`].
-///
-/// v55.0.0 (CIRISPersist#989, CC 3.1.3.3) — every sealed tier may announce:
-/// the claim is placed at the content's scope (`self`, the family, the room),
-/// so a `self` / `family` adopt announces to its own cohort and nobody else
-/// (I52 refused it while the only claim was the federation-scoped
-/// `holds_bytes`). The holder must be in the cohort; a node that is not is
-/// refused at the floor before anything is written.
-///
-/// `pqc` — CIRISPersist#851 §20.5: a classical-only claim is confined to
-/// local tier (CC 5.3.2.4.3.1); with a LocalSigner the claim is
-/// hybrid-signed so peers admit it.
-#[allow(clippy::too_many_arguments)]
-pub async fn adopt_sealed_blob<B, F>(
-    backend: &B,
-    local: Option<&crate::signing::LocalSigner>,
-    ctx: &HoldContext<'_, F>,
-    envelope: &[u8],
-    provenance: &BlobProvenance,
-    aad: Option<&[u8]>,
-    disposition: AdoptDisposition,
-) -> Result<AdoptOutcome, BlobError>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-    F: Fn(&str) -> bool,
-{
-    // Carried, not recorded — see the module doc.
-    let _ = aad;
-    let (floor, binding) = resolve_adopt(backend, ctx.our_key_id, envelope, provenance).await?;
-    let announce = disposition == AdoptDisposition::Announce;
-    would_hold(backend, ctx, provenance).await?;
-    let claim = if announce {
-        use sha2::Digest as _;
-        let sha256: [u8; 32] = sha2::Sha256::digest(envelope).into();
-        // The HOLDER claims (I23): attested and signed by this node's
-        // derived key, never the author's.
-        let local = local.ok_or_else(|| {
-            BlobError::AttestationEmissionFailed(
-                "hybrid-only: announcing an adopted blob needs this node's PQC LocalSigner \
-                 (CIRISPersist#851 §20.5); adopt it LocalOnly to hold without announcing"
-                    .into(),
-            )
-        })?;
-        // v55.0.0 (CIRISPersist#989) — the claim at the content's scope; the
-        // floor rebuilds the same scope from its own tier, cohort and group.
-        let scope = crate::federation::holding_claim::ClaimScope::of_content(
-            provenance.tier,
-            &provenance.cohort_scope,
-            adopt_group(provenance, binding.as_ref()),
-        )?;
-        Some(
-            crate::federation::holding_claim::sign_holding_claim(
-                local,
-                &sha256,
-                uuid::Uuid::new_v4(),
-                chrono::Utc::now(),
-                envelope.len() as u64,
-                &scope,
-            )
-            .await?,
-        )
-    } else {
-        None
-    };
-    let sha256 = backend
-        .adopt_sealed_blob_at(
-            envelope.to_vec(),
-            None,
-            &provenance.cohort_scope,
-            &provenance.author_key_id,
-            floor,
-            binding.clone(),
-            adopt_group(provenance, binding.as_ref()),
-            claim,
-        )
-        .await?;
-    // #848 §13 (CIRISPersist#850 review) — the row now names its author:
-    // project every content-axis `KeyGrant` set the AUTHOR signed that
-    // arrived before the bytes — or, since v46.3.0 (#884), one of the
-    // author's ACTIVE occurrences, the node that sealed the bytes. A set
-    // signed by anyone else stays a stored attestation and grants nothing. Order independence is kept here, not
-    // by projecting an unverifiable set at admission.
-    let pending_wraps = crate::federation::key_grant::project_pending_content_grants(
-        backend,
-        &sha256,
-        &provenance.cohort_scope,
-        &provenance.author_key_id,
-    )
-    .await
-    .map_err(|e| BlobError::Backend(format!("pending key_grant projection: {e}")))?;
-    Ok(AdoptOutcome {
-        sha256,
-        announced: announce,
-        pending_wraps,
-    })
-}
-
-/// #846 (§6.2) — **adopt one received sealed chunk** at `(stream_id, seq)`.
-/// The same shape / tier / WILL steps as [`adopt_sealed_blob`], then the
-/// chunk floor with the AUTHOR as the stream's claimed owner (I50). Chunks
-/// are not announced individually: the sealed manifest is adopted as a blob
-/// like any other, and that is what federates.
-#[allow(clippy::too_many_arguments)]
-pub async fn adopt_sealed_chunk<B, F>(
-    backend: &B,
-    ctx: &HoldContext<'_, F>,
-    stream_id: &str,
-    seq: u64,
-    envelope: &[u8],
-    epoch: u64,
-    plaintext_size: u64,
-    provenance: &BlobProvenance,
-) -> Result<[u8; 32], BlobError>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-    F: Fn(&str) -> bool,
-{
-    // #957 — one chunk is a batch of one: one door spelling.
-    let mut out = adopt_sealed_chunks(
-        backend,
-        ctx,
-        stream_id,
-        &[AdoptChunkItem {
-            seq,
-            envelope,
-            plaintext_size,
-        }],
-        epoch,
-        provenance,
-    )
-    .await?;
-    out.pop().expect("a batch of one answers with one result")
-}
-
 /// v52.0.0 (CIRISPersist#957) — one chunk of a batched adopt: its position,
 /// the sealed envelope verbatim, and the plaintext length it carries.
 #[derive(Debug, Clone, Copy)]
@@ -301,6 +164,26 @@ pub struct AdoptChunkItem<'a> {
     pub envelope: &'a [u8],
     /// The plaintext length the envelope carries.
     pub plaintext_size: u64,
+}
+
+/// v62.0.0 (wave GC7) — release bytes a fold held back, when it did (one
+/// fold-state read per stored chunk otherwise).
+async fn release_if_held<B>(backend: &B, sha256: &[u8; 32]) -> Result<(), BlobError>
+where
+    B: FederationDirectory + Sync + ?Sized,
+{
+    use crate::federation::edition2::fold;
+    use crate::federation::edition2::names::RowId;
+    let row = RowId(*sha256);
+    let held = fold::why_held(backend, &row)
+        .await
+        .map_err(|e| BlobError::Backend(format!("fold state: {e}")))?;
+    if held.is_some() {
+        fold::release_bytes(backend, row, sha256, std::collections::BTreeSet::new())
+            .await
+            .map_err(|e| BlobError::Backend(format!("release_bytes: {e}")))?;
+    }
+    Ok(())
 }
 
 /// v55.0.0 (CIRISPersist#977) — **a stream-keyed room chunk is never bound
@@ -348,111 +231,23 @@ where
             .stream_dek_grants(stream_id, epoch, &provenance.author_key_id)
             .await?
             .is_empty();
+    // v62.0.0 (wave GC7; CC 2.7.3) — the verdict reads other rows (the
+    // stream's DEK rows and wraps): under a fold attempt it HOLDS the chunk
+    // (reason `stream_keyed_chunk_community_epoch`) and declares the stream,
+    // so a key row arriving re-folds it; outside one it is the refusal it was.
+    super::edition2::fold::reads(super::edition2::fold::Dep::key(stream_id));
     if stream_keyed {
-        return Err(BlobError::StreamKeyedChunkCommunityEpoch {
+        let err = BlobError::StreamKeyedChunkCommunityEpoch {
             stream_id: stream_id.to_owned(),
             epoch,
             community_epoch: named,
             chunk_sha256_hex: None,
-        });
+        };
+        super::edition2::fold::hold_detail(
+            super::edition2::fold::reason::STREAM_KEYED_CHUNK_COMMUNITY_EPOCH,
+            err.to_string(),
+        );
+        return Err(err);
     }
     Ok(())
-}
-
-/// v52.0.0 (CIRISPersist#957) — **adopt a run of sealed chunks of one
-/// stream**: [`adopt_sealed_chunk`]'s steps once per batch where they are
-/// per-stream (the provenance's tier and binding, the WILL decision) and
-/// once per item where they are per-chunk (the envelope's shape — never an
-/// open, I45 — the floor, the pending content-set projection).
-///
-/// The outer `Err` refuses the whole batch with nothing written: the
-/// provenance, `would_hold`, the batch bounds, or the stream's claim at the
-/// floor. Otherwise each item answers in its slot, in order: a malformed
-/// envelope, a seq conflict or the nonce cap refuses that item alone.
-pub async fn adopt_sealed_chunks<B, F>(
-    backend: &B,
-    ctx: &HoldContext<'_, F>,
-    stream_id: &str,
-    items: &[AdoptChunkItem<'_>],
-    epoch: u64,
-    provenance: &BlobProvenance,
-) -> Result<Vec<Result<[u8; 32], BlobError>>, BlobError>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-    F: Fn(&str) -> bool,
-{
-    // Shape first, per item (I45: a structural check, not an open).
-    let mut answers: Vec<Option<Result<[u8; 32], BlobError>>> = items
-        .iter()
-        .map(|i| check_envelope_shape(i.envelope).err().map(Err))
-        .collect();
-    let shaped: Vec<(usize, &AdoptChunkItem<'_>)> = items
-        .iter()
-        .enumerate()
-        .filter(|(n, _)| answers[*n].is_none())
-        .collect();
-    if shaped.is_empty() {
-        return Ok(answers.into_iter().map(|a| a.expect("answered")).collect());
-    }
-    // v55.0.0 (#977) — a stream-keyed ROOM chunk carries no community binding:
-    // its key is the stream epoch's (`epoch` below), and its provenance names
-    // the community and no community epoch. Only the chunk door reads it so;
-    // a whole community blob still names its epoch.
-    let (floor, binding) = if provenance.tier == CryptoTier::CommunityDek
-        && provenance.epoch.is_none()
-        && provenance.community_key_id.is_some()
-    {
-        let floor = StorageFloor::resolved(provenance.tier);
-        floor.check_scope(&provenance.cohort_scope)?;
-        (floor, None)
-    } else {
-        refuse_community_epoch_on_a_stream_keyed_chunk(
-            backend,
-            ctx.our_key_id,
-            stream_id,
-            epoch,
-            provenance,
-        )
-        .await?;
-        resolve_provenance(backend, ctx.our_key_id, provenance).await?
-    };
-    would_hold(backend, ctx, provenance).await?;
-    let stored = backend
-        .adopt_sealed_chunks_at(
-            stream_id,
-            shaped
-                .iter()
-                .map(|(_, i)| (i.seq, i.envelope.to_vec(), i.plaintext_size))
-                .collect(),
-            epoch,
-            &provenance.cohort_scope,
-            &provenance.author_key_id,
-            floor,
-            binding,
-            // v55.0.0 (#977) — a room stream is the room's whether or not a
-            // community epoch binds its chunks (the origin's claim names it);
-            // a self/family stream's claim is unchanged.
-            provenance
-                .community_key_id
-                .as_deref()
-                .filter(|_| provenance.tier == CryptoTier::CommunityDek),
-        )
-        .await?;
-    for ((slot, _), got) in shaped.iter().zip(stored) {
-        if let Ok(sha256) = &got {
-            // #848 §13 (PR #850 review, round three) — a self/family chunk
-            // has its own DEK and its own content-axis set; the set that
-            // arrived before the chunk projects here, exactly as for a blob.
-            crate::federation::key_grant::project_pending_content_grants(
-                backend,
-                sha256,
-                &provenance.cohort_scope,
-                &provenance.author_key_id,
-            )
-            .await
-            .map_err(|e| BlobError::Backend(format!("pending key_grant projection: {e}")))?;
-        }
-        answers[*slot] = Some(got);
-    }
-    Ok(answers.into_iter().map(|a| a.expect("answered")).collect())
 }

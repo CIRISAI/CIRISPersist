@@ -16,25 +16,16 @@
 //! ```ignore
 //! use ciris_persist::prelude::*;
 //!
-//! async fn verify_inbound<F: FederationDirectory>(
+//! async fn verify_inbound<F: FederationDirectory + ?Sized>(
 //!     directory: &F,
-//!     envelope: &serde_json::Value,
-//!     signing_key_id: &str,
-//!     ed25519_sig_b64: &str,
-//!     ml_dsa_65_sig_b64: Option<&str>,
-//! ) -> Result<VerifyOutcome, HybridVerifyError> {
-//!     let canonical = canonicalize_envelope_for_signing(envelope)
-//!         .map_err(|e| HybridVerifyError::Crypto(format!("{e}")))?;
-//!     verify_hybrid_via_directory(
-//!         directory,
-//!         &canonical,
-//!         signing_key_id,
-//!         ed25519_sig_b64,
-//!         ml_dsa_65_sig_b64,
-//!         HybridPolicy::Strict,
-//!         None,
-//!     )
-//!     .await
+//!     message: &[u8],
+//!     identity_ref: &str,
+//!     composite_sig: &[u8],
+//!     at_ms: u64,
+//! ) -> Result<LiveSigner, CompositeVerifyError> {
+//!     // v62.0.0 — ONE composite under the signer's live edition-2 key.
+//!     verify_composite_via_directory(directory, message, identity_ref, composite_sig, at_ms)
+//!         .await
 //! }
 //! ```
 
@@ -94,18 +85,31 @@ pub use crate::derived::{
 
 // Local signing surface (v0.4.2, CIRISPersist#17). Federation
 // peers signing as their deployment's local identity construct
-// `LocalSigner` from filesystem seeds and call `sign_ed25519` /
-// `sign_ml_dsa_65` / `sign_hybrid`.
+// `LocalSigner` from filesystem seeds and call `sign_composite` (v62.0.0:
+// the lone `sign_ml_dsa_65` and the separate-pair `sign_hybrid` are deleted).
 pub use crate::signing::{LocalSigner, LocalSignerConfig, LocalSignerError};
 
 // Verify primitives. The full surface edge needs to compose a
 // verify pipeline against persist instead of rebuilding it.
+// v62.0.0 (F0-cp6e) — `verify_trace` and `PublicKeyDirectory` are removed:
+// a trace is verified as its edition-2 `trace:complete:v1` statement through
+// the door.
+// v62.0.0 (F0-cp7) — the bound-hybrid verify family (`verify_hybrid`,
+// `verify_hybrid_via_directory`, `HybridPolicy`, `HybridVerifyError`,
+// `VerifyOutcome`) is removed: verify ONE composite with
+// `verify_composite_via_directory` (below).
 pub use crate::verify::{
     body_sha256, canonical_payload_value, canonicalize_envelope_for_signing,
-    ceg_produce_canonicalize, verify_hybrid, verify_hybrid_via_directory, verify_trace,
-    Canonicalizer, HybridPolicy, HybridVerifyError, PublicKeyDirectory,
-    PythonJsonDumpsCanonicalizer, VerifyOutcome,
+    ceg_produce_canonicalize, Canonicalizer, PythonJsonDumpsCanonicalizer,
 };
+
+#[cfg(feature = "test-anchor")]
+pub use crate::ingest::SealedTrace;
+
+// v62.0.0 (F0-cp5; RULINGS "composite signatures only") — the one
+// directory-backed composite verifier: ONE composite signature under the
+// signer's LIVE edition-2 key, named by its identity-ref.
+pub use crate::federation::edition2::composite_verify::{CompositeVerifyError, LiveSigner};
 
 // Outbound queue types — federation peers building dispatcher
 // loops compose against these.
@@ -117,8 +121,7 @@ pub use crate::outbound::{
 // SignedAttestation / SignedRevocation envelopes need the wire
 // shapes.
 pub use crate::federation::{
-    Attestation, HybridPendingRow, KeyRecord, Revocation, SignedAttestation, SignedKeyRecord,
-    SignedRevocation,
+    Attestation, KeyRecord, Revocation, SignedAttestation, SignedKeyRecord, SignedRevocation,
 };
 
 // Atomic-claim primitive (v1.0.0; CIRISAgent#756 concern #2). Returned

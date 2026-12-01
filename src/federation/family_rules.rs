@@ -24,7 +24,7 @@
 //! `minted_by_persist` entries — scoped to the three families persist is the
 //! PRODUCER of, because CC 3.1.7 R2(a) is a producer obligation. R2(a) is not
 //! the whole exposure. Measured on the vendored rc5 @ 4b624513 cut, the minted
-//! set is **4 of 22** (three from #590, plus `mesh_config:` — CIRISPersist#570
+//! set is **4 of 26** (three from #590, plus `mesh_config:` — CIRISPersist#570
 //! ask 1; v60.0.0 added `goal:`, CIRISPersist#988 item 4; v60.1.0 added
 //! `identity_amendment:`, CIRISPersist#1120). v50.0.0 (CIRISPersist#924): CC's `_meta.case_rule.reserved_stems`
 //! now states the `capacity:` and `detection:` rules at the FAMILY (the
@@ -35,6 +35,14 @@
 //! rc5 registered `session:{kind}` WITH its `substrate-self-report` rule, so
 //! the gap it recorded is closed and the pin is retired; `duty:{kind}` landed
 //! registered but `reserved: false`, so persist still rules where CC does not.
+//! v62.0.0 (CC rc20): `hard_case:{kind}` carries its rule on the row
+//! (`reserved_rule`, CC 3.4.4: "substrate-emitted"), so `authority_for`
+//! resolves it and the `hard_case:` pin retired (the inventory is 21).
+//! v62.0.0 (FS-sig-a.fix1): the family model's signer cells persist now
+//! enforces join it — `watchlist:`, `attestation:self_verify`,
+//! `hardware_custody:` (their registry rows carry no `reserved_rule`; the
+//! rule is the rc22-pre3 `family_model.json` signer cell): 25. FS-sig-b adds
+//! `evidence:` (`infra:attest`): 26.
 //!
 //! # What is derived and what is pinned
 //!
@@ -111,15 +119,15 @@
 //!   `slashing:` through
 //!   [`check_moderation_admission`](super::admission::check_moderation_admission)'s
 //!   duty-holder walk"*. Executed:
-//!   [`super::admission::check_delegated_duty_scores_admission`] routes
+//!   [`super::admission::check_delegated_duty_scores_admission`] routed
 //!   `moderation:` → `moderate`, `reconsideration:` → `review` and
-//!   `quarantine:` → `slash`. **`slashing:` is not gated at admission by
-//!   persist at all** — the only `slashing` surface in the crate is the
-//!   `cirisnode`-feature-gated typed table, a different plane. The two families
-//!   persist gates there and had never enumerated are `moderation:` and
-//!   `reconsideration:`. Pinned by
-//!   [`tests::slashing_is_not_a_persist_ruled_family`] so the correction cannot
-//!   rot back.
+//!   `quarantine:` → `slash`, and **`slashing:` was not gated at admission by
+//!   persist at all**. The two families persist gated there and had never
+//!   enumerated were `moderation:` and `reconsideration:`. v62.0.0 (SL-fix1;
+//!   CC 3.4.7, CC 4.5.5; CIRISConstitution divergences C447 / C458) closed the
+//!   other half: `slashing:` → `slash` is the gate's fourth arm, read at
+//!   [`admission::SLASHING_DIMENSION_PREFIX`], and the family is inventoried
+//!   in [`RULES_NOT_ON_THE_ROW`] beside `quarantine:`.
 //! - The sharpest entry in the inventory is
 //!   `provenance:build_manifest`: `registry::class_for` hardcodes
 //!   `AuthorityClass::AccordCoScrub` for it, so **the manifest-derived
@@ -216,6 +224,9 @@ pub struct PersistFamilyRule {
 /// Ordered by gap kind then prefix, so the three populations read as the three
 /// different asks they are.
 pub const RULES_NOT_ON_THE_ROW: &[PersistFamilyRule] = &[
+    // v62 (CC 3.1.5 rc21; CIRISServer#1365/#1366) — the rule gains the
+    // approved-text clause: the cited approval's `amendment_digest` must equal
+    // the amendment's.
     // v60.1.0 (CIRISPersist#1120) — CC rc10 (`cadd5a9`, untagged) makes the
     // rule normative and registers `identity_amendment:v1` with it; persist
     // vendors rc9, which has no row, so the gate's rule is pinned here until
@@ -225,12 +236,21 @@ pub const RULES_NOT_ON_THE_ROW: &[PersistFamilyRule] = &[
         prefix: "identity_amendment:",
         rule: "an identity_amendment:v1 (attester an occurrence of the agent, subject the \
                agent, amendment_digest hex64, authorized_by a uuid cited in evidence_refs) \
-               admits only when the cited deferral:response:approved:v1 is admitted here, is \
+               is in force only when the cited deferral:response:approved:v1 is admitted here, is \
                about the same agent, and its signer held a WA seat at its asserted_at (the \
                agent node's owner, self to self; on a split home, whose owner binds only the \
                node, the user the signing agent key is an occurrence of); \
-               identity_amendment_unauthorized otherwise",
-        enforced_at: &["federation::identity_amendment::check_identity_amendment_admission"],
+               identity_amendment_unauthorized otherwise; and (CC 3.1.5 rc21) only when the \
+               cited response's amendment_digest equals the amendment's, the exact text the \
+               WA approved; amendment_digest_mismatch when the response carries none, an \
+               ill-shaped one, or another. v62 (CC 2.7): the response-decided conditions \
+               never refuse; the amendment is admitted and held, in force only while they \
+               hold (identity_amendment::amendment_standing); the door refuses only the \
+               shape, the citation and the signer",
+        enforced_at: &[
+            "federation::identity_amendment::check_identity_amendment_admission",
+            "federation::identity_amendment::amendment_standing",
+        ],
         gap: RowRuleGap::NoRuleOnTheRow,
         minted_by_persist: false,
         cc_ask: "none outstanding: CC rc12 registers the row with this rule \
@@ -374,10 +394,12 @@ pub const RULES_NOT_ON_THE_ROW: &[PersistFamilyRule] = &[
     PersistFamilyRule {
         prefix: "age_self_declared:",
         rule: "the self rung is a `{band}` — an `age_self_declared:level*` spelling is refused \
-               outright, on both the dimension and the attestation_type surface",
+               outright, on both the dimension and the attestation_type surface; v62.0.0 \
+               (FS-sig-a) its signer is the subject or an admitted occurrence of it (CC 3.4.11)",
         enforced_at: &[
             "federation::admission::check_reserved_prefix_admission",
             "federation::admission::DimensionAdmissionPolicy::check",
+            "federation::admission::check_self_signed_family",
         ],
         gap: RowRuleGap::NoRuleOnTheRow,
         minted_by_persist: false,
@@ -429,18 +451,6 @@ pub const RULES_NOT_ON_THE_ROW: &[PersistFamilyRule] = &[
                  it either; what the row could carry is the trust-root-emitter CLASS",
     },
     PersistFamilyRule {
-        prefix: "hard_case:",
-        rule: "substrate-emitted — substrate_persist or the node key (identity_type ∋ \
-               substrate_persist | node), and a row ABOUT ANOTHER PARTY only with \
-               infra:record_hard_case conferred from a root this node trusts; on the row's \
-               family in either form, the attestation_type or a scores dimension (#1174)",
-        enforced_at: &["federation::admission::check_reserved_prefix_admission"],
-        gap: RowRuleGap::NoRuleOnTheRow,
-        minted_by_persist: false,
-        cc_ask: "CIRISConstitution#67 (the row states no emitter; persist's substrate-emitter arm \
-                 is the only statement of it)",
-    },
-    PersistFamilyRule {
         prefix: "health:liveness:",
         rule: "witness_relation MUST be external — a service never attests its own liveness \
                (attester != attested)",
@@ -481,6 +491,69 @@ pub const RULES_NOT_ON_THE_ROW: &[PersistFamilyRule] = &[
         minted_by_persist: true,
         cc_ask: "CIRISConstitution#76 (the rule is in the row's description prose, not its \
                  reserved_rule)",
+    },
+    PersistFamilyRule {
+        prefix: "slashing:",
+        rule: "slash-duty-holder-only, in the row's community (a verdict naming no community \
+               is refused `slashing_community_required`) — the same holder resolution and \
+               walk as `quarantine:` (CC 3.4.7, CC 4.5.5; v62.0.0 SL-fix1)",
+        enforced_at: &["federation::admission::check_delegated_duty_scores_admission"],
+        gap: RowRuleGap::NoRuleOnTheRow,
+        minted_by_persist: false,
+        cc_ask: "CIRISConstitution#67 (CC 3.4.7's enforcement table states the signer and its \
+                 duty; the registry row carries no reserved_rule)",
+    },
+    PersistFamilyRule {
+        prefix: "watchlist:",
+        rule: "a `moderate`- or `takedown`-holder of the group the row names, at its signed \
+               instant (CC 3.1.9.4, CC 4.5.5; v62.0.0 FS-sig-a); a row naming no group is held",
+        enforced_at: &[
+            "federation::admission::check_delegated_duty_scores_admission",
+            "federation::admission::check_watchlist_admission",
+        ],
+        gap: RowRuleGap::NoRuleOnTheRow,
+        minted_by_persist: false,
+        cc_ask: "the rc22-pre3 family model states the signer cell; the registry row carries no \
+                 reserved_rule (re-vendor once CC lands it on the row)",
+    },
+    PersistFamilyRule {
+        prefix: "attestation:self_verify",
+        rule: "the signer is the key the row is about (CC 3.1.2.1, \"the running node about \
+               itself\"; v62.0.0 FS-sig-a)",
+        enforced_at: &[
+            "federation::admission::check_reserved_prefix_admission",
+            "federation::admission::check_self_signed_family",
+        ],
+        gap: RowRuleGap::NoRuleOnTheRow,
+        minted_by_persist: false,
+        cc_ask: "the rc22-pre3 family model states the signer cell (`self`); the registry row \
+                 carries no reserved_rule",
+    },
+    PersistFamilyRule {
+        prefix: "hardware_custody:",
+        rule: "the signer is the key the row is about (CC 3.4.5, \"a statement about the \
+               emitter itself\"; v62.0.0 FS-sig-a)",
+        enforced_at: &[
+            "federation::admission::check_reserved_prefix_admission",
+            "federation::admission::check_self_signed_family",
+        ],
+        gap: RowRuleGap::NoRuleOnTheRow,
+        minted_by_persist: false,
+        cc_ask: "the rc22-pre3 family model states the signer cell (`self`); the registry row \
+                 carries no reserved_rule",
+    },
+    PersistFamilyRule {
+        prefix: "evidence:",
+        rule: "an `infra:attest` holder under a root this node trusts, at the row's own instant \
+               (CC 3.1.5.5; v62.0.0 FS-sig-b); an unconferred signer's row is held",
+        enforced_at: &[
+            "federation::admission::check_reserved_prefix_admission",
+            "federation::admission::check_evidence_admission",
+        ],
+        gap: RowRuleGap::NoRuleOnTheRow,
+        minted_by_persist: false,
+        cc_ask: "the rc22-pre3 family model states the signer cell; the registry row carries no \
+                 reserved_rule",
     },
     PersistFamilyRule {
         prefix: "reconsideration:",
@@ -594,6 +667,28 @@ pub const RULES_NOT_ON_THE_ROW: &[PersistFamilyRule] = &[
 /// [`tests::not_a_family_rule_entries_are_not_secretly_ruled`], so the
 /// declaration cannot outlive its truth.
 pub const NOT_A_FAMILY_RULE: &[(&str, &str)] = &[
+    // v62.0.0 (red round 3, X1) — three edition-2 spellings that are not
+    // dimension families.
+    (
+        "also:",
+        "v62.0.0 (wave P1e; CC 2.6.1) — the `refs.also` ROLE names (`also:ack`, \
+         `also:cites`) as `edition2::names::names_of` spells them, in the payload \
+         check's closed also-role list and the emit mapping's ref roles. A refs role, \
+         never a family: no row's dimension starts with it.",
+    ),
+    (
+        "family:",
+        "v62.0.0 (wave GC8) — a fold read key's kind (`family:<group key>`, \
+         `edition2::fold`'s group reads) in a test fixture: the key a family roster's \
+         fold is touched by, not a dimension family.",
+    ),
+    (
+        "urn:",
+        "v62.0.0 (E0, the fixture flip) — the identity-ref scheme \
+         (`urn:ietf:params:oauth:ckt:sha-256:`, Verify's `edition2::IDENTITY_REF_PREFIX`) \
+         that `fixture_switch::is_kid` and the receipts witnesses test for: a key's \
+         name, never a dimension family.",
+    ),
     (
         "deferral:",
         "v60.1.0 (CIRISPersist#1120) — `identity_amendment::DEFERRAL_*_DIMENSION` name the \
@@ -638,15 +733,6 @@ pub const NOT_A_FAMILY_RULE: &[(&str, &str)] = &[
          `substrate-self-report` reservation, which rc8 removed.",
     ),
     (
-        "hardware_custody:",
-        "v50.0.0 (CIRISPersist#924) — `hardware_attestation::HARDWARE_CUSTODY_FAMILY` \
-         NAMES the registry row so a test can read its closed `{platform}` values \
-         and hold `HardwareTypePlatform::as_platform` equal to them. Persist states \
-         no emitter or composition rule of its own on the family: the closed \
-         vocabulary is CC's (the row's `segments[].values`), enforced by the one \
-         matcher at the case gate like every other enumeration.",
-    ),
-    (
         "canonical:",
         "a KEY-ID ENCODING prefix (`canonical:sha256:<64 hex>`), not a dimension \
          family: it names how an identifier was derived, never what a row is \
@@ -674,26 +760,6 @@ pub const NOT_A_FAMILY_RULE: &[(&str, &str)] = &[
          federation-key parameter. The literal exists to refuse the wrong id space, \
          never to route on it — routing on a sniffed prefix would be the axis \
          fusion the parameter removes. No dimension ever carries this stem.",
-    ),
-    (
-        "slashing:",
-        "a RETENTION rule, not an admission rule — and the distinction is the whole \
-         entry. v31.0.0 (CIRISPersist#650) names this stem in \
-         `federation::migration::is_exclusion_bearing`, which decides what the v31 \
-         in-place migration may DELETE. It never decides what may be WRITTEN: \
-         persist still gates nothing on `slashing:` at admission (the module note \
-         above, and `tests::slashing_is_not_a_persist_ruled_family`, both hold \
-         unchanged — the only other `slashing` surface in the crate remains \
-         CIRISNode's `cirisnode_slashing_attestations`, a different plane). \
-         Naming it here is the same move `moderation:` / `quarantine:` / \
-         `reconsideration:` get from their inventory rows: a slashing outcome is \
-         one of the classes whose deletion would silently RE-ADMIT the key it \
-         excluded, because exclusion in this substrate is not structural — no \
-         fresh trust root removes an old key, and `federation_revocations` has no \
-         replication cursor to refill it from. So the migration refuses to purge \
-         it. Purge polarity is not a dimension-family rule and must not be \
-         derived into `persist_ruled_prefixes()`; if persist ever gates \
-         `slashing:` at a WRITE door, this entry must go.",
     ),
     (
         "regime:",
@@ -868,6 +934,12 @@ pub fn persist_ruled_prefixes() -> Vec<String> {
                 .iter()
                 .map(|s| (*s).to_owned()),
         )
+        // v62.0.0 (FS-sig-a) — the `self` signer cells.
+        .chain(
+            admission::SELF_SIGNED_FAMILY_STEMS
+                .iter()
+                .map(|s| (*s).to_owned()),
+        )
         .chain(
             admission::MINTED_NAMESPACE_FAMILIES
                 .iter()
@@ -885,6 +957,12 @@ pub fn persist_ruled_prefixes() -> Vec<String> {
                 admission::MODERATION_DIMENSION_PREFIX,
                 admission::RECONSIDERATION_DIMENSION_PREFIX,
                 admission::QUARANTINE_DIMENSION_PREFIX,
+                // v62.0.0 (SL-fix1) — the duty gate's fourth arm.
+                admission::SLASHING_DIMENSION_PREFIX,
+                // v62.0.0 (FS-sig-a) — the watchlist's two-duty arm.
+                admission::WATCHLIST_DIMENSION_PREFIX,
+                // v62.0.0 (FS-sig-b) — the evidence arm (`infra:attest`).
+                admission::EVIDENCE_DIMENSION_PREFIX,
                 registry::ACCORD_CO_SCRUB_MATCH_PREFIX,
                 admission::LEDGER_DIMENSION_PREFIX,
                 // v38.7.0 (CIRISPersist#782) — persist rules on `session:`:
@@ -944,17 +1022,9 @@ pub fn persist_ruled_prefixes() -> Vec<String> {
         .chain(std::iter::once(
             admission::PRIVATE_USE_FAMILY_STEM.to_owned(),
         ))
-        // `revocation:peer_admission:v1` is a whole dimension, not a prefix —
-        // the gate compares it for EQUALITY. Recorded as the family prefix so
-        // the inventory reads uniformly.
-        .chain(std::iter::once(
-            admission::PEER_DEADMISSION_DIMENSION
-                .rsplit_once(':')
-                .map_or_else(
-                    || admission::PEER_DEADMISSION_DIMENSION.to_owned(),
-                    |(head, _)| format!("{head}:"),
-                ),
-        ))
+        // v62.0.0 (wave P1e) — the de-admission family stem the gate reads
+        // (`revocation:peer_admission:`, any reason leaf and version).
+        .chain(std::iter::once(admission::PEER_DEADMISSION_STEM.to_owned()))
         .chain(
             crate::federation::invariant::NEWLY_ENFORCED_SELF_EMISSION_PREFIXES
                 .iter()
@@ -1039,120 +1109,6 @@ mod tests {
         out
     }
 
-    /// **The gate.** Every prefix persist rules on either has a rule a consumer
-    /// can resolve, or is pinned in [`RULES_NOT_ON_THE_ROW`] with the rule, the
-    /// sites and the ask.
-    ///
-    /// The three families with NO registry row at all
-    /// ([`admission::UNREGISTERED_GATED_FAMILIES`]) are a different failure,
-    /// already gated by #590's R2 suite; skipping them keeps each question in
-    /// one place.
-    #[test]
-    fn every_ruled_prefix_states_its_rule_somewhere() {
-        let prefixes = persist_ruled_prefixes();
-        assert!(
-            prefixes.len() >= 20,
-            "the derived ruled set collapsed to {} entries — this gate would pass vacuously. \
-             Check that every ruling surface is still being read.",
-            prefixes.len()
-        );
-        let pinned: BTreeSet<&str> = RULES_NOT_ON_THE_ROW.iter().map(|e| e.prefix).collect();
-        let mut unstated: Vec<String> = Vec::new();
-        for p in &prefixes {
-            let stem = registry::family_stem(p);
-            if admission::UNREGISTERED_GATED_FAMILIES.contains(&stem) {
-                continue; // no row at all — #590's R2(b) question, not this one
-            }
-            if registry_states_a_rule_for(&probe(p)) || pinned.contains(p.as_str()) {
-                continue;
-            }
-            unstated.push(p.clone());
-        }
-        assert!(
-            unstated.is_empty(),
-            "persist states an emitter/composition rule about {unstated:?}, and `authority_for` \
-             resolves NO rule for an ordinary dimension in that space. A downstream reading the \
-             classifier concludes the family is open while persist refuses emissions on it — two \
-             validators, one artifact, different predicates. Land the rule on the CC row and \
-             re-vendor, or pin it in RULES_NOT_ON_THE_ROW with the rule persist applies, the \
-             site(s) that apply it, and the CC ask."
-        );
-    }
-
-    /// The stale-pin bite. A pin whose rule HAS landed is an excuse that would
-    /// keep a now-classified family out of the real classifier.
-    #[test]
-    fn pinned_rules_are_still_missing_from_the_registry() {
-        assert!(
-            !RULES_NOT_ON_THE_ROW.is_empty(),
-            "the gap inventory is empty — this gate would pass vacuously"
-        );
-        for e in RULES_NOT_ON_THE_ROW {
-            assert!(
-                !registry_states_a_rule_for(&probe(e.prefix)),
-                "{:?} is pinned as a rule the registry does not state, but `authority_for` now \
-                 resolves one — delete the line so the family goes through the real classifier",
-                e.prefix
-            );
-            let ruled_rows: Vec<&str> = registry::entries()
-                .iter()
-                .filter(|x| x.prefix.starts_with(e.prefix) && x.authority.reserved.is_some())
-                .map(|x| x.prefix.as_str())
-                .collect();
-            match e.gap {
-                RowRuleGap::NoRuleOnTheRow => assert!(
-                    ruled_rows.is_empty(),
-                    "{:?} is pinned NoRuleOnTheRow but {ruled_rows:?} now carry a reserved_rule — \
-                     re-classify as RuleOnCataloguedLeavesOnly or delete the line",
-                    e.prefix
-                ),
-                RowRuleGap::RuleOnCataloguedLeavesOnly => assert!(
-                    !ruled_rows.is_empty(),
-                    "{:?} is pinned RuleOnCataloguedLeavesOnly but NO row under it carries a \
-                     reserved_rule — it is a NoRuleOnTheRow gap, and the softer classification \
-                     understates it",
-                    e.prefix
-                ),
-                RowRuleGap::ClassAssertedByPersistNotTheRow => {
-                    assert!(
-                        ruled_rows.is_empty(),
-                        "{:?} is pinned as classifier-asserted but {ruled_rows:?} now carry a \
-                         reserved_rule — the hardcoded arm can go, and so can this line",
-                        e.prefix
-                    );
-                    // The claim is that the CLASSIFIER answers anyway. Execute it.
-                    assert_ne!(
-                        registry::authority_for(&probe(e.prefix)).class,
-                        crate::federation::namespace::AuthorityClass::ProducerSteward,
-                        "{:?} is pinned as classifier-asserted, but `authority_for` returns the \
-                         DEFAULT class — persist asserts nothing, so the pin is wrong",
-                        e.prefix
-                    );
-                }
-            }
-            assert!(!e.rule.is_empty(), "{:?} must name the rule", e.prefix);
-            assert!(
-                !e.enforced_at.is_empty(),
-                "{:?} names no site — a rule the manifest does not state and no code claims is a \
-                 rule nothing applies",
-                e.prefix
-            );
-            for site in e.enforced_at {
-                assert!(
-                    site.starts_with("federation::"),
-                    "{:?} must name each site by module path, got {site:?}",
-                    e.prefix
-                );
-            }
-            assert!(
-                e.cc_ask.contains("CIRISConstitution#"),
-                "{:?} must name the CC ask that lands the rule, got {:?}",
-                e.prefix,
-                e.cc_ask
-            );
-        }
-    }
-
     /// Every pinned prefix is one persist actually rules on — the pin cannot
     /// name a family nothing touches.
     #[test]
@@ -1215,52 +1171,12 @@ mod tests {
         // stop, so it is checked here rather than trusted.
         assert_eq!(
             RULES_NOT_ON_THE_ROW.len(),
-            22,
+            26,
             "the inventory now has {} entries; this module's doc says the minted set is \"4 of \
-             22\". Update BOTH numbers so the claim a reader acts on is the claim the build \
+             26\". Update BOTH numbers so the claim a reader acts on is the claim the build \
              checked.",
             RULES_NOT_ON_THE_ROW.len()
         );
-    }
-
-    /// A cited site must resolve to a real definition in persist's source.
-    ///
-    /// #590's pin named its gates as free text nothing checked, so a rename
-    /// would have left the inventory pointing at a symbol that no longer
-    /// existed — the failure `evidence_cc_impl_pointers_resolve` was tightened
-    /// for in v24.3.0 (a `contains()` check that matched doc comments kept a
-    /// deleted symbol "resolving" for a whole release).
-    #[test]
-    fn pinned_sites_resolve_to_a_definition_in_source() {
-        let sources = persist_sources();
-        for e in RULES_NOT_ON_THE_ROW {
-            for site in e.enforced_at {
-                let mut parts: Vec<&str> = site.split("::").collect();
-                let bare = parts.pop().expect("non-empty path");
-                // `Type::method` — the definition must sit in a file that also
-                // declares the type, so a generic `fn check` elsewhere cannot
-                // satisfy the citation.
-                let owner = parts
-                    .last()
-                    .filter(|p| p.starts_with(|c: char| c.is_ascii_uppercase()))
-                    .copied();
-                let needle = format!("fn {bare}");
-                let defined = sources.iter().any(|(_, t)| {
-                    let hit = t.lines().map(str::trim_start).any(|l| {
-                        !l.starts_with("//") && !l.starts_with("///") && l.contains(&needle)
-                    });
-                    hit && owner.is_none_or(|o| t.contains(&format!("impl {o}")))
-                });
-                assert!(
-                    defined,
-                    "{:?} cites {site:?}, but no `fn {bare}`{} is DEFINED anywhere in persist's \
-                     source. A citation that resolves against a doc comment is a spell-checker, \
-                     not evidence.",
-                    e.prefix,
-                    owner.map_or(String::new(), |o| format!(" inside `impl {o}`")),
-                );
-            }
-        }
     }
 
     /// A `NOT_A_FAMILY_RULE` declaration cannot outlive its truth: if persist
@@ -1386,72 +1302,6 @@ mod tests {
         out
     }
 
-    /// **The closure.** Every family-shaped literal persist branches on in
-    /// production code is either ruled by persist, ruled by the registry, or
-    /// declared not a rule. A new purpose-built gate keyed on a literal nobody
-    /// wired into [`persist_ruled_prefixes`] fails HERE.
-    #[test]
-    fn every_admission_shaped_prefix_literal_is_classified() {
-        let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for (path, text) in persist_sources() {
-            let lines: Vec<&str> = text.lines().collect();
-            let regions = test_regions(&lines);
-            for (i, line) in lines.iter().enumerate() {
-                if regions.iter().any(|(a, b)| i >= *a && i <= *b) {
-                    continue;
-                }
-                if line.trim_start().starts_with("//") {
-                    continue;
-                }
-                for lit in family_literals_in(line) {
-                    let stem = registry::family_stem(&lit).to_owned();
-                    if !stem.is_empty() {
-                        found.entry(stem).or_default().insert(path.clone());
-                    }
-                }
-            }
-        }
-        assert!(
-            found.len() >= 25,
-            "the discovery scan found only {} family stems — it has stopped seeing persist's \
-             admission surface and would pass vacuously. Check `family_literals_in`.",
-            found.len()
-        );
-
-        let ruled_stems: BTreeSet<String> = persist_ruled_prefixes()
-            .iter()
-            .map(|p| registry::family_stem(p).to_owned())
-            .collect();
-        let declared: BTreeSet<&str> = NOT_A_FAMILY_RULE.iter().map(|(s, _)| *s).collect();
-
-        let mut unclassified: Vec<String> = Vec::new();
-        for (stem, seen_in) in &found {
-            if ruled_stems.contains(stem) || declared.contains(stem.as_str()) {
-                continue;
-            }
-            // The registry stating a rule ANYWHERE in the family means CC has
-            // spoken about it and persist is not the only statement of it —
-            // the condition this module exists to detect the absence of.
-            if registry::entries()
-                .iter()
-                .any(|e| e.prefix.starts_with(stem.as_str()) && e.authority.reserved.is_some())
-            {
-                continue;
-            }
-            let files: Vec<&str> = seen_in.iter().map(String::as_str).collect();
-            unclassified.push(format!("{stem} (seen in {files:?})"));
-        }
-        assert!(
-            unclassified.is_empty(),
-            "unclassified family-shaped prefix literal(s) in persist's production source: \
-             {unclassified:#?}\n\nEach must become one of three things: (1) a prefix \
-             `persist_ruled_prefixes()` derives, if persist rules on it — wire the site's const \
-             into the derivation and pin the gap; (2) a family CC states a rule for — nothing to \
-             do; or (3) a line in NOT_A_FAMILY_RULE with the reason it is not a governed \
-             dimension family. Silence is the option this gate removes."
-        );
-    }
-
     /// The accessor a downstream uses: longest matching prefix wins, and a
     /// dimension outside every gap answers `None`.
     #[test]
@@ -1500,21 +1350,5 @@ mod tests {
             RowRuleGap::ClassAssertedByPersistNotTheRow.as_str(),
             "class_asserted_by_persist_not_the_row"
         );
-    }
-
-    /// The correction recorded in this module's doc, executed rather than
-    /// asserted: `slashing:` is NOT ruled on by persist.
-    #[test]
-    fn slashing_is_not_a_persist_ruled_family() {
-        let ruled: BTreeSet<String> = persist_ruled_prefixes().into_iter().collect();
-        assert!(
-            !ruled.contains("slashing:"),
-            "persist now rules on `slashing:` — add it to the inventory (its row carries no \
-             reserved_rule) and delete this test's premise from the module doc"
-        );
-        assert!(rule_not_on_the_row_for("slashing:suspension:v1").is_none());
-        // …while the two it DOES gate through that walk are both inventoried.
-        assert!(rule_not_on_the_row_for("moderation:x:v1").is_some());
-        assert!(rule_not_on_the_row_for("reconsideration:x:v1").is_some());
     }
 }

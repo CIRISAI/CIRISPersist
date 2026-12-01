@@ -60,19 +60,18 @@ pub use cache_mode::{
     parse_human_bytes, ByteParseError, CacheMode, CACHE_DEFAULT_CACHE_BYTES, GIB, MIB,
     PROXY_DEFAULT_CACHE_BYTES, PROXY_DEFAULT_TTL_SECONDS,
 };
+#[cfg(feature = "host")]
+pub use disk_pressure::StatvfsFreeBytes;
 pub use disk_pressure::{
     classify_free_bytes, DiskPressureConfig, DiskPressureMonitor, DiskPressureMonitorHandle,
     DiskPressureSnapshot, FamilyPredicate, FreeBytesSource, PressureAction, PressureTier,
-    StatvfsFreeBytes, StubFreeBytes, TrustTier, MIN_POLL_INTERVAL,
+    StubFreeBytes, TrustTier, MIN_POLL_INTERVAL,
 };
 pub use eviction::{
     EvictionCandidate, EvictionDecay, EvictionSweeper, SweepReport, DEFAULT_SWEEP_BATCH,
     MIN_SWEEP_INTERVAL,
 };
-pub use hold::{
-    audience_memberships, is_audience, is_audience_of, is_proxy_content, would_hold,
-    BlobProvenance, HoldBreadth, HoldContext,
-};
+pub use hold::{is_audience_of, is_proxy_content, BlobProvenance, HoldBreadth, HoldContext};
 pub use trust_scoring::{
     aggregate_trust_score, MemoryTrustScoring, TrustScoring, TrustScoringError,
 };

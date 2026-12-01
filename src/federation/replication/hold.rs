@@ -35,7 +35,7 @@ use std::collections::HashSet;
 
 use crate::federation::replication::disk_pressure::DiskPressureSnapshot;
 use crate::federation::types::cohort_scope::{self as cs, CryptoTier};
-use crate::federation::{BlobError, Error, FederationDirectory};
+use crate::federation::{BlobError, FederationDirectory};
 
 /// #846 (§6.1) — what a caller declares about a sealed blob it received:
 /// the facts the holder plane keeps or evicts on, read off the referencing
@@ -300,102 +300,6 @@ pub fn is_proxy_content(
     }
 }
 
-/// #846 (§4) — the rooms `our_key_id` is party to at `cohort_scope`
-/// (`community` or `affiliations`): those its own key is an active member of,
-/// and those an ACTIVE principal identity is an active member of AND that
-/// principal's allow list for this node lets through
-/// ([`owner_node_receives`](crate::federation::replication_audience::owner_node_receives);
-/// v53.0.0, #963 — a denied node is simply not party). One directory walk per
-/// decision; the sweep reuses one set per cycle.
-pub async fn audience_memberships<D>(
-    directory: &D,
-    our_key_id: &str,
-    cohort_scope: &str,
-) -> Result<HashSet<String>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    use crate::federation::replication_audience::{OwnerAudience, OwnerCohort};
-    // v45.0.1 (CIRISPersist#873, `FSD/OCCURRENCE_PRINCIPAL.md` §3) — EVERY
-    // principal, plus the node's own key: a shared device is party to both
-    // humans' rooms, and the node's own memberships were always its own.
-    let principals = directory
-        .active_identities_for_occurrence(our_key_id)
-        .await?;
-    let mut out = HashSet::new();
-    for c in directory
-        .list_communities_for_member_active(our_key_id)
-        .await?
-    {
-        out.insert(c.community_key_id);
-    }
-    for p in &principals {
-        // v53.1.6 — the principal's lists once for every community, not
-        // once per community.
-        let audience = OwnerAudience::read(directory, p).await?;
-        for c in directory.list_communities_for_member_active(p).await? {
-            if out.contains(&c.community_key_id) {
-                continue;
-            }
-            let cohort = OwnerCohort::Group {
-                scope: cohort_scope,
-                target: &c.community_key_id,
-            };
-            if audience
-                .node_receives(directory, our_key_id, cohort)
-                .await?
-            {
-                out.insert(c.community_key_id);
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// v52.0.0 (#960) — is this node party to `family_key_id`'s content? Its own
-/// key is an active member, or a human it is an active occurrence of is an
-/// active member whose allow list lets the family through to this node
-/// (v53.0.0, #963).
-pub async fn family_audience<D>(
-    directory: &D,
-    our_key_id: &str,
-    family_key_id: &str,
-) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    use crate::federation::replication_audience::{owner_node_receives, OwnerCohort};
-    let members: HashSet<String> = directory
-        .active_family_members(family_key_id)
-        .await?
-        .into_iter()
-        .map(|m| m.key_id)
-        .collect();
-    if members.contains(our_key_id) {
-        return Ok(true);
-    }
-    for p in directory
-        .active_identities_for_occurrence(our_key_id)
-        .await?
-    {
-        if members.contains(&p)
-            && owner_node_receives(
-                directory,
-                &p,
-                our_key_id,
-                OwnerCohort::Group {
-                    scope: cs::FAMILY,
-                    target: family_key_id,
-                },
-            )
-            .await?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 /// #846 (§4) — the pure core of [`is_audience`]: is a node whose active
 /// community memberships are `member_communities` party to content at
 /// `cohort_scope` / `community_key_id`?
@@ -430,82 +334,6 @@ pub fn is_audience_of(
     }
 }
 
-/// #846 (§4) — is this node PARTY TO content at `cohort_scope` authored by
-/// `author_key_id`? Asked of persist's own rosters, so the sender cannot
-/// assert it. See [`is_audience_of`] for the arms.
-pub async fn is_audience<D>(
-    directory: &D,
-    cohort_scope: &str,
-    community_key_id: Option<&str>,
-    author_key_id: &str,
-    is_local_or_family: impl Fn(&str) -> bool,
-    our_key_id: &str,
-) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    use crate::federation::replication_audience::{owner_node_receives, OwnerCohort};
-    let mut author_local = is_local_or_family(author_key_id);
-    let placement = cs::Scope::parse(cohort_scope).map(cs::Scope::placement);
-    // v46.3.0 (CIRISPersist#884, `FSD/SELF_COLLECTIVE_TRANSFER.md` §4.1) —
-    // the self/family arm by PRINCIPAL, not by key: a row authored by the
-    // human (or their actor occurrence) is this node's own content when the
-    // same human owns this node.
-    // v53.0.0 (CIRISPersist#963, CC 3.3.7) — and only when that human's allow
-    // list lets it reach THIS node: `self` follows the node's class (a server
-    // or agent occurrence holds none of its owner's `self` content), a family
-    // row follows the owner's list for that family. The principal must hold a
-    // live occurrence of this node (the claimed-nodes rule); an owner binding
-    // alone makes no device.
-    if !author_local
-        && matches!(
-            placement,
-            Some(cs::Placement::SelfCollective | cs::Placement::Targeted(cs::TargetPlane::Family))
-        )
-    {
-        let cohort = match (placement, community_key_id) {
-            (Some(cs::Placement::Targeted(cs::TargetPlane::Family)), Some(fam)) => {
-                Some(OwnerCohort::Group {
-                    scope: cs::FAMILY,
-                    target: fam,
-                })
-            }
-            (Some(cs::Placement::Targeted(cs::TargetPlane::Family)), None) => None,
-            _ => Some(OwnerCohort::SelfContent),
-        };
-        if let Some(cohort) = cohort {
-            for p in
-                crate::federation::self_collective::principals_of(directory, author_key_id).await?
-            {
-                if owner_node_receives(directory, &p, our_key_id, cohort).await? {
-                    author_local = true;
-                    break;
-                }
-            }
-        }
-    }
-    // v52.0.0 (CIRISPersist#960) — the FAMILY arm by the family's own
-    // roster: this node is party when its own key, or a principal whose allow
-    // list lets the family through, is an active member of the named family.
-    if !author_local && cs::target_plane(cohort_scope) == Some(cs::TargetPlane::Family) {
-        if let Some(fam) = community_key_id {
-            author_local = family_audience(directory, our_key_id, fam).await?;
-        }
-    }
-    // Only the community arms need the walk; do not pay for it otherwise.
-    let members = if cs::target_plane(cohort_scope) == Some(cs::TargetPlane::Room) {
-        audience_memberships(directory, our_key_id, cohort_scope).await?
-    } else {
-        HashSet::new()
-    };
-    Ok(is_audience_of(
-        cohort_scope,
-        community_key_id,
-        author_local,
-        &members,
-    ))
-}
-
 /// #846 (§4) — what [`would_hold`] decides against: the cached pressure
 /// snapshot, the local-or-family predicate, and this node's own derived key.
 /// The Engine builds it; the invariant harness builds one per case.
@@ -517,61 +345,6 @@ pub struct HoldContext<'a, F: Fn(&str) -> bool> {
     pub is_local_or_family: F,
     /// This node's derived federation key id (I23).
     pub our_key_id: &'a str,
-}
-
-/// #846 (§4, §6.3, I46/I47/I48) — **the WILL decision.** Given content this
-/// node MAY hold (Edge's `admit_blob_store` decided that before the bytes
-/// moved), does it hold it *now*, on *this* node?
-///
-/// 1. A local or family author is held **always** — "don't block local
-///    writes ever" (#149).
-/// 2. Content this node is **not party to** is refused
-///    [`BlobError::NotPartyTo`], whatever its serve standing: persist never
-///    stores data it could not open and inspect. Checked before pressure,
-///    because it is the permanent reason and pressure is the transient one.
-/// 3. At `Stop` pressure and tighter, content held for others is refused
-///    [`BlobError::DiskPressureProxyRefused`] `{ operation: "accept" }`.
-/// 4. Otherwise: hold.
-///
-/// Serve standing is **not consulted** — it governs breadth
-/// ([`HoldBreadth`]), never acceptance; a from-disk gate holds that this
-/// function names no serve tier. Cheap: one cached snapshot, one directory
-/// walk for the community arms. Writes nothing.
-pub async fn would_hold<D, F>(
-    directory: &D,
-    ctx: &HoldContext<'_, F>,
-    provenance: &BlobProvenance,
-) -> Result<(), BlobError>
-where
-    D: FederationDirectory + ?Sized,
-    F: Fn(&str) -> bool,
-{
-    if !is_proxy_content(Some(&provenance.author_key_id), &ctx.is_local_or_family) {
-        return Ok(());
-    }
-    let party = is_audience(
-        directory,
-        &provenance.cohort_scope,
-        provenance.community_key_id.as_deref(),
-        &provenance.author_key_id,
-        &ctx.is_local_or_family,
-        ctx.our_key_id,
-    )
-    .await
-    .map_err(|e| BlobError::Backend(format!("would_hold: audience walk: {e} ({})", e.kind())))?;
-    if !party {
-        return Err(BlobError::NotPartyTo {
-            cohort_scope: provenance.cohort_scope.clone(),
-            community_key_id: provenance.community_key_id.clone(),
-        });
-    }
-    if ctx.pressure.refuses_proxy_writes {
-        return Err(BlobError::DiskPressureProxyRefused {
-            operation: "accept",
-            tier: ctx.pressure.tier.label(),
-        });
-    }
-    Ok(())
 }
 
 #[cfg(test)]

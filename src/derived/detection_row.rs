@@ -11,18 +11,14 @@
 //! reserved family (CC 3.4.8: `lenscore_detector`), so the dimension gate
 //! refuses any other emitter.
 //!
-//! Two doors write one:
-//!
-//! - **`put_detection_event`** (the LensCore path every host runs today): the
-//!   detector's hybrid signature over `canonical_bytes` is verified by the
-//!   caller (`Engine` / the PyO3 surface, `HybridPolicy::Strict`), then the
-//!   row is written at the local tier with its own signature deferred — the
-//!   `trace:complete:v1` precedent. It crosses to the federation tier when
-//!   the detector signs it as the actor (`enter_mesh`).
-//! - **`put_attestation`** (and the replicated apply): a detector that emits
-//!   the row itself, hybrid-signed, at the federation tier. It replicates like
-//!   any other row; the plan checks its body
-//!   ([`check_detection_body`]) and the executor projects it.
+//! One door writes one (v62.0.0, P8-fix11: the earlier-form
+//! `put_detection_event` / `put_detection_planned`, which refused at their
+//! first line once the earlier form was shut, are deleted): the detector's
+//! own edition-2 `detection:{detector}` statement, through the statement door
+//! ([`state_detection`]; a remote pen drafts with [`draft_detection`] and
+//! submits the assembled statement). It replicates like any other row; the
+//! plan checks its body ([`check_detection_body`]) and the executor projects
+//! it.
 //!
 //! # The Art. 17 tombstone (V080)
 //!
@@ -124,11 +120,14 @@ pub struct DetectionProjection {
     /// The bytes the detector signed; `None` once erased.
     #[serde(with = "opt_b64")]
     pub canonical_bytes: Option<Vec<u8>>,
-    /// Ed25519 signature over `canonical_bytes`.
-    #[serde(with = "crate::federation::serde_bytes_b64")]
+    /// Ed25519 signature over `canonical_bytes`. v62.0.0 (v62 P8): absent
+    /// from an edition-2 row's body, whose statement signature is the
+    /// detector's (its Ed25519 half fills this column on projection).
+    #[serde(with = "crate::federation::serde_bytes_b64", default)]
     pub ed25519_sig: Vec<u8>,
-    /// ML-DSA-65 signature over `canonical_bytes`.
-    #[serde(with = "crate::federation::serde_bytes_b64")]
+    /// ML-DSA-65 signature over `canonical_bytes`. v62.0.0 (v62 P8): as
+    /// `ed25519_sig`, the statement signature's ML-DSA-65 half.
+    #[serde(with = "crate::federation::serde_bytes_b64", default)]
     pub ml_dsa_65_sig: Vec<u8>,
     /// The detector's key (the row's attester).
     pub signing_key_id: String,
@@ -293,14 +292,28 @@ fn detection_body(row: &Attestation) -> Option<DetectionProjection> {
 /// replicates it. A `detection:*` row under any other id (a `supersedes`
 /// widening, a claim the detector emitted under a fresh id) is a claim on the
 /// plane but not the detection's row, and does not project.
+///
+/// v62.0.0 (v62 P8) — an edition-2 row (it carries its statement) is the
+/// detection's own row under its node-computed row id, and its two
+/// signature columns are its statement's composite signature halves
+/// ([`statement_signature_halves`]): the detector signed the row itself.
 #[must_use]
 pub fn project_detection_row(row: &Attestation) -> Option<DetectionProjection> {
     if row.attestation_type != crate::federation::types::attestation_type::SCORES {
         return None;
     }
-    let body = detection_body(row)?;
+    let mut body = detection_body(row)?;
+    let edition2 = statement_signature_halves(row);
+    let own_row = match &edition2 {
+        Some((ml_dsa, ed25519)) => {
+            body.ml_dsa_65_sig = ml_dsa.clone();
+            body.ed25519_sig = ed25519.clone();
+            true
+        }
+        None => row.attestation_id == detection_attestation_id(&body.detection_id),
+    };
     let dimension = row.attestation_envelope.get("dimension")?.as_str()?;
-    (row.attestation_id == detection_attestation_id(&body.detection_id)
+    (own_row
         && dimension == detection_dimension(&body.detector)
         && body.signing_key_id == row.attesting_key_id
         && detection_shape_refusal(&body).is_none())
@@ -330,11 +343,20 @@ pub fn check_detection_body(row: &Attestation) -> Result<(), crate::federation::
         "{dimension}: the `{BODY_MEMBER}` member is not a detection this node can project: {reason}"
     ))
     };
-    let body = detection_body(row).ok_or_else(|| refuse("it does not parse".into()))?;
+    let mut body = detection_body(row).ok_or_else(|| refuse("it does not parse".into()))?;
     // Only the detection's own row (its derived id) is projected; a body
     // under another id is a claim this node holds without projecting it.
-    if row.attestation_id != detection_attestation_id(&body.detection_id) {
-        return Ok(());
+    // v62.0.0 (v62 P8) — an edition-2 row is its own row under its computed
+    // id, its signatures the statement's.
+    match statement_signature_halves(row) {
+        Some((ml_dsa, ed25519)) => {
+            body.ml_dsa_65_sig = ml_dsa;
+            body.ed25519_sig = ed25519;
+        }
+        None if row.attestation_id != detection_attestation_id(&body.detection_id) => {
+            return Ok(());
+        }
+        None => {}
     }
     if dimension != detection_dimension(&body.detector) {
         return Err(refuse(format!(
@@ -357,6 +379,176 @@ pub fn check_detection_body(row: &Attestation) -> Result<(), crate::federation::
     Ok(())
 }
 
+/// v62.0.0 (v62 P8) — the halves of the composite signature an edition-2
+/// row's carried statement (`ceg_statement`) bears: `(ML-DSA-65 3309 bytes,
+/// Ed25519 64 bytes)`. `None` for an earlier-form row, or a statement that
+/// does not decode.
+#[must_use]
+pub fn statement_signature_halves(row: &Attestation) -> Option<(Vec<u8>, Vec<u8>)> {
+    use ciris_verify_core::cde::{self, Value};
+    let hexed = row
+        .attestation_envelope
+        .get(crate::federation::edition2::ingest::STATEMENT_MEMBER)?
+        .as_str()?;
+    let bytes = hex::decode(hexed).ok()?;
+    let Value::Tag(18, inner) = cde::decode(&bytes).ok()? else {
+        return None;
+    };
+    let sig = inner.as_array()?.get(3)?.as_bytes()?;
+    (sig.len() == ML_DSA_65_SIG_LEN + ED25519_SIG_LEN).then(|| {
+        (
+            sig[..ML_DSA_65_SIG_LEN].to_vec(),
+            sig[ML_DSA_65_SIG_LEN..].to_vec(),
+        )
+    })
+}
+
+/// v62.0.0 (v62 P8; CC ruling on body reals) — **a detection body as CBOR**:
+/// every number through P1's shared `edition2::payloads::body_number` (an
+/// integral value a plain integer, a non-integral one a normalised CBOR tag-4
+/// decimal fraction, `0.25` → `4([-2, 25])`; never a float, never text),
+/// maps in deterministic order (CC 2.6.1.3). Fixed-scale MEMBERS (`score`,
+/// `confidence`, `weight` at the payload's top level) are not a body's and
+/// stay fixed6 elsewhere.
+///
+/// # Errors
+/// `body_number_unrepresentable`.
+pub fn body_cbor(
+    v: &serde_json::Value,
+) -> Result<ciris_verify_core::cde::Value, crate::federation::Error> {
+    use ciris_verify_core::cde::Value;
+    use serde_json::Value as J;
+    Ok(match v {
+        J::Null => Value::Null,
+        J::Bool(b) => Value::Bool(*b),
+        J::Number(n) => crate::federation::edition2::payloads::body_number(n)?,
+        J::String(t) => Value::Text(t.clone()),
+        J::Array(a) => Value::Array(a.iter().map(body_cbor).collect::<Result<_, _>>()?),
+        J::Object(o) => {
+            let mut m = o
+                .iter()
+                .map(|(k, v)| Ok((Value::Text(k.clone()), body_cbor(v)?)))
+                .collect::<Result<Vec<_>, crate::federation::Error>>()?;
+            m.sort_by_key(|(k, _)| ciris_verify_core::cde::encode(k));
+            Value::Map(m)
+        }
+    })
+}
+
+/// v62.0.0 (v62 P8) — **the digest a detection's `evidence_refs` names its
+/// trace by** on the clean mesh: SHA-256 over `ciris:trace:v1:` ‖ the trace
+/// id, lowercase hex. An edition-2 `evidence_refs` member is a sequence of
+/// `[-16, bstr .size 32]` digests (CC 2.6.1.5), and a trace id is not one;
+/// the purge resolver keys a selected trace by this digest too
+/// (`steward_purge`), so a purge of the trace still reaches its detection
+/// row (the Art. 17 route this module's doc names).
+#[must_use]
+pub fn trace_evidence_ref(trace_id: &str) -> String {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    h.update(b"ciris:trace:v1:");
+    h.update(trace_id.as_bytes());
+    hex::encode(h.finalize())
+}
+
+/// v62.0.0 (v62 P8; CC 3.4.8) — **a detection's `detection:{detector}`
+/// statement parts**: `(sub, family, payload)`. `subject` is the scored
+/// agent's canonical subject, stated as `subject_key_ids` (named, not
+/// empowered; the DSAR erasure's by-subject reach). `sub` is the detector
+/// (`signing_key_id`, an identity-ref); the payload is `{asserted_at: ts,
+/// dimension: detection:{detector}:v1, detection: <body>}` with `author`
+/// when the family is authored. The body is the [`DetectionProjection`]
+/// WITHOUT its two signature members (the statement's composite signature
+/// is the detector's), every number as [`body_cbor`] states it (CC ruling:
+/// tag-4 decimal fractions for non-integral body reals). The row id is node-computed; the
+/// earlier [`detection_attestation_id`] is not used.
+///
+/// # Errors
+/// `edition2_payload_invalid` for a detector with no registered family, an
+/// instant before the epoch, or a body that does not encode; the V008
+/// shape (`detection_shape_refusal`, the signatures aside).
+pub fn detection_statement_parts(
+    event: &DetectionEvent,
+    subject: Option<&str>,
+) -> Result<(String, String, ciris_verify_core::cde::Value), crate::federation::Error> {
+    use ciris_verify_core::cde::Value;
+    let invalid = |m: String| {
+        crate::federation::Error::InvalidArgument(format!("edition2_payload_invalid: {m}"))
+    };
+    let mut shape = DetectionProjection::from(event);
+    // The statement signs the row; the earlier signature columns are not
+    // payload members, so the shape is asked of the rest.
+    shape.ed25519_sig = vec![0; ED25519_SIG_LEN];
+    shape.ml_dsa_65_sig = vec![0; ML_DSA_65_SIG_LEN];
+    if let Some(reason) = detection_shape_refusal(&shape) {
+        return Err(crate::federation::Error::InvalidArgument(reason));
+    }
+    let dimension = detection_dimension(&event.detector);
+    let family = crate::federation::edition2::emit::family_of_dimension(&dimension)
+        .ok_or_else(|| invalid(format!("{dimension} resolves to no registered family")))?;
+    let mut body = serde_json::to_value(DetectionProjection::from(event))
+        .map_err(|e| invalid(format!("the detection body: {e}")))?;
+    if let Some(o) = body.as_object_mut() {
+        o.remove("ed25519_sig");
+        o.remove("ml_dsa_65_sig");
+        o.remove("erased_at");
+    }
+
+    let at = u64::try_from(event.ts.timestamp_millis())
+        .map_err(|_| invalid("the detection's instant is before the epoch".into()))?;
+    let text = |s: &str| Value::Text(s.to_owned());
+    let mut m = vec![
+        (text("asserted_at"), Value::Uint(at)),
+        (text("dimension"), text(dimension.as_str())),
+        (text(BODY_MEMBER), body_cbor(&body)?),
+    ];
+    // The trace is the detection's EVIDENCE: kept, as a digest, so a purge of
+    // the trace derives the detection row (`trace_evidence_ref`).
+    let trace_digest = hex::decode(trace_evidence_ref(&event.trace_id))
+        .map_err(|e| invalid(format!("the trace digest: {e}")))?;
+    m.push((
+        text("evidence_refs"),
+        Value::Array(vec![Value::Array(vec![
+            Value::int(-16),
+            Value::Bytes(trace_digest),
+        ])]),
+    ));
+    // The scored agent's canonical subject (`subject_erasure::agent_subject`)
+    // is NAMED, not empowered: a DSAR erasure by subject reaches the row
+    // through it (`attestation_subjects`), even once its trace is gone.
+    if let Some(subject) = subject {
+        crate::federation::validate_subject_key_ids(&[subject.to_owned()])?;
+        m.push((text("subject_key_ids"), Value::Array(vec![text(subject)])));
+    }
+    if crate::federation::edition2::emit::family_is_authored(&family, Some(dimension.as_str())) {
+        m.push((text("author"), text(event.signing_key_id.as_str())));
+    }
+    m.sort_by_key(|(k, _)| ciris_verify_core::cde::encode(k));
+    Ok((event.signing_key_id.clone(), family, Value::Map(m)))
+}
+
+/// v62.0.0 (v62 P8) — **a detection drafted for its detector's pen** (an
+/// external detector, LensCore): the detector signs `sig_structure` and
+/// submits `Draft::assemble(signature)` through the statement door
+/// (`Engine::put_edition2_statement`).
+///
+/// # Errors
+/// As [`detection_statement_parts`]; a `signing_key_id` that is not an
+/// identity-ref.
+pub fn draft_detection(
+    event: &DetectionEvent,
+    subject: Option<&str>,
+) -> Result<crate::federation::edition2::emit::Draft, crate::federation::Error> {
+    let (sub, family, payload) = detection_statement_parts(event, subject)?;
+    let kid = crate::federation::edition2::ingest::kid_of_identity_ref(&sub).ok_or_else(|| {
+        crate::federation::Error::InvalidArgument(format!(
+            "detection: the detector {sub} is not an identity-ref"
+        ))
+    })?;
+    crate::federation::edition2::emit::draft_row(&kid, &sub, &sub, "scores", &family, &payload)
+        .map_err(|e| crate::federation::edition2::emit::produce_error("detection", e))
+}
+
 /// v57.0.0 (CIRISPersist#988 item 3; lead ruling 5) — **the projection of a
 /// row the purge door tombstoned.** A signed row is immutable bytes; its
 /// erasure goes through the one tombstone mechanism, the purge door
@@ -377,19 +569,6 @@ pub fn project_detection_row_under(
         Some(at) if body.erased_at.is_none() => body.tombstoned(at),
         _ => body,
     })
-}
-
-/// A refusal of the detection door, in the `DerivedSchema` error tree: a
-/// conflict stays a conflict, a substrate failure stays `Backend`, and every
-/// admission refusal is the caller's (`InvalidArgument`, the type V008's
-/// shape refusals always had), its `kind()` token leading the message.
-pub(crate) fn derived_error(e: crate::federation::Error) -> super::Error {
-    use crate::federation::Error as F;
-    match e {
-        F::Conflict(m) => super::Error::Conflict(m),
-        F::Backend(m) => super::Error::Backend(m),
-        other => super::Error::InvalidArgument(format!("{}: {other}", other.kind())),
-    }
 }
 
 #[cfg(test)]

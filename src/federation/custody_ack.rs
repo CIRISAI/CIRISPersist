@@ -64,7 +64,7 @@
 //! `challengeable` flag (a live `here` that names its size) so the challenge
 //! protocol can attach to exactly the reports it would test.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -175,7 +175,22 @@ pub fn parse_custody_ack(row: &Attestation) -> Result<Option<CustodyAck>, Error>
     if super::admission::envelope_dimension(env) != Some(CUSTODY_ACK_DIMENSION) {
         return Ok(None);
     }
-    if row.attestation_type != super::types::attestation_type::SCORES {
+    // v62.0.0 (E8 round 3) — an edition-2 composer carries its TARGET's
+    // family, so the holder's `withdraws` of its own holding claim (CC
+    // 3.1.3.3 rule 4: the sweeper's, `evict_actor`'s, a consumer's after a
+    // content miss) maps onto this dimension. A composer retracts a report;
+    // it is not one, so it is no report, never a malformed one.
+    // v62.0.0 (PIN-fix9c; the Constitution's ruling of 2026-11-21, CC 2.4.1)
+    // — ONLY a retraction (`emit::carries_no_dimension`). A `supersedes` of a
+    // report is a REPLACEMENT REPORT, its own full payload: it is read here as
+    // a report, so the admission gate (shape, cohort) and the fold judge it as
+    // they judge the report it replaces.
+    if super::edition2::emit::carries_no_dimension(&row.attestation_type) {
+        return Ok(None);
+    }
+    if row.attestation_type != super::types::attestation_type::SCORES
+        && row.attestation_type != super::types::attestation_type::SUPERSEDES
+    {
         return Err(malformed(format!(
             "a custody report is a `scores` row, not {:?}",
             row.attestation_type
@@ -250,106 +265,6 @@ pub fn parse_custody_ack(row: &Attestation) -> Result<Option<CustodyAck>, Error>
     }))
 }
 
-/// **Is the reporting device in the blob's cohort?** The ONE audience call
-/// site of this module. A `self` report is the device's own self; a `family`
-/// or `community` report needs the device (or a human it is an occurrence of)
-/// on that roster; a `federation` report is everyone's.
-async fn device_in_cohort(
-    directory: &dyn FederationDirectory,
-    row: &Attestation,
-    target: Option<&str>,
-) -> Result<bool, Error> {
-    holder_in_cohort(directory, &row.attesting_key_id, &row.cohort_scope, target).await
-}
-
-/// **Is `holder` in the cohort `(cohort_scope, target)`?** — the audience
-/// predicate the custody gate and the holding-claim emitter
-/// ([`super::holding_claim::emit_holding_claim`]) share, so a claim the
-/// emitter decides to sign is a claim the gate admits.
-pub(crate) async fn holder_in_cohort<D>(
-    directory: &D,
-    holder: &str,
-    cohort_scope: &str,
-    target: Option<&str>,
-) -> Result<bool, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    // v55.0.0 (CIRISPersist#989) — a FAMILY claim asks the family's own
-    // roster: the holder is an active member, or an occurrence of one whose
-    // allow list lets the family through to it. The general arm below asks
-    // whether the holder receives its OWN row, and for a family placement its
-    // principal arm answers that from the holder's owner alone — whoever the
-    // family is — so a node in no family could claim at any family.
-    if cohort_scope == super::types::cohort_scope::FAMILY {
-        let Some(family) = target else {
-            return Ok(false);
-        };
-        // A family this node does not know has no roster it is on.
-        if directory.lookup_family(family).await?.is_none() {
-            return Ok(false);
-        }
-        return super::replication::hold::family_audience(directory, holder, family).await;
-    }
-    // v53.0.0 (#963) — the ONE audience rule, with no exemption for the
-    // reporter: a `self` report is admitted iff the device is in its
-    // principal's self audience — a claimed personal occurrence (or one its
-    // owner's allow list admits). A server-class or unclaimed key holds none
-    // of an owner's self content, so its `self` report is refused, as the
-    // deficit would never count it.
-    super::replication::hold::is_audience(
-        directory,
-        cohort_scope,
-        target,
-        holder,
-        |_| false,
-        holder,
-    )
-    .await
-}
-
-/// **The custody-report admission gate** (CC 3.1.3.3), at every put door and
-/// the promotion chokepoint. A no-op off the `custody:` family; on
-/// [`CUSTODY_ACK_DIMENSION`] it refuses:
-///
-/// - a row that is not a holder self-report (`attesting_key_id` ≠
-///   `attested_key_id`): nobody reports custody for another device;
-/// - a malformed report ([`parse_custody_ack`]);
-/// - a report placed at a cohort the device is not in.
-pub async fn check_custody_ack_admission(
-    directory: &dyn FederationDirectory,
-    row: &Attestation,
-) -> Result<(), Error> {
-    if !super::admission::envelope_dimension(&row.attestation_envelope)
-        .is_some_and(|d| d.starts_with(CUSTODY_FAMILY_STEM))
-    {
-        return Ok(());
-    }
-    if row.attesting_key_id != row.attested_key_id {
-        return Err(Error::InvalidArgument(format!(
-            "custody_ack_not_self_report: {CUSTODY_ACK_DIMENSION} is a holder self-report (CC \
-             3.1.3.3): attesting_key_id {:?} must be the device the report is about ({:?}) — \
-             nobody reports custody for another device",
-            row.attesting_key_id, row.attested_key_id
-        )));
-    }
-    if parse_custody_ack(row)?.is_none() {
-        // A `custody:` row on another leaf: the registry's to refuse.
-        return Ok(());
-    }
-    let target = super::admission::envelope_cohort_target(&row.attestation_envelope)?;
-    if !device_in_cohort(directory, row, target).await? {
-        return Err(Error::InvalidArgument(format!(
-            "custody_ack_outside_cohort: device {:?} is not in the {} cohort {:?} its report is \
-             placed at (CC 3.1.3.3: a custody report stays within the blob's own cohort)",
-            row.attesting_key_id,
-            row.cohort_scope,
-            target.unwrap_or("")
-        )));
-    }
-    Ok(())
-}
-
 /// Is `row` on the custody family (`custody:*`)? The one family test the
 /// retraction rule and the binding fold share.
 #[must_use]
@@ -373,22 +288,35 @@ pub const CUSTODY_ACK_WITHDRAWS_NOT_THE_HOLDER: &str = "custody_ack_withdraws_no
 /// # Errors
 ///
 /// `custody_ack_withdraws_not_the_holder`.
+///
+/// v62.0.0 (wave GC3; CC 2.7.3) — the target's signer is another row's
+/// content: the target is declared as a fold read, and a retraction by
+/// another device is HELD (`custody_ack_withdraws_not_the_holder`) inside a
+/// fold attempt — it concludes nothing, which is what the read-side fold
+/// already makes of it. Outside an attempt it is the refusal it was.
 pub fn check_custody_withdraws_signer(
     retraction: &Attestation,
     target: &Attestation,
 ) -> Result<(), Error> {
+    super::edition2::fold::reads(
+        super::edition2::fold::Dep::row_hex(&target.attestation_id)
+            .unwrap_or_else(|| super::edition2::fold::Dep::key(&target.attestation_id)),
+    );
     if !is_custody_row(target) || retraction.attesting_key_id == target.attesting_key_id {
         return Ok(());
     }
-    Err(Error::InvalidArgument(format!(
-        "{CUSTODY_ACK_WITHDRAWS_NOT_THE_HOLDER}: {} is not the device {} whose holding claim {} \
-         this {} names — a holding claim is retracted by its signer alone, and a takedown is the \
-         CC 2.3 tombstone path (CC 3.1.3.3 rule 4)",
-        retraction.attesting_key_id,
-        target.attesting_key_id,
-        target.attestation_id,
-        retraction.attestation_type
-    )))
+    Err(super::edition2::fold::hold(
+        super::edition2::fold::reason::CUSTODY_ACK_WITHDRAWS_NOT_THE_HOLDER,
+        Error::InvalidArgument(format!(
+            "{CUSTODY_ACK_WITHDRAWS_NOT_THE_HOLDER}: {} is not the device {} whose holding claim \
+             {} this {} names — a holding claim is retracted by its signer alone, and a takedown \
+             is the CC 2.3 tombstone path (CC 3.1.3.3 rule 4)",
+            retraction.attesting_key_id,
+            target.attesting_key_id,
+            target.attestation_id,
+            retraction.attestation_type
+        )),
+    ))
 }
 
 /// **The envelope of a custody report** for `blob` — what a device signs.
@@ -521,66 +449,6 @@ pub fn fold_device_custody(
     }
 }
 
-/// **`device`'s admitted reports for one blob**, re-derived from the rows the
-/// device signed: retired rows (its own `supersedes` / `withdraws`) fold out,
-/// a row that no longer parses is skipped (the gate refused every such row at
-/// admission; nothing stored is a verdict).
-pub async fn custody_acks_of<D>(
-    directory: &D,
-    device_key_id: &str,
-    blob_sha256_hex: &str,
-) -> Result<Vec<CustodyAck>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    // v53.1.6 — the device's reports about THIS blob (V180's
-    // attester+dimension+citation seek) and the device's own composers
-    // naming them, not every row the device ever authored (CIRISEdge's heap
-    // harness: ~7 KB of heap per row of that history, per question).
-    let rows = directory
-        .list_attestations_by_dimension_citing(
-            device_key_id,
-            CUSTODY_ACK_DIMENSION,
-            blob_sha256_hex,
-        )
-        .await?;
-    let ids: Vec<String> = rows.iter().map(|r| r.attestation_id.clone()).collect();
-    let composers = directory
-        .list_composers_referencing_any(&ids, None, Some(device_key_id))
-        .await?;
-    let refs: Vec<&Attestation> = rows.iter().chain(composers.iter()).collect();
-    let retired = super::precedence::retired_ids(&refs);
-    Ok(rows
-        .iter()
-        .filter(|r| !retired.contains(&r.attestation_id))
-        .filter_map(|r| match parse_custody_ack(r) {
-            Ok(Some(a)) => Some(a),
-            Ok(None) => None,
-            Err(e) => {
-                tracing::warn!(attestation_id = %r.attestation_id, error = %e, "custody fold skips a malformed report");
-                None
-            }
-        })
-        .filter(|a| a.device_key_id == device_key_id && a.blob_sha256_hex == blob_sha256_hex)
-        .collect())
-}
-
-/// **One device's custody of one blob**, from the directory alone: the
-/// device's reports folded with `receipt_at` at `now`.
-pub async fn device_custody_of<D>(
-    directory: &D,
-    device_key_id: &str,
-    blob_sha256_hex: &str,
-    receipt_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> Result<DeviceCustody, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let acks = custody_acks_of(directory, device_key_id, blob_sha256_hex).await?;
-    Ok(fold_device_custody(device_key_id, &acks, receipt_at, now))
-}
-
 /// v60.1.0 (CIRISPersist#1006, CC 3.4.6) — the dimension of a subscriber's
 /// signed delivery receipt row for `stream_id`: CC's
 /// `delivery_receipt:{stream_id}` family with the version segment the
@@ -590,79 +458,6 @@ where
 #[must_use]
 pub fn delivery_receipt_dimension(stream_id: &str) -> String {
     format!("delivery_receipt:{stream_id}:v1")
-}
-
-/// v60.1.0 (CIRISPersist#1006, CC 3.1.3.3 / CC 3.4.6) — **`device`'s latest
-/// SIGNED delivery instant for `stream_id`**: the greatest `asserted_at` of the
-/// rows the device signed under exactly [`delivery_receipt_dimension`] (the
-/// query pins both) that no composer of the device retired and that have not
-/// expired at `now`.
-///
-/// A stamped instant belongs to its signer: CC 3.1.3.3's "a receipt with no
-/// LATER live report" compares the receipt's instant with the device's signed
-/// report instant, so both must be the device's. A stored
-/// `ciris-delivery-receipt/v1` receipt
-/// ([`StoredDeliveryReceipt`](super::stream_receipt::StoredDeliveryReceipt))
-/// carries no signed instant (its signing bytes are `(stream, epoch, k, root)`),
-/// only this node's `received_at` storage stamp, so it is not custody
-/// evidence: it still joins the STH and names the subscriber as a device to
-/// fold, and nothing more.
-pub async fn signed_receipt_at<D>(
-    directory: &D,
-    device_key_id: &str,
-    stream_id: &str,
-    now: DateTime<Utc>,
-) -> Result<Option<DateTime<Utc>>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    use super::attestation_query::{AttestationQuery, FOLD_PAGE};
-    let dimension = delivery_receipt_dimension(stream_id);
-    let mut rows: Vec<Attestation> = Vec::new();
-    let mut pages = AttestationQuery::by(device_key_id, FOLD_PAGE)
-        .dimension(&dimension)
-        .pages();
-    while let Some(page) = pages.next(directory).await? {
-        rows.extend(page);
-    }
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    let ids: Vec<String> = rows.iter().map(|r| r.attestation_id.clone()).collect();
-    let composers = directory
-        .list_composers_referencing_any(&ids, None, Some(device_key_id))
-        .await?;
-    let refs: Vec<&Attestation> = rows.iter().chain(composers.iter()).collect();
-    let retired = super::precedence::retired_ids(&refs);
-    Ok(rows
-        .iter()
-        .filter(|r| !retired.contains(&r.attestation_id) && r.expires_at.is_none_or(|e| e > now))
-        .map(|r| r.asserted_at)
-        .max())
-}
-
-/// v60.1.0 (CIRISPersist#1006) — each of `devices`' latest signed receipt
-/// instant for `stream_id` ([`signed_receipt_at`]); a device with none is
-/// absent from the map.
-async fn signed_receipts_of<D>(
-    directory: &D,
-    devices: &BTreeSet<String>,
-    stream_id: &str,
-    now: DateTime<Utc>,
-) -> Result<BTreeMap<String, DateTime<Utc>>, BlobError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let mut out = BTreeMap::new();
-    for d in devices {
-        if let Some(at) = signed_receipt_at(directory, d, stream_id, now)
-            .await
-            .map_err(|e| BlobError::Backend(format!("delivery receipts of {d}: {e}")))?
-        {
-            out.insert(d.clone(), at);
-        }
-    }
-    Ok(out)
 }
 
 /// The custody of one blob across the devices this node can name.
@@ -718,275 +513,6 @@ where
         out.insert(me);
     }
     Ok(out)
-}
-
-/// **The custody view of one blob** for `viewer_key_id`, authorized exactly as
-/// the bytes read (a stranger is `NotGranted` and learns nothing). Devices are
-/// the blob's key recipients, this node, and — when `stream_id` names the
-/// blob's stream — every subscriber that receipted it; each is folded at
-/// `now` (the reader's clock).
-pub async fn custody_view<B>(
-    backend: &B,
-    at_rest_sha256: &[u8; 32],
-    viewer_key_id: &str,
-    stream_id: Option<&str>,
-    now: DateTime<Utc>,
-) -> Result<CustodyView, BlobError>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    use super::at_rest_cascade::orchestrate::{authorize_viewer_by_tier, refuse_missing_row};
-    let Some(head) = backend.blob_head(at_rest_sha256).await? else {
-        return Err(refuse_missing_row(backend, at_rest_sha256, viewer_key_id).await?);
-    };
-    authorize_viewer_by_tier(backend, at_rest_sha256, head.crypto_tier, viewer_key_id).await?;
-    // v53.1.2 (CIRISPersist#984 row 8) — a stream's receipts are the blob's
-    // only when the blob is OF that stream, through the relations persist
-    // writes: its own one-leaf log (#953), a position it sits at as a chunk
-    // (V175), or the stream its manifest's chunks sit at (V176). Any other
-    // stream is refused: its subscribers never received this blob.
-    if let Some(stream) = stream_id {
-        let sits_at = |chunk: [u8; 32]| async move {
-            Ok::<bool, BlobError>(
-                backend
-                    .stream_positions_of_chunk(&chunk)
-                    .await?
-                    .iter()
-                    .any(|(s, _)| s == stream),
-            )
-        };
-        let mut bound = super::stream_sth::inline_blob_stream_id(at_rest_sha256) == stream
-            || sits_at(*at_rest_sha256).await?;
-        if !bound {
-            if let Some((_, chunk)) = backend
-                .dag_chunks_of_manifest(at_rest_sha256)
-                .await?
-                .first()
-            {
-                bound = sits_at(*chunk).await?;
-            }
-        }
-        if !bound {
-            return Err(BlobError::InvalidArgument(format!(
-                "custody_view: {stream} is not the blob's stream — {}'s own log, a stream it \
-                 sits at as a chunk, or the stream its manifest's chunks sit at \
-                 (CIRISPersist#984 row 8)",
-                hex::encode(at_rest_sha256)
-            )));
-        }
-    }
-    let mut devices = candidate_devices(backend, at_rest_sha256, head.crypto_tier).await?;
-    let mut receipts: BTreeMap<String, DateTime<Utc>> = BTreeMap::new();
-    if let Some(stream) = stream_id {
-        // The stream's subscribers are devices to fold (a stored receipt
-        // names one); v60.1.0 (CIRISPersist#1006) — but `received` is ordered
-        // only by an instant each device SIGNED, its `delivery_receipt:` row,
-        // never by this node's storage stamp on the stored receipt.
-        devices.extend(
-            backend
-                .list_stored_delivery_receipts_for(stream, 1_000_000)
-                .await?
-                .into_iter()
-                .map(|r| r.receipt.subscriber_key_id),
-        );
-        receipts = signed_receipts_of(backend, &devices, stream, now).await?;
-    }
-    let hex_sha = hex::encode(at_rest_sha256);
-    let mut out = Vec::with_capacity(devices.len());
-    for d in devices {
-        let view = device_custody_of(backend, &d, &hex_sha, receipts.get(&d).copied(), now)
-            .await
-            .map_err(|e| BlobError::Backend(format!("custody fold for {d}: {e}")))?;
-        out.push(view);
-    }
-    let copies_here = out
-        .iter()
-        .filter(|d| d.state == CustodyVerdict::Here)
-        .count() as u32;
-    Ok(CustodyView {
-        sha256_hex: hex_sha,
-        devices: out,
-        copies_here,
-        receipts_consulted: stream_id.is_some(),
-    })
-}
-
-/// **What this node signs for `blob`** — the input of a custody report,
-/// derived from what the node holds. `here` needs the blob's row on this node
-/// (a device does not report a copy it does not have) and takes its size from
-/// the stored row. With a row held, the report is placed at the CONTENT's
-/// claim scope ([`content_claim_scope`](super::holding_claim::content_claim_scope),
-/// CC 3.1.3.3 rule 1 — v55.0.0: `federation` for Commons-tier content, the
-/// row's own sealed cohort otherwise); a caller-named cohort or target that
-/// differs is refused. With no row held, only `none` can be reported, at the
-/// caller-named cohort.
-///
-/// For a **chunk DAG** (v53.0.0, CIRISPersist#963) `here` means the manifest
-/// AND every chunk it names are held here, asked by
-/// [`held_dag_completeness`](super::chunk_dag_cascade::orchestrate::held_dag_completeness)
-/// as this node: a node missing a chunk is refused
-/// `custody_ack_here_dag_incomplete` (it can report `none`, or nothing), and a
-/// row recorded `chunk_dag` whose manifest this node cannot open is refused
-/// `custody_ack_here_dag_unverifiable`. One residual: an adopted manifest not
-/// yet promoted, which this node cannot open, is indistinguishable from a whole
-/// sealed blob and is reported by its row.
-///
-/// `caller_aad` is the associated data the DAG was sealed under (an edge file
-/// pointer's `content_aad`); the completeness check opens the manifest with it,
-/// as a read would. A manifest that does not open under it is refused
-/// `custody_ack_here_seal_did_not_open`.
-pub async fn custody_ack_input_for<B>(
-    backend: &B,
-    blob_sha256: &[u8; 32],
-    state: CustodyState,
-    cohort_scope: Option<&str>,
-    cohort_target: Option<&str>,
-    caller_aad: Option<&[u8]>,
-) -> Result<super::EmitAttestationInput, Error>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    let blob_err = |e: BlobError| Error::Backend(format!("custody report: {e}"));
-    let head = backend.blob_head(blob_sha256).await.map_err(blob_err)?;
-    let (scope, target, size): (String, Option<String>, Option<u64>) = match (&head, state) {
-        (Some(h), _) => {
-            // v55.0.0 (CC 3.1.3.3 rule 1) — the content's claim scope, never
-            // the caller's: an emitter does not choose where its claim goes. A
-            // sealed family / room row that records no group (pre-V177) has no
-            // derivable target; there the caller's names it, as before.
-            let (claim_scope, claim_target): (String, Option<String>) =
-                match super::holding_claim::content_claim_scope(backend, blob_sha256).await {
-                    Ok(Some(c)) => (c.cohort_scope().to_owned(), c.target().map(str::to_owned)),
-                    Ok(None) => {
-                        return Err(Error::Backend(
-                            "custody report: the held row vanished".into(),
-                        ))
-                    }
-                    Err(BlobError::InvalidArgument(m))
-                        if m.contains(super::holding_claim::HOLDING_CLAIM_SCOPE_UNRESOLVED)
-                            && cohort_target.is_some() =>
-                    {
-                        (h.cohort_scope.clone(), cohort_target.map(str::to_owned))
-                    }
-                    Err(BlobError::InvalidArgument(m)) => return Err(Error::InvalidArgument(m)),
-                    Err(e) => return Err(blob_err(e)),
-                };
-            if let Some(named) = cohort_scope.filter(|c| *c != claim_scope) {
-                return Err(malformed(format!(
-                    "the blob's holding claims are placed at {claim_scope:?}, not {named:?} (CC \
-                     3.1.3.3 rule 1: the claim is at the content's scope)"
-                )));
-            }
-            if let Some(named) = cohort_target.filter(|t| Some(*t) != claim_target.as_deref()) {
-                return Err(malformed(format!(
-                    "the blob is held for {claim_scope} {claim_target:?}, not {named:?}"
-                )));
-            }
-            // v53.0.0 (CIRISPersist#963) — for a chunk DAG the row is only the
-            // manifest, so `here` also asks that every chunk is held: a node
-            // holding the manifest and missing a chunk is not a copy, and the
-            // durability deficit must still list it. Asked as THIS node (the
-            // report's signer); a manifest it cannot open refuses `here`.
-            if state == CustodyState::Here {
-                // Codex r3 on #1065 — a `here` report about bytes a tombstone
-                // withholds would re-advertise them through the takedown's
-                // window; refused, as `emit_holding_claim` refuses them.
-                // The refusal is the purge family's typed one, under the SAME
-                // token `BlobError::Purged` carries, so a host matches one.
-                if let Some(notice_id) =
-                    super::steward_purge::purge_withheld(backend, blob_sha256).await?
-                {
-                    return Err(Error::PurgeRefused {
-                        token: super::steward_purge::token::BLOB_PURGED,
-                        body: serde_json::json!({
-                            "sha256_hex": hex::encode(blob_sha256),
-                            "notice_id": notice_id,
-                            "retryable": false,
-                        }),
-                    });
-                }
-                use super::chunk_dag_cascade::orchestrate::{held_dag_completeness, DagHolding};
-                // v53.1.2 (CIRISPersist#984 row 9) — asked as THIS node, or
-                // not at all: a backend that does not know its key would ask
-                // as "" and read every sealed DAG it holds as unverifiable.
-                let Some(me) = backend.node_key_id() else {
-                    return Err(Error::InvalidArgument(
-                        "custody_ack_here_node_key_unknown: this node does not know its own key, \
-                         so it cannot ask whether it holds the DAG whole (CC 3.1.3.3); the host's \
-                         Engine derives it before this door"
-                            .into(),
-                    ));
-                };
-                let holding =
-                    match held_dag_completeness(backend, blob_sha256, &me, caller_aad).await {
-                        Ok(h) => h,
-                        Err(BlobError::SealDidNotOpen { .. }) => {
-                            return Err(Error::InvalidArgument(
-                            "custody_ack_here_seal_did_not_open: the DAG's manifest did not open \
-                             under the associated data given; pass the data it was sealed under \
-                             (CC 3.1.3.3)"
-                                .into(),
-                        ));
-                        }
-                        Err(e) => return Err(blob_err(e)),
-                    };
-                match holding {
-                    DagHolding::NotADag | DagHolding::Complete => {}
-                    DagHolding::Incomplete { not_held } => {
-                        return Err(Error::InvalidArgument(format!(
-                            "custody_ack_here_dag_incomplete: this node holds the manifest but \
-                             not chunks {not_held:?}, so it cannot report `here` (CC 3.1.3.3)"
-                        )));
-                    }
-                    DagHolding::Unverifiable => {
-                        return Err(Error::InvalidArgument(
-                            "custody_ack_here_dag_unverifiable: this node cannot open the DAG's \
-                             manifest, so it cannot say every chunk is held (CC 3.1.3.3)"
-                                .into(),
-                        ));
-                    }
-                }
-            }
-            // The held row IS this node's copy: `blob_head` reads the same
-            // stored row `has_blob` counts.
-            let size = match state {
-                CustodyState::Here => Some(h.size_bytes),
-                CustodyState::None => None,
-            };
-            (claim_scope, claim_target, size)
-        }
-        (None, CustodyState::Here) => {
-            return Err(Error::InvalidArgument(
-                "custody_ack_here_not_held: this node holds no row for the blob, so it cannot \
-                 report `here` (CC 3.1.3.3)"
-                    .into(),
-            ));
-        }
-        (None, CustodyState::None) => (
-            cohort_scope
-                .ok_or_else(|| {
-                    malformed("with no row held, a `none` report names the blob's cohort")
-                })?
-                .to_owned(),
-            cohort_target.map(str::to_owned),
-            None,
-        ),
-    };
-    let env = custody_ack_envelope(blob_sha256, state, size, &scope, target.as_deref())?;
-    let core: super::envelope::EnvelopeCore = serde_json::from_value(env)
-        .map_err(|e| Error::Backend(format!("custody report envelope: {e}")))?;
-    let mut input = super::EmitAttestationInput::with_envelope(
-        super::types::attestation_type::SCORES,
-        core,
-        scope,
-    );
-    // v55.0.0 (CC 3.1.3.3 rule 5) — the report's freshness is its own
-    // `expires_at`: the signed instant is fixed here (the emit recipe honours
-    // a producer-set `asserted_at`) so the window is exactly 72 hours after it.
-    let now = super::admission::truncate_to_substrate_resolution(Utc::now());
-    input.attestation_envelope.asserted_at = Some(super::admission::render_signed_instant(now));
-    input.expires_at = Some(now + chrono::Duration::seconds(CUSTODY_LIVE_SECS));
-    Ok(input)
 }
 
 #[cfg(test)]

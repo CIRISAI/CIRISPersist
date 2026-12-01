@@ -1,0 +1,251 @@
+//! [`PRow`]: one held row, every verified statement over its payload, as the
+//! crate's `Row` and `Dated` (`WIRE_MAP.md` sections 1 to 5 and 7.1).
+
+use super::{Id, Key, Ms};
+use crate::federation::edition2::door::AdmittedRow;
+use crate::federation::edition2::names::{Name, RowId};
+use ciris_verify_core::cde::Value;
+use ciris_verify_core::edition2::identity_ref;
+
+/// Why a set of statements cannot be presented as one row.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PresentError {
+    /// No statement was given.
+    #[error("no statement to present")]
+    Empty,
+    /// The statements do not all share one row id.
+    #[error("statements of different rows")]
+    MixedRows,
+    /// `first_held_us` is not one entry per statement.
+    #[error("first-held list does not match the statements")]
+    HeldLength,
+    /// An authored row with no held statement whose `iss` is the author.
+    #[error("no statement by the author")]
+    NoAuthorStatement,
+    /// `asserted_at` does not fit a signed millisecond count.
+    #[error("asserted_at out of range")]
+    BadInstant,
+    /// An owner binding that is not yet held in both voices (Kernel,
+    /// 2026-11-29): not presentable until the bound node and the owner have
+    /// each signed.
+    #[error("owner binding is not held in both voices")]
+    Incomplete,
+}
+
+/// The family id prefix of an owner binding.
+const OWNERSHIP_PREFIX: &str = "ownership:";
+
+/// One verified statement over a row's payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PVoice {
+    /// The statement id (one voice).
+    pub statement_id: [u8; 32],
+    /// The signing key (`kid`), as an identity reference.
+    pub key: Key,
+    /// The CWT `iss`, as written.
+    pub iss: String,
+    /// The CWT `iat`, seconds, where the statement carries one.
+    pub iat: Option<u64>,
+    /// The instant THIS node first held the statement, µs (store-local).
+    pub first_held_us: Option<i64>,
+}
+
+/// One held row as presented to the crate. Built by [`PRow::from_voices`];
+/// the per-view facts are filled by each view's `derive`.
+#[derive(Clone, Debug)]
+pub struct PRow {
+    /// The row id (the object id for a signed object that is not a row).
+    pub id: Id,
+    /// `Row::signer`: the key of the presenting statement (`WIRE_MAP.md`
+    /// section 1: on a counted row, the statement of least statement id).
+    pub signer: Key,
+    /// Every row id and object id the payload names, flattened.
+    pub names: Vec<Id>,
+    /// The same, with the `refs` member each stands under.
+    pub refs: Vec<Name>,
+    /// Row type (label -70001).
+    pub row_type: String,
+    /// Family id (label -70002), as written.
+    pub family: String,
+    /// The CWT `sub`.
+    pub sub: String,
+    /// The payload's `author`; `None` on a counted row.
+    pub author: Option<String>,
+    /// The payload's `asserted_at`, ms.
+    pub asserted_at_ms: Ms,
+    /// The decoded payload.
+    pub payload: Option<Value>,
+    /// Every verified statement over the payload, presenting one first.
+    pub voices: Vec<PVoice>,
+    /// Seat view facts ([`super::seat`]).
+    pub seat: super::seat::SeatFacts,
+    /// Window view facts ([`super::window`]).
+    pub win: super::window::WinFacts,
+    /// Key-lane facts ([`super::keys`]).
+    pub key: super::keys::KeyFacts,
+    /// Content view facts ([`super::content`]).
+    pub content: super::content::ContentFacts,
+    /// Audience view facts ([`super::audience`]).
+    pub aud: super::audience::AudFacts,
+    /// Conferral and standing facts ([`super::standing`]).
+    pub standing: super::standing::StandingFacts,
+}
+
+impl PRow {
+    /// Build ONE row from every held, verified statement of one row id.
+    /// `first_held_us[i]` is the instant this node first held `voices[i]`
+    /// (store-local, µs), `None` where unknown. The presenting statement is
+    /// first in [`PRow::voices`]; the rest follow by statement id.
+    ///
+    /// The per-view facts are left at their defaults; each view's `derive`
+    /// fills them.
+    ///
+    /// # Errors
+    /// [`PresentError`]: no statements, mixed row ids, a held list of the
+    /// wrong length, an authored row without its author's statement, or an
+    /// owner binding held in fewer than both voices.
+    pub fn from_voices(
+        voices: &[AdmittedRow],
+        first_held_us: &[Option<i64>],
+    ) -> Result<PRow, PresentError> {
+        let first = voices.first().ok_or(PresentError::Empty)?;
+        if first_held_us.len() != voices.len() {
+            return Err(PresentError::HeldLength);
+        }
+        if voices.iter().any(|v| v.row_id != first.row_id) {
+            return Err(PresentError::MixedRows);
+        }
+        // One statement per statement id; the store may offer a voice twice.
+        let mut idx: Vec<usize> = (0..voices.len()).collect();
+        idx.sort_by_key(|&i| voices[i].statement_id);
+        idx.dedup_by_key(|&mut i| voices[i].statement_id);
+
+        let owner_binding = first.family.starts_with(OWNERSHIP_PREFIX);
+        let presenting = if owner_binding {
+            // The bound node presents; the owner's statement is the second
+            // consent. Both must be held.
+            let p = idx.iter().copied().find(|&i| voices[i].iss == first.sub);
+            // The owner's own statement is the second consent.
+            let owner = first.author.as_deref().is_some_and(|a| {
+                idx.iter()
+                    .copied()
+                    .any(|i| voices[i].iss == a && voices[i].iss != first.sub)
+            });
+            match p {
+                Some(p) if owner => p,
+                _ => return Err(PresentError::Incomplete),
+            }
+        } else if let Some(author) = first.author.as_deref() {
+            // Kernel (WIRE_MAP section 1, gap G2): the statement whose `iss`
+            // is the author presents; where several are under different
+            // kids, the least STATEMENT ID among them (`idx` is in
+            // statement-id order). Never arrival order, date or kid order.
+            // On a key record the statement must also be signed by the key
+            // the record is of (a rotation's old key shares the `iss`).
+            idx.iter()
+                .copied()
+                .find(|&i| {
+                    let v = &voices[i];
+                    v.iss == author
+                        && (first.family != "key:record" || identity_ref(&v.kid) == first.sub)
+                })
+                .ok_or(PresentError::NoAuthorStatement)?
+        } else {
+            idx[0]
+        };
+        let order: Vec<usize> = std::iter::once(presenting)
+            .chain(idx.iter().copied().filter(|&i| i != presenting))
+            .collect();
+        let lead = &voices[presenting];
+
+        let pvoices: Vec<PVoice> = order
+            .iter()
+            .map(|&i| PVoice {
+                statement_id: voices[i].statement_id,
+                key: identity_ref(&voices[i].kid),
+                iss: voices[i].iss.clone(),
+                iat: voices[i].asserted_at_ms.checked_div(1000),
+                first_held_us: first_held_us[i],
+            })
+            .collect();
+
+        let mut refs: Vec<Name> = Vec::new();
+        for &i in &order {
+            for n in &voices[i].names {
+                if !refs.contains(n) {
+                    refs.push(n.clone());
+                }
+            }
+        }
+        let mut names: Vec<Id> = Vec::new();
+        for n in &refs {
+            if !names.contains(&n.row) {
+                names.push(n.row);
+            }
+        }
+        if let Some(d) = lead
+            .payload
+            .get_text("attached_head_digest")
+            .and_then(digest_of)
+        {
+            let id = RowId(d);
+            if !names.contains(&id) {
+                names.push(id);
+            }
+        }
+
+        Ok(PRow {
+            id: lead.row_id,
+            signer: pvoices[0].key.clone(),
+            names,
+            refs,
+            row_type: lead.row_type.clone(),
+            family: lead.family.clone(),
+            sub: lead.sub.clone(),
+            author: lead.author.clone(),
+            asserted_at_ms: i64::try_from(lead.asserted_at_ms)
+                .map_err(|_| PresentError::BadInstant)?,
+            payload: Some(lead.payload.clone()),
+            voices: pvoices,
+            seat: Default::default(),
+            win: Default::default(),
+            key: Default::default(),
+            content: Default::default(),
+            aud: Default::default(),
+            standing: Default::default(),
+        })
+    }
+}
+
+/// A `hash-digest` (`[-16, bytes32]`, or the bare 32 bytes).
+fn digest_of(v: &Value) -> Option<[u8; 32]> {
+    match v {
+        Value::Bytes(b) => <[u8; 32]>::try_from(b.as_slice()).ok(),
+        Value::Array(a) => match a.as_slice() {
+            [alg, d] if alg.as_i64() == Some(-16) => <[u8; 32]>::try_from(d.as_bytes()?).ok(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+impl super::k5::Row for PRow {
+    type Id = Id;
+    type Key = Key;
+    fn id(&self) -> &Id {
+        &self.id
+    }
+    fn names(&self) -> &[Id] {
+        &self.names
+    }
+    fn signer(&self) -> &Key {
+        &self.signer
+    }
+}
+
+impl super::k5::Dated for PRow {
+    type Instant = Ms;
+    fn asserted_at(&self) -> Option<Ms> {
+        Some(self.asserted_at_ms)
+    }
+}

@@ -48,11 +48,11 @@
 //! the base scrub and `additional_scrubs[]`; the source of the protocol is the
 //! family's declaration ([`consensus_source_for`]).
 
-use super::key_plane::{self, MintedFamily, MintedPlacement, PlaneSignature};
+use super::key_plane::MintedFamily;
 use super::types::{
-    attestation_type, cohort_scope, Attestation, GroupSupersedeProof, RosterCosignature, ScrubSig,
-    SignedCommunity, SignedCommunityMembershipRevocation, SignedCommunityMembershipWidening,
-    SignedFamily, SignedFamilyMembershipRevocation, SignedFamilyMembershipWidening,
+    attestation_type, cohort_scope, Attestation, RosterCosignature, ScrubSig, SignedCommunity,
+    SignedCommunityMembershipRevocation, SignedCommunityMembershipWidening, SignedFamily,
+    SignedFamilyMembershipRevocation, SignedFamilyMembershipWidening,
 };
 use super::Error;
 
@@ -485,22 +485,6 @@ impl GroupSigned {
         }
     }
 
-    /// The row's signed instant: a record's head instant (its amendment's
-    /// `amended_at`, else `founded_at`), a plane row's `effective_at`.
-    #[must_use]
-    pub fn signed_instant(&self) -> chrono::DateTime<chrono::Utc> {
-        match self {
-            Self::Family(f) => {
-                amended_at(f.supersede_proof.as_ref()).unwrap_or(f.family.founded_at)
-            }
-            Self::Community(c) => super::canonical_community::head_instant(c),
-            Self::FamilyRevocation(r) => r.family_membership_revocation.effective_at,
-            Self::CommunityRevocation(r) => r.community_membership_revocation.effective_at,
-            Self::FamilyWidening(w) => w.family_membership_widening.effective_at,
-            Self::CommunityWidening(w) => w.community_membership_widening.effective_at,
-        }
-    }
-
     fn base(&self) -> BaseSignature<'_> {
         macro_rules! base {
             ($s:expr) => {
@@ -670,80 +654,6 @@ fn cosignature_scrub(c: &RosterCosignature) -> ScrubSig {
     }
 }
 
-fn amended_at(proof: Option<&GroupSupersedeProof>) -> Option<chrono::DateTime<chrono::Utc>> {
-    proof?
-        .change_envelope
-        .get(super::canonical_community::AMENDED_AT)?
-        .as_str()
-        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-        .map(|t| t.with_timezone(&chrono::Utc))
-}
-
-/// **The one row builder of the group plane** (pure): the row is a function
-/// of the signed object alone. `Ok(None)` when the object has no row: it is
-/// unsigned (a trusted-local record, outside the projection) or its base
-/// scrub is Ed25519-only (a plane row's signature is hybrid, CC 2.4; held
-/// without a row, which the rebuild gate names).
-///
-/// # Errors
-///
-/// [`Error::Backend`] / a malformed-row refusal when the object does not
-/// serialize or canonicalize.
-pub fn plan_group_row(signed: &GroupSigned) -> Result<Option<Attestation>, Error> {
-    let base = signed.base();
-    if base.authority_key_id.is_empty() || base.classical.is_empty() {
-        return Ok(None);
-    }
-    let Some(pqc) = base.pqc else {
-        return Ok(None);
-    };
-    let family = signed.family();
-    let kind = signed.kind();
-    let instant = signed.signed_instant();
-    let attested = signed
-        .member_key_id()
-        .unwrap_or_else(|| signed.group_key_id());
-    let mut members = serde_json::Map::new();
-    members.insert(GROUP_KIND_MEMBER.to_owned(), kind.as_str().into());
-    members.insert(
-        kind.target_member().to_owned(),
-        signed.group_key_id().into(),
-    );
-    let (prev, charter) = match signed {
-        GroupSigned::Family(f) => (&f.family.prev_head_digest, &f.family.charter_digest),
-        GroupSigned::Community(c) => (&c.community.prev_head_digest, &c.community.charter_digest),
-        _ => (&String::new(), &String::new()),
-    };
-    for (member, value) in [
-        (PREV_HEAD_DIGEST_MEMBER, prev),
-        (CHARTER_DIGEST_MEMBER, charter),
-    ] {
-        if !value.is_empty() {
-            members.insert(member.to_owned(), value.clone().into());
-        }
-    }
-    key_plane::minted_row_placed(
-        family.minted(),
-        base.authority_key_id,
-        attested,
-        signed.object()?,
-        instant,
-        PlaneSignature {
-            scrub_key_id: base.authority_key_id.to_owned(),
-            classical: base.classical.to_owned(),
-            pqc: Some(pqc.to_owned()),
-            scrub_timestamp: instant,
-            pqc_completed_at: Some(instant),
-        },
-        MintedPlacement {
-            cohort_scope: kind.as_str(),
-            members,
-            additional_scrubs: base.cosignatures.iter().map(cosignature_scrub).collect(),
-        },
-    )
-    .map(Some)
-}
-
 /// The kind a group-plane row's envelope names.
 fn row_kind(row: &Attestation) -> Option<GroupKind> {
     let kind = row
@@ -817,34 +727,6 @@ pub fn check_canonical_group_row(
     ))
 }
 
-/// Re-derive a group-plane row from the object it carries and require the
-/// offered row to be that row. `Ok(None)` for a row that is not the group
-/// plane's.
-///
-/// # Errors
-///
-/// [`group_signed_of_row`]'s and [`check_canonical_group_row`]'s refusals,
-/// and a malformed-row refusal for an object that plans no row (unsigned or
-/// Ed25519-only).
-pub fn canonical_object_of_row(row: &Attestation) -> Result<Option<GroupSigned>, Error> {
-    let Some(signed) = group_signed_of_row(row)? else {
-        return Ok(None);
-    };
-    let planned = plan_group_row(&signed)?.ok_or_else(|| {
-        Error::malformed_row(
-            "group_plane",
-            super::malformed_row::TYPED_DIVERGES_FROM_ENVELOPE,
-            format!(
-                "group-plane row {} carries an object with no hybrid signature — a group-plane \
-                 row's signature is hybrid (CC 2.4)",
-                row.attestation_id
-            ),
-        )
-    })?;
-    check_canonical_group_row(row, &planned)?;
-    Ok(Some(signed))
-}
-
 /// The rebuild gate's rendering of one projection row: the object as the row
 /// carries it, every instant at microseconds, and the `attestation_id` it
 /// names.
@@ -911,18 +793,6 @@ pub(crate) trait GroupPlaneStore: super::FederationDirectory {
     /// `None` when the row is not held or is unsigned (trusted-local).
     async fn read_group_object(&self, link: &GroupRowLink) -> Result<Option<GroupSigned>, Error>;
 
-    /// In one transaction: point the projection row `link` names at `row`
-    /// (inserting it on the attestation plane), or at nothing when `row` is
-    /// `None`, and drop the row it pointed at before (a superseded record's
-    /// head). Writes nothing when the pointer is already `row`, and returns
-    /// `false` when the projection row is not held. Indexes an inserted row on
-    /// the `Attestation` kind after the commit.
-    async fn link_group_plane_row(
-        &self,
-        link: GroupRowLink,
-        row: Option<Attestation>,
-    ) -> Result<bool, Error>;
-
     /// Remove the projection row `link` names when it points at
     /// `attestation_id` (a retracted roster event). Writes nothing otherwise.
     async fn drop_group_projection_row(
@@ -930,14 +800,6 @@ pub(crate) trait GroupPlaneStore: super::FederationDirectory {
         link: GroupRowLink,
         attestation_id: &str,
     ) -> Result<(), Error>;
-
-    /// The SIGNED projection rows of `table` that name no row yet
-    /// (`attestation_id IS NULL`): the rehome's work list (V206's partial
-    /// index makes the probe free when there is none).
-    async fn unlinked_group_objects(
-        &self,
-        table: GroupPlaneTable,
-    ) -> Result<Vec<GroupSigned>, Error>;
 
     /// Every SIGNED projection row of `table` (`authority_key_id` set), as
     /// the signed object it stores and the `attestation_id` it names; and
@@ -966,68 +828,6 @@ pub(crate) enum GroupRowSync {
     NotHeld,
 }
 
-/// **The row follows its object**: read the signed object the projection row
-/// `link` names back as stored (so the row is over what this backend keeps),
-/// mint its row and point the projection at it. Every group write door calls
-/// this once its typed write landed; a supersede calls it for the new head.
-/// An object with no row (unsigned, Ed25519-only) is held without one: the
-/// pointer is cleared and the rebuild gate names a signed one.
-///
-/// # Errors
-///
-/// [`plan_group_row`]'s refusal; the executor's.
-pub(crate) async fn sync_group_row<D>(dir: &D, link: GroupRowLink) -> Result<GroupRowSync, Error>
-where
-    D: GroupPlaneStore + ?Sized,
-{
-    sync_group_row_offered(dir, link, None).await
-}
-
-/// [`sync_group_row`] with the object the door was handed. The row is minted
-/// from `offered` — the bytes its signer signed — when the store holds that
-/// same object at the substrate's resolution (a backend that keeps
-/// microseconds reads a nanosecond instant back truncated, and a row minted
-/// from the read-back would carry bytes nobody signed); otherwise from what
-/// the store holds.
-///
-/// # Errors
-///
-/// As [`sync_group_row`].
-pub(crate) async fn sync_group_row_offered<D>(
-    dir: &D,
-    link: GroupRowLink,
-    offered: Option<&GroupSigned>,
-) -> Result<GroupRowSync, Error>
-where
-    D: GroupPlaneStore + ?Sized,
-{
-    if !dir.group_plane_present().await? {
-        return Ok(GroupRowSync::NotHeld);
-    }
-    let row = match dir.read_group_object(&link).await? {
-        Some(stored) => match offered {
-            Some(o) if o.link() == link && o.same_object_at_substrate(&stored) => {
-                plan_group_row(o)?
-            }
-            _ => plan_group_row(&stored)?,
-        },
-        None => None,
-    };
-    let has_row = row.is_some();
-    if !dir.link_group_plane_row(link.clone(), row).await? {
-        return Ok(GroupRowSync::NotHeld);
-    }
-    if !has_row {
-        tracing::debug!(
-            table = link.table.as_str(),
-            group = %link.group_key_id,
-            "group record held without a row: unsigned or Ed25519-only (CIRISPersist#991)"
-        );
-        return Ok(GroupRowSync::WithoutRow);
-    }
-    Ok(GroupRowSync::Linked)
-}
-
 tokio::task_local! {
     /// v61 S2 — set while [`apply_group_plane_row`] hands a REPLICATED roster
     /// event to its typed door. The typed doors serve both the local write and
@@ -1041,6 +841,14 @@ tokio::task_local! {
 #[must_use]
 pub(crate) fn applying_replicated_group_row() -> bool {
     REPLICATED_GROUP_ROW.try_with(|()| ()).is_ok()
+}
+
+/// v62.0.0 (wave T1) — run `fut` as a REPLICATED group-plane row's typed
+/// door ([`applying_replicated_group_row`] reads `true`): the edition-2
+/// door's replicated statement (`edition2::group`) skips the gates that bind
+/// only the local door, exactly as [`apply_group_plane_row`] does.
+pub(crate) async fn as_replicated_group_row<T>(fut: impl std::future::Future<Output = T>) -> T {
+    REPLICATED_GROUP_ROW.scope((), fut).await
 }
 
 /// Which door a group-plane row arrived through: a community record's door
@@ -1068,197 +876,6 @@ pub enum GroupPlaneApplied {
     /// Well-formed, not applied; the held state is untouched. The token is
     /// the typed door's own refusal reason.
     Refused(&'static str),
-}
-
-/// v61 (CIRISPersist#991) — **a group-plane row's signature rule, at a
-/// receiver**: the row is exactly the row its own object plans to, and the
-/// object's base scrub and every co-signature verify over the object's own
-/// signed bytes against this node's registered keys (the typed door's
-/// verification, ahead of any write). `Ok(false)` for a row that is not the
-/// group plane's.
-///
-/// # Errors
-///
-/// [`canonical_object_of_row`]'s refusals; the typed verification's.
-pub(crate) async fn verify_plane_row<F>(directory: &F, row: &Attestation) -> Result<bool, Error>
-where
-    F: super::FederationDirectory + ?Sized,
-{
-    let Some(signed) = canonical_object_of_row(row)? else {
-        return Ok(false);
-    };
-    verify_signed_object(directory, &signed).await?;
-    Ok(true)
-}
-
-/// v61.3.0 (CIRISPersist#1252) — a signed group object's own verification
-/// (its base scrub and every co-signature over its own signed bytes), the
-/// typed door's, apart from any row: the cosign pending row's statement is
-/// verified through it.
-///
-/// # Errors
-///
-/// The typed verification's refusal.
-pub(crate) async fn verify_signed_object<F>(
-    directory: &F,
-    signed: &GroupSigned,
-) -> Result<(), Error>
-where
-    F: super::FederationDirectory + ?Sized,
-{
-    use super::tier_ingest as ti;
-    match signed {
-        GroupSigned::Family(s) => ti::verify_family_admission(directory, s).await?,
-        GroupSigned::Community(s) => ti::verify_community_admission(directory, s).await?,
-        GroupSigned::FamilyRevocation(s) => {
-            ti::verify_family_membership_revocation_admission(directory, s).await?;
-        }
-        GroupSigned::CommunityRevocation(s) => {
-            ti::verify_community_membership_revocation_admission(directory, s).await?;
-        }
-        GroupSigned::FamilyWidening(s) => {
-            ti::verify_family_membership_widening_admission(directory, s).await?;
-        }
-        GroupSigned::CommunityWidening(s) => {
-            ti::verify_community_membership_widening_admission(directory, s).await?;
-        }
-    }
-    Ok(())
-}
-
-/// v61 (CIRISPersist#991) — **the group-plane door on the attestation
-/// plane**: where a `group:roster:v1` or `membership:{widening,removal,
-/// resignation}:v1` row arriving through `put_attestation` or
-/// `apply_replicated_attestation` goes, ahead of the generic plan. The row
-/// is re-derived from the object it carries (one byte off is a refusal), and
-/// the object goes through the SAME typed door a local `put_*` runs: its
-/// authorship, the roster authority under the group's `consensus_protocol`
-/// at the row's signed instant, the founder gates. That door stores the
-/// object and syncs its row, which is this row.
-///
-/// # Errors
-///
-/// [`canonical_object_of_row`]'s refusals; the typed door's.
-pub(crate) async fn apply_group_plane_row<D>(
-    dir: &D,
-    row: &Attestation,
-    door: GroupRowDoor,
-) -> Result<GroupPlaneApplied, Error>
-where
-    D: super::FederationDirectory + ?Sized,
-{
-    // A byte-identical re-offer of a held row settles ahead of every verify
-    // (the #672 rule): one signed object, one id, one row.
-    if let Some(held) = dir.get_attestation(&row.attestation_id).await? {
-        if held.persist_row_hash == super::types::compute_persist_row_hash(row)? {
-            return Ok(GroupPlaneApplied::Unchanged);
-        }
-    }
-    let Some(signed) = canonical_object_of_row(row)? else {
-        return Err(Error::InvalidArgument(format!(
-            "row {} is not a group-plane row",
-            row.attestation_id
-        )));
-    };
-    // v61.3.0 (CIRISPersist#1252) — **an assembled act this node already
-    // holds, offered under another id** (a different sufficient subset of its
-    // cosignatures, other randomised ML-DSA bytes, or a 61.2 peer's offer under
-    // the hash with scrubs) settles as held, with no refusal booked. Its
-    // signatures verify first; its id is then recorded as an alias of the
-    // act, so a `withdraws` naming it resolves to the row held here.
-    if super::cosign::is_cosignable(&signed) {
-        // v61.3.0 (CIRISPersist#1252, CC 2.4.1.1 rule 0) — a row of an act
-        // this node holds RETRACTED (whichever subset or id the withdraws
-        // named) is that act, held: it never lands the act again.
-        if super::cosign::act_retracted(dir, &signed, &row.attestation_id).await? {
-            verify_signed_object(dir, &signed).await?;
-            if let Some(held) = super::cosign::held_rows_of_act(dir, &signed)
-                .await?
-                .into_iter()
-                .find(|h| h.attestation_id != row.attestation_id)
-            {
-                dir.note_cosign_alias(
-                    &row.attestation_id,
-                    &super::cosign::quorum_key_of(&signed)?,
-                    &held.attestation_id,
-                )
-                .await?;
-            }
-            return Ok(GroupPlaneApplied::HeldEquivalent);
-        }
-        if let Some(held) = super::cosign::held_equivalent(dir, &signed, row).await? {
-            verify_signed_object(dir, &signed).await?;
-            dir.note_cosign_alias(
-                &row.attestation_id,
-                &super::cosign::quorum_key_of(&signed)?,
-                &held,
-            )
-            .await?;
-            return Ok(GroupPlaneApplied::HeldEquivalent);
-        }
-    }
-    match signed {
-        GroupSigned::Family(s) => dir.put_family(s).await?,
-        GroupSigned::Community(s) => match door {
-            GroupRowDoor::Local => dir.put_community(s).await?,
-            GroupRowDoor::Replicated => {
-                use super::group_amendment::ReplicatedCommunityOutcome as O;
-                match dir.apply_replicated_community(s).await? {
-                    O::Inserted | O::Superseded | O::Unchanged => {}
-                    O::Refused { reason } => {
-                        return Ok(GroupPlaneApplied::Refused(match reason {
-                            super::group_amendment::ReplicatedCommunityRefusal::ConflictingRecord => {
-                                "conflicting_record"
-                            }
-                            super::group_amendment::ReplicatedCommunityRefusal::DegradesConformance => {
-                                "degrades_conformance"
-                            }
-                            super::group_amendment::ReplicatedCommunityRefusal::NotInAudience => {
-                                "not_in_audience"
-                            }
-                        }));
-                    }
-                }
-            }
-        },
-        // v61 S2 — the removal window binds the local door only
-        // (`community_admit::check_open_self_admit_removal_window`).
-        // v61.3.0 (CIRISPersist#1252) — and the cosign hold is the local
-        // door's alone: a replicated under-signed event keeps its refusal, so
-        // every roster event is applied under the replicated marker.
-        plane => {
-            let put = async {
-                match plane {
-                    GroupSigned::FamilyRevocation(s) => {
-                        dir.put_family_membership_revocation(s).await
-                    }
-                    GroupSigned::CommunityRevocation(s) => {
-                        dir.put_community_membership_revocation(s).await
-                    }
-                    GroupSigned::FamilyWidening(s) => dir.put_family_membership_widening(s).await,
-                    GroupSigned::CommunityWidening(s) => {
-                        dir.put_community_membership_widening(s).await
-                    }
-                    GroupSigned::Family(_) | GroupSigned::Community(_) => Ok(()),
-                }
-            };
-            match door {
-                GroupRowDoor::Local => put.await?,
-                GroupRowDoor::Replicated => REPLICATED_GROUP_ROW.scope((), put).await?,
-            }
-        }
-    }
-    // The typed door stored the object and synced its row from the stored
-    // bytes: this row, unless the store kept a different object under the
-    // same key (a re-offer of a held roster event signed differently, or an
-    // older version of a superseded record).
-    Ok(
-        if dir.get_attestation(&row.attestation_id).await?.is_some() {
-            GroupPlaneApplied::Changed
-        } else {
-            GroupPlaneApplied::Refused("held_object_differs")
-        },
-    )
 }
 
 /// v61 (CIRISPersist#991) — the reason a row naming a group-plane dimension
@@ -1320,18 +937,13 @@ pub async fn community_dissolved_at<D>(
 where
     D: super::FederationDirectory + ?Sized,
 {
-    let rows = match dir
+    let rows = dir
         .list_targeted_by_dimension_prefix(
             &[cohort_scope::COMMUNITY],
             community_key_id,
             GROUP_ROSTER_DIMENSION,
         )
-        .await
-    {
-        Ok(rows) => rows,
-        Err(Error::Unsupported { .. }) => return Ok(None),
-        Err(e) => return Err(e),
-    };
+        .await?;
     let mut at: Option<chrono::DateTime<chrono::Utc>> = None;
     for r in rows {
         match group_signed_of_row(&r)? {
@@ -1359,276 +971,33 @@ pub async fn refuse_if_community_dissolved<D>(dir: &D, community_key_id: &str) -
 where
     D: super::FederationDirectory + ?Sized,
 {
+    // v62.0.0 (wave GC4; CC 2.7.3) — dissolution is read from OTHER rows
+    // (the community's record rows and the cosigned `withdraws` naming
+    // them): a change to a dissolved community is HELD
+    // (`group_dissolved`), and re-folds when a row about the community
+    // lands or is withdrawn.
+    super::edition2::fold::reads(super::edition2::fold::Dep::key(community_key_id));
     match community_dissolved_at(dir, community_key_id).await? {
-        Some(dissolved_at) => Err(Error::GroupDissolved {
-            group_key_id: community_key_id.to_owned(),
-            dissolved_at,
-        }),
+        Some(dissolved_at) => Err(super::edition2::fold::hold(
+            super::edition2::fold::reason::GROUP_DISSOLVED,
+            Error::GroupDissolved {
+                group_key_id: community_key_id.to_owned(),
+                dissolved_at,
+            },
+        )),
         None => Ok(()),
     }
 }
 
-/// v61 (CIRISPersist#991; CC 2.4.1.1, CC 3.1.3.2) — **the retraction of a
-/// cosigned row is a cosigned `withdraws` under the same protocol.** `None`
-/// when `target` is not a group-plane row (the other rules decide).
-///
-/// - A resignation is the leaving member's alone ([`ConsensusSource::Signer`]):
-///   only its signer withdraws it (rule 1).
-/// - A widening or a removal is the group's ([`ConsensusSource::Group`]): the
-///   `withdraws` row's base scrub and its `additional_scrubs[]`, counted by
-///   the ONE predicate ([`super::reverse_quorum::count_distinct_roster_scrubs`])
-///   over the group's active roster, must satisfy the group's
-///   `consensus_protocol` ([`super::consensus::evaluate`], in the direction
-///   the retraction moves the roster). CC 2.4.1.1 rules 1 and 2 do not apply:
-///   the author alone does not retract the group's decision. Recorded as rule
-///   1 when the base signer is the target's, else 4 (an authority other than
-///   the producer).
-/// - A group's record is refused ([`GROUP_RECORD_WITHDRAWS_REFUSED`]).
-///
-/// # Errors
-///
-/// [`Error::RosterAuthorityUnauthorized`] (`roster_consensus_insufficient`)
-/// when the counted signers do not meet the protocol;
-/// [`Error::WithdrawsNotAdmitted`] for a resignation withdrawn by another key;
-/// [`Error::InvalidArgument`] for a group record.
-pub(crate) async fn check_cosigned_withdraws(
-    directory: &dyn super::FederationDirectory,
-    row: &Attestation,
-    target: &Attestation,
-) -> Result<Option<u8>, Error> {
-    let Some(family) = GroupPlaneFamily::of_row(target) else {
-        return Ok(None);
-    };
-    let Some(signed) = group_signed_of_row(target)? else {
-        return Ok(None);
-    };
-    let issuer = row.attesting_key_id.as_str();
-    let rule = if issuer == target.attesting_key_id {
-        1
-    } else {
-        4
-    };
-    match (family, consensus_source_for(family.dimension())) {
-        (GroupPlaneFamily::Roster, _) if signed.kind() == GroupKind::Family => {
-            Err(Error::InvalidArgument(format!(
-                "{GROUP_RECORD_WITHDRAWS_REFUSED}: withdraws names the family record row {} of {}: \
-                 a family's dissolution is its quorum-proved terminal amendment (dissolved_at, \
-                 CIRISPersist#956), never a withdraws; a record changes by a supersede under \
-                 its protocol",
-                target.attestation_id,
-                signed.group_key_id()
-            )))
-        }
-        (_, Some(ConsensusSource::Signer)) => {
-            if issuer == target.attesting_key_id {
-                Ok(Some(1))
-            } else {
-                Err(Error::WithdrawsNotAdmitted {
-                    issuer: issuer.to_owned(),
-                    target_attestation_id: target.attestation_id.clone(),
-                    beyond_delegation_depth_cap: false,
-                })
-            }
-        }
-        (_, _) => {
-            let group = signed.group_key_id();
-            let (protocol, policy_blob, roster): (String, Option<serde_json::Value>, Vec<_>) =
-                match signed.kind() {
-                    GroupKind::Family => {
-                        let Some(f) = directory.lookup_family(group).await? else {
-                            return Err(unknown_group(group));
-                        };
-                        let roster = directory
-                            .active_family_members(group)
-                            .await?
-                            .into_iter()
-                            .map(|m| (m.key_id, m.role))
-                            .collect();
-                        (f.consensus_protocol, None, roster)
-                    }
-                    GroupKind::Community => {
-                        let Some(c) = directory.lookup_community(group).await? else {
-                            return Err(unknown_group(group));
-                        };
-                        let roster = directory
-                            .active_community_members(group)
-                            .await?
-                            .into_iter()
-                            .map(|m| (m.key_id, m.role))
-                            .collect();
-                        (c.consensus_protocol, c.policy_blob, roster)
-                    }
-                };
-            let ids: Vec<String> = roster.iter().map(|(k, _)| k.clone()).collect();
-            let seats: Vec<super::consensus::Seat> = roster
-                .into_iter()
-                .map(|(key_id, role)| super::consensus::Seat {
-                    key_id,
-                    role,
-                    node_bearing: false,
-                })
-                .collect();
-            let scrubs: Vec<ScrubSig> = std::iter::once(ScrubSig {
-                scrub_key_id: row.scrub_key_id.clone(),
-                scrub_signature_classical: row.scrub_signature_classical.clone(),
-                scrub_signature_pqc: row.scrub_signature_pqc.clone(),
-                cosigned_at: None,
-            })
-            .chain(row.additional_scrubs.iter().cloned())
-            .collect();
-            // CIRISPersist#1198 (CC 4.5.13) — the evaluator counts persons; a
-            // seated person's second device signs for them.
-            let persons = super::key_person::KeySelves::read(
-                directory,
-                ids.iter()
-                    .chain(scrubs.iter().map(|s| &s.scrub_key_id))
-                    .chain(std::iter::once(&target.attested_key_id))
-                    .cloned()
-                    .collect(),
-            )
-            .await?;
-            let persons = persons.at(row.asserted_at);
-            let counted = super::reverse_quorum::count_distinct_roster_scrubs(
-                directory,
-                &row.attestation_envelope,
-                &scrubs,
-                &persons.roster_with_devices(&ids, scrubs.iter().map(|s| s.scrub_key_id.as_str())),
-            )
-            .await;
-            // Retracting a widening takes a member off; retracting a removal
-            // puts one back. v61 S2 (CIRISPersist#1143) — withdrawing a
-            // community's record dissolves it: a whole-group change, judged
-            // in the strict direction (Add) and naming no one member.
-            let direction = if family == GroupPlaneFamily::Widening {
-                super::consensus::Direction::Remove
-            } else {
-                super::consensus::Direction::Add
-            };
-            let subject =
-                (family != GroupPlaneFamily::Roster).then_some(target.attested_key_id.as_str());
-            // v61 (CIRISPersist#1123) — the group's subkind (a public
-            // room's `open:self_admit` is evaluable only there) and the member
-            // the retracted row names.
-            let subkind = policy_blob
-                .as_ref()
-                .and_then(|b| b.get("cohort_subkind"))
-                .and_then(serde_json::Value::as_str);
-            let verdict = super::consensus::evaluate(&super::consensus::Ballot {
-                protocol: &protocol,
-                subkind,
-                policy_blob: policy_blob.as_ref(),
-                roster: &seats,
-                signers: &counted,
-                direction,
-                subject,
-                persons,
-                high_water: None,
-            });
-            if verdict.admits() {
-                Ok(Some(rule))
-            } else {
-                Err(Error::RosterAuthorityUnauthorized {
-                    group_key_id: group.to_owned(),
-                    offered_authority_key_id: issuer.to_owned(),
-                    rule: super::ROSTER_CONSENSUS_INSUFFICIENT,
-                    // v61.4.0 (CIRISPersist#1250; CC 5.2) — the eligible
-                    // signers go only to an issuer seated in the roster (as
-                    // itself or as one of its person's devices).
-                    shortfall: verdict
-                        .shortfall()
-                        .cloned()
-                        .map(|s| s.for_caller(ids.iter().any(|k| persons.same_person(k, issuer)))),
-                })
-            }
-        }
-    }
-}
-
 fn unknown_group(group: &str) -> Error {
-    Error::InvalidArgument(format!(
-        "withdraws names a roster event of {group}, a group this node does not hold"
-    ))
-}
-
-/// v61 (CIRISPersist#991) — **the projection follows a retraction**: once a
-/// cosigned `withdraws` of a widening, removal or resignation row is stored,
-/// the roster event it retracts leaves its table (the fold then reads the
-/// roster as if the event had not happened). The row stays on the plane,
-/// withdrawn; the rebuild skips a withdrawn row the same way.
-///
-/// # Errors
-///
-/// The executor's.
-pub(crate) async fn after_withdraws<D>(dir: &D, row: &Attestation) -> Result<(), Error>
-where
-    D: GroupPlaneStore + ?Sized,
-{
-    if row.attestation_type != attestation_type::WITHDRAWS {
-        return Ok(());
-    }
-    let Some(target_id) =
-        super::precedence::references_attestation_id_from_envelope(&row.attestation_envelope)
-    else {
-        return Ok(());
-    };
-    // v61.3.0 (CIRISPersist#1252) — through an alias, the same act held here
-    // under another id.
-    let Some(target) = super::cosign::resolve_withdraws_target(dir, target_id).await? else {
-        return Ok(());
-    };
-    if GroupPlaneFamily::of_row(&target).is_none_or(|f| f == GroupPlaneFamily::Roster) {
-        return Ok(());
-    }
-    if let Some(signed) = group_signed_of_row(&target)? {
-        dir.drop_group_projection_row(signed.link(), &target.attestation_id)
-            .await?;
-    }
-    Ok(())
-}
-
-/// v61 (CIRISPersist#991) — what the one-way rehome at open found: every
-/// signed v60 group record and roster event now has its row, except these.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GroupRehomeReport {
-    /// Projection rows given their row this pass.
-    pub linked: u64,
-    /// Signed projection rows held without a row (Ed25519-only): counted,
-    /// named by the rebuild gate, never re-signed.
-    pub without_row: u64,
-}
-
-/// v61 (CIRISPersist#991) — **the v60 typed rows rehomed once**: every signed
-/// group record and roster event a v60 node holds is given its group-plane
-/// row (minted from the stored object, the key plane's rule), before anything
-/// reads or serves. Idempotent: a linked row is skipped by the probe.
-///
-/// # Errors
-///
-/// The executor's.
-pub(crate) async fn rehome_group_records<D>(dir: &D) -> Result<GroupRehomeReport, Error>
-where
-    D: GroupPlaneStore + ?Sized,
-{
-    let mut report = GroupRehomeReport::default();
-    if !dir.group_plane_present().await? {
-        return Ok(report);
-    }
-    for table in GroupPlaneTable::ALL {
-        for signed in dir.unlinked_group_objects(table).await? {
-            match sync_group_row(dir, signed.link()).await? {
-                GroupRowSync::Linked => report.linked += 1,
-                GroupRowSync::WithoutRow => report.without_row += 1,
-                GroupRowSync::NotHeld => {}
-            }
-        }
-    }
-    tracing::info!(
-        linked = report.linked,
-        without_row = report.without_row,
-        "group-plane rehome at open (v61, CIRISPersist#991): every signed v60 group record \
-         and roster event has its row; the counted rest is held without one (Ed25519-only)"
-    );
-    Ok(report)
+    // v62.0.0 (wave GC4; CC 2.7.3) — the group is not held: the `withdraws`
+    // WAITS for it (`link_unheld`; its key is already read above).
+    super::edition2::fold::hold(
+        super::edition2::fold::reason::LINK_UNHELD,
+        Error::InvalidArgument(format!(
+            "withdraws names a roster event of {group}, a group this node does not hold"
+        )),
+    )
 }
 
 /// The projection gate for one group table (`check_projection_rebuild`'s
@@ -1665,246 +1034,4 @@ where
         }
     }
     Ok(group_projection_rebuild(table, read.live, &rows))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_dimension_is_registered_under_its_stem() {
-        for f in GroupPlaneFamily::ALL {
-            let stem = if f == GroupPlaneFamily::Roster {
-                "group:roster:"
-            } else {
-                "membership:"
-            };
-            assert!(f.dimension().starts_with(stem), "{f:?}");
-            assert_eq!(GroupPlaneFamily::of_dimension(f.dimension()), Some(f));
-        }
-        assert_eq!(
-            GroupPlaneFamily::of_dimension("membership:proposal:v1"),
-            None
-        );
-    }
-
-    #[test]
-    fn consensus_source_is_the_group_except_a_resignation() {
-        assert_eq!(
-            consensus_source_for(GROUP_ROSTER_DIMENSION),
-            Some(ConsensusSource::Group)
-        );
-        assert_eq!(
-            consensus_source_for(MEMBERSHIP_WIDENING_DIMENSION),
-            Some(ConsensusSource::Group)
-        );
-        assert_eq!(
-            consensus_source_for(MEMBERSHIP_REMOVAL_DIMENSION),
-            Some(ConsensusSource::Group)
-        );
-        assert_eq!(
-            consensus_source_for(MEMBERSHIP_RESIGNATION_DIMENSION),
-            Some(ConsensusSource::Signer)
-        );
-        assert_eq!(consensus_source_for("membership:acceptance:v1"), None);
-    }
-
-    #[test]
-    fn every_table_is_one_projection() {
-        for t in GroupPlaneTable::ALL {
-            assert_eq!(GroupPlaneTable::of_projection(t.projection()), Some(t));
-        }
-    }
-
-    fn family(proof: Option<GroupSupersedeProof>) -> GroupSigned {
-        let at = |s: &str| -> chrono::DateTime<chrono::Utc> { s.parse().unwrap() };
-        GroupSigned::Family(SignedFamily {
-            family: super::super::types::Family {
-                family_key_id: "fam".into(),
-                family_name: "household".into(),
-                members: vec![super::super::types::FamilyMember {
-                    key_id: "ann".into(),
-                    joined_at: at("2026-01-01T00:00:00Z"),
-                    role: Some("founder".into()),
-                }],
-                founded_at: at("2026-01-01T00:00:00Z"),
-                consensus_protocol: "founder_only".into(),
-                consensus_protocol_entrenched: false,
-                dissolved_at: None,
-                prev_head_digest: String::new(),
-                charter_digest: String::new(),
-                persist_row_hash: String::new(),
-            },
-            authority_key_id: "ann".into(),
-            scrub_signature_classical: "c2ln".into(),
-            scrub_signature_pqc: Some("cHFj".into()),
-            supersede_proof: proof,
-            cosignatures: Vec::new(),
-        })
-    }
-
-    /// A record's row is signed at its head instant: an amendment's
-    /// `amended_at`, else `founded_at`. An Ed25519-only record has no row;
-    /// a row reads back to the object it was minted from.
-    #[test]
-    fn a_record_row_is_signed_at_its_head_instant() {
-        let founded = plan_group_row(&family(None)).unwrap().unwrap();
-        assert_eq!(
-            founded.asserted_at.to_rfc3339(),
-            "2026-01-01T00:00:00+00:00"
-        );
-        let amended = plan_group_row(&family(Some(GroupSupersedeProof {
-            prior_persist_row_hash: "prior".into(),
-            change_envelope: serde_json::json!({
-                super::super::canonical_community::AMENDED_AT: "2026-03-04T05:06:07Z"
-            }),
-            quorum_signatures: Vec::new(),
-        })))
-        .unwrap()
-        .unwrap();
-        assert_eq!(
-            amended.asserted_at.to_rfc3339(),
-            "2026-03-04T05:06:07+00:00"
-        );
-        assert_eq!(
-            group_signed_of_row(&founded).unwrap(),
-            Some(family(None)),
-            "the row carries its object"
-        );
-        let mut ed25519_only = family(None);
-        if let GroupSigned::Family(f) = &mut ed25519_only {
-            f.scrub_signature_pqc = None;
-        }
-        assert!(plan_group_row(&ed25519_only).unwrap().is_none());
-        // Unsigned either way: no signer, or no signature.
-        for unsigned in [
-            |f: &mut SignedFamily| f.authority_key_id.clear(),
-            |f: &mut SignedFamily| f.scrub_signature_classical.clear(),
-        ] {
-            let mut g = family(None);
-            if let GroupSigned::Family(f) = &mut g {
-                unsigned(f);
-            }
-            assert!(plan_group_row(&g).unwrap().is_none());
-        }
-        // T6's two digests ride beside the record when it has them, and only
-        // then.
-        let mut g = family(None);
-        if let GroupSigned::Family(f) = &mut g {
-            f.family.prev_head_digest = "aa".repeat(32);
-        }
-        let row = plan_group_row(&g).unwrap().unwrap();
-        assert_eq!(
-            row.attestation_envelope[PREV_HEAD_DIGEST_MEMBER],
-            "aa".repeat(32)
-        );
-        assert!(row
-            .attestation_envelope
-            .get(CHARTER_DIGEST_MEMBER)
-            .is_none());
-        let mut c = GroupSigned::Community(SignedCommunity {
-            community: super::super::types::Community {
-                community_key_id: "room".into(),
-                community_name: "room".into(),
-                members: Vec::new(),
-                founded_at: "2026-01-01T00:00:00Z".parse().unwrap(),
-                consensus_protocol: "quorum:1/1".into(),
-                policy_blob: None,
-                prev_head_digest: String::new(),
-                charter_digest: "bb".repeat(32),
-                persist_row_hash: String::new(),
-            },
-            authority_key_id: "ann".into(),
-            scrub_signature_classical: "c2ln".into(),
-            scrub_signature_pqc: Some("cHFj".into()),
-            supersede_proof: None,
-            cosignatures: Vec::new(),
-            lineage: Vec::new(),
-        });
-        let row = plan_group_row(&c).unwrap().unwrap();
-        assert_eq!(
-            row.attestation_envelope[CHARTER_DIGEST_MEMBER],
-            "bb".repeat(32)
-        );
-        assert!(row
-            .attestation_envelope
-            .get(PREV_HEAD_DIGEST_MEMBER)
-            .is_none());
-        if let GroupSigned::Community(x) = &mut c {
-            x.community.charter_digest.clear();
-        }
-        let row = plan_group_row(&c).unwrap().unwrap();
-        assert!(row
-            .attestation_envelope
-            .get(CHARTER_DIGEST_MEMBER)
-            .is_none());
-    }
-
-    /// Outside the door, a group-plane dimension is a retraction's (which
-    /// names its target) or nobody's.
-    #[test]
-    fn a_group_dimension_outside_the_door_is_refused() {
-        for t in [attestation_type::WITHDRAWS, attestation_type::RECANTS] {
-            check_generic_row_dimension(t, GROUP_ROSTER_DIMENSION).unwrap();
-        }
-        for t in [attestation_type::SCORES, attestation_type::DELEGATES_TO] {
-            for f in GroupPlaneFamily::ALL {
-                assert!(check_generic_row_dimension(t, f.dimension()).is_err());
-            }
-        }
-        check_generic_row_dimension(attestation_type::DELEGATES_TO, "membership:proposal:v1")
-            .unwrap();
-    }
-
-    /// The wire names CC cites (posted on CIRISPersist#991): the envelope
-    /// member each family's object rides under, the kind spelling and its
-    /// cohort target, and the table names the projections are read from.
-    #[test]
-    fn the_wire_names_are_pinned() {
-        assert_eq!(GroupPlaneFamily::Roster.member(), "group_record");
-        assert_eq!(GroupPlaneFamily::Widening.member(), "widening");
-        assert_eq!(GroupPlaneFamily::Removal.member(), "revocation");
-        assert_eq!(GroupPlaneFamily::Resignation.member(), "revocation");
-        assert_eq!(GroupKind::Family.as_str(), "family");
-        assert_eq!(GroupKind::Community.as_str(), "community");
-        assert_eq!(GroupKind::Family.target_member(), "family_key_id");
-        assert_eq!(GroupKind::Community.target_member(), "community_key_id");
-        assert_eq!(GroupKind::of_str("family"), Some(GroupKind::Family));
-        assert_eq!(GroupKind::of_str("community"), Some(GroupKind::Community));
-        assert_eq!(GroupKind::of_str("self"), None);
-        for (t, name) in [
-            (GroupPlaneTable::Families, "federation_families"),
-            (GroupPlaneTable::Communities, "federation_communities"),
-            (
-                GroupPlaneTable::FamilyRevocations,
-                "federation_family_membership_revocations",
-            ),
-            (
-                GroupPlaneTable::CommunityRevocations,
-                "federation_community_membership_revocations",
-            ),
-            (
-                GroupPlaneTable::FamilyWidenings,
-                "federation_family_membership_widenings",
-            ),
-            (
-                GroupPlaneTable::CommunityWidenings,
-                "federation_community_membership_widenings",
-            ),
-        ] {
-            assert_eq!(t.as_str(), name);
-            assert_eq!(t.projection().as_str(), name);
-        }
-        // Every family's id domain is its own: one object never names two
-        // rows of different families.
-        let domains: std::collections::BTreeSet<&[u8]> = GroupPlaneFamily::ALL
-            .iter()
-            .map(|f| f.id_domain())
-            .collect();
-        assert_eq!(domains.len(), GroupPlaneFamily::ALL.len());
-        for f in GroupPlaneFamily::ALL {
-            let d = std::str::from_utf8(f.id_domain()).unwrap();
-            assert_eq!(d, format!("ciris:{}:", f.dimension()));
-        }
-    }
 }

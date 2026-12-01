@@ -309,6 +309,11 @@ pub fn parse_goal_body(
     envelope: &serde_json::Value,
 ) -> Result<GoalBody, (&'static str, String)> {
     use super::malformed_row::{GOAL_BODY, GOAL_META_ALIGNMENT};
+    // v62.0.0 (E5-fix3) — the goal family's own members (`goal_text`,
+    // `cohort_id`, `meta_goal_alignment`) are read from the row's `body` when
+    // it states one (an amendment: [`plan_goal_amendment_row`]); `score` is a
+    // common member and stays where every row states it.
+    let members = goal_members(envelope);
     let m = super::namespace::matcher::match_family(dimension);
     let scale = match (m.family, m.refusal, m.binds.get("scale")) {
         (Some(GOAL_FAMILY), None, Some(s)) => s.clone(),
@@ -319,13 +324,13 @@ pub fn parse_goal_body(
             ))
         }
     };
-    let cohort_id = match envelope.get(COHORT_ID_MEMBER) {
+    let cohort_id = match members.get(COHORT_ID_MEMBER) {
         None | Some(serde_json::Value::Null) => None,
         Some(serde_json::Value::String(c)) => Some(c.as_str()),
         Some(_) => return Err((GOAL_BODY, "cohort_id is not a string".into())),
     };
     let scope = GoalScope::new(&scale, cohort_id).map_err(|e| (GOAL_BODY, e))?;
-    let goal_text = envelope
+    let goal_text = members
         .get(GOAL_TEXT_MEMBER)
         .and_then(serde_json::Value::as_str)
         .filter(|t| !t.trim().is_empty())
@@ -336,7 +341,7 @@ pub fn parse_goal_body(
         .and_then(serde_json::Value::as_f64)
         .filter(|s| (-1.0..=1.0).contains(s))
         .ok_or((GOAL_BODY, "score is missing or outside [-1, 1]".to_owned()))?;
-    let alignment = envelope.get(META_ALIGNMENT_MEMBER).ok_or((
+    let alignment = members.get(META_ALIGNMENT_MEMBER).ok_or((
         GOAL_META_ALIGNMENT,
         "meta_goal_alignment is missing: every goal names the M-1 dimension it serves and why"
             .to_owned(),
@@ -365,6 +370,29 @@ pub fn parse_goal_body(
     })
 }
 
+/// v62.0.0 (E5-fix3; CC 2.6.1.3, CC 3.1.9.7) — **where a goal row states its
+/// family's members**: in its `body` when it carries one that holds them, else
+/// at the top of the envelope (a declaration, whose family has no payload
+/// list, states them there). An amendment is a `supersedes`, a composer, and a
+/// composer's payload is the common members and `refs.target` only
+/// (`edition2::payloads::check_composer`): `body` is a common member ("the
+/// family's body", CC 2.6.1.3), so the amendment carries the whole new goal
+/// there. One reader for both shapes, so the gate, the planners and the
+/// projection agree.
+#[must_use]
+pub fn goal_members(envelope: &serde_json::Value) -> &serde_json::Value {
+    match envelope.get("body") {
+        Some(b)
+            if b.is_object()
+                && (b.get(GOAL_TEXT_MEMBER).is_some()
+                    || b.get(META_ALIGNMENT_MEMBER).is_some()) =>
+        {
+            b
+        }
+        _ => envelope,
+    }
+}
+
 /// Does `dimension` name the goal family (by stem)?
 #[must_use]
 pub fn is_goal_dimension(dimension: &str) -> bool {
@@ -388,77 +416,6 @@ pub fn goal_body_of(row: &Attestation) -> Option<GoalBody> {
 }
 
 // ─── the admission gate ─────────────────────────────────────────────
-
-/// **The goal family's admission gate** (CC 3.1.9.7; the v2.10.0 M-1
-/// invariant as a row rule). Run by the attestation plane's put door for
-/// every row, local or replicated; a no-op for rows that are neither on the
-/// goal family nor a `supersedes` of a held goal row.
-///
-/// 1. A `scores` or `supersedes` row on `goal:*` carries a well-formed body
-///    ([`parse_goal_body`]); otherwise [`Error::MalformedRow`] naming the
-///    reason (terminal for the bytes).
-/// 2. A `supersedes` naming a HELD goal row is an amendment: it carries a
-///    goal body, and it is the declarer's (the named row's own attester).
-///    Otherwise [`Error::InvalidArgument`]: a foreign or body-less supersedes
-///    would occupy the declarer's §6.1 replay slot on that row and never
-///    amend it. A target not held yet is admitted; the projection folds it
-///    when the target lands.
-///
-/// `withdraws` / `recants` need no goal rule: the plane's entitlement rule
-/// (`precedence::retraction_entitled`) already confines them to the
-/// declarer.
-///
-/// # Errors
-///
-/// As above; a directory read.
-pub async fn check_goal_row_admission(
-    dir: &dyn super::FederationDirectory,
-    row: &Attestation,
-) -> Result<(), Error> {
-    let is_scores = row.attestation_type == attestation_type::SCORES;
-    let is_supersedes = row.attestation_type == attestation_type::SUPERSEDES;
-    if !is_scores && !is_supersedes {
-        return Ok(());
-    }
-    let dimension = super::admission::envelope_dimension(&row.attestation_envelope);
-    let carries_goal = dimension.is_some_and(is_goal_dimension);
-    if carries_goal {
-        let d = dimension.unwrap_or_default();
-        parse_goal_body(d, &row.attestation_envelope).map_err(|(reason, detail)| {
-            Error::malformed_row(
-                PLANE,
-                reason,
-                format!(
-                    "federation_malformed_row: {PLANE}: {reason}: row {} on {d}: {detail}",
-                    row.attestation_id
-                ),
-            )
-        })?;
-    }
-    if !is_supersedes {
-        return Ok(());
-    }
-    let Some(target_id) =
-        super::precedence::references_attestation_id_from_envelope(&row.attestation_envelope)
-    else {
-        return Ok(());
-    };
-    let Some(target) = dir.get_attestation(target_id).await? else {
-        return Ok(());
-    };
-    if goal_body_of(&target).is_none() {
-        return Ok(());
-    }
-    if !carries_goal || target.attesting_key_id != row.attesting_key_id {
-        return Err(Error::InvalidArgument(format!(
-            "supersedes {} names goal row {target_id} but is not its declarer's amendment \
-             (attester {}, declarer {}; a goal amendment carries the whole goal body on \
-             goal:{{scale}}:v1)",
-            row.attestation_id, row.attesting_key_id, target.attesting_key_id
-        )));
-    }
-    Ok(())
-}
 
 // ─── the planners ───────────────────────────────────────────────────
 
@@ -510,7 +467,9 @@ pub fn plan_goal_row(input: &GoalInput) -> Result<EmitAttestationInput, Error> {
 }
 
 /// **An amendment**: `supersedes` naming `head_id` (the goal's current head:
-/// the declaration, or its latest amendment) and carrying the whole new body.
+/// the declaration, or its latest amendment) and carrying the whole new body
+/// in its `body` member (v62.0.0, E5-fix3: a composer states the common
+/// members only).
 ///
 /// # Errors
 ///
@@ -521,6 +480,28 @@ pub fn plan_goal_amendment_row(
     input: &GoalInput,
 ) -> Result<EmitAttestationInput, Error> {
     let mut env = goal_envelope(input)?;
+    // v62.0.0 (E5-fix3) — a `supersedes` is a composer: its payload is the
+    // common members and `refs.target` (`edition2::payloads::check_composer`),
+    // never the goal family's members at the top. The whole new goal rides
+    // the common `body` member ([`goal_members`]); `dimension`, `score` and
+    // `confidence` are common and stay. Checked by the gate's own parser.
+    let dimension = format!("{GOAL_DIMENSION_PREFIX}{}:v1", input.scale);
+    let mut body = serde_json::Map::new();
+    if let Some(o) = env.as_object_mut() {
+        for member in [GOAL_TEXT_MEMBER, META_ALIGNMENT_MEMBER, COHORT_ID_MEMBER] {
+            if let Some(v) = o.remove(member) {
+                body.insert(member.to_owned(), v);
+            }
+        }
+    }
+    env["body"] = serde_json::Value::Object(body);
+    parse_goal_body(&dimension, &env).map_err(|(reason, detail)| {
+        Error::malformed_row(
+            PLANE,
+            reason,
+            format!("federation_malformed_row: {PLANE}: {reason}: {detail}"),
+        )
+    })?;
     env["references_attestation_id"] = serde_json::json!(head_id);
     env["references_attestation_type"] = serde_json::json!(head_type);
     row_input(attestation_type::SUPERSEDES, env)
@@ -617,66 +598,6 @@ pub struct GoalsFilter {
     pub include_retired: bool,
 }
 
-/// A pre-V204 `goals` row: a typed goal no row backs (`attestation_id` NULL).
-#[derive(Debug, Clone, PartialEq)]
-pub struct LegacyGoal {
-    /// Its v59 id.
-    pub goal_id: String,
-    /// Its declarer.
-    pub declared_by_key_id: String,
-    /// Its statement.
-    pub goal_text: String,
-    /// Its scale (V204 mapped `single_declarer` to `self`).
-    pub scale: String,
-    /// Its cohort.
-    pub cohort_id: Option<String>,
-    /// `meta_dimension`.
-    pub meta_dimension: String,
-    /// `meta_rationale`.
-    pub meta_rationale: String,
-    /// `meta_deliberation`, as stored.
-    pub meta_deliberation: Option<serde_json::Value>,
-    /// Was it retired?
-    pub retired: bool,
-}
-
-impl LegacyGoal {
-    /// The body a rehome re-signs, or `None` when the legacy goal cannot be a
-    /// row (its M-1 or scope would be refused by the gate).
-    #[must_use]
-    pub fn rehome_input(&self) -> Option<GoalInput> {
-        let deliberation_ref = match &self.meta_deliberation {
-            None | Some(serde_json::Value::Null) => None,
-            Some(v) => Some(serde_json::from_value(v.clone()).ok()?),
-        };
-        let input = GoalInput {
-            goal_text: self.goal_text.clone(),
-            scale: self.scale.clone(),
-            cohort_id: self.cohort_id.clone(),
-            meta_goal_alignment: MetaGoalAlignment::new(
-                M1Dimension::from_wire_str(&self.meta_dimension)?,
-                self.meta_rationale.clone(),
-                deliberation_ref,
-            ),
-            score: 1.0,
-        };
-        goal_envelope(&input).ok()?;
-        Some(input)
-    }
-}
-
-/// What a rehome did.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GoalRehome {
-    /// This node's legacy goals re-signed as rows (and the legacy row
-    /// removed).
-    pub rehomed: usize,
-    /// Legacy goals removed without a row: another declarer's (persist
-    /// cannot sign for it; the typed row carried no signature of theirs), or
-    /// one the gate would refuse.
-    pub dropped: usize,
-}
-
 /// Canonicalize `goal_text` for byte-stable comparison (the
 /// `goal_text_canonical` column): trim, collapse ASCII whitespace runs.
 pub fn canonicalize_goal_text(text: &str) -> String {
@@ -704,14 +625,15 @@ pub fn canonicalize_goal_text(text: &str) -> String {
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 impl crate::Engine {
     /// v60.0.0 — **declare a goal**: this engine's `goal:{scale}:v1` row.
-    /// Returns its `attestation_id`, the goal's id. Rehomes any pre-V204
-    /// goal first.
+    /// Returns its `attestation_id`, the goal's id.
     ///
     /// # Errors
     ///
     /// The gate's refusals; the plane's.
-    pub async fn put_goal(&self, input: &GoalInput) -> Result<String, Error> {
-        self.rehome_legacy_goals().await?;
+    pub async fn put_goal(
+        &self,
+        input: &GoalInput,
+    ) -> Result<crate::federation::edition2::second_signer_voice::VoiceOutcome, Error> {
         self.emit_attestation_self(plan_goal_row(input)?).await
     }
 
@@ -743,7 +665,11 @@ impl crate::Engine {
     /// # Errors
     ///
     /// The goal not held or not this node's; the gate's; the plane's.
-    pub async fn amend_goal(&self, goal_id: &str, input: &GoalInput) -> Result<String, Error> {
+    pub async fn amend_goal(
+        &self,
+        goal_id: &str,
+        input: &GoalInput,
+    ) -> Result<crate::federation::edition2::second_signer_voice::VoiceOutcome, Error> {
         let goal = self.own_goal(goal_id).await?;
         let head_type = if goal.attestation_id == goal.goal_id {
             attestation_type::SCORES
@@ -765,7 +691,10 @@ impl crate::Engine {
     /// # Errors
     ///
     /// The goal not held or not this node's; the plane's.
-    pub async fn retire_goal(&self, goal_id: &str) -> Result<String, Error> {
+    pub async fn retire_goal(
+        &self,
+        goal_id: &str,
+    ) -> Result<crate::federation::edition2::second_signer_voice::VoiceOutcome, Error> {
         self.own_goal(goal_id).await?;
         self.emit_attestation_self(plan_goal_retraction_row(
             attestation_type::WITHDRAWS,
@@ -781,56 +710,16 @@ impl crate::Engine {
     /// # Errors
     ///
     /// The goal not held or not this node's; the plane's.
-    pub async fn recant_goal(&self, goal_id: &str) -> Result<String, Error> {
+    pub async fn recant_goal(
+        &self,
+        goal_id: &str,
+    ) -> Result<crate::federation::edition2::second_signer_voice::VoiceOutcome, Error> {
         self.own_goal(goal_id).await?;
         self.emit_attestation_self(plan_goal_retraction_row(
             attestation_type::RECANTS,
             goal_id,
         )?)
         .await
-    }
-
-    /// v60.0.0 — **move every pre-V204 goal off the table** (the ledger
-    /// rehome precedent). A legacy goal carries no `attestation_id`, so the
-    /// projection rebuild is red while one remains. This node's own goal is
-    /// re-signed as a row (and withdrawn again when it was retired) and its
-    /// legacy row removed; any other declarer's is removed: persist cannot
-    /// sign for another key, and the typed row never carried that key's
-    /// signature. A legacy goal the gate would refuse is removed too. A no-op
-    /// when none remain.
-    ///
-    /// # Errors
-    ///
-    /// A table read or delete; a refused emit (the legacy row stays).
-    pub async fn rehome_legacy_goals(&self) -> Result<GoalRehome, Error> {
-        let dir = self.federation_directory();
-        let legacy = dir.legacy_goals().await?;
-        let mut out = GoalRehome::default();
-        if legacy.is_empty() {
-            return Ok(out);
-        }
-        let me = self
-            .local_derived_key_id()
-            .await
-            .map_err(|e| Error::Backend(format!("goal signer: {e}")))?;
-        for g in legacy {
-            match g.rehome_input().filter(|_| g.declared_by_key_id == me) {
-                Some(input) => {
-                    let id = self.emit_attestation_self(plan_goal_row(&input)?).await?;
-                    if g.retired {
-                        self.emit_attestation_self(plan_goal_retraction_row(
-                            attestation_type::WITHDRAWS,
-                            &id,
-                        )?)
-                        .await?;
-                    }
-                    out.rehomed += 1;
-                }
-                None => out.dropped += 1,
-            }
-            dir.delete_legacy_goal(&g.goal_id).await?;
-        }
-        Ok(out)
     }
 }
 
@@ -996,6 +885,19 @@ mod tests {
         assert_eq!(v["references_attestation_id"], "head-1");
         assert_eq!(v["references_attestation_type"], "scores");
         assert_eq!(v["dimension"], "goal:cohort:v1");
+        // E5-fix3 — a composer states the common members only: the goal's own
+        // members ride `body`, none at the top, and the shared reader parses it.
+        for member in [GOAL_TEXT_MEMBER, META_ALIGNMENT_MEMBER, COHORT_ID_MEMBER] {
+            assert!(v.get(member).is_none(), "{member} at the top of a composer");
+            assert!(v["body"].get(member).is_some(), "{member} in the body");
+        }
+        assert_eq!(
+            parse_goal_body("goal:cohort:v1", &v)
+                .unwrap()
+                .scope
+                .cohort_id(),
+            Some("stewards")
+        );
         for verb in ["withdraws", "recants"] {
             let r = plan_goal_retraction_row(verb, "g-1").unwrap();
             assert_eq!(r.attestation_type, verb);
@@ -1042,64 +944,6 @@ mod tests {
             decode_goal_input("not json").unwrap_err(),
             Error::InvalidArgument(_)
         ));
-    }
-
-    /// I1176 (unit) — a legacy goal rehomes iff the gate would admit its
-    /// body.
-    #[test]
-    fn i1176_a_legacy_goal_rehomes_iff_its_body_is_admissible() {
-        let g = LegacyGoal {
-            goal_id: "l-1".into(),
-            declared_by_key_id: "k".into(),
-            goal_text: "t".into(),
-            scale: "cohort".into(),
-            cohort_id: Some("c".into()),
-            meta_dimension: "justice".into(),
-            meta_rationale: "r".into(),
-            meta_deliberation: Some(
-                serde_json::json!({"artifact_type": "pdma", "artifact_id": "p"}),
-            ),
-            retired: true,
-        };
-        let i = g.rehome_input().expect("admissible");
-        assert_eq!(i.scale, "cohort");
-        assert_eq!(
-            i.meta_goal_alignment
-                .deliberation_ref
-                .unwrap()
-                .artifact_type,
-            "pdma"
-        );
-        for bad in [
-            LegacyGoal {
-                meta_rationale: String::new(),
-                ..g.clone()
-            },
-            LegacyGoal {
-                meta_dimension: "greed".into(),
-                ..g.clone()
-            },
-            LegacyGoal {
-                meta_deliberation: Some(serde_json::json!(3)),
-                ..g.clone()
-            },
-            LegacyGoal {
-                cohort_id: None,
-                ..g.clone()
-            },
-        ] {
-            assert!(bad.rehome_input().is_none(), "{bad:?}");
-        }
-        let none = LegacyGoal {
-            meta_deliberation: Some(serde_json::Value::Null),
-            ..g
-        };
-        assert!(none
-            .rehome_input()
-            .unwrap()
-            .meta_goal_alignment
-            .deliberation_ref
-            .is_none());
     }
 
     #[test]

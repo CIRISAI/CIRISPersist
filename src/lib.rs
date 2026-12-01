@@ -31,7 +31,11 @@
 // memory backend that used to call them in every build is retired. Dead code
 // there is the shape of the build, not a defect; every build WITH a backend
 // still denies it.
-#![cfg_attr(not(any(feature = "postgres", feature = "sqlite")), allow(dead_code))]
+// v62.0.0: the old model's deletion left helpers nothing reaches. They are
+// removed in v62.1; an automated removal deleted live code and was rolled back.
+// This allows dead code and unused imports only (an import is used under one
+// feature set and not another until the helpers go): every other lint is enforced.
+#![allow(dead_code, unused_imports)]
 
 //! ciris-persist — unified Rust persistence for the CIRIS federation.
 //!
@@ -50,6 +54,8 @@
 //! `FSD/PLATFORM_ARCHITECTURE.md` for the layered shape this module
 //! tree implements.
 
+/// v62.0.0 — the statement door and the reads on `ciris-kernel`.
+pub mod ask;
 #[cfg(feature = "cirisaudit")]
 pub mod audit;
 // v4.0 (FSD V4.0 §7, Commit C) — generic substrate caching primitive.
@@ -57,6 +63,10 @@ pub mod audit;
 // invalidation (CIRISPersist#160 comment 2). Additive; wiring into the
 // aggregate read primitives is Commit G.
 pub mod cache;
+// v62.0.0 (CE-fix1) — the trust-root ceremony's OFFLINE builders: pure
+// drafts, assembly and self-checks for every statement the ceremony signs
+// (no engine, no store, no clock, no test-anchor).
+pub mod ceremony;
 #[cfg(feature = "cirisnode")]
 pub mod cirisnode;
 // v4.0 (FSD §3) — CEG topic-namespace read surface. The v3.x `read`
@@ -88,12 +98,18 @@ pub mod federation;
 pub mod feedback_mappings;
 pub mod ffi;
 pub mod fountain;
+// v62.0.0 (slice A) — the host seams: clock, executor, lifecycle.
 #[cfg(feature = "cirisgraph")]
 pub mod graph;
+pub mod host;
 #[cfg(feature = "cirisincident")]
 pub mod incident;
 pub mod ingest;
+// v62.0.0 (slice D, P2) — the persister's redb journal and the queue are
+// the lens server's file-backed ingest path, never the Engine's: `queue`.
+#[cfg(feature = "queue")]
 pub mod journal;
+/// v62.0.0 — the kernel adapter: persist's decisions answer through `ciris-kernel`.
 pub mod ledgers;
 #[cfg(feature = "cirislens_legacy_migration")]
 pub mod legacy_migration;
@@ -108,6 +124,9 @@ pub mod occurrence;
 pub mod outbound;
 pub mod pipeline;
 pub mod prelude;
+/// v62.0.0 — presentation: a stored row as the views `ciris-kernel` 0.5.0 reads.
+pub mod present;
+#[cfg(feature = "queue")]
 pub mod queue;
 pub mod read;
 #[cfg(feature = "registry_key_escrows")]
@@ -206,7 +225,9 @@ mod build_version_tests {
 pub use engine::AuditDispatch;
 #[cfg(all(feature = "cirisnode", any(feature = "postgres", feature = "sqlite")))]
 pub use engine::NodeCoreDispatch;
-pub use engine::{BackendDispatch, Engine, EngineError};
+pub use engine::{
+    BackendDispatch, Engine, EngineError, RootAcceptance, RootStanding, RootedThrough,
+};
 // v11.9.0 (CIRISPersist#337) — CC 0.7 wire-vocabulary range-steward surface
 // at the crate root so consumers `use ciris_persist::{TRACE_BATCH_KIND,
 // WIRE_VOCABULARY_HASH}` alongside `Engine`. CIRISServer/lens-core repins its
@@ -239,13 +260,16 @@ pub use federation::FederationDirectorySqlite;
 #[cfg(feature = "_pyffi")]
 pub use ffi::pyo3::{current_runtime_handle, current_rust_engine};
 pub use ingest::{BatchSummary, IngestError, IngestPipeline};
+#[cfg(feature = "queue")]
 pub use journal::{Journal, JournalError};
 #[cfg(feature = "sqlite")]
 pub use outbound::EdgeOutboundQueueSqlite;
-pub use queue::{
-    shutdown_signal, spawn_persister, IngestHandle, PersisterHandle, QueueError,
-    DEFAULT_QUEUE_DEPTH,
-};
+// v62.0.0 (P9) — `shutdown_signal` is gone from the node: the host delivers
+// `host::LifecycleEvent::Shutdown`; the native signal adapter is
+// `ffi::native_host::{os_shutdown_signal, deliver_os_signals}`.
+pub use host::{Lifecycle, LifecycleEvent};
+#[cfg(feature = "queue")]
+pub use queue::{spawn_persister, IngestHandle, PersisterHandle, QueueError, DEFAULT_QUEUE_DEPTH};
 // v2.7.0 (CIRISPersist#107) — retention primitive types. The three
 // Engine methods (`storage_summary`, `delete_traces_older_than`,
 // `archive_audit_range`) consume these; re-export at the crate root

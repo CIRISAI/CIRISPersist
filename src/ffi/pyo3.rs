@@ -29,8 +29,7 @@
 use std::sync::Arc;
 
 use ciris_keyring::{
-    get_platform_signer, is_hardware_available, HardwareSigner, KeyringScope, PqcSigner,
-    StorageDescriptor,
+    get_platform_signer, is_hardware_available, HardwareSigner, KeyringScope, StorageDescriptor,
 };
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
@@ -60,33 +59,54 @@ use crate::verify::PythonJsonDumpsCanonicalizer;
 const POSTGRES_ONLY_MSG: &str = "this build has no postgres backend — build \
 ciris-persist with feature `pyo3` (not `pyo3-sqlite`) for postgres";
 
-/// v31.0.0 (CIRISPersist#648) — the wheel's half of
-/// [`classify_genesis_seed`](crate::engine::classify_genesis_seed): an ABSENT
-/// or UNREADABLE constitutional seed leaves a pre-genesis node that boots and
-/// refuses every root-requiring gate; a DIVERGENT one still refuses to boot.
-///
-/// Shaped as an `.or_else` over the seeder's own `Result` so the wheel and
-/// `Engine::with_signer` share one rule. Two boot paths that disagree about
-/// which faults are survivable is precisely the drift #392 collapsed
-/// `seed_family_and_canonical` to prevent.
+/// v62.0.0 (JSON-cut slice D, with C2's boot; GB-fix1) — the wheel's open
+/// reports the genesis posture after [`import_baked_genesis_at_open`]: the
+/// bundle(s) in force (`genesis_held`), or, when no bundle Verify reads Valid
+/// is held (or the held bundles cannot be read), the `pre_genesis` banner.
+/// Never fatal.
+/// v62.0.0 (GB-fix1) — the wheel's open imports the baked genesis on a store
+/// that holds no bundle: the Engine's open leg, the ONE function
+/// (`edition2::genesis::import_baked_genesis_at_boot`). Importing is not
+/// accepting: nothing is rooted until the node accepts the root.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-fn pre_genesis_or_refuse(
-    fault: crate::federation::genesis::GenesisFault,
-) -> Result<(), crate::federation::genesis::GenesisFault> {
-    if fault.refuses_boot() {
-        return Err(fault);
+async fn import_baked_genesis_at_open<F>(dir: &F)
+where
+    F: crate::federation::FederationDirectory + ?Sized,
+{
+    let _ = crate::federation::edition2::genesis::import_baked_genesis_at_boot(dir).await;
+}
+
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn report_genesis_at_boot<F>(dir: &F)
+where
+    F: crate::federation::FederationDirectory + ?Sized,
+{
+    match crate::federation::edition2::genesis::genesis_in_force(dir).await {
+        // v62.0.0 (GB-fix1) — what is in force (the baked genesis on a fresh
+        // store): held, not accepted.
+        Ok(state) if state.is_held() => tracing::info!(
+            posture = "genesis_held",
+            bundles = ?state
+                .tips()
+                .iter()
+                .map(|t| hex::encode(t.object_id))
+                .collect::<Vec<_>>(),
+            "GENESIS HELD: the bundle(s) in force; the node is rooted only once it accepts the \
+             root"
+        ),
+        Ok(_) => tracing::warn!(
+            posture = "pre_genesis",
+            "PRE-GENESIS BOOT: this node holds no ceg-genesis-bundle/2. It roots nothing until \
+             a bundle arrives at the import door under its anchor; every operation that \
+             resolves authority to the accord root is refused until then."
+        ),
+        Err(e) => tracing::warn!(
+            posture = "pre_genesis",
+            error = %e,
+            "PRE-GENESIS BOOT: the held genesis bundles could not be read; this node treats \
+             itself as holding no root."
+        ),
     }
-    tracing::warn!(
-        posture = "pre_genesis",
-        leg = fault.leg().as_str(),
-        fault = fault.as_str(),
-        detail = fault.detail(),
-        "PRE-GENESIS BOOT: this node holds no constitutional trust root. It can host a \
-         genesis ceremony; until one completes, every operation that resolves authority to \
-         the accord root is REFUSED (federation_no_constitutional_root_yet). Node mode only \
-         — do not run an agent against this node."
-    );
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -201,10 +221,18 @@ mod persist_errors {
         PoolExhausted,
         pyo3::exceptions::PyRuntimeError
     );
+    // v62.0.0 (CC 2.7) — a federation refusal that says WAIT: a row this one
+    // depends on is not held here yet, nothing was stored, and the same row
+    // re-offered after it lands can be admitted
+    // (`federation::Error::is_wait`). A `ValueError` subclass: every wait
+    // arm raised `ValueError` before, so `except ValueError` still catches
+    // it; the message still leads with the kind token. The instance carries
+    // `kind` (the token) and `retryable = True`.
+    pyo3::create_exception!(ciris_persist, Waiting, pyo3::exceptions::PyValueError);
 }
 pub use persist_errors::{
     Conflict, EngineClosed, EngineConfigMismatch, EngineUsedAcrossFork, NodeIdentityRequired,
-    NotFound, Permanent, PersistError, PoolExhausted, Transient,
+    NotFound, Permanent, PersistError, PoolExhausted, Transient, Waiting,
 };
 
 /// v60.0.0 (CIRISPersist#988 item 1) — call `$call` on the engine's
@@ -446,7 +474,7 @@ type SubscriptionRegistry = Arc<std::sync::Mutex<SubscriptionState>>;
 /// `Arc<Runtime>`, and the last one to die ran tokio's blocking
 /// shutdown right there — usually inside CPython's `Py_DECREF` during
 /// a `gc.collect()`, with the GIL held, taking the whole interpreter
-/// down with it. See [`crate::engine::teardown`] for the full
+/// down with it. See [`crate::ffi::teardown`] for the full
 /// mechanism.
 ///
 /// Behaviour: `Deref<Target = Runtime>` so every existing
@@ -506,7 +534,7 @@ impl SharedRuntime {
             return;
         };
         match Arc::try_unwrap(arc) {
-            Ok(rt) => crate::engine::teardown::retire_runtime(rt, keepalive),
+            Ok(rt) => crate::ffi::teardown::retire_runtime(rt, keepalive),
             Err(_still_shared) => drop(keepalive),
         }
     }
@@ -589,7 +617,7 @@ fn teardown_timeout(seconds: f64) -> std::time::Duration {
 /// FIRST: the runtime must finish winding down before `backend` frees
 /// the connection handle its in-flight `spawn_blocking` tasks are
 /// still using. Reversing these two reinstates the "Bus error"
-/// teardown crash. See [`crate::engine::teardown`].
+/// teardown crash. See [`crate::ffi::teardown`].
 struct EngineCell {
     runtime: SharedRuntime,
     backend: BackendDispatch,
@@ -790,8 +818,8 @@ pub struct PyEngine {
     /// v0.4.2 (CIRISPersist#17) — Local-process signing identity. One
     /// struct now holds the Ed25519 + optional ML-DSA-65 identities
     /// that the pre-v0.4.2 PyEngine carried as four separate fields.
-    /// The PyO3 surface methods (`local_sign`, `local_pqc_sign`,
-    /// accessors) are now thin wrappers over
+    /// The PyO3 surface methods (`sign_composite`, `audit_seal_entry`,
+    /// accessors) are thin wrappers over
     /// [`crate::signing::LocalSigner`] — CIRISPersist#7
     /// single-source-of-truth pattern repeated for signing.
     ///
@@ -800,9 +828,9 @@ pub struct PyEngine {
     /// that case.
     ///
     /// Lens process never sees the seed bytes after construction;
-    /// signing happens via `local_sign(message)` /
-    /// `local_pqc_sign(message)` returning raw signature bytes,
-    /// matching the FFI-boundary discipline of `Engine.sign()`.
+    /// signing happens via `sign_composite(domain, message)` returning ONE
+    /// composite signature (v62.0.0, F0-cp8: the lone-half verbs
+    /// `sign`, `local_sign` and `local_pqc_sign` are removed).
     ///
     /// Held as `Arc` so the auto-fire tokio task in `put_public_key`
     /// / `put_attestation` / `put_revocation` can clone and own its
@@ -1130,6 +1158,18 @@ impl PyEngine {
         }
     }
 
+    /// v62.0.0 (JSON-cut slice D) — this handle's backend as the object-safe
+    /// directory, for the edition-2 doors that take any
+    /// `F: FederationDirectory + ?Sized` (one code path for both backends).
+    fn federation_directory_arc(&self) -> Arc<dyn crate::federation::FederationDirectory> {
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => b.clone(),
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => b.clone(),
+        }
+    }
+
     /// v2.0.1 (CIRISPersist#95) — Rust-level accessor for the
     /// outbound-queue substrate. Returns the public
     /// [`BackendDispatch`](crate::engine::BackendDispatch) the
@@ -1375,62 +1415,6 @@ impl PyEngine {
         Ok(local)
     }
 
-    /// #846 (§5 / I23) — this node's DERIVED federation key id, for the
-    /// bindings that must record an author on a row. The same derivation
-    /// `Engine::local_derived_key_id` runs; `ValueError` on a non-Ed25519
-    /// composed signer (#275).
-    ///
-    /// #848 (§14) — **the emission every Python write door performs after
-    /// a cascade that minted or granted anew** (CIRISPersist#850 review: the
-    /// specialized doors `put_blob_encrypted_community` /
-    /// `put_blob_encrypted_self_family` emitted nothing). The rows (one per
-    /// recipient, v55.0.0 #989) are signed by the LocalSigner (the hybrid signer this engine has) and stored
-    /// through the attestation plane so it replicates; an engine that cannot
-    /// sign it says so rather than leaving members with bytes and no key.
-    /// `async` — the caller blocks inside `py.detach` (CIRISPersist#580).
-    async fn emit_key_grant_axis_async(
-        &self,
-        axis: &crate::federation::key_grant::KeyGrantAxis,
-    ) -> PyResult<()> {
-        let local = self.local_signer.clone().ok_or_else(|| {
-            blob_err_to_py(crate::federation::BlobError::AttestationEmissionFailed(
-                "the key_grant rows for this write cannot be emitted: this engine has no \
-                 LocalSigner to hybrid-sign them (BLOB_REPLICATION.md §14); the bytes are \
-                 stored and the key cannot follow them"
-                    .into(),
-            ))
-        })?;
-        // Review round ten — the doors that call this now preflight, so a bad
-        // signer cannot reach here; asking anyway costs nothing and keeps the
-        // helper honest on its own, which is what the coverage gate checks.
-        // Already async, so the node key is awaited rather than detached.
-        let node_key_id = self.local_derived_key_id_async().await?;
-        crate::federation::blobs::check_announcing_signer(&local, &node_key_id)
-            .map_err(blob_err_to_py)?;
-        match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(pg) => {
-                crate::federation::key_grant::emit_key_grant_axis_with_local_signer(
-                    pg.as_ref(),
-                    &local,
-                    axis,
-                )
-                .await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(sq) => {
-                crate::federation::key_grant::emit_key_grant_axis_with_local_signer(
-                    sq.as_ref(),
-                    &local,
-                    axis,
-                )
-                .await
-            }
-        }
-        .map(|_| ())
-        .map_err(federation_err_to_py)
-    }
-
     /// Async on purpose: the blocking wait belongs to the CALLER, inside its
     /// `py.detach` span, where the #580 gate can see the GIL is released. A
     /// helper that blocked here would be correct at every call site today and
@@ -1445,9 +1429,18 @@ impl PyEngine {
         if let Some(cached) = self.derived_key_id_memo.get() {
             return Ok(cached.clone());
         }
-        let derived = crate::signing::federation_key_id_of(&*self.signer)
-            .await
-            .map_err(|e| PyValueError::new_err(format!("local derived key id: {e}")))?;
+        // v62.0.0 (JSON-cut slice B) — with a composite LocalSigner the
+        // node's id is its identity-ref, as `Engine::local_derived_key_id`.
+        let derived = match self
+            .local_signer
+            .as_ref()
+            .filter(|l| l.pqc_signer().is_some())
+        {
+            Some(local) => local.federation_id().await,
+            None => crate::signing::federation_key_id_of(&*self.signer)
+                .await
+                .map_err(|e| PyValueError::new_err(format!("local derived key id: {e}")))?,
+        };
         // A racing caller may have filled it; either value is the same bytes.
         Ok(self
             .derived_key_id_memo
@@ -1459,12 +1452,15 @@ impl PyEngine {
     /// of this `PyEngine` carrying the process-singleton's disk-pressure
     /// monitor, for the doors that run the WILL decision. The same shape
     /// `EngineCell::engine_view` builds; no second pool, runtime or signer.
-    fn hold_engine_view(&self) -> crate::Engine {
-        let mut engine = crate::Engine::from_shared_with_local(
+    ///
+    /// # Errors
+    /// `node_key_conflict` (`RuntimeError`, [`shared_view`]).
+    fn hold_engine_view(&self) -> PyResult<crate::Engine> {
+        let mut engine = shared_view(
             self.engine_dispatch(),
             self.signer.clone(),
             self.local_signer.clone(),
-        );
+        )?;
         let monitor = engine_slot().as_ref().and_then(|cell| {
             cell.disk_pressure
                 .lock()
@@ -1476,30 +1472,7 @@ impl PyEngine {
                 .with_disk_pressure_config_shared(monitor.config())
                 .with_disk_pressure_state_shared(monitor.subscribe());
         }
-        engine
-    }
-
-    /// v6.8.0 (CIRISPersist#149) / #846 — the accept decision for a COMMONS
-    /// write from Python, through the one WILL door
-    /// ([`Engine::would_hold`](crate::Engine::would_hold)): everyone is
-    /// party to the commons, so this is the #149 pressure rule — a proxy
-    /// write is refused at the stop tier, local + family never. Reads the
-    /// cached snapshot; no statvfs per write.
-    ///
-    /// Async on purpose — see [`Self::local_derived_key_id_async`]: the
-    /// caller blocks on it inside its own `py.detach` span.
-    async fn would_hold_commons_async(&self, attesting_key_id: &str) -> PyResult<()> {
-        let engine = self.hold_engine_view();
-        let provenance = crate::federation::BlobProvenance {
-            author_key_id: attesting_key_id.to_owned(),
-            cohort_scope: crate::federation::types::cohort_scope::FEDERATION.to_owned(),
-            community_key_id: None,
-            epoch: None,
-            tier: crate::federation::types::cohort_scope::CryptoTier::Plaintext,
-            // #876 — a plaintext commons probe mints no epoch.
-            minter_key_id: None,
-        };
-        engine.would_hold(&provenance).await.map_err(blob_err_to_py)
+        Ok(engine)
     }
 
     /// v4.0 (FSD §11) — map this PyEngine's backend dispatch to the
@@ -1623,10 +1596,11 @@ mod half_identity_620 {
 
     /// The grep-level acceptance criterion from #620, enforced.
     ///
-    /// The sync verbs `local_sign` / `local_pqc_sign` silently seal NOTHING once
-    /// the classical key is sealed. persist's own tree must not reach for them;
-    /// `local_sign_hybrid` is the one verb, and it keeps the classical/PQC
-    /// binding rule to a single implementation.
+    /// The sync verbs `local_sign` / `local_pqc_sign` silently sealed NOTHING once
+    /// the classical key was sealed (v62.0.0, F0-cp8: both are removed from the
+    /// host surface; this keeps persist's own tree off their names);
+    /// persist signs a row with its own composite producers (v62.0.0: the
+    /// bound-hybrid `local_sign_hybrid` verb is removed with the earlier form).
     #[test]
     fn no_sync_signing_verb_is_called_from_persists_own_tree() {
         let mut offenders = Vec::new();
@@ -1654,7 +1628,7 @@ mod half_identity_620 {
         assert!(
             offenders.is_empty(),
             "persist calls a SYNC signing verb, which seals nothing once the classical key is \
-             sealed (CIRISPersist#620): {offenders:?}. Use local_sign_hybrid."
+             sealed (CIRISPersist#620): {offenders:?}. Sign through persist's composite producers."
         );
     }
 
@@ -1698,14 +1672,14 @@ impl PyEngine {
     /// from `steward_key_id` / `steward_key_path` in v1.4.0; the old
     /// kwargs are fully removed — this is a clean breaking change)
     /// configure a SECOND identity for federation-directory signing
-    /// (`engine.local_sign()`, `engine.local_public_key_b64()`).
+    /// (`engine.sign_composite()`, `engine.local_public_key_b64()`).
     /// This identity is Ed25519 (matching the federation_keys schema),
     /// distinct from `signing_key_id` (which is the scrub-envelope
     /// identity, typically P-256 via ciris-keyring). The local-process
     /// keypair is generated externally (e.g., by CIRIS bridge); the
     /// 32-byte raw Ed25519 seed is stored in `local_key_path`. The
     /// host process never touches the seed bytes after construction —
-    /// signing happens via `local_sign(message)`.
+    /// signing happens via `sign_composite(domain, message)`.
     ///
     /// "Local" here means the per-process signing identity, which is
     /// role-orthogonal — every CIRIS agent (`client`, `proxy`, or
@@ -1723,7 +1697,6 @@ impl PyEngine {
                         local_pqc_key_id=None, local_pqc_key_path=None,
                         identity_dir=None, keystore_alias=None,
                         create_identity_if_missing=false,
-                        pqc_sweep_on_init=true,
                         replication_sweeper_enabled=true,
                         cache_mode=None, max_cache_bytes=None,
                         cache_ttl_seconds=None, disk_pressure=None))]
@@ -1742,7 +1715,6 @@ impl PyEngine {
         identity_dir: Option<String>,
         keystore_alias: Option<String>,
         create_identity_if_missing: bool,
-        pqc_sweep_on_init: bool,
         replication_sweeper_enabled: bool,
         // v6.8.0 (CIRISPersist#148) — operator cache-size knob. Mode
         // label ("proxy"|"cache"|"server") + human-readable byte cap
@@ -1809,54 +1781,25 @@ impl PyEngine {
         // Anything else → ValueError. Other arms compile to the right
         // arm of [`BackendDispatch`]; method bodies still hard-code
         // the Postgres path (follow-up agent ports them).
-        //
-        // `pg_backend_for_sweep` captures the Arc<PostgresBackend> for
-        // the v0.3.2 cold-path PQC sweep that fires further down — that
-        // primitive is Postgres-only today; on the SQLite arm we
-        // simply skip the sweep (it's a Postgres-table migration
-        // artifact that doesn't exist on the SQLite schema).
-        #[cfg(feature = "postgres")]
-        #[allow(unused_variables)] // borrowed only when local_signer + sweep are wired
-        let pg_backend_for_sweep: Option<Arc<PostgresBackend>>;
         let backend: BackendDispatch =
             if dsn.starts_with("postgresql://") || dsn.starts_with("postgres://") {
                 #[cfg(feature = "postgres")]
                 {
                     let pg = py.detach(|| {
                         runtime.block_on(async {
-                        let pg = PostgresBackend::connect(dsn)
-                            .await
-                            .map_err(|e| PyRuntimeError::new_err(format!("connect: {e}")))?;
-                        pg.run_migrations()
-                            .await
-                            .map_err(|e| PyRuntimeError::new_err(format!("migrations: {e}")))?;
-                        // v12.0.2 (CIRISPersist#347) — first-boot-seed the
-                        // HUMANITY_ACCORD holder rooting-anchor rows, then
-                        // fail-secure verify.
-                        if let Err(e) = pg
-                            .seed_genesis_accord_holders(
-                                &crate::federation::genesis::effective_accord_holder_records(),
-                            )
-                            .await
-                        {
-                            tracing::warn!(error = %e, "genesis: accord-holder seed write failed");
-                        }
-                        // v13.4.1 (CIRISPersist#392) — run the SAME shared seed
-                        // routine `Engine::with_signer` does (verify anchor →
-                        // family #386 → canonical #390). Previously this pyo3 ctor
-                        // stopped at the holder seed, so wheel consumers got no
-                        // family + no canonical row — the seed paths had drifted.
-                        // v31.0.0 (CIRISPersist#648) — and the SAME survivability
-                        // classification, so the wheel and the Rust ctor cannot
-                        // disagree about which faults a node may boot through.
-                        crate::federation::genesis::seed_family_and_canonical(&pg)
-                            .await
-                            .or_else(pre_genesis_or_refuse)
-                            .map_err(|e| PyRuntimeError::new_err(format!("genesis seed: {e}")))?;
-                        Ok::<_, PyErr>(Arc::new(pg))
-                    })
+                            let pg = PostgresBackend::connect(dsn)
+                                .await
+                                .map_err(|e| PyRuntimeError::new_err(format!("connect: {e}")))?;
+                            pg.run_migrations()
+                                .await
+                                .map_err(|e| PyRuntimeError::new_err(format!("migrations: {e}")))?;
+                            // v62.0.0 (JSON-cut slice D, with C2's boot) — boot
+                            // pre-genesis: no bundle/1 seed; report the posture.
+                            import_baked_genesis_at_open(&pg).await;
+                            report_genesis_at_boot(&pg).await;
+                            Ok::<_, PyErr>(Arc::new(pg))
+                        })
                     })?;
-                    pg_backend_for_sweep = Some(pg.clone());
                     BackendDispatch::Postgres(pg)
                 }
                 // v11.8.0 (CIRISPersist#328) — sqlite-only build: no postgres
@@ -1886,53 +1829,33 @@ impl PyEngine {
                         || dsn == "sqlite://:memory:";
                     let sq = py.detach(|| {
                         runtime.block_on(async {
-                        let sq = if in_memory {
-                            SqliteBackend::open_in_memory()
+                            let sq = if in_memory {
+                                SqliteBackend::open_in_memory().await.map_err(|e| {
+                                    PyRuntimeError::new_err(format!("sqlite open: {e}"))
+                                })?
+                            } else {
+                                // Strip the `sqlite:///` (3-slash) or
+                                // `sqlite://` (2-slash) prefix to recover
+                                // the on-disk path. rusqlite::open takes a
+                                // path verbatim.
+                                let path = dsn
+                                    .strip_prefix("sqlite:///")
+                                    .or_else(|| dsn.strip_prefix("sqlite://"))
+                                    .unwrap_or(dsn);
+                                SqliteBackend::open(path).await.map_err(|e| {
+                                    PyRuntimeError::new_err(format!("sqlite open: {e}"))
+                                })?
+                            };
+                            sq.run_migrations()
                                 .await
-                                .map_err(|e| PyRuntimeError::new_err(format!("sqlite open: {e}")))?
-                        } else {
-                            // Strip the `sqlite:///` (3-slash) or
-                            // `sqlite://` (2-slash) prefix to recover
-                            // the on-disk path. rusqlite::open takes a
-                            // path verbatim.
-                            let path = dsn
-                                .strip_prefix("sqlite:///")
-                                .or_else(|| dsn.strip_prefix("sqlite://"))
-                                .unwrap_or(dsn);
-                            SqliteBackend::open(path)
-                                .await
-                                .map_err(|e| PyRuntimeError::new_err(format!("sqlite open: {e}")))?
-                        };
-                        sq.run_migrations()
-                            .await
-                            .map_err(|e| PyRuntimeError::new_err(format!("migrations: {e}")))?;
-                        // v12.0.2 (CIRISPersist#347) — first-boot-seed the
-                        // HUMANITY_ACCORD holder rooting-anchor rows, then
-                        // fail-secure verify.
-                        if let Err(e) = sq
-                            .seed_genesis_accord_holders(
-                                &crate::federation::genesis::effective_accord_holder_records(),
-                            )
-                            .await
-                        {
-                            tracing::warn!(error = %e, "genesis: accord-holder seed write failed");
-                        }
-                        // v13.4.1 (CIRISPersist#392) — same shared seed routine as
-                        // Engine::with_signer (verify anchor → family #386 →
-                        // canonical #390); this pyo3 ctor previously stopped at the
-                        // holder seed, so wheel consumers got no family + canonical.
-                        // v31.0.0 (CIRISPersist#648) — same survivability rule too.
-                        crate::federation::genesis::seed_family_and_canonical(&sq)
-                            .await
-                            .or_else(pre_genesis_or_refuse)
-                            .map_err(|e| PyRuntimeError::new_err(format!("genesis seed: {e}")))?;
-                        Ok::<_, PyErr>(Arc::new(sq))
-                    })
+                                .map_err(|e| PyRuntimeError::new_err(format!("migrations: {e}")))?;
+                            // v62.0.0 (JSON-cut slice D, with C2's boot) — boot
+                            // pre-genesis: no bundle/1 seed; report the posture.
+                            import_baked_genesis_at_open(&sq).await;
+                            report_genesis_at_boot(&sq).await;
+                            Ok::<_, PyErr>(Arc::new(sq))
+                        })
                     })?;
-                    #[cfg(feature = "postgres")]
-                    {
-                        pg_backend_for_sweep = None;
-                    }
                     BackendDispatch::Sqlite(sq)
                 }
                 #[cfg(not(feature = "sqlite"))]
@@ -2371,138 +2294,10 @@ impl PyEngine {
             }
         }
 
-        // CIRISPersist#848 §14 (V146) — the boot leg of the KeyGrant
-        // emission ledger: emit every set this node owes and never carried
-        // (a crash between a cascade and its emission). Best effort — a node
-        // that cannot emit right now must still boot; the write doors retry.
-        if let Some(local) = local_signer.as_ref() {
-            let local = local.clone();
-            let sweep: Result<usize, crate::federation::Error> = py.detach(|| {
-                runtime.block_on(async {
-                    let me = crate::signing::federation_key_id_of(&*signer)
-                        .await
-                        .map_err(|e| crate::federation::Error::Backend(format!("node key: {e}")))?;
-                    // v50.0.0 (CIRISPersist#916) — first re-wrap this node's
-                    // own epochs to every member device whose binding or keys
-                    // arrived since the last pass; the grants dirty their
-                    // epochs and the loop below emits them. Logged, not fatal.
-                    let now = chrono::Utc::now();
-                    let rewrapped = match &backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => {
-                            crate::federation::at_rest_cascade::orchestrate::rewrap_own_epochs_to_member_devices(
-                                pg.as_ref(), &me, None, now,
-                            )
-                            .await
-                        }
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => {
-                            crate::federation::at_rest_cascade::orchestrate::rewrap_own_epochs_to_member_devices(
-                                sq.as_ref(), &me, None, now,
-                            )
-                            .await
-                        }
-                    };
-                    if let Err(e) = rewrapped {
-                        tracing::warn!(error = %e, "member-device re-wrap sweep failed at init (#916)");
-                    }
-                    // v55.0.0 (#989) — rows, per axis; one failing axis is
-                    // logged and left dirty, the rest still go out.
-                    match &backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => {
-                            crate::federation::key_grant::emit_dirty_with_local_signer(
-                                pg.as_ref(),
-                                &local,
-                            )
-                            .await
-                        }
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => {
-                            crate::federation::key_grant::emit_dirty_with_local_signer(
-                                sq.as_ref(),
-                                &local,
-                            )
-                            .await
-                        }
-                    }
-                })
-            });
-            match sweep {
-                Ok(0) => {}
-                Ok(n) => {
-                    tracing::info!(
-                        rows = n,
-                        "pending key-grant rows emitted at init (#848 §14, #989)"
-                    )
-                }
-                Err(e) => tracing::warn!(
-                    error = %e,
-                    "pending key-grant rows could not be emitted at init; the write doors retry (#848 §14)"
-                ),
-            }
-        }
+        // v62: the boot emission of pending key-grant rows (`emit_dirty_with_local_signer`,
+        // `rewrap_own_epochs_to_member_devices`) is deleted: devices mint and sign key grants.
 
-        // v61 (CC 2.6.2, CIRISPersist#1122) — the open legs every Rust
-        // constructor runs (`Engine::settle_at_open`): the instant-form pass
-        // and the agent-route sweep. Every host opens persist here, through
-        // the shared constructor, which runs no boot legs; without this the
-        // V211 DDL ran in the field and the pass never did. Logged, never
-        // fatal. The counts are also `settle_instant_forms_json()`.
-        {
-            let open_engine = crate::Engine::from_shared_with_local(
-                match &backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        crate::engine::BackendDispatch::Postgres(pg.clone())
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        crate::engine::BackendDispatch::Sqlite(sq.clone())
-                    }
-                },
-                signer.clone(),
-                local_signer.clone(),
-            );
-            py.detach(|| runtime.block_on(open_engine.settle_at_open()));
-        }
-
-        // v0.3.2 (CIRISPersist#11) — Auto-sweep on init when a local
-        // PQC key is configured. Drains hybrid-pending rows authored
-        // before the per-write cold-path was wired (or rows where the
-        // per-write spawn failed transiently). Spawned as a background
-        // task on the runtime so Engine::new returns immediately;
-        // sweep result is logged at tracing::info when complete.
-        //
-        // v1.0.0-scaffold (CIRISPersist#193): the sweep primitive is
-        // Postgres-only today (operates on cirisgraph_keys /
-        // federation_attestations / federation_revocations PG tables).
-        // On the SQLite arm `pg_backend_for_sweep` is `None` and the
-        // sweep is silently skipped — same observable shape as
-        // `pqc_sweep_on_init=false`.
-        // Sqlite-only build: the sweep is postgres-only, so the flag is
-        // consumed to a no-op rather than warned as unused.
-        #[cfg(not(feature = "postgres"))]
-        let _ = pqc_sweep_on_init;
-        #[cfg(feature = "postgres")]
-        if pqc_sweep_on_init {
-            if let (Some(pqc_signer), Some(backend_for_sweep)) = (
-                local_signer.as_ref().and_then(|s| s.pqc_signer()),
-                pg_backend_for_sweep.as_ref().cloned(),
-            ) {
-                runtime.spawn(async move {
-                    let summary = run_pqc_sweep_inner(&backend_for_sweep, &*pqc_signer, 1000).await;
-                    tracing::info!(
-                        scanned = summary.total_scanned,
-                        signed = summary.total_signed,
-                        failed = summary.total_failed,
-                        keys_signed = summary.keys.signed,
-                        attestations_signed = summary.attestations.signed,
-                        "ciris-persist v0.3.2: cold-path PQC sweep on init complete"
-                    );
-                });
-            }
-        }
+        // v62: `Engine::settle_at_open` (the instant-form pass, the agent-route sweep) is deleted.
 
         // v1.5.0 Phase H — wire Engine.local_signer → backend's
         // Merkle-hook signer. The Phase C audit-service hook reads
@@ -2534,47 +2329,7 @@ impl PyEngine {
             }
         }
 
-        // v2.0.5 — boot-time audit chain self-verification. Runs
-        // independently of any external registry: even if the build
-        // registry 404s (version not yet published), persist validates
-        // its own audit chain integrity on startup.
-        #[cfg(feature = "cirisaudit")]
-        {
-            let boot_backend = backend.clone();
-            runtime.spawn(async move {
-                match boot_audit_self_verify(&boot_backend).await {
-                    Ok(summary) => {
-                        if summary.all_ok {
-                            tracing::info!(
-                                tenants = summary.tenants_checked,
-                                entries_walked = summary.total_entries_walked,
-                                "ciris-persist: boot audit self-check passed"
-                            );
-                        } else {
-                            tracing::warn!(
-                                tenants = summary.tenants_checked,
-                                breaks = summary.breaks.len(),
-                                "ciris-persist: boot audit self-check found chain breaks"
-                            );
-                            for b in &summary.breaks {
-                                tracing::warn!(
-                                    tenant_id = b.tenant_id.as_str(),
-                                    at_sequence = b.at_sequence,
-                                    reason = b.reason.as_str(),
-                                    "ciris-persist: audit chain break"
-                                );
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(
-                            error = %e,
-                            "ciris-persist: boot audit self-check failed"
-                        );
-                    }
-                }
-            });
-        }
+        // v62: the boot audit self-verification (`boot_audit_self_verify`) is deleted.
 
         // v6.8.0 (#148) — resolve the operator cache-size knob:
         // kwarg > env > mode-default. Start from any env config, then
@@ -2670,11 +2425,11 @@ impl PyEngine {
                 // Build a temporary Engine view that shares the cell's
                 // backend + signer (the spawn_sweeper loop calls
                 // sweep_evictions_once on this Engine each tick).
-                let engine = crate::Engine::from_shared_with_local(
+                let engine = shared_view(
                     cell.engine_backend_dispatch(),
                     cell.signer.clone(),
                     cell.local_signer.clone(),
-                );
+                )?;
                 // Apply the snapshot config to the Engine — the
                 // sweeper loop reads cfg via Engine::sweep_evictions_once.
                 // We bypass with_replication_config (which connects)
@@ -2684,26 +2439,12 @@ impl PyEngine {
                 // Switch into the runtime context so tokio::spawn
                 // works inside the constructor's sync detach block.
                 let _enter = cell.runtime.enter();
-                if let Some(sweeper) = engine.spawn_sweeper() {
-                    *cell.sweeper.lock().unwrap_or_else(|p| p.into_inner()) = Some(sweeper);
-                }
+                // v62: `Engine::spawn_sweeper` is deleted: nothing is spawned.
+                let _ = engine;
             }
         }
 
-        // v55.0.0 (CIRISPersist#989, CC 3.1.3.3 rule 5) — the holding-claim
-        // re-ack loop: always on when this engine can sign a claim (no budget
-        // gate — a claim lapses after 72 h whatever the disk says).
-        {
-            let engine = crate::Engine::from_shared_with_local(
-                cell.engine_backend_dispatch(),
-                cell.signer.clone(),
-                cell.local_signer.clone(),
-            );
-            let _enter = cell.runtime.enter();
-            if let Some(reack) = engine.spawn_reack_sweeper() {
-                *cell.reack_sweeper.lock().unwrap_or_else(|p| p.into_inner()) = Some(reack);
-            }
-        }
+        // v62: the holding-claim re-ack loop (`spawn_reack_sweeper`) is deleted.
 
         // v6.8.0 (#149) — disk-pressure monitor. Activates when the
         // operator passed a `disk_pressure` dict OR set any
@@ -2792,7 +2533,7 @@ impl PyEngine {
             return Ok(());
         };
         // GIL released for the drop — see `SharedRuntime` / #572.
-        py.detach(move || crate::engine::teardown::retire_payload(Box::new(cell)));
+        py.detach(move || crate::ffi::teardown::retire_payload(Box::new(cell)));
         Ok(())
     }
 
@@ -2847,10 +2588,10 @@ impl PyEngine {
         self.runtime.retire(Box::new(self.backend.clone()));
         let timeout = teardown_timeout(timeout_seconds);
         let outcome = py.detach(move || {
-            crate::engine::teardown::retire_payload(Box::new(cell));
+            crate::ffi::teardown::retire_payload(Box::new(cell));
             if !sole_owner {
                 TeardownOutcome::Deferred
-            } else if crate::engine::teardown::wait_quiesced(timeout) {
+            } else if crate::ffi::teardown::wait_quiesced(timeout) {
                 TeardownOutcome::Drained
             } else {
                 TeardownOutcome::TimedOut
@@ -2923,7 +2664,8 @@ impl PyEngine {
     /// every inbound write would be an outage rather than a gate.
     ///
     /// To de-admit a peer, emit a `scores` row with
-    /// `dimension = "revocation:peer_admission:v1"`,
+    /// `dimension = "revocation:peer_admission:deadmitted:v1"` (v62: the
+    /// registered `revocation:{entity_type}:{reason}` shape),
     /// `attested_key_id` = the peer, and a negative score. Withdraw
     /// that row to lift the denial — the act is revocable, and it is
     /// scoped to the one peer named.
@@ -2933,7 +2675,7 @@ impl PyEngine {
         let cell = slot
             .as_ref()
             .ok_or_else(|| PyRuntimeError::new_err("engine cell missing"))?;
-        cell.engine_view().set_self_key_id(key_id);
+        cell.engine_view()?.set_self_key_id(key_id);
         Ok(())
     }
 
@@ -2947,159 +2689,7 @@ impl PyEngine {
         let cell = slot
             .as_ref()
             .ok_or_else(|| PyRuntimeError::new_err("engine cell missing"))?;
-        Ok(cell.engine_view().self_key_id())
-    }
-
-    /// v22.0.0 (CIRISPersist#543 / ciris.ai/contextual-integrity) —
-    /// drive ONE **deletion-window breach sweep** and return the pass
-    /// report as JSON (`{rows_scanned, windows_seen, within_window,
-    /// deleted_in_time, breaches, malformed, scan_truncated}`).
-    ///
-    /// The published promise is that "if subjects revoke and the
-    /// window expires without deletion proof, the network itself
-    /// raises a breach signal". CIRISEdge and CIRISServer reach
-    /// persist through this FFI, so without this binding "the network
-    /// itself" would mean "a Rust caller nobody has written" — the
-    /// same unreachability that made the AV-77 de-admission gate a
-    /// sanction nobody could enable (see [`Self::set_self_key_id`]).
-    ///
-    /// Sovereign callers drive it on their own cadence (Pi-cron, k8s
-    /// CronJob), like `sweep_evictions_once`. Re-running is safe and
-    /// expected: emission is idempotent on a deterministic `event_id`,
-    /// so one ongoing breach stays ONE row of evidence however often
-    /// the cron fires. `now_iso` defaults to the wall clock; pass it to
-    /// replay a pass deterministically.
-    ///
-    /// What lands is `hard_case:deletion_window_breach` (and
-    /// `hard_case:deletion_window_malformed`) observability, readable
-    /// through the usual hard-case surface. It is **evidence, never a
-    /// verdict** — persist does not emit `slashing:*`; the WA quorum is
-    /// the authority that turns evidence into sentences.
-    #[pyo3(signature = (now_iso = None))]
-    fn run_deletion_window_watch_json(
-        &self,
-        py: Python<'_>,
-        now_iso: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let now = match now_iso {
-            Some(s) => chrono::DateTime::parse_from_rfc3339(s)
-                .map_err(|e| {
-                    PyValueError::new_err(format!("run_deletion_window_watch now_iso parse: {e}"))
-                })?
-                .with_timezone(&chrono::Utc),
-            None => chrono::Utc::now(),
-        };
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let report = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::deletion_window::run_deletion_window_watch(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                now,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::deletion_window::run_deletion_window_watch(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                now,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(&report).map_err(|e| {
-                    PyValueError::new_err(format!("run_deletion_window_watch serialize: {e}"))
-                })
-            })
-        })
-    }
-
-    /// v24.1.0 (CIRISPersist#561) — **may `peer_key_id` carry our
-    /// relay traffic?** Returns the verdict as JSON
-    /// (`{eligible, valid_until, via_root}`).
-    ///
-    /// CIRISEdge#430 gates A/V relay HOP SELECTION on this, and
-    /// selection is a hot path (reparent on peer churn, per-substream
-    /// in MDC). So the contract is: call ONCE per candidate, cache
-    /// `(eligible, valid_until)`, drop the entry on the replication
-    /// apply path when a revocation names the peer or `via_root`, and
-    /// keep the planner itself crypto-free. `valid_until` is
-    /// authoritative — persist computes it from the same rows the
-    /// verdict counted, at persist's own expiry semantics, so the
-    /// caller's TTL cannot drift from the authority. `null` means
-    /// nothing walked is time-bounded: cache until a withdrawal event.
-    ///
-    /// A peer is eligible iff it is (A) in the federation directory,
-    /// (B) a `node`, (C) self-offering `infra:transport`, and (D)
-    /// validly trusting a trust root THIS node also validly trusts.
-    /// Deliberately weaker than the `infra:serve` conferral walk: a
-    /// relay carries only ciphertext, so the exposure is POSITION, and
-    /// shared-root anchoring keeps relaying decentralized.
-    ///
-    /// **Fail-closed**: any resolution error returns
-    /// `{"eligible": false, …}`. A transport gate never fails open.
-    ///
-    /// Exposed here because edge and server reach persist through this
-    /// FFI — the same unreachability that made the AV-77 de-admission
-    /// gate a sanction nobody could enable (see
-    /// [`Self::set_self_key_id`]).
-    fn resolve_transit_eligibility_json(
-        &self,
-        py: Python<'_>,
-        user_key_id: &str,
-        peer_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let user = user_key_id.to_owned();
-        let peer = peer_key_id.to_owned();
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let verdict = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::trust_root::resolve_transit_eligibility(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &user,
-                                &peer,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::trust_root::resolve_transit_eligibility(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &user,
-                                &peer,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(&verdict).map_err(|e| {
-                    PyValueError::new_err(format!("resolve_transit_eligibility serialize: {e}"))
-                })
-            })
-        })
+        Ok(cell.engine_view()?.self_key_id())
     }
 
     /// v24.2.0 (CIRISPersist#564 stage 1) — **is this CEG object
@@ -3208,489 +2798,6 @@ impl PyEngine {
     //  reach persist through this FFI, so a signal with no binding is a
     //  signal that does not exist for them (AV-77, #444, #589).
     // ─────────────────────────────────────────────────────────────────
-
-    /// CIRISServer#356 — **does this node still have a live trust root at
-    /// all, and when was it last drilled?** The full
-    /// [`TrustRootVerdict`](crate::federation::trust_root::TrustRootVerdict)
-    /// as JSON: `{edge_exists, root_self_declares, charter_has_recovery,
-    /// last_drill_at, drill_freshness, halt_latched, valid, root_kind,
-    /// charter_quorum?, bounded_until?}`.
-    ///
-    /// One binding for two of #356's signals because they are one verdict: a
-    /// drill is a property OF a root, and the walk that decides validity is
-    /// the walk that finds the drill. Splitting them would mean two reads that
-    /// could disagree about which root they were describing.
-    ///
-    /// # `drill_freshness` is a SIGNAL, never a gate
-    ///
-    /// `valid` **does not consult it** and must not be made to
-    /// (CIRISPersist#550 / #551 item 4). A root is valid until revoked,
-    /// halted, or un-trusted; a stale drill distinguishes *governed* from
-    /// *abandoned*, which is a thing to show a human, not a thing to withhold
-    /// service over. Gating on it re-introduces the deadman that gave a
-    /// genesis root a ~90-day shelf life and would darken every node
-    /// depending on it, together, with no error at the point of use.
-    ///
-    /// # It is CLOCK-DEPENDENT, and nothing about that is visible in the rows
-    ///
-    /// `drill_freshness` crosses `"Green"` → `"Yellow"` → `"Red"` at 90 and
-    /// 180 days **with no state change and no new row**. Two reads either side
-    /// of a boundary differ, and nothing caused the difference. Diff these
-    /// verdicts as a gauge, never as a ledger; `last_drill_at` is the stable
-    /// fact underneath, and `"Red"` covers *never drilled* as well as *long
-    /// ago* (`last_drill_at == null` is what tells those apart).
-    ///
-    /// Note the case: `drill_freshness` serializes **PascalCase**, which is
-    /// its pre-existing wire contract. [`Self::node_state_json`] carries the
-    /// same three states in a lowercase band vocabulary.
-    ///
-    /// # `valid: false` is a TRUTHY Python string
-    ///
-    /// This returns JSON *text*. `if engine.trust_root_verdict_json(u, r)` is
-    /// `True` for a verdict that just said this node's root does not check
-    /// out. Parse it and read `["valid"]`.
-    ///
-    /// **Read-only.** Persist mutates nothing here.
-    fn trust_root_verdict_json(
-        &self,
-        py: Python<'_>,
-        user_key_id: &str,
-        root_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let user = user_key_id.to_owned();
-        let root = root_key_id.to_owned();
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let verdict = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::trust_root::trust_root_valid(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &user,
-                                &root,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::trust_root::trust_root_valid(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &user,
-                                &root,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(&verdict).map_err(|e| {
-                    PyValueError::new_err(format!("trust_root_verdict serialize: {e}"))
-                })
-            })
-        })
-    }
-
-    /// CIRISServer#356 — **do this key's past statements still stand?**
-    /// Returns the
-    /// [`KeyStatementFold`](crate::federation::KeyStatementFold) as JSON:
-    /// `{key_id, statement_at, standing, covered_by, considered}`.
-    ///
-    /// `standing` is one of three stable tokens and **they are not two**:
-    ///
-    /// - `"stands"` — no revocation this node holds covers a statement made at
-    ///   `statement_at`.
-    /// - `"suspect_after_bound"` — a covering revocation exists and it is
-    ///   history-bounded: this key said this AFTER the bound. The key's honest
-    ///   past is untouched.
-    /// - `"suspect_unbounded"` — an unbounded revocation covers the key.
-    ///   Everything it ever said is in doubt, because the revocation declined
-    ///   to say otherwise.
-    ///
-    /// Collapsing the middle token into either neighbour throws away exactly
-    /// what a bounded de-admission bought: before it, a key compromised on
-    /// Tuesday cost every honest signature it had ever made.
-    ///
-    /// `statement_at` and `now` are RFC 3339; both default to the current
-    /// instant. **Clock-dependent** on `now`: a revocation whose
-    /// `effective_at` has not arrived is not counted yet, so this transitions
-    /// on elapsed time with no new row.
-    ///
-    /// # `"suspect_unbounded"` is a TRUTHY Python string
-    ///
-    /// So is every other arm. `if engine.resolve_key_statement_standing_json(…)`
-    /// is `True` for a fold that just said this key's whole corpus is in
-    /// doubt. Parse it and read `["standing"]`.
-    ///
-    /// **Read-only.** Persist mutates nothing here.
-    #[pyo3(signature = (key_id, statement_at=None, now=None))]
-    fn resolve_key_statement_standing_json(
-        &self,
-        py: Python<'_>,
-        key_id: &str,
-        statement_at: Option<&str>,
-        now: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let key = key_id.to_owned();
-        let stmt_at = parse_rfc3339_arg("statement_at", statement_at)?;
-        let at = parse_rfc3339_arg("now", now)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let fold = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::register::resolve_key_statement_standing(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &key,
-                                stmt_at,
-                                at,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::register::resolve_key_statement_standing(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &key,
-                                stmt_at,
-                                at,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(&fold).map_err(|e| {
-                    PyValueError::new_err(format!("key_statement_standing serialize: {e}"))
-                })
-            })
-        })
-    }
-
-    /// CIRISServer#356 — **is this key withheld from serving?** Returns the
-    /// [`QuarantineFold`](crate::federation::QuarantineFold) as JSON:
-    /// `{key_id, state, marker_id?, decided_by?, delegation_id?,
-    /// effective_at?, grounds?, marker_ids}`.
-    ///
-    /// `state` is one of three stable tokens, and the third one is the point:
-    ///
-    /// - `"not_quarantined"` — no marker about this key has taken effect here.
-    /// - `"withheld"` — the governing marker withholds; the serve paths skip
-    ///   this key's rows.
-    /// - `"released"` — a quarantine was raised and lifted. **Serving, and it
-    ///   was not always.** Deliberately distinct from `"not_quarantined"`:
-    ///   "never withheld" and "withheld and released" are different facts, and
-    ///   an operator reviewing a key deserves the second one.
-    ///
-    /// The fold names its whole evidence set (`marker_ids`), not only the
-    /// winner — that enumeration is what a compromised-authority review reads.
-    ///
-    /// `now` is RFC 3339 and defaults to the current instant.
-    /// **Clock-dependent**: a marker whose `effective_at` has not arrived does
-    /// not count yet.
-    ///
-    /// # `"withheld"` is a TRUTHY Python string
-    ///
-    /// So is every other arm. Do not truth-test the return; parse it and read
-    /// `["state"]`. The serve decision itself is `state == "withheld"` and
-    /// nothing else — `"released"` does NOT withhold.
-    ///
-    /// **Read-only.** This never records a marker — admitting one is
-    /// `Engine::record_quarantine_marker` on the Rust surface, which has no
-    /// FFI binding as of this cut.
-    #[pyo3(signature = (key_id, now=None))]
-    fn resolve_quarantine_json(
-        &self,
-        py: Python<'_>,
-        key_id: &str,
-        now: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let key = key_id.to_owned();
-        let at = parse_rfc3339_arg("now", now)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let fold = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::quarantine::resolve_quarantine(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &key,
-                                at,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::quarantine::resolve_quarantine(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &key,
-                                at,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(&fold)
-                    .map_err(|e| PyValueError::new_err(format!("quarantine serialize: {e}")))
-            })
-        })
-    }
-
-    /// CIRISPersist#570 ask 1 — **what mesh configuration does this node
-    /// actually run?** Returns the
-    /// [`MeshConfigFold`](crate::federation::MeshConfigFold) as JSON:
-    /// `{node_key_id, roots, settings}`.
-    ///
-    /// `settings` carries **one entry per registered key, always** — nine on
-    /// this cut — so a consumer never has to distinguish "not set" from "not
-    /// returned". Each entry is `{key, polarity, unit, baseline, effective,
-    /// relieved, decided_by_root?, row_id?, decided_by?, delegation_id?,
-    /// form?, expires_at?, grounds?, per_root, clamped_roots}`.
-    ///
-    /// **Read `effective`. That is the number to run.** The other fields are
-    /// evidence: `per_root` is every trust root's own answer including the ones
-    /// that lost, and `clamped_roots` names every root whose value was refused
-    /// for asking the node to do MORE than its owner consented to.
-    ///
-    /// # The two guarantees, which hold whatever any root signed
-    ///
-    /// - **relieve-never-expand** (CC 4.2.1) — `effective` never means more
-    ///   flow than `baseline`. Which direction "more flow" is depends on the
-    ///   key and is carried in `polarity`: `"higher_means_more_flow"` for
-    ///   `redundancy.k_repair_target`, `"lower_means_more_flow"` for
-    ///   `antientropy.round_secs`. **Do not assume smaller is tighter.**
-    /// - **most-restrictive-across-roots** — where roots disagree, the tightest
-    ///   value binds, on every node, regardless of visit order.
-    ///
-    /// `baseline` is what this node's owner consented to. Supply it as a JSON
-    /// object `{"<key>": <int>}` covering only the keys you pin; anything
-    /// omitted uses that key's registered default. An unregistered key name is
-    /// an error, not a silent no-op — the registry is closed (CC 4.2.1).
-    ///
-    /// `now` is RFC 3339 and defaults to the current instant.
-    /// **Clock-dependent**: a TTL-expired row stops binding at read time, with
-    /// nothing revoked and nobody notified.
-    ///
-    /// # This returns a JSON STRING, so it is TRUTHY in Python
-    ///
-    /// `if engine.resolve_mesh_config_json(...)` is `True` for every possible
-    /// answer, including one where every key sits at its default. Worse for
-    /// this surface than most: a flag key's value is the JSON number `0` or
-    /// `1`, and `"...\"effective\":0..."` is a truthy string. Parse it with
-    /// `json.loads`, find the entry whose `["key"]` matches, and read
-    /// `["effective"]`.
-    ///
-    /// **Read-only.** This never records a row — admitting one is
-    /// `Engine::record_mesh_config_row` on the Rust surface, which has no FFI
-    /// binding as of this cut.
-    #[pyo3(signature = (node_key_id, baseline_json=None, now=None))]
-    fn resolve_mesh_config_json(
-        &self,
-        py: Python<'_>,
-        node_key_id: &str,
-        baseline_json: Option<&str>,
-        now: Option<&str>,
-    ) -> PyResult<String> {
-        use crate::federation::mesh_config::{MeshConfigBaseline, MeshConfigKey};
-        self.ensure_usable()?;
-        let node = node_key_id.to_owned();
-        let at = parse_rfc3339_arg("now", now)?;
-        // The closed registry, enforced at the FFI boundary: an unknown key in
-        // the caller's baseline is an ERROR, never a silently ignored entry.
-        // A baseline the substrate quietly half-applied would make
-        // relieve-never-expand measured against a ceiling the caller never set.
-        let mut baseline = MeshConfigBaseline::owner_defaults();
-        if let Some(raw) = baseline_json {
-            let parsed: serde_json::Map<String, serde_json::Value> = serde_json::from_str(raw)
-                .map_err(|e| {
-                    PyValueError::new_err(format!("baseline_json must be a JSON object: {e}"))
-                })?;
-            for (name, value) in parsed {
-                let key = MeshConfigKey::from_wire(&name).ok_or_else(|| {
-                    PyValueError::new_err(format!(
-                        "{name:?} is not a registered mesh_config key (CC 4.2.1: the registry is \
-                         closed — a key naming no consumer processor cannot be set). Registered: \
-                         {:?}",
-                        MeshConfigKey::ALL
-                            .iter()
-                            .map(|k| k.wire_name())
-                            .collect::<Vec<_>>()
-                    ))
-                })?;
-                let v = value.as_i64().ok_or_else(|| {
-                    PyValueError::new_err(format!(
-                        "baseline_json[{name:?}] must be a JSON integer (values are integers on \
-                         every key; a ratio is carried in centi-units)"
-                    ))
-                })?;
-                baseline = baseline.with(key, v);
-            }
-        }
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let fold = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        let base = baseline.clone();
-                        runtime.block_on(async move {
-                            crate::federation::mesh_config::resolve_mesh_config(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &node,
-                                &base,
-                                at,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        let base = baseline.clone();
-                        runtime.block_on(async move {
-                            crate::federation::mesh_config::resolve_mesh_config(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &node,
-                                &base,
-                                at,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(&fold)
-                    .map_err(|e| PyValueError::new_err(format!("mesh_config serialize: {e}")))
-            })
-        })
-    }
-
-    /// CIRISServer#356 — **is a brake active on this action, and did the
-    /// duty-holders answer?** Returns the
-    /// [`ReverseQuorumFold`](crate::federation::reverse_quorum::ReverseQuorumFold)
-    /// as JSON.
-    ///
-    /// One binding for both of #356's reverse-quorum signals because they are
-    /// already one fold, and fusing or splitting them would be the defect the
-    /// types exist to prevent. The payload carries:
-    ///
-    /// - `standing` — *does the action stand?*  `"not_governed"` /
-    ///   `"window_open"` / `"stood"` / `"reversed"`, with `distinct_objectors`,
-    ///   `required`, `roster_size` and the counted/dismissed objection ids
-    ///   beside it.
-    /// - `escalation[]` — one record per objection, each carrying `steward`:
-    ///   *did the people carrying the duty answer?*
-    ///
-    /// # `steward` has THREE separate zeroes and they do not share a token
-    ///
-    /// `"silent"` (nobody answered), `"overruled"` (somebody answered, but the
-    /// answer was an undo, and undos are never unilateral) and
-    /// `"no_duty_holders"` (there was nobody to answer) all open escalation
-    /// and are **three different diagnoses of why**. A consumer that maps them
-    /// to one value re-introduces exactly the defect this type was built to
-    /// prevent — a failing commons and a healthy one must not read
-    /// identically. `"awaiting"` is **not** a zero: it is the healthy
-    /// in-progress state, and treating it as silence escalates every objection
-    /// the moment it is raised.
-    ///
-    /// `cohort` is one of `"self"` / `"family"` / `"community"` /
-    /// `"affiliations"`. `action_attestation_id` names the commons action
-    /// under objection; an id this node does not hold raises `ValueError`
-    /// rather than returning a fold about nothing. `now` is RFC 3339,
-    /// defaulting to the current instant — **clock-dependent**: the objection
-    /// window and the steward deadline both close on elapsed time, with no new
-    /// row.
-    ///
-    /// # `"reversed"` is a TRUTHY Python string
-    ///
-    /// So is `"stood"`. Parse the payload; do not truth-test it.
-    ///
-    /// **Read-only.** Persist mutates nothing on any arm — the fold is a
-    /// derived state, not a sentence, and the objected-to row is never
-    /// touched.
-    #[pyo3(signature = (cohort, cohort_key_id, action_attestation_id, now=None))]
-    fn resolve_reverse_quorum_json(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        cohort_key_id: &str,
-        action_attestation_id: &str,
-        now: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let cohort = crate::federation::cohort::Cohort::from_token(cohort).map_err(|bad| {
-            PyValueError::new_err(format!(
-                "resolve_reverse_quorum: {bad:?} is not a rostered cohort \
-                 (expected self/family/community/affiliations)"
-            ))
-        })?;
-        let cohort_key = cohort_key_id.to_owned();
-        let action_id = action_attestation_id.to_owned();
-        let at = parse_rfc3339_arg("now", now)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let fold = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            reverse_quorum_by_action_id(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                cohort,
-                                &cohort_key,
-                                &action_id,
-                                at,
-                            )
-                            .await
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            reverse_quorum_by_action_id(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                cohort,
-                                &cohort_key,
-                                &action_id,
-                                at,
-                            )
-                            .await
-                        })?
-                    }
-                };
-                serde_json::to_string(&fold)
-                    .map_err(|e| PyValueError::new_err(format!("reverse_quorum serialize: {e}")))
-            })
-        })
-    }
 
     /// CIRISServer#356 — the peer-write-quota **tail-squeeze tripwire**, as
     /// JSON: `{process_local, tracked_peers, slot_denials}`, or `null` when
@@ -3890,9 +2997,10 @@ impl PyEngine {
         // which is the honest answer and the whole reason the band exists.
         let declared = match self_key_id {
             Some(s) => Some(s.to_owned()),
-            None => engine_slot()
-                .as_ref()
-                .and_then(|cell| cell.engine_view().self_key_id()),
+            None => match engine_slot().as_ref() {
+                Some(cell) => cell.engine_view()?.self_key_id(),
+                None => None,
+            },
         };
         let root = root_key_id.map(ToOwned::to_owned);
         let at = parse_rfc3339_arg("now", now)?;
@@ -4019,156 +3127,6 @@ impl PyEngine {
         })
     }
 
-    /// v3.4.0 (CIRISPersist#123) — set the local
-    /// `federation_blobs` storage budget in bytes. Above
-    /// `budget × steady_state_utilization` the eviction sweeper
-    /// drives evictions until usage falls back below the watermark.
-    /// Setting `u64::MAX` (or any value ≥ that) deactivates the
-    /// sweeper.
-    ///
-    /// Transitions from-inactive to active also (re)spawn the
-    /// background sweeper loop using the cell's owned
-    /// [`crate::federation::EvictionSweeper`] handle.
-    fn set_storage_budget_bytes(&self, budget: u64) -> PyResult<()> {
-        self.ensure_usable()?;
-        let slot = engine_slot();
-        let cell = slot
-            .as_ref()
-            .ok_or_else(|| PyRuntimeError::new_err("engine cell missing"))?;
-        let mut guard = cell
-            .replication_config
-            .write()
-            .unwrap_or_else(|p| p.into_inner());
-        let was_active = guard.sweeper_active();
-        let mut next = (**guard).clone();
-        next.storage_budget_bytes = budget;
-        let now_active = next.sweeper_active();
-        let snapshot = Arc::new(next);
-        *guard = snapshot.clone();
-        drop(guard);
-
-        // Sweeper lifecycle: respawn on activate or stop on
-        // deactivate. Idempotent — if the sweeper was already running
-        // we stop it first so the new config takes effect.
-        let mut sweeper_slot = cell.sweeper.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(existing) = sweeper_slot.take() {
-            // .stop() signals the loop and returns the JoinHandle —
-            // dropping the handle is fine here: the loop task observes
-            // the Notify on its next select! and exits on its own.
-            std::mem::drop(existing.stop());
-        }
-        if now_active {
-            let engine = crate::Engine::from_shared_with_local(
-                cell.engine_backend_dispatch(),
-                cell.signer.clone(),
-                cell.local_signer.clone(),
-            )
-            .with_replication_config_shared(snapshot);
-            let _enter = cell.runtime.enter();
-            if let Some(sweeper) = engine.spawn_sweeper() {
-                *sweeper_slot = Some(sweeper);
-            }
-        }
-        let _ = was_active;
-        Ok(())
-    }
-
-    /// v3.4.0 (CIRISPersist#123) — drive one sweep cycle synchronously.
-    /// Returns the number of rows evicted in this pass. Sovereign
-    /// callers (Pi-cron, k8s CronJob) drive this on their own schedule;
-    /// the background loop spawned at construction time also calls
-    /// this on its cadence.
-    fn sweep_evictions_once(&self, py: Python<'_>) -> PyResult<i64> {
-        self.ensure_usable()?;
-        let runtime = self.runtime.clone();
-        let slot = engine_slot();
-        let cell = slot
-            .as_ref()
-            .ok_or_else(|| PyRuntimeError::new_err("engine cell missing"))?;
-        let snapshot = cell
-            .replication_config
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        let engine = crate::Engine::from_shared_with_local(
-            cell.engine_backend_dispatch(),
-            cell.signer.clone(),
-            cell.local_signer.clone(),
-        )
-        .with_replication_config_shared(snapshot);
-        drop(slot);
-        py.detach(move || {
-            runtime
-                .block_on(async move { engine.sweep_evictions_once().await })
-                .map(|report| report.rows_evicted as i64)
-                .map_err(blob_err_to_py)
-        })
-    }
-
-    /// v55.0.0 (CIRISPersist#989, CC 3.1.3.3 rule 5) — drive one holding-claim
-    /// **re-ack** pass synchronously: renew this node's own claims that are a
-    /// day old, for bytes it still holds. The background loop spawned at
-    /// construction runs the same pass hourly; sovereign hosts may drive it
-    /// on their own schedule. Returns the report as JSON
-    /// (`scanned`, `renewed`, `fresh`, `not_held`, `not_in_cohort`,
-    /// `failed`, `converted`, `withheld`: blobs a takedown withholds, neither
-    /// renewed nor converted, and `deferred`: renewals past this pass's cap,
-    /// rolled to the next pass, oldest first — v56.0.0, #1071). Idempotent.
-    fn reack_holding_claims_once(&self, py: Python<'_>) -> PyResult<String> {
-        self.ensure_usable()?;
-        let runtime = self.runtime.clone();
-        let slot = engine_slot();
-        let cell = slot
-            .as_ref()
-            .ok_or_else(|| PyRuntimeError::new_err("engine cell missing"))?;
-        let engine = crate::Engine::from_shared_with_local(
-            cell.engine_backend_dispatch(),
-            cell.signer.clone(),
-            cell.local_signer.clone(),
-        );
-        drop(slot);
-        py.detach(move || {
-            runtime
-                .block_on(async move { engine.reack_holding_claims_once(chrono::Utc::now()).await })
-                .map_err(blob_err_to_py)
-                .and_then(|r| {
-                    serde_json::to_string(&r)
-                        .map_err(|e| PyRuntimeError::new_err(format!("reack report: {e}")))
-                })
-        })
-    }
-
-    /// #227 (residual) — drive one **consent-decay** sweep synchronously
-    /// (the time-driven twin of [`Self::sweep_evictions_once`]). Ages every
-    /// fountain content unit against its consent-decay schedule (TEMPORARY
-    /// 14-day, pattern 90-day) and evicts symbols down to the clock's
-    /// target tier via the SAME eviction mechanism disk-pressure uses.
-    /// Returns the number of symbol rows evicted this pass. Disk-independent
-    /// (no watermark) and idempotent (re-running evicts nothing further).
-    /// Sovereign callers (Pi-cron / k8s CronJob) drive this on their own
-    /// cadence.
-    fn sweep_consent_decay_once(&self, py: Python<'_>) -> PyResult<i64> {
-        self.ensure_usable()?;
-        let runtime = self.runtime.clone();
-        let slot = engine_slot();
-        let cell = slot
-            .as_ref()
-            .ok_or_else(|| PyRuntimeError::new_err("engine cell missing"))?;
-        let engine = crate::Engine::from_shared_with_local(
-            cell.engine_backend_dispatch(),
-            cell.signer.clone(),
-            cell.local_signer.clone(),
-        );
-        drop(slot);
-        py.detach(move || {
-            let now = chrono::Utc::now();
-            runtime
-                .block_on(async move { engine.sweep_consent_decay_once(now).await })
-                .map(|report| report.symbols_evicted as i64)
-                .map_err(fountain_store_err_to_py)
-        })
-    }
-
     /// v6.8.0 (CIRISPersist#148) — current total local
     /// `federation_blobs` bytes (the cache usage). For ops monitoring.
     fn cache_usage_bytes(&self, py: Python<'_>) -> PyResult<u64> {
@@ -4178,11 +3136,11 @@ impl PyEngine {
         let cell = slot
             .as_ref()
             .ok_or_else(|| PyRuntimeError::new_err("engine cell missing"))?;
-        let engine = crate::Engine::from_shared_with_local(
+        let engine = shared_view(
             cell.engine_backend_dispatch(),
             cell.signer.clone(),
             cell.local_signer.clone(),
-        );
+        )?;
         drop(slot);
         py.detach(move || {
             runtime
@@ -4215,7 +3173,7 @@ impl PyEngine {
     /// `callers` (v61.1.0, CIRISPersist#1235, additive) splits each door's
     /// reads by the caller label set with `set_caller_scope`, with
     /// `"unattributed"` for reads made under none. `"caller_label_refusals"`
-    /// (v61.4.3, additive) is the number of times a label was refused a slot
+    /// (v62.0.0, additive) is the number of times a label was refused a slot
     /// because the cap was full: refusals, not distinct labels (a re-made
     /// overflow label counts again). Process-wide counters
     /// (`crate::observe`); names per `TELEMETRY_CATALOG`.
@@ -4726,40 +3684,6 @@ impl PyEngine {
         })
     }
 
-    /// v0.2.1 — Sign arbitrary bytes with the deployment's Ed25519
-    /// signing key (the hot-path signature in the hybrid writer
-    /// contract). Returns the 64-byte raw signature.
-    ///
-    /// Mirrors `public_key_b64()` shape: bytes in, bytes out, no key
-    /// material crossing the FFI. Lets consumers (notably the lens
-    /// team's federation-envelope flow) hand canonical bytes to
-    /// persist and get a signature back without pulling the keyring
-    /// seed across the boundary.
-    ///
-    /// **Hot-path Ed25519 only.** The cold-path ML-DSA-65 sign
-    /// happens elsewhere (writer's responsibility — kicked off
-    /// immediately after this returns, NOT batched). This method
-    /// returns when Ed25519 sign completes; the writer is responsible
-    /// for the cold-path PQC kickoff per
-    /// `docs/FEDERATION_DIRECTORY.md` §"Trust contract".
-    fn sign<'py>(&self, py: Python<'py>, message: &Bound<'py, PyBytes>) -> PyResult<Py<PyBytes>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let signer = self.signer.clone();
-            let runtime = self.runtime.clone();
-            let msg = message.as_bytes().to_vec();
-            let sig_bytes = py.detach(|| {
-                runtime.block_on(async move {
-                    signer
-                        .sign(&msg)
-                        .await
-                        .map_err(|e| PyRuntimeError::new_err(format!("sign: {e}")))
-                })
-            })?;
-            Ok(PyBytes::new(py, &sig_bytes).unbind())
-        })
-    }
-
     /// Canonicalize an envelope through the CEG produce gate (ceg_produce_canonicalize
     /// — RFC 8785 JCS at the current produce epoch): the exact bytes to sign.
     ///
@@ -4783,8 +3707,8 @@ impl PyEngine {
     /// 2. `canonical_bytes = engine.canonicalize_envelope(json.dumps(envelope))`
     /// 3. `classical_sig = engine.sign(canonical_bytes)` — hot path.
     /// 4. Build the SignedKeyRecord; submit via put_public_key.
-    /// 5. Cold path: ML-DSA-65 sign over (canonical_bytes ||
-    ///    classical_sig); call attach_key_pqc_signature once done.
+    /// 5. Both halves are signed before the put (v62.0.0: there is no
+    ///    cold-path PQC attach).
     fn canonicalize_envelope<'py>(
         &self,
         py: Python<'py>,
@@ -4958,8 +3882,8 @@ impl PyEngine {
             };
             let signer = self.signer.clone();
             let local_signer = self.local_signer.clone();
+            let engine = shared_view(backend, signer, local_signer)?;
             py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
                 runtime.block_on(async move {
                     engine
                         .local_derived_key_id()
@@ -4967,66 +3891,6 @@ impl PyEngine {
                         .map_err(|e| PyValueError::new_err(format!("{e}")))
                 })
             })
-        })
-    }
-
-    /// v1.4.0 (CIRISPersist#51) — Sign arbitrary bytes with the local
-    /// Ed25519 signing key. Returns the 64-byte raw signature.
-    ///
-    /// Same FFI-boundary discipline as `Engine.sign()`: bytes in,
-    /// bytes out, no key material crossing the boundary. The host
-    /// process never sees the seed.
-    ///
-    /// **Hot-path Ed25519 only.** The cold-path ML-DSA-65 sign
-    /// happens elsewhere — the caller runs ML-DSA-65 sign over
-    /// `(canonical || classical_sig)` via its own pipeline and
-    /// fills in via `attach_key_pqc_signature()` per the writer
-    /// contract (`docs/FEDERATION_DIRECTORY.md` §"Trust contract").
-    ///
-    /// **Renamed from `steward_sign` in v1.4.0** to remove the
-    /// role-tag conceptual leak. The old name is fully removed —
-    /// callers must update to `local_sign`.
-    ///
-    /// Raises `ValueError` if no local signing key is configured.
-    fn local_sign<'py>(
-        &self,
-        py: Python<'py>,
-        message: &Bound<'py, PyBytes>,
-    ) -> PyResult<Py<PyBytes>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            // v0.4.2 — thin wrapper over LocalSigner::sign_ed25519.
-            // Single-source-of-truth: Rust callers (CIRISLensCore) and
-            // PyO3 callers hit identical bytes-in / bytes-out logic.
-            let signer = self.local_signer.as_ref().ok_or_else(|| {
-                PyValueError::new_err(
-                    "no local signing key configured (pass local_key_id + local_key_path \
-                 to the Engine constructor)",
-                )
-            })?;
-            // v30.5.0 (CIRISPersist#620) — a SEALED classical half cannot sign
-            // through this synchronous verb, and the raw failure reads as a
-            // transient. It is not: it is permanent, and it means the caller
-            // sealed NOTHING. Three CIRISLensCore sites died exactly this way,
-            // and one had already been migrated under a comment claiming it was
-            // "the last surviving copy" — which was wrong, because nobody
-            // re-grepped. Name the replacement verb in the error so the next
-            // caller does not have to find it.
-            let sig = signer.sign_ed25519(message.as_bytes()).map_err(|e| {
-                if signer.is_hardware_backed() {
-                    PyRuntimeError::new_err(format!(
-                        "local_sign cannot sign with a SEALED classical key — this is permanent, \
-                         not transient, and the signature was NOT produced. Use \
-                         local_sign_hybrid, which dispatches the classical half through the \
-                         sealed signer and composes the bound preimage in one place. An \
-                         Ed25519-only wire format takes its [\"classical_sig\"] — identical \
-                         bytes, no migration. (underlying: {e})"
-                    ))
-                } else {
-                    local_signer_err_to_py(e)
-                }
-            })?;
-            Ok(PyBytes::new(py, &sig).unbind())
         })
     }
 
@@ -5043,17 +3907,17 @@ impl PyEngine {
     fn build_storage_budget_v1_py(&self, py: Python<'_>, payload_json: &str) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
-            use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-            let preimage =
-                crate::fountain::storage_contention::storage_budget_preimage(payload_json)
-                    .map_err(storage_contention_err_to_py)?;
-            let (ed_sig, pqc_sig) =
-                bound_hybrid_sign_qshape(self.local_signer.as_ref(), &self.runtime, py, &preimage)?;
-            crate::fountain::storage_contention::assemble_storage_budget_wire(
-                payload_json,
-                B64.encode(ed_sig),
-                B64.encode(pqc_sig),
-            )
+            // v62.0.0 — the composite (`signature_composite_base64`), the
+            // only form a v62 node writes or reads.
+            let signer = require_qshape_signer(self.local_signer.as_ref())?;
+            let payload = payload_json.to_owned();
+            let runtime = self.runtime.clone();
+            py.detach(move || {
+                runtime.block_on(async move {
+                    crate::fountain::storage_contention::sign_storage_budget_wire(&signer, &payload)
+                        .await
+                })
+            })
             .map_err(storage_contention_err_to_py)
         })
     }
@@ -5065,16 +3929,17 @@ impl PyEngine {
     fn build_corpus_want_v1_py(&self, py: Python<'_>, payload_json: &str) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
-            use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-            let preimage = crate::fountain::storage_contention::corpus_want_preimage(payload_json)
-                .map_err(storage_contention_err_to_py)?;
-            let (ed_sig, pqc_sig) =
-                bound_hybrid_sign_qshape(self.local_signer.as_ref(), &self.runtime, py, &preimage)?;
-            crate::fountain::storage_contention::assemble_corpus_want_wire(
-                payload_json,
-                B64.encode(ed_sig),
-                B64.encode(pqc_sig),
-            )
+            // v62.0.0 — the composite (`signature_composite_base64`), the
+            // only form a v62 node writes or reads.
+            let signer = require_qshape_signer(self.local_signer.as_ref())?;
+            let payload = payload_json.to_owned();
+            let runtime = self.runtime.clone();
+            py.detach(move || {
+                runtime.block_on(async move {
+                    crate::fountain::storage_contention::sign_corpus_want_wire(&signer, &payload)
+                        .await
+                })
+            })
             .map_err(storage_contention_err_to_py)
         })
     }
@@ -5104,7 +3969,11 @@ impl PyEngine {
                 // the #370 install-path error) — grouped with the raising
                 // arm for exhaustiveness.
                 Err(
-                    e @ (E::MalformedJson(_) | E::MalformedBase64(_) | E::RevisionRollback { .. }),
+                    e @ (E::MalformedJson(_)
+                    | E::MalformedBase64(_)
+                    | E::RevisionRollback { .. }
+                    | E::Signer(_)
+                    | E::EarlierForm),
                 ) => Err(storage_contention_err_to_py(e)),
             }
         })
@@ -5132,7 +4001,11 @@ impl PyEngine {
                 // the #370 install-path error) — grouped with the raising
                 // arm for exhaustiveness.
                 Err(
-                    e @ (E::MalformedJson(_) | E::MalformedBase64(_) | E::RevisionRollback { .. }),
+                    e @ (E::MalformedJson(_)
+                    | E::MalformedBase64(_)
+                    | E::RevisionRollback { .. }
+                    | E::Signer(_)
+                    | E::EarlierForm),
                 ) => Err(storage_contention_err_to_py(e)),
             }
         })
@@ -5212,8 +4085,8 @@ impl PyEngine {
             };
             let signer = self.signer.clone();
             let local_signer = self.local_signer.clone();
+            let engine = shared_view(backend, signer, local_signer)?;
             py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
                 runtime.block_on(async move {
                     engine
                         .install_storage_budget_v1(&wire_json, &ed_pub, &mldsa_pub)
@@ -5245,8 +4118,8 @@ impl PyEngine {
             };
             let signer = self.signer.clone();
             let local_signer = self.local_signer.clone();
+            let engine = shared_view(backend, signer, local_signer)?;
             py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
                 runtime.block_on(
                     async move { engine.get_installed_storage_budget_json(&node_id).await },
                 )
@@ -5416,178 +4289,6 @@ impl PyEngine {
         })
     }
 
-    /// v1.4.0 (CIRISPersist#51) — Sign arbitrary bytes with the local
-    /// ML-DSA-65 signing key. Returns the 3309-byte raw signature
-    /// (FIPS 204 final).
-    ///
-    /// Same FFI-boundary discipline as `local_sign()`: bytes in,
-    /// bytes out, no key material crossing the boundary. Persist
-    /// owns the cold-path PQC sign automatically after federation
-    /// writes (CIRISPersist#10) — this method is the explicit-call
-    /// escape hatch for consumers that need a one-off sign outside
-    /// the auto-fire flow.
-    ///
-    /// Per the writer contract in V004 schema header, cold-path
-    /// signs over `(canonical_envelope_bytes || classical_sig_bytes)`
-    /// — the bound-signature pattern matching CIRISVerify's
-    /// `HybridSignature` shape (`ciris-crypto/src/types.rs:156`).
-    /// Callers concatenate the two byte sequences before calling.
-    ///
-    /// **Renamed from `steward_pqc_sign` in v1.4.0** to remove the
-    /// role-tag conceptual leak. The old name is fully removed —
-    /// callers must update to `local_pqc_sign`.
-    ///
-    /// Raises `ValueError` if no local PQC key is configured.
-    fn local_pqc_sign<'py>(
-        &self,
-        py: Python<'py>,
-        message: &Bound<'py, PyBytes>,
-    ) -> PyResult<Py<PyBytes>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            // v0.4.2 — thin wrapper over LocalSigner::sign_ml_dsa_65.
-            let signer = self.local_signer.clone().ok_or_else(|| {
-                PyValueError::new_err(
-                    "no local PQC key configured (pass local_pqc_key_id + \
-                 local_pqc_key_path to the Engine constructor)",
-                )
-            })?;
-            let runtime = self.runtime.clone();
-            let msg = message.as_bytes().to_vec();
-            let sig_bytes = py
-                .detach(|| runtime.block_on(async move { signer.sign_ml_dsa_65(&msg).await }))
-                .map_err(local_signer_err_to_py)?;
-            Ok(PyBytes::new(py, &sig_bytes).unbind())
-        })
-    }
-
-    /// v17.7.0 (CIRISPersist#470) — the SINGLE hybrid-sign verb across the
-    /// Engine PyO3 boundary. Delegates to [`LocalSigner::sign_hybrid`] so the
-    /// canonical bound-signature rule — `pqc = Sign_PQC(message ‖ ed25519_sig)`
-    /// — lives in exactly ONE place. The crypto-DRY assessment found that rule
-    /// hand-recomposed across ~7 sites (one of them, the KMP signer, WRONG:
-    /// ML-DSA over the raw body → signatures persist's `HybridPolicy::Strict`
-    /// rejects). PyO3 consumers (e.g. lens-core's agent-embedded fold) call this
-    /// instead of pairing [`Self::local_sign`] + [`Self::local_pqc_sign`] and
-    /// re-deriving `message ‖ ed25519_sig` themselves.
-    ///
-    /// Returns `{"classical_sig": bytes, "pqc_sig": bytes}` — the Ed25519 half
-    /// over `message`, the ML-DSA-65 half over the bound input. Byte-identical to
-    /// the RLib `LocalSigner::sign_hybrid`; a differential test
-    /// (`local_sign_hybrid_matches_rlib_sign_hybrid`) locks the two surfaces.
-    fn local_sign_hybrid<'py>(
-        &self,
-        py: Python<'py>,
-        message: &Bound<'py, PyBytes>,
-    ) -> PyResult<Py<PyDict>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let signer = self.local_signer.clone().ok_or_else(|| {
-                PyValueError::new_err(
-                    "no local signer configured (Engine needs local_key_id + \
-                 local_key_path; for the PQC half also local_pqc_key_id + \
-                 local_pqc_key_path)",
-                )
-            })?;
-            let runtime = self.runtime.clone();
-            let msg = message.as_bytes().to_vec();
-            let sig = py
-                .detach(|| runtime.block_on(async move { signer.sign_hybrid(&msg).await }))
-                .map_err(local_signer_err_to_py)?;
-            let out = PyDict::new(py);
-            out.set_item("classical_sig", PyBytes::new(py, &sig.classical.signature))?;
-            out.set_item("pqc_sig", PyBytes::new(py, &sig.pqc.signature))?;
-            Ok(out.unbind())
-        })
-    }
-
-    /// v19.1.0 (CIRISPersist#490) — bake an assembled genesis trust-root
-    /// bundle (the ceremony artifact JSON, the operator-saved
-    /// `genesis_v2.json`). Verifies the holder quorum against THIS node's
-    /// own roster + directory-pinned keys, then lands serve nodes
-    /// (insert / idempotent no-op / authenticated re-anchor) and the
-    /// delegation plane. Returns the bake report as a JSON string
-    /// (`quorum_verified`, per serve-node and per-attestation outcomes) —
-    /// what anchored, what was skipped and why. Raises `ValueError`
-    /// (`federation_genesis_bundle_invalid`) on an unverifiable bundle;
-    /// NOTHING is written in that case.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    fn bake_assembled_genesis(&self, py: Python<'_>, bundle_json: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let json = bundle_json.to_owned();
-            let backend = self.backend.clone();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    let report = match &backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(b) => {
-                            crate::federation::genesis::bake_assembled_genesis(&**b, &json).await
-                        }
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(b) => {
-                            crate::federation::genesis::bake_assembled_genesis(&**b, &json).await
-                        }
-                    }
-                    .map_err(federation_err_to_py)?;
-                    serde_json::to_string(&report)
-                        .map_err(|e| PyRuntimeError::new_err(format!("bake report serialize: {e}")))
-                })
-            })
-        })
-    }
-
-    /// v53.1.0 — install a verified genesis bundle (the ceremony artifact
-    /// JSON) on this node: verify its ceremony outputs against THIS build's
-    /// accord roster, bake its serve nodes and delegation plane, then install
-    /// its roster records (the accord family's genesis head and the
-    /// `ciris-canonical` birth) through the boot seed's own function. Returns
-    /// `{"bake": {...}, "records": [{"kind", "id", "outcome", "reason"?}]}`,
-    /// `outcome` one of `installed` / `already_held` / `successor` /
-    /// `refused`. Raises `ValueError` (`federation_genesis_bundle_invalid`)
-    /// on a bundle that does not verify; NOTHING is written in that case.
-    /// This node's own genesis posture is not changed.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    fn install_genesis_bundle_roster_json(
-        &self,
-        py: Python<'_>,
-        bundle_json: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let json = bundle_json.to_owned();
-            let backend = self.backend.clone();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    let bundle = crate::federation::genesis::parse_genesis_bundle(&json)
-                        .map_err(federation_err_to_py)?;
-                    let report = match &backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(b) => {
-                            crate::federation::genesis::install_genesis_bundle_roster(
-                                &**b, &**b, &bundle,
-                            )
-                            .await
-                        }
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(b) => {
-                            crate::federation::genesis::install_genesis_bundle_roster(
-                                &**b, &**b, &bundle,
-                            )
-                            .await
-                        }
-                    }
-                    .map_err(federation_err_to_py)?;
-                    serde_json::to_string(&report).map_err(|e| {
-                        PyRuntimeError::new_err(format!("roster install report serialize: {e}"))
-                    })
-                })
-            })
-        })
-    }
-
     /// v19.2.0 (CIRISPersist#493) — the node's own content-tier
     /// self-encryption pubkeys, derived from the engine's local signing
     /// seed (public halves only). Returns
@@ -5643,7 +4344,7 @@ impl PyEngine {
                     #[cfg(feature = "sqlite")]
                     BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
                 };
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
+                let engine = shared_view(backend, signer, local_signer)?;
                 runtime.block_on(async move {
                     let report = engine
                         .backfill_trace_attestations()
@@ -5684,29 +4385,31 @@ impl PyEngine {
             let runtime = self.runtime.clone();
             let backend = self.backend.clone();
             let signer = self.signer.clone();
-            let report = py
-                .detach(move || {
-                    let backend = match &backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(b) => {
-                            crate::engine::BackendDispatch::Postgres(b.clone())
-                        }
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(b) => {
-                            crate::engine::BackendDispatch::Sqlite(b.clone())
-                        }
-                    };
-                    let engine =
-                        crate::Engine::from_shared_with_local(backend, signer, Some(local_signer));
-                    runtime.block_on(async move { engine.promote_consented_backlog().await })
+            let report = py.detach(move || {
+                let backend = match &backend {
+                    #[cfg(feature = "postgres")]
+                    BackendDispatch::Postgres(b) => {
+                        crate::engine::BackendDispatch::Postgres(b.clone())
+                    }
+                    #[cfg(feature = "sqlite")]
+                    BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
+                };
+                let engine = shared_view(backend, signer, Some(local_signer))?;
+                runtime.block_on(async move {
+                    engine
+                        .promote_consented_backlog()
+                        .await
+                        .map_err(federation_err_to_py)
                 })
-                .map_err(federation_err_to_py)?;
+            })?;
             let dict = PyDict::new(py);
             dict.set_item("promoted", report.promoted)?;
             dict.set_item("widened", report.widened)?;
             dict.set_item("awaiting_actor", report.awaiting_actor)?;
             // v47.0.0 (CIRISPersist#797) — waiting on a roster, not skipped.
             dict.set_item("awaiting_roster", report.awaiting_roster)?;
+            // v62.0.0 (v62 P8-fix5) — held for second signers, not skipped.
+            dict.set_item("awaiting_voices", report.awaiting_voices)?;
             dict.set_item("skipped", report.skipped)?;
             // v50.0.0 (CIRISPersist#924) — grant-covered rows the grammar refuses.
             dict.set_item(
@@ -6087,11 +4790,25 @@ impl PyEngine {
                                         crate::engine::BackendDispatch::Sqlite(b.clone())
                                     }
                                 };
-                                let engine = crate::Engine::from_shared_with_local(
+                                // LF-fix2 (P4) — a best-effort chokepoint:
+                                // a `node_key_conflict` is logged like its
+                                // other failures (every door of the same
+                                // engine refuses on it typed).
+                                let engine = match crate::Engine::try_from_shared_with_local(
                                     backend,
                                     signer,
                                     Some(local_signer),
-                                );
+                                ) {
+                                    Ok(engine) => engine,
+                                    Err(e) => {
+                                        tracing::warn!(
+                                            error = %e,
+                                            "receive_and_persist: consent-sweep chokepoint (a) \
+                                             skipped: no engine view"
+                                        );
+                                        return;
+                                    }
+                                };
                                 runtime.block_on(async move {
                                     if let Err(e) = engine.promote_consented_backlog().await {
                                         tracing::warn!(
@@ -6147,162 +4864,16 @@ impl PyEngine {
     ///
     /// `signed_key_record_json` is a JSON string of `SignedKeyRecord`
     /// (`{"record": {...KeyRecord fields...}}`). The PQC fields
-    /// (`pubkey_ml_dsa_65_base64`, `scrub_signature_pqc`) may be
-    /// absent or null on initial write — the writer kicks off ML-DSA-65
-    /// signing on the cold path and calls `attach_key_pqc_signature`
-    /// to fill them in. `algorithm` MUST be `"hybrid"`.
-    fn put_public_key(&self, py: Python<'_>, signed_key_record_json: &str) -> PyResult<()> {
+    /// (`pubkey_ml_dsa_65_base64`, `scrub_signature_pqc`) must be present:
+    /// v62.0.0 deleted the cold-path attach. `algorithm` MUST be `"hybrid"`.
+    fn put_public_key(&self, _py: Python<'_>, _signed_key_record_json: &str) -> PyResult<()> {
+        // v62: retired (the JSON key-record door; a key record is a statement); replacement: `Engine.put_edition2_statement`
         self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let record: crate::federation::SignedKeyRecord =
-                serde_json::from_str(signed_key_record_json).map_err(|e| {
-                    PyValueError::new_err(format!("SignedKeyRecord JSON decode: {e}"))
-                })?;
-
-            // v0.3.1 — cold-path PQC fill-in (CIRISPersist#10). Capture
-            // the inputs the auto-fire task needs BEFORE backend consumes
-            // the record. Cold-path skips when no local PQC key is
-            // configured; row stays hybrid-pending and consumers can fill
-            // via the attach_*_pqc_signature escape hatch on their own
-            // schedule.
-            let cold_path_inputs =
-                self.local_signer
-                    .as_ref()
-                    .and_then(|s| s.pqc_signer())
-                    .map(|signer| {
-                        (
-                            signer,
-                            record.record.key_id.clone(),
-                            record.record.registration_envelope.clone(),
-                            record.record.scrub_signature_classical.clone(),
-                        )
-                    });
-
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::FederationDirectory;
-                        // v59.0.0 (CIRISPersist#1103, CC 2.6.8) — the id
-                        // names its own key.
-                        crate::federation::register::check_key_id_fingerprint(
-                            backend.as_ref(),
-                            &record.record,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)?;
-                        backend
-                            .put_public_key(record)
-                            .await
-                            .map_err(federation_err_to_py)?;
-
-                        // Cold-path fire-and-forget. We're already inside
-                        // tokio::Runtime::block_on, so tokio::spawn here
-                        // schedules the task without waiting. The synchronous
-                        // Python call returns as soon as the put commits;
-                        // PQC catches up within seconds.
-                        if let Some((signer, key_id, envelope, classical_sig_b64)) =
-                            cold_path_inputs
-                        {
-                            let backend = backend.clone();
-                            tokio::spawn(async move {
-                                match cold_path_pqc_sign(&*signer, &envelope, &classical_sig_b64)
-                                    .await
-                                {
-                                    Ok((pubkey_b64, pqc_sig_b64)) => {
-                                        if let Err(e) = backend
-                                            .attach_key_pqc_signature(
-                                                &key_id,
-                                                &pubkey_b64,
-                                                &pqc_sig_b64,
-                                            )
-                                            .await
-                                        {
-                                            tracing::warn!(
-                                                key_id = key_id.as_str(),
-                                                error = %e,
-                                                "cold-path PQC attach_key_pqc_signature failed; \
-                                                 row stays hybrid-pending"
-                                            );
-                                        }
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            key_id = key_id.as_str(),
-                                            error = %e,
-                                            "cold-path PQC sign failed; row stays hybrid-pending"
-                                        );
-                                    }
-                                }
-                            });
-                        }
-                        Ok(())
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::FederationDirectory;
-                        // v59.0.0 (CIRISPersist#1103, CC 2.6.8) — the id
-                        // names its own key.
-                        crate::federation::register::check_key_id_fingerprint(
-                            backend.as_ref(),
-                            &record.record,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)?;
-                        backend
-                            .put_public_key(record)
-                            .await
-                            .map_err(federation_err_to_py)?;
-
-                        // Cold-path fire-and-forget; same shape as the
-                        // Postgres arm — tokio::spawn inside the tokio
-                        // runtime returns immediately, PQC attach
-                        // catches up out-of-band.
-                        if let Some((signer, key_id, envelope, classical_sig_b64)) =
-                            cold_path_inputs
-                        {
-                            let backend = backend.clone();
-                            tokio::spawn(async move {
-                                match cold_path_pqc_sign(&*signer, &envelope, &classical_sig_b64)
-                                    .await
-                                {
-                                    Ok((pubkey_b64, pqc_sig_b64)) => {
-                                        if let Err(e) = backend
-                                            .attach_key_pqc_signature(
-                                                &key_id,
-                                                &pubkey_b64,
-                                                &pqc_sig_b64,
-                                            )
-                                            .await
-                                        {
-                                            tracing::warn!(
-                                                key_id = key_id.as_str(),
-                                                error = %e,
-                                                "cold-path PQC attach_key_pqc_signature failed; \
-                                                 row stays hybrid-pending"
-                                            );
-                                        }
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            key_id = key_id.as_str(),
-                                            error = %e,
-                                            "cold-path PQC sign failed; row stays hybrid-pending"
-                                        );
-                                    }
-                                }
-                            });
-                        }
-                        Ok(())
-                    })
-                }
-            })
-        })
+        Err(federation_err_to_py(
+            crate::federation::Error::Unsupported {
+                method: "put_public_key",
+            },
+        ))
     }
 
     /// v8.8.0 (CIRISPersist#234, CEG 1.0-RC28/RC29 §5.6.8.15) — the
@@ -6334,136 +4905,16 @@ impl PyEngine {
     /// name).
     fn register_federation_key(
         &self,
-        py: Python<'_>,
-        signed_key_record_json: &str,
+        _py: Python<'_>,
+        _signed_key_record_json: &str,
     ) -> PyResult<()> {
+        // v62: retired (the JSON key-record door; a key record is a statement); replacement: `Engine.put_edition2_statement`
         self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let record: crate::federation::SignedKeyRecord =
-                serde_json::from_str(signed_key_record_json).map_err(|e| {
-                    PyValueError::new_err(format!("SignedKeyRecord JSON decode: {e}"))
-                })?;
-            py.detach(|| match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::FederationDirectory;
-                        crate::federation::verify_key_registration(
-                            backend.as_ref(),
-                            &record.record,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)?;
-                        // v59.0.0 (CIRISPersist#1103, CC 2.6.8).
-                        crate::federation::register::check_key_id_fingerprint(
-                            backend.as_ref(),
-                            &record.record,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)?;
-                        backend
-                            .put_public_key(record)
-                            .await
-                            .map_err(federation_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::FederationDirectory;
-                        crate::federation::verify_key_registration(
-                            backend.as_ref(),
-                            &record.record,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)?;
-                        // v59.0.0 (CIRISPersist#1103, CC 2.6.8).
-                        crate::federation::register::check_key_id_fingerprint(
-                            backend.as_ref(),
-                            &record.record,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)?;
-                        backend
-                            .put_public_key(record)
-                            .await
-                            .map_err(federation_err_to_py)
-                    })
-                }
-            })
-        })
-    }
-
-    /// v12.2.0 (CIRISPersist#351) — adopt-scrub-**upgrade** this node's own
-    /// key row: replace its self-signed record with the accord-anchor-scrubbed
-    /// one (same `key_id` + pubkey) so it can root. FFI mirror of
-    /// [`Engine::adopt_scrub_upgrade`](crate::engine::Engine::adopt_scrub_upgrade)
-    /// — the `admit-node`/boot "adopt my scrubbed record from the outbox" step.
-    ///
-    /// `signed_key_record_json` is the granting-authority-scrubbed
-    /// `SignedKeyRecord` (`scrub_key_id` = an accord holder). Verifies the
-    /// scrub-signature (`Strict`, same gate as `register_federation_key`) THEN
-    /// the backend's monotonic gated UPDATE. Returns `"upgraded"` or
-    /// `"already_adopted"`; a pubkey change / anchored→self downgrade / missing
-    /// row is a `ValueError`. Fail-secure: a reject never mutates the row.
-    fn adopt_scrub_upgrade(
-        &self,
-        py: Python<'_>,
-        signed_key_record_json: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let record: crate::federation::SignedKeyRecord =
-                serde_json::from_str(signed_key_record_json).map_err(|e| {
-                    PyValueError::new_err(format!("SignedKeyRecord JSON decode: {e}"))
-                })?;
-            let outcome = py.detach(|| match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        crate::federation::verify_key_registration(
-                            backend.as_ref(),
-                            &record.record,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)?;
-                        crate::federation::FederationDirectory::adopt_scrub_upgrade(
-                            backend.as_ref(),
-                            record,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        crate::federation::verify_key_registration(
-                            backend.as_ref(),
-                            &record.record,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)?;
-                        crate::federation::FederationDirectory::adopt_scrub_upgrade(
-                            backend.as_ref(),
-                            record,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)
-                    })
-                }
-            })?;
-            serde_json::to_value(outcome)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .ok_or_else(|| PyValueError::new_err("adopt_scrub_upgrade outcome serialize"))
-        })
+        Err(federation_err_to_py(
+            crate::federation::Error::Unsupported {
+                method: "register_federation_key",
+            },
+        ))
     }
 
     /// v13.0.0 (CIRISPersist#371) — **upgrade-aware replicated Key-plane
@@ -6502,87 +4953,15 @@ impl PyEngine {
     ) -> PyResult<String> {
         let _ = (py, signed_key_record_json);
         self.ensure_usable()?;
+        // v62.0.0 (JSON-cut slice D) — an earlier-form object, refused by name
+        // before it is decoded once the switch is on (inert until slice F).
+        crate::federation::edition2::door::refuse_earlier_form("key_record")
+            .map_err(federation_err_to_py)?;
         Err(federation_err_to_py(
             crate::federation::Error::EnvelopeKindRetired {
                 kind: crate::federation::replication_policy::EnvelopeKind::Key,
             },
         ))
-    }
-
-    /// v44.7.0 (CIRISPersist#864) — the local REBIND door, see
-    /// `Engine::rebind_key_record`. `signed_key_record_json` is the holder's
-    /// self-signed re-signing of a registration this node already holds.
-    /// Returns the canonical JSON of `RebindOutcome`: `{"outcome":"rebound"}`,
-    /// `{"outcome":"invalid_replaced"}` (v54.1.0, CIRISPersist#1044: the
-    /// stored record failed verification and was replaced by this one),
-    /// `{"outcome":"unchanged"}`, or `{"outcome":"refused","reason":…}` with
-    /// the plan's typed reason (`not_self_signed`, `record_absent`,
-    /// `rebind_changes_record`, `pubkey_swap`, `unverifiable_signature`,
-    /// `conflicting_version`, `downgrade`, `store_conflict`, …). Refusals are
-    /// outcomes, not exceptions.
-    fn rebind_key_record(&self, py: Python<'_>, signed_key_record_json: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let record: crate::federation::SignedKeyRecord =
-                serde_json::from_str(signed_key_record_json).map_err(|e| {
-                    PyValueError::new_err(format!("SignedKeyRecord JSON decode: {e}"))
-                })?;
-            let backend = match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(b) => crate::engine::BackendDispatch::Postgres(b.clone()),
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
-            };
-            let signer = self.signer.clone();
-            let local_signer = self.local_signer.clone();
-            let runtime = self.runtime.clone();
-            let outcome = py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
-                runtime.block_on(async move {
-                    engine
-                        .rebind_key_record(record)
-                        .await
-                        .map_err(federation_err_to_py)
-                })
-            })?;
-            serde_json::to_string(&outcome).map_err(|e| {
-                PyValueError::new_err(format!("rebind_key_record outcome encode: {e}"))
-            })
-        })
-    }
-
-    /// v44.7.0 (CIRISPersist#864) — the SELF-HEAL door, see
-    /// `Engine::rebind_self_federation_key`: rebind THIS engine's own
-    /// registration (the row `register_self_federation_key` minted) so its
-    /// envelope binds its subject (#659), the claim copied from the stored
-    /// row. `identity_type` names the row the caller believes it holds; a
-    /// mismatch is `rebind_changes_record`. Returns `RebindOutcome` JSON.
-    fn rebind_self_federation_key(&self, py: Python<'_>, identity_type: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let backend = match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(b) => crate::engine::BackendDispatch::Postgres(b.clone()),
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
-            };
-            let signer = self.signer.clone();
-            let local_signer = self.local_signer.clone();
-            let runtime = self.runtime.clone();
-            let identity_type = identity_type.to_owned();
-            let outcome = py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
-                runtime.block_on(async move {
-                    engine
-                        .rebind_self_federation_key(&identity_type)
-                        .await
-                        .map_err(federation_err_to_py)
-                })
-            })?;
-            serde_json::to_string(&outcome).map_err(|e| {
-                PyValueError::new_err(format!("rebind_self_federation_key outcome encode: {e}"))
-            })
-        })
     }
 
     /// v44.7.0 (CIRISPersist#864) — the registration claims `key_id` has
@@ -6657,6 +5036,13 @@ impl PyEngine {
                 serde_json::from_str(signed_attestation_json).map_err(|e| {
                     PyValueError::new_err(format!("SignedAttestation JSON decode: {e}"))
                 })?;
+            // v62.0.0 (JSON-cut slice D) — an earlier-form row is refused by name
+            // once the switch is on; a row that carries its edition-2 statement passes.
+            crate::federation::edition2::door::refuse_earlier_form_row(
+                "attestation",
+                &att.attestation,
+            )
+            .map_err(federation_err_to_py)?;
             let outcome = py.detach(|| match &self.backend {
                 #[cfg(feature = "postgres")]
                 BackendDispatch::Postgres(pg) => {
@@ -6691,262 +5077,851 @@ impl PyEngine {
         })
     }
 
-    /// CIRISPersist#848 (`BLOB_REPLICATION.md` §12–§13), v55.0.0 (#989, CC
-    /// 3.3.2 rc7) — **admit one replicated key-grant row and project its
-    /// wrap.** FFI mirror of
-    /// [`Engine::apply_replicated_key_grant`](crate::engine::Engine::apply_replicated_key_grant).
-    /// `apply_replicated_attestation` admits and projects a key-grant row too;
-    /// this door also reports the projection.
+    /// v62.0.0 (JSON-cut slice D; CC 2.6.1, 2.6.1.12) — **the edition-2
+    /// statement door**, the Python twin of
+    /// [`Engine::put_edition2_statement`](crate::engine::Engine::put_edition2_statement).
+    /// `statement` is one `COSE_Sign1` (tag 18) as received;
+    /// `offered_row_id` the 64-hex id the carrier names it by, if any (it
+    /// must be the id the bytes compute).
     ///
-    /// `signed_key_grant_json` is the `SignedKeyGrantRow` — the same shape as
-    /// a `SignedAttestation` whose `attestation_type` is `scores` and whose
-    /// envelope `dimension` is `key_grant:{content|epoch|stream}:v1`. The rule
-    /// runs against THIS node's directory: the sealer (the minter, an active
-    /// member at `asserted_at`; or a key that speaks for the owner and for the
-    /// held content's author), a v2 wrap, a recipient the one audience rule
-    /// admits. Returns the `KeyGrantAdmission` as JSON: `axis`,
-    /// `recipient_key_id`, the attestation plane's `attestation` outcome,
-    /// `projected` (the wrap is held after the call — a union, so a re-applied
-    /// row is still `true`), `pending` (content axis, the bytes have not
-    /// arrived: the row is stored, nothing projected until the adopt names the
-    /// author — §13). A refusal is a `federation_key_grant_refused` error
-    /// naming its reason, or `federation_signer_not_acting_for` (plane
-    /// `key_grant`, retryable). A retired key-grant SET is refused
-    /// `set_retired`.
-    fn apply_replicated_key_grant(
+    /// Returns JSON `{"plane": "key_plane"|"voice"|"row"|"pending", "row_id": hex,
+    /// "new": bool}`. A refusal raises `ValueError`, the type of the JSON
+    /// door it replaces: `federation_malformed_row: edition2: <token>`
+    /// (`earlier_form_object` for a JSON object or bytes in no form,
+    /// `row_id_mismatch`, `row_ref_edition_1`, `kid_not_of_iss`, ...), the
+    /// retryable `federation_attester_key_unknown`, and every refusal of the
+    /// attestation gates exactly as `put_attestation` raises it.
+    #[pyo3(signature = (statement, offered_row_id = None))]
+    fn put_edition2_statement(
         &self,
         py: Python<'_>,
-        signed_key_grant_json: &str,
+        statement: &[u8],
+        offered_row_id: Option<&str>,
     ) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let set: crate::federation::key_grant::SignedKeyGrantRow =
-                serde_json::from_str(signed_key_grant_json).map_err(|e| {
-                    PyValueError::new_err(format!("SignedKeyGrantRow JSON decode: {e}"))
-                })?;
-            let outcome = py.detach(|| match &self.backend {
+            let offered = match offered_row_id {
+                None => None,
+                Some(s) => Some(parse_digest32_hex("offered_row_id", s)?),
+            };
+            let backend = match &self.backend {
                 #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        crate::federation::key_grant::admit_replicated_key_grant(
-                            backend.as_ref(),
-                            set,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)
-                    })
-                }
+                BackendDispatch::Postgres(b) => crate::engine::BackendDispatch::Postgres(b.clone()),
                 #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        crate::federation::key_grant::admit_replicated_key_grant(
-                            backend.as_ref(),
-                            set,
-                        )
+                BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
+            };
+            let signer = self.signer.clone();
+            let local_signer = self.local_signer.clone();
+            let runtime = self.runtime.clone();
+            let statement = statement.to_vec();
+            let engine = shared_view(backend, signer, local_signer)?;
+            let outcome = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .put_edition2_statement(&statement, offered)
                         .await
                         .map_err(federation_err_to_py)
-                    })
-                }
+                })
             })?;
-            serde_json::to_string(&outcome).map_err(|e| {
-                PyValueError::new_err(format!("apply_replicated_key_grant outcome serialize: {e}"))
-            })
+            Ok(edition2_statement_outcome_json(&outcome).to_string())
         })
     }
 
-    /// CIRISPersist#848 (`BLOB_REPLICATION.md` §14), v55.0.0 (#989) — **emit
-    /// the key-grant rows for an axis on demand.** FFI mirror of
-    /// [`Engine::emit_key_grant`](crate::engine::Engine::emit_key_grant).
-    /// Every write door emits after a fan-out that changed; this is the
-    /// re-emission door — a node that died mid-fan-out, or an operator
-    /// re-seeding a late device, emits one row per wrap it holds that it has
-    /// not emitted yet (a wrap already held as a row is skipped). `axis_json`
-    /// is a `KeyGrantAxis`:
-    /// `{"axis":"epoch","community_key_id":…,"minter_key_id":…,"epoch":N}` or
-    /// `{"axis":"content","at_rest_sha256":hex,"cohort_scope":…,"owner_key_id":…}`
-    /// or `{"axis":"stream","stream_id":…,"epoch":N,"cohort_scope":…,"owner_key_id":…}`.
-    /// Returns the `KeyGrantEmission` as JSON (`axis`, `attestation_ids` — one
-    /// per row emitted, `already_emitted`, `withheld` — recipients the audience
-    /// rule no longer admits, `sealer_refused`, and v55.0.0 `misbuilt` — a
-    /// reason when every recipient, this node's own wrap among them, was
-    /// withheld: the axis names the wrong group and stays dirty), or `null`
-    /// when this node holds no wrap for the axis. Needs the LocalSigner
-    /// (hybrid).
-    fn emit_key_grant(&self, py: Python<'_>, axis_json: &str) -> PyResult<Option<String>> {
+    /// v62.0.0 (v62 P8-fix10; CC 3.4.8) — **a detection drafted for its
+    /// detector's pen** (Lens, an external detector): the `detection:{detector}`
+    /// statement's parts ([`crate::derived::detection_row::draft_detection`]),
+    /// as JSON `{"protected", "payload", "sig_structure"}` (lowercase hex).
+    /// The detector signs `sig_structure` with its composite key (this
+    /// engine's, through `sign_draft`) and submits the assembled statement
+    /// through `put_edition2_statement`. `event_json` is a `DetectionEvent`
+    /// (its `signing_key_id` the detector's identity-ref; the two earlier
+    /// signature members are ignored: the statement's composite signature is
+    /// the detector's). `subject` is the scored agent's canonical subject,
+    /// named (`subject_key_ids`), when the host knows it.
+    ///
+    /// Raises `ValueError` for an event that does not decode or is no valid
+    /// detection (`edition2_payload_invalid: …`, the V008 shape refusals) and
+    /// for a detector that is not an identity-ref.
+    #[pyo3(signature = (event_json, subject = None))]
+    fn detection_draft(&self, event_json: &str, subject: Option<&str>) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
+            let event: crate::derived::DetectionEvent = serde_json::from_str(event_json)
+                .map_err(|e| PyValueError::new_err(format!("DetectionEvent JSON decode: {e}")))?;
+            let draft = crate::derived::detection_row::draft_detection(&event, subject)
+                .map_err(federation_err_to_py)?;
+            Ok(draft.to_json().to_string())
+        })
+    }
+
+    /// v62.0.0 (v62 P8-fix10) — **sign a drafted statement** with this
+    /// engine's composite key (ML-DSA-65 + Ed25519): `draft_json` is a draft
+    /// as `detection_draft` (or any edition-2 draft surface) returns it,
+    /// `{"protected", "payload", ...}` hex. Persist recomputes the
+    /// `Sig_structure` from `protected` and `payload` (a `sig_structure`
+    /// member that disagrees is refused, never signed) and returns the
+    /// assembled `COSE_Sign1` statement's bytes, for `put_edition2_statement`.
+    /// The draft must name this engine's key; a draft for another key yields
+    /// a statement the door refuses (`kid_not_of_iss`).
+    ///
+    /// Raises `ValueError` for a malformed draft or a mismatched
+    /// `sig_structure`, and `ValueError(composite_signing_unavailable: …)`
+    /// when the engine has no composite signer.
+    fn sign_draft<'py>(&self, py: Python<'py>, draft_json: &str) -> PyResult<Py<PyBytes>> {
+        self.ensure_usable()?;
+        let v: serde_json::Value = serde_json::from_str(draft_json)
+            .map_err(|e| PyValueError::new_err(format!("sign_draft: draft JSON decode: {e}")))?;
+        let member = |name: &str| -> PyResult<Vec<u8>> {
+            let h = v
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    PyValueError::new_err(format!("sign_draft: the draft has no `{name}` (hex)"))
+                })?;
+            hex::decode(h)
+                .map_err(|e| PyValueError::new_err(format!("sign_draft: `{name}` is not hex: {e}")))
+        };
+        let protected = member("protected")?;
+        let payload = member("payload")?;
+        let sig_structure = ciris_verify_core::edition2::sig_structure(&protected, &payload);
+        if v.get("sig_structure").is_some() && member("sig_structure")? != sig_structure {
+            return Err(PyValueError::new_err(
+                "sign_draft: `sig_structure` is not the Sig_structure of `protected` and `payload`",
+            ));
+        }
+        let draft = crate::federation::edition2::emit::Draft {
+            protected,
+            payload,
+            sig_structure,
+        };
+        catch_panic(|| {
+            let backend = match &self.backend {
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => crate::engine::BackendDispatch::Postgres(b.clone()),
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
+            };
+            let signer = self.signer.clone();
+            let local_signer = self.local_signer.clone();
             let runtime = self.runtime.clone();
-            let axis: crate::federation::key_grant::KeyGrantAxis = serde_json::from_str(axis_json)
-                .map_err(|e| PyValueError::new_err(format!("KeyGrantAxis JSON decode: {e}")))?;
-            let local = self.local_signer.clone().ok_or_else(|| {
-                blob_err_to_py(crate::federation::BlobError::AttestationEmissionFailed(
-                    "emit_key_grant requires a LocalSigner to hybrid-sign the rows (§14); this \
-                     engine has none"
-                        .into(),
+            let engine = shared_view(backend, signer, local_signer)?;
+            let statement = py.detach(move || {
+                runtime.block_on(async move {
+                    engine.sign_draft(&draft).await.map_err(|e| {
+                        federation_err_to_py(
+                            crate::federation::edition2::emit::composite_signing_unavailable(
+                                "sign_draft",
+                                &e.to_string(),
+                            ),
+                        )
+                    })
+                })
+            })?;
+            Ok(PyBytes::new(py, &statement).unbind())
+        })
+    }
+
+    /// v62.0.0 (wave P7; CC 3.1.5) — scrub a trace with persist's own scrubber and seal the scrubbed bytes as its `trace:complete:v1` row.
+    /// FFI mirror of [`crate::Engine::seal_trace`].
+    ///
+    /// `trace_json` is the trace as the agent produced it; `trace_level` the
+    /// level to scrub and seal at (`generic` | `detailed` | `full_traces`; it
+    /// must equal the trace's own `trace_level` member when that is present).
+    /// Persist drops the signature members, runs its scrubber at that level
+    /// and hashes and signs ONLY the scrubber's output, so an unscrubbed trace
+    /// cannot be sealed through this door. A `self` / `family` trace is
+    /// SEALED first (`Engine::seal_trace`, option A): the returned blob is the
+    /// at-rest envelope, and the row names its digest. Returns `(statement, trace_blob)`:
+    /// send both in the batch event (`"statement"` = base64(statement),
+    /// `"trace_blob"` = base64(trace_blob), no inline `"trace"`), and store or
+    /// serve `trace_blob` exactly as returned. The row is signed by this
+    /// Engine's own key: the agent's key, for the self-emission rule.
+    ///
+    /// Raises `ValueError` with no local signing key, for JSON that does not
+    /// decode, an unknown `trace_level`, a level the trace does not state
+    /// (`trace_statement_invalid`), a scrubber refusal under its own token
+    /// (`scrub_ner_not_configured`, `scrub_year_residue`, ...), a scrubbed
+    /// trace that is no `CompleteTrace` (`schema_*`); `RuntimeError`
+    /// (`sign_keyring`) when the key has no composite or a half fails.
+    #[cfg(feature = "scrub")]
+    fn seal_trace_statement(
+        &self,
+        py: Python<'_>,
+        trace_json: &str,
+        trace_level: &str,
+    ) -> PyResult<(Py<PyBytes>, Py<PyBytes>)> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let trace: serde_json::Value = serde_json::from_str(trace_json)
+                .map_err(|e| PyValueError::new_err(format!("trace JSON decode: {e}")))?;
+            let level = crate::schema::TraceLevel::from_wire_str(trace_level).ok_or_else(|| {
+                PyValueError::new_err(format!(
+                    "trace_level {trace_level:?} is not generic | detailed | full_traces"
                 ))
             })?;
-            // Review round ten — peers enforce signer == minter, so a row signed
-            // by a foreign or PQC-less key is one every peer rejects.
-            {
-                let node_key_id =
-                    py.detach(|| self.runtime.block_on(self.local_derived_key_id_async()))?;
-                crate::federation::blobs::check_announcing_signer(&local, &node_key_id)
-                    .map_err(blob_err_to_py)?;
+            if self.local_signer.is_none() {
+                return Err(PyValueError::new_err(
+                    "no local signing key configured (pass local_key_id + local_key_path \
+                     to the Engine constructor)",
+                ));
             }
-            py.detach(|| {
-                let emitted = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::key_grant::emit_key_grant_axis_with_local_signer(
-                                backend.as_ref(),
-                                &local,
-                                &axis,
-                            )
-                            .await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::key_grant::emit_key_grant_axis_with_local_signer(
-                                backend.as_ref(),
-                                &local,
-                                &axis,
-                            )
-                            .await
-                        })
-                    }
-                }
-                .map_err(federation_err_to_py)?;
-                emitted
-                    .map(|e| {
-                        serde_json::to_string(&e).map_err(|e| {
-                            PyValueError::new_err(format!("emit_key_grant outcome serialize: {e}"))
-                        })
-                    })
-                    .transpose()
+            // v62.0.0 (option A) — through the Engine: a self/family trace is
+            // sealed (put_blob_scoped) before its row is signed.
+            let backend = match &self.backend {
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => crate::engine::BackendDispatch::Postgres(b.clone()),
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
+            };
+            let signer = self.signer.clone();
+            let local_signer = self.local_signer.clone();
+            let runtime = self.runtime.clone();
+            let engine = shared_view(backend, signer, local_signer)?;
+            let sealed = py.detach(move || {
+                runtime.block_on(async move { engine.seal_trace(&trace, level).await })
+            });
+            let sealed = sealed.map_err(|e| ingest_err_to_py(e, "seal_trace_statement"))?;
+            Ok((
+                PyBytes::new(py, &sealed.statement).unbind(),
+                PyBytes::new(py, &sealed.trace_blob).unbind(),
+            ))
+        })
+    }
+
+    /// v62.0.0 (JSON-cut slice D) — **the replicated statement door**: one
+    /// edition-2 statement as a peer delivered it, under the id the peer
+    /// offered it as, at tier `federation`, through every gate
+    /// [`put_edition2_statement`](Self::put_edition2_statement) runs. FFI
+    /// mirror of
+    /// [`apply_replicated_statement`](crate::federation::edition2::ingest::apply_replicated_statement);
+    /// the edition-2 twin of `apply_replicated_attestation`.
+    ///
+    /// Returns JSON, every outcome advancing the sender's cursor:
+    /// `{"outcome": "admitted"|"unchanged", "plane", "row_id", "new",
+    /// "advances_cursor": true}` or `{"outcome": "refused", "reason":
+    /// "store_conflict", "advances_cursor": true}` (a lost race: fail closed,
+    /// held rows untouched, safe to re-offer). A statement whose signer's key
+    /// record is not held raises the retryable
+    /// `ValueError(federation_attester_key_unknown)`: the cursor must NOT
+    /// advance past it. Every other refusal raises as
+    /// [`put_edition2_statement`](Self::put_edition2_statement) does.
+    fn apply_replicated_statement(
+        &self,
+        py: Python<'_>,
+        statement: &[u8],
+        offered_row_id: &str,
+    ) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let offered = parse_digest32_hex("offered_row_id", offered_row_id)?;
+            // v62.0.0 (WD-fix3) — through the Engine's door: the door's own
+            // descent step then evicts under the Engine's bytes plane (which
+            // retracts this node's holding claims).
+            let backend = match &self.backend {
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => crate::engine::BackendDispatch::Postgres(b.clone()),
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
+            };
+            let engine = shared_view(backend, self.signer.clone(), self.local_signer.clone())?;
+            let runtime = self.runtime.clone();
+            let statement = statement.to_vec();
+            let outcome = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .apply_replicated_statement(&statement, &offered)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(replicated_statement_outcome_json(&outcome).to_string())
+        })
+    }
+
+    /// v62.0.0 (RL-fix1, lead ruling (B)) — [`apply_replicated_statement`](Self::apply_replicated_statement)
+    /// with the host's feed position (`plane`, `peer`, `position`, each
+    /// 1..=512 bytes, stored opaquely). An accord row this node cannot judge
+    /// (no genesis bundle held) answers `{"outcome": "refused", "reason":
+    /// "accord_root_not_held", "advances_cursor": true}` and the feed's first
+    /// such position is kept for [`accord_rescan_needed_json`](Self::accord_rescan_needed_json).
+    fn apply_replicated_statement_at_feed(
+        &self,
+        py: Python<'_>,
+        statement: &[u8],
+        offered_row_id: &str,
+        plane: &str,
+        peer: &str,
+        position: &str,
+    ) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let offered = parse_digest32_hex("offered_row_id", offered_row_id)?;
+            // v62.0.0 (WD-fix3) — through the Engine's door: the door's own
+            // descent step then evicts under the Engine's bytes plane (which
+            // retracts this node's holding claims).
+            let backend = match &self.backend {
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => crate::engine::BackendDispatch::Postgres(b.clone()),
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
+            };
+            let engine = shared_view(backend, self.signer.clone(), self.local_signer.clone())?;
+            let runtime = self.runtime.clone();
+            let statement = statement.to_vec();
+            let feed = crate::federation::edition2::accord_rescan::FeedPosition {
+                plane: plane.to_owned(),
+                peer: peer.to_owned(),
+                position: position.to_owned(),
+            };
+            let outcome = py.detach(move || {
+                runtime.block_on(async move {
+                    engine
+                        .apply_replicated_statement_at_feed(&statement, &offered, &feed)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(replicated_statement_outcome_json(&outcome).to_string())
+        })
+    }
+
+    /// v62.0.0 (RL-fix1, lead ruling (B)) — **the feeds to re-pull** for
+    /// accord rows skipped while this node held no accord root: a JSON list
+    /// of `{"plane", "peer", "from_position", "skipped_at_ms"}`, empty until a
+    /// genesis bundle is in force.
+    fn accord_rescan_needed_json(&self, py: Python<'_>) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let dir = self.federation_directory_arc();
+            let runtime = self.runtime.clone();
+            let out = py.detach(move || {
+                runtime.block_on(async move {
+                    crate::federation::edition2::accord_rescan::rescan_needed(dir.as_ref())
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            serde_json::to_string(&out)
+                .map_err(|e| pyo3::exceptions::PyRuntimeError::new_err(e.to_string()))
+        })
+    }
+
+    /// v62.0.0 (RL-fix1, lead ruling (B)) — the host re-pulled `plane` from
+    /// `peer` past `from_position`: clear that watermark. `False` when none
+    /// matches.
+    fn ack_accord_rescan(
+        &self,
+        py: Python<'_>,
+        plane: &str,
+        peer: &str,
+        from_position: &str,
+    ) -> PyResult<bool> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let dir = self.federation_directory_arc();
+            let runtime = self.runtime.clone();
+            let (plane, peer, from) = (plane.to_owned(), peer.to_owned(), from_position.to_owned());
+            py.detach(move || {
+                runtime.block_on(async move {
+                    crate::federation::edition2::accord_rescan::ack_rescan(
+                        dir.as_ref(),
+                        &plane,
+                        &peer,
+                        &from,
+                    )
+                    .await
+                    .map_err(federation_err_to_py)
+                })
             })
         })
     }
 
-    /// v61 (CC 2.6.2) — **run the open-time instant-form pass now and return
-    /// its counts** as JSON: `{scanned, violations, healed, already_healed,
-    /// heal_refused, own_left, kept_in_force, set_aside}`. The pass already
-    /// runs at `Engine(...)` (logged at `tracing::info` when it finds
-    /// anything); this lets an operator read the counts after the open.
-    /// Idempotent: a second call re-states nothing (`healed` 0, the earlier
-    /// re-statements counted `already_healed`). FFI mirror of
-    /// [`Engine::settle_instant_forms`](crate::engine::Engine::settle_instant_forms).
-    fn settle_instant_forms_json(&self, py: Python<'_>) -> PyResult<String> {
+    /// v62.0.0 (RL-fix2) — the dial hint held for `node`, as JSON
+    /// (`dial_hints_json`'s entry shape), or `null`.
+    fn dial_hints_for_json(&self, py: Python<'_>, node: &str) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
-            let engine = crate::Engine::from_shared_with_local(
-                self.engine_dispatch(),
-                self.signer.clone(),
-                self.local_signer.clone(),
+            let dir = self.federation_directory_arc();
+            let runtime = self.runtime.clone();
+            let node = node.to_owned();
+            let held = py.detach(move || {
+                runtime.block_on(async move {
+                    crate::federation::edition2::contact::dial_hints_for(dir.as_ref(), &node)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(held
+                .as_ref()
+                .map_or(serde_json::Value::Null, dial_hints_json)
+                .to_string())
+        })
+    }
+
+    /// v62.0.0 (RL-fix2) — every dial hint held, by node: a JSON list of
+    /// `{"node", "transport_identity_hex", "hints": [{"tag", "body_hex"}...],
+    /// "identity", "kind", "recorded_at_ms"}`.
+    fn list_dial_hints_json(&self, py: Python<'_>) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let dir = self.federation_directory_arc();
+            let runtime = self.runtime.clone();
+            let all = py.detach(move || {
+                runtime.block_on(async move {
+                    crate::federation::edition2::contact::list_dial_hints(dir.as_ref())
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(serde_json::Value::Array(all.iter().map(dial_hints_json).collect()).to_string())
+        })
+    }
+
+    /// v62.0.0 (RL-fix2) — remove a contact's dial hint (call it when the
+    /// contact is removed). `False` when none was held.
+    fn remove_dial_hints(&self, py: Python<'_>, node: &str) -> PyResult<bool> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let dir = self.federation_directory_arc();
+            let runtime = self.runtime.clone();
+            let node = node.to_owned();
+            py.detach(move || {
+                runtime.block_on(async move {
+                    crate::federation::edition2::contact::remove_dial_hints(dir.as_ref(), &node)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })
+        })
+    }
+
+    /// v62.0.0 (JSON-cut slice D; CC 2.6.1.11, CC 2.7.8) — **the genesis
+    /// bundles in force** on this node: the tips of the held genesis lineage
+    /// as CIRISVerify places them
+    /// ([`bundles_in_force`](crate::federation::edition2::genesis::bundles_in_force)),
+    /// the bundle/2 accessor that replaces reading bundle/1
+    /// `serve_nodes[].record.key_id`.
+    ///
+    /// Returns a JSON list, empty when no bundle is held, one entry per tip:
+    /// `{"object_id": hex, "version": int, "prev": hex|null, "asserted_at":
+    /// ms, "family_key_id": str, "holders": [identity-ref…], "serve_nodes":
+    /// [identity-ref…], "counted": [identity-ref…]}` (`holders` in roster
+    /// order, `serve_nodes` in seat order). Two entries are a fork; a reader
+    /// takes only what both name. Directory read failures raise as the other
+    /// federation reads.
+    fn bundles_in_force_json(&self, py: Python<'_>) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let dir = self.federation_directory_arc();
+            let runtime = self.runtime.clone();
+            let tips = py.detach(move || {
+                runtime.block_on(async move {
+                    crate::federation::edition2::genesis::bundles_in_force(dir.as_ref())
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            let out: Vec<serde_json::Value> = tips
+                .iter()
+                .map(|t| {
+                    serde_json::json!({
+                        "object_id": hex::encode(t.object_id),
+                        "version": t.version,
+                        "prev": t.prev.as_ref().map(hex::encode),
+                        "asserted_at": t.asserted_at,
+                        "family_key_id": t.family_key_id,
+                        "holders": t.holders.iter().map(|h| h.identity_ref.as_str()).collect::<Vec<_>>(),
+                        "serve_nodes": t.seats.iter().map(|x| x.identity_ref.as_str()).collect::<Vec<_>>(),
+                        "counted": t.counted,
+                    })
+                })
+                .collect();
+            Ok(serde_json::Value::Array(out).to_string())
+        })
+    }
+
+    /// v62.0.0 (ceremony gap 4; CC 2.6.1.11, CC 5.3.4) — **the genesis
+    /// bundle/2 import door**, the Python twin of
+    /// [`Engine::put_genesis_bundle`](crate::engine::Engine::put_genesis_bundle)
+    /// ([`put_genesis_bundle`](crate::federation::edition2::genesis::put_genesis_bundle)).
+    ///
+    /// `statements_hex` is one list of hex-encoded statements, each as
+    /// received: the bundle voices (`ceg-genesis-bundle/2`, one or more
+    /// objects; a lineage may travel whole) and the rows they name. Rows
+    /// already held need not be sent. `anchor` roots a first bundle not
+    /// already held: `{"thumbprints": [hex, ...]}` (the first bundle's
+    /// holders' key thumbprints) or `{"object_id": hex}` (that one first
+    /// bundle; any other is void), as a dict or its JSON text. `None` roots
+    /// nothing new. The import is one transaction: all or nothing.
+    ///
+    /// Returns JSON `{"placed": [bundle, ...], "not_placed": [{"object_id":
+    /// hex, "token": str, "detail": str|null, "waiting": bool}, ...],
+    /// "unreadable": [index, ...], "tips": [bundle, ...]}`, each bundle in
+    /// `bundles_in_force_json`'s shape; `tips` is the genesis in force after
+    /// the store (empty on a fork of the genesis). A refusal raises
+    /// `ValueError`: `federation_malformed_row: edition2: <token>`
+    /// (`earlier_form_object` for a bundle/1 JSON, `genesis_bundle_malformed`,
+    /// `genesis_bundle_count_unmet`, `genesis_bundle_not_anchored`, a named
+    /// row's own token, ...), or the retryable
+    /// `federation_attester_key_unknown` for a bundle waiting on a named row
+    /// or its predecessor.
+    #[pyo3(signature = (statements_hex, anchor = None))]
+    fn put_genesis_bundle(
+        &self,
+        py: Python<'_>,
+        statements_hex: Vec<String>,
+        anchor: Option<Bound<'_, PyAny>>,
+    ) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let statements: Vec<Vec<u8>> = statements_hex
+                .iter()
+                .enumerate()
+                .map(|(i, h)| {
+                    hex::decode(h).map_err(|e| {
+                        PyValueError::new_err(format!("statements_hex[{i}]: not hex: {e}"))
+                    })
+                })
+                .collect::<PyResult<_>>()?;
+            let anchor = match anchor {
+                None => None,
+                Some(a) => Some(genesis_anchor_of(py, &a)?),
+            };
+            let dir = self.federation_directory_arc();
+            let runtime = self.runtime.clone();
+            let admission = py.detach(move || {
+                runtime.block_on(async move {
+                    crate::federation::edition2::genesis::put_genesis_bundle(
+                        dir.as_ref(),
+                        &statements,
+                        anchor.as_ref(),
+                    )
+                    .await
+                    .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(serde_json::json!({
+                "placed": admission.placed.iter().map(genesis_placement_json).collect::<Vec<_>>(),
+                "not_placed": admission
+                    .not_placed
+                    .iter()
+                    .map(|n| serde_json::json!({
+                        "object_id": hex::encode(n.object_id),
+                        "token": n.token,
+                        "detail": n.detail,
+                        "waiting": n.waiting,
+                    }))
+                    .collect::<Vec<_>>(),
+                "unreadable": admission.unreadable,
+                "tips": admission
+                    .in_force
+                    .tips()
+                    .into_iter()
+                    .map(genesis_placement_json)
+                    .collect::<Vec<_>>(),
+            })
+            .to_string())
+        })
+    }
+
+    /// v62.0.0 (ceremony gap 2; CC 3.3.6.2, CC 3.4.7) — **the counted re-bind
+    /// live for a seat**, the edition-2 answer to a pre-roll gate: FFI mirror
+    /// of [`rebind_held_for`](crate::federation::edition2::transport_rebind::rebind_held_for).
+    ///
+    /// Returns JSON: `null` when no genesis bundle is held, when
+    /// `seat_identity_ref` is not a seat of the bundle in force, when no
+    /// re-bind about it reaches its count (a strict majority of the holders
+    /// of the bundle it names), or when every counted re-bind is over a
+    /// bundle a later re-seat left behind. Otherwise `{"row_id": hex,
+    /// "transit_xwing_pubkey_base64": str, "head": hex}`: the re-bind row,
+    /// the X-Wing key it makes live (1216 bytes, standard base64), and the
+    /// bundle it is counted over. Directory read failures raise as the other
+    /// federation reads.
+    fn rebind_held_for_json(&self, py: Python<'_>, seat_identity_ref: &str) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            use base64::engine::general_purpose::STANDARD as B64;
+            use base64::Engine as _;
+            let dir = self.federation_directory_arc();
+            let runtime = self.runtime.clone();
+            let seat = seat_identity_ref.to_owned();
+            let held = py.detach(move || {
+                runtime.block_on(async move {
+                    crate::federation::edition2::transport_rebind::rebind_held_for(
+                        dir.as_ref(),
+                        &seat,
+                    )
+                    .await
+                    .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(held
+                .map_or(serde_json::Value::Null, |r| {
+                    serde_json::json!({
+                        "row_id": r.row_id.hex(),
+                        "transit_xwing_pubkey_base64": B64.encode(r.transit_xwing_pubkey),
+                        "head": r.head.hex(),
+                    })
+                })
+                .to_string())
+        })
+    }
+
+    /// v62.0.0 (F0-cp5; RULINGS "composite signatures only") — verify ONE
+    /// composite (ML-DSA-65-Ed25519) signature over `message` under the LIVE
+    /// edition-2 key of `identity_ref`, now. Returns the signer's
+    /// identity-ref. A refusal raises `ValueError` whose text leads with its
+    /// token (`verify_component_signature` for a lone half,
+    /// `verify_not_identity_ref`, `verify_unknown_key`,
+    /// `verify_signer_revoked`, `verify_signer_not_covered`,
+    /// `verify_signer_waiting`, `verify_composite_invalid`); a directory read
+    /// failure raises as the other federation reads. Replaces the removed
+    /// `verify_hybrid_via_directory`.
+    ///
+    /// v62.0.0 (F0-cp8; CC 2.6.1.7) — `domain` is a registered signing
+    /// domain's tag (`edition2::signing_domain`); the composite is over
+    /// `domain_preimage(domain, message)`, so a signature made for one domain
+    /// does not verify as another's. An unregistered tag raises `ValueError`
+    /// (`signing_domain_unknown`). The producer is [`Self::sign_composite`].
+    fn verify_composite_via_directory(
+        &self,
+        py: Python<'_>,
+        domain: &str,
+        message: &[u8],
+        composite_sig: &[u8],
+        identity_ref: &str,
+    ) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            use crate::federation::edition2::composite_verify::{now_ms, CompositeVerifyError};
+            use crate::federation::edition2::signing_domain::{
+                verify_domain_composite_via_directory, SigningDomain,
+            };
+            let domain = SigningDomain::from_tag(domain).map_err(federation_err_to_py)?;
+            let dir = self.federation_directory_arc();
+            let runtime = self.runtime.clone();
+            let (message, sig, who) = (
+                message.to_vec(),
+                composite_sig.to_vec(),
+                identity_ref.to_owned(),
             );
-            let pass = py
-                .detach(|| self.runtime.block_on(engine.settle_instant_forms()))
-                .map_err(federation_err_to_py)?;
-            serde_json::to_string(&pass)
-                .map_err(|e| PyRuntimeError::new_err(format!("InstantFormPass JSON encode: {e}")))
+            py.detach(move || {
+                runtime.block_on(async move {
+                    match verify_domain_composite_via_directory(
+                        dir.as_ref(),
+                        domain,
+                        &message,
+                        &who,
+                        &sig,
+                        now_ms(),
+                    )
+                    .await
+                    {
+                        Ok(signer) => Ok(signer.identity_ref),
+                        Err(CompositeVerifyError::Directory(e)) => Err(federation_err_to_py(e)),
+                        Err(e) => Err(PyValueError::new_err(e.to_string())),
+                    }
+                })
+            })
         })
     }
 
-    /// CIRISPersist#848 (BLOB_REPLICATION.md §14, V146) —
-    /// **emit every key-grant row this node owes and has not yet carried**: each
-    /// epoch it minted whose set is dirty per the emission ledger (never
-    /// emitted, or a grant newer than the last emission — the shape a crash
-    /// between a cascade and its emission leaves) and each self/family blob it
-    /// authored likewise. Runs at `__init__` after the sentinel resolves (best
-    /// effort, logged); reachable on demand. Returns how many rows were
-    /// emitted (v55.0.0, #989: one per recipient; was one per set). After
-    /// V192 the first call re-emits every wrap this node holds as sealer or
-    /// minter. FFI mirror of [`Engine::emit_pending_key_grants`](crate::engine::Engine::emit_pending_key_grants).
-    fn emit_pending_key_grants(&self, py: Python<'_>) -> PyResult<usize> {
+    /// v62.0.0 (F0-cp8; CC 2.6.1.7) — **this engine's ONE composite signature
+    /// over `message` in the signing domain `domain`** (a registered tag,
+    /// `edition2::signing_domain::SigningDomain`): the composite over
+    /// `domain_preimage(domain, message)` with the engine's local signer.
+    /// Returns the 3373-byte composite. The verifier is
+    /// [`Self::verify_composite_via_directory`] with the same `domain`, under
+    /// this engine's identity-ref (`local_derived_key_id`). Replaces the
+    /// lone-half verbs `sign`, `local_sign` and `local_pqc_sign` (removed).
+    ///
+    /// Raises `ValueError` for an unregistered domain
+    /// (`signing_domain_unknown`) or with no local signer; a signer with no
+    /// ML-DSA-65 half raises as the other local-signer faults.
+    fn sign_composite<'py>(
+        &self,
+        py: Python<'py>,
+        domain: &str,
+        message: &[u8],
+    ) -> PyResult<Py<PyBytes>> {
         self.ensure_usable()?;
         catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let local = self.local_signer.clone().ok_or_else(|| {
-                blob_err_to_py(crate::federation::BlobError::AttestationEmissionFailed(
-                    "emit_pending_key_grants requires a LocalSigner to hybrid-sign the rows \
-                     (§14); this engine has none"
-                        .into(),
-                ))
+            use crate::federation::edition2::signing_domain::{domain_preimage, SigningDomain};
+            let domain = SigningDomain::from_tag(domain).map_err(federation_err_to_py)?;
+            let signer = self.local_signer.clone().ok_or_else(|| {
+                PyValueError::new_err(
+                    "no local signing key configured (pass local_key_id + local_key_path \
+                     to the Engine constructor)",
+                )
             })?;
-            // Review round ten — same predicate: peers enforce signer == minter.
-            {
-                let node_key_id =
-                    py.detach(|| self.runtime.block_on(self.local_derived_key_id_async()))?;
-                crate::federation::blobs::check_announcing_signer(&local, &node_key_id)
-                    .map_err(blob_err_to_py)?;
-            }
-            py.detach(|| {
-                let me = runtime.block_on(self.local_derived_key_id_async())?;
-                // v50.0.0 (CIRISPersist#916) — the member-device re-wrap walk
-                // first (logged, not fatal); its grants dirty their epochs.
-                let now = chrono::Utc::now();
-                let rewrapped = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        let me = me.clone();
-                        runtime.block_on(async move {
-                            crate::federation::at_rest_cascade::orchestrate::rewrap_own_epochs_to_member_devices(
-                                backend.as_ref(), &me, None, now,
-                            )
-                            .await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        let me = me.clone();
-                        runtime.block_on(async move {
-                            crate::federation::at_rest_cascade::orchestrate::rewrap_own_epochs_to_member_devices(
-                                backend.as_ref(), &me, None, now,
-                            )
-                            .await
-                        })
-                    }
-                };
-                if let Err(e) = rewrapped {
-                    tracing::warn!(error = %e, "member-device re-wrap sweep failed (#916)");
-                }
-                // v55.0.0 (#989) — rows, per axis; one failing axis is
-                // logged and left dirty, the rest still go out.
-                match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::key_grant::emit_dirty_with_local_signer(
-                                backend.as_ref(),
-                                &local,
-                            )
-                            .await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::key_grant::emit_dirty_with_local_signer(
-                                backend.as_ref(),
-                                &local,
-                            )
-                            .await
-                        })
-                    }
-                }
-                .map_err(federation_err_to_py)
-            })
+            let preimage = domain_preimage(domain, message);
+            let runtime = self.runtime.clone();
+            let sig = py
+                .detach(move || {
+                    runtime.block_on(async move { signer.sign_composite(&preimage).await })
+                })
+                .map_err(local_signer_err_to_py)?;
+            Ok(PyBytes::new(py, &sig).unbind())
+        })
+    }
+
+    /// v62.0.0 (F0-cp8) — the accord manifest's signed message (v2): the
+    /// 32-byte SHA-256 of
+    /// `JCS({"domain": "ciris.accord_manifest.v2", "manifest_sha256",
+    /// "manifest_size", "signer_identity"})`
+    /// (`edition2::signing_domain::accord_manifest_v2_message`). A holder
+    /// signs `domain_preimage("ciris.accord_manifest.v2", this)` (84 bytes).
+    /// Raises `ValueError` for a malformed digest or an empty signer.
+    fn accord_manifest_v2_message<'py>(
+        &self,
+        py: Python<'py>,
+        manifest_sha256_hex: &str,
+        manifest_size: u64,
+        signer_identity: &str,
+    ) -> PyResult<Py<PyBytes>> {
+        catch_panic(|| {
+            let m = crate::federation::edition2::signing_domain::accord_manifest_v2_message(
+                manifest_sha256_hex,
+                manifest_size,
+                signer_identity,
+            )
+            .map_err(federation_err_to_py)?;
+            Ok(PyBytes::new(py, &m).unbind())
+        })
+    }
+
+    /// v62.0.0 (BH-fix3) — an identity template's signed message (v1): the
+    /// 32-byte SHA-256 of
+    /// `JCS({"domain": "ciris.identity_template.v1", "manifest_sha256",
+    /// "manifest_size", "signer_identity"})`
+    /// (`edition2::signing_domain::identity_template_v1_message`). A holder
+    /// signs `domain_preimage("ciris.identity_template.v1", this)` (86 bytes).
+    /// Raises `ValueError` for a malformed digest or an empty signer.
+    fn identity_template_v1_message<'py>(
+        &self,
+        py: Python<'py>,
+        manifest_sha256_hex: &str,
+        manifest_size: u64,
+        signer_identity: &str,
+    ) -> PyResult<Py<PyBytes>> {
+        catch_panic(|| {
+            let m = crate::federation::edition2::signing_domain::identity_template_v1_message(
+                manifest_sha256_hex,
+                manifest_size,
+                signer_identity,
+            )
+            .map_err(federation_err_to_py)?;
+            Ok(PyBytes::new(py, &m).unbind())
+        })
+    }
+
+    /// v62.0.0 (JSON-cut slice D) — **serve the held edition-2 statements**
+    /// after `cursor`, in THIS node's admission order, at most `limit`
+    /// (clamped to 1000 by the store): FFI mirror of
+    /// [`FederationDirectory::edition2_statements_since`](crate::federation::FederationDirectory::edition2_statements_since).
+    /// Each item is `(cursor, statement)`: the statement's bytes as received
+    /// (CC 2.6.1.2) and the opaque cursor (`"<admitted_us>:<statement_id
+    /// hex>"`) to pass back to resume after it. `None` starts from the
+    /// first. Raises `ValueError` for a malformed cursor.
+    #[pyo3(signature = (cursor = None, limit = 1000))]
+    fn edition2_statements_since(
+        &self,
+        py: Python<'_>,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> PyResult<Vec<(String, Py<PyBytes>)>> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let cursor = match cursor {
+                None => None,
+                Some(s) => Some(parse_statement_cursor(s)?),
+            };
+            let dir = self.federation_directory_arc();
+            let runtime = self.runtime.clone();
+            let served = py.detach(move || {
+                runtime.block_on(async move {
+                    crate::federation::FederationDirectory::edition2_statements_since(
+                        dir.as_ref(),
+                        cursor.as_ref(),
+                        limit,
+                    )
+                    .await
+                    .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(served
+                .iter()
+                .map(|s| {
+                    (
+                        format_statement_cursor(&s.cursor),
+                        PyBytes::new(py, &s.bytes).unbind(),
+                    )
+                })
+                .collect())
+        })
+    }
+
+    /// v62.0.0 (wave G0; CC 2.7.3) — **why a held edition-2 row concludes
+    /// nothing**: FFI mirror of
+    /// [`Engine::edition2_held_reason`](crate::engine::Engine::edition2_held_reason).
+    /// `row_id` is 64 hex. Returns JSON `{"row_id", "family", "tier",
+    /// "replicated", "plane", "reason", "detail", "since_us"}`, or `None`
+    /// when the row is concluded
+    /// or not held. `reason` is a token: `count_short`, `owner_unseated`,
+    /// `steward_unproven`, `amendment_digest_mismatch`, `refold_refused`,
+    /// `refolding`. Raises `ValueError` for a malformed id.
+    fn edition2_held_reason(&self, py: Python<'_>, row_id: &str) -> PyResult<Option<String>> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let id =
+                crate::federation::edition2::names::RowId(parse_digest32_hex("row_id", row_id)?);
+            let dir = self.federation_directory_arc();
+            let runtime = self.runtime.clone();
+            let held = py.detach(move || {
+                runtime.block_on(async move {
+                    crate::federation::edition2::fold::why_held(dir.as_ref(), &id)
+                        .await
+                        .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(held.map(|h| h.to_json().to_string()))
+        })
+    }
+
+    /// v62.0.0 (wave G0) — the held edition-2 rows that conclude nothing,
+    /// in row-id order after `after` (64 hex, or `None` from the first), at
+    /// most `limit` (clamped to 1000): FFI mirror of
+    /// [`Engine::edition2_held_rows`](crate::engine::Engine::edition2_held_rows).
+    /// Returns a JSON array of the objects `edition2_held_reason` returns.
+    #[pyo3(signature = (after = None, limit = 1000))]
+    fn edition2_held_rows(
+        &self,
+        py: Python<'_>,
+        after: Option<&str>,
+        limit: u32,
+    ) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let after = match after {
+                None => None,
+                Some(s) => Some(crate::federation::edition2::names::RowId(
+                    parse_digest32_hex("after", s)?,
+                )),
+            };
+            let dir = self.federation_directory_arc();
+            let runtime = self.runtime.clone();
+            let rows = py.detach(move || {
+                runtime.block_on(async move {
+                    crate::federation::edition2::fold::held_rows(
+                        dir.as_ref(),
+                        after.as_ref(),
+                        limit,
+                    )
+                    .await
+                    .map_err(federation_err_to_py)
+                })
+            })?;
+            Ok(serde_json::Value::Array(rows.iter().map(|h| h.to_json()).collect()).to_string())
         })
     }
 
@@ -6957,6 +5932,12 @@ impl PyEngine {
     /// and a far node admits it (the owner binding lifts the node to its
     /// owner). Returns the signed occurrence as JSON. FFI mirror of
     /// [`Engine::publish_self_occurrence`](crate::engine::Engine::publish_self_occurrence).
+    ///
+    /// v62.0.0 (v62 P8) — an edition-2 `identity:occurrence` bind: this node's
+    /// own voice, and the AUTHOR's voice (the identity's, or an agent's
+    /// owner's) returned DRAFTED for the owner's pen (no author signer crosses
+    /// this surface). Returns `{row_id, landed, own_voice_hex,
+    /// author_voice_hex, own_draft, author_draft}`; the self pair lands.
     ///
     /// `valid_until_iso` — v44.5.0 (CIRISPersist#855, §21.2): RFC 3339,
     /// carried as one more bound member (millisecond precision); `None`
@@ -7013,6 +5994,7 @@ impl PyEngine {
                                 &identity,
                                 &class,
                                 valid_until,
+                                None,
                             )
                             .await
                         })
@@ -7027,13 +6009,15 @@ impl PyEngine {
                                 &identity,
                                 &class,
                                 valid_until,
+                                None,
                             )
                             .await
                         })
                     }
                 }
                 .map_err(federation_err_to_py)?;
-                serde_json::to_string(&signed).map_err(|e| PyValueError::new_err(e.to_string()))
+                serde_json::to_string(&signed.to_json())
+                    .map_err(|e| PyValueError::new_err(e.to_string()))
             })
         })
     }
@@ -7187,168 +6171,53 @@ impl PyEngine {
         })
     }
 
-    /// v13.6.0 (CIRISPersist#402, CIRISEdge#296) — the **accord-attested
-    /// bootstrap dial set** as a compact JSON list edge consumes directly:
+    /// v62.0.0 (CE-fix3) — the trust-root bootstrap dial set (the genesis in force's seats' signed dial hints) as a compact JSON list edge consumes directly:
     ///
     /// ```json
-    /// [{"key_id": "ciris-canonical-1", "kind": "ip", "destination": "108.61.242.236:4242"},
-    ///  {"key_id": "ciris-canonical-1", "kind": "reticulum", "destination": "…"}]
+    /// [{"identity_ref": "urn:ietf:params:oauth:ckt:sha-256:…", "kind": "tcp",
+    ///   "host": "seat-1.example", "port": 4242, "type": 1, "body_hex": "…"}]
     /// ```
     ///
-    /// Every [`TransportHint`](crate::federation::types::TransportHint) carried
-    /// inside the signed `registration_envelope` of each `canonical` server,
-    /// paired with the server `key_id` it reaches — the zero-config reachability
-    /// plane a cold node (the agent-embedded edge) uses to JOIN the mesh
-    /// (`init_edge_runtime` auto-seeds the canonical TCP dial from this).
-    ///
-    /// This is the thin Python surface over
-    /// [`Engine::canonical_bootstrap_hints`](crate::Engine::canonical_bootstrap_hints):
-    /// the `registration_envelope`→hint extraction stays inside persist (single
-    /// source of truth, #381) so edge never parses persist's signed-envelope
-    /// internals. No new query — a projection of `list_canonical_servers`.
-    /// Consumers filter by `kind` (e.g. `ip` for the TCP entry).
+    /// One object per (seat, hint), most preferred first per seat
+    /// ([`edition2::genesis::dial_hint_json`](crate::federation::edition2::genesis::dial_hint_json)):
+    /// `type` and `body_hex` are the FedCode hint byte for byte; `kind` is
+    /// `tcp` | `udp` | `auto` | `rnode` | `http` | `unknown`, with `host` /
+    /// `port` (tcp, udp) or `url` (http). Empty before a genesis is held.
+    /// CLEAN BREAK (v62.0): the earlier `{key_id, kind, destination}` objects
+    /// from the canonical records' `registration_envelope` are gone. FFI
+    /// mirror of [`Engine::canonical_bootstrap_hints`](crate::Engine::canonical_bootstrap_hints).
     fn canonical_bootstrap_hints(&self, py: Python<'_>) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
-            let rows = py
+            let g = py
                 .detach(move || match &self.backend {
                     #[cfg(feature = "postgres")]
                     BackendDispatch::Postgres(pg) => {
                         let backend = pg.clone();
-                        runtime.block_on(async move { backend.list_canonical_servers().await })
+                        runtime.block_on(async move {
+                            crate::federation::edition2::genesis::genesis_in_force(backend.as_ref())
+                                .await
+                        })
                     }
                     #[cfg(feature = "sqlite")]
                     BackendDispatch::Sqlite(sq) => {
                         let backend = sq.clone();
-                        runtime.block_on(async move { backend.list_canonical_servers().await })
+                        runtime.block_on(async move {
+                            crate::federation::edition2::genesis::genesis_in_force(backend.as_ref())
+                                .await
+                        })
                     }
                 })
                 .map_err(federation_err_to_py)?;
-            // Extract every envelope TransportHint, paired with its server
-            // key_id, as a flat {key_id, kind, destination} object (mirrors
-            // Engine::canonical_bootstrap_hints). A canonical row with no
-            // envelope hint contributes nothing (the field is optional).
-            let hints: Vec<serde_json::Value> = rows
-                .into_iter()
-                .flat_map(|r| {
-                    r.transport_hints().into_iter().map(move |h| {
-                        serde_json::json!({
-                            "key_id": r.key_id.clone(),
-                            "kind": h.kind,
-                            "destination": h.destination,
-                        })
-                    })
-                })
-                .collect();
+            let hints: Vec<serde_json::Value> =
+                crate::federation::edition2::genesis::bootstrap_hints(&g)
+                    .iter()
+                    .map(|(iref, h)| crate::federation::edition2::genesis::dial_hint_json(iref, h))
+                    .collect();
             serde_json::to_string(&hints).map_err(|e| {
                 PyRuntimeError::new_err(format!("canonical bootstrap hints JSON encode: {e}"))
             })
-        })
-    }
-
-    /// v13.1.0 (CIRISPersist#377, CC 3.4.7.1 / FSD Trust Root) — **withdraw**
-    /// the `canonical` role from `key_id` (the DESTRUCTIVE Trust Root op).
-    /// `proposal_digest` names a STORED accord live-quorum proposal (#302) whose
-    /// payload commits to `(withdraw, key_id)`. Persist re-tallies ITS OWN
-    /// cryptographically-verified `accord_participation` rows against the
-    /// accord-holder roster (A1/B1/C1) at the 2-of-3 destructive threshold — a
-    /// caller cannot fabricate a quorum. Records a durable tombstone the
-    /// admission gate consults, so a re-add over anti-entropy is refused.
-    fn withdraw_canonical_role(
-        &self,
-        py: Python<'_>,
-        key_id: &str,
-        proposal_digest: &str,
-    ) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let key_id = key_id.to_owned();
-            let proposal_digest = proposal_digest.to_owned();
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        crate::federation::withdraw_canonical_role(
-                            backend.as_ref(),
-                            &key_id,
-                            &proposal_digest,
-                        )
-                        .await
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        crate::federation::withdraw_canonical_role(
-                            backend.as_ref(),
-                            &key_id,
-                            &proposal_digest,
-                        )
-                        .await
-                    })
-                }
-            })
-            .map_err(federation_err_to_py)
-        })
-    }
-
-    /// v13.1.0 (CIRISPersist#377, CC 3.4.7.1 / FSD Trust Root) — **supersede**
-    /// (rotate) a canonical server. `signed_key_record_json` is the successor's
-    /// `SignedKeyRecord` (admitted via the normal anchor-scrub add-gate);
-    /// `proposal_digest` names a STORED accord proposal committing to the
-    /// supersede `old_key_id → successor` payload (persist re-tallies its own
-    /// verified participations at the 2-of-3 destructive threshold). Admits the
-    /// successor AND records `old_key_id`'s withdrawal (`superseded_by =
-    /// successor`).
-    fn supersede_canonical(
-        &self,
-        py: Python<'_>,
-        old_key_id: &str,
-        signed_key_record_json: &str,
-        proposal_digest: &str,
-    ) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let old_key_id = old_key_id.to_owned();
-            let proposal_digest = proposal_digest.to_owned();
-            let new_record: crate::federation::SignedKeyRecord =
-                serde_json::from_str(signed_key_record_json).map_err(|e| {
-                    PyValueError::new_err(format!("SignedKeyRecord JSON decode: {e}"))
-                })?;
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        crate::federation::supersede_canonical(
-                            backend.as_ref(),
-                            &old_key_id,
-                            new_record,
-                            &proposal_digest,
-                        )
-                        .await
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        crate::federation::supersede_canonical(
-                            backend.as_ref(),
-                            &old_key_id,
-                            new_record,
-                            &proposal_digest,
-                        )
-                        .await
-                    })
-                }
-            })
-            .map_err(federation_err_to_py)
         })
     }
 
@@ -7390,93 +6259,52 @@ impl PyEngine {
         })
     }
 
-    /// v1.5.3 — One-call helper that registers THIS engine's local
-    /// pubkey as a `federation_keys` row of the specified
-    /// `identity_type`. Composes the existing primitives
-    /// (`canonicalize_envelope` + `local_sign` + `put_public_key`) so
-    /// callers don't have to re-implement persist's canonical-bytes
-    /// rule in their own language.
+    /// v62.0.0 (JSON-cut slice B) — register THIS engine's own key on the
+    /// clean mesh: a self-signed `key:record` edition-2 statement of the
+    /// engine's composite (ML-DSA-65 + Ed25519) key, admitted through the
+    /// statement door. Returns the key's identity-ref
+    /// (`urn:ietf:params:oauth:ckt:sha-256:…`) = `local_derived_key_id()`;
+    /// thread it back as the attester of the emit helpers.
     ///
-    /// What it does:
-    /// 1. Builds a `KeyRecord` with this engine's local Ed25519 pubkey
-    ///    + `key_id`, the supplied `identity_type` / `identity_ref` /
-    ///    `valid_until`, and `algorithm = "hybrid"`.
-    /// 2. Canonicalizes the supplied `registration_envelope` JSON
-    ///    through the CEG produce gate (`ceg_produce_canonicalize` —
-    ///    RFC 8785 JCS at the current produce epoch), the same rule the
-    ///    `canonicalize_envelope` PyO3 method uses and the same rule
-    ///    `register::verify_key_registration` rebuilds with. (This doc
-    ///    said `PythonJsonDumpsCanonicalizer` until v37.0.0, and so did
-    ///    the code — see `Engine::register_self_federation_key` for the
-    ///    defect that made a non-ASCII bootstrap row permanently
-    ///    unverifiable.)
-    /// 3. Signs those canonical bytes with the local Ed25519 key →
-    ///    `scrub_signature_classical`.
-    /// 4. `original_content_hash = hex(SHA-256(canonical_bytes))`.
-    /// 5. `scrub_key_id = key_id` (self-signed bootstrap row).
-    /// 6. ML-DSA-65 half signed in the same call when the engine carries
-    ///    a PQC identity (v10.1.0/#275), leaving `pqc_completed_at` set;
-    ///    an Ed25519-only engine stores the classical half alone.
-    /// 7. Calls `put_public_key` with the assembled `SignedKeyRecord`.
+    /// `identity_type` is the identity set, comma-separated. `valid_until`
+    /// (ISO-8601) ends the record: a `node` / `agent` record ends at most 365
+    /// days out and gets that end when none is passed; a `user` /
+    /// `accord_holder` record takes none. `attestation_evidence_json` is the
+    /// optional `{hardware_class, pq_custody, chain}` object (chain: hex DER,
+    /// leaf first).
     ///
-    /// Returns the registered `key_id` — the **derived** federation
-    /// key_id `derive_key_id(<alias>, <pubkey>)` (= `engine.local_derived_key_id()`),
-    /// NOT the bare keystore alias. Thread this returned value back as the
-    /// `attesting_key_id` to `put_blob_signing` / the emit helpers so the
-    /// holding-claim / withdraws `scrub_key_id` FK resolves (CIRISPersist#275;
-    /// the #247 floor).
-    ///
-    /// Idempotent on `(key_id)` PRIMARY KEY of `federation_keys` — the
-    /// underlying `put_public_key` writer rejects on key_id conflict
-    /// with differing content, no-ops on identical re-registration.
+    /// v62.0.0 BREAKING: `identity_ref`, `registration_envelope_json` and
+    /// `roles` are gone (the record's identity is its key; `act` is derived
+    /// by the reader).
     ///
     /// Raises:
-    /// - `ValueError` if no local signing identity is configured.
-    /// - `ValueError` if `valid_until` is malformed ISO-8601.
-    /// - `ValueError` if `registration_envelope_json` doesn't parse.
-    /// - `RuntimeError` for backend errors (pool, conflict, etc.).
-    #[pyo3(signature = (identity_type, identity_ref, valid_until = None,
-                        registration_envelope_json = None, roles = None))]
+    /// - `ValueError(composite_signing_unavailable: …)` on an engine whose
+    ///   local signer has no ML-DSA-65 half (a classical-only engine
+    ///   produces nothing on the mesh);
+    /// - `ValueError` for a malformed `valid_until` / evidence, or a record
+    ///   the door refuses (`key_record_out_of_window`, a mixed set).
+    #[pyo3(signature = (identity_type, valid_until = None, attestation_evidence_json = None))]
     fn register_self_federation_key(
         &self,
         py: Python<'_>,
         identity_type: &str,
-        identity_ref: &str,
         valid_until: Option<&str>,
-        registration_envelope_json: Option<&str>,
-        roles: Option<Vec<String>>,
+        attestation_evidence_json: Option<&str>,
     ) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
-            // Parse valid_until.
             let valid_until_dt: Option<chrono::DateTime<chrono::Utc>> = match valid_until {
                 None => None,
                 Some(s) => Some(s.parse().map_err(|e| {
                     PyValueError::new_err(format!("valid_until must be ISO-8601 (got {s:?}): {e}"))
                 })?),
             };
-
-            // Parse registration_envelope (default to {}).
-            let envelope: serde_json::Value = match registration_envelope_json {
-                None => serde_json::json!({}),
-                Some(s) => serde_json::from_str(s).map_err(|e| {
-                    PyValueError::new_err(format!("registration_envelope JSON decode: {e}"))
-                })?,
+            let evidence: Option<serde_json::Value> = match attestation_evidence_json {
+                None => None,
+                Some(s) => Some(serde_json::from_str(s).map_err(|e| {
+                    PyValueError::new_err(format!("attestation_evidence JSON decode: {e}"))
+                })?),
             };
-            let roles = roles.unwrap_or_default();
-
-            // v10.0.1 (CIRISPersist#275) — delegate to the crate-level
-            // `Engine::register_self_federation_key`, which registers the
-            // engine's **composed-signer** federation identity (the key
-            // every emit/scrub path derives its key_id from), keyed by the
-            // DERIVED federation key_id. Pre-#275 this FFI registered the
-            // `LocalSigner` seed's identity (or, earlier, the bare alias) —
-            // a row the holding-claim / withdraws scrub FK could never resolve
-            // against when the composed signer and the local seed are
-            // distinct identities, so `put_blob_signing` FK-failed on every
-            // persist ≥ 9.3.0. Reconstruct the hybrid-capable engine over
-            // the shared backend + signer (the `enter_mesh` /
-            // `emit_attestation` cohabitation pattern) and call it.
             let backend = match &self.backend {
                 #[cfg(feature = "postgres")]
                 BackendDispatch::Postgres(b) => crate::engine::BackendDispatch::Postgres(b.clone()),
@@ -7487,18 +6315,11 @@ impl PyEngine {
             let local_signer = self.local_signer.clone();
             let runtime = self.runtime.clone();
             let identity_type = identity_type.to_owned();
-            let identity_ref = identity_ref.to_owned();
+            let engine = shared_view(backend, signer, local_signer)?;
             py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
                 runtime.block_on(async move {
                     engine
-                        .register_self_federation_key(
-                            &identity_type,
-                            &identity_ref,
-                            valid_until_dt,
-                            envelope,
-                            roles,
-                        )
+                        .register_self_federation_key(&identity_type, valid_until_dt, evidence)
                         .await
                         .map_err(federation_err_to_py)
                 })
@@ -7554,59 +6375,6 @@ impl PyEngine {
         })
     }
 
-    /// Cold-start binding-rooting primitive (CIRISPersist#94).
-    ///
-    /// Confirm a claimed `(key_id, pubkey)` binding against the
-    /// `federation_keys` directory and verify the row's recursive-
-    /// provenance chain up to a steward bootstrap. Replaces
-    /// trust-on-first-use.
-    ///
-    /// Returns the [`RootingVerdict`](crate::federation::RootingVerdict)
-    /// as a JSON string — `{"verdict":"confirmed", ...}` or
-    /// `{"verdict":"rejected","reason":...}`. A `Rejected` verdict is
-    /// NOT a Python exception: rooting always produces a typed verdict
-    /// (MISSION.md §1.6 — fail-honest), so the caller branches on the
-    /// `verdict` field rather than catching.
-    ///
-    /// CIRISEdge's resolver is Rust and calls
-    /// `crate::federation::root_binding` directly; this PyO3 wrapper
-    /// mirrors the `lookup_public_key` surface for the lens FastAPI
-    /// integration. **One implementation, both surfaces.**
-    fn root_binding(
-        &self,
-        py: Python<'_>,
-        key_id: &str,
-        claimed_pubkey_ed25519_base64: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let key_id = key_id.to_owned();
-            let claimed = claimed_pubkey_ed25519_base64.to_owned();
-            py.detach(move || {
-                let verdict = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::root_binding(&*backend, &key_id, &claimed).await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::root_binding(&*backend, &key_id, &claimed).await
-                        })
-                    }
-                };
-                serde_json::to_string(&verdict).map_err(|e| {
-                    PyRuntimeError::new_err(format!("RootingVerdict JSON encode: {e}"))
-                })
-            })
-        })
-    }
-
     /// Verify-consumable provenance read (CIRISVerify WS-4).
     ///
     /// Returns the `federation_keys` row for `key_id` plus its full
@@ -7619,9 +6387,8 @@ impl PyEngine {
     /// error) — the typed
     /// [`RootingRejection`](crate::federation::RootingRejection)
     /// `kind()` token is the error message. (The verifying primitive
-    /// `root_binding` folds these into a `Rejected` verdict instead;
-    /// this raw read surfaces them as an error since there is no
-    /// chain to return.)
+    /// `root_binding` is deleted, v62.0.0 BH-fix1: it walked earlier-form
+    /// separate-pair scrub signatures.)
     fn provenance_chain(&self, py: Python<'_>, key_id: &str) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
@@ -7706,20 +6473,13 @@ impl PyEngine {
                 serde_json::from_str(signed_attestation_json).map_err(|e| {
                     PyValueError::new_err(format!("SignedAttestation JSON decode: {e}"))
                 })?;
-
-            // v0.3.1 — cold-path PQC fill-in (CIRISPersist#10).
-            let cold_path_inputs =
-                self.local_signer
-                    .as_ref()
-                    .and_then(|s| s.pqc_signer())
-                    .map(|signer| {
-                        (
-                            signer,
-                            att.attestation.attestation_id.clone(),
-                            att.attestation.attestation_envelope.clone(),
-                            att.attestation.scrub_signature_classical.clone(),
-                        )
-                    });
+            // v62.0.0 (JSON-cut slice D) — an earlier-form row is refused by name
+            // once the switch is on; a row that carries its edition-2 statement passes.
+            crate::federation::edition2::door::refuse_earlier_form_row(
+                "attestation",
+                &att.attestation,
+            )
+            .map_err(federation_err_to_py)?;
 
             py.detach(|| match &self.backend {
                 #[cfg(feature = "postgres")]
@@ -7731,45 +6491,6 @@ impl PyEngine {
                             .put_attestation(att)
                             .await
                             .map_err(federation_err_to_py)?;
-                        if let Some((signer, attestation_id, envelope, classical_sig_b64)) =
-                            cold_path_inputs
-                        {
-                            let backend = backend.clone();
-                            tokio::spawn(async move {
-                                match cold_path_pqc_sign(&*signer, &envelope, &classical_sig_b64)
-                                    .await
-                                {
-                                    Ok((_pubkey_b64, pqc_sig_b64)) => {
-                                        // Attestations don't carry their own pubkey
-                                        // (they reference scrub_key_id's federation_keys
-                                        // pubkey for verification); only the PQC
-                                        // signature attaches.
-                                        if let Err(e) = backend
-                                            .attach_attestation_pqc_signature(
-                                                &attestation_id,
-                                                &pqc_sig_b64,
-                                            )
-                                            .await
-                                        {
-                                            tracing::warn!(
-                                                attestation_id = attestation_id.as_str(),
-                                                error = %e,
-                                                "cold-path PQC \
-                                                 attach_attestation_pqc_signature failed; \
-                                                 row stays hybrid-pending"
-                                            );
-                                        }
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            attestation_id = attestation_id.as_str(),
-                                            error = %e,
-                                            "cold-path PQC sign failed; row stays hybrid-pending"
-                                        );
-                                    }
-                                }
-                            });
-                        }
                         Ok(())
                     })
                 }
@@ -7782,41 +6503,6 @@ impl PyEngine {
                             .put_attestation(att)
                             .await
                             .map_err(federation_err_to_py)?;
-                        if let Some((signer, attestation_id, envelope, classical_sig_b64)) =
-                            cold_path_inputs
-                        {
-                            let backend = backend.clone();
-                            tokio::spawn(async move {
-                                match cold_path_pqc_sign(&*signer, &envelope, &classical_sig_b64)
-                                    .await
-                                {
-                                    Ok((_pubkey_b64, pqc_sig_b64)) => {
-                                        if let Err(e) = backend
-                                            .attach_attestation_pqc_signature(
-                                                &attestation_id,
-                                                &pqc_sig_b64,
-                                            )
-                                            .await
-                                        {
-                                            tracing::warn!(
-                                                attestation_id = attestation_id.as_str(),
-                                                error = %e,
-                                                "cold-path PQC \
-                                                 attach_attestation_pqc_signature failed; \
-                                                 row stays hybrid-pending"
-                                            );
-                                        }
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            attestation_id = attestation_id.as_str(),
-                                            error = %e,
-                                            "cold-path PQC sign failed; row stays hybrid-pending"
-                                        );
-                                    }
-                                }
-                            });
-                        }
                         Ok(())
                     })
                 }
@@ -7888,8 +6574,8 @@ impl PyEngine {
             let signer = self.signer.clone();
             let local_signer = self.local_signer.clone();
             let id = attestation_id.to_owned();
+            let engine = shared_view(backend, signer, local_signer)?;
             py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
                 runtime.block_on(async move {
                     engine
                         .enter_mesh(&id, &ci, None)
@@ -7923,8 +6609,8 @@ impl PyEngine {
             let signer = self.signer.clone();
             let local_signer = self.local_signer.clone();
             let id = prior_attestation_id.to_owned();
+            let engine = shared_view(backend, signer, local_signer)?;
             py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
                 runtime.block_on(async move {
                     engine
                         .widen_audience(&id, &ci, None, &strip)
@@ -7968,8 +6654,7 @@ impl PyEngine {
                     // hand-matching the dispatch here would be a second
                     // spelling, and it collapses to an infallible pattern in
                     // any single-backend build (the shipped wheel is both).
-                    let dir = crate::Engine::from_shared_with_local(backend, signer, local_signer)
-                        .federation_directory();
+                    let dir = shared_view(backend, signer, local_signer)?.federation_directory();
                     let row = dir
                         .get_attestation(&id)
                         .await
@@ -7991,73 +6676,6 @@ impl PyEngine {
     // ── v9.3.0 (CIRISPersist#247 + #248) CEG-native graph DX: foundation ──
     // The high-level emit primitive (later #249 cuts add more DX FFI here).
 
-    /// v9.3.0 (CIRISPersist#248) — emit ONE signed, **federation-tier** CEG
-    /// attestation. `input_json` is an `EmitAttestationInput`
-    /// (`attestation_type`, `attestation_envelope`, optional
-    /// `attested_key_id` / `subject_key_ids` / `cohort_scope` /
-    /// `expires_at`). The engine canonicalizes → SHA-256s → hybrid-signs
-    /// (Ed25519 + ML-DSA-65) with its configured local signer → assembles
-    /// the 20-field row → `put_attestation`. Returns the `attestation_id`.
-    ///
-    /// `attesting_key_id` / `scrub_key_id` are the signer's **DERIVED**
-    /// federation key_id, computed internally (never a caller alias) — the
-    /// #247 floor: this can't FK-violate the way the hand-rolled emit sites
-    /// did. Requires a PQC-configured local signer (the hybrid sign);
-    /// raises if absent.
-    ///
-    /// v13.0.0 (CIRISPersist#368, CC 3.4.11/3.4.13) — `attested_key_id`
-    /// names the row's **SUBJECT** (the cross-subject edge shape
-    /// `delegates_to` uses). Omitted ⇒ self-attestation. This is the
-    /// **witness-targets-subject** age surface: a `witness`-role engine
-    /// emits `{"attestation_type": "age_assurance:{level}:{band}:v1",
-    /// "attested_key_id": "<subject>", ...}` and the SUBJECT's
-    /// `age_band_json` graduates (witness outranks self). A subject cannot
-    /// graduate itself: attester==attested on `age_assurance:*` raises
-    /// `ValueError("federation_age_assurance_self_emission_rejected")`, and
-    /// a non-witness emitter raises the reserved-prefix mismatch.
-    fn emit_attestation(&self, py: Python<'_>, input_json: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let input: crate::federation::EmitAttestationInput = serde_json::from_str(input_json)
-                .map_err(|e| {
-                PyValueError::new_err(format!("EmitAttestationInput JSON decode: {e}"))
-            })?;
-            let runtime = self.runtime.clone();
-            // Convert the PyO3 dispatch to the crate-level engine dispatch
-            // (same shape `enter_mesh` reconstructs).
-            let backend = match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(b) => crate::engine::BackendDispatch::Postgres(b.clone()),
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
-            };
-            let signer = self.signer.clone();
-            // `emit_attestation` derives the key_id from the LocalSigner it
-            // is handed — the engine's configured local signer (mirrors how
-            // `enter_mesh` reaches `sign_hybrid`). Absent ⇒ no
-            // hybrid-capable identity, surface honestly.
-            let local_signer = self.local_signer.clone().ok_or_else(|| {
-                PyValueError::new_err(
-                    "emit_attestation requires a PQC-configured local signer \
-                     (construct the engine with local_pqc_key_id + local_pqc_key_path)",
-                )
-            })?;
-            py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(
-                    backend,
-                    signer,
-                    Some(local_signer.clone()),
-                );
-                runtime.block_on(async move {
-                    engine
-                        .emit_attestation(&local_signer, input)
-                        .await
-                        .map_err(federation_err_to_py)
-                })
-            })
-        })
-    }
-
     /// v9.4.0 (CIRISPersist#253) — node-self emit over the engine's OWN
     /// **composed signer** (the common case: a node emitting a
     /// federation-tier row about itself). `input_json` is the same
@@ -8065,7 +6683,7 @@ impl PyEngine {
     /// `emit_attestation` — whose FFI reconstructs a `LocalSigner` and
     /// raises if absent — this signs via the engine's composed signer
     /// (`Engine::sign_hybrid` over the propagated local signer), so a
-    /// **hardware-hybrid** PyEngine can emit. Returns the `attestation_id`.
+    /// **hardware-hybrid** PyEngine can emit. Returns the row's state (VD-step2).
     ///
     /// `attesting_key_id` / `scrub_key_id` are the composed signer's
     /// **DERIVED** federation key_id (`local_derived_key_id`, the #247
@@ -8079,6 +6697,10 @@ impl PyEngine {
     /// engine can graduate a DIFFERENT subject's age band through this path
     /// too. Omitted ⇒ self-attestation (and `age_assurance:*` then rejects:
     /// a subject must not emit its own age assurance, CC 3.4.11).
+    ///
+    /// v62.0.0 (VD-step2) — returns the row's STATE as JSON, as
+    /// [`PyEngine::emit_attestation`] does (no longer the bare
+    /// `attestation_id`).
     fn emit_attestation_self(&self, py: Python<'_>, input_json: &str) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
@@ -8101,12 +6723,16 @@ impl PyEngine {
             // / PqcNotConfigured error honestly if the hybrid surface is
             // unavailable.
             let local_signer = self.local_signer.clone();
+            let engine = shared_view(backend, signer, local_signer)?;
             py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
                 runtime.block_on(async move {
+                    // VD-step2 — the row's STATE as JSON (`submit_voice`'s
+                    // shape: `status` seated | waiting, `row_id`, `reason`,
+                    // `detail`, `http_status`), never a bare id read as landed.
                     engine
                         .emit_attestation_self(input)
                         .await
+                        .map(|o| o.to_json().to_string())
                         .map_err(federation_err_to_py)
                 })
             })
@@ -8123,316 +6749,53 @@ impl PyEngine {
     // `attestation_id`. Each requires a PQC-configured local signer (the
     // hybrid sign); raises if absent.
 
-    /// v9.3.0 (#249) — emit a general `delegates_to` edge: authorize
-    /// `delegate_key_id` within `scopes` (a list of scope tokens), with an
-    /// explicit `sub_delegation` deputization flag. The recipient FKs to
-    /// `federation_keys`; the CC 4.4.3.4.3 node-agency gate runs on the row.
-    ///
-    /// v13.2.0 (CIRISPersist#378, CC 3.2 rc2) — `delegation_purpose` (optional,
-    /// default `None`) marks the ownership sub-relation: pass
-    /// `"responsible_for"` (`owner_binding::PURPOSE`) to build the node's
-    /// single-valued **owner-binding**, gated so a second DISTINCT owner is
-    /// rejected (`federation_node_already_owned`) and resolvable via
-    /// `owner_of_json`. `None` is the general (multi-parent) delegation.
-    ///
-    /// v60.0.0 (CIRISPersist#1048, CC 2.4) — `delegation_valid_from` /
-    /// `delegation_valid_until` (RFC 3339, optional) are signed onto the edge.
-    /// An edge carrying `license`, `grant`, `moderate`, `takedown`, `review` or
-    /// `slash`, or `sub_delegation=True`, MUST carry `delegation_valid_until`
-    /// at most one year after its start, or it is refused
-    /// `federation_delegation_term_required` (ValueError).
-    #[pyo3(signature = (
-        delegate_key_id,
-        scopes,
-        sub_delegation,
-        delegation_purpose = None,
-        delegation_valid_from = None,
-        delegation_valid_until = None
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn grant_delegation(
-        &self,
-        py: Python<'_>,
-        delegate_key_id: &str,
-        scopes: Vec<String>,
-        sub_delegation: bool,
-        delegation_purpose: Option<&str>,
-        delegation_valid_from: Option<&str>,
-        delegation_valid_until: Option<&str>,
-    ) -> PyResult<String> {
+    /// v62.0.0 (v62 P8-fix5; CC 2.6.1.9, CC 2.7.3) — **the state of a row a
+    /// second signer's voice concerns** as JSON: `{"status":
+    /// "seated"|"waiting", "row_id", "reason", "detail", "http_status":
+    /// 200|424}`. A row `grant_delegation` / `steward_bind` (or any authored
+    /// row with second signers) returned is `waiting` (424, not an error)
+    /// until every second signer has voiced it.
+    fn voice_status(&self, py: Python<'_>, row_id: &str) -> PyResult<String> {
         self.ensure_usable()?;
-        let term = delegation_term_from_py(delegation_valid_from, delegation_valid_until)?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
-            let (backend, signer, local_signer) = self.cut_c_emit_handles()?;
-            let delegate = delegate_key_id.to_owned();
-            let purpose = delegation_purpose.map(str::to_owned);
+            let backend = self.engine_backend();
+            let signer = self.signer.clone();
+            let local_signer = self.local_signer.clone();
+            let id = row_id.to_owned();
+            let engine = shared_view(backend, signer, local_signer)?;
             py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(
-                    backend,
-                    signer,
-                    Some(local_signer.clone()),
-                );
                 runtime.block_on(async move {
                     engine
-                        .grant_delegation(
-                            &local_signer,
-                            &delegate,
-                            scopes,
-                            sub_delegation,
-                            purpose.as_deref(),
-                            term,
-                        )
+                        .voice_status(&id)
                         .await
+                        .map(|o| o.to_json().to_string())
                         .map_err(federation_err_to_py)
                 })
             })
         })
     }
 
-    /// v9.3.0 (#249, CC 4.4.3.4.3) — steward-bind a node/agent occurrence by
-    /// granting it `infra:*`-only scopes (passes the node-agency gate on a
-    /// node-role key). A `grant_delegation` specialization,
-    /// `sub_delegation=false`.
-    ///
-    /// v13.2.0 (CIRISPersist#378, CC 3.2 rc2) — pass
-    /// `delegation_purpose="responsible_for"` (`owner_binding::PURPOSE`) to make
-    /// this the node's single-valued **owner-binding** (`infra:*`-only scope IS
-    /// the owner-binding shape); the single-owner gate then rejects a second
-    /// distinct owner. `None` (default) is a plain steward-binding.
-    #[pyo3(signature = (node_or_agent_key_id, infra_scopes, delegation_purpose = None))]
-    fn steward_bind(
-        &self,
-        py: Python<'_>,
-        node_or_agent_key_id: &str,
-        infra_scopes: Vec<String>,
-        delegation_purpose: Option<&str>,
-    ) -> PyResult<String> {
+    /// v62.0.0 (v62 P8-fix5) — **a held row's voice, drafted** for a hardware
+    /// or remote second signer (`signer_iss`, its identity-ref): JSON
+    /// `{protected, payload, sig_structure}` (hex). Sign `sig_structure` with
+    /// the signer's composite key, assemble the `COSE_Sign1`, and submit it
+    /// with `submit_voice`.
+    fn voice_draft(&self, py: Python<'_>, row_id: &str, signer_iss: &str) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
-            let (backend, signer, local_signer) = self.cut_c_emit_handles()?;
-            let key = node_or_agent_key_id.to_owned();
-            let purpose = delegation_purpose.map(str::to_owned);
+            let backend = self.engine_backend();
+            let signer = self.signer.clone();
+            let local_signer = self.local_signer.clone();
+            let (id, iss) = (row_id.to_owned(), signer_iss.to_owned());
+            let engine = shared_view(backend, signer, local_signer)?;
             py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(
-                    backend,
-                    signer,
-                    Some(local_signer.clone()),
-                );
                 runtime.block_on(async move {
                     engine
-                        .steward_bind(&local_signer, &key, infra_scopes, purpose.as_deref())
+                        .voice_draft(&id, &iss)
                         .await
-                        .map_err(federation_err_to_py)
-                })
-            })
-        })
-    }
-
-    /// v16.0.0 (#433, CC 3.4.12) — the adult-incapacity **guardianship** emit
-    /// aperture: a `delegates_to(S → ward)` carrying the CC 3.4.12 binding
-    /// fields (`binding_legitimacy_source`, `valid_until`, optional
-    /// `binding_tier` / `petitioner_key_id`) the admission predicate demands —
-    /// which plain `steward_bind` cannot stamp. Admissibility remains entirely
-    /// the gate's: witness-attested incapacity in every scoped domain (+
-    /// reversible exclusion / the acute T1 pending path), no protected domain,
-    /// assessor independence, a closed-set legitimacy source, and a bounded
-    /// `valid_until` (fail-to-liberty lapse at read). A capacitated adult
-    /// still rejects `target_is_self_sovereign`.
-    #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (ward_key_id, domains, legitimacy_source, valid_until, binding_tier = None, petitioner_key_id = None))]
-    fn steward_bind_incapacity(
-        &self,
-        py: Python<'_>,
-        ward_key_id: &str,
-        domains: Vec<String>,
-        legitimacy_source: &str,
-        valid_until: &str,
-        binding_tier: Option<&str>,
-        petitioner_key_id: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let (backend, signer, local_signer) = self.cut_c_emit_handles()?;
-            let ward = ward_key_id.to_owned();
-            let legit = legitimacy_source.to_owned();
-            let vu = valid_until.to_owned();
-            let tier = binding_tier.map(str::to_owned);
-            let petitioner = petitioner_key_id.map(str::to_owned);
-            py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(
-                    backend,
-                    signer,
-                    Some(local_signer.clone()),
-                );
-                runtime.block_on(async move {
-                    engine
-                        .steward_bind_incapacity(
-                            &local_signer,
-                            &ward,
-                            domains,
-                            &legit,
-                            &vu,
-                            tier.as_deref(),
-                            petitioner.as_deref(),
-                        )
-                        .await
-                        .map_err(federation_err_to_py)
-                })
-            })
-        })
-    }
-
-    /// v9.3.0 (#249, §11.10/§11.11) — appoint `moderator_key_id` a named
-    /// moderator of `community_id` for `duty` (`moderate`/`takedown`/
-    /// `review`). Admissible IFF the engine's signer is a community
-    /// authority (founder/consensus signer) AND steward-bound.
-    ///
-    /// v60.0.0 (CIRISPersist#1048, CC 4.4.3.2.8 C) — an appointment decays:
-    /// `delegation_valid_until` (RFC 3339) is required, at most one year after
-    /// `delegation_valid_from` (or signing) and within an affiliation's
-    /// `role_term`, or the edge is refused `federation_delegation_term_required`
-    /// (ValueError). Renewal is a fresh appointment.
-    #[pyo3(signature = (
-        community_id,
-        moderator_key_id,
-        duty,
-        delegation_valid_from = None,
-        delegation_valid_until = None
-    ))]
-    fn add_moderator(
-        &self,
-        py: Python<'_>,
-        community_id: &str,
-        moderator_key_id: &str,
-        duty: &str,
-        delegation_valid_from: Option<&str>,
-        delegation_valid_until: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let term = delegation_term_from_py(delegation_valid_from, delegation_valid_until)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let (backend, signer, local_signer) = self.cut_c_emit_handles()?;
-            let community = community_id.to_owned();
-            let moderator = moderator_key_id.to_owned();
-            let duty = duty.to_owned();
-            py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(
-                    backend,
-                    signer,
-                    Some(local_signer.clone()),
-                );
-                runtime.block_on(async move {
-                    engine
-                        .add_moderator(&local_signer, &community, &moderator, &duty, term)
-                        .await
-                        .map_err(federation_err_to_py)
-                })
-            })
-        })
-    }
-
-    /// v9.3.0 (#249, §3.2.3) — revoke a prior `delegates_to`
-    /// (`target_attestation_id`) by emitting a `withdraws`. `delegate_key_id`
-    /// is the key the revoked edge delegated to (keys the retraction). The
-    /// engine's signer must be the original granter (rule-1 self-revocation).
-    fn revoke_delegation(
-        &self,
-        py: Python<'_>,
-        target_attestation_id: &str,
-        delegate_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let (backend, signer, local_signer) = self.cut_c_emit_handles()?;
-            let target = target_attestation_id.to_owned();
-            let delegate = delegate_key_id.to_owned();
-            py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(
-                    backend,
-                    signer,
-                    Some(local_signer.clone()),
-                );
-                runtime.block_on(async move {
-                    engine
-                        .revoke_delegation(&local_signer, &target, &delegate)
-                        .await
-                        .map_err(federation_err_to_py)
-                })
-            })
-        })
-    }
-
-    /// v9.3.0 (#249, §11.10) — remove a named moderator: `withdraws` against
-    /// the appointment edge `target_attestation_id`. `moderator_key_id` keys
-    /// the retraction; `community_id`/`duty` are call-site symmetry only.
-    fn remove_moderator(
-        &self,
-        py: Python<'_>,
-        community_id: &str,
-        target_attestation_id: &str,
-        moderator_key_id: &str,
-        duty: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let (backend, signer, local_signer) = self.cut_c_emit_handles()?;
-            let community = community_id.to_owned();
-            let target = target_attestation_id.to_owned();
-            let moderator = moderator_key_id.to_owned();
-            let duty = duty.to_owned();
-            py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(
-                    backend,
-                    signer,
-                    Some(local_signer.clone()),
-                );
-                runtime.block_on(async move {
-                    engine
-                        .remove_moderator(&local_signer, &community, &target, &moderator, &duty)
-                        .await
-                        .map_err(federation_err_to_py)
-                })
-            })
-        })
-    }
-
-    /// v9.3.0 (#249, §11.10 EMIT) — file a moderation report: a `scores` on
-    /// the `moderation:{allegation_type}` dimension over `content_sha256`,
-    /// naming `community_id`. Admitted IFF the engine's signer is a
-    /// `moderate` duty-holder over the target. Feature-free (no
-    /// `--features cirisnode` — this is the pure attestation emit).
-    fn file_moderation(
-        &self,
-        py: Python<'_>,
-        content_sha256: &str,
-        community_id: &str,
-        duty: &str,
-        allegation_type: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let (backend, signer, local_signer) = self.cut_c_emit_handles()?;
-            let content = content_sha256.to_owned();
-            let community = community_id.to_owned();
-            let duty = duty.to_owned();
-            let allegation = allegation_type.to_owned();
-            py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(
-                    backend,
-                    signer,
-                    Some(local_signer.clone()),
-                );
-                runtime.block_on(async move {
-                    engine
-                        .file_moderation(&local_signer, &content, &community, &duty, &allegation)
-                        .await
+                        .map(|d| d.to_json().to_string())
                         .map_err(federation_err_to_py)
                 })
             })
@@ -8545,37 +6908,24 @@ impl PyEngine {
     ///
     /// v58.0.0 (CIRISPersist#991, CC 3.1.3) — a revocation is a
     /// `key:revocation:v1` row, and a plane row's signature is hybrid: an
-    /// Ed25519-only revocation is refused at the door. When the submitted
-    /// revocation lacks its ML-DSA-65 half and this engine holds a PQC signer,
-    /// the half is signed HERE, before the put (it was a cold-path attach
-    /// after the put until v57; `attach_revocation_pqc_signature` is gone).
+    /// Ed25519-only revocation is refused at the door. v62.0.0 — the
+    /// submitted revocation must carry both halves; this door no longer
+    /// signs a missing ML-DSA-65 half (the PQC cold path is deleted).
     fn put_revocation(&self, py: Python<'_>, signed_revocation_json: &str) -> PyResult<()> {
         self.ensure_usable()?;
+        // v62.0.0 (JSON-cut slice D) — an earlier-form object, refused by name
+        // before it is decoded once the switch is on (inert until slice F).
+        crate::federation::edition2::door::refuse_earlier_form("revocation")
+            .map_err(federation_err_to_py)?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
-            let mut rev: crate::federation::SignedRevocation =
+            let rev: crate::federation::SignedRevocation =
                 serde_json::from_str(signed_revocation_json).map_err(|e| {
                     PyValueError::new_err(format!("SignedRevocation JSON decode: {e}"))
                 })?;
-            let signer = self.local_signer.as_ref().and_then(|s| s.pqc_signer());
             py.detach(|| {
                 runtime.block_on(async move {
                     use crate::federation::FederationDirectory;
-                    if rev.revocation.scrub_signature_pqc.is_none() {
-                        if let Some(signer) = signer {
-                            let (_pubkey, pqc) = cold_path_pqc_sign(
-                                &*signer,
-                                &rev.revocation.revocation_envelope,
-                                &rev.revocation.scrub_signature_classical,
-                            )
-                            .await
-                            .map_err(|e| {
-                                PyRuntimeError::new_err(format!("revocation PQC sign: {e}"))
-                            })?;
-                            rev.revocation.scrub_signature_pqc = Some(pqc);
-                            rev.revocation.pqc_completed_at = Some(rev.revocation.scrub_timestamp);
-                        }
-                    }
                     match &self.backend {
                         #[cfg(feature = "postgres")]
                         BackendDispatch::Postgres(pg) => {
@@ -8724,6 +7074,10 @@ impl PyEngine {
         evidence_json: &str,
     ) -> PyResult<String> {
         self.ensure_usable()?;
+        // v62.0.0 (JSON-cut slice D) — an earlier-form object, refused by name
+        // before it is decoded once the switch is on (inert until slice F).
+        crate::federation::edition2::door::refuse_earlier_form("accord_evidence")
+            .map_err(federation_err_to_py)?;
         let evidence: crate::federation::accord_carriage::AccordQuorumEvidence =
             serde_json::from_str(evidence_json)
                 .map_err(|e| PyValueError::new_err(format!("accord evidence JSON decode: {e}")))?;
@@ -9109,90 +7463,6 @@ impl PyEngine {
                         BackendDispatch::Sqlite(sq) => dispatch!(sq),
                     }
                 })
-            })
-        })
-    }
-
-    /// Federation directory: attach the cold-path PQC signature to a
-    /// hybrid-pending federation_keys row. See docs/FEDERATION_DIRECTORY.md
-    /// §"Trust contract" for the writer contract — this is step 4
-    /// (called once the cold-path ML-DSA-65 sign completes).
-    fn attach_key_pqc_signature(
-        &self,
-        py: Python<'_>,
-        key_id: &str,
-        pubkey_ml_dsa_65_base64: &str,
-        scrub_signature_pqc: &str,
-    ) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let key_id = key_id.to_owned();
-            let mldsa_pk = pubkey_ml_dsa_65_base64.to_owned();
-            let pqc_sig = scrub_signature_pqc.to_owned();
-            py.detach(|| match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::FederationDirectory;
-                        backend
-                            .attach_key_pqc_signature(&key_id, &mldsa_pk, &pqc_sig)
-                            .await
-                            .map_err(federation_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::FederationDirectory;
-                        backend
-                            .attach_key_pqc_signature(&key_id, &mldsa_pk, &pqc_sig)
-                            .await
-                            .map_err(federation_err_to_py)
-                    })
-                }
-            })
-        })
-    }
-
-    /// Federation directory: attach PQC signature to a hybrid-pending
-    /// federation_attestations row.
-    fn attach_attestation_pqc_signature(
-        &self,
-        py: Python<'_>,
-        attestation_id: &str,
-        scrub_signature_pqc: &str,
-    ) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let attestation_id = attestation_id.to_owned();
-            let pqc_sig = scrub_signature_pqc.to_owned();
-            py.detach(|| match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::FederationDirectory;
-                        backend
-                            .attach_attestation_pqc_signature(&attestation_id, &pqc_sig)
-                            .await
-                            .map_err(federation_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::FederationDirectory;
-                        backend
-                            .attach_attestation_pqc_signature(&attestation_id, &pqc_sig)
-                            .await
-                            .map_err(federation_err_to_py)
-                    })
-                }
             })
         })
     }
@@ -9762,306 +8032,6 @@ impl PyEngine {
     // through `blob_err_to_py` — a sibling to `federation_err_to_py`
     // that maps the blob-error kind() vocabulary to typed PyErr.
 
-    /// Federation blob storage: write a blob with hash-on-write +
-    /// holder-attestation emission.
-    ///
-    /// `payload_json` shape:
-    ///
-    /// ```json
-    /// {
-    ///   "sha256": "<64-hex>",
-    ///   "body": {"inline": "<base64>"} | {"external": {"uri": "...",
-    ///     "size_bytes": N, "media_type": "...|null"}},
-    ///   "media_type": "...|null",
-    ///   "attestation": {
-    ///     "attesting_key_id": "...",
-    ///     "attestation_id": "<uuid-v4>",
-    ///     "original_content_hash_hex": "<hex>",
-    ///     "scrub_signature_classical": "<base64>",
-    ///     "scrub_signature_pqc": "<base64>|null",
-    ///     "scrub_key_id": "...",
-    ///     "scrub_timestamp": "RFC3339"
-    ///   }
-    /// }
-    /// ```
-    fn put_blob_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let payload = parse_put_blob_payload(payload_json)?;
-            // #846 (I46) — the WILL decision, through the one door. Same
-            // rule as `put_blob_signing`: a proxy write is refused at the
-            // stop tier; local + family writes proceed.
-            let attester = payload.attestation.attesting_key_id.clone();
-            py.detach(move || {
-                self.runtime
-                    .block_on(self.would_hold_commons_async(&attester))
-            })?;
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        backend
-                            .put_blob(
-                                &payload.sha256,
-                                payload.body,
-                                payload.media_type.as_deref(),
-                                payload.attestation,
-                            )
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        backend
-                            .put_blob(
-                                &payload.sha256,
-                                payload.body,
-                                payload.media_type.as_deref(),
-                                payload.attestation,
-                            )
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-            })
-        })
-    }
-
-    /// v3.9.2 (CIRISPersist#153 Ask 5, CEG 0.7 §10.1.4) — store blob
-    /// bytes locally at the COMMONS tier WITHOUT emitting a holding claim.
-    ///
-    /// **v43.0.0 (`BLOB_ENCRYPTION_AT_REST.md` §11.2): this is not the
-    /// private-content door any more.** The row it writes is
-    /// `cohort_scope = federation`, `crypto_tier = plaintext`, and
-    /// `read_blob_as` will serve it to any viewer. Unannounced is not
-    /// private: the bytes are undiscoverable by peers, not protected. For
-    /// `self` / `family` / `community` / `affiliations` content use
-    /// `put_blob_scoped`, which seals; there is no consumer-reachable
-    /// write that stores unsealed bytes at an encrypted cohort.
-    ///
-    /// The payload is the same shape as `put_blob_json` **minus the
-    /// `attestation` field** (there is no attestation to sign):
-    /// `{"sha256": "<hex>", "body": {"inline": "<b64>"}|{"external":
-    /// {...}}, "media_type": "...|null"}`.
-    fn store_blob_local_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let (sha256, body, media_type) = parse_store_blob_local_payload(payload_json)?;
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        backend
-                            .store_blob_local(
-                                &sha256,
-                                body,
-                                media_type.as_deref(),
-                                crate::federation::types::cohort_scope::FEDERATION,
-                                crate::federation::StorageFloor::resolved(
-                                    crate::federation::types::cohort_scope::CryptoTier::Plaintext,
-                                ),
-                                // #846 — this door carries no signer; unknown
-                                // classifies as proxy (fail toward evictable).
-                                None,
-                                // #984 — the commons names no group.
-                                None,
-                            )
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        backend
-                            .store_blob_local(
-                                &sha256,
-                                body,
-                                media_type.as_deref(),
-                                crate::federation::types::cohort_scope::FEDERATION,
-                                crate::federation::StorageFloor::resolved(
-                                    crate::federation::types::cohort_scope::CryptoTier::Plaintext,
-                                ),
-                                // #846 — this door carries no signer; unknown
-                                // classifies as proxy (fail toward evictable).
-                                None,
-                                // #984 — the commons names no group.
-                                None,
-                            )
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-            })
-        })
-    }
-
-    /// v45.0.0 (CIRISPersist#871, `FSD/MEDIA_SOURCE.md` §4; #863 ask 1) —
-    /// **the LocalOnly plaintext door.** Store commons bytes this node
-    /// verified itself (size first, then digest — CC 5.3.2.5), announcing
-    /// nothing: `cohort_scope = federation`, `crypto_tier = plaintext`, no
-    /// holding claim, no signer. Content-address checked
-    /// (`sha256(bytes) == sha256_hex`, else `HashMismatch`) and bounded by
-    /// the inline cap. Idempotent on the address. The plaintext twin of
-    /// `adopt_sealed_blob_json`'s `LocalOnly` disposition; the raw-bytes
-    /// form of `store_blob_local_json` for a consumer that holds the body
-    /// in memory and wants no base64 round trip.
-    ///
-    /// **Unannounced is not private** (v43.0.0 §11.2): `read_blob_as`
-    /// serves the row to any viewer. Sealed cohorts use `put_blob_scoped`.
-    #[pyo3(signature = (sha256_hex, bytes, media_type=None))]
-    fn store_plaintext_local(
-        &self,
-        py: Python<'_>,
-        sha256_hex: &str,
-        bytes: &[u8],
-        media_type: Option<&str>,
-    ) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(sha256_hex)?;
-            let body = bytes.to_vec();
-            let media_type = media_type.map(str::to_owned);
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        backend
-                            .store_plaintext_local(&sha, body, media_type.as_deref())
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        backend
-                            .store_plaintext_local(&sha, body, media_type.as_deref())
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-            })
-        })
-    }
-
-    /// v4.1 (CIRISPersist#142, Cut B) — atomic chunked-blob upload.
-    ///
-    /// Inserts each chunk row + the chunk_dag manifest row in ONE
-    /// transaction. The manifest's `content_sha256` (the SHA over its
-    /// JCS bytes) is the address `get_blob_json` / `get_blob_range`
-    /// resolve. Payload shape:
-    /// `{"manifest": {"v":1,"total_size":N,"chunks":[{"sha":"<hex>",
-    /// "size":M},…]}, "chunks":[{"sha":"<hex>","body":{"inline":"<b64>"}|
-    /// {"external":{…}}},…]}`. Raises `ValueError` on SHA mismatch,
-    /// total_size mismatch, or chunk/manifest misalignment.
-    fn put_blob_chunks_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let (manifest, chunks) = parse_put_blob_chunks_payload(payload_json)?;
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        backend
-                            .put_blob_chunks(manifest, chunks)
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        backend
-                            .put_blob_chunks(manifest, chunks)
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-            })
-        })
-    }
-
-    /// v4.1 (CIRISPersist#142, Cut C1a) — live-append one chunk to a
-    /// stream. Inserts the chunk's bytes as a content-addressed
-    /// `federation_blobs` row AND the `federation_stream_chunks` index
-    /// row `(stream_id, seq, chunk_sha, epoch, size_bytes)` in ONE
-    /// transaction. Returns the chunk's SHA-256 as a lowercase hex
-    /// string.
-    ///
-    /// `body_b64` is the chunk's inline bytes, base64-standard. A re-used
-    /// `seq` for the same `stream_id` raises `ValueError`
-    /// (`stream … seq … already exists` — the monotonicity guarantee).
-    /// Cut C1a stores `epoch` but does no crypto (the DEK cascade is Cut
-    /// C3).
-    fn put_blob_chunk(
-        &self,
-        py: Python<'_>,
-        stream_id: &str,
-        seq: u64,
-        body_b64: &str,
-        epoch: u64,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let bytes = B64.decode(body_b64).map_err(|e| {
-                PyValueError::new_err(format!("put_blob_chunk body base64 decode: {e}"))
-            })?;
-            let body = crate::federation::BlobBody::Inline(bytes);
-            let runtime = self.runtime.clone();
-            let stream_id = stream_id.to_string();
-            let sha = py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        backend
-                            .put_blob_chunk(&stream_id, seq, body, epoch)
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        backend
-                            .put_blob_chunk(&stream_id, seq, body, epoch)
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-            })?;
-            Ok(hex::encode(sha))
-        })
-    }
-
     /// v4.1 (CIRISPersist#142, Cut C1a) — seal a live stream into a
     /// content-addressed chunk DAG. Walks the `federation_stream_chunks`
     /// index in `seq` order, writes the `chunk_dag` manifest row, and
@@ -10099,60 +8069,6 @@ impl PyEngine {
                 }
             })?;
             Ok(hex::encode(sha))
-        })
-    }
-
-    /// v4.1 (CIRISPersist#142, Cut C1b) — store a producer-signed Signed
-    /// Tree Head for a stream's transparency log (CEG §10.5.1).
-    ///
-    /// `sth_json` is a serialized `SignedTreeHead`
-    /// (`{log_id, tree_size, root_hash, timestamp, signature,
-    /// witness_signatures}`). Persist runs the anti-equivocation gate:
-    /// it recomputes the Merkle root from its OWN stored chunks and
-    /// asserts equality with the STH's claimed root, then verifies the
-    /// producer's hybrid signature against the `producer_key_id` row in
-    /// `federation_keys`, then inserts. A root mismatch, a bad
-    /// signature, an over-claimed `tree_size`, or a same-size
-    /// different-root equivocation all raise `ValueError`. An identical
-    /// re-PUT is idempotent.
-    fn put_stream_sth(
-        &self,
-        py: Python<'_>,
-        sth_json: &str,
-        producer_key_id: &str,
-    ) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let sth: ciris_verify_core::transparency::SignedTreeHead =
-                serde_json::from_str(sth_json).map_err(|e| {
-                    PyValueError::new_err(format!("put_stream_sth: sth_json parse: {e}"))
-                })?;
-            let runtime = self.runtime.clone();
-            let producer_key_id = producer_key_id.to_string();
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        backend
-                            .put_stream_sth(sth, &producer_key_id)
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        backend
-                            .put_stream_sth(sth, &producer_key_id)
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-            })
         })
     }
 
@@ -10313,6 +8229,10 @@ impl PyEngine {
     /// `ValueError`; an identical re-PUT is idempotent.
     fn put_delivery_receipt(&self, py: Python<'_>, receipt_json: &str) -> PyResult<()> {
         self.ensure_usable()?;
+        // v62.0.0 (JSON-cut slice D) — an earlier-form object, refused by name
+        // before it is decoded once the switch is on (inert until slice F).
+        crate::federation::edition2::door::refuse_earlier_form("delivery_receipt")
+            .map_err(federation_err_to_py)?;
         catch_panic(|| {
             let receipt: crate::federation::stream_receipt::DeliveryReceipt =
                 serde_json::from_str(receipt_json).map_err(|e| {
@@ -10503,6 +8423,10 @@ impl PyEngine {
     /// ```
     fn put_identity_occurrence_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<()> {
         self.ensure_usable()?;
+        // v62.0.0 (JSON-cut slice D) — an earlier-form object, refused by name
+        // before it is decoded once the switch is on (inert until slice F).
+        crate::federation::edition2::door::refuse_earlier_form("identity_occurrence")
+            .map_err(federation_err_to_py)?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
             // v14.0.0 (CIRISPersist#418) — this endpoint takes a RAW (unsigned)
@@ -10705,7 +8629,8 @@ impl PyEngine {
             let leaf_bytes_b64_json = leaf_bytes_b64_json.to_owned();
             py.detach(move || {
                 let leaves = decode_b64_leaves(&leaf_bytes_b64_json)?;
-                let root = ciris_verify_core::substrate::compute_merkle_root(&leaves);
+                let root = ciris_verify_core::substrate::compute_merkle_root(&leaves)
+                    .map_err(|e| PyValueError::new_err(format!("wholeness_witness_root: {e}")))?;
                 Ok(crate::witness::encode_root_hex(&root))
             })
         })
@@ -10732,20 +8657,41 @@ impl PyEngine {
     /// `hard_case:witness_equivocation` is emitted (idempotent on its
     /// deterministic event_id). Returns JSON
     /// `{"admitted": true, "verdict": <"consistent"|"divergent"|{"equivocation": [...]}>}`.
-    #[pyo3(signature = (witness_json, sig_ed25519_b64, sig_mldsa65_b64,
-                        ed25519_pubkey_b64, mldsa65_pubkey_b64, leaves_b64_json=None))]
+    ///
+    /// v62.0.0 (CIRISVerify 23) — **one `signature` argument**: the base64
+    /// CC 2.6.1.7 composite (3373 bytes). The earlier bound-hybrid pair (a
+    /// JSON object) is refused, `ValueError("sig19_earlier_form…")`. The
+    /// pubkeys are keyword arguments. The pre-v62 call shape (two signature
+    /// halves as positional arguments) raises `TypeError` naming the change.
+    #[pyo3(signature = (witness_json, signature, *legacy_positional,
+                        ed25519_pubkey_b64=None, mldsa65_pubkey_b64=None, leaves_b64_json=None))]
     #[allow(clippy::too_many_arguments)]
     fn put_wholeness_witness_json(
         &self,
         py: Python<'_>,
         witness_json: &str,
-        sig_ed25519_b64: &str,
-        sig_mldsa65_b64: &str,
-        ed25519_pubkey_b64: &str,
-        mldsa65_pubkey_b64: &str,
+        signature: &str,
+        legacy_positional: &Bound<'_, pyo3::types::PyTuple>,
+        ed25519_pubkey_b64: Option<&str>,
+        mldsa65_pubkey_b64: Option<&str>,
         leaves_b64_json: Option<&str>,
     ) -> PyResult<String> {
         self.ensure_usable()?;
+        if !legacy_positional.is_empty() {
+            return Err(pyo3::exceptions::PyTypeError::new_err(
+                PUT_WHOLENESS_WITNESS_LEGACY_SHAPE,
+            ));
+        }
+        let (Some(ed25519_pubkey_b64), Some(mldsa65_pubkey_b64)) =
+            (ed25519_pubkey_b64, mldsa65_pubkey_b64)
+        else {
+            return Err(pyo3::exceptions::PyTypeError::new_err(
+                "put_wholeness_witness_json: ed25519_pubkey_b64 and mldsa65_pubkey_b64 are \
+                 required keyword arguments",
+            ));
+        };
+        let sig19 = crate::verify::sig19::Sig19::from_wire(signature)
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
             let wire: crate::witness::WitnessWire = serde_json::from_str(witness_json)
@@ -10755,8 +8701,6 @@ impl PyEngine {
                 .map_err(|e| PyValueError::new_err(e.kind()))?;
             let disclosed: Option<Vec<Vec<u8>>> =
                 leaves_b64_json.map(decode_b64_leaves).transpose()?;
-            let sig_ed = sig_ed25519_b64.to_owned();
-            let sig_pqc = sig_mldsa65_b64.to_owned();
             let ed_pub = ed25519_pubkey_b64.to_owned();
             let pqc_pub = mldsa65_pubkey_b64.to_owned();
             py.detach(move || {
@@ -10770,8 +8714,7 @@ impl PyEngine {
                             backend
                                 .put_wholeness_witness(
                                     &witness,
-                                    &sig_ed,
-                                    Some(&sig_pqc),
+                                    &sig19,
                                     &wire.pqc_key_id,
                                     &ed_pub,
                                     Some(&pqc_pub),
@@ -10796,8 +8739,7 @@ impl PyEngine {
                             backend
                                 .put_wholeness_witness(
                                     &witness,
-                                    &sig_ed,
-                                    Some(&sig_pqc),
+                                    &sig19,
                                     &wire.pqc_key_id,
                                     &ed_pub,
                                     Some(&pqc_pub),
@@ -11088,54 +9030,19 @@ impl PyEngine {
     /// authority signature is rejected fail-closed.
     fn put_family_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<()> {
         self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let value: serde_json::Value = serde_json::from_str(payload_json)
-                .map_err(|e| PyValueError::new_err(format!("family decode: {e}")))?;
-            let family: crate::federation::Family = serde_json::from_value(value.clone())
-                .map_err(|e| PyValueError::new_err(format!("family decode: {e}")))?;
-            let (authority_key_id, scrub_signature_classical, scrub_signature_pqc) =
-                extract_authority_fields(&value);
-            // v21.0.0 (#502 E4 followup) — self-sign when unsigned (node
-            // authors its own family; local API, not the wire). See
-            // put_community_json.
-            let self_sign = authority_key_id.is_empty();
-            let signer = self.signer.clone();
-            let local_signer = self.local_signer.clone();
-            let backend = self.backend.clone();
-            py.detach(move || {
-                let backend = match &backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(b) => {
-                        crate::engine::BackendDispatch::Postgres(b.clone())
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
-                };
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
-                runtime.block_on(async move {
-                    if self_sign {
-                        engine
-                            .put_family_self_signed(family)
-                            .await
-                            .map_err(federation_err_to_py)
-                    } else {
-                        engine
-                            .federation_directory()
-                            .put_family(crate::federation::SignedFamily {
-                                family,
-                                authority_key_id,
-                                scrub_signature_classical,
-                                scrub_signature_pqc,
-                                supersede_proof: None,
-                                cosignatures: Vec::new(),
-                            })
-                            .await
-                            .map_err(federation_err_to_py)
-                    }
-                })
-            })
-        })
+        // v62.0.0 (JSON-cut slice D) — an earlier-form object, refused by name
+        // before it is decoded once the switch is on (inert until slice F).
+        crate::federation::edition2::door::refuse_earlier_form("family")
+            .map_err(federation_err_to_py)?;
+        // v62.0.0 (VA-pair-signing) — the decode, the node's self-signed
+        // earlier-form record (`Engine::put_family_self_signed`, a separate
+        // Ed25519 + ML-DSA-65 pair) and the signed JSON door are DELETED: a
+        // family is an edition-2 `group:roster` statement through the
+        // statement door.
+        let _ = (py, payload_json);
+        Err(federation_err_to_py(
+            crate::federation::edition2::door::earlier_form_signature("family"),
+        ))
     }
 
     /// v10.4.0 (CIRISPersist#290) — admit a `Community` row, symmetric to
@@ -11156,206 +9063,19 @@ impl PyEngine {
     /// `put_community` hybrid-Strict-verifies them before any write.
     fn put_community_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<()> {
         self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let value: serde_json::Value = serde_json::from_str(payload_json)
-                .map_err(|e| PyValueError::new_err(format!("community decode: {e}")))?;
-            let community: crate::federation::Community = serde_json::from_value(value.clone())
-                .map_err(|e| PyValueError::new_err(format!("community decode: {e}")))?;
-            let (authority_key_id, scrub_signature_classical, scrub_signature_pqc) =
-                extract_authority_fields(&value);
-            // v50.0.0 (CIRISPersist#926) — the co-signatures a trust-root row
-            // carries (a JSON list of `{authority_key_id,
-            // scrub_signature_classical, scrub_signature_pqc}` over the same
-            // signing envelope). Absent = none; malformed is refused, never
-            // read as none.
-            let cosignatures: Vec<crate::federation::RosterCosignature> =
-                match value.get("cosignatures") {
-                    None | Some(serde_json::Value::Null) => Vec::new(),
-                    Some(v) => serde_json::from_value(v.clone()).map_err(|e| {
-                        PyValueError::new_err(format!("community cosignatures decode: {e}"))
-                    })?,
-                };
-            if authority_key_id.is_empty() && !cosignatures.is_empty() {
-                return Err(PyValueError::new_err(
-                    "community cosignatures need the authority signature they sit beside \
-                     (authority_key_id is empty)",
-                ));
-            }
-            // v21.0.0 (#502 E4 followup) — self-sign when the caller supplies
-            // no authority signature: this is the NODE creating a community it
-            // is the authority for (a local wheel API, not a wire path), so the
-            // node signs the record's canonical form with its own registered
-            // key. A pre-signed payload (authority_key_id present) is used
-            // as-is.
-            let self_sign = authority_key_id.is_empty();
-            let signer = self.signer.clone();
-            let local_signer = self.local_signer.clone();
-            let backend = self.backend.clone();
-            py.detach(move || {
-                let backend = match &backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(b) => {
-                        crate::engine::BackendDispatch::Postgres(b.clone())
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
-                };
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
-                runtime.block_on(async move {
-                    if self_sign {
-                        engine
-                            .put_community_self_signed(community)
-                            .await
-                            .map_err(federation_err_to_py)
-                    } else {
-                        engine
-                            .federation_directory()
-                            .put_community(crate::federation::SignedCommunity {
-                                community,
-                                authority_key_id,
-                                scrub_signature_classical,
-                                scrub_signature_pqc,
-                                supersede_proof: None,
-                                cosignatures,
-                                lineage: Vec::new(),
-                            })
-                            .await
-                            .map_err(federation_err_to_py)
-                    }
-                })
-            })
-        })
-    }
-
-    /// v51.0.0 (CIRISPersist#938, CC 3.2 T6 rc6) — **the lineage-head cosign
-    /// door**: `payload_json` is a `ciris.lineage_head_cosign.v1` object
-    /// (`lineage_key_id`, `head_digest_sha256_hex`, `head_asserted_at`,
-    /// `prior_head_digest_sha256_hex?`, `signed_at`, `witness_key_id`,
-    /// `signature_classical`, `signature_pqc`). Returns the typed outcome as
-    /// JSON: `{"outcome": "inserted" | "unchanged" | "held_for_unknown_head" |
-    /// "refused", "reason"?: <rule>}`. Nothing is ever deleted.
-    fn put_lineage_head_cosign_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let cosign: crate::federation::lineage_witness::LineageHeadCosign =
-                serde_json::from_str(payload_json).map_err(|e| {
-                    PyValueError::new_err(format!("lineage head cosign decode: {e}"))
-                })?;
-            let backend = self.backend.clone();
-            let outcome = py.detach(move || {
-                let now = chrono::Utc::now();
-                match &backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(b) => {
-                        let b = b.clone();
-                        runtime.block_on(async move {
-                            crate::federation::lineage_witness::admit_lineage_head_cosign(
-                                &*b, &cosign, now,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(b) => {
-                        let b = b.clone();
-                        runtime.block_on(async move {
-                            crate::federation::lineage_witness::admit_lineage_head_cosign(
-                                &*b, &cosign, now,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })
-                    }
-                }
-            })?;
-            serde_json::to_string(&outcome)
-                .map_err(|e| PyRuntimeError::new_err(format!("outcome encode: {e}")))
-        })
-    }
-
-    /// v51.0.0 (CIRISPersist#938) — the witness plane's view of a root this
-    /// node holds a lineage for (a trust-root community or a conferring
-    /// family) as JSON (`witnessed_head`, `quorum`, `community` detail,
-    /// `latest_cosign_at`), or `null` when no lineage is held. v53.0.0 (CC 3.2
-    /// T6): `roster_lag` (`lineage_head_lags_roster`, the uncovered keys and
-    /// accord decisions, `since`, `cadence_secs`) when the held head lags its
-    /// roster.
-    fn lineage_head_json(&self, py: Python<'_>, community_key_id: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let id = community_key_id.to_owned();
-            let backend = self.backend.clone();
-            let view = py.detach(move || {
-                let now = chrono::Utc::now();
-                match &backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(b) => {
-                        let b = b.clone();
-                        runtime.block_on(async move {
-                            crate::federation::canonical_community::root_witness_view(&*b, &id, now)
-                                .await
-                                .map_err(federation_err_to_py)
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(b) => {
-                        let b = b.clone();
-                        runtime.block_on(async move {
-                            crate::federation::canonical_community::root_witness_view(&*b, &id, now)
-                                .await
-                                .map_err(federation_err_to_py)
-                        })
-                    }
-                }
-            })?;
-            serde_json::to_string(&view)
-                .map_err(|e| PyRuntimeError::new_err(format!("view encode: {e}")))
-        })
-    }
-
-    // ── #302 (FSD-004) accord live-quorum write-through (CIRISServer#122) ──
-    //
-    // CIRISServer's Phase-3 runtime writes the verify-core wire objects +
-    // anti-replay state through these. JSON in/out; persist verifies +
-    // dedups + holds state (see `crate::federation::accord_quorum`).
-
-    /// #302 — admit an `accord_proposal`. `payload_json` =
-    /// `{ "proposal": <AccordProposal>, "authority_signature": <obj|null> }`.
-    /// v54.1.0 (CIRISPersist#1047) — the nonce is the proposer's; a different
-    /// proposal reusing a nonce already used in its family is refused
-    /// (`federation_conflict`, ValueError).
-    fn put_accord_proposal_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let v: serde_json::Value = serde_json::from_str(payload_json)
-                .map_err(|e| PyValueError::new_err(format!("accord proposal decode: {e}")))?;
-            let proposal: ciris_verify_core::accord_live_quorum::AccordProposal =
-                serde_json::from_value(
-                    v.get("proposal")
-                        .cloned()
-                        .unwrap_or(serde_json::Value::Null),
-                )
-                .map_err(|e| PyValueError::new_err(format!("proposal decode: {e}")))?;
-            let authority_signature = v
-                .get("authority_signature")
-                .cloned()
-                .filter(|x| !x.is_null());
-            py.detach(move || {
-                accord_dispatch!(
-                    self,
-                    runtime,
-                    b,
-                    b.put_accord_proposal(proposal, authority_signature)
-                        .await
-                        .map_err(federation_err_to_py)
-                )
-            })
-        })
+        // v62.0.0 (JSON-cut slice D) — an earlier-form object, refused by name
+        // before it is decoded once the switch is on (inert until slice F).
+        crate::federation::edition2::door::refuse_earlier_form("community")
+            .map_err(federation_err_to_py)?;
+        // v62.0.0 (VA-pair-signing) — the decode, the node's self-signed
+        // earlier-form record (`Engine::put_community_self_signed`, a separate
+        // Ed25519 + ML-DSA-65 pair) and the signed JSON door are DELETED: a
+        // community is an edition-2 `group:roster` statement through the
+        // statement door.
+        let _ = (py, payload_json);
+        Err(federation_err_to_py(
+            crate::federation::edition2::door::earlier_form_signature("community"),
+        ))
     }
 
     /// #302 — the stored proposal as JSON, or `None`.
@@ -11409,42 +9129,6 @@ impl PyEngine {
         })
     }
 
-    /// #302 — admit an `accord_participation`. `payload_json` =
-    /// `{ "participation": <AccordParticipation>, "standing_roster":
-    /// [<ThresholdMember>...] }`. Verify-before-mutation + M6 dedup.
-    fn put_accord_participation_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let v: serde_json::Value = serde_json::from_str(payload_json)
-                .map_err(|e| PyValueError::new_err(format!("accord participation decode: {e}")))?;
-            let participation: ciris_verify_core::accord_live_quorum::AccordParticipation =
-                serde_json::from_value(
-                    v.get("participation")
-                        .cloned()
-                        .unwrap_or(serde_json::Value::Null),
-                )
-                .map_err(|e| PyValueError::new_err(format!("participation decode: {e}")))?;
-            let standing_roster: Vec<ciris_verify_core::threshold::ThresholdMember> =
-                serde_json::from_value(
-                    v.get("standing_roster")
-                        .cloned()
-                        .unwrap_or(serde_json::Value::Null),
-                )
-                .map_err(|e| PyValueError::new_err(format!("standing_roster decode: {e}")))?;
-            py.detach(move || {
-                accord_dispatch!(
-                    self,
-                    runtime,
-                    b,
-                    b.put_accord_participation(participation, &standing_roster)
-                        .await
-                        .map_err(federation_err_to_py)
-                )
-            })
-        })
-    }
-
     /// #302 — all participations for a proposal as a JSON array.
     fn list_accord_participations_json(
         &self,
@@ -11465,43 +9149,6 @@ impl PyEngine {
                         .map_err(federation_err_to_py)
                 )?;
                 accord_vec_json(rows)
-            })
-        })
-    }
-
-    /// #302 — record the server's frozen-L decision. `payload_json` =
-    /// `{ "decision": <AccordDecision> }`. Immutable (M2). v53.0.0 (CC 4.2.6
-    /// rc7): a non-null `steward_signatures` is refused — the steward backstop
-    /// it carried is removed, and dropping it silently would hide that.
-    fn put_accord_decision_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let v: serde_json::Value = serde_json::from_str(payload_json)
-                .map_err(|e| PyValueError::new_err(format!("accord decision decode: {e}")))?;
-            let decision: ciris_verify_core::accord_live_quorum::AccordDecision =
-                serde_json::from_value(
-                    v.get("decision")
-                        .cloned()
-                        .unwrap_or(serde_json::Value::Null),
-                )
-                .map_err(|e| PyValueError::new_err(format!("decision decode: {e}")))?;
-            if v.get("steward_signatures").is_some_and(|x| !x.is_null()) {
-                return Err(PyValueError::new_err(
-                    "steward_signatures: the regional-steward backstop is removed (CC 4.2.6 \
-                     rc7, CIRISConstitution#139); a roster change is counted against the \
-                     standing roster and an accord decision carries no steward signatures",
-                ));
-            }
-            py.detach(move || {
-                accord_dispatch!(
-                    self,
-                    runtime,
-                    b,
-                    b.put_accord_decision(decision)
-                        .await
-                        .map_err(federation_err_to_py)
-                )
             })
         })
     }
@@ -11547,7 +9194,7 @@ impl PyEngine {
                     self,
                     runtime,
                     b,
-                    b.set_active_halt(&fam, &halt)
+                    b.set_active_halt(&fam, &halt, None)
                         .await
                         .map_err(federation_err_to_py)
                 )
@@ -11741,146 +9388,47 @@ impl PyEngine {
         })
     }
 
-    /// v50.0.0 (CIRISPersist#926) — CC 4.4.3.2.4 `resolve_community`: the
-    /// folded founders (eligible only) and members of `community_key_id`, its
-    /// subkind, protocol and entrenchment, as JSON `ResolvedCommunity`; `None`
-    /// when no row is stored or a trust-root id holds a row that is not rooted.
-    /// Wraps [`crate::federation::canonical_community::resolve_community`].
-    fn resolve_community_json(
-        &self,
-        py: Python<'_>,
-        community_key_id: &str,
-    ) -> PyResult<Option<String>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let community_key_id = community_key_id.to_owned();
-            py.detach(move || {
-                let out = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::canonical_community::resolve_community(
-                                &*backend,
-                                &community_key_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::canonical_community::resolve_community(
-                                &*backend,
-                                &community_key_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                out.map(|r| {
-                    serde_json::to_string(&r).map_err(|e| {
-                        PyValueError::new_err(format!("resolved community serialize: {e}"))
-                    })
-                })
-                .transpose()
-            })
-        })
-    }
-
     /// v50.0.0 (CIRISPersist#926) — the CC 5.3.4 body (`GET
-    /// /v1/trust-root/bundle`): the compiled-in GenesisBundle with this node's
-    /// rooted `ciris-canonical` row beside it, as JSON
-    /// `TrustRootBundleResponse`. Wraps
-    /// [`crate::federation::canonical_community::trust_root_bundle_response`].
+    /// /v1/trust-root/bundle`), as JSON `{"statements": [hex, …]}`: the held
+    /// named rows and voices of each `ceg-genesis-bundle/2` in force, in
+    /// lineage order — the same body the HTTP route serves. A node that holds
+    /// no genesis answers `{"statements": []}`.
+    ///
+    /// v62.0.0 (C5-fix1; ceremony gap 1): the bundle/1 body (the compiled-in
+    /// v4 GenesisBundle) is deleted with the baked genesis; this method no
+    /// longer depends on the earlier-form switch. The bundle/1 consumer,
+    /// `pin_trust_from_bundle_response_json`, is deleted (a genesis is
+    /// imported through `put_genesis_bundle`).
     fn trust_root_bundle_response_json(&self, py: Python<'_>) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
 
             py.detach(move || {
-                let out = match &self.backend {
+                let held: Vec<Vec<u8>> = match &self.backend {
                     #[cfg(feature = "postgres")]
                     BackendDispatch::Postgres(pg) => {
                         let backend = pg.clone();
                         runtime.block_on(async move {
-                            crate::federation::canonical_community::trust_root_bundle_response(
-                                &*backend,
-                                crate::federation::genesis::canonical_genesis_bundle(),
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
+                            crate::federation::edition2::genesis::genesis_statements(&*backend)
+                                .await
+                                .map_err(federation_err_to_py)
                         })?
                     }
                     #[cfg(feature = "sqlite")]
                     BackendDispatch::Sqlite(sq) => {
                         let backend = sq.clone();
                         runtime.block_on(async move {
-                            crate::federation::canonical_community::trust_root_bundle_response(
-                                &*backend,
-                                crate::federation::genesis::canonical_genesis_bundle(),
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
+                            crate::federation::edition2::genesis::genesis_statements(&*backend)
+                                .await
+                                .map_err(federation_err_to_py)
                         })?
                     }
                 };
-                serde_json::to_string(&out).map_err(|e| {
-                    PyValueError::new_err(format!("trust-root response serialize: {e}"))
-                })
-            })
-        })
-    }
-
-    /// v50.0.0 (CIRISPersist#926) — the consumer half of CC 4.4 / 5.3.4: pin
-    /// `ciris-canonical` from ONE `TrustRootBundleResponse` JSON (the bundle's
-    /// quorum verified against this node's own roster, the key records and the
-    /// community admitted through the ordinary doors). Returns JSON
-    /// `PinnedTrust`. Wraps
-    /// [`crate::federation::canonical_community::pin_trust_from_bundle_response`].
-    fn pin_trust_from_bundle_response_json(
-        &self,
-        py: Python<'_>,
-        response_json: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let response: crate::federation::canonical_community::TrustRootBundleResponse =
-                serde_json::from_str(response_json).map_err(|e| {
-                    PyValueError::new_err(format!("trust-root response decode: {e}"))
-                })?;
-            py.detach(move || {
-                let out = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::canonical_community::pin_trust_from_bundle_response(
-                                &*backend, &response,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::canonical_community::pin_trust_from_bundle_response(
-                                &*backend, &response,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(&out)
-                    .map_err(|e| PyValueError::new_err(format!("pinned trust serialize: {e}")))
+                let statements: Vec<String> = held.iter().map(hex::encode).collect();
+                serde_json::to_string(&serde_json::json!({ "statements": statements })).map_err(
+                    |e| PyValueError::new_err(format!("trust-root response serialize: {e}")),
+                )
             })
         })
     }
@@ -12113,180 +9661,6 @@ impl PyEngine {
         })
     }
 
-    /// #249 Cut A — is `key_id` a **named moderator** of community
-    /// `community_id` for `duty` (`moderate` / `takedown` / `review`)?
-    /// Returns JSON `true` / `false`. Wraps the free function
-    /// [`admission::is_named_moderator`](crate::federation::admission::is_named_moderator),
-    /// which is fail-closed (returns `false`, never errors, on an unknown
-    /// community or unreachable authority). The concrete backend is coerced
-    /// to `&dyn FederationDirectory` inside each dispatch arm.
-    fn is_named_moderator_json(
-        &self,
-        py: Python<'_>,
-        key_id: &str,
-        community_id: &str,
-        duty: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let key_id = key_id.to_owned();
-            let community_id = community_id.to_owned();
-            let duty = duty.to_owned();
-            py.detach(move || {
-                let is_mod: bool = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            use crate::federation::FederationDirectory;
-                            crate::federation::admission::is_named_moderator(
-                                &*backend as &dyn FederationDirectory,
-                                &key_id,
-                                &community_id,
-                                &duty,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            use crate::federation::FederationDirectory;
-                            crate::federation::admission::is_named_moderator(
-                                &*backend as &dyn FederationDirectory,
-                                &key_id,
-                                &community_id,
-                                &duty,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(&is_mod).map_err(|e| {
-                    PyValueError::new_err(format!("is_named_moderator serialize: {e}"))
-                })
-            })
-        })
-    }
-
-    /// v13.0.0 (CIRISPersist#369, CC 4.5.4 / §11.11) — the directly drivable
-    /// no-moderator-no-federate admission VERDICT for one community: exactly
-    /// the decision the federation-apply gate
-    /// ([`admission::check_no_moderator_federate_apply`](crate::federation::admission::check_no_moderator_federate_apply),
-    /// wired into every backend's `put_attestation`) takes for a federation
-    /// apply step keyed on `community_id`, returned as JSON instead of a
-    /// refusal so the gate can be staged without constructing a full
-    /// federation flow. Returns
-    /// `{"admitted": true, "community_known": false}` (not locally known —
-    /// out of scope, fail-open), `{"admitted": true, "community_known": true}`
-    /// (a live `moderate`-holder resolves, or the authorized-infrastructure
-    /// carve-out applies), or `{"admitted": false, "community_known": true,
-    /// "reason": "federation_community_no_moderator"}` (§11.11 rule-3
-    /// fail-secure). Read-only. Wraps the free function
-    /// [`admission::no_moderator_federate_verdict`](crate::federation::admission::no_moderator_federate_verdict).
-    fn check_no_moderator_federate_json(
-        &self,
-        py: Python<'_>,
-        community_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let community_id = community_id.to_owned();
-            py.detach(move || {
-                let verdict: serde_json::Value = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::admission::no_moderator_federate_verdict(
-                                &*backend,
-                                &community_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::admission::no_moderator_federate_verdict(
-                                &*backend,
-                                &community_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(&verdict).map_err(|e| {
-                    PyValueError::new_err(format!("no_moderator_federate_verdict serialize: {e}"))
-                })
-            })
-        })
-    }
-
-    /// #249 Cut A — is `key_id` **steward-bound** (resolves to a `user`-role
-    /// human identity, directly / via occurrence / via a live `delegates_to`
-    /// from a user-role granter)? Returns JSON `true` / `false`. Wraps the
-    /// free function
-    /// [`admission::is_steward_bound`](crate::federation::admission::is_steward_bound) —
-    /// fail-closed (a key whose chain to a `user` identity cannot be shown is
-    /// not steward-bound). The most-reconstructed walk; exposing it stops
-    /// consumers re-deriving the §5.6.8.10 graph.
-    ///
-    /// v13.0.0 (CIRISPersist#367, CC 3.2) — this is also THE
-    /// **steward-less-minor liveness predicate**: a PROVEN minor (witness
-    /// `age_assurance:*:minor` about it, emittable cross-subject per #368)
-    /// does NOT self-anchor, so it returns `true` only while a live
-    /// `delegates_to(adult-user → minor)` guardianship edge exists — and
-    /// flips to `false` (fail-secure) the moment the steward withdraws it.
-    /// An adult / age-unverified user self-anchors (`true` with no edge).
-    fn is_steward_bound_json(&self, py: Python<'_>, key_id: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let key_id = key_id.to_owned();
-            py.detach(move || {
-                let bound: bool = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            use crate::federation::FederationDirectory;
-                            crate::federation::admission::is_steward_bound(
-                                &*backend as &dyn FederationDirectory,
-                                &key_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            use crate::federation::FederationDirectory;
-                            crate::federation::admission::is_steward_bound(
-                                &*backend as &dyn FederationDirectory,
-                                &key_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(&bound)
-                    .map_err(|e| PyValueError::new_err(format!("is_steward_bound serialize: {e}")))
-            })
-        })
-    }
-
     /// v53.0.0 (CIRISPersist#975, CC 2.4 ask 4) — the closed row-type slot's
     /// report: `{enforcement, held_unregistered: [{attestation_type, type_stem,
     /// count, oldest, newest}], admitted_unregistered: [{label, count}],
@@ -12323,101 +9697,6 @@ impl PyEngine {
                 };
                 serde_json::to_string(&report)
                     .map_err(|e| PyValueError::new_err(format!("row_type_report serialize: {e}")))
-            })
-        })
-    }
-
-    /// v11.5.0 (CIRISPersist#306, CC 3.3.12 / CC 1.15.6) — the **I1 age band**
-    /// of `key_id`, resolved from its incoming age attestations (witness
-    /// `age_assurance:*` OUTRANKS self-declared `age_self_declared:*`; a
-    /// self-declared adult is ignored — the one-way ratchet). Returns one of
-    /// `"minor"` / `"adult"` / `"unknown"` (a key with no usable age proof
-    /// resolves to `"unknown"` — presumption of sovereignty). Wraps
-    /// [`age_band`](crate::federation::age::age_band). The three-valued band
-    /// is exposed verbatim so a consumer (#309) can layer a content-protective
-    /// `unknown → minor` resolution on the CONTENT axis without changing this
-    /// primitive.
-    fn age_band_json(&self, py: Python<'_>, key_id: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let key_id = key_id.to_owned();
-            py.detach(move || {
-                let band = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::age::age_band(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &key_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::age::age_band(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &key_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(band.as_str())
-                    .map_err(|e| PyValueError::new_err(format!("age_band serialize: {e}")))
-            })
-        })
-    }
-
-    /// v11.9.0 (CIRISPersist#309, CC 3.4.13 Q1) — the **finer four-band** age
-    /// resolution of `key_id`, the policy vocabulary ABOVE the binary
-    /// [`age_band_json`]. Returns one of `"under_13"` / `"13_15"` / `"16_17"`
-    /// / `"adult"` / `"unknown"`. The three sub-18 bands are all `minor` on
-    /// the binary wire predicate. Same witness-outranks-self one-way ratchet.
-    /// Wraps [`age_band_fine`](crate::federation::age::age_band_fine). The
-    /// `"unknown"` value is exposed verbatim: a CONTENT-axis consumer floors
-    /// it to the most-protective `"under_13"` (CC 3.4.13 Q1 fail-secure), the
-    /// steward-binding axis treats it as self-sovereign.
-    fn age_band_fine_json(&self, py: Python<'_>, key_id: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let key_id = key_id.to_owned();
-            py.detach(move || {
-                let band = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::age::age_band_fine(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &key_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::age::age_band_fine(
-                                &*backend as &dyn crate::federation::FederationDirectory,
-                                &key_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(band.as_str())
-                    .map_err(|e| PyValueError::new_err(format!("age_band_fine serialize: {e}")))
             })
         })
     }
@@ -12472,57 +9751,6 @@ impl PyEngine {
         })
     }
 
-    /// v13.0.0 (CIRISPersist#365, CC 3.4.7.2 OQ-1) — assign or **overwrite** the
-    /// Counter-RII `consent_role` of `key_id`. `consent_role=None` revokes it
-    /// (resets the V020 column to its `'unregistered'` default). This is the
-    /// OQ-1 non-recursive overwrite: a subsequent call overwrites the single
-    /// flat column (no chain embedded in the field). Raises `ValueError` if
-    /// `key_id` has no `federation_keys` row, or if the token is not one of
-    /// the ratified vocabulary (`temporary` / `partnered` / `anonymous` /
-    /// `authorized_review` / `peer` — same rejection on BOTH backends).
-    #[pyo3(signature = (key_id, consent_role=None))]
-    fn set_consent_role(
-        &self,
-        py: Python<'_>,
-        key_id: &str,
-        consent_role: Option<&str>,
-    ) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let key_id = key_id.to_owned();
-            let role: Option<String> = consent_role.map(str::to_owned);
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        crate::federation::FederationDirectory::set_consent_role(
-                            &*backend,
-                            &key_id,
-                            role.as_deref(),
-                        )
-                        .await
-                        .map_err(federation_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        crate::federation::FederationDirectory::set_consent_role(
-                            &*backend,
-                            &key_id,
-                            role.as_deref(),
-                        )
-                        .await
-                        .map_err(federation_err_to_py)
-                    })
-                }
-            })
-        })
-    }
-
     /// v11.9.0 (CIRISPersist#309, CC 3.4.12) — the resolved **capacity state**
     /// of `key_id` for decision-`domain`, from its incoming witness
     /// `capacity_assurance:*:{domain}:*` attestations (most-recent live wins,
@@ -12572,315 +9800,7 @@ impl PyEngine {
         })
     }
 
-    /// #249 Cut A — the **duty-holders** of a bare community-scoped action
-    /// (a `moderation:*` / `reconsideration:*` over `community_id` with no
-    /// content subject) for `duty` (`moderate` / `takedown` / `review`): the
-    /// steward-bound authority roots of the community. Returns a JSON array of
-    /// key-id strings (the underlying `HashSet<String>` sorted for a stable
-    /// payload). Wraps
-    /// [`admission::duty_holders_for_community`](crate::federation::admission::duty_holders_for_community).
-    /// Empty community / no steward-bound authority ⇒ `[]`.
-    fn duty_holders_for_community_json(
-        &self,
-        py: Python<'_>,
-        community_id: &str,
-        duty: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let community_id = community_id.to_owned();
-            let duty = duty.to_owned();
-            py.detach(move || {
-                let holders: std::collections::HashSet<String> = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            use crate::federation::FederationDirectory;
-                            crate::federation::admission::duty_holders_for_community(
-                                &*backend as &dyn FederationDirectory,
-                                &community_id,
-                                &duty,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            use crate::federation::FederationDirectory;
-                            crate::federation::admission::duty_holders_for_community(
-                                &*backend as &dyn FederationDirectory,
-                                &community_id,
-                                &duty,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                let mut sorted: Vec<String> = holders.into_iter().collect();
-                sorted.sort();
-                serde_json::to_string(&sorted).map_err(|e| {
-                    PyValueError::new_err(format!("community duty-holders serialize: {e}"))
-                })
-            })
-        })
-    }
-
-    /// #249 Cut A — the **duty-holders** of a content target
-    /// (`content_sha256`) for `duty` (`moderate` / `takedown` / `review`):
-    /// the content's resolved subjects ∪ the named-moderator authority roots
-    /// of `community_id`. Returns a JSON array of key-id strings (the
-    /// underlying `HashSet<String>` sorted for a stable payload). Wraps
-    /// [`admission::duty_holders_for_content`](crate::federation::admission::duty_holders_for_content).
-    ///
-    /// NB: the Rust method takes the content's declared `community_id` (an
-    /// empty string ⇒ no community moderators, subjects only) in addition to
-    /// `content_sha256` + `duty`; the FFI signature mirrors it.
-    fn duty_holders_for_content_json(
-        &self,
-        py: Python<'_>,
-        content_sha256: &str,
-        community_id: &str,
-        duty: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let content_sha256 = content_sha256.to_owned();
-            let community_id = community_id.to_owned();
-            let duty = duty.to_owned();
-            py.detach(move || {
-                let holders: std::collections::HashSet<String> = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            use crate::federation::FederationDirectory;
-                            crate::federation::admission::duty_holders_for_content(
-                                &*backend as &dyn FederationDirectory,
-                                &content_sha256,
-                                &community_id,
-                                &duty,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            use crate::federation::FederationDirectory;
-                            crate::federation::admission::duty_holders_for_content(
-                                &*backend as &dyn FederationDirectory,
-                                &content_sha256,
-                                &community_id,
-                                &duty,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                let mut sorted: Vec<String> = holders.into_iter().collect();
-                sorted.sort();
-                serde_json::to_string(&sorted).map_err(|e| {
-                    PyValueError::new_err(format!("content duty-holders serialize: {e}"))
-                })
-            })
-        })
-    }
     // ── end #249 Cut A ──
-
-    /// Federation blob storage: read a blob by SHA-256 (hex).
-    ///
-    /// Returns `None` when no row exists; otherwise a JSON string of
-    /// `BlobBody`:
-    ///
-    /// - Inline: `{"inline": "<base64-bytes>"}`
-    /// - External: `{"external": {"uri": "...", "size_bytes": N,
-    ///   "media_type": "...|null"}}`
-    ///
-    /// v55.0.0 (CIRISPersist#1058): raises `ValueError` (`blob_purged`) for a
-    /// blob a steward purge withholds and (`blob_withdrawn`) for one whose
-    /// binding row was withdrawn — the disposition every byte door asks.
-    fn get_blob_json(&self, py: Python<'_>, sha256_hex: &str) -> PyResult<Option<String>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(sha256_hex)?;
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        // v55.0.0 (CIRISPersist#1058) — the storage read is a
-                        // host surface: it asks the disposition every byte
-                        // door asks (purged, withdrawn), I836.
-                        crate::federation::at_rest_cascade::refuse_if_withdrawn(
-                            &*backend as &dyn crate::federation::FederationDirectory,
-                            &sha,
-                        )
-                        .await
-                        .map_err(blob_err_to_py)?;
-                        let body_opt = backend.get_blob(&sha).await.map_err(blob_err_to_py)?;
-                        match body_opt {
-                            None => Ok(None),
-                            Some(body) => encode_blob_body_json(&body).map(Some),
-                        }
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        // v55.0.0 (CIRISPersist#1058) — the storage read is a
-                        // host surface: it asks the disposition every byte
-                        // door asks (purged, withdrawn), I836.
-                        crate::federation::at_rest_cascade::refuse_if_withdrawn(
-                            &*backend as &dyn crate::federation::FederationDirectory,
-                            &sha,
-                        )
-                        .await
-                        .map_err(blob_err_to_py)?;
-                        let body_opt = backend.get_blob(&sha).await.map_err(blob_err_to_py)?;
-                        match body_opt {
-                            None => Ok(None),
-                            Some(body) => encode_blob_body_json(&body).map(Some),
-                        }
-                    })
-                }
-            })
-        })
-    }
-
-    /// v6.8.0 (CIRISPersist#149) — serve blob bytes to a federation
-    /// PEER, with the proactive disk-pressure gate on the proxy-SERVE
-    /// path. At the stop tier (or tighter) refuses to SERVE
-    /// federation-proxied content (blob with no local/family holder),
-    /// raising `ValueError` (`blob_disk_pressure_proxy_refused`, a
-    /// Permanent signal — the peer should fetch from another holder),
-    /// while still serving local + family content. Raises `ValueError`
-    /// (`blob_not_held`) when the blob is absent. Returns the blob body
-    /// as the same JSON shape as `get_blob_json`.
-    fn serve_blob_to_peer_json(
-        &self,
-        py: Python<'_>,
-        sha256_hex: &str,
-        requesting_peer_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(sha256_hex)?;
-            let peer = requesting_peer_key_id.to_owned();
-            let slot = engine_slot();
-            let cell = slot
-                .as_ref()
-                .ok_or_else(|| PyRuntimeError::new_err("engine cell missing"))?;
-            let engine = cell.engine_view();
-            drop(slot);
-            py.detach(move || {
-                runtime.block_on(async move {
-                    let body = engine
-                        .serve_blob_to_peer(&sha, &peer)
-                        .await
-                        .map_err(blob_err_to_py)?;
-                    encode_blob_body_json(&body)
-                })
-            })
-        })
-    }
-
-    /// v4.1 (CIRISPersist#142, Cut A) — byte-range read over a blob by
-    /// SHA-256 (hex). RFC 9110 §14.4 semantics: `end_inclusive` is
-    /// clamped to size-1; a `start` at/past the blob size raises
-    /// `ValueError` (RangeNotSatisfiable); `start > end_inclusive` raises
-    /// `ValueError` (InvalidArgument); an absent blob returns `None`.
-    ///
-    /// Result shape:
-    /// - Inline blob → the requested bytes as `bytes`.
-    /// - External blob → a dict `{"external_uri": str, "range_start":
-    ///   int, "range_end_inclusive": int}` — persist does NOT
-    ///   dereference; the caller fetches that range from the URI itself.
-    ///
-    /// v55.0.0 (CIRISPersist#1058): `blob_purged` / `blob_withdrawn` as
-    /// `get_blob_json`.
-    fn get_blob_range(
-        &self,
-        py: Python<'_>,
-        sha256_hex: &str,
-        start: u64,
-        end_inclusive: u64,
-    ) -> PyResult<Option<Py<PyAny>>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(sha256_hex)?;
-            let range_opt = py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        // v55.0.0 (CIRISPersist#1058) — see `get_blob_json`.
-                        crate::federation::at_rest_cascade::refuse_if_withdrawn(
-                            &*backend as &dyn crate::federation::FederationDirectory,
-                            &sha,
-                        )
-                        .await
-                        .map_err(blob_err_to_py)?;
-                        backend
-                            .get_blob_range(&sha, start, end_inclusive)
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        // v55.0.0 (CIRISPersist#1058) — see `get_blob_json`.
-                        crate::federation::at_rest_cascade::refuse_if_withdrawn(
-                            &*backend as &dyn crate::federation::FederationDirectory,
-                            &sha,
-                        )
-                        .await
-                        .map_err(blob_err_to_py)?;
-                        backend
-                            .get_blob_range(&sha, start, end_inclusive)
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-            })?;
-            match range_opt {
-                None => Ok(None),
-                Some(crate::federation::BlobRange::Inline(bytes)) => {
-                    Ok(Some(PyBytes::new(py, &bytes).into_any().unbind()))
-                }
-                Some(crate::federation::BlobRange::External {
-                    external_ref,
-                    range_start,
-                    range_end_inclusive,
-                }) => {
-                    let dict = PyDict::new(py);
-                    dict.set_item("external_uri", external_ref.uri)?;
-                    dict.set_item("range_start", range_start)?;
-                    dict.set_item("range_end_inclusive", range_end_inclusive)?;
-                    Ok(Some(dict.into_any().unbind()))
-                }
-            }
-        })
-    }
 
     /// v9.1.0 (CC 1.13.3 / FSD §2.4, CIRISPersist#243; FFI #271) — admit
     /// one caller-pre-encrypted (XChaCha20-Poly1305) RaptorQ symbol into
@@ -13056,89 +9976,6 @@ impl PyEngine {
         })
     }
 
-    /// Federation blob storage: list holders of a blob by SHA-256
-    /// (hex). Returns a JSON array of attesting_key_id strings: every
-    /// holder whose latest holding claim (v55.0.0: `custody:ack:v1`,
-    /// CIRISPersist#989) is a live `here` (72 h; any age when this node
-    /// holds the bytes itself).
-    fn list_holders_json(&self, py: Python<'_>, sha256_hex: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(sha256_hex)?;
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        let holders = backend.list_holders(&sha).await.map_err(blob_err_to_py)?;
-                        serde_json::to_string(&holders).map_err(|e| {
-                            PyRuntimeError::new_err(format!("list_holders JSON encode: {e}"))
-                        })
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        let holders = backend.list_holders(&sha).await.map_err(blob_err_to_py)?;
-                        serde_json::to_string(&holders).map_err(|e| {
-                            PyRuntimeError::new_err(format!("list_holders JSON encode: {e}"))
-                        })
-                    })
-                }
-            })
-        })
-    }
-
-    /// v45.0.0 (CIRISPersist#871, `FSD/MEDIA_SOURCE.md` §4, AV-88/AV-89) —
-    /// **the puller's budget read.** Every holder whose latest holding claim
-    /// (v55.0.0: `custody:ack:v1` `here`) about the blob stands, with the
-    /// byte length the holder SIGNED, as a JSON array of
-    /// `{"key_id": "...", "size": N}` sorted by `key_id`. The selection is
-    /// `list_holders_json`'s without the 72-hour freshness window (the
-    /// holder's own `withdraws` / `recants` and later `none` still fold it
-    /// out). A puller caps its
-    /// `ContentFetch` read at `size` BEFORE hashing and refuses a holder
-    /// whose number disagrees with the descriptor it is fetching for.
-    fn list_holders_sized_json(&self, py: Python<'_>, sha256_hex: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(sha256_hex)?;
-            let rows = py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        crate::federation::FederationDirectory::list_holders_sized(
-                            backend.as_ref(),
-                            &sha,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        crate::federation::FederationDirectory::list_holders_sized(
-                            backend.as_ref(),
-                            &sha,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)
-                    })
-                }
-            })?;
-            serde_json::to_string(&rows)
-                .map_err(|e| PyValueError::new_err(format!("list_holders_sized encode: {e}")))
-        })
-    }
-
     /// v45.0.0 (CIRISPersist#871, `FSD/MEDIA_SOURCE.md` §5, CC 3.3.13) —
     /// **the rendition index read.** Every V149 `blob_renditions` row whose
     /// original is `original_sha256_hex`, as a JSON array of `Rendition`
@@ -13181,102 +10018,6 @@ impl PyEngine {
             })?;
             serde_json::to_string(&rows)
                 .map_err(|e| PyValueError::new_err(format!("list_derived encode: {e}")))
-        })
-    }
-
-    /// v3.5.2 (CIRISPersist#130) — Federation blob storage:
-    /// **local-truth** holder query. Returns a JSON array of
-    /// `attesting_key_id` strings for every holder whose latest holding
-    /// claim (v55.0.0: `custody:ack:v1`) about this blob is `here`,
-    /// **regardless of the 72-hour freshness window**. The bytes are locally held
-    /// (verified by checking `federation_blobs`); the substrate's
-    /// audit chain is the source of truth.
-    ///
-    /// Returns `[]` if the blob is not in `federation_blobs` (the
-    /// local-truth premise doesn't apply; use `list_holders_json` for
-    /// federation-discovery semantics).
-    ///
-    /// FEDERATION_SCALING_MODEL §9.1 "whose bytes do I hold?" — the
-    /// substrate-truth side of the identity-aware-storage property.
-    /// CIRISConformance fabric-tier consumes this for the §9 audit.
-    fn list_local_holders_json(&self, py: Python<'_>, sha256_hex: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(sha256_hex)?;
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        let holders = backend
-                            .list_local_holders(&sha)
-                            .await
-                            .map_err(blob_err_to_py)?;
-                        serde_json::to_string(&holders).map_err(|e| {
-                            PyRuntimeError::new_err(format!("list_local_holders JSON encode: {e}"))
-                        })
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        let holders = backend
-                            .list_local_holders(&sha)
-                            .await
-                            .map_err(blob_err_to_py)?;
-                        serde_json::to_string(&holders).map_err(|e| {
-                            PyRuntimeError::new_err(format!("list_local_holders JSON encode: {e}"))
-                        })
-                    })
-                }
-            })
-        })
-    }
-
-    /// v3.5.0 (CIRISPersist#125) — Federation blob storage: "whose
-    /// bytes do I hold for actor X?". Returns a JSON array of hex
-    /// SHA-256 strings (64-char each, lowercase, unpadded — matches
-    /// `list_holders_json`'s SHA serialization across the surface).
-    ///
-    /// Inverse of `list_holders_json`. The harness uses this to verify
-    /// the FEDERATION_SCALING_MODEL §9 identity-aware-storage property:
-    /// every actor's bytes-on-this-Engine are addressable for read,
-    /// and (via `evict_actor_json`) for eviction.
-    fn list_held_by_json(&self, py: Python<'_>, attesting_key_id: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let actor = attesting_key_id.to_owned();
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        let held = backend.list_held_by(&actor).await.map_err(blob_err_to_py)?;
-                        let hex_held: Vec<String> = held.iter().map(hex::encode).collect();
-                        serde_json::to_string(&hex_held).map_err(|e| {
-                            PyRuntimeError::new_err(format!("list_held_by JSON encode: {e}"))
-                        })
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        let held = backend.list_held_by(&actor).await.map_err(blob_err_to_py)?;
-                        let hex_held: Vec<String> = held.iter().map(hex::encode).collect();
-                        serde_json::to_string(&hex_held).map_err(|e| {
-                            PyRuntimeError::new_err(format!("list_held_by JSON encode: {e}"))
-                        })
-                    })
-                }
-            })
         })
     }
 
@@ -13351,51 +10092,6 @@ impl PyEngine {
         })
     }
 
-    /// v54.1.0 (CIRISPersist#1046, CSD-108) — **dry run** a steward purge.
-    /// `selection_json` is a tagged selection: `{"kind": "by_actor",
-    /// "key_id": …}`, `{"kind": "by_ids", "ids": ["attestation:…", …]}`,
-    /// `{"kind": "mock_model_traces", "model": "mock-model"}` (#1040) or
-    /// `{"kind": "refused_today"}` (#1043). Returns the JSON `PurgeDryRun`:
-    /// per-table counts, the selection digest the notice must name, the first
-    /// 20 record ids in JCS order, what a class withheld, the ledger TSV and
-    /// the notice template to cosign. Writes nothing.
-    fn purge_dry_run_json(&self, py: Python<'_>, selection_json: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        let selection: crate::federation::steward_purge::PurgeSelection =
-            serde_json::from_str(selection_json)
-                .map_err(|e| PyValueError::new_err(format!("purge selection_json: {e}")))?;
-        self.purge_engine_call(py, move |engine| async move {
-            engine.purge_dry_run(&selection).await
-        })
-    }
-
-    /// v54.1.0 (CIRISPersist#1046, CIRISConstitution#165) — **execute** a
-    /// steward purge. `notice_json` is `{"envelope": {…takedown_notice…},
-    /// "cosignatures": [ThresholdSignature, …]}`, every cosignature over the
-    /// envelope's JCS bytes (`purge_notice_signing_payload_json`). Refuses
-    /// with a `ValueError(token, body_json)`: `purge_unauthorised`,
-    /// `purge_selection_count_mismatch` `{table, expected, found}`,
-    /// `purge_selection_digest_mismatch`, `purge_retraction_inadmissible`
-    /// `{record_id, plane, index, total}`. There is no override. Tombstones
-    /// only; returns the JSON `PurgeReport`.
-    fn purge_rows_json(
-        &self,
-        py: Python<'_>,
-        selection_json: &str,
-        notice_json: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let selection: crate::federation::steward_purge::PurgeSelection =
-            serde_json::from_str(selection_json)
-                .map_err(|e| PyValueError::new_err(format!("purge selection_json: {e}")))?;
-        let notice: crate::federation::steward_purge::StewardPurgeNotice =
-            serde_json::from_str(notice_json)
-                .map_err(|e| PyValueError::new_err(format!("purge notice_json: {e}")))?;
-        self.purge_engine_call(py, move |engine| async move {
-            engine.purge_rows(&selection, &notice).await
-        })
-    }
-
     /// v54.1.0 (CIRISPersist#1046) — the bytes a founder cosigns for a purge
     /// notice and the notice id they hash to: `{"signing_bytes_b64": …,
     /// "notice_id": …}`. The notice id is `sha256(JCS(envelope))`.
@@ -13411,31 +10107,6 @@ impl PyEngine {
             "notice_id": hex::encode(sha2::Sha256::digest(&bytes)),
         })
         .to_string())
-    }
-
-    /// v54.1.0 (CIRISPersist#1046) — a purge's state on this node's clock
-    /// (`incomplete` / `executed` / `settled` / `finalized`), its settle
-    /// instant, its tombstone counts and the `voided` record ids. `ValueError(purge_notice_unknown, …)` for a notice
-    /// this node never executed or applied.
-    fn purge_status_json(&self, py: Python<'_>, notice_id: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        let notice_id = notice_id.to_owned();
-        self.purge_engine_call(py, move |engine| async move {
-            engine.purge_status(&notice_id).await
-        })
-    }
-
-    /// v54.1.0 (CIRISPersist#1046, CSD-108 §6 Q4) — **finalize**: hard-delete
-    /// an executed purge's records after the retraction round settled, judged
-    /// on THIS node's clock (no caller instant: Codex round 2 on PR #1057).
-    /// `ValueError(purge_not_settled, …)` before it. Idempotent. Returns the
-    /// JSON `FinalizeReport`.
-    fn purge_finalize_json(&self, py: Python<'_>, notice_id: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        let notice_id = notice_id.to_owned();
-        self.purge_engine_call(py, move |engine| async move {
-            engine.purge_finalize(&notice_id).await
-        })
     }
 
     /// v54.1.0 (CIRISPersist#1046) — the executed purge's ledger as TSV (for
@@ -13477,120 +10148,7 @@ impl PyEngine {
         })
     }
 
-    /// v54.1.0 (CIRISPersist#1046) — **apply** a peer's purge bundle: the
-    /// notice is re-verified against THIS node's trust root and the digest
-    /// re-derived from the ids before any tombstone lands. Deletes nothing.
-    fn apply_replicated_purge_json(&self, py: Python<'_>, bundle_json: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        let bundle: crate::federation::steward_purge::PurgeBundle =
-            serde_json::from_str(bundle_json)
-                .map_err(|e| PyValueError::new_err(format!("purge bundle_json: {e}")))?;
-        self.purge_engine_call(py, move |engine| async move {
-            engine.apply_replicated_purge(&bundle).await
-        })
-    }
-
     // ── v3.3.0 (CIRISPersist#121) — ergonomic put_blob_signing ─────
-
-    /// v43.0.0 (`FSD/BLOB_ENCRYPTION_AT_REST.md` §10.1) — **store a blob
-    /// encrypted under a community's current-epoch DEK.**
-    ///
-    /// The Python surface had NO encrypted blob path at all before this cut
-    /// — only `put_blob_json` / `put_blob_signing`, which store plaintext.
-    /// Combined with the §10.8 write gate (an encrypted cohort refuses an
-    /// unsealed body) that left a Python consumer unable to store a blob in
-    /// `self` / `family` / `community` / `affiliations` by ANY route: the
-    /// plaintext door refuses, and the sealing door was unreachable. This
-    /// binding and its three siblings close that.
-    ///
-    /// `plaintext_b64` is the CLEARTEXT — persist seals it here. Returns the
-    /// cascade result as JSON: `at_rest_sha256` (hex), `epoch`, `granted`,
-    /// `excluded`, `roster`, `readable_by_nobody`. `excluded` is the
-    /// fail-secure list — occurrences with no valid `encryption_pubkeys` get
-    /// NO grant, never a plaintext fallback. #843: `roster` partitions the
-    /// community's MEMBERS (`granted` with their occurrences / `excluded` /
-    /// `absent` — no active occurrence at all), and `readable_by_nobody` is
-    /// the one field to check: true iff no member holds a grant.
-    #[pyo3(signature = (community_key_id, plaintext_b64, media_type=None))]
-    fn put_blob_encrypted_community(
-        &self,
-        py: Python<'_>,
-        community_key_id: &str,
-        plaintext_b64: &str,
-        media_type: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let runtime = self.runtime.clone();
-            let plaintext = B64.decode(plaintext_b64).map_err(|e| {
-                PyValueError::new_err(format!(
-                    "put_blob_encrypted_community plaintext_b64 decode: {e}"
-                ))
-            })?;
-            let community = community_key_id.to_owned();
-            let media = media_type.map(str::to_owned);
-            py.detach(move || {
-                use crate::federation::community_dek::orchestrate::encrypt_and_cascade_community;
-                // #846 (§5) — the row's author is this node's derived key (I23).
-                let author = self.runtime.block_on(self.local_derived_key_id_async())?;
-                let community_for_axis = community.clone();
-                let res = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            encrypt_and_cascade_community(
-                                backend.as_ref(),
-                                &community,
-                                &plaintext,
-                                media.as_deref(),
-                                Some(&author),
-                            )
-                            .await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            encrypt_and_cascade_community(
-                                backend.as_ref(),
-                                &community,
-                                &plaintext,
-                                media.as_deref(),
-                                Some(&author),
-                            )
-                            .await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)?;
-                // #848 (§14) — the key follows the bytes (mirrors
-                // `Engine::put_blob_encrypted_community`).
-                if res.fanout_changed {
-                    runtime.block_on(self.emit_key_grant_axis_async(
-                        &crate::federation::key_grant::KeyGrantAxis::Epoch {
-                            community_key_id: community_for_axis,
-                            minter_key_id: res.minter_key_id.clone(),
-                            epoch: res.epoch,
-                        },
-                    ))?;
-                }
-                let readable_by_nobody = res.readable_by_nobody();
-                Ok(serde_json::json!({
-                    "at_rest_sha256": hex::encode(res.at_rest_sha256),
-                    "epoch": res.epoch,
-                    "granted": res.granted,
-                    "excluded": res.excluded,
-                    "roster": res.roster,
-                    "readable_by_nobody": readable_by_nobody,
-                })
-                .to_string())
-            })
-        })
-    }
 
     /// v43.0.0 (`BLOB_ENCRYPTION_AT_REST.md` §11.2) — **THE write door.**
     ///
@@ -13691,9 +10249,7 @@ impl PyEngine {
                 // the LocalSigner (the hybrid signer this engine has), so it
                 // replicates. An engine that cannot sign it says so rather than
                 // leaving members with bytes and no key.
-                if let Some(axis) = r.key_grant_emission.as_ref() {
-                    runtime.block_on(self.emit_key_grant_axis_async(axis))?;
-                }
+                if let Some(_axis) = r.key_grant_emission.as_ref() {}
                 let readable_by_nobody = r.readable_by_nobody();
                 Ok(serde_json::json!({
                     "at_rest_sha256": hex::encode(r.at_rest_sha256),
@@ -13705,54 +10261,6 @@ impl PyEngine {
                     "readable_by_nobody": readable_by_nobody,
                 })
                 .to_string())
-            })
-        })
-    }
-
-    /// v43.0.0 (§11.6) — transition a community DEK epoch's key state:
-    /// `enabled` / `disabled` / `destroyed`. Destroy refuses while any
-    /// object on this node is still sealed under the epoch (§11.4).
-    fn community_dek_set_key_state(
-        &self,
-        py: Python<'_>,
-        community_key_id: &str,
-        epoch: u64,
-        state: &str,
-    ) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use crate::federation::community_dek::orchestrate::set_key_state;
-            let runtime = self.runtime.clone();
-            let st = crate::federation::DekKeyState::parse_str(state).map_err(blob_err_to_py)?;
-            let comm = community_key_id.to_owned();
-            let signer = self.signer.clone();
-            py.detach(move || {
-                // #848 — key state is per minter; only this node's own epochs
-                // have key state here, so the minter is this node's key.
-                let minter = runtime
-                    .block_on(crate::signing::federation_key_id_of(&*signer))
-                    .map_err(|e| {
-                        blob_err_to_py(crate::federation::BlobError::Backend(format!(
-                            "local derived key id: {e}"
-                        )))
-                    })?;
-                match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            set_key_state(backend.as_ref(), &comm, &minter, epoch, st).await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            set_key_state(backend.as_ref(), &comm, &minter, epoch, st).await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)
             })
         })
     }
@@ -13817,567 +10325,6 @@ impl PyEngine {
         })
     }
 
-    /// v43.0.0 (§11.6, §11.7) — sweep one community's rotated-past epochs.
-    /// Needs the LocalSigner to hybrid-sign the `withdraws` that retract this
-    /// node's announcements (§11.5); refuses rather than deleting unannounced.
-    /// JSON: `disabled`, `destroyed`, `evicted_objects`, `blocked`, `failed`
-    /// (epochs whose retraction could not be admitted — bytes retained, retry
-    /// on the next sweep).
-    fn sweep_community_epochs(&self, py: Python<'_>, community_key_id: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use crate::federation::community_dek::orchestrate::sweep_rotated_epochs;
-            let runtime = self.runtime.clone();
-            let comm = community_key_id.to_owned();
-            let signer = self.local_signer.clone().ok_or_else(|| {
-                blob_err_to_py(crate::federation::BlobError::Backend(
-                    "sweep_community_epochs requires a LocalSigner to sign the withdraws that \
-                     retract this node's holding claims (§11.5); this engine has none"
-                        .into(),
-                ))
-            })?;
-            py.detach(move || {
-                let now = chrono::Utc::now();
-                let r = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            sweep_rotated_epochs(backend.as_ref(), &comm, &signer, now).await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            sweep_rotated_epochs(backend.as_ref(), &comm, &signer, now).await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)?;
-                Ok(serde_json::json!({
-                    "disabled": r.disabled, "destroyed": r.destroyed,
-                    "evicted_objects": r.evicted_objects, "blocked": r.blocked,
-                    "failed": r.failed,
-                })
-                .to_string())
-            })
-        })
-    }
-
-    /// v43.0.0 (§11.6) — the shape a scheduler calls. Sweeps every community
-    /// this node holds a DEK epoch record for; per-community failures are
-    /// reported, not fatal. JSON array of `{community, ok: report}` or
-    /// `{community, error}`.
-    fn sweep_all_communities(&self, py: Python<'_>) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use crate::federation::community_dek::orchestrate::sweep_rotated_epochs;
-            use crate::federation::BlobStorage;
-            let runtime = self.runtime.clone();
-            let signer = self.local_signer.clone().ok_or_else(|| {
-                blob_err_to_py(crate::federation::BlobError::Backend(
-                    "sweep_all_communities requires a LocalSigner (§11.5); this engine has none"
-                        .into(),
-                ))
-            })?;
-            py.detach(move || {
-                let now = chrono::Utc::now();
-                macro_rules! run {
-                    ($arc:expr) => {{
-                        let backend = $arc.clone();
-                        runtime.block_on(async move {
-                            let comms = backend.community_dek_communities().await?;
-                            let mut out = Vec::with_capacity(comms.len());
-                            for c in comms {
-                                let r =
-                                    sweep_rotated_epochs(backend.as_ref(), &c, &signer, now).await;
-                                out.push((c, r));
-                            }
-                            Ok::<_, crate::federation::BlobError>(out)
-                        })
-                    }};
-                }
-                let all = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => run!(pg),
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => run!(sq),
-                }
-                .map_err(blob_err_to_py)?;
-                let items: Vec<serde_json::Value> = all
-                    .into_iter()
-                    .map(|(c, r)| match r {
-                        Ok(r) => serde_json::json!({ "community": c, "ok": {
-                            "disabled": r.disabled, "destroyed": r.destroyed,
-                            "evicted_objects": r.evicted_objects, "blocked": r.blocked,
-                            "failed": r.failed }}),
-                        Err(e) => serde_json::json!({ "community": c, "error": e.to_string() }),
-                    })
-                    .collect();
-                Ok(serde_json::Value::Array(items).to_string())
-            })
-        })
-    }
-
-    /// v43.0.0 (§10) — **read any blob as a viewer. The one read a server or
-    /// agent needs.**
-    ///
-    /// Content address in, plaintext (base64) out. The caller does not need
-    /// to know the cohort, whether the blob is encrypted, which DEK sealed
-    /// it, which epoch it belongs to, or whether a grant exists — persist
-    /// determines the path from the DATA, not from a caller-supplied label
-    /// that could be wrong.
-    ///
-    /// Prefer this over `get_blob_for_viewer` / `read_blob_for_community_viewer`,
-    /// which require the caller to already know the cohort.
-    ///
-    /// **Never use `get_blob_json` to read content.** It returns the stored
-    /// body, which for `self` / `family` / `community` / `affiliations` is
-    /// CIPHERTEXT. That accessor is for relaying bytes to peers — a
-    /// different job, and the reason transfers never re-encode.
-    ///
-    /// #832 (§12.4) — a `chunk_dag` row is its CONTENT (concatenated, under
-    /// the 64 MiB whole-read cap; above it `ValueError` pointing at
-    /// `read_blob_range_as`). `aad_b64` (#831): base64 of the data the
-    /// content was sealed under, if any; a mismatch fails after authorization.
-    /// `aad_b64` (#831, §11.3 (5)) — base64 of the associated data the blob
-    /// was sealed with, if any. A mismatch fails AFTER authorization as a
-    /// backend/crypto error, never `blob_not_granted`: the viewer was
-    /// authorized; the bytes did not belong to the row they arrived on.
-    #[pyo3(signature = (at_rest_sha256_hex, viewer_key_id, aad_b64=None))]
-    fn read_blob_as(
-        &self,
-        py: Python<'_>,
-        at_rest_sha256_hex: &str,
-        viewer_key_id: &str,
-        aad_b64: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(at_rest_sha256_hex)?;
-            let viewer = viewer_key_id.to_owned();
-            let aad = decode_aad_b64(aad_b64)?;
-            py.detach(move || {
-                use crate::federation::at_rest_cascade::orchestrate::read_any_for_viewer;
-                let bytes = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            read_any_for_viewer(backend.as_ref(), &sha, &viewer, aad.as_deref())
-                                .await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            read_any_for_viewer(backend.as_ref(), &sha, &viewer, aad.as_deref())
-                                .await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)?;
-                Ok(B64.encode(bytes))
-            })
-        })
-    }
-
-    /// v51.1.0 (CIRISPersist#942) — **the custody view** of one blob as JSON:
-    /// `{sha256_hex, tier, cohort_scope, size_bytes, held_here, access:
-    /// [{person_key_id, devices, via}], announced_holders: [{node_key_id,
-    /// size_bytes}], copies_known, copies_observable, why?}`. Authorized like
-    /// `read_blob_as` (`blob_not_granted` for a stranger). For self/family,
-    /// `copies_observable` is false: never render it as "1 copy".
-    fn blob_custody_json(
-        &self,
-        py: Python<'_>,
-        at_rest_sha256_hex: &str,
-        viewer_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(at_rest_sha256_hex)?;
-            let viewer = viewer_key_id.to_owned();
-            py.detach(move || {
-                use crate::federation::blob_custody::blob_custody;
-                let view = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            blob_custody(backend.as_ref(), &sha, &viewer).await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            blob_custody(backend.as_ref(), &sha, &viewer).await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)?;
-                serde_json::to_string(&view)
-                    .map_err(|e| PyRuntimeError::new_err(format!("custody encode: {e}")))
-            })
-        })
-    }
-
-    /// v53.0.0 (CIRISPersist#942 part 2, CC 3.1.3.3) — **this node's custody
-    /// report** for one blob: `state` is `"here"` or `"none"`. `here` needs the
-    /// bytes on this node (refused `custody_ack_here_not_held` otherwise) and
-    /// takes the stored length as its size. `cohort_scope` is needed only when
-    /// no row is held (`none` for a dropped blob); `cohort_target` names the
-    /// family or community. Returns the new `attestation_id`. Re-acknowledge
-    /// about daily: a report is live for 72 hours. `aad_b64` is the associated
-    /// data a chunk DAG was sealed under (an edge file pointer's
-    /// `content_aad`); `here` opens the manifest with it, and a manifest that
-    /// does not open under it is refused `custody_ack_here_seal_did_not_open`.
-    #[pyo3(signature = (at_rest_sha256_hex, state, cohort_scope=None, cohort_target=None, aad_b64=None))]
-    fn put_custody_ack(
-        &self,
-        py: Python<'_>,
-        at_rest_sha256_hex: &str,
-        state: &str,
-        cohort_scope: Option<String>,
-        cohort_target: Option<String>,
-        aad_b64: Option<String>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let sha = parse_sha256_hex(at_rest_sha256_hex)?;
-            let aad = decode_aad_b64(aad_b64.as_deref())?;
-            let state =
-                crate::federation::custody_ack::CustodyState::parse(state).ok_or_else(|| {
-                    PyValueError::new_err(format!(
-                        "custody_ack_malformed: state {state:?} is not \"here\" | \"none\""
-                    ))
-                })?;
-            let runtime = self.runtime.clone();
-            let backend = match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(b) => crate::engine::BackendDispatch::Postgres(b.clone()),
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(b) => crate::engine::BackendDispatch::Sqlite(b.clone()),
-            };
-            let signer = self.signer.clone();
-            let local_signer = self.local_signer.clone();
-            py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
-                runtime.block_on(async move {
-                    engine
-                        .put_custody_ack(
-                            &sha,
-                            state,
-                            cohort_scope.as_deref(),
-                            cohort_target.as_deref(),
-                            aad.as_deref(),
-                        )
-                        .await
-                        .map_err(federation_err_to_py)
-                })
-            })
-        })
-    }
-
-    /// v53.0.0 (CIRISPersist#942 part 2, CC 3.1.3.3) — **the custody view** of
-    /// one blob as JSON: `{sha256_hex, devices: [{device_key_id, state,
-    /// reported_at?, received_at?, size?, challengeable}], copies_here,
-    /// receipts_consulted}`, `state` ∈ `here` | `received` | `none` |
-    /// `unknown`. `stream_id` adds that stream's delivery receipts, ordered by
-    /// the subscriber's signed `delivery_receipt:{stream_id}:v1` row (v60.1.0,
-    /// CIRISPersist#1006). Authorized
-    /// like `read_blob_as` (`blob_not_granted` for a stranger). Never render
-    /// `unknown` as `none`, nor a lapsed `here` as a copy.
-    #[pyo3(signature = (at_rest_sha256_hex, viewer_key_id, stream_id=None))]
-    fn custody_view_json(
-        &self,
-        py: Python<'_>,
-        at_rest_sha256_hex: &str,
-        viewer_key_id: &str,
-        stream_id: Option<String>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(at_rest_sha256_hex)?;
-            let viewer = viewer_key_id.to_owned();
-            py.detach(move || {
-                use crate::federation::custody_ack::custody_view;
-                let now = chrono::Utc::now();
-                let view = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            custody_view(backend.as_ref(), &sha, &viewer, stream_id.as_deref(), now)
-                                .await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            custody_view(backend.as_ref(), &sha, &viewer, stream_id.as_deref(), now)
-                                .await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)?;
-                serde_json::to_string(&view)
-                    .map_err(|e| PyRuntimeError::new_err(format!("custody encode: {e}")))
-            })
-        })
-    }
-
-    /// v53.0.0 (CIRISPersist#963, CC 6.1.5.3) — **the durability deficit** of
-    /// one blob for `viewer_key_id` as JSON: `{sha256_hex, audience: {kind:
-    /// nodes|everyone|unresolvable, nodes?}, live_here: [node], missing:
-    /// [node], mode: full|tuple|null}`. `missing` is the audience minus the
-    /// nodes with a live `here` report (72 h); a node outside the audience is
-    /// never listed. Authorized like `custody_view_json`.
-    #[pyo3(signature = (at_rest_sha256_hex, viewer_key_id, stream_id=None))]
-    fn durability_deficit_json(
-        &self,
-        py: Python<'_>,
-        at_rest_sha256_hex: &str,
-        viewer_key_id: &str,
-        stream_id: Option<String>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(at_rest_sha256_hex)?;
-            let viewer = viewer_key_id.to_owned();
-            py.detach(move || {
-                use crate::federation::durability::{
-                    durability_deficit, DEFAULT_FEASIBILITY_FLOOR,
-                };
-                let now = chrono::Utc::now();
-                let deficit = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            durability_deficit(
-                                backend.as_ref(),
-                                &sha,
-                                &viewer,
-                                stream_id.as_deref(),
-                                DEFAULT_FEASIBILITY_FLOOR,
-                                now,
-                            )
-                            .await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            durability_deficit(
-                                backend.as_ref(),
-                                &sha,
-                                &viewer,
-                                stream_id.as_deref(),
-                                DEFAULT_FEASIBILITY_FLOOR,
-                                now,
-                            )
-                            .await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)?;
-                serde_json::to_string(&deficit)
-                    .map_err(|e| PyRuntimeError::new_err(format!("deficit encode: {e}")))
-            })
-        })
-    }
-
-    /// v51.0.0 (CIRISPersist#923, CIRISConstitution#114) — **seal a descriptor
-    /// under an existing blob's DEK** as `key_id`: `plaintext_b64` (the JCS
-    /// `{name, format, codec?}`, ≤ the descriptor cap) → the base64 at-rest
-    /// envelope for `media.sealed_descriptor`. Authorized like `read_blob_as`
-    /// (`blob_not_granted` for a stranger); a plaintext row raises
-    /// `ValueError` (nothing to seal under).
-    fn seal_descriptor_for_blob(
-        &self,
-        py: Python<'_>,
-        at_rest_sha256_hex: &str,
-        key_id: &str,
-        plaintext_b64: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(at_rest_sha256_hex)?;
-            let key = key_id.to_owned();
-            let plaintext = B64
-                .decode(plaintext_b64)
-                .map_err(|e| PyValueError::new_err(format!("plaintext_b64: {e}")))?;
-            py.detach(move || {
-                use crate::federation::at_rest_cascade::orchestrate::seal_descriptor_for_blob;
-                let bytes = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            seal_descriptor_for_blob(backend.as_ref(), &sha, &key, &plaintext).await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            seal_descriptor_for_blob(backend.as_ref(), &sha, &key, &plaintext).await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)?;
-                Ok(B64.encode(bytes))
-            })
-        })
-    }
-
-    /// v51.0.0 (CIRISPersist#923) — **open a `sealed_descriptor`** as
-    /// `viewer_key_id`: `sealed_b64` (the struct member) → the base64 plaintext.
-    /// Same authorization as `read_blob_as`; a descriptor sealed for another
-    /// blob fails after authorization as a backend/crypto error, never
-    /// `blob_not_granted`. `caller_aad_b64` (#923 amendment 1): base64 of the
-    /// REFERENCING ROW's associated data, as `read_blob_as` takes it — the
-    /// blob is authenticated under it first, so a pointer transplanted onto
-    /// another row reveals no name or format.
-    #[pyo3(signature = (at_rest_sha256_hex, viewer_key_id, sealed_b64, caller_aad_b64=None))]
-    fn open_descriptor_for_blob(
-        &self,
-        py: Python<'_>,
-        at_rest_sha256_hex: &str,
-        viewer_key_id: &str,
-        sealed_b64: &str,
-        caller_aad_b64: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(at_rest_sha256_hex)?;
-            let viewer = viewer_key_id.to_owned();
-            let sealed = B64
-                .decode(sealed_b64)
-                .map_err(|e| PyValueError::new_err(format!("sealed_b64: {e}")))?;
-            let aad = decode_aad_b64(caller_aad_b64)?;
-            py.detach(move || {
-                use crate::federation::at_rest_cascade::orchestrate::open_descriptor_for_blob;
-                let bytes = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            open_descriptor_for_blob(
-                                backend.as_ref(),
-                                &sha,
-                                &viewer,
-                                &sealed,
-                                aad.as_deref(),
-                            )
-                            .await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            open_descriptor_for_blob(
-                                backend.as_ref(),
-                                &sha,
-                                &viewer,
-                                &sealed,
-                                aad.as_deref(),
-                            )
-                            .await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)?;
-                Ok(B64.encode(bytes))
-            })
-        })
-    }
-
-    /// #832 (`BLOB_ENCRYPTION_AT_REST.md` §12.4) — **the decrypting range
-    /// read.** Plaintext bytes `[start, end_inclusive]` of any blob as
-    /// `viewer_key_id`, base64-encoded. Authorizes by the row's tier first; a
-    /// sealed chunk DAG opens only the covering chunks (seek is O(segment)).
-    /// RFC 9110 §14.4 bounds against the PLAINTEXT total: `start >= total`
-    /// raises `ValueError` (`blob_range_not_satisfiable`); the end is clamped.
-    /// `get_blob_range` remains the storage-layer read (stored bytes, for
-    /// relays; never decrypts). `aad_b64` (#831): the data the content was sealed under, if any.
-    #[pyo3(signature = (at_rest_sha256_hex, viewer_key_id, start, end_inclusive, aad_b64=None))]
-    fn read_blob_range_as(
-        &self,
-        py: Python<'_>,
-        at_rest_sha256_hex: &str,
-        viewer_key_id: &str,
-        start: u64,
-        end_inclusive: u64,
-        aad_b64: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(at_rest_sha256_hex)?;
-            let viewer = viewer_key_id.to_owned();
-            let aad = decode_aad_b64(aad_b64)?;
-            py.detach(move || {
-                use crate::federation::chunk_dag_cascade::orchestrate::read_any_range_for_viewer;
-                let bytes = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            read_any_range_for_viewer(
-                                backend.as_ref(),
-                                &sha,
-                                &viewer,
-                                start,
-                                end_inclusive,
-                                aad.as_deref(),
-                            )
-                            .await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            read_any_range_for_viewer(
-                                backend.as_ref(),
-                                &sha,
-                                &viewer,
-                                start,
-                                end_inclusive,
-                                aad.as_deref(),
-                            )
-                            .await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)?;
-                Ok(B64.encode(bytes))
-            })
-        })
-    }
-
     /// v46.0.0 (CIRISPersist#876, `FSD/EPOCH_MINTER.md`) — **the provenance
     /// of a blob, read off the attestation it flowed from.**
     ///
@@ -14429,208 +10376,6 @@ impl PyEngine {
         })
     }
 
-    /// #846 (`BLOB_REPLICATION.md` §6.1) — **adopt a sealed blob received
-    /// from a peer**: store the `AtRestEnvelope` verbatim at the tier and
-    /// under the `(community, epoch)` binding its provenance declares, and
-    /// — for `"announce"` — emit this node's holding claim, placed at the
-    /// content's own scope (v55.0.0, CIRISPersist#989). Never
-    /// opens the envelope (I45); the binding is the author's fact (no
-    /// current-epoch check, no key state required — §3).
-    ///
-    /// Payload JSON:
-    /// ```json
-    /// {
-    ///   "envelope_b64": "<the AtRestEnvelope bytes, verbatim>",
-    ///   "author_key_id": "<attesting_key_id of the referencing attestation>",
-    ///   "cohort_scope": "community",
-    ///   "community_key_id": "<community | owner/family key | null>",
-    ///   "epoch": 3,
-    ///   "tier": "community_dek | invisible_encrypted",
-    ///   "aad_b64": "<optional; carried, not recorded>",
-    ///   "disposition": "announce | local_only"
-    /// }
-    /// ```
-    /// Returns JSON `{"sha256": "<hex>", "announced": bool, "pending_wraps":
-    /// n}` — `pending_wraps` counts content-axis grants projected from
-    /// `KeyGrant` sets the author signed that arrived before the bytes (§13).
-    /// Refusals
-    /// keep their `BlobError` class: `blob_not_party_to`,
-    /// `blob_disk_pressure_proxy_refused`, `blob_invalid_argument`.
-    fn adopt_sealed_blob_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let wire: AdoptSealedBlobWire = serde_json::from_str(payload_json).map_err(|e| {
-                PyValueError::new_err(format!("adopt_sealed_blob_json decode: {e}"))
-            })?;
-            let envelope = B64.decode(&wire.envelope_b64).map_err(|e| {
-                PyValueError::new_err(format!("adopt_sealed_blob_json envelope_b64 decode: {e}"))
-            })?;
-            let aad = decode_aad_b64(wire.aad_b64.as_deref())?;
-            let disposition = match wire.disposition.as_str() {
-                "announce" => crate::federation::AdoptDisposition::Announce,
-                "local_only" => crate::federation::AdoptDisposition::LocalOnly,
-                other => {
-                    return Err(PyValueError::new_err(format!(
-                        "adopt_sealed_blob_json disposition {other:?}: expected \"announce\" or \
-                         \"local_only\""
-                    )))
-                }
-            };
-            let provenance = wire.provenance.into_provenance("adopt_sealed_blob_json")?;
-            let engine = self.hold_engine_view();
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let out = runtime
-                    .block_on(async move {
-                        engine
-                            .adopt_sealed_blob(&envelope, provenance, aad.as_deref(), disposition)
-                            .await
-                    })
-                    .map_err(blob_err_to_py)?;
-                Ok(serde_json::json!({
-                    "sha256": hex::encode(out.sha256),
-                    "announced": out.announced,
-                    "pending_wraps": out.pending_wraps,
-                })
-                .to_string())
-            })
-        })
-    }
-
-    /// v46.4.0 (CIRISPersist#821, `FSD/DRIVE_QUERY_AND_CHUNK_ADOPT.md` §3) —
-    /// **the chunk twin of `adopt_sealed_blob_json`**: take one sealed chunk
-    /// of a stream this node was SENT, under the provenance the author's row
-    /// declares. The receiving half of the scoped chunk DAG
-    /// (`put_blob_chunk_scoped` -> `seal_stream_scoped`) — without it a
-    /// sibling device can be handed a video and cannot store it.
-    ///
-    /// Same gates as the blob twin, applied by the Engine door: `would_hold`
-    /// (never store what this node is not party to) and the adopt path's own
-    /// checks. Never opens the envelope; the binding is the author's fact.
-    ///
-    /// Payload JSON:
-    /// ```json
-    /// {
-    ///   "envelope_b64": "<the sealed chunk envelope, verbatim>",
-    ///   "stream_id": "<the stream this chunk belongs to>",
-    ///   "seq": 0,
-    ///   "epoch": 0,
-    ///   "plaintext_size": 1048576,
-    ///   "author_key_id": "<attesting_key_id of the referencing attestation>",
-    ///   "cohort_scope": "self",
-    ///   "community_key_id": "<community | owner/family key | null>",
-    ///   "tier": "community_dek | invisible_encrypted"
-    /// }
-    /// ```
-    /// Returns JSON `{"chunk_sha256": "<hex>"}` — the CIPHERTEXT address.
-    fn adopt_sealed_chunk_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let wire: AdoptSealedChunkWire = serde_json::from_str(payload_json).map_err(|e| {
-                PyValueError::new_err(format!("adopt_sealed_chunk_json decode: {e}"))
-            })?;
-            let envelope = B64.decode(&wire.envelope_b64).map_err(|e| {
-                PyValueError::new_err(format!("adopt_sealed_chunk_json envelope_b64 decode: {e}"))
-            })?;
-            let provenance = wire.provenance.into_provenance("adopt_sealed_chunk_json")?;
-            let (stream_id, seq, epoch, size) =
-                (wire.stream_id, wire.seq, wire.epoch, wire.plaintext_size);
-            let engine = self.hold_engine_view();
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let sha = runtime
-                    .block_on(async move {
-                        engine
-                            .adopt_sealed_chunk(&stream_id, seq, &envelope, epoch, size, provenance)
-                            .await
-                    })
-                    .map_err(blob_err_to_py)?;
-                Ok(serde_json::json!({ "chunk_sha256": hex::encode(sha) }).to_string())
-            })
-        })
-    }
-
-    /// v52.0.0 (CIRISPersist#957) — **the batched twin of
-    /// `adopt_sealed_chunk_json`**: a run of up to 64 sealed chunks of ONE
-    /// stream, at one epoch, under one provenance, in one write transaction.
-    /// The provenance, `would_hold` and the stream's claim are checked once; a
-    /// refusal there raises and nothing is written. Each chunk then answers
-    /// in its slot, in order.
-    ///
-    /// Payload JSON: `adopt_sealed_chunk_json`'s provenance members with
-    /// `stream_id` and `epoch`, and `chunks` in place of the one chunk:
-    /// ```json
-    /// {
-    ///   "stream_id": "…", "epoch": 0,
-    ///   "chunks": [ { "seq": 0, "envelope_b64": "…", "plaintext_size": 262144 } ],
-    ///   "author_key_id": "…", "cohort_scope": "self",
-    ///   "community_key_id": "…", "tier": "invisible_encrypted"
-    /// }
-    /// ```
-    /// Returns JSON `{"results": [ {"seq": 0, "chunk_sha256": "<hex>"} |
-    /// {"seq": 1, "error": "<refusal>"} ]}`, one per chunk, in order.
-    fn adopt_sealed_chunks_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let wire: AdoptSealedChunksWire = serde_json::from_str(payload_json).map_err(|e| {
-                PyValueError::new_err(format!("adopt_sealed_chunks_json decode: {e}"))
-            })?;
-            let mut envelopes = Vec::with_capacity(wire.chunks.len());
-            for c in &wire.chunks {
-                envelopes.push((
-                    c.seq,
-                    B64.decode(&c.envelope_b64).map_err(|e| {
-                        PyValueError::new_err(format!(
-                            "adopt_sealed_chunks_json seq {} envelope_b64 decode: {e}",
-                            c.seq
-                        ))
-                    })?,
-                    c.plaintext_size,
-                ));
-            }
-            let provenance = wire
-                .provenance
-                .into_provenance("adopt_sealed_chunks_json")?;
-            let (stream_id, epoch) = (wire.stream_id, wire.epoch);
-            let engine = self.hold_engine_view();
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let items: Vec<crate::federation::AdoptChunkItem<'_>> = envelopes
-                    .iter()
-                    .map(|(seq, env, size)| crate::federation::AdoptChunkItem {
-                        seq: *seq,
-                        envelope: env,
-                        plaintext_size: *size,
-                    })
-                    .collect();
-                let results = runtime
-                    .block_on(async {
-                        engine
-                            .adopt_sealed_chunks(&stream_id, &items, epoch, provenance)
-                            .await
-                    })
-                    .map_err(blob_err_to_py)?;
-                let out: Vec<serde_json::Value> = results
-                    .iter()
-                    .zip(&items)
-                    .map(|(r, i)| match r {
-                        Ok(sha) => {
-                            serde_json::json!({ "seq": i.seq, "chunk_sha256": hex::encode(sha) })
-                        }
-                        Err(e) => serde_json::json!({ "seq": i.seq, "error": e.to_string() }),
-                    })
-                    .collect();
-                Ok(serde_json::json!({ "results": out }).to_string())
-            })
-        })
-    }
-
     /// v52.0.0 (CIRISPersist#946; CC 3.3.1) — **the standing
     /// `consent:community_trust` grant for `node_key_id`**, as the attestation
     /// row's JSON, or `null`: lens-core's per-seal capture gate reads this.
@@ -14642,7 +10387,7 @@ impl PyEngine {
         self.ensure_usable()?;
         catch_panic(|| {
             let node = node_key_id.to_owned();
-            let engine = self.hold_engine_view();
+            let engine = self.hold_engine_view()?;
             let runtime = self.runtime.clone();
             py.detach(move || {
                 let row = runtime
@@ -14678,7 +10423,7 @@ impl PyEngine {
                 shas.push(parse_sha256_hex(h)?);
             }
             let stream = stream_id.to_owned();
-            let engine = self.hold_engine_view();
+            let engine = self.hold_engine_view()?;
             let runtime = self.runtime.clone();
             py.detach(move || {
                 let sth = runtime
@@ -14687,82 +10432,6 @@ impl PyEngine {
                     )
                     .map_err(blob_err_to_py)?;
                 serde_json::to_string(&sth).map_err(|e| PyValueError::new_err(e.to_string()))
-            })
-        })
-    }
-
-    /// v51.3.0 (CIRISPersist#947) — **the chunk list of a sealed DAG this node
-    /// holds**, opened as `viewer_key_id` under the same authorization as
-    /// `read_blob_as` (`caller_aad_b64` as there; `blob_not_granted` for a
-    /// stranger). Returns JSON `{"sha256_hex", "storage_kind": "inline" |
-    /// "chunk_dag", "tier", "stream_id", "total_size", "chunks": [{"sha256_hex",
-    /// "size", "seq"}, …], "inline_bytes_cap", "whole_read_cap_bytes",
-    /// "max_chunks"}`. The puller fetches each chunk by `sha256_hex`, adopts
-    /// it with `adopt_sealed_chunk_json` at `(stream_id, seq)` with
-    /// `plaintext_size = size`, then calls `promote_adopted_manifest_to_dag_json`.
-    /// A plaintext row, a sealed whole blob or a v1 manifest raises
-    /// `ValueError` naming which.
-    #[pyo3(signature = (at_rest_sha256_hex, viewer_key_id, caller_aad_b64=None))]
-    fn open_sealed_manifest_json(
-        &self,
-        py: Python<'_>,
-        at_rest_sha256_hex: &str,
-        viewer_key_id: &str,
-        caller_aad_b64: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let sha = parse_sha256_hex(at_rest_sha256_hex)?;
-            let viewer = viewer_key_id.to_owned();
-            let aad = decode_aad_b64(caller_aad_b64)?;
-            let engine = self.hold_engine_view();
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let view = runtime
-                    .block_on(async move {
-                        engine
-                            .open_sealed_manifest_as(&sha, &viewer, aad.as_deref())
-                            .await
-                    })
-                    .map_err(blob_err_to_py)?;
-                serde_json::to_string(&view).map_err(|e| PyValueError::new_err(e.to_string()))
-            })
-        })
-    }
-
-    /// v53.0.0 (CIRISPersist#969) — **the readiness door**: can
-    /// `viewer_key_id` read this sealed DAG on this node now. Returns JSON
-    /// `{"sha256_hex", "chunk_keys": "stream_epoch" | "content", "held",
-    /// "readable", "missing": [{"axis": "stream", "stream_id", "epoch",
-    /// "seq_from", "seq_to"} | {"axis": "content", "seq", "chunk_sha256"} |
-    /// {"axis": "child", "index", "child_sha256"}, …], "not_held": [seq, …]}`,
-    /// from grant rows only (no chunk is opened; O(epochs) for a stream-keyed
-    /// DAG). A stranger raises `ValueError` (`blob_not_granted`), as at
-    /// `open_sealed_manifest_json`.
-    #[pyo3(signature = (at_rest_sha256_hex, viewer_key_id, caller_aad_b64=None))]
-    fn sealed_dag_readiness_json(
-        &self,
-        py: Python<'_>,
-        at_rest_sha256_hex: &str,
-        viewer_key_id: &str,
-        caller_aad_b64: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let sha = parse_sha256_hex(at_rest_sha256_hex)?;
-            let viewer = viewer_key_id.to_owned();
-            let aad = decode_aad_b64(caller_aad_b64)?;
-            let engine = self.hold_engine_view();
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let r = runtime
-                    .block_on(async move {
-                        engine
-                            .sealed_dag_readiness(&sha, &viewer, aad.as_deref())
-                            .await
-                    })
-                    .map_err(blob_err_to_py)?;
-                serde_json::to_string(&r).map_err(|e| PyValueError::new_err(e.to_string()))
             })
         })
     }
@@ -14780,7 +10449,7 @@ impl PyEngine {
         self.ensure_usable()?;
         catch_panic(|| {
             let sha = parse_sha256_hex(manifest_sha256_hex)?;
-            let engine = self.hold_engine_view();
+            let engine = self.hold_engine_view()?;
             let runtime = self.runtime.clone();
             py.detach(move || {
                 let rows = runtime
@@ -14809,99 +10478,12 @@ impl PyEngine {
         catch_panic(|| {
             let m = parse_sha256_hex(manifest_sha256_hex)?;
             let c = parse_sha256_hex(chunk_sha256_hex)?;
-            let engine = self.hold_engine_view();
+            let engine = self.hold_engine_view()?;
             let runtime = self.runtime.clone();
             py.detach(move || {
                 runtime
                     .block_on(async move { engine.dag_contains_chunk(&m, &c).await })
                     .map_err(blob_err_to_py)
-            })
-        })
-    }
-
-    /// v52.0.0 (CIRISPersist#954) — **one page of a v3 manifest**: the chunks
-    /// child `child_index` lists, opened as `viewer_key_id` (authorized on the
-    /// root as `read_blob_as`, then on the child row). For a file above the
-    /// flat manifest's ceiling, `open_sealed_manifest_json` answers
-    /// `"version": 3` with `"children": [{"index", "sha256_hex", "first_seq",
-    /// "last_seq", "chunk_count", "size"}, …]` and an empty `"chunks"`; the
-    /// puller adopts each child with `adopt_sealed_manifest_child_json`, then
-    /// opens its page here. Returns JSON `[{"sha256_hex", "size", "seq"}, …]`.
-    /// A child not held raises `ValueError` (`blob_not_held`) naming the child.
-    #[pyo3(signature = (at_rest_sha256_hex, child_index, viewer_key_id, caller_aad_b64=None))]
-    fn open_sealed_manifest_page_json(
-        &self,
-        py: Python<'_>,
-        at_rest_sha256_hex: &str,
-        child_index: u64,
-        viewer_key_id: &str,
-        caller_aad_b64: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let sha = parse_sha256_hex(at_rest_sha256_hex)?;
-            let viewer = viewer_key_id.to_owned();
-            let aad = decode_aad_b64(caller_aad_b64)?;
-            let engine = self.hold_engine_view();
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let page = runtime
-                    .block_on(async move {
-                        engine
-                            .open_sealed_manifest_page_as(
-                                &sha,
-                                child_index,
-                                &viewer,
-                                aad.as_deref(),
-                            )
-                            .await
-                    })
-                    .map_err(blob_err_to_py)?;
-                serde_json::to_string(&page).map_err(|e| PyValueError::new_err(e.to_string()))
-            })
-        })
-    }
-
-    /// v52.0.0 (CIRISPersist#954) — **adopt one child of a v3 manifest**
-    /// (fetched by the `sha256_hex` its root names): stored as the sealed
-    /// envelope it is, never opened, and related to the root so eviction and
-    /// promotion find it. The root must be held first. Payload JSON: the
-    /// provenance members of `adopt_sealed_blob_json` plus `"envelope_b64"`,
-    /// `"root_sha256"` (hex) and `"child_index"`. Returns JSON
-    /// `{"child_sha256": "<hex>"}`.
-    fn adopt_sealed_manifest_child_json(
-        &self,
-        py: Python<'_>,
-        payload_json: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let wire: AdoptManifestChildWire = serde_json::from_str(payload_json).map_err(|e| {
-                PyValueError::new_err(format!("adopt_sealed_manifest_child_json decode: {e}"))
-            })?;
-            let envelope = B64.decode(&wire.envelope_b64).map_err(|e| {
-                PyValueError::new_err(format!(
-                    "adopt_sealed_manifest_child_json envelope_b64 decode: {e}"
-                ))
-            })?;
-            let root = parse_sha256_hex(&wire.root_sha256)?;
-            let index = wire.child_index;
-            let provenance = wire
-                .provenance
-                .into_provenance("adopt_sealed_manifest_child_json")?;
-            let engine = self.hold_engine_view();
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let sha = runtime
-                    .block_on(async move {
-                        engine
-                            .adopt_sealed_manifest_child(&root, index, &envelope, provenance)
-                            .await
-                    })
-                    .map_err(blob_err_to_py)?;
-                Ok(serde_json::json!({ "child_sha256": hex::encode(sha) }).to_string())
             })
         })
     }
@@ -14917,652 +10499,13 @@ impl PyEngine {
         self.ensure_usable()?;
         catch_panic(|| {
             let stream = stream_id.to_owned();
-            let engine = self.hold_engine_view();
+            let engine = self.hold_engine_view()?;
             let runtime = self.runtime.clone();
             py.detach(move || {
                 let out = runtime
                     .block_on(async move { engine.abandon_stream(&stream).await })
                     .map_err(blob_err_to_py)?;
                 serde_json::to_string(&out).map_err(|e| PyValueError::new_err(e.to_string()))
-            })
-        })
-    }
-
-    /// v51.3.0 (CIRISPersist#947) — **finish a sealed DAG adopt.**
-    /// `adopt_sealed_blob_json` stores a received sealed manifest as an inline
-    /// envelope; until this runs, `read_blob_as` on that address returns the
-    /// manifest JSON, not the file. Opens the manifest as `viewer_key_id`
-    /// (`caller_aad_b64` as `read_blob_as`), requires every chunk it names to
-    /// be held at `(stream_id, seq)` with the named sha, size and tier
-    /// (`ValueError` naming the first missing `(seq, sha)`), and flips the row
-    /// to a `chunk_dag`. Returns JSON `{"sha256_hex", "promoted": true|false,
-    /// "chunk_count", "total_size", "announced"}`; `promoted: false` means it
-    /// already was.
-    ///
-    /// v55.0.0 (CIRISPersist#951) — `disposition` (`"announce"` |
-    /// `"local_only"`, required): a sealed DAG is announced HERE, once every
-    /// chunk is held, never at the manifest adopt (adopt the manifest
-    /// `local_only`). `"announce"` emits this node's holding claim for the
-    /// root and answers `"announced": true`.
-    #[pyo3(signature = (at_rest_sha256_hex, viewer_key_id, disposition, caller_aad_b64=None))]
-    fn promote_adopted_manifest_to_dag_json(
-        &self,
-        py: Python<'_>,
-        at_rest_sha256_hex: &str,
-        viewer_key_id: &str,
-        disposition: &str,
-        caller_aad_b64: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let sha = parse_sha256_hex(at_rest_sha256_hex)?;
-            let viewer = viewer_key_id.to_owned();
-            let aad = decode_aad_b64(caller_aad_b64)?;
-            let disposition = match disposition {
-                "announce" => crate::federation::AdoptDisposition::Announce,
-                "local_only" => crate::federation::AdoptDisposition::LocalOnly,
-                other => {
-                    return Err(PyValueError::new_err(format!(
-                        "promote_adopted_manifest_to_dag_json disposition {other:?}: expected \
-                         \"announce\" or \"local_only\""
-                    )))
-                }
-            };
-            let engine = self.hold_engine_view();
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let out = runtime
-                    .block_on(async move {
-                        engine
-                            .promote_adopted_manifest_to_dag(
-                                &sha,
-                                &viewer,
-                                aad.as_deref(),
-                                disposition,
-                            )
-                            .await
-                    })
-                    .map_err(blob_err_to_py)?;
-                serde_json::to_string(&out).map_err(|e| PyValueError::new_err(e.to_string()))
-            })
-        })
-    }
-
-    /// v51.3.0 (CIRISPersist#947 ask 3) — **store a plaintext chunk DAG and
-    /// announce its manifest** (this node's holding claim), so a
-    /// pulled commons DAG is not a silent holder. Payload: the
-    /// `put_blob_chunks_json` payload plus `"author_key_id"` (whose content
-    /// this is). Returns JSON `{"manifest_sha256": "<hex>", "announced": true}`.
-    fn put_blob_chunks_signing_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let mut v: serde_json::Value = serde_json::from_str(payload_json).map_err(|e| {
-                PyValueError::new_err(format!("put_blob_chunks_signing_json decode: {e}"))
-            })?;
-            let author = v
-                .as_object_mut()
-                .and_then(|o| o.remove("author_key_id"))
-                .and_then(|a| a.as_str().map(str::to_owned))
-                .ok_or_else(|| {
-                    PyValueError::new_err(
-                        "put_blob_chunks_signing_json: payload needs \"author_key_id\"",
-                    )
-                })?;
-            let (manifest, chunks) = parse_put_blob_chunks_payload(&v.to_string())?;
-            let engine = self.hold_engine_view();
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let sha = runtime
-                    .block_on(async move {
-                        engine
-                            .put_blob_chunks_signing(manifest, chunks, &author)
-                            .await
-                    })
-                    .map_err(blob_err_to_py)?;
-                Ok(
-                    serde_json::json!({ "manifest_sha256": hex::encode(sha), "announced": true })
-                        .to_string(),
-                )
-            })
-        })
-    }
-
-    /// v55.0.0 (CIRISPersist#952, CIRISEdge#734) — **store ONE chunk of a
-    /// plaintext chunk DAG** ahead of its manifest (`Engine::put_plaintext_dag_chunk`).
-    /// `chunk_sha256_hex` and `size` are the chunk's manifest entry; `body`
-    /// must hash to it and be exactly `size` bytes. Writes no manifest row
-    /// and no claim. Returns the chunk's address (hex).
-    fn put_plaintext_dag_chunk(
-        &self,
-        py: Python<'_>,
-        chunk_sha256_hex: &str,
-        size: u32,
-        body: &[u8],
-        author_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let entry = crate::federation::ChunkRef {
-                sha: parse_sha256_hex(chunk_sha256_hex)?,
-                size,
-                seq: None,
-                epoch: None,
-            };
-            let body = crate::federation::BlobBody::Inline(body.to_vec());
-            let author = author_key_id.to_owned();
-            let engine = self.hold_engine_view();
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let sha = runtime
-                    .block_on(
-                        async move { engine.put_plaintext_dag_chunk(&entry, body, &author).await },
-                    )
-                    .map_err(blob_err_to_py)?;
-                Ok(hex::encode(sha))
-            })
-        })
-    }
-
-    /// v55.0.0 (CIRISPersist#952) — **finalize an incremental plaintext chunk
-    /// DAG** (`Engine::finalize_blob_chunks_signing`). Payload:
-    /// `{"manifest": {"v": 1, "total_size": N, "chunks": [{"sha": "<hex>",
-    /// "size": M}, …]}, "author_key_id": "<key>"}`. Every chunk must already
-    /// be held (`put_plaintext_dag_chunk`); a missing one raises the
-    /// `blob_not_held` class naming it, with nothing written. Returns
-    /// `{"manifest_sha256": "<hex>", "announced": true}`.
-    fn finalize_blob_chunks_signing_json(
-        &self,
-        py: Python<'_>,
-        payload_json: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            #[derive(serde::Deserialize)]
-            struct Wire {
-                manifest: ChunkManifestWire,
-                author_key_id: String,
-            }
-            let wire: Wire = serde_json::from_str(payload_json).map_err(|e| {
-                PyValueError::new_err(format!("finalize_blob_chunks_signing_json decode: {e}"))
-            })?;
-            let manifest = plaintext_manifest_from_wire(wire.manifest)?;
-            let author = wire.author_key_id;
-            let engine = self.hold_engine_view();
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let sha = runtime
-                    .block_on(async move {
-                        engine.finalize_blob_chunks_signing(manifest, &author).await
-                    })
-                    .map_err(blob_err_to_py)?;
-                Ok(
-                    serde_json::json!({ "manifest_sha256": hex::encode(sha), "announced": true })
-                        .to_string(),
-                )
-            })
-        })
-    }
-
-    /// #846 (`BLOB_REPLICATION.md` §6.3) — **the WILL decision as a door**,
-    /// asked before a fetch: would this node hold content with this
-    /// provenance, now? Writes nothing. Payload JSON is the provenance
-    /// half of `adopt_sealed_blob_json` (`author_key_id`, `cohort_scope`,
-    /// `community_key_id`, `epoch`, `tier`). Returns `{"hold": true}` or
-    /// `{"hold": false, "kind": "<blob_not_party_to | blob_disk_pressure_proxy_refused>",
-    /// "reason": "<message>"}` — a refusal is the ANSWER, not an error; a
-    /// backend failure raises with its `BlobError` class.
-    fn would_hold_json(&self, py: Python<'_>, payload_json: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let wire: ProvenanceWire = serde_json::from_str(payload_json)
-                .map_err(|e| PyValueError::new_err(format!("would_hold_json decode: {e}")))?;
-            let provenance = wire.into_provenance("would_hold_json")?;
-            let engine = self.hold_engine_view();
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                let decision =
-                    runtime.block_on(async move { engine.would_hold(&provenance).await });
-                match decision {
-                    Ok(()) => Ok(serde_json::json!({ "hold": true }).to_string()),
-                    Err(
-                        e @ (crate::federation::BlobError::NotPartyTo { .. }
-                        | crate::federation::BlobError::DiskPressureProxyRefused { .. }),
-                    ) => Ok(serde_json::json!({
-                        "hold": false,
-                        "kind": e.kind(),
-                        "reason": e.to_string(),
-                    })
-                    .to_string()),
-                    Err(e) => Err(blob_err_to_py(e)),
-                }
-            })
-        })
-    }
-
-    /// #846 (`BLOB_REPLICATION.md` §4) — **how widely this node holds** within
-    /// the cohorts it is party to: `"for_cohort"` when it stands at
-    /// `ServeTier::MeshServer` or above, else `"on_demand"`. Edge's pull
-    /// scheduler reads it; it refuses nothing.
-    fn hold_breadth(&self, py: Python<'_>) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let engine = self.hold_engine_view();
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                runtime
-                    .block_on(async move { engine.hold_breadth().await })
-                    .map(|b| b.label().to_owned())
-                    .map_err(blob_err_to_py)
-            })
-        })
-    }
-
-    /// #832 (§12.3) — **append one plaintext segment to a live stream at
-    /// `cohort_scope`, sealed where the tier requires it.** The chunk twin of
-    /// `put_blob_scoped`: `plaintext_b64` in, the tier resolved from the
-    /// DIRECTORY; `community_key_id` names the community for `community` /
-    /// `affiliations` and the owner / family key for `self` / `family`.
-    /// `epoch` is the producer's stream epoch label (recorded as given, the
-    /// nonce-cap axis); which DEK sealed a community chunk is the chunk row's
-    /// epoch binding, reported as `epoch` in the result.
-    ///
-    /// Returns JSON: `chunk_sha256` (hex — of the CIPHERTEXT at a sealed
-    /// tier), `tier`, `epoch` (community only), `granted`, `excluded`,
-    /// `roster`, `readable_by_nobody` (#843 — the roster partition and the
-    /// one field to check). `aad_b64` (#831): the data the content was
-    /// sealed under, if any.
-    #[pyo3(signature = (cohort_scope, stream_id, seq, plaintext_b64, epoch, community_key_id=None, aad_b64=None))]
-    #[allow(clippy::too_many_arguments)]
-    fn put_blob_chunk_scoped(
-        &self,
-        py: Python<'_>,
-        cohort_scope: &str,
-        stream_id: &str,
-        seq: u64,
-        plaintext_b64: &str,
-        epoch: u64,
-        community_key_id: Option<&str>,
-        aad_b64: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use crate::federation::chunk_dag_cascade::orchestrate::put_blob_chunk_scoped;
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let runtime = self.runtime.clone();
-            let plaintext = B64.decode(plaintext_b64).map_err(|e| {
-                PyValueError::new_err(format!("put_blob_chunk_scoped plaintext_b64 decode: {e}"))
-            })?;
-            let aad = decode_aad_b64(aad_b64)?;
-            let scope = cohort_scope.to_owned();
-            let comm = community_key_id.map(str::to_owned);
-            let stream = stream_id.to_owned();
-            // #837 — the WRITER: the same signer choice `seal_stream_scoped`
-            // makes (the LOCAL signer when configured, else the composed
-            // one), so the stream's owner and its sealer are one key.
-            let signer: Arc<dyn ciris_keyring::HardwareSigner> = match &self.local_signer {
-                Some(local) => Arc::new(crate::signing::LocalSignerHardwareAdapter::new(
-                    local.clone(),
-                )),
-                None => self.signer.clone(),
-            };
-            py.detach(move || {
-                let r = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            put_blob_chunk_scoped(
-                                backend.as_ref(),
-                                &*signer,
-                                &scope,
-                                comm.as_deref(),
-                                &stream,
-                                seq,
-                                &plaintext,
-                                epoch,
-                                aad.as_deref(),
-                            )
-                            .await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            put_blob_chunk_scoped(
-                                backend.as_ref(),
-                                &*signer,
-                                &scope,
-                                comm.as_deref(),
-                                &stream,
-                                seq,
-                                &plaintext,
-                                epoch,
-                                aad.as_deref(),
-                            )
-                            .await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)?;
-                // #848 (§14) — the key follows the bytes: the set the cascade
-                // reported is emitted through the attestation store, signed by
-                // the LocalSigner (the hybrid signer this engine has), so it
-                // replicates. An engine that cannot sign it says so rather than
-                // leaving members with bytes and no key.
-                if let Some(axis) = r.key_grant_emission.as_ref() {
-                    runtime.block_on(self.emit_key_grant_axis_async(axis))?;
-                }
-                let readable_by_nobody = r.readable_by_nobody();
-                Ok(serde_json::json!({
-                    "chunk_sha256": hex::encode(r.chunk_sha256),
-                    "tier": r.tier.as_str(),
-                    "epoch": r.epoch,
-                    "granted": r.granted,
-                    "excluded": r.excluded,
-                    "roster": r.roster,
-                    "readable_by_nobody": readable_by_nobody,
-                })
-                .to_string())
-            })
-        })
-    }
-
-    /// v55.0.0 (CIRISPersist#981, CC 5.3.3.2.5) — **supply the DEK of a
-    /// stream's next epoch** (the stream's per-(stream, epoch) DEK the
-    /// producer derives from the group's MLS exporter, CC 5.1;
-    /// CIRISConstitution#169, rc8 ruling), so the live and the stored stream
-    /// are one key; persist never sees the exporter secret. FFI mirror of
-    /// [`Engine::register_stream_epoch_dek`](crate::engine::Engine::register_stream_epoch_dek).
-    /// `dek_b64` is the 32-byte DEK; `group_key_id` the owner (self), family
-    /// or community key. The DEK is wrapped to the audience as
-    /// `key_grant:stream:v1` rows: a supplied epoch is always kept, and an
-    /// unrecorded live call never comes to this door (CC rc7 part 5 — its
-    /// frames are sealed in memory under that per-stream DEK and only the
-    /// ciphertext may be adopted). The writer is the same signer
-    /// `put_blob_chunk_scoped` writes under. Then chunks go through
-    /// `put_blob_chunk_scoped` at `epoch`.
-    ///
-    /// Returns JSON: `stream_id`, `epoch`, `tier`, `granted`,
-    /// `excluded`, `roster`, `already_registered` (v60.1.0,
-    /// CIRISPersist#1069: `true` for a re-supply of the DEK the epoch already
-    /// holds, with nothing written and nothing granted). Refusals
-    /// (ValueError, token then JSON): `blob_stream_not_authored`,
-    /// `blob_stream_epoch_dek_exists` (a DIFFERENT DEK for the epoch; never
-    /// retryable),
-    /// `blob_invalid_argument`. A later chunk may be refused
-    /// `blob_stream_epoch_rotation_required` (`reason` `removal` naming
-    /// `removed_key_id`, or `cap`) or `blob_stream_epoch_dek_missing`, both
-    /// retryable after the next epoch's DEK is supplied.
-    #[pyo3(signature = (cohort_scope, group_key_id, stream_id, epoch, dek_b64, aad_b64=None))]
-    #[allow(clippy::too_many_arguments)]
-    fn register_stream_epoch_dek(
-        &self,
-        py: Python<'_>,
-        cohort_scope: &str,
-        group_key_id: &str,
-        stream_id: &str,
-        epoch: u64,
-        dek_b64: &str,
-        aad_b64: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use crate::federation::chunk_dag_cascade::orchestrate::register_stream_epoch_dek;
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let runtime = self.runtime.clone();
-            let dek: [u8; 32] = B64
-                .decode(dek_b64)
-                .map_err(|e| {
-                    PyValueError::new_err(format!("register_stream_epoch_dek dek_b64 decode: {e}"))
-                })?
-                .try_into()
-                .map_err(|_| {
-                    PyValueError::new_err("register_stream_epoch_dek: the DEK is 32 bytes")
-                })?;
-            let aad = decode_aad_b64(aad_b64)?;
-            let (scope, group, stream) = (
-                cohort_scope.to_owned(),
-                group_key_id.to_owned(),
-                stream_id.to_owned(),
-            );
-            // The writer: the signer `put_blob_chunk_scoped` writes under, so
-            // the supplied epoch and its chunks have one single sender.
-            let signer: Arc<dyn ciris_keyring::HardwareSigner> = match &self.local_signer {
-                Some(local) => Arc::new(crate::signing::LocalSignerHardwareAdapter::new(
-                    local.clone(),
-                )),
-                None => self.signer.clone(),
-            };
-            py.detach(move || {
-                let r = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            register_stream_epoch_dek(
-                                backend.as_ref(),
-                                &*signer,
-                                &scope,
-                                &group,
-                                &stream,
-                                epoch,
-                                &dek,
-                                aad.as_deref(),
-                            )
-                            .await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            register_stream_epoch_dek(
-                                backend.as_ref(),
-                                &*signer,
-                                &scope,
-                                &group,
-                                &stream,
-                                epoch,
-                                &dek,
-                                aad.as_deref(),
-                            )
-                            .await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)?;
-                // #848 (§14) — the epoch's key follows the chunks.
-                if let Some(axis) = r.key_grant_emission.as_ref() {
-                    runtime.block_on(self.emit_key_grant_axis_async(axis))?;
-                }
-                Ok(serde_json::json!({
-                    "stream_id": r.stream_id,
-                    "epoch": r.epoch,
-                    "tier": r.tier.as_str(),
-                    "granted": r.granted,
-                    "excluded": r.excluded,
-                    "roster": r.roster,
-                    "already_registered": r.already_registered,
-                })
-                .to_string())
-            })
-        })
-    }
-
-    /// #832 (§12.3) — **seal a live stream into a `chunk_dag` at
-    /// `cohort_scope`.** Refuses unless every chunk ROW is at the DAG's tier
-    /// (I32); builds the manifest (v2 with PLAINTEXT sizes for a sealed
-    /// tier), seals it under the DAG's DEK, stores it, and announces
-    /// this node's holding claim at the content's scope (every tier, v55.0.0).
-    ///
-    /// Returns JSON: `manifest_sha256` (hex — the DAG's content address),
-    /// `tier`, `epoch`, `chunk_count`, `total_size` (plaintext), `granted`,
-    /// `excluded`, `roster`, `readable_by_nobody` (#843 — the roster
-    /// partition and the one field to check). `aad_b64` (#831) binds the
-    /// manifest's seal.
-    #[pyo3(signature = (cohort_scope, stream_id, community_key_id=None, media_type=None, aad_b64=None))]
-    fn seal_stream_scoped(
-        &self,
-        py: Python<'_>,
-        cohort_scope: &str,
-        stream_id: &str,
-        community_key_id: Option<&str>,
-        media_type: Option<&str>,
-        aad_b64: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use crate::federation::chunk_dag_cascade::orchestrate::seal_stream_scoped;
-            let runtime = self.runtime.clone();
-            let aad = decode_aad_b64(aad_b64)?;
-            let scope = cohort_scope.to_owned();
-            let comm = community_key_id.map(str::to_owned);
-            let stream = stream_id.to_owned();
-            let media = media_type.map(str::to_owned);
-            // CIRISPersist#851 §20.5 — hybrid/PQC only, no legacy fallback: the
-            // door announces with this node's PQC LocalSigner or refuses; the
-            // composed classical signer can never sign a federation-tier claim.
-            // Review round ten — this door ANNOUNCES, so it takes the one
-            // preflight, not a copy of the absence check. Existence alone let an
-            // Ed25519-only signer through: the cascade minted the epoch DEK,
-            // sealed and minted grants, and only then failed in `sign_hybrid`,
-            // leaving Python an error after storage had already been mutated.
-            let node_key_id =
-                py.detach(|| self.runtime.block_on(self.local_derived_key_id_async()))?;
-            let local = self.announcing_signer_any(&node_key_id)?;
-            py.detach(move || {
-                let r = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            seal_stream_scoped(
-                                backend.as_ref(),
-                                &local,
-                                &scope,
-                                comm.as_deref(),
-                                &stream,
-                                media.as_deref(),
-                                aad.as_deref(),
-                            )
-                            .await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            seal_stream_scoped(
-                                backend.as_ref(),
-                                &local,
-                                &scope,
-                                comm.as_deref(),
-                                &stream,
-                                media.as_deref(),
-                                aad.as_deref(),
-                            )
-                            .await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)?;
-                // #848 (§14) — the key follows the bytes: the set the cascade
-                // reported is emitted through the attestation store, signed by
-                // the LocalSigner (the hybrid signer this engine has), so it
-                // replicates. An engine that cannot sign it says so rather than
-                // leaving members with bytes and no key.
-                if let Some(axis) = r.key_grant_emission.as_ref() {
-                    runtime.block_on(self.emit_key_grant_axis_async(axis))?;
-                }
-                // #923 (D9) / #969 — the chunk and stream-epoch sets the seal
-                // widened ride beside the manifest's, as at the Engine door.
-                for axis in r
-                    .chunk_key_grant_emissions
-                    .iter()
-                    .chain(r.stream_key_grant_emissions.iter())
-                {
-                    runtime.block_on(self.emit_key_grant_axis_async(axis))?;
-                }
-                let readable_by_nobody = r.readable_by_nobody();
-                Ok(serde_json::json!({
-                    "manifest_sha256": hex::encode(r.manifest_sha256),
-                    "tier": r.tier.as_str(),
-                    "epoch": r.epoch,
-                    "chunk_count": r.chunk_count,
-                    "total_size": r.total_size,
-                    "granted": r.granted,
-                    "excluded": r.excluded,
-                    "roster": r.roster,
-                    "readable_by_nobody": readable_by_nobody,
-                })
-                .to_string())
-            })
-        })
-    }
-
-    /// #838 (§12.10) — **read one chunk of a stream by POSITION as
-    /// `viewer_key_id`**, base64-encoded. The DVR / catch-up read: the row
-    /// at `(stream_id, seq)` authorizes the viewer by its tier first
-    /// (`blob_not_granted` for a stranger), then a sealed chunk opens under
-    /// its position-bound associated data — so a sealed stream chunk no
-    /// longer opens by its sha alone through `read_blob_as`; this is its
-    /// door. An unknown position is `ValueError` (`blob_invalid_argument`).
-    /// `aad_b64`: the caller's data the chunk was written under, if any; a
-    /// mismatch fails after authorization as a backend/crypto error.
-    #[pyo3(signature = (stream_id, seq, viewer_key_id, aad_b64=None))]
-    fn read_stream_chunk_as(
-        &self,
-        py: Python<'_>,
-        stream_id: &str,
-        seq: u64,
-        viewer_key_id: &str,
-        aad_b64: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let runtime = self.runtime.clone();
-            let stream = stream_id.to_owned();
-            let viewer = viewer_key_id.to_owned();
-            let aad = decode_aad_b64(aad_b64)?;
-            py.detach(move || {
-                use crate::federation::chunk_dag_cascade::orchestrate::read_stream_chunk_as;
-                let bytes = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            read_stream_chunk_as(
-                                backend.as_ref(),
-                                &stream,
-                                seq,
-                                &viewer,
-                                aad.as_deref(),
-                            )
-                            .await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            read_stream_chunk_as(
-                                backend.as_ref(),
-                                &stream,
-                                seq,
-                                &viewer,
-                                aad.as_deref(),
-                            )
-                            .await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)?;
-                Ok(B64.encode(bytes))
             })
         })
     }
@@ -15628,150 +10571,6 @@ impl PyEngine {
         })
     }
 
-    /// v43.0.0 (§10.1) — **read a community-encrypted blob as `viewer_key_id`.**
-    ///
-    /// Returns the recovered plaintext base64-encoded.
-    ///
-    /// Authorization is the viewer's grant on the BLOB'S OWN epoch, not the
-    /// community's current one — the Option-A forward-only guarantee
-    /// (AV-70): a removed member keeps reading what they could already read,
-    /// and a member who joined after a rotation cannot read what predates
-    /// their grant. FSD §10.5 proposes changing this with a `destroyed` key
-    /// state; that is not built, so the behaviour here is the ratified one.
-    fn read_blob_for_community_viewer(
-        &self,
-        py: Python<'_>,
-        at_rest_sha256_hex: &str,
-        viewer_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(at_rest_sha256_hex)?;
-            let viewer = viewer_key_id.to_owned();
-            py.detach(move || {
-                use crate::federation::community_dek::orchestrate::read_for_community_viewer;
-                let bytes = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            read_for_community_viewer(backend.as_ref(), &sha, &viewer).await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            read_for_community_viewer(backend.as_ref(), &sha, &viewer).await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)?;
-                Ok(B64.encode(bytes))
-            })
-        })
-    }
-
-    /// v43.0.0 (§10.1) — **store a blob encrypted for `self` or `family`.**
-    ///
-    /// The `InvisibleEncrypted` tier: a fresh per-write DEK wrapped to every
-    /// ACTIVE occurrence of the owner (`self`) or of every member
-    /// (`family`), plus persist's own self-retention wrap. Self/family bytes
-    /// never cost the federation a directory entry (the locality dividend,
-    /// FEDERATION_SCALING_MODEL §9.5): v55.0.0 — their holding claims are
-    /// placed at `self` / the family and reach the cohort only.
-    ///
-    /// `cohort_scope` must be `self` or `family`; anything else is refused
-    /// (the community tiers go through
-    /// [`put_blob_encrypted_community`](Self::put_blob_encrypted_community)
-    /// and the commons tiers through the ordinary plaintext door).
-    #[pyo3(signature = (cohort_scope, owner_or_family_key_id, plaintext_b64, media_type=None))]
-    fn put_blob_encrypted_self_family(
-        &self,
-        py: Python<'_>,
-        cohort_scope: &str,
-        owner_or_family_key_id: &str,
-        plaintext_b64: &str,
-        media_type: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let runtime = self.runtime.clone();
-            let plaintext = B64.decode(plaintext_b64).map_err(|e| {
-                PyValueError::new_err(format!(
-                    "put_blob_encrypted_self_family plaintext_b64 decode: {e}"
-                ))
-            })?;
-            let scope = cohort_scope.to_owned();
-            let owner = owner_or_family_key_id.to_owned();
-            let media = media_type.map(str::to_owned);
-            py.detach(move || {
-                use crate::federation::at_rest_cascade::orchestrate::encrypt_and_cascade;
-                // #846 (§5) — the row's author is this node's derived key (I23).
-                let author = self.runtime.block_on(self.local_derived_key_id_async())?;
-                let (scope_for_axis, owner_for_axis) = (scope.clone(), owner.clone());
-                let res = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            encrypt_and_cascade(
-                                backend.as_ref(),
-                                &scope,
-                                &owner,
-                                &plaintext,
-                                media.as_deref(),
-                                None,
-                                Some(&author),
-                            )
-                            .await
-                        })
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            encrypt_and_cascade(
-                                backend.as_ref(),
-                                &scope,
-                                &owner,
-                                &plaintext,
-                                media.as_deref(),
-                                None,
-                                Some(&author),
-                            )
-                            .await
-                        })
-                    }
-                }
-                .map_err(blob_err_to_py)?;
-                // #848 (§14, content axis) — a fresh per-write DEK is always a
-                // new set (mirrors `Engine::put_blob_encrypted_self_family`).
-                runtime.block_on(self.emit_key_grant_axis_async(
-                    &crate::federation::key_grant::KeyGrantAxis::Content {
-                        at_rest_sha256: hex::encode(res.at_rest_sha256),
-                        cohort_scope: scope_for_axis,
-                        owner_key_id: owner_for_axis,
-                    },
-                ))?;
-                let readable_by_nobody = res.readable_by_nobody();
-                Ok(serde_json::json!({
-                    "at_rest_sha256": hex::encode(res.at_rest_sha256),
-                    "granted": res.granted,
-                    "excluded": res.excluded,
-                    "roster": res.roster,
-                    "readable_by_nobody": readable_by_nobody,
-                })
-                .to_string())
-            })
-        })
-    }
-
     /// v43.0.0 (§10.1) — **read a self/family-encrypted blob as `viewer_key_id`.**
     ///
     /// Returns the recovered plaintext base64-encoded. The viewer must hold
@@ -15814,186 +10613,6 @@ impl PyEngine {
         })
     }
 
-    /// v3.3.0 (CIRISPersist#121) — one-call ingest. Persist owns the
-    /// holding-claim envelope construction (v55.0.0: `custody:ack:v1`
-    /// `here` at `federation`), canonicalization (via the
-    /// production `PythonJsonDumpsCanonicalizer`, NOT JCS), signing
-    /// (via the engine's composed `Arc<dyn HardwareSigner>` —
-    /// cross-cdylib accessors `keyring_signer_capsule` /
-    /// `local_signer_capsule` cover the cross-module case, so PyO3
-    /// callers DON'T pass the signer through this method), and atomic
-    /// commit via `put_blob`.
-    ///
-    /// Closes the JCS-vs-Python silent-correctness trap a downstream
-    /// reimplementing the canonicalize-sign-assemble path could fall
-    /// into. See the [`BlobStorage::put_blob_signing`](crate::federation::blobs::BlobStorage::put_blob_signing)
-    /// trait method for the full rationale.
-    ///
-    /// # Body shape (matches `put_blob_json`)
-    ///
-    /// Exactly one of `body_inline_b64` (base64-encoded inline bytes)
-    /// or `external_ref_json` (JSON string of an `ExternalRef`) must
-    /// be provided. Both `None` or both `Some` → `ValueError`.
-    ///
-    /// # Parameters
-    ///
-    /// - `sha256_hex` — 64-char hex SHA-256.
-    /// - `body_inline_b64` — base64 inline bytes; `None` when external.
-    /// - `external_ref_json` — JSON of `ExternalRef`; `None` when inline.
-    /// - `media_type` — optional media type.
-    /// - `attesting_key_id` — `federation_keys.key_id` row referenced
-    ///   by the emitted holder attestation.
-    /// - `now_iso` — RFC3339 timestamp for the holder attestation's
-    ///   `scrub_timestamp` (caller-supplied for pinned-time tests +
-    ///   replay; normal callers pass `datetime.now(UTC).isoformat()`).
-    /// - `attestation_id_uuid` — UUID v4 string for the
-    ///   `federation_attestations.attestation_id` PK (caller-supplied
-    ///   for replay / migration; normal callers pass `str(uuid.uuid4())`).
-    #[pyo3(signature = (
-        sha256_hex, body_inline_b64, external_ref_json,
-        media_type, attesting_key_id, now_iso, attestation_id_uuid
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn put_blob_signing(
-        &self,
-        py: Python<'_>,
-        sha256_hex: &str,
-        body_inline_b64: Option<&str>,
-        external_ref_json: Option<&str>,
-        media_type: Option<&str>,
-        attesting_key_id: &str,
-        now_iso: &str,
-        attestation_id_uuid: &str,
-    ) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let sha = parse_sha256_hex(sha256_hex)?;
-
-            // Exactly-one-of body shape.
-            let body = match (body_inline_b64, external_ref_json) {
-                (Some(_), Some(_)) => {
-                    return Err(PyValueError::new_err(
-                        "put_blob_signing: pass either body_inline_b64 or external_ref_json, \
-                         not both",
-                    ));
-                }
-                (None, None) => {
-                    return Err(PyValueError::new_err(
-                        "put_blob_signing: one of body_inline_b64 / external_ref_json required",
-                    ));
-                }
-                (Some(b64), None) => {
-                    use base64::engine::general_purpose::STANDARD as B64;
-                    use base64::Engine as _;
-                    let bytes = B64.decode(b64).map_err(|e| {
-                        PyValueError::new_err(format!("put_blob_signing inline base64 decode: {e}"))
-                    })?;
-                    crate::federation::BlobBody::Inline(bytes)
-                }
-                (None, Some(json)) => {
-                    let ext: crate::federation::ExternalRef =
-                        serde_json::from_str(json).map_err(|e| {
-                            PyValueError::new_err(format!(
-                                "put_blob_signing external_ref_json decode: {e}"
-                            ))
-                        })?;
-                    crate::federation::BlobBody::External(ext)
-                }
-            };
-
-            let now = chrono::DateTime::parse_from_rfc3339(now_iso)
-                .map_err(|e| PyValueError::new_err(format!("put_blob_signing now_iso parse: {e}")))?
-                .with_timezone(&chrono::Utc);
-            let attestation_id = uuid::Uuid::parse_str(attestation_id_uuid).map_err(|e| {
-                PyValueError::new_err(format!("put_blob_signing attestation_id_uuid parse: {e}"))
-            })?;
-
-            // v3.6.5 (CIRISPersist#137), generalized in v3.6.8 (#138,
-            // #140) to a shared `select_signer` helper.
-            let attesting_key_id_owned = attesting_key_id.to_string();
-
-            // #846 (I46) — the WILL decision, through the one door. At the
-            // stop tier a proxy write (attesting key neither the local
-            // signer nor family) is refused; local + family never.
-            {
-                let attester = attesting_key_id_owned.clone();
-                py.detach(move || {
-                    self.runtime
-                        .block_on(self.would_hold_commons_async(&attester))
-                })?;
-            }
-
-            // §20.5 parity with `Engine::put_blob_signing`: the parameter is the
-            // AUTHOR (the #149 proxy decision, recorded on the row); the holder
-            // claim is this node's own, signed by this node (I23), because the
-            // ingest gate verifies the row against its own attesting_key_id.
-            // Review round eight — the node identity comes from the COMPOSED
-            // signer, so the helper can refuse a LocalSigner that is not it.
-            let node_key_id =
-                py.detach(|| self.runtime.block_on(self.local_derived_key_id_async()))?;
-            let local = self.announcing_signer_any(&node_key_id)?;
-            let media_type_owned = media_type.map(str::to_owned);
-
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        // CIRISPersist#851 §20.5 — the commons floor with the
-                        // LocalSigner (when it is the attesting key), so the
-                        // claim is hybrid-signed and peers admit it.
-                        backend
-                            .put_blob_signing_at(
-                                crate::federation::types::cohort_scope::FEDERATION,
-                                crate::federation::StorageFloor::resolved(
-                                    crate::federation::types::cohort_scope::CryptoTier::Plaintext,
-                                ),
-                                &sha,
-                                body,
-                                media_type_owned.as_deref(),
-                                &attesting_key_id_owned,
-                                &local,
-                                now,
-                                attestation_id,
-                                None,
-                            )
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::BlobStorage;
-                        // CIRISPersist#851 §20.5 — the commons floor with the
-                        // LocalSigner (when it is the attesting key), so the
-                        // claim is hybrid-signed and peers admit it.
-                        backend
-                            .put_blob_signing_at(
-                                crate::federation::types::cohort_scope::FEDERATION,
-                                crate::federation::StorageFloor::resolved(
-                                    crate::federation::types::cohort_scope::CryptoTier::Plaintext,
-                                ),
-                                &sha,
-                                body,
-                                media_type_owned.as_deref(),
-                                &attesting_key_id_owned,
-                                &local,
-                                now,
-                                attestation_id,
-                                None,
-                            )
-                            .await
-                            .map_err(blob_err_to_py)
-                    })
-                }
-            })
-        })
-    }
-
     // ── v1.3.0 (CIRISPersist#46 + #47) — Trust hierarchy wraps ─────
     //
     // Wire shape mirrors the existing FederationDirectory PyO3
@@ -16022,6 +10641,10 @@ impl PyEngine {
     /// Registry, or unknown key_id.
     fn federation_grant_trust(&self, py: Python<'_>, signed_grant_json: &str) -> PyResult<()> {
         self.ensure_usable()?;
+        // v62.0.0 (JSON-cut slice D) — an earlier-form object, refused by name
+        // before it is decoded once the switch is on (inert until slice F).
+        crate::federation::edition2::door::refuse_earlier_form("trust_grant")
+            .map_err(federation_err_to_py)?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
             let grant: crate::federation::SignedTrustGrant =
@@ -16066,6 +10689,10 @@ impl PyEngine {
     /// granter — only the granter withdraws its own grant.
     fn federation_revoke_trust(&self, py: Python<'_>, revocation_json: &str) -> PyResult<()> {
         self.ensure_usable()?;
+        // v62.0.0 (JSON-cut slice D) — an earlier-form object, refused by name
+        // before it is decoded once the switch is on (inert until slice F).
+        crate::federation::edition2::door::refuse_earlier_form("trust_grant")
+            .map_err(federation_err_to_py)?;
         catch_panic(|| {
             let runtime = self.runtime.clone();
             let revocation: crate::federation::SignedTrustRevocation =
@@ -16239,9 +10866,11 @@ impl PyEngine {
         self.ensure_usable()?;
         let input =
             crate::federation::goal::decode_goal_input(body_json).map_err(federation_err_to_py)?;
-        goal_row_id(self.purge_engine_call(py, move |engine| async move {
-            engine.put_goal(&input).await
-        })?)
+        // VD-step2b — the row's STATE as JSON (`submit_voice`'s shape), no
+        // longer the bare row id.
+        self.purge_engine_call(py, move |engine| async move {
+            engine.put_goal(&input).await.map(|o| o.to_json())
+        })
     }
 
     /// v60.0.0 — Amend a goal: the engine's `supersedes` of the goal's
@@ -16258,9 +10887,14 @@ impl PyEngine {
         let input =
             crate::federation::goal::decode_goal_input(body_json).map_err(federation_err_to_py)?;
         let goal_id = goal_id.to_owned();
-        goal_row_id(self.purge_engine_call(py, move |engine| async move {
-            engine.amend_goal(&goal_id, &input).await
-        })?)
+        // VD-step2b — the row's STATE as JSON (`submit_voice`'s shape), no
+        // longer the bare row id.
+        self.purge_engine_call(py, move |engine| async move {
+            engine
+                .amend_goal(&goal_id, &input)
+                .await
+                .map(|o| o.to_json())
+        })
     }
 
     /// v60.0.0 — Retire a goal: the engine's `withdraws` of the declaration;
@@ -16269,9 +10903,11 @@ impl PyEngine {
     fn cirisnode_retire_goal_json(&self, py: Python<'_>, goal_id: &str) -> PyResult<String> {
         self.ensure_usable()?;
         let goal_id = goal_id.to_owned();
-        goal_row_id(self.purge_engine_call(py, move |engine| async move {
-            engine.retire_goal(&goal_id).await
-        })?)
+        // VD-step2b — the row's STATE as JSON (`submit_voice`'s shape), no
+        // longer the bare row id.
+        self.purge_engine_call(py, move |engine| async move {
+            engine.retire_goal(&goal_id).await.map(|o| o.to_json())
+        })
     }
 
     /// v60.0.0 — Disown a goal ("never mine"): the engine's `recants` of the
@@ -16280,9 +10916,11 @@ impl PyEngine {
     fn cirisnode_recant_goal_json(&self, py: Python<'_>, goal_id: &str) -> PyResult<String> {
         self.ensure_usable()?;
         let goal_id = goal_id.to_owned();
-        goal_row_id(self.purge_engine_call(py, move |engine| async move {
-            engine.recant_goal(&goal_id).await
-        })?)
+        // VD-step2b — the row's STATE as JSON (`submit_voice`'s shape), no
+        // longer the bare row id.
+        self.purge_engine_call(py, move |engine| async move {
+            engine.recant_goal(&goal_id).await.map(|o| o.to_json())
+        })
     }
 
     /// Federation directory: the projected `Goal` whose declaration row is
@@ -16324,240 +10962,6 @@ impl PyEngine {
         };
         self.purge_engine_call(py, move |engine| async move {
             engine.federation_directory().list_goals(filter).await
-        })
-    }
-
-    /// v60.0.0 — Move every pre-V204 typed goal off the `goals` table:
-    /// this node's own are re-signed as rows, any other declarer's removed.
-    /// Returns JSON `{"rehomed": n, "dropped": n}`.
-    fn cirisnode_rehome_goals(&self, py: Python<'_>) -> PyResult<String> {
-        self.ensure_usable()?;
-        self.purge_engine_call(py, move |engine| async move {
-            engine.rehome_legacy_goals().await
-        })
-    }
-
-    /// v60.0.0 — the goals projection's from-rows rebuild check. Returns
-    /// JSON `{"live": n, "rebuilt": n}` when byte-equal; raises naming the
-    /// first row that differs (CLM-silo-projection-rebuildable).
-    fn cirisnode_check_goal_projection(&self, py: Python<'_>) -> PyResult<String> {
-        self.ensure_usable()?;
-        self.purge_engine_call(py, move |engine| async move {
-            let r = engine
-                .check_silo_projection(crate::federation::silo_projection::SiloProjection::Goals)
-                .await?;
-            Ok(serde_json::json!({"live": r.live.len(), "rebuilt": r.rebuilt.len()}))
-        })
-    }
-
-    /// v0.3.2 (CIRISPersist#11) — Walk hybrid-pending federation rows
-    /// across `federation_keys` / `federation_attestations` /
-    /// `federation_revocations` and drive cold-path PQC fill-in for
-    /// each. Same canonicalization + signing path as the per-write
-    /// auto-fire (`cold_path_pqc_sign`), just walked over the rows
-    /// already in the table without per-write spawn coverage:
-    ///
-    /// - Rows authored before v0.3.1 wired the per-write cold-path
-    /// - Rows authored before the local PQC key was configured on the
-    ///   writer
-    /// - Rows where the per-write `tokio::spawn` cold-path failed
-    ///   transiently (sign error, attach network blip, process restart
-    ///   between hot-path commit and cold-path attach)
-    ///
-    /// Per the writer contract in V004 schema header §"Phase
-    /// transitions":
-    ///
-    /// > Pre-flip rows that are still pending get walked through the
-    /// > upgrade pipeline.
-    ///
-    /// This method is that pipeline.
-    ///
-    /// Returns a dict shaped:
-    ///
-    /// ```text
-    /// {
-    ///   "scanned": int,        # total rows examined across the three tables
-    ///   "signed":  int,        # rows successfully hybrid-completed by this call
-    ///   "failed":  int,        # rows where sign or attach errored (still pending)
-    ///   "by_table": {
-    ///     "federation_keys":          {"scanned": ..., "signed": ..., "failed": ...},
-    ///     "federation_attestations":  {...},
-    ///     "federation_revocations":   {...},
-    ///   }
-    /// }
-    /// ```
-    ///
-    /// Idempotent: `attach_*_pqc_signature` already guards against
-    /// double-fill via `WHERE pqc_completed_at IS NULL`. Multi-worker
-    /// concurrent sweeps waste signs on losers but do not produce
-    /// incorrect rows; the silent-skip path on `Conflict` is not
-    /// counted as failed.
-    ///
-    /// `batch_size` (default 1000) caps each table's scan in one call.
-    /// Re-invoke until `scanned == 0` to drain larger backlogs
-    /// incrementally.
-    ///
-    /// Raises `ValueError` if no local PQC key is configured (same
-    /// shape as `local_pqc_sign`).
-    #[pyo3(signature = (batch_size=1000))]
-    fn run_pqc_sweep<'py>(&self, py: Python<'py>, batch_size: i64) -> PyResult<Bound<'py, PyDict>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let signer = self
-                .local_signer
-                .as_ref()
-                .and_then(|s| s.pqc_signer())
-                .ok_or_else(|| {
-                    PyValueError::new_err(
-                        "no local PQC key configured (pass local_pqc_key_id and \
-                 local_pqc_key_path to the Engine constructor)",
-                    )
-                })?;
-            let runtime = self.runtime.clone();
-
-            let summary = py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        run_pqc_sweep_inner(&backend, &*signer, batch_size).await
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        run_pqc_sweep_inner(&backend, &*signer, batch_size).await
-                    })
-                }
-            });
-
-            let dict = PyDict::new(py);
-            dict.set_item("scanned", summary.total_scanned)?;
-            dict.set_item("signed", summary.total_signed)?;
-            dict.set_item("failed", summary.total_failed)?;
-            let by_table = PyDict::new(py);
-            for (name, counts) in [
-                ("federation_keys", &summary.keys),
-                ("federation_attestations", &summary.attestations),
-            ] {
-                let d = PyDict::new(py);
-                d.set_item("scanned", counts.scanned)?;
-                d.set_item("signed", counts.signed)?;
-                d.set_item("failed", counts.failed)?;
-                by_table.set_item(name, d)?;
-            }
-            dict.set_item("by_table", by_table)?;
-            Ok(dict)
-        })
-    }
-
-    /// v0.3.6 (CIRISPersist#15, CIRISLens#8 ASK 1) — GDPR Article 17
-    /// / DSAR primitive. Per-key scope: deletion is scoped to
-    /// `(agent_id_hash, signing_key_id)`.
-    ///
-    /// `signature_key_id` is the **authorization scope** of the DSAR,
-    /// not just an identity filter. A request signed by key A is
-    /// only authorized to delete traces signed by key A.
-    ///
-    /// Deletes:
-    /// - `cirislens.trace_events` rows where `agent_id_hash` AND
-    ///   `signing_key_id` both match
-    /// - `cirislens.trace_llm_calls` rows joined by `trace_id` from
-    ///   the deleted trace_events set
-    ///
-    /// When `include_federation_key=True`, additionally:
-    /// - the single `cirislens.federation_keys` row where `key_id =
-    ///   signature_key_id` AND `identity_type='agent'` AND
-    ///   `identity_ref=agent_id_hash`
-    /// - FK-cascade: `federation_attestations` and
-    ///   `federation_revocations` rows referencing that key
-    ///   (deleted first to satisfy FK integrity — persist's
-    ///   federation FKs are not ON DELETE CASCADE)
-    ///
-    /// All deletes happen in a single transaction. Returns a dict:
-    ///
-    /// ```text
-    /// {
-    ///   "trace_events_deleted":           int,
-    ///   "trace_llm_calls_deleted":        int,
-    ///   "federation_keys_deleted":        int,  # 0 unless include_federation_key=True
-    ///   "federation_attestations_deleted": int,  # 0 unless include_federation_key=True
-    ///   "federation_revocations_deleted":  int,  # 0 unless include_federation_key=True
-    ///   "detection_rows_refused":         [ {"record_id": str, "reason": str} ],
-    ///   "deleted_at":                     str,  # ISO-8601 UTC
-    /// }
-    /// ```
-    ///
-    /// Idempotent: re-invocation returns all-zero counts.
-    ///
-    /// **Persist owns the substrate row delete; lens orchestrates the
-    /// DSAR audit + signature verification.** This method does not
-    /// validate the caller's authority — that's lens-side policy.
-    #[pyo3(signature = (agent_id_hash, signature_key_id, include_federation_key=false))]
-    fn delete_traces_for_agent<'py>(
-        &self,
-        py: Python<'py>,
-        agent_id_hash: &str,
-        signature_key_id: &str,
-        include_federation_key: bool,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let agent_id_hash = agent_id_hash.to_owned();
-            let signature_key_id = signature_key_id.to_owned();
-
-            let summary = py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::store::Backend;
-                        backend
-                            .delete_traces_for_agent(
-                                &agent_id_hash,
-                                &signature_key_id,
-                                include_federation_key,
-                            )
-                            .await
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::store::Backend;
-                        backend
-                            .delete_traces_for_agent(
-                                &agent_id_hash,
-                                &signature_key_id,
-                                include_federation_key,
-                            )
-                            .await
-                    })
-                }
-            });
-            let summary = summary.map_err(erasure_err_to_py)?;
-
-            let dict = PyDict::new(py);
-            dict.set_item("trace_events_deleted", summary.trace_events_deleted)?;
-            dict.set_item("trace_llm_calls_deleted", summary.trace_llm_calls_deleted)?;
-            dict.set_item("federation_keys_deleted", summary.federation_keys_deleted)?;
-            dict.set_item(
-                "federation_attestations_deleted",
-                summary.federation_attestations_deleted,
-            )?;
-            dict.set_item(
-                "federation_revocations_deleted",
-                summary.federation_revocations_deleted,
-            )?;
-            dict.set_item(
-                "detection_rows_refused",
-                erasure_refusals_to_py(py, &summary.detection_rows_refused)?,
-            )?;
-            dict.set_item("deleted_at", summary.deleted_at.to_rfc3339())?;
-            Ok(dict)
         })
     }
 
@@ -16633,10 +11037,6 @@ impl PyEngine {
             dict.set_item(
                 "detection_events_tombstoned",
                 summary.detection_events_tombstoned,
-            )?;
-            dict.set_item(
-                "detection_rows_refused",
-                erasure_refusals_to_py(py, &summary.detection_rows_refused)?,
             )?;
             dict.set_item("erased_at", summary.erased_at.to_rfc3339())?;
             Ok(dict)
@@ -16766,13 +11166,11 @@ impl PyEngine {
     /// `FountainSymbolV1` (`symbol_bytes` is a JSON array of byte values,
     /// the serde default for `Vec<u8>`).
     ///
-    /// Verify-before-mutation: the #225 hybrid verify on the manifest +
-    /// per-symbol SHA-256 auth run first; on any failure NOTHING is
-    /// written and a `ValueError` carrying the stable error token is
-    /// raised (`fountain_admit_hybrid_required` for the classical-only
-    /// hard cut, etc.). The producer Ed25519 + ML-DSA-65 pubkeys are
-    /// asserted on the manifest envelope (`pubkey_ed25519` /
-    /// `pubkey_ml_dsa_65`), bound into the hybrid verify.
+    /// v62.0.0 (F0-cp6d) — NODE-LOCAL: the manifest must be this node's own
+    /// fountain coding (`pqc_key_id` = this node's identity); a peer's is
+    /// refused `ValueError` `fountain_manifest_not_cc_object` (the fountain is
+    /// not a CC object). Then the structure and per-symbol SHA-256 auth; on
+    /// any failure NOTHING is written.
     fn put_fountain_content(
         &self,
         py: Python<'_>,
@@ -17297,146 +11695,21 @@ impl PyEngine {
         })
     }
 
-    /// v0.3.6 (CIRISPersist#14) — Hybrid Ed25519 + ML-DSA-65 verify
-    /// for arbitrary canonical bytes. CIRISEdge OQ-11 day-1 posture
-    /// unblocker.
-    ///
-    /// **`policy` accepts only `"strict"`** (v61.1.0, CIRISPersist#1233,
-    /// CC 5.3.2.4.3.1: a verifier's hybrid-required check is always-on, never
-    /// an operator toggle). Every other value, including the former
-    /// `"ed25519_fallback"` and `"soft_freshness"`, raises `ValueError`
-    /// `verify_policy_violation` before any decode or crypto runs. The
-    /// argument stays in the signature until v62 removes it;
-    /// `soft_freshness_window_seconds` and `row_age_seconds` are ignored.
-    ///
-    /// `ml_dsa_65_sig_b64` and `ml_dsa_65_pubkey_b64` are paired and both
-    /// required: both `None` (a hybrid-pending row) is refused as
-    /// `verify_hybrid_pending_rejected`, one without the other as
-    /// `verify_hybrid_pqc_fields_mismatch`.
-    ///
-    /// Returns a dict:
-    ///
-    /// ```text
-    /// {
-    ///   "outcome": "hybrid_verified",
-    ///   "row_age_seconds": None,
-    /// }
-    /// ```
-    ///
-    /// On refusal raises `ValueError` with the persist error-token
-    /// (`verify_policy_violation`, `verify_hybrid_pending_rejected`,
-    /// `verify_hybrid_pqc_fields_mismatch`, `verify_hybrid_base64`,
-    /// `verify_hybrid_invalid_length`, `verify_hybrid_crypto`).
-    ///
-    /// Same error-token discipline as the rest of persist's PyO3
-    /// surface — structured detail in tracing logs, stable token in
-    /// the Python exception message for HTTP layer mapping.
-    #[pyo3(signature = (
-        canonical_bytes,
-        ed25519_sig_b64,
-        ml_dsa_65_sig_b64,
-        ed25519_pubkey_b64,
-        ml_dsa_65_pubkey_b64,
-        policy,
-        soft_freshness_window_seconds=None,
-        row_age_seconds=None,
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn verify_hybrid<'py>(
-        &self,
-        py: Python<'py>,
-        canonical_bytes: &[u8],
-        ed25519_sig_b64: &str,
-        ml_dsa_65_sig_b64: Option<&str>,
-        ed25519_pubkey_b64: &str,
-        ml_dsa_65_pubkey_b64: Option<&str>,
-        policy: &str,
-        soft_freshness_window_seconds: Option<f64>,
-        row_age_seconds: Option<f64>,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use crate::verify::VerifyOutcome;
-            let parsed_policy = parse_hybrid_policy(policy, soft_freshness_window_seconds)?;
-
-            let row_age = row_age_seconds.and_then(|s| {
-                if s.is_finite() && s >= 0.0 {
-                    Some(std::time::Duration::from_secs_f64(s))
-                } else {
-                    None
-                }
-            });
-
-            let outcome = crate::verify::verify_hybrid(
-                canonical_bytes,
-                ed25519_sig_b64,
-                ml_dsa_65_sig_b64,
-                ed25519_pubkey_b64,
-                ml_dsa_65_pubkey_b64,
-                parsed_policy,
-                row_age,
-            )
-            .map_err(|e| {
-                // Stable token → ValueError per persist's FFI discipline.
-                // Verbose Display goes to tracing logs only.
-                tracing::warn!(error = %e, kind = e.kind(), "verify_hybrid rejected");
-                PyValueError::new_err(e.kind())
-            })?;
-
-            let dict = PyDict::new(py);
-            match outcome {
-                VerifyOutcome::HybridVerified => {
-                    dict.set_item("outcome", "hybrid_verified")?;
-                    dict.set_item("row_age_seconds", py.None())?;
-                }
-                VerifyOutcome::Ed25519VerifiedHybridPending { row_age } => {
-                    dict.set_item("outcome", "ed25519_hybrid_pending")?;
-                    let secs = row_age.map(|d| d.as_secs_f64());
-                    match secs {
-                        Some(s) => dict.set_item("row_age_seconds", s)?,
-                        None => dict.set_item("row_age_seconds", py.None())?,
-                    }
-                }
-                VerifyOutcome::Ed25519VerifiedFallback => {
-                    dict.set_item("outcome", "ed25519_fallback")?;
-                    dict.set_item("row_age_seconds", py.None())?;
-                }
-            }
-            Ok(dict)
-        })
-    }
-
     // ─── Verify surface for federation peer cutover (v0.4.0) ────
 
     /// v0.4.0 — Verify a CompleteTrace envelope end-to-end, WITHOUT storing
     /// it (dry-run validation, pre-storage check, audit replay).
     ///
-    /// **v61.1.0 (CIRISPersist#1239, CC 5.3.2.4.3.1) — this runs ingest's
-    /// verify step, the same function.** `receive_and_persist` verifies each
-    /// trace through
-    /// [`crate::ingest::verify_trace_for_admission`] before anything is
-    /// written, and this method calls exactly that function and nothing else:
-    /// the Ed25519 key resolved by `signature_key_id`, the canonicalizer chosen
-    /// by the trace's signed `trace_schema_version` (major ≥ 3 ⇒ RFC 8785 JCS,
-    /// else Python-compat), the ML-DSA-65 key resolved from the federation
-    /// directory by `pqc_key_id`, and both halves verified under
-    /// `HybridPolicy::Strict`. Until v61.1.0 this called
-    /// `verify_trace_via_directory`, which checked the Ed25519 half only, so it
-    /// accepted a trace with no PQC half, or a bad one, that ingest refuses.
-    ///
-    /// Returns `{"verified": True, "schema_version": "2.7.0"|"2.7.9"|"3.0.0"}`
-    /// on success. On failure raises the exception `receive_and_persist`
-    /// raises for the same cause, with the same stable token in `args[0]`:
-    /// `ValueError` with `verify_unknown_key` (signer or PQC key not in the
-    /// directory), `verify_hybrid_required` (no PQC half: the #225 hard cut),
-    /// `verify_hybrid_failed` (either half does not verify, or a malformed PQC
-    /// field, or a failed read of the PQC key); `RuntimeError` with a
-    /// `store_*` token if the signer-key read itself fails. A `CompleteTrace`
-    /// JSON that does not decode is a
-    /// `ValueError` (`CompleteTrace JSON decode: ...`).
-    ///
-    /// Stores nothing: the function it runs only reads the key directory.
-    /// The GIL is released for the whole verify.
+    /// **v62.0.0 (F0-cp5b) — the dry run of the EARLIER form, which no v62
+    /// door admits.** A v62 trace is a `trace:complete:v1` row
+    /// (`seal_trace_statement`) over its blob, admitted by the edition-2
+    /// statement door. A `CompleteTrace` given here is refused
+    /// `ValueError(("earlier_form_object", ..))`: the same answer
+    /// `receive_and_persist` gives a statement-less trace under full verify
+    /// (`crate::ingest::refuse_earlier_form_trace`, one function for both).
+    /// The bound-hybrid verify it used to run is deleted. A JSON that does not
+    /// decode is a `ValueError` (`CompleteTrace JSON decode: ...`). Stores
+    /// nothing, reads nothing.
     fn verify_trace<'py>(
         &self,
         py: Python<'py>,
@@ -17445,184 +11718,16 @@ impl PyEngine {
         self.ensure_usable()?;
         catch_panic(|| {
             use crate::schema::CompleteTrace;
-            use sha2::Digest as _;
             let trace: CompleteTrace = serde_json::from_str(complete_trace_json)
                 .map_err(|e| PyValueError::new_err(format!("CompleteTrace JSON decode: {e}")))?;
-            let runtime = self.runtime.clone();
-            // Read off the one field the response needs BEFORE the trace moves
-            // into the detached closure.
             let schema_version = trace.trace_schema_version.as_str().to_owned();
-            // Ingest's refusal breadcrumbs join on the sha256 of the body they
-            // were handed; here that body is the trace JSON.
-            let body_sha256 = hex::encode(sha2::Sha256::digest(complete_trace_json.as_bytes()));
-            // v25.x (CIRISPersist#580) — the whole verify runs with the GIL
-            // RELEASED. The key-directory reads block on the runtime, and a
-            // blocking wait under the GIL wedges the entire interpreter, not
-            // one thread, with no Rust-side error, and no watchdog can fire
-            // through it. The canonicalizers are pure-Rust byte writers (see
-            // [`crate::ingest::trace_canonicalizer`]), so nothing inside needs
-            // the GIL.
-            let verified = py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        crate::ingest::verify_trace_for_admission(
-                            &*backend,
-                            &trace,
-                            &body_sha256,
-                            &PythonJsonDumpsCanonicalizer,
-                        )
-                        .await
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        crate::ingest::verify_trace_for_admission(
-                            &*backend,
-                            &trace,
-                            &body_sha256,
-                            &PythonJsonDumpsCanonicalizer,
-                        )
-                        .await
-                    })
-                }
-            });
-            // Error mapping stays OUTSIDE the detach: building a `PyErr` is
-            // CPython work. It is `receive_and_persist`'s mapping.
-            verified.map_err(|e| ingest_err_to_py(e, "verify_trace"))?;
+            // v62.0.0 (F0-cp5b) — ingest's verdict for a statement-less trace:
+            // the earlier-form refusal, before any read.
+            crate::ingest::refuse_earlier_form_trace()
+                .map_err(|e| ingest_err_to_py(e, "verify_trace"))?;
             let dict = PyDict::new(py);
             dict.set_item("verified", true)?;
             dict.set_item("schema_version", schema_version)?;
-            Ok(dict)
-        })
-    }
-
-    /// v0.4.0 / v0.4.1 — Hybrid verify with internal directory
-    /// lookup. v0.4.1 backs onto the Rust free function
-    /// `crate::verify::verify_hybrid_via_directory` so the PyO3
-    /// surface and Rust API surface share one implementation
-    /// (CIRISEdge ask 1; CIRISPersist#7 single-source-of-truth
-    /// pattern).
-    ///
-    /// Saves the caller from doing a separate `lookup_public_key`
-    /// call before each verify. Same `policy` rule as `verify_hybrid`:
-    /// **only `"strict"` is accepted** (v61.1.0, CIRISPersist#1233,
-    /// CC 5.3.2.4.3.1); any other value raises `ValueError`
-    /// `verify_policy_violation` before the directory lookup or any
-    /// crypto runs. The argument stays until v62 removes it. Same return
-    /// shape (`{"outcome": "hybrid_verified", "row_age_seconds": None}`).
-    ///
-    /// Raises `ValueError` with `verify_policy_violation` for a non-strict
-    /// policy, `verify_unknown_key` if `signature_key_id` doesn't resolve
-    /// in federation_keys, or the standard `verify_hybrid_*` tokens for
-    /// crypto failures.
-    #[pyo3(signature = (
-        canonical_bytes,
-        signature_key_id,
-        ed25519_sig_b64,
-        ml_dsa_65_sig_b64,
-        policy,
-        soft_freshness_window_seconds=None,
-        row_age_seconds=None,
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn verify_hybrid_via_directory<'py>(
-        &self,
-        py: Python<'py>,
-        canonical_bytes: &[u8],
-        signature_key_id: &str,
-        ed25519_sig_b64: &str,
-        ml_dsa_65_sig_b64: Option<&str>,
-        policy: &str,
-        soft_freshness_window_seconds: Option<f64>,
-        row_age_seconds: Option<f64>,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            use crate::verify::{HybridPolicy, VerifyOutcome};
-            let parsed_policy = parse_hybrid_policy(policy, soft_freshness_window_seconds)?;
-            let row_age = row_age_seconds.and_then(|s| {
-                if s.is_finite() && s >= 0.0 {
-                    Some(std::time::Duration::from_secs_f64(s))
-                } else {
-                    None
-                }
-            });
-
-            let canonical_owned = canonical_bytes.to_vec();
-            let key_id_owned = signature_key_id.to_owned();
-            let ed25519_owned = ed25519_sig_b64.to_owned();
-            let pqc_owned = ml_dsa_65_sig_b64.map(str::to_owned);
-            let runtime = self.runtime.clone();
-
-            let outcome = py
-            .detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        crate::verify::verify_hybrid_via_directory(
-                            &*backend,
-                            &canonical_owned,
-                            &key_id_owned,
-                            &ed25519_owned,
-                            pqc_owned.as_deref(),
-                            parsed_policy,
-                            row_age,
-                        )
-                        .await
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        crate::verify::verify_hybrid_via_directory(
-                            &*backend,
-                            &canonical_owned,
-                            &key_id_owned,
-                            &ed25519_owned,
-                            pqc_owned.as_deref(),
-                            parsed_policy,
-                            row_age,
-                        )
-                        .await
-                    })
-                }
-            })
-            .map_err(|e| {
-                let s = e.to_string();
-                tracing::warn!(error = %e, kind = e.kind(), "verify_hybrid_via_directory rejected");
-                if s.contains("verify_unknown_key") {
-                    PyValueError::new_err("verify_unknown_key")
-                } else {
-                    PyValueError::new_err(e.kind())
-                }
-            })?;
-
-            let _ = HybridPolicy::Strict; // keep import live across feature combos
-            let dict = PyDict::new(py);
-            match outcome {
-                VerifyOutcome::HybridVerified => {
-                    dict.set_item("outcome", "hybrid_verified")?;
-                    dict.set_item("row_age_seconds", py.None())?;
-                }
-                VerifyOutcome::Ed25519VerifiedHybridPending { row_age } => {
-                    dict.set_item("outcome", "ed25519_hybrid_pending")?;
-                    let secs = row_age.map(|d| d.as_secs_f64());
-                    match secs {
-                        Some(s) => dict.set_item("row_age_seconds", s)?,
-                        None => dict.set_item("row_age_seconds", py.None())?,
-                    }
-                }
-                VerifyOutcome::Ed25519VerifiedFallback => {
-                    dict.set_item("outcome", "ed25519_fallback")?;
-                    dict.set_item("row_age_seconds", py.None())?;
-                }
-            }
             Ok(dict)
         })
     }
@@ -17666,139 +11771,6 @@ impl PyEngine {
             hasher.update(body_bytes);
             let digest: [u8; 32] = hasher.finalize().into();
             Ok(PyBytes::new(py, &digest).unbind())
-        })
-    }
-
-    /// v0.4.0 — Verify a `SignedKeyRecord` envelope's scrub
-    /// signature. Looks up the scrub_key_id's pubkeys, recomputes
-    /// canonical bytes from `registration_envelope`, runs
-    /// hybrid-verify with the supplied policy.
-    ///
-    /// Used by federation peers consuming key registrations from
-    /// other peers (gossip / direct) to verify-before-store. The
-    /// federation directory's `put_public_key` does its own write-
-    /// path verification; this primitive lets a peer verify-without-
-    /// storing for dry-runs or trust-graph audits.
-    ///
-    /// v61.1.0 (CIRISPersist#1233) — `policy` accepts only `"strict"`, as
-    /// for `verify_hybrid_via_directory`; any other value raises
-    /// `ValueError` `verify_policy_violation` before the envelope is
-    /// decoded. The same holds for `verify_signed_attestation` and
-    /// `verify_signed_revocation`.
-    #[pyo3(signature = (
-        signed_key_record_json,
-        policy,
-        soft_freshness_window_seconds=None,
-        row_age_seconds=None,
-    ))]
-    fn verify_signed_key_record<'py>(
-        &self,
-        py: Python<'py>,
-        signed_key_record_json: &str,
-        policy: &str,
-        soft_freshness_window_seconds: Option<f64>,
-        row_age_seconds: Option<f64>,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            // v61.1.0 (CIRISPersist#1233) — the policy refusal comes first,
-            // before the envelope is even decoded.
-            parse_hybrid_policy(policy, soft_freshness_window_seconds)?;
-            let signed: crate::federation::SignedKeyRecord =
-                serde_json::from_str(signed_key_record_json).map_err(|e| {
-                    PyValueError::new_err(format!("SignedKeyRecord JSON decode: {e}"))
-                })?;
-            let canonical = canonicalize_envelope_value(&signed.record.registration_envelope)?;
-            self.verify_hybrid_via_directory(
-                py,
-                &canonical,
-                &signed.record.scrub_key_id,
-                &signed.record.scrub_signature_classical,
-                signed.record.scrub_signature_pqc.as_deref(),
-                policy,
-                soft_freshness_window_seconds,
-                row_age_seconds,
-            )
-        })
-    }
-
-    /// v0.4.0 — Verify a `SignedAttestation` envelope. Same shape
-    /// as `verify_signed_key_record`; canonical bytes come from
-    /// `attestation_envelope`.
-    #[pyo3(signature = (
-        signed_attestation_json,
-        policy,
-        soft_freshness_window_seconds=None,
-        row_age_seconds=None,
-    ))]
-    fn verify_signed_attestation<'py>(
-        &self,
-        py: Python<'py>,
-        signed_attestation_json: &str,
-        policy: &str,
-        soft_freshness_window_seconds: Option<f64>,
-        row_age_seconds: Option<f64>,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            // v61.1.0 (CIRISPersist#1233) — the policy refusal comes first,
-            // before the envelope is even decoded.
-            parse_hybrid_policy(policy, soft_freshness_window_seconds)?;
-            let signed: crate::federation::SignedAttestation =
-                serde_json::from_str(signed_attestation_json).map_err(|e| {
-                    PyValueError::new_err(format!("SignedAttestation JSON decode: {e}"))
-                })?;
-            let canonical = canonicalize_envelope_value(&signed.attestation.attestation_envelope)?;
-            self.verify_hybrid_via_directory(
-                py,
-                &canonical,
-                &signed.attestation.scrub_key_id,
-                &signed.attestation.scrub_signature_classical,
-                signed.attestation.scrub_signature_pqc.as_deref(),
-                policy,
-                soft_freshness_window_seconds,
-                row_age_seconds,
-            )
-        })
-    }
-
-    /// v0.4.0 — Verify a `SignedRevocation` envelope. Same shape
-    /// as `verify_signed_attestation`; canonical bytes come from
-    /// `revocation_envelope`.
-    #[pyo3(signature = (
-        signed_revocation_json,
-        policy,
-        soft_freshness_window_seconds=None,
-        row_age_seconds=None,
-    ))]
-    fn verify_signed_revocation<'py>(
-        &self,
-        py: Python<'py>,
-        signed_revocation_json: &str,
-        policy: &str,
-        soft_freshness_window_seconds: Option<f64>,
-        row_age_seconds: Option<f64>,
-    ) -> PyResult<Bound<'py, PyDict>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            // v61.1.0 (CIRISPersist#1233) — the policy refusal comes first,
-            // before the envelope is even decoded.
-            parse_hybrid_policy(policy, soft_freshness_window_seconds)?;
-            let signed: crate::federation::SignedRevocation =
-                serde_json::from_str(signed_revocation_json).map_err(|e| {
-                    PyValueError::new_err(format!("SignedRevocation JSON decode: {e}"))
-                })?;
-            let canonical = canonicalize_envelope_value(&signed.revocation.revocation_envelope)?;
-            self.verify_hybrid_via_directory(
-                py,
-                &canonical,
-                &signed.revocation.scrub_key_id,
-                &signed.revocation.scrub_signature_classical,
-                signed.revocation.scrub_signature_pqc.as_deref(),
-                policy,
-                soft_freshness_window_seconds,
-                row_age_seconds,
-            )
         })
     }
 
@@ -18478,117 +12450,13 @@ impl PyEngine {
     // put_attestation). Lens-core / RATCHET call json.dumps before
     // passing in, json.loads on receiving back.
     //
-    // Both put paths verify the hybrid (Ed25519 + ML-DSA-65) signature
-    // via crate::verify::verify_hybrid_via_directory under
-    // HybridPolicy::Strict BEFORE calling the backend write. Both
-    // signatures must verify; no fallback. Federation evidence is
-    // hybrid-mandatory (same principle as the build-manifest hybrid
-    // signing edge + persist already use).
+    // v62.0.0 (F0-cp5) — the detection put is gone (a statement now); the
+    // calibration put verifies its signature before the backend write.
 
-    /// Lens-derived: write a detection event.
-    ///
-    /// `event_json` is a JSON string of `DetectionEvent` (see
-    /// `crate::derived::types::DetectionEvent`). Persist verifies the
-    /// hybrid signature on `canonical_bytes` against
-    /// `signing_key_id` in `federation_keys` under
-    /// `HybridPolicy::Strict`. On verify failure raises `ValueError`
-    /// with the standard `verify_*` token. On verify success, the
-    /// row is inserted (idempotent on `detection_id`).
-    fn put_detection_event(&self, py: Python<'_>, event_json: &str) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let event: crate::derived::DetectionEvent = serde_json::from_str(event_json)
-                .map_err(|e| PyValueError::new_err(format!("DetectionEvent JSON decode: {e}")))?;
-
-            // Hybrid verify under Strict — both signatures required.
-            // canonical_bytes carries the original signed shape; persist
-            // does NOT recanonicalize (CIRISPersist#7 single-source-of-
-            // truth: the canonicalizer ran ONCE upstream; persist verifies
-            // the bytes the signer signed).
-            let canonical_for_verify = event.canonical_bytes.clone();
-            let signing_key_id = event.signing_key_id.clone();
-            let ed25519_b64 = base64_encode(&event.ed25519_sig);
-            let ml_dsa_b64 = base64_encode(&event.ml_dsa_65_sig);
-
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        let outcome = crate::verify::verify_hybrid_via_directory(
-                            &*backend,
-                            &canonical_for_verify,
-                            &signing_key_id,
-                            &ed25519_b64,
-                            Some(&ml_dsa_b64),
-                            crate::verify::HybridPolicy::Strict,
-                            None,
-                        )
-                        .await
-                        .map_err(|e| {
-                            let s = e.to_string();
-                            tracing::warn!(
-                                error = %e, kind = e.kind(),
-                                "put_detection_event: hybrid verify rejected"
-                            );
-                            if s.contains("verify_unknown_key") {
-                                PyValueError::new_err("verify_unknown_key")
-                            } else {
-                                PyValueError::new_err(e.kind())
-                            }
-                        })?;
-                        if !matches!(outcome, crate::verify::VerifyOutcome::HybridVerified) {
-                            return Err(PyValueError::new_err("hybrid_verify_strict_required"));
-                        }
-
-                        use crate::derived::DerivedSchema;
-                        backend
-                            .put_detection_event(event)
-                            .await
-                            .map_err(derived_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        let outcome = crate::verify::verify_hybrid_via_directory(
-                            &*backend,
-                            &canonical_for_verify,
-                            &signing_key_id,
-                            &ed25519_b64,
-                            Some(&ml_dsa_b64),
-                            crate::verify::HybridPolicy::Strict,
-                            None,
-                        )
-                        .await
-                        .map_err(|e| {
-                            let s = e.to_string();
-                            tracing::warn!(
-                                error = %e, kind = e.kind(),
-                                "put_detection_event: hybrid verify rejected"
-                            );
-                            if s.contains("verify_unknown_key") {
-                                PyValueError::new_err("verify_unknown_key")
-                            } else {
-                                PyValueError::new_err(e.kind())
-                            }
-                        })?;
-                        if !matches!(outcome, crate::verify::VerifyOutcome::HybridVerified) {
-                            return Err(PyValueError::new_err("hybrid_verify_strict_required"));
-                        }
-
-                        use crate::derived::DerivedSchema;
-                        backend
-                            .put_detection_event(event)
-                            .await
-                            .map_err(derived_err_to_py)
-                    })
-                }
-            })
-        })
-    }
+    // v62.0.0 (F0-cp5; RULINGS "composite signatures only") — the PyO3
+    // `put_detection_event` (a detector's bound-hybrid Ed25519 + ML-DSA-65
+    // pair, verified by `verify_hybrid_via_directory`) is DELETED: a
+    // detection is an edition-2 statement through the statement door (P8).
 
     /// v3.1.1 (CIRISPersist#118) — admission for
     /// `cirislens.edge_detection_events` (V020). Unblocks edge#39
@@ -18773,106 +12641,6 @@ impl PyEngine {
                         serde_json::to_string(&rows).map_err(|e| {
                             PyRuntimeError::new_err(format!("EdgeDetectionEvent JSON encode: {e}"))
                         })
-                    })
-                }
-            })
-        })
-    }
-
-    /// Lens-derived: write a calibration bundle.
-    ///
-    /// `bundle_json` is a JSON string of `CalibrationBundle`. Persist
-    /// verifies the hybrid signature against `signing_key_id` in
-    /// `federation_keys` under `HybridPolicy::Strict`, then atomically
-    /// flips `is_current` on the previous current row and inserts the
-    /// new row in a single transaction.
-    fn put_calibration_bundle(&self, py: Python<'_>, bundle_json: &str) -> PyResult<()> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let bundle: crate::derived::CalibrationBundle = serde_json::from_str(bundle_json)
-                .map_err(|e| {
-                    PyValueError::new_err(format!("CalibrationBundle JSON decode: {e}"))
-                })?;
-
-            let canonical_for_verify = bundle.canonical_bytes.clone();
-            let signing_key_id = bundle.signing_key_id.clone();
-            let ed25519_b64 = base64_encode(&bundle.ed25519_sig);
-            let ml_dsa_b64 = base64_encode(&bundle.ml_dsa_65_sig);
-
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        let outcome = crate::verify::verify_hybrid_via_directory(
-                            &*backend,
-                            &canonical_for_verify,
-                            &signing_key_id,
-                            &ed25519_b64,
-                            Some(&ml_dsa_b64),
-                            crate::verify::HybridPolicy::Strict,
-                            None,
-                        )
-                        .await
-                        .map_err(|e| {
-                            let s = e.to_string();
-                            tracing::warn!(
-                                error = %e, kind = e.kind(),
-                                "put_calibration_bundle: hybrid verify rejected"
-                            );
-                            if s.contains("verify_unknown_key") {
-                                PyValueError::new_err("verify_unknown_key")
-                            } else {
-                                PyValueError::new_err(e.kind())
-                            }
-                        })?;
-                        if !matches!(outcome, crate::verify::VerifyOutcome::HybridVerified) {
-                            return Err(PyValueError::new_err("hybrid_verify_strict_required"));
-                        }
-
-                        use crate::derived::DerivedSchema;
-                        backend
-                            .put_calibration_bundle(bundle)
-                            .await
-                            .map_err(derived_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        let outcome = crate::verify::verify_hybrid_via_directory(
-                            &*backend,
-                            &canonical_for_verify,
-                            &signing_key_id,
-                            &ed25519_b64,
-                            Some(&ml_dsa_b64),
-                            crate::verify::HybridPolicy::Strict,
-                            None,
-                        )
-                        .await
-                        .map_err(|e| {
-                            let s = e.to_string();
-                            tracing::warn!(
-                                error = %e, kind = e.kind(),
-                                "put_calibration_bundle: hybrid verify rejected"
-                            );
-                            if s.contains("verify_unknown_key") {
-                                PyValueError::new_err("verify_unknown_key")
-                            } else {
-                                PyValueError::new_err(e.kind())
-                            }
-                        })?;
-                        if !matches!(outcome, crate::verify::VerifyOutcome::HybridVerified) {
-                            return Err(PyValueError::new_err("hybrid_verify_strict_required"));
-                        }
-
-                        use crate::derived::DerivedSchema;
-                        backend
-                            .put_calibration_bundle(bundle)
-                            .await
-                            .map_err(derived_err_to_py)
                     })
                 }
             })
@@ -21965,7 +15733,8 @@ impl PyEngine {
     }
 
     /// v60.0.0 — Set a credits balance: `update_json` is a
-    /// [`CreditsUpdate`](crate::cirisnode::CreditsUpdate). Emits this node's
+    /// [`CreditsUpdate`](crate::cirisnode::CreditsUpdate), `new_balance` an exact
+    /// canonical decimal STRING (v62 P1-fix8; not a JSON number). Emits this node's
     /// `credits:{domain}:{language}:{subject}` row, projected into the
     /// credits ledger. Returns the row's id.
     #[cfg(feature = "cirisnode")]
@@ -21984,7 +15753,8 @@ impl PyEngine {
     }
 
     /// v60.0.0 — Set an expertise balance: `update_json` is an
-    /// [`ExpertiseUpdate`](crate::cirisnode::ExpertiseUpdate). Emits this
+    /// [`ExpertiseUpdate`](crate::cirisnode::ExpertiseUpdate), `new_expertise`
+    /// an exact canonical decimal STRING in [0, 1] (v62 P1-fix8). Emits this
     /// node's `expertise:{domain}:{language}` row. Returns the row's id.
     #[cfg(feature = "cirisnode")]
     fn cirisnode_update_expertise_ledger(
@@ -22019,7 +15789,10 @@ impl PyEngine {
 
     /// v60.0.0 — Record a slashing: `body_json` is a
     /// [`SlashingInput`](crate::cirisnode::SlashingInput) (`moderation_id`,
-    /// `outcome`, `payload`). Returns the `slashing:{outcome}` row's id.
+    /// `outcome`, `payload`). Returns the `slashing:{outcome}` row's id once
+    /// it has landed. v62.0.0 (SL-fix1) — a verdict from a key holding no
+    /// `slash` duty in the community is held, and raises `ValueError`
+    /// (`federation_delegated_scope_unauthorized`) instead of returning an id.
     #[cfg(feature = "cirisnode")]
     fn cirisnode_put_slashing_attestation(
         &self,
@@ -22075,24 +15848,10 @@ impl PyEngine {
         })
     }
 
-    /// v0.7.2 (CIRISPersist#32) → v60.0.0 — record a
-    /// [`PromotionAttestation`](crate::cirisnode::PromotionAttestation): its
-    /// `target_ids` are the `attestation_id`s of rows held here on the target
-    /// kind's family (all or none). Local bookkeeping.
-    #[cfg(feature = "cirisnode")]
-    fn cirisnode_put_promotion_attestation(&self, py: Python<'_>, att_json: &str) -> PyResult<()> {
-        self.ensure_usable()?;
-        let att: crate::cirisnode::PromotionAttestation = serde_json::from_str(att_json)
-            .map_err(|e| PyValueError::new_err(format!("PromotionAttestation decode: {e}")))?;
-        self.cirisnode_store_call(py, move |engine| async move {
-            dispatch_node_core!(engine, b => b.put_promotion_attestation(att).await)
-        })
-        .map(|_| ())
-    }
-
     /// v0.7.0 — List active routable contributors for `(domain,
     /// language)` (the expertise projection). JSON array of
-    /// `RoutableContributor`.
+    /// `RoutableContributor`, `expertise` an exact decimal string (v62 P1-fix8),
+    /// ranked exactly.
     #[cfg(feature = "cirisnode")]
     fn cirisnode_routable_contributors(
         &self,
@@ -22108,7 +15867,8 @@ impl PyEngine {
     }
 
     /// v0.7.0 — `Credits × expertise_multiplier × active_tier_multiplier`
-    /// per SCHEMA.md §5.2, from the projections. JSON `VoteWeight` or None.
+    /// per SCHEMA.md §5.2, from the projections. JSON `VoteWeight` or None;
+    /// v62 P1-fix8: every number an exact decimal string, computed exactly.
     #[cfg(feature = "cirisnode")]
     fn cirisnode_read_vote_weight(
         &self,
@@ -22191,7 +15951,7 @@ impl PyEngine {
     }
 
     /// v0.7.0 — Point-lookup one credits-ledger row (the projection). JSON
-    /// `CreditsLedgerEntry` or None.
+    /// `CreditsLedgerEntry` or None; `balance` an exact decimal string (v62 P1-fix8).
     #[cfg(feature = "cirisnode")]
     fn cirisnode_get_credits_ledger(
         &self,
@@ -22215,7 +15975,7 @@ impl PyEngine {
     }
 
     /// v0.7.0 — Point-lookup one expertise-ledger row (the projection). JSON
-    /// `ExpertiseLedgerEntry` or None.
+    /// `ExpertiseLedgerEntry` or None; `expertise` an exact decimal string (v62 P1-fix8).
     #[cfg(feature = "cirisnode")]
     fn cirisnode_get_expertise_ledger(
         &self,
@@ -22248,55 +16008,7 @@ impl PyEngine {
             .map_err(|e| PyRuntimeError::new_err(format!("rehome count: {e}")))
     }
 
-    /// v60.0.0 — the ledger projection's from-rows rebuild check:
-    /// `projection` is `credits_ledger` or `expertise_ledger`. Returns JSON
-    /// `{"live": n, "rebuilt": n}` when byte-equal; raises naming the first
-    /// row that differs (CLM-silo-projection-rebuildable).
-    #[cfg(feature = "cirisnode")]
-    fn cirisnode_check_ledger_projection(
-        &self,
-        py: Python<'_>,
-        projection: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        use crate::federation::silo_projection::SiloProjection;
-        let p = match projection {
-            "credits_ledger" => SiloProjection::CreditsLedger,
-            "expertise_ledger" => SiloProjection::ExpertiseLedger,
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "projection {other:?} is not credits_ledger / expertise_ledger"
-                )))
-            }
-        };
-        self.purge_engine_call(py, move |engine| async move {
-            let r = engine.check_silo_projection(p).await?;
-            Ok(serde_json::json!({"live": r.live.len(), "rebuilt": r.rebuilt.len()}))
-        })
-    }
-
     // ── v2.1 (CIRISPersist#101) — Federation Delivery Attestation surface ──
-
-    /// v2.1 (CIRISPersist#101) — Verify-and-insert a
-    /// [`DeliveryAttestation`](crate::cirisnode::DeliveryAttestation).
-    /// Idempotent on `(announcement_id, peer_key_id)`; hybrid signature
-    /// verified against `federation_keys[peer_key_id]` (Strict). v60.0.0 —
-    /// `announcement_id` names a held `contribution:federation_announcement`
-    /// row.
-    #[cfg(feature = "cirisnode")]
-    fn cirisnode_put_delivery_attestation(
-        &self,
-        py: Python<'_>,
-        attestation_json: &str,
-    ) -> PyResult<()> {
-        self.ensure_usable()?;
-        let att: crate::cirisnode::DeliveryAttestation = serde_json::from_str(attestation_json)
-            .map_err(|e| PyValueError::new_err(format!("DeliveryAttestation decode: {e}")))?;
-        self.cirisnode_store_call(py, move |engine| async move {
-            dispatch_node_core!(engine, b => b.put_delivery_attestation(att).await)
-        })
-        .map(|_| ())
-    }
 
     /// v2.1 (CIRISPersist#101) — List all delivery attestations for an
     /// announcement, newest first. JSON array of `DeliveryAttestation`.
@@ -22383,25 +16095,6 @@ impl PyEngine {
                 limit,
             )
             .await
-        })
-    }
-
-    /// v55.0.0 (CIRISPersist#1007) → v60.0.0 — execute a takedown: the held
-    /// `takedown_notice:{basis}:v1` row `notice_attestation_id` through the
-    /// tombstone door. Returns JSON `{"notice_id", "content_sha256",
-    /// "legal_basis", "disposition", "signer", "tombstoned", "settles_at",
-    /// "claims_retracted", "bytes_destroyed"}`. A refusal raises
-    /// `ValueError(token, body_json)` with token `takedown_unauthorised`.
-    #[cfg(feature = "cirisnode")]
-    fn cirisnode_process_takedown_admission_json(
-        &self,
-        py: Python<'_>,
-        notice_attestation_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let id = notice_attestation_id.to_owned();
-        self.purge_engine_call(py, move |engine| async move {
-            engine.cirisnode_process_takedown_admission(&id).await
         })
     }
 
@@ -22955,7 +16648,7 @@ impl PyEngine {
     /// — persist owns the canonicalizer; any future tightening lands
     /// here without forcing a coordinated downstream change.
     ///
-    /// Companion of [`audit_canonicalize_for_signing`].
+    /// Companion of [`audit_signing_preimage`] / [`audit_seal_entry`].
     #[cfg(feature = "cirisaudit")]
     fn audit_canonicalize_for_hash<'py>(
         &self,
@@ -22980,44 +16673,70 @@ impl PyEngine {
         })
     }
 
-    /// v1.5.4 — Return the exact canonical bytes the audit-entry
-    /// `signature` covers. Caller-side workflow:
+    /// v62.0.0 (F0-cp8; CC 6.1.3) — the exact bytes an audit entry's ONE
+    /// composite `signature` covers
+    /// ([`crate::audit::verify::entry_signing_preimage`]): the binary,
+    /// domain-separated preimage over the tenant, the signer (`actor_id`, an
+    /// identity-ref), the sequence number, `prev_hash` and `entry_hash`.
+    /// For a caller that signs with its composite key outside this engine;
+    /// [`audit_seal_entry`] is the one-call form. `entry_hash` must already
+    /// be filled ([`audit_canonicalize_for_hash`]). Raises `ValueError` for a
+    /// malformed entry or a hash that is not 32 bytes.
     ///
-    /// 1. Build AuditEntry with `entry_hash` already filled (per
-    ///    [`audit_canonicalize_for_hash`]) and `signature = ""`.
-    /// 2. `cs = engine.audit_canonicalize_for_signing(json.dumps(entry))`
-    /// 3. `sig_bytes = ciris_verify.sign_ed25519(cs)`  # or engine.local_sign(cs)
-    /// 4. `entry["signature"] = base64(sig_bytes)`
-    /// 5. `engine.audit_record_entry(json.dumps(entry))`
-    ///
-    /// Rule: only the top-level `signature` field is stripped before
-    /// canonicalization. `entry_hash` participates in the signed body
-    /// — that binds the signature to the chain position so a chain-
-    /// rewrite that flipped `prev_hash` of subsequent entries would
-    /// invalidate this entry's signature too. Same persist-wide
-    /// canonicalizer rule as [`canonicalize_envelope_for_signing`],
-    /// applied to audit-entry JSON.
-    ///
-    /// Companion of [`audit_canonicalize_for_hash`].
+    /// Replaces `audit_canonicalize_for_signing` (its JSON bytes were the
+    /// earlier lone-Ed25519 entry's preimage).
     #[cfg(feature = "cirisaudit")]
-    fn audit_canonicalize_for_signing<'py>(
+    fn audit_signing_preimage<'py>(
         &self,
         py: Python<'py>,
         entry_json: &str,
     ) -> PyResult<Py<PyBytes>> {
         self.ensure_usable()?;
         catch_panic(|| {
-            // Same parse-through-struct discipline as audit_canonicalize_for_hash
-            // — guarantees byte-equal canonical bytes with what persist's
-            // signature verify path computes internally. entry_hash stays in
-            // the canonical body; signature is zeroed before
-            // canonical_bytes_for_entry's strip-then-canonicalize.
-            let mut entry: crate::audit::AuditEntry = serde_json::from_str(entry_json)
+            let entry: crate::audit::AuditEntry = serde_json::from_str(entry_json)
                 .map_err(|e| PyValueError::new_err(format!("AuditEntry JSON decode: {e}")))?;
-            entry.signature = String::new();
-            let bytes = crate::audit::verify::canonical_bytes_for_entry(&entry)
-                .map_err(|e| PyRuntimeError::new_err(format!("canonicalize: {e}")))?;
+            let bytes = crate::audit::verify::entry_signing_preimage(&entry)
+                .map_err(|e| PyValueError::new_err(format!("{e}")))?;
             Ok(PyBytes::new(py, &bytes).unbind())
+        })
+    }
+
+    /// v62.0.0 (F0-cp8) — **seal an audit entry with this engine's composite
+    /// key** ([`crate::audit::verify::seal_entry`]): sets `actor_id` to the
+    /// engine's identity-ref, truncates `recorded_at` to µs, fills
+    /// `entry_hash`, and signs the entry's preimage with ONE composite.
+    /// Returns the sealed entry JSON, ready for [`audit_record_entry`].
+    ///
+    /// Workflow: `pos = json.loads(engine.audit_next_chain_position(tenant))`,
+    /// build the entry at that position (`actor_id` empty or this engine's
+    /// id, `entry_hash`/`signature` empty), then
+    /// `engine.audit_record_entry(engine.audit_seal_entry(json.dumps(entry)))`.
+    ///
+    /// Raises `ValueError` with no local signer, for a malformed entry, or an
+    /// `actor_id` naming another signer, or when the signer cannot sign a
+    /// composite (no ML-DSA-65 half: `audit_signature: …`).
+    #[cfg(feature = "cirisaudit")]
+    fn audit_seal_entry(&self, py: Python<'_>, entry_json: &str) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let entry: crate::audit::AuditEntry = serde_json::from_str(entry_json)
+                .map_err(|e| PyValueError::new_err(format!("AuditEntry JSON decode: {e}")))?;
+            let signer = self.local_signer.clone().ok_or_else(|| {
+                PyValueError::new_err(
+                    "no local signing key configured (pass local_key_id + local_key_path \
+                     to the Engine constructor)",
+                )
+            })?;
+            let runtime = self.runtime.clone();
+            let sealed = py
+                .detach(move || {
+                    runtime.block_on(async move {
+                        crate::audit::verify::seal_entry(&signer, entry).await
+                    })
+                })
+                .map_err(audit_err_to_py)?;
+            serde_json::to_string(&sealed)
+                .map_err(|e| PyRuntimeError::new_err(format!("AuditEntry encode: {e}")))
         })
     }
 
@@ -23450,805 +17169,9 @@ impl PyEngine {
         Ok(tier.to_string())
     }
 
-    /// #249 Cut G1 (§1) — active roster of `group_key_id` in `cohort`. Returns
-    /// a JSON array of [`crate::federation::cohort::RosterMember`].
-    fn cohort_active_members_json(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let rows = b
-                                .active_members(cohort, &group_key_id)
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            serde_json::to_string(&rows).map_err(|e| {
-                                PyValueError::new_err(format!(
-                                    "cohort active_members serialize: {e}"
-                                ))
-                            })
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G1 (§2) — active roster of `group_key_id` resolved to pinned
-    /// hybrid pubkeys. Returns a JSON array of
-    /// [`crate::federation::types::KeyRecord`]. Raises `ValueError` if a roster
-    /// member has no `federation_keys` row (fail-secure — see
-    /// [`FederationDirectory::active_member_keys`](crate::federation::FederationDirectory::active_member_keys)).
-    fn cohort_active_member_keys_json(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let rows = b
-                                .active_member_keys(cohort, &group_key_id)
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            serde_json::to_string(&rows).map_err(|e| {
-                                PyValueError::new_err(format!(
-                                    "cohort active_member_keys serialize: {e}"
-                                ))
-                            })
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G1 (§1) — look up a group uniformly. Returns the
-    /// [`crate::federation::cohort::GroupRef`] JSON, or `None` if unknown.
-    fn cohort_lookup_group_json(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-    ) -> PyResult<Option<String>> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let row = b
-                                .lookup_group(cohort, &group_key_id)
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            match row {
-                                Some(g) => serde_json::to_string(&g).map(Some).map_err(|e| {
-                                    PyValueError::new_err(format!(
-                                        "cohort lookup_group serialize: {e}"
-                                    ))
-                                }),
-                                None => Ok(None),
-                            }
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G1 (§1) — every group in `cohort` that `member_key_id` is
-    /// currently a member of. Returns a JSON array of
-    /// [`crate::federation::cohort::GroupRef`].
-    fn cohort_groups_of_json(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        member_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let member_key_id = member_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let rows = b
-                                .groups_of(cohort, &member_key_id)
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            serde_json::to_string(&rows).map_err(|e| {
-                                PyValueError::new_err(format!("cohort groups_of serialize: {e}"))
-                            })
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G1 (§1) — admit a [`crate::federation::cohort::RosterMember`]
-    /// (JSON) into a `family`/`community` roster. Returns `True` on a genuine
-    /// add, `False` if already present. Raises `ValueError` for the `self`
-    /// cohort (occurrences are added via `put_identity_occurrence`).
-    ///
-    /// v31.0.0 (CIRISPersist#654) — `admit_spec_json` is a
-    /// [`crate::federation::cohort::AdmitSpec`]
-    /// (`{authority_key_id, scrub_signature_classical, scrub_signature_pqc?}`),
-    /// the authority signature over `JCS(signing_envelope())` of the GROWN
-    /// group record. This surface WAS the reachable half of #654: roster growth
-    /// with no authority check at all, on the list that is both numerator and
-    /// denominator of every family quorum.
-    fn cohort_add_member(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-        member_json: &str,
-        admit_spec_json: &str,
-    ) -> PyResult<bool> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        let member: crate::federation::cohort::RosterMember = serde_json::from_str(member_json)
-            .map_err(|e| PyValueError::new_err(format!("cohort_add_member member JSON: {e}")))?;
-        let spec: crate::federation::cohort::AdmitSpec = serde_json::from_str(admit_spec_json)
-            .map_err(|e| PyValueError::new_err(format!("cohort_add_member AdmitSpec JSON: {e}")))?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            b.add_member(cohort, &group_key_id, member.clone(), &spec)
-                                .await
-                                .map_err(federation_err_to_py)
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G1 (§1) — remove `removed_key_id` from a `cohort` roster via the
-    /// append-only revocation table. `revoke_spec_json` is a
-    /// [`crate::federation::cohort::RevokeSpec`] (`{effective_at, reason?,
-    /// witness_set?, authority_key_id, scrub_signature_classical,
-    /// scrub_signature_pqc?, cosignatures?}`); `effective_at` may be
-    /// future-dated.
-    ///
-    /// v61.1.0 (CIRISPersist#1226; CC rc14 4.4.3.2.8,
-    /// `CLM-affiliation-one-voice-countersign`) — `cosignatures` is a list of
-    /// `{authority_key_id, scrub_signature_classical, scrub_signature_pqc?}`,
-    /// each over the SAME revocation `signing_envelope()` the primary signs
-    /// (the shape `put_community_json` takes). It is how a one-founder
-    /// affiliation's removal carries its designated official's countersign:
-    /// the door verifies each against its signer's registered keys and
-    /// counts only verified signers. Absent = none; malformed is refused
-    /// (`ValueError`); a `self` removal carrying one is refused.
-    fn cohort_revoke_member(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-        removed_key_id: &str,
-        revoke_spec_json: &str,
-    ) -> PyResult<()> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        let spec: crate::federation::cohort::RevokeSpec = serde_json::from_str(revoke_spec_json)
-            .map_err(|e| PyValueError::new_err(format!("revoke_spec_json: {e}")))?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            let removed_key_id = removed_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            b.revoke_member(cohort, &group_key_id, &removed_key_id, spec.clone())
-                                .await
-                                .map_err(federation_err_to_py)
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G1 (§6) — atomically swap `out_key_id` for the
-    /// [`crate::federation::cohort::RosterMember`] in `in_member_json` (revoke
-    /// then add) in a `family`/`community` roster. `revoke_spec_json` is a
-    /// [`crate::federation::cohort::RevokeSpec`]. Returns the add result.
-    ///
-    /// v31.0.0 (CIRISPersist#654) — `admit_spec_json` is the addition's own
-    /// authority signature ([`crate::federation::cohort::AdmitSpec`]); a swap is
-    /// two authorized acts and now carries two authorizations. That is the
-    /// eighth argument, and the eighth is the one that makes the removal and
-    /// the addition each carry its own proof — collapsing the pair back into
-    /// one blob to please an argument count would re-create exactly the
-    /// "one authorization covers two acts" shape this fix removes.
-    #[allow(clippy::too_many_arguments)]
-    fn cohort_swap_member(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-        out_key_id: &str,
-        in_member_json: &str,
-        revoke_spec_json: &str,
-        admit_spec_json: &str,
-    ) -> PyResult<bool> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        let in_member: crate::federation::cohort::RosterMember =
-            serde_json::from_str(in_member_json).map_err(|e| {
-                PyValueError::new_err(format!("cohort_swap_member in_member JSON: {e}"))
-            })?;
-        let spec: crate::federation::cohort::RevokeSpec = serde_json::from_str(revoke_spec_json)
-            .map_err(|e| PyValueError::new_err(format!("revoke_spec_json: {e}")))?;
-        let admit_spec: crate::federation::cohort::AdmitSpec =
-            serde_json::from_str(admit_spec_json)
-                .map_err(|e| PyValueError::new_err(format!("admit_spec_json: {e}")))?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            let out_key_id = out_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            b.swap_member(
-                                cohort,
-                                &group_key_id,
-                                &out_key_id,
-                                in_member.clone(),
-                                spec.clone(),
-                                &admit_spec,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
     // ── #249 Cut G2 ── supersede + versioning FFI (CIRISServer #249 §3/§8) ──
 
-    /// #249 Cut G2 (§3) — supersede a `family`/`community` with new content
-    /// (`new_group_json` is the raw `Family`/`Community` object, like
-    /// `put_family_json`) as a new version. `authorization_json` is the
-    /// optional membership-change justification (Cut G3 quorum envelope +
-    /// cosignatures) recorded on the superseded prior version. Returns the new
-    /// version number. `self` is rejected.
-    #[pyo3(signature = (cohort, new_group_json, authorization_json=None))]
-    fn cohort_supersede_group(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        new_group_json: &str,
-        authorization_json: Option<&str>,
-    ) -> PyResult<u32> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        let authorization: Option<serde_json::Value> = match authorization_json {
-            Some(s) if !s.is_empty() => Some(
-                serde_json::from_str(s)
-                    .map_err(|e| PyValueError::new_err(format!("authorization_json: {e}")))?,
-            ),
-            _ => None,
-        };
-        use crate::federation::cohort::Cohort;
-        // v21.0.0 (#502 E4) note: supersede writes via `supersede_group_row`,
-        // NOT the newly-gated `put_family`/`put_community` — the wrapper's
-        // authority fields are unused on this path (its OWN authority check
-        // is `authorization_json` above), so empty placeholders satisfy the
-        // type only.
-        let family: Option<crate::federation::SignedFamily> = match cohort {
-            Cohort::Family => Some(crate::federation::SignedFamily {
-                family: serde_json::from_str(new_group_json)
-                    .map_err(|e| PyValueError::new_err(format!("supersede family JSON: {e}")))?,
-                authority_key_id: String::new(),
-                scrub_signature_classical: String::new(),
-                scrub_signature_pqc: None,
-                supersede_proof: None,
-                cosignatures: Vec::new(),
-            }),
-            _ => None,
-        };
-        // CC 4.4.3.2.8 / #308: `affiliations` decodes as a community row (shared
-        // `SignedCommunity` shape + `federation_communities` storage).
-        let community: Option<crate::federation::SignedCommunity> = match cohort {
-            Cohort::Community | Cohort::Affiliations => Some(crate::federation::SignedCommunity {
-                community: serde_json::from_str(new_group_json)
-                    .map_err(|e| PyValueError::new_err(format!("supersede community JSON: {e}")))?,
-                authority_key_id: String::new(),
-                scrub_signature_classical: String::new(),
-                scrub_signature_pqc: None,
-                supersede_proof: None,
-                cosignatures: Vec::new(),
-                lineage: Vec::new(),
-            }),
-            _ => None,
-        };
-        if cohort == Cohort::SelfId {
-            return Err(PyValueError::new_err(
-                "cohort_supersede_group: the `self` cohort is not versioned",
-            ));
-        }
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            match cohort {
-                                Cohort::Family => {
-                                    b.supersede_family(
-                                        family.clone().unwrap(),
-                                        authorization.clone(),
-                                    )
-                                    .await
-                                }
-                                Cohort::Community => {
-                                    b.supersede_community(
-                                        community.clone().unwrap(),
-                                        authorization.clone(),
-                                    )
-                                    .await
-                                }
-                                Cohort::Affiliations => {
-                                    b.supersede_affiliations(
-                                        community.clone().unwrap(),
-                                        authorization.clone(),
-                                    )
-                                    .await
-                                }
-                                Cohort::SelfId => unreachable!(),
-                            }
-                            .map_err(federation_err_to_py)
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G2 (§8) — the full version chain of a `family`/`community`
-    /// (superseded history + the live current). Returns a JSON array of
-    /// [`crate::federation::cohort::GroupVersion`].
-    fn cohort_group_history(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let rows = b
-                                .group_history(cohort, &group_key_id)
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            serde_json::to_string(&rows).map_err(|e| {
-                                PyValueError::new_err(format!("group_history serialize: {e}"))
-                            })
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G2 (§8) — the `family`/`community` at a specific `version`.
-    /// Returns the [`crate::federation::cohort::GroupVersion`] JSON or `None`.
-    fn cohort_group_at(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-        version: u32,
-    ) -> PyResult<Option<String>> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let row = b
-                                .group_at(cohort, &group_key_id, version)
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            match row {
-                                Some(v) => serde_json::to_string(&v).map(Some).map_err(|e| {
-                                    PyValueError::new_err(format!("group_at serialize: {e}"))
-                                }),
-                                None => Ok(None),
-                            }
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
     // ── #249 Cut G3 ── quorum-authorized membership gate FFI (§4/§5) ──
-
-    /// #249 Cut G3.5 (§5) — build the canonical membership-change payload for a
-    /// roster change on `group_key_id` (verify v6.9.0's `build_membership_change`,
-    /// with the anti-replay `supersedes` binding). `new_member_key_ids_json` is
-    /// a JSON array of key_ids; `consensus_protocol` `None` ⇒ strict-majority
-    /// for the new count. Returns the envelope JSON — the prior roster cosigns
-    /// its JCS bytes, then submit it to `cohort_supersede_group_with_quorum`.
-    #[pyo3(signature = (cohort, group_key_id, new_member_key_ids_json, entrenched, consensus_protocol=None))]
-    fn cohort_build_membership_change_envelope(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-        new_member_key_ids_json: &str,
-        entrenched: bool,
-        consensus_protocol: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        let new_member_key_ids: Vec<String> = serde_json::from_str(new_member_key_ids_json)
-            .map_err(|e| PyValueError::new_err(format!("new_member_key_ids_json: {e}")))?;
-        let cp = consensus_protocol.map(|s| s.to_owned());
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            let env = b
-                                .build_membership_change_envelope(
-                                    cohort,
-                                    &group_key_id,
-                                    &new_member_key_ids,
-                                    entrenched,
-                                    cp.as_deref(),
-                                )
-                                .await
-                                .map_err(federation_err_to_py)?;
-                            serde_json::to_string(&env).map_err(|e| {
-                                PyValueError::new_err(format!("change envelope serialize: {e}"))
-                            })
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G3 (§4/§5), robust on G3.5 — verify a membership change is
-    /// authorized by the group's current roster under the group's OWN
-    /// `consensus_protocol` (v49.0.0, #908: verify checks structure, one-seat,
-    /// anti-replay and every signature; persist's one evaluator decides the
-    /// threshold). `change_envelope_json`
-    /// is the `cohort_build_membership_change_envelope` output the members
-    /// cosigned; `signatures_json` is a JSON array of
-    /// [`ciris_verify_core::threshold::ThresholdSignature`]. Returns `None` on
-    /// success; raises `ValueError` if not authorized.
-    fn cohort_verify_membership_quorum(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        group_key_id: &str,
-        change_envelope_json: &str,
-        signatures_json: &str,
-    ) -> PyResult<()> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        let change_envelope: serde_json::Value = serde_json::from_str(change_envelope_json)
-            .map_err(|e| PyValueError::new_err(format!("change_envelope_json: {e}")))?;
-        let signatures: Vec<ciris_verify_core::threshold::ThresholdSignature> =
-            serde_json::from_str(signatures_json)
-                .map_err(|e| PyValueError::new_err(format!("signatures_json: {e}")))?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let group_key_id = group_key_id.to_owned();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            b.verify_membership_quorum(
-                                cohort,
-                                &group_key_id,
-                                &change_envelope,
-                                &signatures,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut G3 (§3/§4/§5) — quorum-gated supersede: verify the current
-    /// roster's strict-majority quorum cosigned `change_envelope_json`, then
-    /// supersede `new_group_json` (raw `Family`/`Community`), recording the
-    /// envelope + signatures as the superseded version's authorization.
-    /// Returns the new version. `self` is rejected.
-    fn cohort_supersede_group_with_quorum(
-        &self,
-        py: Python<'_>,
-        cohort: &str,
-        new_group_json: &str,
-        change_envelope_json: &str,
-        signatures_json: &str,
-    ) -> PyResult<u32> {
-        self.ensure_usable()?;
-        let cohort = cohort_from_token(cohort)?;
-        let change_envelope: serde_json::Value = serde_json::from_str(change_envelope_json)
-            .map_err(|e| PyValueError::new_err(format!("change_envelope_json: {e}")))?;
-        let signatures: Vec<ciris_verify_core::threshold::ThresholdSignature> =
-            serde_json::from_str(signatures_json)
-                .map_err(|e| PyValueError::new_err(format!("signatures_json: {e}")))?;
-        use crate::federation::cohort::Cohort;
-        // v21.0.0 (#502 E4) note: supersede writes via `supersede_group_row`,
-        // NOT the newly-gated `put_family`/`put_community` — the wrapper's
-        // authority fields are unused on this path (its OWN authority check
-        // is the quorum verify below), so empty placeholders satisfy the
-        // type only.
-        let family: Option<crate::federation::SignedFamily> = match cohort {
-            Cohort::Family => Some(crate::federation::SignedFamily {
-                family: serde_json::from_str(new_group_json)
-                    .map_err(|e| PyValueError::new_err(format!("supersede family JSON: {e}")))?,
-                authority_key_id: String::new(),
-                scrub_signature_classical: String::new(),
-                scrub_signature_pqc: None,
-                supersede_proof: None,
-                cosignatures: Vec::new(),
-            }),
-            _ => None,
-        };
-        // CC 4.4.3.2.8 / #308: `affiliations` decodes as a community row.
-        let community: Option<crate::federation::SignedCommunity> = match cohort {
-            Cohort::Community | Cohort::Affiliations => Some(crate::federation::SignedCommunity {
-                community: serde_json::from_str(new_group_json)
-                    .map_err(|e| PyValueError::new_err(format!("supersede community JSON: {e}")))?,
-                authority_key_id: String::new(),
-                scrub_signature_classical: String::new(),
-                scrub_signature_pqc: None,
-                supersede_proof: None,
-                cosignatures: Vec::new(),
-                lineage: Vec::new(),
-            }),
-            _ => None,
-        };
-        if cohort == Cohort::SelfId {
-            return Err(PyValueError::new_err(
-                "cohort_supersede_group_with_quorum: the `self` cohort is not versioned",
-            ));
-        }
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            py.detach(move || {
-                runtime.block_on(async move {
-                    use crate::federation::FederationDirectory;
-                    macro_rules! dispatch {
-                        ($backend:expr) => {{
-                            let b = $backend.clone();
-                            match cohort {
-                                Cohort::Family => {
-                                    b.supersede_family_with_quorum(
-                                        family.clone().unwrap(),
-                                        change_envelope.clone(),
-                                        signatures.clone(),
-                                    )
-                                    .await
-                                }
-                                Cohort::Community => {
-                                    b.supersede_community_with_quorum(
-                                        community.clone().unwrap(),
-                                        change_envelope.clone(),
-                                        signatures.clone(),
-                                    )
-                                    .await
-                                }
-                                Cohort::Affiliations => {
-                                    b.supersede_affiliations_with_quorum(
-                                        community.clone().unwrap(),
-                                        change_envelope.clone(),
-                                        signatures.clone(),
-                                    )
-                                    .await
-                                }
-                                Cohort::SelfId => unreachable!(),
-                            }
-                            .map_err(federation_err_to_py)
-                        }};
-                    }
-                    match &self.backend {
-                        #[cfg(feature = "postgres")]
-                        BackendDispatch::Postgres(pg) => dispatch!(pg),
-                        #[cfg(feature = "sqlite")]
-                        BackendDispatch::Sqlite(sq) => dispatch!(sq),
-                    }
-                })
-            })
-        })
-    }
-
-    /// #249 Cut B — the FULL named-moderator set of `community_key_id` for
-    /// `duty` (`moderate` / `takedown` / `review`): steward-bound authority
-    /// roots ∪ their duty-scoped delegates. Returns a JSON array of key_ids.
-    fn moderators_of_json(
-        &self,
-        py: Python<'_>,
-        community_key_id: &str,
-        duty: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let community_key_id = community_key_id.to_owned();
-            let duty = duty.to_owned();
-            py.detach(move || {
-                let mods: Vec<String> = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::admission::moderators_of(
-                                &*backend,
-                                &community_key_id,
-                                &duty,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::admission::moderators_of(
-                                &*backend,
-                                &community_key_id,
-                                &duty,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(&mods)
-                    .map_err(|e| PyValueError::new_err(format!("moderators_of serialize: {e}")))
-            })
-        })
-    }
 
     /// #249 Cut B — the `user`-role key(s) that steward-bind `key_id` (who
     /// `key_id` is steward-bound TO). Returns a JSON array of key_ids; empty
@@ -24282,37 +17205,6 @@ impl PyEngine {
                 serde_json::to_string(&bindings).map_err(|e| {
                     PyValueError::new_err(format!("steward_bindings_of serialize: {e}"))
                 })
-            })
-        })
-    }
-
-    /// v46.3.0 (CIRISPersist#884, `FSD/SELF_COLLECTIVE_TRANSFER.md` §4) — **the
-    /// send set of `key_id` for a record at `cohort_scope`**: the consent peers
-    /// (`consent_peers_by_principals`) plus, for `self` / `family`, the active
-    /// occurrences of every principal of the key (the self-collective, CC
-    /// 3.3.6 — no consent row is read or needed, CC 3.2), and for `family`
-    /// the members' collectives too. `community` / `affiliations` / the
-    /// commons return the consent set unchanged. JSON `[key_id, …]`, sorted,
-    /// the key itself excluded. Edge's `resolved_peer_set` calls this for
-    /// `SelfOwn` planes so a self row reaches the owner's other devices.
-    fn send_set_for_json(
-        &self,
-        py: Python<'_>,
-        key_id: &str,
-        cohort_scope: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let key_id = key_id.to_owned();
-            let scope = cohort_scope.to_owned();
-            let engine = self.hold_engine_view();
-            py.detach(move || {
-                let peers = self
-                    .runtime
-                    .block_on(engine.send_set_for(&key_id, &scope))
-                    .map_err(federation_err_to_py)?;
-                serde_json::to_string(&peers)
-                    .map_err(|e| PyRuntimeError::new_err(format!("Vec<String> JSON encode: {e}")))
             })
         })
     }
@@ -24372,7 +17264,7 @@ impl PyEngine {
         self.ensure_usable()?;
         catch_panic(|| {
             let identity = identity_key_id.to_owned();
-            let engine = self.hold_engine_view();
+            let engine = self.hold_engine_view()?;
             py.detach(move || {
                 let r = self
                     .runtime
@@ -24409,7 +17301,7 @@ impl PyEngine {
                 family_key_id.to_owned(),
                 new_member_identity_key_id.to_owned(),
             );
-            let engine = self.hold_engine_view();
+            let engine = self.hold_engine_view()?;
             py.detach(move || {
                 let r = self
                     .runtime
@@ -24424,60 +17316,6 @@ impl PyEngine {
                     "changed_streams": r.changed_streams.iter().map(|(sid, epoch, _)| {
                         serde_json::json!({"stream_id": sid, "epoch": epoch})
                     }).collect::<Vec<_>>(),
-                }))
-                .map_err(|e| PyRuntimeError::new_err(format!("rekey encode: {e}")))
-            })
-        })
-    }
-
-    /// v50.0.0 (CIRISPersist#916, `FSD/SECOND_DEVICE.md` §3) — **a member's
-    /// new device receives exactly what the member holds**: every retained
-    /// community DEK epoch `member_key_id` holds a grant on in
-    /// `community_key_id` is re-wrapped to `new_occurrence_key_id`, with no
-    /// epoch bump, and the epoch-axis `key_grant` sets this node minted are
-    /// emitted. `authority_key_id` must be the member's owner-binding over the
-    /// device and the member must be active in the room; a refusal raises
-    /// `ValueError` whose message starts `federation_device_rekey_refused`.
-    /// JSON `{epochs_scanned, granted: [[minter, epoch]], local_only:
-    /// [[minter, epoch]], already_held: [[minter, epoch]], content_miss:
-    /// [{minter_key_id, epoch, reason}]}` — `granted` is this node's own
-    /// epochs (their sets are emitted), `local_only` a grant written under a
-    /// minter that is not this node's key (never emitted), and an epoch this
-    /// node cannot recover is reported, never dropped.
-    fn rekey_community_member_device_add_json(
-        &self,
-        py: Python<'_>,
-        community_key_id: &str,
-        member_key_id: &str,
-        new_occurrence_key_id: &str,
-        authority_key_id: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let (comm, member, occ, authority) = (
-                community_key_id.to_owned(),
-                member_key_id.to_owned(),
-                new_occurrence_key_id.to_owned(),
-                authority_key_id.to_owned(),
-            );
-            let engine = self.hold_engine_view();
-            py.detach(move || {
-                let r = self
-                    .runtime
-                    .block_on(
-                        engine.rekey_community_member_device_add(&comm, &member, &occ, &authority),
-                    )
-                    .map_err(federation_err_to_py)?;
-                serde_json::to_string(&serde_json::json!({
-                    "epochs_scanned": r.epochs_scanned,
-                    "granted": r.granted,
-                    "local_only": r.local_only,
-                    "already_held": r.already_held,
-                    "content_miss": r.content_miss.iter().map(|m| serde_json::json!({
-                        "minter_key_id": m.minter_key_id,
-                        "epoch": m.epoch,
-                        "reason": m.reason.as_str(),
-                    })).collect::<Vec<_>>(),
                 }))
                 .map_err(|e| PyRuntimeError::new_err(format!("rekey encode: {e}")))
             })
@@ -24508,7 +17346,7 @@ impl PyEngine {
         self.ensure_usable()?;
         catch_panic(|| {
             let (comm, member) = (community_key_id.to_owned(), member_key_id.to_owned());
-            let engine = self.hold_engine_view();
+            let engine = self.hold_engine_view()?;
             py.detach(move || {
                 let r = self
                     .runtime
@@ -24516,50 +17354,6 @@ impl PyEngine {
                     .map_err(blob_err_to_py)?;
                 serde_json::to_string(&r)
                     .map_err(|e| PyRuntimeError::new_err(format!("seat encode: {e}")))
-            })
-        })
-    }
-
-    /// v50.0.0 (CIRISPersist#916, `FSD/SECOND_DEVICE.md` §3) — **the minter
-    /// side of the second device, on demand**: re-wrap every retained epoch
-    /// THIS node minted to each device of an active member that does not hold
-    /// it yet (a device = an active identity occurrence the member's live
-    /// owner-binding names), and emit each changed epoch's `KeyGrant` set.
-    /// `member_key_id` + `device_key_id` narrow the walk to one device; both
-    /// `None` sweeps every room. The receive doors and `emit_pending_key_grants`
-    /// run the same walk themselves. JSON `{changed: [[community, epoch]],
-    /// keyless: [[community, device]]}`.
-    #[pyo3(signature = (member_key_id = None, device_key_id = None))]
-    fn rewrap_own_epochs_to_member_devices_json(
-        &self,
-        py: Python<'_>,
-        member_key_id: Option<&str>,
-        device_key_id: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let only =
-                match (member_key_id, device_key_id) {
-                    (Some(m), Some(d)) => Some((m.to_owned(), d.to_owned())),
-                    (None, None) => None,
-                    _ => return Err(PyValueError::new_err(
-                        "rewrap_own_epochs_to_member_devices_json: pass both member_key_id and \
-                         device_key_id, or neither",
-                    )),
-                };
-            let engine = self.hold_engine_view();
-            py.detach(move || {
-                let r = self
-                    .runtime
-                    .block_on(engine.rewrap_own_epochs_to_member_devices(
-                        only.as_ref().map(|(m, d)| (m.as_str(), d.as_str())),
-                    ))
-                    .map_err(federation_err_to_py)?;
-                serde_json::to_string(&serde_json::json!({
-                    "changed": r.changed,
-                    "keyless": r.keyless,
-                }))
-                .map_err(|e| PyRuntimeError::new_err(format!("rewrap encode: {e}")))
             })
         })
     }
@@ -24572,7 +17366,7 @@ impl PyEngine {
         self.ensure_usable()?;
         catch_panic(|| {
             let key_id = key_id.to_owned();
-            let engine = self.hold_engine_view();
+            let engine = self.hold_engine_view()?;
             py.detach(move || {
                 let peers = self
                     .runtime
@@ -24593,7 +17387,7 @@ impl PyEngine {
         self.ensure_usable()?;
         catch_panic(|| {
             let identity = identity_key_id.to_owned();
-            let engine = self.hold_engine_view();
+            let engine = self.hold_engine_view()?;
             py.detach(move || {
                 let standing = self
                     .runtime
@@ -24611,47 +17405,13 @@ impl PyEngine {
     fn execute_self_roster_due(&self, py: Python<'_>) -> PyResult<usize> {
         self.ensure_usable()?;
         catch_panic(|| {
-            let engine = self.hold_engine_view();
+            let engine = self.hold_engine_view()?;
             py.detach(move || {
                 self.runtime
                     .block_on(engine.execute_self_roster_due())
                     .map_err(federation_err_to_py)
             })
         })
-    }
-
-    /// v61.3.0 (CIRISPersist#1252, CC 3.3.4) — execute every open cosign
-    /// hold (a merged widening or removal that meets its protocol lands; a
-    /// lapsed hold expires; a withdrawn one ends); returns how many landed.
-    /// Run it on a schedule beside `execute_self_roster_due`.
-    fn execute_cosign_due(&self, py: Python<'_>) -> PyResult<usize> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let engine = self.hold_engine_view();
-            py.detach(move || {
-                self.runtime
-                    .block_on(engine.execute_cosign_due())
-                    .map_err(federation_err_to_py)
-            })
-        })
-    }
-
-    /// v59.0.0 (CIRISPersist#1099, CC 3.3.6.3) — the envelope of an answer to
-    /// a self-roster proposal (`assent=True`: an assent; `False`: an
-    /// objection), for a roster key of `identity_key_id` to sign and put as a
-    /// `scores` row attested to `identity_key_id`. JSON object.
-    fn self_roster_vote_envelope(
-        &self,
-        identity_key_id: &str,
-        proposal_id: &str,
-        assent: bool,
-    ) -> PyResult<String> {
-        serde_json::to_string(&crate::federation::self_roster::vote_envelope(
-            identity_key_id,
-            proposal_id,
-            assent,
-        ))
-        .map_err(|e| PyRuntimeError::new_err(format!("vote envelope JSON encode: {e}")))
     }
 
     /// v44.6.0 (#857 §4) — `resolve_scoped_consent` keyed by ANY key that
@@ -24682,7 +17442,7 @@ impl PyEngine {
                 scope.to_owned(),
                 qualifier.map(str::to_owned),
             );
-            let engine = self.hold_engine_view();
+            let engine = self.hold_engine_view()?;
             py.detach(move || {
                 let stance = self
                     .runtime
@@ -24701,157 +17461,6 @@ impl PyEngine {
                     crate::federation::hard_case::ConsentState::Unspecified => "unspecified",
                 }
                 .to_owned())
-            })
-        })
-    }
-
-    /// v53.1.8 (CIRISPersist#1013) — the consent-before-scoring stance the
-    /// emit gate asks: by principals, scope `analyze:<family>`. A scorer's
-    /// precheck calls this and gets the gate's answer. `family` is the
-    /// gated family's token (`"capacity"`); an unknown one raises
-    /// `ValueError`. Returns the stance name. FFI mirror of
-    /// [`Engine::capacity_consent_stance`](crate::Engine::capacity_consent_stance).
-    #[pyo3(signature = (attester_key_id, subject_key_id, family, now_iso = None))]
-    fn capacity_consent_stance(
-        &self,
-        py: Python<'_>,
-        attester_key_id: &str,
-        subject_key_id: &str,
-        family: &str,
-        now_iso: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let now = match now_iso {
-                Some(v) => chrono::DateTime::parse_from_rfc3339(v)
-                    .map(|t| t.with_timezone(&chrono::Utc))
-                    .map_err(|e| PyValueError::new_err(format!("now_iso parse: {e}")))?,
-                None => chrono::Utc::now(),
-            };
-            let family = crate::federation::admission::ConsentGatedFamily::from_token(family)
-                .ok_or_else(|| {
-                    PyValueError::new_err(format!(
-                        "unknown consent-gated family {family:?}; known: {:?}",
-                        crate::federation::admission::ConsentGatedFamily::ALL
-                            .iter()
-                            .map(|f| f.as_str())
-                            .collect::<Vec<_>>()
-                    ))
-                })?;
-            let (a, sub) = (attester_key_id.to_owned(), subject_key_id.to_owned());
-            let engine = self.hold_engine_view();
-            py.detach(move || {
-                let stance = self
-                    .runtime
-                    .block_on(engine.capacity_consent_stance(&a, &sub, family, now))
-                    .map_err(federation_err_to_py)?;
-                Ok(match stance {
-                    crate::federation::hard_case::ConsentState::Granted => "granted",
-                    crate::federation::hard_case::ConsentState::Revoked => "revoked",
-                    crate::federation::hard_case::ConsentState::Expired => "expired",
-                    crate::federation::hard_case::ConsentState::Unspecified => "unspecified",
-                }
-                .to_owned())
-            })
-        })
-    }
-
-    /// v54.1.0 (CIRISPersist#1041) — [`Self::capacity_consent_stance`] WITH
-    /// the consent basis: the rows the stance rests on, so a scorer can record
-    /// them in its capacity envelope's `evidence_refs`. Returns JSON
-    /// `{"state": "granted"|"revoked"|"expired"|"unspecified", "basis":
-    /// {"rows": [{"principal": str, "paths": ["subject"|"occurrence_of"|
-    /// "delegates_to", ...], "attestation_id": str}, ...]}}`. `rows` is empty
-    /// exactly when the state is `unspecified`. Same arguments and errors as
-    /// `capacity_consent_stance`. FFI mirror of
-    /// [`Engine::capacity_consent_stance_with_basis`](crate::Engine::capacity_consent_stance_with_basis).
-    #[pyo3(signature = (attester_key_id, subject_key_id, family, now_iso = None))]
-    fn capacity_consent_stance_with_basis(
-        &self,
-        py: Python<'_>,
-        attester_key_id: &str,
-        subject_key_id: &str,
-        family: &str,
-        now_iso: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let now = match now_iso {
-                Some(v) => chrono::DateTime::parse_from_rfc3339(v)
-                    .map(|t| t.with_timezone(&chrono::Utc))
-                    .map_err(|e| PyValueError::new_err(format!("now_iso parse: {e}")))?,
-                None => chrono::Utc::now(),
-            };
-            let family = crate::federation::admission::ConsentGatedFamily::from_token(family)
-                .ok_or_else(|| {
-                    PyValueError::new_err(format!(
-                        "unknown consent-gated family {family:?}; known: {:?}",
-                        crate::federation::admission::ConsentGatedFamily::ALL
-                            .iter()
-                            .map(|f| f.as_str())
-                            .collect::<Vec<_>>()
-                    ))
-                })?;
-            let (a, sub) = (attester_key_id.to_owned(), subject_key_id.to_owned());
-            let engine = self.hold_engine_view();
-            py.detach(move || {
-                let (state, basis) = self
-                    .runtime
-                    .block_on(engine.capacity_consent_stance_with_basis(&a, &sub, family, now))
-                    .map_err(federation_err_to_py)?;
-                serde_json::to_string(&serde_json::json!({ "state": state, "basis": basis }))
-                    .map_err(|e| PyRuntimeError::new_err(format!("serialize: {e}")))
-            })
-        })
-    }
-
-    /// v44.8.0 (CIRISPersist#866 C1b) — `resolve_scoped_consent_by_principals`
-    /// WITH its bound. Returns JSON `{"state": "granted"|"revoked"|"expired"|
-    /// "unspecified", "retain_until": <RFC-3339>|null}`: `retain_until` is the
-    /// tightest `retain:<window>` any principal signed for this machine; past
-    /// it the `retain` stance reads `expired`. The door a sweep asks before it
-    /// keeps or evicts (`FSD/CONTEXTUAL_INTEGRITY_ENVELOPE.md` §4.2).
-    #[pyo3(signature = (target_key_id, subject_key_id, scope, qualifier = None, now_iso = None))]
-    fn resolve_scoped_stance_by_principals(
-        &self,
-        py: Python<'_>,
-        target_key_id: &str,
-        subject_key_id: &str,
-        scope: &str,
-        qualifier: Option<&str>,
-        now_iso: Option<&str>,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let now = match now_iso {
-                Some(v) => chrono::DateTime::parse_from_rfc3339(v)
-                    .map(|t| t.with_timezone(&chrono::Utc))
-                    .map_err(|e| PyValueError::new_err(format!("now_iso parse: {e}")))?,
-                None => chrono::Utc::now(),
-            };
-            let (t, sub, sc, q) = (
-                target_key_id.to_owned(),
-                subject_key_id.to_owned(),
-                scope.to_owned(),
-                qualifier.map(str::to_owned),
-            );
-            let engine = self.hold_engine_view();
-            py.detach(move || {
-                let stance = self
-                    .runtime
-                    .block_on(engine.resolve_scoped_stance_by_principals(
-                        &t,
-                        &sub,
-                        &sc,
-                        q.as_deref(),
-                        now,
-                    ))
-                    .map_err(federation_err_to_py)?;
-                serde_json::to_string(&stance).map_err(|e| {
-                    PyValueError::new_err(format!(
-                        "resolve_scoped_stance_by_principals encode: {e}"
-                    ))
-                })
             })
         })
     }
@@ -24881,7 +17490,7 @@ impl PyEngine {
             None => chrono::Utc::now(),
         };
         catch_panic(|| {
-            let engine = self.hold_engine_view();
+            let engine = self.hold_engine_view()?;
             py.detach(move || {
                 let report = self
                     .runtime
@@ -24901,9 +17510,9 @@ impl PyEngine {
     /// resolver consumers MUST use for "who owns this node" — NEVER
     /// `steward_bindings_of_json` / `delegations_to_json`, which conflate every
     /// `delegates_to` purpose and can return cardinality > 1 (the CC 3.2
-    /// anti-pattern). A pre-gate ambiguous state (two live owners from before
-    /// the single-owner gate) raises `federation_ambiguous_node_owner`
-    /// (fail-closed).
+    /// anti-pattern). Two counted owners (v62.0.0: both bindings held, each
+    /// cosigned by the node) are unowned, raised as
+    /// `federation_ambiguous_node_owner` (fail-closed).
     fn owner_of_json(&self, py: Python<'_>, key_id: &str) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
@@ -24932,41 +17541,6 @@ impl PyEngine {
                 };
                 serde_json::to_string(&owner)
                     .map_err(|e| PyValueError::new_err(format!("owner_of serialize: {e}")))
-            })
-        })
-    }
-
-    /// v61 (CIRISPersist#1101; CC 5.4.6, `CLM-serve-seat-announced`) —
-    /// **is `node_key_id`'s owner announced?** `True` while a live owner
-    /// binding for the node is carried at `cohort_scope: federation` (directly,
-    /// or by its granter's live widening). Judged now: a later announcement
-    /// satisfies it and a withdrawn one does not. A node holding a serve seat in
-    /// an infrastructure community serves only while this is `True`; persist's
-    /// seating doors refuse `serve_seat_owner_unannounced` otherwise.
-    fn serve_seat_owner_announced(&self, py: Python<'_>, node_key_id: &str) -> PyResult<bool> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let node = node_key_id.to_owned();
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        crate::federation::admission::serve_seat_owner_announced(&*backend, &node)
-                            .await
-                            .map_err(federation_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        crate::federation::admission::serve_seat_owner_announced(&*backend, &node)
-                            .await
-                            .map_err(federation_err_to_py)
-                    })
-                }
             })
         })
     }
@@ -25105,178 +17679,6 @@ impl PyEngine {
         })
     }
 
-    /// v10.0.0 (CIRISPersist#272) — the refusal-reason companion of
-    /// [`reachable_under_scope`](Self::reachable_under_scope). Same
-    /// scope-bearing `delegates_to` walk, but returns a stable
-    /// snake_case verdict token instead of a bool so a Python consumer
-    /// can route a distinct audit entry per refusal reason. Tokens:
-    /// `"reachable"`, `"retracted_at_root"`, `"missing_scope"`,
-    /// `"signer_unreached"`, `"substrate_unavailable"`, `"no_trust_roots"`,
-    /// and (v50.0.0, CIRISPersist#928) `"beyond_depth_cap"` — a scope-bearing
-    /// chain continues past `max_depth`: too deep to confer (CC 4.1.1
-    /// self_verify), distinct from `"signer_unreached"`.
-    fn reachable_under_scope_with_reasons(
-        &self,
-        py: Python<'_>,
-        issuer_key_id: &str,
-        target_key_id: &str,
-        scope: &str,
-        max_depth: usize,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let issuer_key_id = issuer_key_id.to_owned();
-            let target_key_id = target_key_id.to_owned();
-            let scope = scope.to_owned();
-            let verdict = py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        crate::federation::admission::reachable_under_scope_with_reasons(
-                            &*backend,
-                            &issuer_key_id,
-                            &target_key_id,
-                            &scope,
-                            max_depth,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        crate::federation::admission::reachable_under_scope_with_reasons(
-                            &*backend,
-                            &issuer_key_id,
-                            &target_key_id,
-                            &scope,
-                            max_depth,
-                        )
-                        .await
-                        .map_err(federation_err_to_py)
-                    })
-                }
-            })?;
-            // Same-crate match on the `#[non_exhaustive]` enum is exhaustive
-            // (the attribute only forces a wildcard in downstream crates).
-            let token = match verdict {
-                crate::federation::ReachabilityVerdict::Reachable => "reachable",
-                crate::federation::ReachabilityVerdict::RetractedAtRoot => "retracted_at_root",
-                crate::federation::ReachabilityVerdict::MissingScope => "missing_scope",
-                crate::federation::ReachabilityVerdict::SignerUnreached => "signer_unreached",
-                crate::federation::ReachabilityVerdict::SubstrateUnavailable => {
-                    "substrate_unavailable"
-                }
-                crate::federation::ReachabilityVerdict::NoTrustRoots => "no_trust_roots",
-                // v50.0.0 (CIRISPersist#928, CC 4.1.1) — too deep, not absent.
-                crate::federation::ReachabilityVerdict::BeyondDepthCap => "beyond_depth_cap",
-            };
-            Ok(token.to_owned())
-        })
-    }
-
-    /// v54.0.0 (CIRISPersist#1035 item 3) — the live licensure status SET for
-    /// `(subject_key_id, authority_id)` now, as wire tokens (`"issued"`,
-    /// `"probation"`, …, sorted). A licence issued by a `license`-scoped
-    /// delegate counts when its chain was live at the row's signed
-    /// `asserted_at`; `revoked` absorbs; an empty list means no live statement
-    /// from that authority, never `lapsed`.
-    fn licensure_status_set(
-        &self,
-        py: Python<'_>,
-        subject_key_id: &str,
-        authority_id: &str,
-    ) -> PyResult<Vec<String>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let subject_key_id = subject_key_id.to_owned();
-            let authority_id = authority_id.to_owned();
-            py.detach(move || {
-                let now = chrono::Utc::now();
-                let set = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::licensure::status_set_for(
-                                &*backend,
-                                &subject_key_id,
-                                &authority_id,
-                                now,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::licensure::status_set_for(
-                                &*backend,
-                                &subject_key_id,
-                                &authority_id,
-                                now,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                Ok(set.into_iter().map(|s| s.as_str().to_owned()).collect())
-            })
-        })
-    }
-
-    /// v54.0.0 (CIRISPersist#1035 item 3) — every licence issued under
-    /// `authority_id` (the `licensure:{authority_id}` rows the fold's own
-    /// verdict accepts: the authority's, or a `license`-scoped delegate's
-    /// judged at the row's signed `asserted_at`), newest first. Returns a JSON
-    /// array of [`crate::federation::Attestation`]; testimony is not listed.
-    fn licences_issued_under_json(&self, py: Python<'_>, authority_id: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let authority_id = authority_id.to_owned();
-            py.detach(move || {
-                let rows: Vec<crate::federation::Attestation> = match &self.backend {
-                    #[cfg(feature = "postgres")]
-                    BackendDispatch::Postgres(pg) => {
-                        let backend = pg.clone();
-                        runtime.block_on(async move {
-                            crate::federation::admission::licences_issued_under(
-                                &*backend,
-                                &authority_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                    #[cfg(feature = "sqlite")]
-                    BackendDispatch::Sqlite(sq) => {
-                        let backend = sq.clone();
-                        runtime.block_on(async move {
-                            crate::federation::admission::licences_issued_under(
-                                &*backend,
-                                &authority_id,
-                            )
-                            .await
-                            .map_err(federation_err_to_py)
-                        })?
-                    }
-                };
-                serde_json::to_string(&rows).map_err(|e| {
-                    PyValueError::new_err(format!("licences_issued_under serialize: {e}"))
-                })
-            })
-        })
-    }
-
     /// #249 Cut B — the inbound `delegates_to` edges naming `key_id` as
     /// recipient ("who delegated TO me?" — the reverse of
     /// `delegates_to_graph`). Returns a JSON array of
@@ -25317,57 +17719,6 @@ impl PyEngine {
         })
     }
 
-    /// #249 Cut B — incrementally add one member to a community roster
-    /// (mirror of `add_family_member`). `member_json` is a
-    /// [`crate::federation::types::CommunityMember`]. Returns `true` on a
-    /// genuine add, `false` if the member was already on the roster
-    /// (idempotent).
-    ///
-    /// v31.0.0 (CIRISPersist#654) — `admit_spec_json` is a
-    /// [`crate::federation::cohort::AdmitSpec`]; see `cohort_add_member`.
-    fn add_community_member(
-        &self,
-        py: Python<'_>,
-        community_key_id: &str,
-        member_json: &str,
-        admit_spec_json: &str,
-    ) -> PyResult<bool> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let community_key_id = community_key_id.to_owned();
-            let member: crate::federation::types::CommunityMember =
-                serde_json::from_str(member_json)
-                    .map_err(|e| PyValueError::new_err(format!("CommunityMember decode: {e}")))?;
-            let spec: crate::federation::cohort::AdmitSpec = serde_json::from_str(admit_spec_json)
-                .map_err(|e| PyValueError::new_err(format!("AdmitSpec decode: {e}")))?;
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::FederationDirectory;
-                        backend
-                            .add_community_member(&community_key_id, member, &spec)
-                            .await
-                            .map_err(federation_err_to_py)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(sq) => {
-                    let backend = sq.clone();
-                    runtime.block_on(async move {
-                        use crate::federation::FederationDirectory;
-                        backend
-                            .add_community_member(&community_key_id, member, &spec)
-                            .await
-                            .map_err(federation_err_to_py)
-                    })
-                }
-            })
-        })
-    }
-
     /// v2.7.0 (CIRISPersist#104) — Audit-lineage walk for a
     /// `trace_id`. Locates the `cirislens_audit_log` row whose
     /// `subject_id == trace_id`, then walks back to genesis on the
@@ -25395,365 +17746,6 @@ impl PyEngine {
                         PyRuntimeError::new_err(format!("AuditChainProof encode: {e}"))
                     })
                 })
-            })
-        })
-    }
-
-    // ── v1.5.0 Phase H: trust-grant + Merkle transparency PyO3 surface ──
-    //
-    // 8 methods wrapping `federation::emit` (grant_trust /
-    // revoke_trust_grant) and `federation::read` (lookup_trust_grant /
-    // list_trust_grants / get_trust_grant / current_sth /
-    // trust_grant_inclusion_proof / trust_grant_consistency_proof).
-    //
-    // Return shapes are JSON strings (matching the v1.3.0
-    // `federation_*` and v0.8.1 `audit_*` patterns). The Python
-    // consumer parses the JSON themselves — no new pyclass wrappers
-    // for Phase H. New Python classes are reserved for the Phase J
-    // release cut if a typed surface is needed.
-    //
-    // Engine.local_signer → backend.merkle_signer is wired in
-    // `Engine::new` so these methods Just Work without per-call
-    // configuration.
-
-    /// v1.5.0 Phase H — Emit a signed `TrustGrant` audit-chain entry
-    /// (FSD §4.1). Returns a JSON-serialized
-    /// [`crate::federation::trust_grant::TrustGrantReceipt`] string
-    /// with `{ grant_id, chain_event_id, chain_event_hash, tenant_id,
-    /// tree_size_at_emit, sth }`.
-    ///
-    /// Requires `local_key_id` / `local_key_path` were configured on
-    /// the Engine (the trust grant is signed against the local
-    /// identity). Raises `ValueError` if no signer is configured,
-    /// `ValueError` for malformed `purpose` / `expires_at` /
-    /// self-grant, or `RuntimeError` for backend / signer issues.
-    #[cfg(feature = "cirisaudit")]
-    #[allow(clippy::too_many_arguments)]
-    fn grant_trust(
-        &self,
-        py: Python<'_>,
-        tenant_id: &str,
-        grantee_key: &str,
-        purpose: &str,
-        scope: &str,
-        expires_at: Option<&str>,
-        rationale: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let tenant_id = tenant_id.to_owned();
-            let grantee_key = grantee_key.to_owned();
-            let scope = scope.to_owned();
-            let rationale = rationale.to_owned();
-            let purpose = crate::federation::trust_grant::TrustPurpose::parse_str(purpose)
-                .ok_or_else(|| {
-                    PyValueError::new_err(
-                        "unknown TrustPurpose (expected technical|deferral|contribution|service)",
-                    )
-                })?;
-            let expires_dt: Option<chrono::DateTime<chrono::Utc>> = match expires_at {
-                None => None,
-                Some(s) => Some(s.parse().map_err(|e| {
-                    PyValueError::new_err(format!("expires_at must be ISO-8601 (got {s:?}): {e}"))
-                })?),
-            };
-            let signer = self.local_signer.clone().ok_or_else(|| {
-                PyValueError::new_err(
-                    "no local signing key configured (pass local_key_id + local_key_path \
-                     to the Engine constructor)",
-                )
-            })?;
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        let receipt = crate::federation::emit::grant_trust(
-                            &*backend,
-                            &signer,
-                            &tenant_id,
-                            &grantee_key,
-                            purpose,
-                            &scope,
-                            expires_dt,
-                            &rationale,
-                        )
-                        .await
-                        .map_err(emit_err_to_py)?;
-                        serde_json::to_string(&receipt).map_err(|e| {
-                            PyRuntimeError::new_err(format!("TrustGrantReceipt encode: {e}"))
-                        })
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(_) => {
-                    let audit = self
-                        .sqlite_audit
-                        .as_ref()
-                        .expect("v1.5.0 Phase H: sqlite_audit must be Some when backend is Sqlite")
-                        .clone();
-                    runtime.block_on(async move {
-                        let receipt = crate::federation::emit::grant_trust(
-                            &*audit,
-                            &signer,
-                            &tenant_id,
-                            &grantee_key,
-                            purpose,
-                            &scope,
-                            expires_dt,
-                            &rationale,
-                        )
-                        .await
-                        .map_err(emit_err_to_py)?;
-                        serde_json::to_string(&receipt).map_err(|e| {
-                            PyRuntimeError::new_err(format!("TrustGrantReceipt encode: {e}"))
-                        })
-                    })
-                }
-            })
-        })
-    }
-
-    /// v1.5.0 Phase H — Revoke a trust grant per FSD §3.4 (re-issuance
-    /// with `expires_at = now()`, rationale = `"revocation"`). Returns
-    /// a JSON-serialized [`crate::federation::trust_grant::TrustGrantReceipt`]
-    /// for the revocation event.
-    #[cfg(feature = "cirisaudit")]
-    fn revoke_trust_grant(
-        &self,
-        py: Python<'_>,
-        tenant_id: &str,
-        grantee_key: &str,
-        purpose: &str,
-        scope: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let tenant_id = tenant_id.to_owned();
-            let grantee_key = grantee_key.to_owned();
-            let scope = scope.to_owned();
-            let purpose = crate::federation::trust_grant::TrustPurpose::parse_str(purpose)
-                .ok_or_else(|| {
-                    PyValueError::new_err(
-                        "unknown TrustPurpose (expected technical|deferral|contribution|service)",
-                    )
-                })?;
-            let signer = self.local_signer.clone().ok_or_else(|| {
-                PyValueError::new_err(
-                    "no local signing key configured (pass local_key_id + local_key_path \
-                     to the Engine constructor)",
-                )
-            })?;
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        let receipt = crate::federation::emit::revoke_trust_grant(
-                            &*backend,
-                            &signer,
-                            &tenant_id,
-                            &grantee_key,
-                            purpose,
-                            &scope,
-                        )
-                        .await
-                        .map_err(emit_err_to_py)?;
-                        serde_json::to_string(&receipt).map_err(|e| {
-                            PyRuntimeError::new_err(format!("TrustGrantReceipt encode: {e}"))
-                        })
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(_) => {
-                    let audit = self
-                        .sqlite_audit
-                        .as_ref()
-                        .expect("v1.5.0 Phase H: sqlite_audit must be Some when backend is Sqlite")
-                        .clone();
-                    runtime.block_on(async move {
-                        let receipt = crate::federation::emit::revoke_trust_grant(
-                            &*audit,
-                            &signer,
-                            &tenant_id,
-                            &grantee_key,
-                            purpose,
-                            &scope,
-                        )
-                        .await
-                        .map_err(emit_err_to_py)?;
-                        serde_json::to_string(&receipt).map_err(|e| {
-                            PyRuntimeError::new_err(format!("TrustGrantReceipt encode: {e}"))
-                        })
-                    })
-                }
-            })
-        })
-    }
-
-    /// v1.5.0 Phase H — Look up live (non-revoked, non-expired) trust
-    /// grants for `(grantee_key, purpose, scope)`. Returns a JSON-array
-    /// string of [`crate::federation::trust_grant::TrustGrantRow`]
-    /// objects. Wildcard (`scope = '*'`) grants surface alongside
-    /// exact matches per FSD §3.3.
-    #[cfg(feature = "cirisaudit")]
-    fn lookup_trust_grant(
-        &self,
-        py: Python<'_>,
-        grantee_key: &str,
-        purpose: &str,
-        scope: &str,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let grantee_key = grantee_key.to_owned();
-            let scope = scope.to_owned();
-            let purpose = crate::federation::trust_grant::TrustPurpose::parse_str(purpose)
-                .ok_or_else(|| {
-                    PyValueError::new_err(
-                        "unknown TrustPurpose (expected technical|deferral|contribution|service)",
-                    )
-                })?;
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        let rows = crate::federation::read::lookup_trust_grant(
-                            &*backend,
-                            &grantee_key,
-                            purpose,
-                            &scope,
-                        )
-                        .await
-                        .map_err(federation_read_err_to_py)?;
-                        serde_json::to_string(&rows).map_err(|e| {
-                            PyRuntimeError::new_err(format!("Vec<TrustGrantRow> encode: {e}"))
-                        })
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(_) => {
-                    let audit = self
-                        .sqlite_audit
-                        .as_ref()
-                        .expect("v1.5.0 Phase H: sqlite_audit must be Some when backend is Sqlite")
-                        .clone();
-                    runtime.block_on(async move {
-                        let rows = crate::federation::read::lookup_trust_grant(
-                            &*audit,
-                            &grantee_key,
-                            purpose,
-                            &scope,
-                        )
-                        .await
-                        .map_err(federation_read_err_to_py)?;
-                        serde_json::to_string(&rows).map_err(|e| {
-                            PyRuntimeError::new_err(format!("Vec<TrustGrantRow> encode: {e}"))
-                        })
-                    })
-                }
-            })
-        })
-    }
-
-    /// v1.5.0 Phase H — Filter query over `federation_trust_grants`.
-    /// `filter_json` deserializes into
-    /// [`crate::federation::trust_grant::TrustGrantFilter`]; all
-    /// non-`None` fields AND-intersect. Returns a JSON-array string of
-    /// [`crate::federation::trust_grant::TrustGrantRow`] objects.
-    #[cfg(feature = "cirisaudit")]
-    fn list_trust_grants(&self, py: Python<'_>, filter_json: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let filter: crate::federation::trust_grant::TrustGrantFilter =
-                serde_json::from_str(filter_json).map_err(|e| {
-                    PyValueError::new_err(format!("TrustGrantFilter JSON decode: {e}"))
-                })?;
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        let rows = crate::federation::read::list_trust_grants(&*backend, filter)
-                            .await
-                            .map_err(federation_read_err_to_py)?;
-                        serde_json::to_string(&rows).map_err(|e| {
-                            PyRuntimeError::new_err(format!("Vec<TrustGrantRow> encode: {e}"))
-                        })
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(_) => {
-                    let audit = self
-                        .sqlite_audit
-                        .as_ref()
-                        .expect("v1.5.0 Phase H: sqlite_audit must be Some when backend is Sqlite")
-                        .clone();
-                    runtime.block_on(async move {
-                        let rows = crate::federation::read::list_trust_grants(&*audit, filter)
-                            .await
-                            .map_err(federation_read_err_to_py)?;
-                        serde_json::to_string(&rows).map_err(|e| {
-                            PyRuntimeError::new_err(format!("Vec<TrustGrantRow> encode: {e}"))
-                        })
-                    })
-                }
-            })
-        })
-    }
-
-    /// v1.5.0 Phase H — Point lookup by canonical
-    /// `federation_trust_grants.grant_id`. Returns a JSON-serialized
-    /// [`crate::federation::trust_grant::TrustGrantRow`] or `None`
-    /// when no projection row exists for the grant id.
-    #[cfg(feature = "cirisaudit")]
-    fn get_trust_grant(&self, py: Python<'_>, grant_id: &str) -> PyResult<Option<String>> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let grant_uuid: uuid::Uuid = grant_id
-                .parse()
-                .map_err(|e| PyValueError::new_err(format!("grant_id must be UUID: {e}")))?;
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        let row = crate::federation::read::get_trust_grant(&*backend, grant_uuid)
-                            .await
-                            .map_err(federation_read_err_to_py)?;
-                        match row {
-                            None => Ok(None),
-                            Some(r) => Ok(Some(serde_json::to_string(&r).map_err(|e| {
-                                PyRuntimeError::new_err(format!("TrustGrantRow encode: {e}"))
-                            })?)),
-                        }
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(_) => {
-                    let audit = self
-                        .sqlite_audit
-                        .as_ref()
-                        .expect("v1.5.0 Phase H: sqlite_audit must be Some when backend is Sqlite")
-                        .clone();
-                    runtime.block_on(async move {
-                        let row = crate::federation::read::get_trust_grant(&*audit, grant_uuid)
-                            .await
-                            .map_err(federation_read_err_to_py)?;
-                        match row {
-                            None => Ok(None),
-                            Some(r) => Ok(Some(serde_json::to_string(&r).map_err(|e| {
-                                PyRuntimeError::new_err(format!("TrustGrantRow encode: {e}"))
-                            })?)),
-                        }
-                    })
-                }
             })
         })
     }
@@ -25870,181 +17862,6 @@ impl PyEngine {
                     "prev_hash": hex::encode(pos.prev_hash),
                 })
                 .to_string())
-            })
-        })
-    }
-
-    /// v1.5.0 Phase H — Generate the full inclusion-proof bundle for
-    /// a trust grant. Returns a JSON-serialized
-    /// [`crate::federation::read::TrustGrantInclusionProof`] (sth +
-    /// merkle_proof + leaf_canonical_bytes). Raises `KeyError`
-    /// (`NotFound`-shape) if the grant_id has no projection row, the
-    /// tenant has no STH, or the merkle leaf is missing.
-    #[cfg(feature = "cirisaudit")]
-    fn trust_grant_inclusion_proof(&self, py: Python<'_>, grant_id: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let grant_uuid: uuid::Uuid = grant_id
-                .parse()
-                .map_err(|e| PyValueError::new_err(format!("grant_id must be UUID: {e}")))?;
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        let bundle = crate::federation::read::trust_grant_inclusion_proof(
-                            &*backend, grant_uuid,
-                        )
-                        .await
-                        .map_err(federation_read_err_to_py)?;
-                        serde_json::to_string(&trust_grant_inclusion_proof_to_wire(&bundle))
-                            .map_err(|e| {
-                                PyRuntimeError::new_err(format!(
-                                    "TrustGrantInclusionProof encode: {e}"
-                                ))
-                            })
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(_) => {
-                    let audit = self
-                        .sqlite_audit
-                        .as_ref()
-                        .expect("v1.5.0 Phase H: sqlite_audit must be Some when backend is Sqlite")
-                        .clone();
-                    runtime.block_on(async move {
-                        let bundle = crate::federation::read::trust_grant_inclusion_proof(
-                            &*audit, grant_uuid,
-                        )
-                        .await
-                        .map_err(federation_read_err_to_py)?;
-                        serde_json::to_string(&trust_grant_inclusion_proof_to_wire(&bundle))
-                            .map_err(|e| {
-                                PyRuntimeError::new_err(format!(
-                                    "TrustGrantInclusionProof encode: {e}"
-                                ))
-                            })
-                    })
-                }
-            })
-        })
-    }
-
-    /// v1.5.0 Phase H — Generate an RFC 6962 §2.1.2 consistency proof
-    /// between two tree sizes for a tenant. Returns a JSON-serialized
-    /// [`ciris_verify_core::transparency::ConsistencyProof`]. Verifier
-    /// composes with the two STHs.
-    #[cfg(feature = "cirisaudit")]
-    fn trust_grant_consistency_proof(
-        &self,
-        py: Python<'_>,
-        tenant_id: &str,
-        old_size: u64,
-        new_size: u64,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let tenant_id = tenant_id.to_owned();
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        let proof = crate::federation::read::trust_grant_consistency_proof(
-                            &*backend, &tenant_id, old_size, new_size,
-                        )
-                        .await
-                        .map_err(federation_read_err_to_py)?;
-                        serde_json::to_string(&proof).map_err(|e| {
-                            PyRuntimeError::new_err(format!("ConsistencyProof encode: {e}"))
-                        })
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(_) => {
-                    let audit = self
-                        .sqlite_audit
-                        .as_ref()
-                        .expect("v1.5.0 Phase H: sqlite_audit must be Some when backend is Sqlite")
-                        .clone();
-                    runtime.block_on(async move {
-                        let proof = crate::federation::read::trust_grant_consistency_proof(
-                            &*audit, &tenant_id, old_size, new_size,
-                        )
-                        .await
-                        .map_err(federation_read_err_to_py)?;
-                        serde_json::to_string(&proof).map_err(|e| {
-                            PyRuntimeError::new_err(format!("ConsistencyProof encode: {e}"))
-                        })
-                    })
-                }
-            })
-        })
-    }
-
-    /// v1.5.0 Phase I (FSD §6.2) — One-shot V020 → V021 backfill for
-    /// the supplied tenant. Walks `federation_keys` for rows where
-    /// `trusted_by` equals this Engine's local signer pubkey, expands
-    /// each row to one (`direct`) or N (`registry`) `TrustGrant`
-    /// emissions, and records them via
-    /// [`crate::federation::emit::grant_trust`] — which fires the
-    /// Phase C Merkle hook + Phase D projection inline.
-    ///
-    /// Returns a JSON-serialized
-    /// [`crate::federation::backfill::BackfillReport`] string with
-    /// `{ rows_scanned, events_emitted, already_present }`.
-    ///
-    /// Idempotent: re-running checks the V021 projection for each
-    /// `(grantee, granter, purpose, scope)` quad and skips emissions
-    /// whose projection rows already exist.
-    ///
-    /// Requires `local_key_id` / `local_key_path` on the Engine (the
-    /// re-emitted grants are signed against this identity, per FSD
-    /// §6.2's "signed by the recovered `trusted_by` key" rule). Raises
-    /// `ValueError` if no signer is configured.
-    #[cfg(feature = "cirisaudit")]
-    fn backfill_v020_trust_rows(&self, py: Python<'_>, tenant_id: &str) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let runtime = self.runtime.clone();
-            let tenant_id = tenant_id.to_owned();
-            let signer = self.local_signer.clone().ok_or_else(|| {
-                PyValueError::new_err(
-                    "no local signing key configured (pass local_key_id + local_key_path \
-                     to the Engine constructor)",
-                )
-            })?;
-            py.detach(move || match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(pg) => {
-                    let backend = pg.clone();
-                    runtime.block_on(async move {
-                        let report = crate::federation::backfill::backfill_v020_trust_rows(
-                            &*backend, &signer, &tenant_id,
-                        )
-                        .await
-                        .map_err(backfill_err_to_py)?;
-                        backfill_report_to_json(&report)
-                    })
-                }
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(_) => {
-                    let audit = self
-                        .sqlite_audit
-                        .as_ref()
-                        .expect("v1.5.0 Phase H: sqlite_audit must be Some when backend is Sqlite")
-                        .clone();
-                    runtime.block_on(async move {
-                        let report = crate::federation::backfill::backfill_v020_trust_rows(
-                            &*audit, &signer, &tenant_id,
-                        )
-                        .await
-                        .map_err(backfill_err_to_py)?;
-                        backfill_report_to_json(&report)
-                    })
-                }
             })
         })
     }
@@ -29191,7 +21008,7 @@ impl PyEngine {
     // The working index over owner-serialized ledgers: L1 registration
     // (one ledger per (identity, unit, standard_version) triple — the id
     // is DERIVED, never caller-chosen), L4 head bookkeeping (forward-only;
-    // a differing hash at the stored seq refuses as fork-shaped), L5
+    // a differing hash at the stored seq is contested, v62 X4), L5
     // checkpoints (immutable — a witnessed fact pins, never flips), L2/L6
     // entry-range pointers, L8 fork-evidence records (detection records,
     // adjudication punishes — a fork NEVER fires slashing from here).
@@ -29264,9 +21081,10 @@ impl PyEngine {
     }
 
     /// CC 3.3.10.1 L4 — move the stored head forward. Returns the outcome
-    /// (`"advanced"` / `"unchanged"` / `"stale"`); a DIFFERENT hash at the
-    /// stored seq raises `Conflict` (the fork shape — assemble evidence
-    /// with `ledger_detect_double_head` and record it, per L8).
+    /// (`"advanced"` / `"unchanged"` / `"stale"` / `"contested"`); a DIFFERENT
+    /// hash at the stored seq is `"contested"` (v62.0.0, CC 2.7 rc21 X4: both
+    /// heads kept as fork evidence, neither concludes, the stored head is
+    /// cleared, and every later advance answers `"contested"`).
     #[cfg(feature = "ledgers")]
     #[pyo3(signature = (ledger_id, seq, head_hash, witness_anchor_ref=None, source_envelope_ref=None))]
     fn ledger_advance_head(
@@ -29746,7 +21564,10 @@ impl PyEngine {
     }
 
     /// CC 3.3.10.1 L8, first shape — two owner-signed heads (JSON
-    /// `SignedHead` each) at one sequence number with different hashes.
+    /// `SignedHead` each: `{ledger_id, seq, head_hash, signature_key_id,
+    /// signature_composite_base64}`, ONE composite signature; v62 removes
+    /// the separate classical/pqc pair) at one sequence number with
+    /// different hashes. A head in the earlier pair shape fails to decode.
     /// Returns the JSON `ForkEvidence` in canonical order (transferable
     /// evidence must not depend on arrival order), or `None` when the
     /// heads do not constitute a fork.
@@ -31042,68 +22863,6 @@ impl PyEngine {
         })
     }
 
-    /// v25.1.0 (CIRISPersist#582) — Run one **vocabulary tightening**: retire
-    /// every federation-tier attestation carrying a non-conformant wire value
-    /// at a named envelope field, by emitting a tightened replacement plus a
-    /// `supersedes` composer naming the original. The old rows stay — signed,
-    /// superseded, auditable. Nothing is rewritten in place.
-    ///
-    /// `target_json` decodes to a `VocabularyTightening`:
-    ///
-    /// ```json
-    /// {
-    ///   "tightening_id": "cc-5.1-key-grant-algorithm-v2-snake-case",
-    ///   "citation": "CC 5.1 (class rule CC 3.3.2) / CIRISVerify#234",
-    ///   "family": {"kind": "prefix", "value": "key_grant:"},
-    ///   "field_path": "payload.wrap_algorithm",
-    ///   "non_conformant": "x25519-mlkem768-aes256-gcm-hkdf-sha256",
-    ///   "conformant": "x25519_mlkem768_aes256_gcm_hkdf_sha256"
-    /// }
-    /// ```
-    ///
-    /// `family.kind` is `"exact"` / `"prefix"` (with `value`) or `"any"`
-    /// (no `value`). Comparison against `non_conformant` is **exact** and is
-    /// never separator-normalized — folding `-` → `_` would make two distinct
-    /// wire identifiers compare equal and defeat CC 5.1's single-identifier
-    /// rule outright.
-    ///
-    /// `dry_run=True` examines and classifies but writes nothing. Returns a
-    /// JSON-encoded `VocabularyTighteningReport` — always, including for a run
-    /// that changed nothing, so a no-op is distinguishable from a run that
-    /// never happened. Requires the engine's composed hybrid signer (the
-    /// replacement rows are freshly signed).
-    #[pyo3(signature = (target_json, dry_run=false))]
-    fn maintenance_tighten_vocabulary(
-        &self,
-        py: Python<'_>,
-        target_json: &str,
-        dry_run: bool,
-    ) -> PyResult<String> {
-        self.ensure_usable()?;
-        catch_panic(|| {
-            let target: crate::maintenance::VocabularyTightening =
-                serde_json::from_str(target_json).map_err(|e| {
-                    PyValueError::new_err(format!("VocabularyTightening JSON decode: {e}"))
-                })?;
-            let runtime = self.runtime.clone();
-            let backend = self.engine_dispatch();
-            let signer = self.signer.clone();
-            let local_signer = self.local_signer.clone();
-            py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
-                runtime.block_on(async move {
-                    let report = engine
-                        .tighten_vocabulary(&target, dry_run)
-                        .await
-                        .map_err(|e| translate_error_kind(e.kind(), e.to_string()))?;
-                    serde_json::to_string(&report).map_err(|e| {
-                        PyRuntimeError::new_err(format!("VocabularyTighteningReport encode: {e}"))
-                    })
-                })
-            })
-        })
-    }
-
     /// v1.2.0 (CIRISPersist#48) — Run the maintenance umbrella:
     /// vacuum → archive_expired(SubstrateDefault). Returns a
     /// JSON-encoded `MaintenanceReport`. Prune is intentionally not
@@ -31450,49 +23209,6 @@ impl PyEngine {
             crate::ffi::capsule_names::FEDERATION_DIRECTORY,
         )
         .map_err(|e| PyErr::new::<LensQueryError, _>(format!("federation_directory_capsule: {e}")))
-    }
-
-    /// v11.6.0 (CIRISPersist#320) — the ABI-stable replacement for
-    /// [`Self::federation_directory_capsule_py`]. Returns a `PyCapsule`
-    /// wrapping a
-    /// [`Directory`](crate::ffi::directory_capsule::Directory) — a C-ABI
-    /// vtable + opaque data — instead of a raw `Arc<dyn
-    /// FederationDirectory>`.
-    ///
-    /// The consumer never calls a trait method through its own vtable.
-    /// Instead it serializes a
-    /// [`DirectoryOp`](crate::ffi::directory_capsule::DirectoryOp), calls
-    /// `vtable.build_op(...)` (which runs inside persist's `.so`, so the
-    /// concrete method dispatch uses persist's own matching vtable),
-    /// spawns the returned future via the `executor_capsule`, and receives
-    /// the serialized
-    /// [`DirectoryOpResult`](crate::ffi::directory_capsule::DirectoryOpResult)
-    /// through a callback. This closes the cross-cdylib vtable-skew class
-    /// (#320), the same structural fix `executor_capsule` (#157) applied
-    /// to task spawning.
-    ///
-    /// Consumers MUST check `vtable.abi_version ==
-    /// DIRECTORY_ABI_VERSION` at receive time.
-    ///
-    /// Name tag: `ciris_persist::directory_ops_v1`.
-    #[pyo3(name = "directory_ops_capsule")]
-    fn directory_ops_capsule_py<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> PyResult<Bound<'py, pyo3::types::PyCapsule>> {
-        // #320: build ONCE and cache on the engine so the capsule (and the
-        // boxed Arc its `data` points at) outlives any consumer that extracts
-        // the raw pointer — the transport-bring-up UAF fix.
-        cached_capsule(&self.directory_ops_capsule_cache, py, || {
-            let arc: Arc<dyn crate::federation::FederationDirectory> = match &self.backend {
-                #[cfg(feature = "postgres")]
-                BackendDispatch::Postgres(b) => b.clone(),
-                #[cfg(feature = "sqlite")]
-                BackendDispatch::Sqlite(b) => b.clone(),
-            };
-            crate::ffi::directory_capsule::build_capsule_with_destructor(py, arc)
-                .map_err(|e| PyErr::new::<LensQueryError, _>(format!("directory_ops_capsule: {e}")))
-        })
     }
 
     /// v2.7.0 (CIRISPersist#109) — cross-module accessor for the
@@ -32128,10 +23844,12 @@ impl PyEngine {
 
     // ── skill_import (consumer-side manifest verification) ──
 
-    /// v3.8.0 — verify a `SkillImportManifest` against a trusted
-    /// steward Ed25519 + ML-DSA-65 pubkey pair. Returns JSON
-    /// `{"valid": true, "source": ..., ...}` on success; raises with
-    /// the structured reason on signature / canonicalization failure.
+    /// v3.8.0 — verify a `SkillImportManifest`; v62.0.0 (BH-fix2) — it
+    /// REFUSES every manifest, by name (`RuntimeError`, `skill_import verify
+    /// failed: skill_import: earlier_form_object: …`): the manifest is the
+    /// earlier bound-pair form, and edition 2 carries a skill import as a
+    /// `provenance:skill_import:{source}` row (one composite statement through
+    /// the statement door). Kept so the caller gets a named error.
     fn verify_skill_import_manifest_b64(
         &self,
         manifest_bytes_b64: &str,
@@ -32364,56 +24082,19 @@ fn audit_err_to_py(e: crate::audit::Error) -> PyErr {
     let kind = e.kind();
     tracing::warn!(error = %e, kind = kind, "audit error");
     match e {
+        // v62.0.0 (F0-cp8) — a signature refusal carries its token after the
+        // kind (`audit_signature: verify_component_signature: …`): a lone
+        // Ed25519 entry is refused by name at the boundary too.
+        crate::audit::Error::Signature(_) => PyValueError::new_err(format!("{kind}: {e}")),
         crate::audit::Error::InvalidArgument(_)
         | crate::audit::Error::ChainIntegrity(_)
-        | crate::audit::Error::Signature(_)
         | crate::audit::Error::Conflict(_)
         | crate::audit::Error::NotFound(_) => PyValueError::new_err(kind),
         crate::audit::Error::PoolExhausted { .. } => PoolExhausted::new_err(e.to_string()),
         crate::audit::Error::Backend(_)
         | crate::audit::Error::NotImplemented(_)
         | crate::audit::Error::Internal(_)
-        | crate::audit::Error::Merkle(_)
-        | crate::audit::Error::TrustGrant(_) => PyRuntimeError::new_err(kind),
-    }
-}
-
-/// v1.5.0 Phase H — Bridge [`crate::federation::emit::EmitError`] →
-/// `PyErr` at the FFI boundary. Audit-side failures route via
-/// [`audit_err_to_py`] (preserves the stable kind tokens); caller-
-/// fault validation → `PyValueError` (4xx); signer / post-emit
-/// missing-artifact errors → `PyRuntimeError` (5xx; config-fault).
-#[cfg(feature = "cirisaudit")]
-fn emit_err_to_py(e: crate::federation::emit::EmitError) -> PyErr {
-    use crate::federation::emit::EmitError;
-    tracing::warn!(error = %e, "federation emit error");
-    match e {
-        EmitError::Audit(inner) => audit_err_to_py(inner),
-        EmitError::InvalidArgument(_) => PyValueError::new_err(format!("{e}")),
-        EmitError::Signing(_) => PyRuntimeError::new_err(format!("{e}")),
-        EmitError::PostEmitSthMissing { .. } | EmitError::PostEmitProjectionMissing { .. } => {
-            PyRuntimeError::new_err(format!("{e}"))
-        }
-    }
-}
-
-/// v1.5.0 Phase H — Bridge [`crate::federation::read::ReadError`] →
-/// `PyErr`. Audit-side failures route through [`audit_err_to_py`];
-/// missing artifacts → `PyKeyError` (Python convention for "key not
-/// found" lookups, distinct from 4xx caller-fault validation
-/// failures).
-///
-/// Distinct from the lens-reads [`read_err_to_py`] (bridges
-/// `crate::read::Error`); kept under its own name to avoid the
-/// import-path collision.
-#[cfg(feature = "cirisaudit")]
-fn federation_read_err_to_py(e: crate::federation::read::ReadError) -> PyErr {
-    use crate::federation::read::ReadError;
-    use pyo3::exceptions::PyKeyError;
-    tracing::warn!(error = %e, "federation read error");
-    match e {
-        ReadError::Audit(inner) => audit_err_to_py(inner),
-        ReadError::NotFound(_) => PyKeyError::new_err(format!("{e}")),
+        | crate::audit::Error::Merkle(_) => PyRuntimeError::new_err(kind),
     }
 }
 
@@ -32454,6 +24135,10 @@ fn fountain_store_err_to_py(e: crate::store::Error) -> PyErr {
         | Error::Backend(_)
         | Error::Migration { .. }
         | Error::MigrationLockTimeout { .. } => PyRuntimeError::new_err(format!("{e}")),
+        // v62.0.0 (slice E2b) — the open refused to delete an earlier store
+        // (a live legal hold, or a store persist did not create): an operator
+        // action, never a retry. The token leads the message.
+        Error::EarlierStore(ref r) => PyRuntimeError::new_err(format!("{}: {e}", r.kind())),
         Error::PoolExhausted { .. } => PoolExhausted::new_err(format!("{e}")),
         // v57.0.0 (CIRISPersist#988 item 2) — the erasure doors' typed
         // attester refusal (no fountain door raises it).
@@ -32465,60 +24150,6 @@ fn fountain_store_err_to_py(e: crate::store::Error) -> PyErr {
 
 use crate::fountain::descend_aggregated_sources_on_backend as descend_sources;
 use crate::fountain::evict_aggregated_tier_on_backend as evict_agg_tier;
-
-/// v1.5.0 Phase I — Bridge [`crate::federation::backfill::BackfillError`]
-/// → `PyErr` at the FFI boundary. Emit-side failures route through
-/// [`emit_err_to_py`]; audit-side failures through [`audit_err_to_py`];
-/// caller-fault validation → `PyValueError`.
-#[cfg(feature = "cirisaudit")]
-fn backfill_err_to_py(e: crate::federation::backfill::BackfillError) -> PyErr {
-    use crate::federation::backfill::BackfillError;
-    tracing::warn!(error = %e, "federation backfill error");
-    match e {
-        BackfillError::Emit(inner) => emit_err_to_py(inner),
-        BackfillError::Audit(inner) => audit_err_to_py(inner),
-        BackfillError::InvalidArgument(_) => PyValueError::new_err(format!("{e}")),
-    }
-}
-
-/// v1.5.0 Phase I — Encode a
-/// [`crate::federation::backfill::BackfillReport`] as a JSON string
-/// for the PyO3 caller. Wraps the encode failure in `PyRuntimeError`
-/// (5xx) — JSON encoding of three `u64`s shouldn't fail, but the
-/// surface follows the same shape as the other Phase H encoders.
-#[cfg(feature = "cirisaudit")]
-fn backfill_report_to_json(
-    report: &crate::federation::backfill::BackfillReport,
-) -> PyResult<String> {
-    let v = serde_json::json!({
-        "rows_scanned": report.rows_scanned,
-        "events_emitted": report.events_emitted,
-        "already_present": report.already_present,
-    });
-    serde_json::to_string(&v)
-        .map_err(|e| PyRuntimeError::new_err(format!("BackfillReport encode: {e}")))
-}
-
-/// v1.5.0 Phase H — Wire-shape adapter for
-/// [`crate::federation::read::TrustGrantInclusionProof`]. The
-/// substrate struct doesn't derive `Serialize` (its
-/// `leaf_canonical_bytes: Vec<u8>` would default to a JSON array of
-/// bytes, which isn't what verifiers want — they expect a base64
-/// string matching the rest of the federation wire codec). This
-/// helper builds the `serde_json::Value` payload Phase H ships
-/// through the PyO3 surface.
-#[cfg(feature = "cirisaudit")]
-fn trust_grant_inclusion_proof_to_wire(
-    bundle: &crate::federation::read::TrustGrantInclusionProof,
-) -> serde_json::Value {
-    use base64::engine::general_purpose::STANDARD as B64;
-    use base64::Engine as _;
-    serde_json::json!({
-        "sth": bundle.sth,
-        "merkle_proof": bundle.merkle_proof,
-        "leaf_canonical_bytes": B64.encode(&bundle.leaf_canonical_bytes),
-    })
-}
 
 /// v0.8.0 — Bridge `graph::Error` → `PyErr` at the FFI boundary.
 /// InvalidArgument / NotAuthorized / Conflict / NotFound → ValueError
@@ -32622,6 +24253,7 @@ fn local_signer_err_to_py(e: crate::signing::LocalSignerError) -> PyErr {
         }
         // v19.2.0 (#493) — deployment-shape property, not caller-fixable.
         LocalSignerError::SelfEncRequiresSoftwareSeed => PyRuntimeError::new_err(format!("{e}")),
+        LocalSignerError::CompositeUnavailable => PyRuntimeError::new_err(format!("{e}")),
     }
 }
 
@@ -32633,31 +24265,29 @@ fn storage_contention_err_to_py(
     PyErr::new::<LensQueryError, _>(format!("{e} (kind={})", e.kind()))
 }
 
-/// #356 — bound-hybrid sign a §Q CC 6.1.3 preimage with the engine's local
-/// signer: Ed25519 over `preimage`, ML-DSA-65 over `preimage ‖ ed25519_sig`.
-/// Returns `(ed25519_sig, ml_dsa_65_sig)`. Raises if no local signer / PQC key.
-fn bound_hybrid_sign_qshape(
+/// v62.0.0 — the TypeError a pre-62 `put_wholeness_witness_json` call shape
+/// gets (two signature halves as positional arguments).
+const PUT_WHOLENESS_WITNESS_LEGACY_SHAPE: &str = concat!(
+    "put_wholeness_witness_json(witness_json, signature, *, ed25519_pubkey_b64, ",
+    "mldsa65_pubkey_b64, leaves_b64_json=None): since ciris-persist 62.0.0 the ",
+    "signature is ONE argument, the base64 CC 2.6.1.7 composite (an earlier-form ",
+    "bound-hybrid pair is refused: sig19_earlier_form), and the pubkeys are ",
+    "keywords; the pre-62 positional shape (sig_ed25519_b64, sig_mldsa65_b64, ",
+    "ed25519_pubkey_b64, mldsa65_pubkey_b64) is gone"
+);
+
+/// #356 — the engine's local signer for a §Q build, or the configuration
+/// refusal. v62.0.0: the signature itself is `storage_contention::sign_*_wire`
+/// (form by ceremony state).
+fn require_qshape_signer(
     local_signer: Option<&std::sync::Arc<crate::signing::LocalSigner>>,
-    runtime: &tokio::runtime::Runtime,
-    py: Python<'_>,
-    preimage: &[u8],
-) -> PyResult<(Vec<u8>, Vec<u8>)> {
-    let signer = local_signer.ok_or_else(|| {
+) -> PyResult<std::sync::Arc<crate::signing::LocalSigner>> {
+    local_signer.cloned().ok_or_else(|| {
         PyValueError::new_err(
             "no local signing key configured (pass local_key_id + local_key_path \
              to the Engine constructor)",
         )
-    })?;
-    let ed_sig = signer
-        .sign_ed25519(preimage)
-        .map_err(local_signer_err_to_py)?;
-    let mut bound = preimage.to_vec();
-    bound.extend_from_slice(&ed_sig);
-    let signer_c = signer.clone();
-    let pqc_sig = py
-        .detach(|| runtime.block_on(async move { signer_c.sign_ml_dsa_65(&bound).await }))
-        .map_err(local_signer_err_to_py)?;
-    Ok((ed_sig.to_vec(), pqc_sig))
+    })
 }
 
 /// v0.4.0 — outbound::Error → PyErr at the FFI boundary. Same
@@ -32744,45 +24374,6 @@ fn outbound_rows_to_pylist<'py>(
     Ok(list)
 }
 
-/// v0.4.1 — Parse the policy string into a `HybridPolicy`. Shared by
-/// `Engine.verify_hybrid` and `Engine.verify_hybrid_via_directory` (and so by
-/// the three `verify_signed_*` methods that route through the latter) so the
-/// rule is declared in one place.
-///
-/// v61.1.0 (CIRISPersist#1233, CC 5.3.2.4.3.1) — **`"strict"` is the only
-/// policy.** Every other value — `"ed25519_fallback"`, `"soft_freshness"`, an
-/// unknown string, the empty string — is refused with
-/// [`VERIFY_POLICY_VIOLATION`](crate::verify::hybrid::VERIFY_POLICY_VIOLATION)
-/// as a `ValueError`, and the callers run this BEFORE any decode, directory
-/// lookup or crypto. `soft_freshness_window_seconds` is no longer read: the
-/// argument stays in the signature until v62 drops `policy` and both windows
-/// together.
-///
-/// The string is first DECODED to the [`HybridPolicy`](crate::verify::HybridPolicy)
-/// it names (an unknown name is a malformed policy, refused with the same
-/// token), and the decoded policy is then asked
-/// [`require_strict_policy`](crate::verify::hybrid::require_strict_policy) —
-/// the one hybrid-required check the Rust API and the capsule ask too.
-fn parse_hybrid_policy(
-    policy: &str,
-    soft_freshness_window_seconds: Option<f64>,
-) -> PyResult<crate::verify::HybridPolicy> {
-    use crate::verify::hybrid::{require_strict_policy, VERIFY_POLICY_VIOLATION};
-    use crate::verify::HybridPolicy;
-    let _ = soft_freshness_window_seconds; // v62 removes it with `policy`
-    let named = match policy {
-        "strict" => HybridPolicy::Strict,
-        "ed25519_fallback" => HybridPolicy::Ed25519Fallback,
-        // The window is never read: the policy is refused below.
-        "soft_freshness" => HybridPolicy::SoftFreshness {
-            window: std::time::Duration::ZERO,
-        },
-        _ => return Err(PyValueError::new_err(VERIFY_POLICY_VIOLATION)),
-    };
-    require_strict_policy(&named).map_err(|e| PyValueError::new_err(e.kind()))?;
-    Ok(named)
-}
-
 /// v1.3.0 (CIRISPersist#46 + #47) — Wire shape for the `TrustFilter`
 /// JSON dict that `federation_list_trusted_keys` accepts from Python.
 /// All fields optional; `include_expired` defaults to false via
@@ -32819,42 +24410,6 @@ struct GoalsFilterWire {
 
 /// v60.0.0 — a goal door's row id, from the JSON string the engine call
 /// returns.
-fn goal_row_id(json: String) -> PyResult<String> {
-    serde_json::from_str(&json)
-        .map_err(|e| PyRuntimeError::new_err(format!("goal row id decode: {e}")))
-}
-
-/// v0.4.0 — Canonicalize a federation envelope value (registration_
-/// envelope / attestation_envelope / revocation_envelope) **through the
-/// produce gate** ([`crate::verify::canonical::ceg_produce_canonicalize`]).
-/// Used by the `verify_signed_*` methods to produce the bytes the scrub
-/// signature was computed over.
-///
-/// # v37.0.0 (CIRISPersist#735) — routed through the gate
-///
-/// From v4.15.0 (the JCS produce flip) to v36.x this hand-built
-/// [`crate::verify::PythonJsonDumpsCanonicalizer`], while every Rust twin
-/// of these three verifies rebuilds the same preimage with
-/// `ceg_produce_canonicalize` — `register::verify_key_registration`
-/// (`src/federation/register.rs`), the accord-family quorum in
-/// `src/federation/admission.rs`, and `operational.rs`'s scrub verifies.
-/// On ASCII-only input the two rules agree byte-for-byte, which is why it
-/// survived; on any envelope carrying a non-ASCII character (`family_name`,
-/// `reason` and `policy_blob` all reach these bytes) or a non-ES float token
-/// the FFI verify said VERIFIED about bytes no admission gate would ever
-/// rebuild — a false green in front of a door that refuses.
-///
-/// Note the deliberate ABSENCE of a signature strip: these three envelopes
-/// carry their signature in ROW COLUMNS (`scrub_signature_classical` /
-/// `scrub_signature_pqc`), not inside the envelope, so the Rust twins
-/// canonicalize the envelope whole. This is
-/// [`crate::verify::canonicalize_envelope_for_signing`] WITHOUT the strip,
-/// not a different rule.
-fn canonicalize_envelope_value(envelope: &serde_json::Value) -> PyResult<Vec<u8>> {
-    crate::verify::canonical::ceg_produce_canonicalize(envelope)
-        .map_err(|e| PyRuntimeError::new_err(format!("canonicalize_envelope_value: {e}")))
-}
-
 /// v0.3.5 — TraceLevel → wire-format string. Same shape as the
 /// trace_level_str helper in `src/store/postgres.rs` but free-standing
 /// for use from this FFI module without re-exposing storage internals.
@@ -32871,7 +24426,7 @@ fn trace_level_str(t: crate::schema::TraceLevel) -> &'static str {
 /// v61.1.0 (CIRISPersist#1239) — one mapping for the two surfaces that run
 /// ingest's code: `Engine.receive_and_persist` and `Engine.verify_trace`, the
 /// dry-run, which runs ingest's verify step
-/// ([`crate::ingest::verify_trace_for_admission`]). So the same cause raises
+/// ([`crate::ingest::refuse_earlier_form_trace`]). So the same cause raises
 /// the same exception type with the same token from both.
 ///
 /// Verbose `Display` (which may include attacker-supplied content) goes to
@@ -32964,56 +24519,6 @@ fn derived_err_to_py(e: crate::derived::Error) -> PyErr {
     }
 }
 
-/// v0.4.3 (CIRISPersist#18) — Encode raw bytes to base64 STANDARD
-/// for the verify_hybrid_via_directory call (which takes &str).
-fn base64_encode(bytes: &[u8]) -> String {
-    use base64::engine::general_purpose::STANDARD as B64;
-    use base64::Engine as _;
-    B64.encode(bytes)
-}
-
-/// v21.0.0 (CIRISPersist#502 E4) — extract the additive `authority_key_id` /
-/// `scrub_signature_classical` / `scrub_signature_pqc` fields from a flat
-/// payload JSON `Value` (the SAME value also decoded into the bare
-/// `Family`/`Community`/etc. record — those types tolerate the extra fields,
-/// serde ignores unknown keys by default). Absent fields default to
-/// empty/`None`: an old/unsigned caller's payload decodes fine and is then
-/// rejected FAIL-CLOSED at `put_family`/`put_community` (empty
-/// authority_key_id never resolves; empty/absent signature never verifies) —
-/// never silently admitted.
-fn extract_authority_fields(value: &serde_json::Value) -> (String, String, Option<String>) {
-    let authority_key_id = value
-        .get("authority_key_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_owned();
-    let scrub_signature_classical = value
-        .get("scrub_signature_classical")
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_owned();
-    let scrub_signature_pqc = value
-        .get("scrub_signature_pqc")
-        .and_then(|v| v.as_str())
-        .map(str::to_owned);
-    (
-        authority_key_id,
-        scrub_signature_classical,
-        scrub_signature_pqc,
-    )
-}
-
-/// #249 Cut G1 / CC 4.4.3.2.8 #308 — parse a cohort wire token
-/// (`"self"`/`"family"`/`"community"`/`"affiliations"`) for the uniform cohort
-/// FFI. `ValueError` for a non-rostered scope.
-fn cohort_from_token(cohort: &str) -> PyResult<crate::federation::cohort::Cohort> {
-    crate::federation::cohort::Cohort::from_token(cohort).map_err(|bad| {
-        PyValueError::new_err(format!(
-            "unknown cohort {bad:?} (expected one of: self | family | community | affiliations)"
-        ))
-    })
-}
-
 /// v16 (CIRISPersist#431) — decode a JSON array of base64 strings into
 /// raw leaf byte-vectors (the §19.1 Merkle leaf input shape shared by
 /// `wholeness_witness_root_hex` and `put_wholeness_witness_json`).
@@ -33047,45 +24552,6 @@ fn parse_rfc3339_arg(param: &str, value: Option<&str>) -> PyResult<chrono::DateT
     }
 }
 
-/// CIRISServer#356 — resolve the reverse-quorum fold for an action named by
-/// `attestation_id`.
-///
-/// The FFI takes an id because Python has no `Attestation`; the id is looked
-/// up through the directory's own read so the fold is computed over a row this
-/// node actually holds. An id we do not hold is a `ValueError` rather than a
-/// fold about nothing — an empty fold would be indistinguishable from a real
-/// `not_governed` verdict, which is the class of answer this whole surface
-/// exists to stop producing.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-async fn reverse_quorum_by_action_id(
-    directory: &dyn crate::federation::FederationDirectory,
-    cohort: crate::federation::cohort::Cohort,
-    cohort_key_id: &str,
-    action_attestation_id: &str,
-    now: chrono::DateTime<chrono::Utc>,
-) -> PyResult<crate::federation::reverse_quorum::ReverseQuorumFold> {
-    let action = directory
-        .get_attestation(action_attestation_id)
-        .await
-        .map_err(federation_err_to_py)?
-        .ok_or_else(|| {
-            PyValueError::new_err(format!(
-                "resolve_reverse_quorum: this node holds no attestation \
-                 {action_attestation_id:?} — cannot fold a brake over an action it \
-                 has never seen"
-            ))
-        })?;
-    crate::federation::reverse_quorum::resolve_reverse_quorum(
-        directory,
-        cohort,
-        cohort_key_id,
-        &action,
-        now,
-    )
-    .await
-    .map_err(federation_err_to_py)
-}
-
 /// The Python-visible message for a quota refusal (CIRISPersist#571, closing
 /// the half CIRISServer#356 named).
 ///
@@ -33113,7 +24579,9 @@ fn seal_did_not_open_message(kind: &str, sha256_hex: &str) -> String {
 
 /// v47.0.0 (CIRISPersist#797) — `"<kind>: <reason-kind>"` for an AV-45
 /// refusal, so a host can tell `scope_membership_unresolved` (retryable) from
-/// `scope_no_community_membership` (terminal). The leading `kind` token is
+/// `scope_no_community_membership` (the roster held here does not name the
+/// writer; re-check when the roster changes; v62.0.0 #1274: only a revoked
+/// member is final). The leading `kind` token is
 /// unchanged, so a `startswith` check keeps working.
 fn write_scope_refused_message(kind: &str, reason: &crate::scope::ScopeRefusalReason) -> String {
     format!("{kind}: {}", reason.kind())
@@ -33272,8 +24740,8 @@ impl PyEngine {
             let signer = self.signer.clone();
             let local_signer = self.local_signer.clone();
             let runtime = self.runtime.clone();
+            let engine = shared_view(backend, signer, local_signer)?;
             py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
                 runtime.block_on(async move {
                     let out = call(engine).await.map_err(cirisnode_row_err_to_py)?;
                     let v = serde_json::to_value(&out)
@@ -33315,8 +24783,8 @@ impl PyEngine {
             let signer = self.signer.clone();
             let local_signer = self.local_signer.clone();
             let runtime = self.runtime.clone();
+            let engine = shared_view(backend, signer, local_signer)?;
             py.detach(move || {
-                let engine = crate::Engine::from_shared_with_local(backend, signer, local_signer);
                 runtime.block_on(async move {
                     let out = call(engine).await.map_err(federation_err_to_py)?;
                     serde_json::to_string(&out)
@@ -33352,22 +24820,6 @@ where
         .map_err(|e| PyRuntimeError::new_err(format!("AttestationListPage encode: {e}")))
 }
 
-/// v58.0.0 (CIRISPersist#1094 item 2) — the rows a DSAR door refused, as a
-/// list of `{"record_id", "reason"}` dicts (Art. 17(3) refused-with-reason).
-fn erasure_refusals_to_py<'py>(
-    py: Python<'py>,
-    refused: &[crate::federation::subject_erasure::ErasureRefusal],
-) -> PyResult<Bound<'py, pyo3::types::PyList>> {
-    let list = pyo3::types::PyList::empty(py);
-    for r in refused {
-        let d = PyDict::new(py);
-        d.set_item("record_id", &r.record_id)?;
-        d.set_item("reason", &r.reason)?;
-        list.append(d)?;
-    }
-    Ok(list)
-}
-
 /// v57.0.0 (CIRISPersist#988 item 2) — an erasure door's store error: the
 /// typed `NodeIdentityRequired` when the node cannot attest the erasure's
 /// hard_case row (refused before anything was deleted), else the
@@ -33382,7 +24834,220 @@ fn erasure_err_to_py(e: crate::store::Error) -> PyErr {
     }
 }
 
+/// v62.0.0 (JSON-cut slice D) — a 32-byte id the caller passes as 64 hex
+/// (an offered row id, a pinned genesis object id). `what` names the
+/// argument in the `ValueError`.
+/// v62.0.0 (ceremony gap 4) — one genesis placement in
+/// `bundles_in_force_json`'s shape.
+fn genesis_placement_json(
+    t: &crate::federation::edition2::genesis::GenesisPlacement,
+) -> serde_json::Value {
+    serde_json::json!({
+        "object_id": hex::encode(t.object_id),
+        "version": t.version,
+        "prev": t.prev.as_ref().map(hex::encode),
+        "asserted_at": t.asserted_at,
+        "family_key_id": t.family_key_id,
+        "holders": t.holders.iter().map(|h| h.identity_ref.as_str()).collect::<Vec<_>>(),
+        "serve_nodes": t.seats.iter().map(|x| x.identity_ref.as_str()).collect::<Vec<_>>(),
+        "counted": t.counted,
+    })
+}
+
+/// v62.0.0 (ceremony gap 4) — the reader's anchor from Python: a dict, or
+/// its JSON text, of exactly one of `{"thumbprints": [hex, ...]}` and
+/// `{"object_id": hex}` (CC 5.3.4).
+fn genesis_anchor_of(
+    py: Python<'_>,
+    anchor: &Bound<'_, PyAny>,
+) -> PyResult<crate::federation::edition2::genesis::Anchor> {
+    use crate::federation::edition2::genesis::Anchor;
+    let text: String = match anchor.extract::<String>() {
+        Ok(s) => s,
+        Err(_) => PyModule::import(py, "json")?
+            .call_method1("dumps", (anchor,))?
+            .extract()?,
+    };
+    let v: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|e| PyValueError::new_err(format!("anchor: not JSON: {e}")))?;
+    let shape = || {
+        PyValueError::new_err(
+            "anchor is {\"thumbprints\": [hex, ...]} or {\"object_id\": hex}, exactly one",
+        )
+    };
+    let m = v.as_object().ok_or_else(shape)?;
+    if m.len() != 1 {
+        return Err(shape());
+    }
+    if let Some(t) = m.get("thumbprints") {
+        let list = t.as_array().ok_or_else(shape)?;
+        let kids = list
+            .iter()
+            .map(|x| {
+                let h = x.as_str().ok_or_else(shape)?;
+                parse_digest32_hex("anchor.thumbprints", h)
+            })
+            .collect::<PyResult<std::collections::BTreeSet<_>>>()?;
+        return Ok(Anchor::Thumbprints(kids));
+    }
+    if let Some(o) = m.get("object_id") {
+        let h = o.as_str().ok_or_else(shape)?;
+        return Ok(Anchor::ObjectId(parse_digest32_hex("anchor.object_id", h)?));
+    }
+    Err(shape())
+}
+
+fn parse_digest32_hex(what: &str, s: &str) -> PyResult<crate::federation::edition2::Digest32> {
+    let bytes = hex::decode(s)
+        .map_err(|e| PyValueError::new_err(format!("{what}: 64 hex characters expected: {e}")))?;
+    <crate::federation::edition2::Digest32>::try_from(bytes.as_slice()).map_err(|_| {
+        PyValueError::new_err(format!(
+            "{what}: 64 hex characters expected (32 bytes), got {} bytes",
+            bytes.len()
+        ))
+    })
+}
+
+/// v62.0.0 (JSON-cut slice D) — the opaque Python spelling of a
+/// [`StatementCursor`](crate::federation::edition2::store::StatementCursor):
+/// `"<admitted_us>:<statement_id hex>"`.
+fn format_statement_cursor(c: &crate::federation::edition2::store::StatementCursor) -> String {
+    format!("{}:{}", c.admitted_us, hex::encode(c.statement_id))
+}
+
+/// The inverse of [`format_statement_cursor`].
+fn parse_statement_cursor(
+    s: &str,
+) -> PyResult<crate::federation::edition2::store::StatementCursor> {
+    let (us, id) = s.split_once(':').ok_or_else(|| {
+        PyValueError::new_err("cursor: \"<admitted_us>:<statement_id hex>\" expected")
+    })?;
+    let admitted_us: i64 = us
+        .parse()
+        .map_err(|e| PyValueError::new_err(format!("cursor: admitted_us: {e}")))?;
+    Ok(crate::federation::edition2::store::StatementCursor {
+        admitted_us,
+        statement_id: parse_digest32_hex("cursor", id)?,
+    })
+}
+
+/// v62.0.0 (JSON-cut slice D) — a
+/// [`StatementOutcome`](crate::federation::edition2::ingest::StatementOutcome)
+/// as the JSON the Python doors return: `{"plane", "row_id", "new"}`;
+/// `plane` is `key_plane`, `voice`, `row` or `pending` (the voice is kept,
+/// no typed row yet: the group protocol is short).
+fn edition2_statement_outcome_json(
+    outcome: &crate::federation::edition2::ingest::StatementOutcome,
+) -> serde_json::Value {
+    use crate::federation::edition2::ingest::StatementOutcome;
+    let (plane, row_id, new) = match outcome {
+        StatementOutcome::KeyPlane { row_id, new } => ("key_plane", row_id, *new),
+        StatementOutcome::Voice { row_id, new } => ("voice", row_id, *new),
+        StatementOutcome::Row { row_id, new } => ("row", row_id, *new),
+        StatementOutcome::Pending { row_id, new } => ("pending", row_id, *new),
+    };
+    serde_json::json!({ "plane": plane, "row_id": row_id.hex(), "new": new })
+}
+
+/// v62.0.0 (JSON-cut slice D) — a
+/// [`ReplicatedStatementOutcome`](crate::federation::edition2::ingest::ReplicatedStatementOutcome)
+/// as JSON: `outcome` (`admitted` / `unchanged` / `refused`),
+/// `advances_cursor`, and the placement or the refusal reason.
+/// v62.0.0 (RL-fix2) — a dial hint record as the Python host reads it (hex
+/// bytes).
+fn dial_hints_json(h: &crate::federation::edition2::contact::DialHints) -> serde_json::Value {
+    use crate::federation::edition2::contact::ContactKind;
+    serde_json::json!({
+        "node": h.node,
+        "transport_identity_hex": hex::encode(&h.transport_identity),
+        "hints": h.hints.iter().map(|x| serde_json::json!({
+            "tag": x.tag,
+            "body_hex": hex::encode(&x.body),
+        })).collect::<Vec<_>>(),
+        "identity": h.identity,
+        "kind": h.kind.map(|k| match k {
+            ContactKind::User => "user",
+            ContactKind::Node => "node",
+        }),
+        "recorded_at_ms": h.recorded_at_ms,
+    })
+}
+
+fn replicated_statement_outcome_json(
+    outcome: &crate::federation::edition2::ingest::ReplicatedStatementOutcome,
+) -> serde_json::Value {
+    use crate::federation::edition2::ingest::ReplicatedStatementOutcome;
+    let advances = outcome.advances_cursor();
+    match outcome {
+        ReplicatedStatementOutcome::Admitted(o) | ReplicatedStatementOutcome::Unchanged(o) => {
+            let mut v = edition2_statement_outcome_json(o);
+            if let serde_json::Value::Object(m) = &mut v {
+                let tag = if matches!(outcome, ReplicatedStatementOutcome::Admitted(_)) {
+                    "admitted"
+                } else {
+                    "unchanged"
+                };
+                m.insert("outcome".to_owned(), serde_json::Value::from(tag));
+                m.insert(
+                    "advances_cursor".to_owned(),
+                    serde_json::Value::from(advances),
+                );
+            }
+            v
+        }
+        ReplicatedStatementOutcome::Refused { reason } => serde_json::json!({
+            "outcome": "refused",
+            "reason": reason.as_str(),
+            "advances_cursor": advances,
+        }),
+    }
+}
+
+/// v62.0.0 (CC 2.7) — a [`crate::federation::Error`] as the Python host sees
+/// it: the per-arm exception [`federation_err_typed_to_py`] maps, and for a
+/// WAIT ([`crate::federation::Error::is_wait`], the one classification every
+/// surface reads) that exception re-raised as [`Waiting`] with the same
+/// `args`, plus `kind` and `retryable = True` attributes. `Waiting` is a
+/// `ValueError` subclass and every wait arm maps to `ValueError`, so the type
+/// a host catches is unchanged (I3610 pins it per arm); should an arm of
+/// another type ever say wait, it keeps its type and gains only the two
+/// attributes.
 fn federation_err_to_py(e: crate::federation::Error) -> PyErr {
+    let wait = e.is_wait();
+    let kind = e.kind();
+    let err = federation_err_typed_to_py(e);
+    if wait {
+        as_waiting(err, kind)
+    } else {
+        err
+    }
+}
+
+/// [`federation_err_to_py`]'s wait arm: `err` (a `ValueError`) re-raised as
+/// [`Waiting`] with its own `args`, then `kind` and `retryable = True` set on
+/// the instance.
+fn as_waiting(err: PyErr, kind: &'static str) -> PyErr {
+    Python::attach(|py| {
+        let out = if err.is_instance_of::<PyValueError>(py) {
+            match err.value(py).getattr("args") {
+                Ok(args) => Waiting::new_err(args.unbind()),
+                Err(_) => Waiting::new_err(err.value(py).to_string()),
+            }
+        } else {
+            err
+        };
+        {
+            let v = out.value(py);
+            let _ = v.setattr("kind", kind);
+            let _ = v.setattr("retryable", true);
+        }
+        out
+    })
+}
+
+/// The per-arm exception of a [`crate::federation::Error`] (before the wait
+/// reading [`federation_err_to_py`] adds).
+fn federation_err_typed_to_py(e: crate::federation::Error) -> PyErr {
     let kind = e.kind();
     tracing::warn!(error = %e, kind = kind, "federation error");
     match e {
@@ -33451,8 +25116,17 @@ fn federation_err_to_py(e: crate::federation::Error) -> PyErr {
             PyValueError::new_err(format!("{kind}: {reason}"))
         }
         crate::federation::Error::AccordProposalNonceReused { .. } => PyValueError::new_err(kind),
+        // v62.0.0 (#1274) — a licensure row short of its authority's quorum
+        // waits (retryable); it was admitted (no error) before, so the new
+        // arm takes the licensure family's type.
+        crate::federation::Error::LicensureShortOfAuthorityQuorum { .. } => {
+            PyValueError::new_err(kind)
+        }
         // Conflict → ValueError too; lens-side maps to 409.
         crate::federation::Error::Conflict(_) => PyValueError::new_err(kind),
+        // v62.0.0 (#1274) — the typed key-record conflicts were `Conflict`
+        // until v62; they keep its Python type.
+        crate::federation::Error::KeyRecordConflict { .. } => PyValueError::new_err(kind),
         // v2.4.0 (CIRISPersist#102 Ask 3) — admission-gate rejections
         // are caller-fault malformed-content; ValueError (4xx).
         crate::federation::Error::AccordDimensionRequiresAccordHolder { .. }
@@ -33600,7 +25274,10 @@ fn federation_err_to_py(e: crate::federation::Error) -> PyErr {
         // v47.0.0 (CIRISPersist#797) — the REASON rides the message as
         // `"<kind>: <reason-kind>"` (the `rate_limited_message` shape), so a
         // host can tell `scope_membership_unresolved` (retryable: the roster
-        // has not arrived) from `scope_no_community_membership` (terminal).
+        // has not arrived) from `scope_no_community_membership` (the roster
+        // held here does not name the writer; re-check when the roster
+        // changes. v62.0.0, #1274: not terminal; a revoked member is the only
+        // final case).
         // Before this the host saw only `federation_write_scope_refused` and
         // the distinction stopped at the Rust boundary. Exception TYPE and the
         // leading `kind` token are unchanged: `except ValueError` and
@@ -33633,9 +25310,6 @@ fn federation_err_to_py(e: crate::federation::Error) -> PyErr {
         }
         // v49.0.0 (#908) — the same standing-not-signature refusal as #734;
         // `roster_authority_not_established` is the retryable rule.
-        crate::federation::Error::RosterAuthorityUnauthorized { rule, .. } => {
-            PyValueError::new_err(rule_refusal_message(kind, rule))
-        }
         // v52.0.0 (#955) — the member's consent is missing or does not hold;
         // the sibling standing refusal's type, `membership_*_unresolved` retryable.
         crate::federation::Error::MembershipAcceptanceRefused { rule, .. } => {
@@ -33658,10 +25332,6 @@ fn federation_err_to_py(e: crate::federation::Error) -> PyErr {
         // node-role key is caller-side authorization failure; ValueError
         // (4xx). "Infrastructure must not have agency."
         crate::federation::Error::NodeAgencyForbidden { .. } => PyValueError::new_err(kind),
-        // v54.0.0 (CIRISPersist#1031, CC 4.1.1) — a cycle-closing
-        // `delegates_to` joins the node-agency arm it sits beside on the
-        // put door: a caller-side delegation refusal, ValueError (4xx).
-        crate::federation::Error::DelegationCycle { .. } => PyValueError::new_err(kind),
         // v54.0.0 (CIRISPersist#1034, CC 4.4.3.2.8) — an affiliation addressed
         // as a community (or the reverse), and a malformed or invalid
         // affiliation record: caller-side refusals of a group write, the
@@ -33670,12 +25340,12 @@ fn federation_err_to_py(e: crate::federation::Error) -> PyErr {
         crate::federation::Error::AffiliationConfigInvalid { rule, .. } => {
             PyValueError::new_err(format!("{kind}: {rule}"))
         }
-        // v12.6.0 (CIRISConstitution#23, CC 1.13.3.3 / CC 3.2) — a rejected
-        // second-owner binding (single-owner gate) is a caller-side conflict,
-        // and an ambiguous-owner read is a fail-closed state rejection; both are
-        // ValueError (4xx / 409-shaped, like `Conflict`).
-        crate::federation::Error::NodeAlreadyOwned { .. }
-        | crate::federation::Error::AmbiguousNodeOwner { .. } => PyValueError::new_err(kind),
+        // v12.6.0 (CIRISConstitution#23, CC 1.13.3.3 / CC 3.2) — an
+        // ambiguous-owner read is a fail-closed state rejection: ValueError
+        // (4xx / 409-shaped, like `Conflict`). (v62.0.0: the single-owner
+        // gate's `NodeAlreadyOwned` is deleted; the kernel's owner seat reads
+        // two counted owners as unowned.)
+        crate::federation::Error::AmbiguousNodeOwner { .. } => PyValueError::new_err(kind),
         // v25.x (CIRISPersist#578, CIRISConstitution rc3 CC 3.2) — a refused
         // step of the ownerless-reclaim ceremony is caller-side authorization
         // failure; ValueError (4xx). The stable `kind()` token is the same for
@@ -33684,7 +25354,6 @@ fn federation_err_to_py(e: crate::federation::Error) -> PyErr {
         // step rides the message, since this boundary carries one token per
         // error and widening it per-step would fork the FFI vocabulary on a
         // path no Python caller drives today.
-        crate::federation::Error::OwnershipReclaimRefused { .. } => PyValueError::new_err(kind),
         // v13.0.0 (CIRISPersist#372, CC 3.4.7.1) — a rejected `canonical`
         // (founding-server) role that is not accord-conferred (self-claimed /
         // non-anchor-scrubbed) is a caller-side authorization failure;
@@ -33747,6 +25416,9 @@ fn federation_err_to_py(e: crate::federation::Error) -> PyErr {
         crate::federation::Error::LineageVersionDisagreesWithFold { .. }
         | crate::federation::Error::CommunityConsensusProtocolViolation { .. }
         | crate::federation::Error::NodeIdentityNotExclusive { .. }
+        // v62.0.0 (CC rc20 3.4.7.1) — the wider identity set rule: the same
+        // submitter-fault class as the node exclusion it extends.
+        | crate::federation::Error::IdentitySetMixesPersonAndMachine { .. }
         | crate::federation::Error::NodeIdentityImmutable { .. } => PyValueError::new_err(kind),
         // v11.5.0 (CIRISPersist#306, CC 3.2 / CC 1.15.6) — a refused
         // user-target steward-binding (target is a self-sovereign adult / its
@@ -33848,9 +25520,6 @@ fn federation_err_to_py(e: crate::federation::Error) -> PyErr {
         // append-only `as_str` tokens (`delegation_id_absent`,
         // `envelope_bound_absent`, …).
         crate::federation::Error::AdminActionUnattributed { reason } => {
-            PyValueError::new_err(format!("{kind}: {}", reason.as_str()))
-        }
-        crate::federation::Error::RevocationBoundInvalid { reason } => {
             PyValueError::new_err(format!("{kind}: {}", reason.as_str()))
         }
         // v31.0.0 (CIRISPersist#659) — a revocation whose typed columns are
@@ -33987,6 +25656,29 @@ fn federation_err_to_py(e: crate::federation::Error) -> PyErr {
         // refusal without parsing text.
         crate::federation::Error::HardCaseAttesterUnavailable { .. } => {
             NodeIdentityRequired::new_err(format!("{kind}: {e}"))
+        }
+        // v62.0.0 (CC 2.7) — a row this write names is not held yet: the WAIT
+        // `federation_err_to_py` raises as `Waiting`. Carved out of the sqlite
+        // FK arm, which raised `ValueError` (`federation_invalid_argument`),
+        // so it keeps that type; the plane rides the kind.
+        crate::federation::Error::LinkNotHeld { plane, .. } => {
+            PyValueError::new_err(format!("{kind}: {plane}"))
+        }
+        // v62.0.0 — an error relayed across the directory capsule (its kind
+        // and wait are the host's). A wait takes the wait arms' type
+        // (ValueError, raised as `Waiting`); anything else the type every
+        // capsule failure had before v62 (`Backend`: RuntimeError). The
+        // message leads with the kind.
+        crate::federation::Error::Relayed {
+            kind: k,
+            wait,
+            message,
+        } => {
+            if wait {
+                PyValueError::new_err(format!("{k}: {message}"))
+            } else {
+                PyRuntimeError::new_err(format!("{k}: {message}"))
+            }
         }
     }
 }
@@ -34211,16 +25903,6 @@ struct AddPeerRecordPayload {
     transport_identity: Option<String>,
 }
 
-/// v2.3 (CIRISPersist#103) — decoded `put_blob_json` payload (Rust-side
-/// representation). The PyO3 wrapper deserializes the wire shape into
-/// this struct and hands it to the backend's `put_blob`.
-struct PutBlobPayload {
-    sha256: [u8; 32],
-    body: crate::federation::BlobBody,
-    media_type: Option<String>,
-    attestation: crate::federation::PutBlobAttestation,
-}
-
 /// v2.3 (CIRISPersist#103) — Wire-shape representation for `put_blob_json`.
 /// Inline bytes ride as base64 standard-alphabet strings.
 #[derive(serde::Deserialize)]
@@ -34233,43 +25915,6 @@ enum PutBlobWireBody {
     External(crate::federation::ExternalRef),
 }
 
-#[derive(serde::Deserialize)]
-struct PutBlobAttestationWire {
-    attesting_key_id: String,
-    attestation_id: String,
-    /// v45.0.0 (#871) — REQUIRED: the byte length the signer bound into the
-    /// claim. The door refuses a claim whose size is not the length it stores.
-    size: u64,
-    original_content_hash_hex: String,
-    scrub_signature_classical: String,
-    #[serde(default)]
-    scrub_signature_pqc: Option<String>,
-    scrub_key_id: String,
-    scrub_timestamp: chrono::DateTime<chrono::Utc>,
-    /// v31.0.0 (CIRISPersist#652) — when the HOLDER CLAIM is asserted, which
-    /// is not the same fact as when the signature was made.
-    ///
-    /// `#[serde(default)]` and NOT required: a caller that omits it keeps the
-    /// pre-#652 behaviour of the two instants coinciding, which is correct for
-    /// the common "announce what I just stored" case and is what every
-    /// existing Python caller means. The field exists so a holder announcing
-    /// bytes it has held for a week can say so — that is a claim about the
-    /// week, not about the moment it reached for its key.
-    #[serde(default)]
-    asserted_at: Option<chrono::DateTime<chrono::Utc>>,
-}
-
-#[derive(serde::Deserialize)]
-struct PutBlobJsonWire {
-    sha256: String,
-    body: PutBlobWireBody,
-    #[serde(default)]
-    media_type: Option<String>,
-    attestation: PutBlobAttestationWire,
-}
-
-/// v2.3 (CIRISPersist#103) — Decode the `put_blob_json` payload into
-/// the trait-call argument shape.
 /// #846 — the provenance half of the adopt / would-hold wire.
 #[derive(serde::Deserialize)]
 struct ProvenanceWire {
@@ -34361,43 +26006,6 @@ struct AdoptSealedChunksItemWire {
     seq: u64,
     envelope_b64: String,
     plaintext_size: u64,
-}
-
-fn parse_put_blob_payload(json: &str) -> PyResult<PutBlobPayload> {
-    let wire: PutBlobJsonWire = serde_json::from_str(json)
-        .map_err(|e| PyValueError::new_err(format!("put_blob_json decode: {e}")))?;
-    let sha = parse_sha256_hex(&wire.sha256)?;
-    let body = match wire.body {
-        PutBlobWireBody::Inline(b64) => {
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            let bytes = B64.decode(&b64).map_err(|e| {
-                PyValueError::new_err(format!("put_blob_json inline base64 decode: {e}"))
-            })?;
-            crate::federation::BlobBody::Inline(bytes)
-        }
-        PutBlobWireBody::External(e) => crate::federation::BlobBody::External(e),
-    };
-    let attestation = crate::federation::PutBlobAttestation {
-        attesting_key_id: wire.attestation.attesting_key_id,
-        attestation_id: wire.attestation.attestation_id,
-        size: wire.attestation.size,
-        original_content_hash_hex: wire.attestation.original_content_hash_hex,
-        scrub_signature_classical: wire.attestation.scrub_signature_classical,
-        scrub_signature_pqc: wire.attestation.scrub_signature_pqc,
-        scrub_key_id: wire.attestation.scrub_key_id,
-        scrub_timestamp: wire.attestation.scrub_timestamp,
-        asserted_at: wire
-            .attestation
-            .asserted_at
-            .unwrap_or(wire.attestation.scrub_timestamp),
-    };
-    Ok(PutBlobPayload {
-        sha256: sha,
-        body,
-        media_type: wire.media_type,
-        attestation,
-    })
 }
 
 /// v3.9.2 (CIRISPersist#153 Ask 5) — wire shape for
@@ -34593,229 +26201,6 @@ fn encode_blob_body_json(body: &crate::federation::BlobBody) -> PyResult<String>
     };
     serde_json::to_string(&value)
         .map_err(|e| PyRuntimeError::new_err(format!("BlobBody JSON encode: {e}")))
-}
-
-/// v0.3.1 — Cold-path PQC sign helper for the auto-fire flow after
-/// federation writes (CIRISPersist#10). Computes the bound-signature
-/// input (canonical_envelope_bytes || classical_sig_bytes), invokes
-/// the local ML-DSA-65 signer, and returns base64-encoded
-/// (pubkey, signature) ready for `attach_*_pqc_signature`.
-///
-/// Per the writer contract in `migrations/postgres/lens/V004__federation_directory.sql`:
-/// "kick off IMMEDIATELY after Ed25519 sign, not delayed/batched/scheduled,
-/// just off the synchronous request path." This helper runs on the
-/// tokio task spawned by put_public_key / put_attestation /
-/// put_revocation; the synchronous Python call has already returned.
-async fn cold_path_pqc_sign(
-    signer: &dyn PqcSigner,
-    envelope: &serde_json::Value,
-    classical_sig_b64: &str,
-) -> Result<(String, String), String> {
-    use base64::engine::general_purpose::STANDARD as B64;
-    use base64::Engine as _;
-
-    // v37.0.0 (CIRISPersist#735) — THE PRODUCE GATE, not a hand-built
-    // canonicalizer. The stored PQC half is rebuilt by every Rust verifier
-    // with `ceg_produce_canonicalize` (the accord quorum in
-    // `src/federation/admission.rs`, the holder cross-check in
-    // `src/federation/blobs.rs`, `register::verify_key_registration`).
-    // Minting it over `PythonJsonDumpsCanonicalizer` agreed byte-for-byte on
-    // ASCII-only input and diverged permanently on everything else — a PQC
-    // half no gate could ever rebuild, on a row nothing re-mints (the sweep
-    // only sees `pqc_completed_at IS NULL`, and `attach_*_pqc_signature`
-    // refuses an already-complete row).
-    let canonical = crate::verify::canonical::ceg_produce_canonicalize(envelope)
-        .map_err(|e| format!("canonicalize: {e}"))?;
-    let classical_sig = B64
-        .decode(classical_sig_b64)
-        .map_err(|e| format!("classical_sig base64 decode: {e}"))?;
-
-    // Bound signature: PQC covers (data || classical_sig). Same shape
-    // as CIRISVerify's HybridSignature spec — prevents stripping
-    // attacks where an attacker who breaks Ed25519 could otherwise
-    // replace the PQC signature with their own.
-    let mut input = Vec::with_capacity(canonical.len() + classical_sig.len());
-    input.extend_from_slice(&canonical);
-    input.extend_from_slice(&classical_sig);
-
-    let pqc_sig = signer
-        .sign(&input)
-        .await
-        .map_err(|e| format!("sign: {e}"))?;
-    let pubkey = signer
-        .public_key()
-        .await
-        .map_err(|e| format!("public_key: {e}"))?;
-    Ok((B64.encode(&pubkey), B64.encode(&pqc_sig)))
-}
-
-/// v0.3.2 (CIRISPersist#11) — counts for one table's slice of a sweep.
-struct SweepCounts {
-    scanned: i64,
-    signed: i64,
-    failed: i64,
-}
-
-/// v0.3.2 (CIRISPersist#11) — aggregate sweep result across the three
-/// federation tables. Returned by `run_pqc_sweep_inner` and surfaced
-/// to Python as a dict by `Engine.run_pqc_sweep`.
-struct SweepSummary {
-    total_scanned: i64,
-    total_signed: i64,
-    total_failed: i64,
-    keys: SweepCounts,
-    attestations: SweepCounts,
-}
-
-/// v0.3.2 (CIRISPersist#11) — Drive a single-batch sweep across the
-/// three federation tables. Reused by both `Engine.run_pqc_sweep`
-/// (synchronous from Python) and the constructor's `pqc_sweep_on_init`
-/// auto-fire (background tokio task at end of `Engine::new`).
-///
-/// v1.5.1 — generic over [`crate::federation::FederationDirectory`] so
-/// the same sweep primitive drives both PG and SQLite backends. The
-/// trait already exposes `list_hybrid_pending_*` + `attach_*_pqc_signature`
-/// on every concrete backend; this function just wires them together.
-async fn run_pqc_sweep_inner<B>(
-    backend: &Arc<B>,
-    signer: &dyn PqcSigner,
-    batch_size: i64,
-) -> SweepSummary
-where
-    B: crate::federation::FederationDirectory + Send + Sync + 'static,
-{
-    let keys = sweep_keys(backend, signer, batch_size).await;
-    let attestations = sweep_attestations(backend, signer, batch_size).await;
-    // v58.0.0 (CIRISPersist#991) — no revocation sweep: a revocation is a
-    // `key:revocation:v1` row and is refused unless hybrid at its door.
-    let total_scanned = keys.scanned + attestations.scanned;
-    let total_signed = keys.signed + attestations.signed;
-    let total_failed = keys.failed + attestations.failed;
-    SweepSummary {
-        total_scanned,
-        total_signed,
-        total_failed,
-        keys,
-        attestations,
-    }
-}
-
-async fn sweep_keys<B>(backend: &Arc<B>, signer: &dyn PqcSigner, batch_size: i64) -> SweepCounts
-where
-    B: crate::federation::FederationDirectory + Send + Sync + 'static,
-{
-    let rows = match backend.list_hybrid_pending_keys(batch_size).await {
-        Ok(rows) => rows,
-        Err(e) => {
-            tracing::warn!(error = %e, "sweep_keys: list_hybrid_pending_keys failed");
-            return SweepCounts {
-                scanned: 0,
-                signed: 0,
-                failed: 0,
-            };
-        }
-    };
-    let scanned = rows.len() as i64;
-    let mut signed = 0i64;
-    let mut failed = 0i64;
-    for row in rows {
-        match cold_path_pqc_sign(signer, &row.envelope, &row.classical_sig_b64).await {
-            Ok((pubkey_b64, pqc_sig_b64)) => match backend
-                .attach_key_pqc_signature(&row.id, &pubkey_b64, &pqc_sig_b64)
-                .await
-            {
-                Ok(()) => signed += 1,
-                Err(crate::federation::Error::Conflict(_)) => {
-                    tracing::debug!(
-                        key_id = row.id.as_str(),
-                        "sweep: row hybrid-completed by another worker"
-                    );
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        key_id = row.id.as_str(),
-                        error = %e,
-                        "sweep: attach_key_pqc_signature failed"
-                    );
-                    failed += 1;
-                }
-            },
-            Err(e) => {
-                tracing::warn!(
-                    key_id = row.id.as_str(),
-                    error = %e,
-                    "sweep: cold_path_pqc_sign failed"
-                );
-                failed += 1;
-            }
-        }
-    }
-    SweepCounts {
-        scanned,
-        signed,
-        failed,
-    }
-}
-
-async fn sweep_attestations<B>(
-    backend: &Arc<B>,
-    signer: &dyn PqcSigner,
-    batch_size: i64,
-) -> SweepCounts
-where
-    B: crate::federation::FederationDirectory + Send + Sync + 'static,
-{
-    let rows = match backend.list_hybrid_pending_attestations(batch_size).await {
-        Ok(rows) => rows,
-        Err(e) => {
-            tracing::warn!(error = %e, "sweep_attestations: list failed");
-            return SweepCounts {
-                scanned: 0,
-                signed: 0,
-                failed: 0,
-            };
-        }
-    };
-    let scanned = rows.len() as i64;
-    let mut signed = 0i64;
-    let mut failed = 0i64;
-    for row in rows {
-        match cold_path_pqc_sign(signer, &row.envelope, &row.classical_sig_b64).await {
-            Ok((_pubkey_b64, pqc_sig_b64)) => match backend
-                .attach_attestation_pqc_signature(&row.id, &pqc_sig_b64)
-                .await
-            {
-                Ok(()) => signed += 1,
-                Err(crate::federation::Error::Conflict(_)) => {
-                    tracing::debug!(
-                        attestation_id = row.id.as_str(),
-                        "sweep: row hybrid-completed by another worker"
-                    );
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        attestation_id = row.id.as_str(),
-                        error = %e,
-                        "sweep: attach_attestation_pqc_signature failed"
-                    );
-                    failed += 1;
-                }
-            },
-            Err(e) => {
-                tracing::warn!(
-                    attestation_id = row.id.as_str(),
-                    error = %e,
-                    "sweep: cold_path_pqc_sign failed"
-                );
-                failed += 1;
-            }
-        }
-    }
-    SweepCounts {
-        scanned,
-        signed,
-        failed,
-    }
 }
 
 /// Scrubber bridge: wraps a Python callable in the [`Scrubber`]
@@ -35231,94 +26616,6 @@ struct BootAuditBreak {
     reason: String,
 }
 
-/// v2.0.5 — walk every tenant's audit chain. Independent of any
-/// external registry: persist validates its own chain integrity.
-#[cfg(feature = "cirisaudit")]
-async fn boot_audit_self_verify(backend: &BackendDispatch) -> Result<BootAuditSummary, String> {
-    use crate::audit::AuditService;
-    let tenant_ids: Vec<String> = match backend {
-        #[cfg(feature = "postgres")]
-        BackendDispatch::Postgres(pg) => pg
-            .checkout()
-            .await
-            .map_err(|e| format!("pool: {e}"))?
-            // v59.1.2 — the Postgres table is `cirislens.audit_log` (V014);
-            // `cirislens_audit_log` is the SQLite spelling, so every Postgres
-            // boot logged "list tenants: db error" and checked nothing.
-            .query("SELECT DISTINCT tenant_id FROM cirislens.audit_log", &[])
-            .await
-            .map_err(|e| format!("list tenants: {e}"))?
-            .iter()
-            .map(|r| r.get::<_, String>(0))
-            .collect(),
-        #[cfg(feature = "sqlite")]
-        BackendDispatch::Sqlite(sq) => {
-            let conn = sq.conn_handle();
-            (move || {
-                let guard = conn.lock();
-                let mut stmt = guard
-                    .prepare("SELECT DISTINCT tenant_id FROM cirislens_audit_log")
-                    .map_err(|e| format!("list tenants: {e}"))?;
-                let rows = stmt
-                    .query_map([], |row| row.get::<_, String>(0))
-                    .map_err(|e| format!("list tenants query: {e}"))?;
-                let mut ids = Vec::new();
-                for r in rows {
-                    ids.push(r.map_err(|e| format!("tenant row: {e}"))?);
-                }
-                Ok::<_, String>(ids)
-            })()?
-        }
-    };
-
-    let mut summary = BootAuditSummary {
-        tenants_checked: tenant_ids.len(),
-        total_entries_walked: 0,
-        all_ok: true,
-        breaks: Vec::new(),
-    };
-
-    for tid in &tenant_ids {
-        let verif = match backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(pg) => pg.verify_chain(tid, 1, None).await,
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(sq) => {
-                let audit = crate::audit::sqlite::SqliteAuditBackend::new(sq.conn_handle());
-                audit.verify_chain(tid, 1, None).await
-            }
-        };
-        match verif {
-            Ok(v) => {
-                summary.total_entries_walked += v.entries_walked;
-                if let crate::audit::types::ChainVerifyOutcome::Break {
-                    at_sequence,
-                    reason,
-                    detail,
-                } = v.outcome
-                {
-                    summary.all_ok = false;
-                    summary.breaks.push(BootAuditBreak {
-                        tenant_id: tid.clone(),
-                        at_sequence,
-                        reason: format!("{reason:?}: {detail}"),
-                    });
-                }
-            }
-            Err(e) => {
-                summary.all_ok = false;
-                summary.breaks.push(BootAuditBreak {
-                    tenant_id: tid.clone(),
-                    at_sequence: 0,
-                    reason: format!("verify_chain error: {e}"),
-                });
-            }
-        }
-    }
-
-    Ok(summary)
-}
-
 /// v2.7.0 (CIRISPersist#104) — build an
 /// [`crate::federation::AuditChainProof`] for a given `trace_id`.
 ///
@@ -35555,2374 +26852,6 @@ async fn build_audit_chain_proof(
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// **I1662 (CIRISPersist#1238)** — a backend error reaches Python with
-    /// its detail. Before v61.1.0 the message was the bare kind and the detail
-    /// went only to `tracing::warn!`, which has no subscriber on a PyO3 host:
-    /// Edge's SQLITE_BUSY read `federation_backend` and nothing else. The
-    /// type is still `RuntimeError` (and not the `PoolExhausted` subclass), and
-    /// the message still STARTS with the kind, so a host matching
-    /// `str(e).startswith("federation_backend")` still matches.
-    #[test]
-    fn i1662_a_backend_error_carries_its_detail_to_python_1238() {
-        Python::initialize();
-        // The shape the sqlite key-record door raises on a locked file.
-        let detail = "key record write k-1238: database is locked";
-        let e = crate::federation::Error::Backend(detail.to_owned());
-        assert_eq!(e.kind(), "federation_backend");
-        let py_err = federation_err_to_py(e);
-        Python::attach(|py| {
-            assert!(
-                py_err.is_instance_of::<PyRuntimeError>(py),
-                "I1662: still a RuntimeError"
-            );
-            assert!(
-                !py_err.is_instance_of::<PoolExhausted>(py),
-                "I1662: a backend error is not a starved pool"
-            );
-            let text = py_err.value(py).to_string();
-            assert_eq!(text, format!("federation_backend: {detail}"), "I1662");
-            assert!(
-                text.starts_with("federation_backend"),
-                "I1662: led by the kind"
-            );
-        });
-    }
-
-    /// v59.1.2 — a starved pool reaches Python as `PoolExhausted`, a
-    /// `RuntimeError` subclass (the type the backend arm it was carved from
-    /// raised, so `except RuntimeError` still catches it), its message
-    /// leading with the kind token.
-    #[test]
-    fn pool_exhausted_is_a_runtime_error_carrying_its_kind() {
-        Python::initialize();
-        let waited = std::time::Duration::from_secs(30);
-        let errs = [
-            federation_err_to_py(crate::federation::Error::PoolExhausted { waited }),
-            erasure_err_to_py(crate::store::Error::PoolExhausted { waited }),
-        ];
-        Python::attach(|py| {
-            for (e, kind) in errs
-                .iter()
-                .zip(["federation_pool_exhausted", "store_pool_exhausted"])
-            {
-                assert!(e.is_instance_of::<PoolExhausted>(py), "{kind}");
-                assert!(e.is_instance_of::<PyRuntimeError>(py), "{kind}");
-                let text = e.value(py).to_string();
-                assert!(text.starts_with(kind), "{kind}: {text}");
-            }
-        });
-    }
-
-    /// v59.1.2 — the boot audit self-check reads the Postgres table by its
-    /// Postgres name. It queried `cirislens_audit_log` (the SQLite spelling)
-    /// on Postgres, so every Postgres boot logged "list tenants: db error"
-    /// and verified nothing. On a migrated database with one audited tenant
-    /// it must list that tenant and walk its chain.
-    #[cfg(all(feature = "postgres", feature = "cirisaudit"))]
-    #[test]
-    fn boot_audit_self_check_reads_the_postgres_table() {
-        use crate::store::Backend;
-        let Some(dsn) = crate::test_pg::isolated_dsn() else {
-            eprintln!("boot-audit-pg: no CIRIS_PERSIST_TEST_PG base DSN — SKIPPED");
-            return;
-        };
-        let rt = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-        rt.block_on(async {
-            let pg = Arc::new(PostgresBackend::connect(&dsn).await.unwrap());
-            pg.run_migrations().await.unwrap();
-            pg.get_client()
-                .await
-                .unwrap()
-                .execute(
-                    "INSERT INTO cirislens.audit_log (\
-                        entry_id, sequence_number, tenant_id, actor_id, action_type, \
-                        subject_kind, subject_id, payload, prev_hash, entry_hash, \
-                        recorded_at, signature, signing_key_id, signature_verified, \
-                        persist_row_hash\
-                     ) VALUES (gen_random_uuid(), 1, 'boot-audit-pg', 'actor', 'system_event', \
-                        'task', 's', '{}'::jsonb, '\\x00'::bytea, '\\x01'::bytea, now(), \
-                        'sig', 'actor', TRUE, 'h')",
-                    &[],
-                )
-                .await
-                .unwrap();
-            let summary = boot_audit_self_verify(&BackendDispatch::Postgres(pg))
-                .await
-                .expect("the self-check lists tenants on Postgres");
-            assert_eq!(summary.tenants_checked, 1, "the audited tenant is listed");
-            assert_eq!(summary.breaks.len(), usize::from(!summary.all_ok));
-        });
-    }
-
-    /// v55.0.0 (CIRISPersist#989, operator ruling 2026-10-12) — **a blob
-    /// invalid-argument refusal shows Python its token.** The error is the
-    /// real gate's (`ClaimScope::of_content` for community content naming no
-    /// room); through v54 the Python text was the bare `blob_invalid_argument`
-    /// kind and a host could not tell which refusal it was. The kind stays the
-    /// prefix (`startswith` callers still match) and the type stays ValueError.
-    #[test]
-    fn blob_invalid_argument_carries_its_token_to_python() {
-        use crate::federation::holding_claim::{ClaimScope, HOLDING_CLAIM_SCOPE_UNRESOLVED};
-        use crate::federation::types::cohort_scope::{CryptoTier, COMMUNITY};
-        let e = ClaimScope::of_content(CryptoTier::CommunityDek, COMMUNITY, None).unwrap_err();
-        assert!(matches!(
-            e,
-            crate::federation::BlobError::InvalidArgument(_)
-        ));
-        Python::initialize();
-        let py_err = blob_err_to_py(e);
-        Python::attach(|py| {
-            assert!(py_err.is_instance_of::<PyValueError>(py));
-            let text = py_err.value(py).to_string();
-            assert!(
-                text.starts_with(&format!(
-                    "blob_invalid_argument: {HOLDING_CLAIM_SCOPE_UNRESOLVED}:"
-                )),
-                "the kind prefix, then the token a host keys on: {text}"
-            );
-        });
-    }
-
-    /// A `full_traces` envelope with one ASCII trace — the shape the #690 door
-    /// judges. Built through `from_json` so it is a real parsed envelope, not a
-    /// struct literal that could drift from what the wire actually produces.
-    fn bridge_envelope() -> crate::schema::BatchEnvelope {
-        let body = serde_json::json!({
-            "events": [{
-                "event_type": "complete_trace",
-                "trace_level": "full_traces",
-                "trace": {
-                    "trace_id": "trace-bridge-1",
-                    "thought_id": "th-1",
-                    "task_id": "task-1",
-                    "agent_id_hash": "deadbeef",
-                    "started_at": "2026-04-30T00:15:53.123456+00:00",
-                    "completed_at": "2026-04-30T00:16:12.789012+00:00",
-                    "trace_level": "full_traces",
-                    "trace_schema_version": "2.7.0",
-                    "components": [],
-                    "signature": "AAAA",
-                    "signature_key_id": "ciris-agent-key:dead"
-                }
-            }],
-            "batch_timestamp": "2026-04-30T15:00:00+00:00",
-            "consent_timestamp": "2025-01-01T00:00:00Z",
-            "trace_level": "full_traces",
-            "trace_schema_version": "2.7.0"
-        });
-        crate::schema::BatchEnvelope::from_json(body.to_string().as_bytes()).unwrap()
-    }
-
-    /// Build a `PyCallableScrubber` from a Python source expression evaluating
-    /// to a callable, run it, and return the outcome.
-    fn run_bridge(src: &str) -> Result<crate::scrub::ScrubOutcome, ScrubError> {
-        run_bridge_env(src).map(|(outcome, _env)| outcome)
-    }
-
-    /// v32.3.0 (#701) — returns the ENVELOPE as well as the outcome.
-    ///
-    /// Needed because the outcome alone cannot see the relabel: dropping
-    /// `env.trace_level = declared` leaves the outcome saying `detailed` while
-    /// the STORED envelope still says `full_traces` — a trace labelled
-    /// full_traces carrying only detailed treatment, which is precisely the lie
-    /// #690 exists to forbid. A mutation test proved the outcome-only assertions
-    /// could not see it.
-    fn run_bridge_env(
-        src: &str,
-    ) -> Result<(crate::scrub::ScrubOutcome, crate::schema::BatchEnvelope), ScrubError> {
-        let callable = Python::attach(|py| {
-            py.eval(std::ffi::CString::new(src).unwrap().as_c_str(), None, None)
-                .unwrap()
-                .unbind()
-        });
-        let s = PyCallableScrubber {
-            callable: Arc::new(callable),
-        };
-        let mut env = bridge_envelope();
-        let outcome = s.scrub_batch(&mut env)?;
-        Ok((outcome, env))
-    }
-
-    /// **CIRISPersist#690 — the Python bridge must not invent evidence.**
-    ///
-    /// The production scrubber is the Python one, so this boundary decides
-    /// whether real `full_traces` traffic is storable. Both protocol shapes are
-    /// exercised against a live interpreter rather than reasoned about:
-    ///
-    /// * the legacy 2-tuple reports `ner_ran: false` **even with a nonzero
-    ///   count**, which is the whole point — inferring the pass from the count
-    ///   would manufacture the evidence #690 exists to demand, and `0` is
-    ///   ambiguous in exactly the direction that matters;
-    /// * the 4-tuple is taken at its word, digest and all.
-    ///
-    /// The 4-tuple case is checked FIRST in the implementation; this pins that
-    /// ordering by asserting a 4-tuple is not silently read as a 2-tuple.
-    #[test]
-    fn the_scrubber_bridge_reports_only_what_the_callable_claims_690() {
-        // pyo3 0.29 renamed `prepare_freethreaded_python`; this is the current
-        // spelling and is idempotent, so a second test may call it safely.
-        Python::initialize();
-
-        // Legacy 2-tuple, NONZERO count: fields changed, no pass claimed.
-        let legacy = run_bridge("lambda d: (d, 7)").expect("legacy 2-tuple must still be accepted");
-        assert_eq!(legacy.fields_modified, 7);
-        assert!(
-            !legacy.ner_ran,
-            "a count is not evidence of a named-entity pass — inferring one from \
-             7 modified fields is precisely the fabrication #690 forbids"
-        );
-        assert!(legacy.scrubber_model_digest.is_none());
-        assert_eq!(
-            legacy.applied_trace_level, "full_traces",
-            "the level is read from the envelope after the preservation gate, \
-             not asserted separately by the callable"
-        );
-
-        // And that legacy outcome is exactly the state the ingest door refuses.
-        assert!(
-            legacy.applied_trace_level == "full_traces" && !legacy.ner_ran,
-            "a legacy callable on full_traces must land in the refusable state, \
-             or #690's door is unreachable from the shipped Python surface"
-        );
-
-        // 4-tuple: the claim is carried through intact.
-        let stated = run_bridge("lambda d: (d, 3, True, 'sha256:abc')")
-            .expect("4-tuple is the documented production shape");
-        assert_eq!(stated.fields_modified, 3);
-        assert!(stated.ner_ran, "a 4-tuple must not be read as a 2-tuple");
-        assert_eq!(stated.scrubber_model_digest.as_deref(), Some("sha256:abc"));
-
-        // 4-tuple that honestly reports NO pass, with an explicit None digest —
-        // distinct from the legacy shape in provenance, identical in claim.
-        let honest = run_bridge("lambda d: (d, 0, False, None)").expect("accepted");
-        assert!(!honest.ner_ran);
-        assert!(honest.scrubber_model_digest.is_none());
-
-        // A shape that is neither must be REFUSED, not coerced. A bare dict
-        // silently treated as "no changes, no pass" would be a third meaning of
-        // zero, which is the ambiguity this issue removes.
-        let bad = run_bridge("lambda d: d");
-        assert!(bad.is_err(), "an unrecognized return shape must refuse");
-        let msg = format!("{}", bad.unwrap_err());
-        assert!(
-            msg.contains("ner_ran"),
-            "the error must name the expected shape so a Python author can fix \
-             it without reading Rust: {msg:?}"
-        );
-    }
-
-    /// **CIRISPersist#701 — the sanctioned remedy is reachable from Python.**
-    ///
-    /// #690 documented "treat at `detailed` and relabel" as the honest path for
-    /// a node with no NER model, then made it impossible from Python: the
-    /// preservation gate rejects a `trace_level` edit, and the outcome's level
-    /// was read back off the envelope, so it was pinned equal to the incoming
-    /// label. At `full_traces` the only options were to lie or be refused —
-    /// ten refusals and zero rows persisted in a staged QA run.
-    ///
-    /// This drives the actual bridge, so it fails if the 5-tuple stops being
-    /// honoured, if the relabel stops happening, or if the downgrade rule
-    /// inverts.
-    #[test]
-    fn a_python_scrubber_can_downgrade_and_relabel_701() {
-        Python::initialize();
-
-        let out = run_bridge("lambda d: (d, 2, False, None, 'detailed')")
-            .expect("the 5-tuple is the documented remedy and must be accepted");
-        assert_eq!(
-            out.applied_trace_level, "detailed",
-            "the callable's DECLARED level must win over the incoming label, or \
-             the remedy is unreachable exactly as #701 reported"
-        );
-        assert!(!out.ner_ran, "no pass ran and none is claimed");
-
-        // THE STORED ENVELOPE MUST AGREE. Asserting only the outcome cannot see
-        // a missing relabel — proved by mutation: deleting `env.trace_level =
-        // declared` left every outcome-based assertion green while the stored
-        // trace kept its `full_traces` label with only detailed treatment,
-        // which is the exact lie #690 forbids.
-        let (_o, env) = run_bridge_env("lambda d: (d, 2, False, None, 'detailed')").unwrap();
-        assert_eq!(
-            env.trace_level,
-            crate::schema::TraceLevel::Detailed,
-            "persist must RELABEL the envelope to the declared level, or the \
-             stored trace claims a level it was not treated at"
-        );
-
-        // And the outcome no longer trips #690's door — the entire point.
-        // Asserted rather than inferred: "it returned a level" and "that level
-        // clears the gate" are two different claims.
-        let door_refuses = out.applied_trace_level == "full_traces" && !out.ner_ran;
-        assert!(
-            !door_refuses,
-            "a downgraded, relabelled scrub must PASS the #690 door"
-        );
-    }
-
-    /// Raising the level is refused: it would claim the content is more
-    /// detailed than what was processed, and would let a `detailed` pass be
-    /// laundered into a `full_traces` label.
-    #[test]
-    fn a_python_scrubber_may_not_raise_the_level_701() {
-        Python::initialize();
-
-        // Declaring the level it was ALREADY at is not a raise, and is fine.
-        assert!(
-            run_bridge("lambda d: (d, 0, False, None, 'full_traces')").is_ok(),
-            "declaring the incoming level is not a raise"
-        );
-
-        // An unknown level is refused rather than silently ignored — silence
-        // here would put us back to a level that cannot be stated.
-        let bad = run_bridge("lambda d: (d, 0, False, None, 'not_a_level')")
-            .expect_err("an unknown level must be refused");
-        assert!(
-            format!("{bad}").contains("not a trace level"),
-            "the refusal must name the problem: {bad}"
-        );
-    }
-
-    /// **CIRISPersist#571 — the quota reason survives the FFI boundary.**
-    ///
-    /// v24.3.0 (#575) typed the refusal and v25.1.0 (#583) made the set a
-    /// product with the byte budgets; this boundary then mapped the whole thing
-    /// to `PyRuntimeError::new_err(kind)` and dropped it, so Python saw only
-    /// `federation_rate_limited` and could not tell a row-budget refusal from a
-    /// byte-budget one, or burst from sustained.
-    ///
-    /// Asserted over `PeerQuotaRefusal::ALL` rather than a sample, because the
-    /// token set is the downstream contract and is APPEND-ONLY: a variant added
-    /// later must not be able to reach Python as an unnamed refusal. The
-    /// distinctness assertion is what makes that real — 16 messages that all
-    /// carry *a* token but not a *distinguishing* one would satisfy a
-    /// per-variant `contains` check and still leave the caller guessing.
-    /// v47.2.0 (CIRISPersist#853) — the withdrawn token and the blob reach the host.
-    #[test]
-    fn withdrawn_message_names_the_token_and_the_blob_853() {
-        let e = crate::federation::BlobError::Withdrawn {
-            sha256_hex: "cd".repeat(32),
-            attestation_id: "row".into(),
-            withdraws_id: "w".into(),
-        };
-        assert_eq!(
-            withdrawn_message(e.kind(), &"cd".repeat(32)),
-            format!("blob_withdrawn: {}", "cd".repeat(32))
-        );
-    }
-
-    /// v47.1.0 (CIRISPersist#842) — the seal-did-not-open token and the blob it
-    /// names reach the host.
-    #[test]
-    fn seal_did_not_open_message_names_the_token_and_the_blob_842() {
-        let e = crate::federation::BlobError::SealDidNotOpen {
-            sha256_hex: "ab".repeat(32),
-        };
-        let msg = seal_did_not_open_message(e.kind(), &"ab".repeat(32));
-        assert_eq!(msg, format!("blob_seal_did_not_open: {}", "ab".repeat(32)));
-    }
-
-    /// v47.0.0 (CIRISPersist#797) — the AV-45 reason reaches the host, and
-    /// the retryable one is distinguishable from the terminal ones.
-    #[test]
-    fn rule_refusals_carry_the_rule_across_the_ffi_916() {
-        let e = crate::federation::Error::DeviceRekeyRefused {
-            community_key_id: "c".into(),
-            member_key_id: "m".into(),
-            occurrence_key_id: "d".into(),
-            rule: crate::federation::DEVICE_REKEY_RULE_UNBOUND,
-        };
-        assert_eq!(
-            rule_refusal_message(e.kind(), crate::federation::DEVICE_REKEY_RULE_UNBOUND),
-            "federation_device_rekey_refused: device_rekey_unbound"
-        );
-        pyo3::Python::initialize();
-        for (e, want) in [
-            (e, "federation_device_rekey_refused: device_rekey_unbound"),
-            (
-                crate::federation::Error::RosterAuthorityUnauthorized {
-                    group_key_id: "g".into(),
-                    offered_authority_key_id: "a".into(),
-                    rule: crate::federation::ROSTER_AUTHORITY_RULE_NOT_ESTABLISHED,
-                    shortfall: None,
-                },
-                "federation_roster_authority_unauthorized: roster_authority_not_established",
-            ),
-            // v61.4.0 (CIRISPersist#1250) — the count rides the Rust error
-            // only: the Python type and message are the arm's, unchanged.
-            (
-                crate::federation::Error::RosterAuthorityUnauthorized {
-                    group_key_id: "g".into(),
-                    offered_authority_key_id: "a".into(),
-                    rule: crate::federation::ROSTER_CONSENSUS_INSUFFICIENT,
-                    shortfall: Some(crate::federation::consensus::ConsensusShortfall {
-                        have: 1,
-                        need: 2,
-                        eligible_signer_key_ids: Some(vec!["a".into(), "b".into()]),
-                    }),
-                },
-                "federation_roster_authority_unauthorized: roster_consensus_insufficient",
-            ),
-        ] {
-            let py_err = federation_err_to_py(e);
-            pyo3::Python::attach(|py| {
-                assert_eq!(py_err.value(py).to_string(), want);
-                assert!(
-                    py_err.is_instance_of::<PyValueError>(py),
-                    "the arm's Python type (ValueError) is unchanged"
-                );
-            });
-        }
-    }
-
-    #[test]
-    fn write_scope_refused_message_carries_the_reason_797() {
-        use crate::scope::ScopeRefusalReason as R;
-        let kind = "federation_write_scope_refused";
-        let unresolved = write_scope_refused_message(kind, &R::MembershipUnresolved);
-        let terminal = write_scope_refused_message(kind, &R::NoCommunityMembership);
-        assert_eq!(
-            unresolved,
-            "federation_write_scope_refused: scope_membership_unresolved"
-        );
-        assert_eq!(
-            terminal,
-            "federation_write_scope_refused: scope_no_community_membership"
-        );
-        assert!(unresolved.starts_with(kind) && terminal.starts_with(kind));
-    }
-
-    #[test]
-    fn every_quota_refusal_reason_survives_the_ffi_boundary() {
-        use crate::federation::PeerQuotaRefusal;
-        use std::collections::BTreeSet;
-
-        let kind = "federation_rate_limited";
-        let mut seen: BTreeSet<String> = BTreeSet::new();
-
-        for reason in PeerQuotaRefusal::ALL {
-            let msg = rate_limited_message(kind, *reason, 42);
-            assert!(
-                msg.starts_with(kind),
-                "the stable kind token must lead the message so \
-                 `str(e).startswith(\"{kind}\")` keeps working: {msg:?}"
-            );
-            assert!(
-                msg.contains(reason.as_str()),
-                "{:?} must name its own token in the Python-visible message, else the boundary \
-                 has dropped the reason again: {msg:?}",
-                reason
-            );
-            assert!(
-                msg.contains("retry_after_seconds=42"),
-                "the backoff a caller acts on must survive too: {msg:?}"
-            );
-            assert!(
-                seen.insert(msg.clone()),
-                "two refusal reasons produce the SAME Python message ({msg:?}) — the caller cannot \
-                 tell them apart, which is the whole defect this closes"
-            );
-        }
-        assert_eq!(
-            seen.len(),
-            PeerQuotaRefusal::ALL.len(),
-            "every variant must produce a distinct message"
-        );
-
-        // The two axes #575/#583 exist to separate, spelled out so a re-spelling
-        // of the tokens fails HERE with the reason rather than in a consumer.
-        let rows = rate_limited_message(kind, PeerQuotaRefusal::PeerBurst, 1);
-        let bytes = rate_limited_message(kind, PeerQuotaRefusal::PeerBytesBurst, 1);
-        let sustained = rate_limited_message(kind, PeerQuotaRefusal::PeerSustained, 1);
-        assert_ne!(
-            rows, bytes,
-            "a row flood must be distinguishable from a storage flood"
-        );
-        assert_ne!(
-            rows, sustained,
-            "burst must be distinguishable from sustained"
-        );
-        // The v24.3.0 spelling is load-bearing and unversioned on purpose.
-        assert!(rows.contains("peer_burst") && !rows.contains("peer_rows_burst"));
-        assert!(bytes.contains("peer_bytes_burst"));
-    }
-
-    /// v1.6.8 (CIRISPersist#76) — the config fingerprint must change
-    /// when ANY of DSN / signing-key-id / local key ids change, and
-    /// stay stable when they don't. This is what distinguishes a
-    /// "same engine, return the singleton" call from a
-    /// `EngineConfigMismatch`.
-    #[test]
-    fn engine_config_fingerprint_distinguishes_config() {
-        let base = engine_config_fingerprint(
-            "postgresql://h/db",
-            "sk-1",
-            &Some("lk-1".into()),
-            &Some("lpk-1".into()),
-        );
-        // Identical inputs → identical fingerprint.
-        assert_eq!(
-            base,
-            engine_config_fingerprint(
-                "postgresql://h/db",
-                "sk-1",
-                &Some("lk-1".into()),
-                &Some("lpk-1".into()),
-            )
-        );
-        // Any single field change → different fingerprint.
-        assert_ne!(
-            base,
-            engine_config_fingerprint(
-                "sqlite::memory:",
-                "sk-1",
-                &Some("lk-1".into()),
-                &Some("lpk-1".into()),
-            )
-        );
-        assert_ne!(
-            base,
-            engine_config_fingerprint(
-                "postgresql://h/db",
-                "sk-2",
-                &Some("lk-1".into()),
-                &Some("lpk-1".into()),
-            )
-        );
-        assert_ne!(
-            base,
-            engine_config_fingerprint("postgresql://h/db", "sk-1", &None, &Some("lpk-1".into()))
-        );
-        assert_ne!(
-            base,
-            engine_config_fingerprint("postgresql://h/db", "sk-1", &Some("lk-1".into()), &None)
-        );
-        // The NUL separator prevents field-boundary ambiguity — a
-        // value ending where the next begins can't alias.
-        assert_ne!(
-            engine_config_fingerprint("a", "bc", &None, &None),
-            engine_config_fingerprint("ab", "c", &None, &None),
-        );
-    }
-
-    #[test]
-    fn ephemeral_paths_flagged() {
-        for ephemeral in [
-            "/home/cirislens/.local/share/ciris-verify/lens-scrub-v1.key",
-            "/root/.local/share/ciris-verify/lens-scrub-v1.key",
-            "/tmp/ciris/lens-scrub-v1.key",
-            "/var/cache/ciris/lens-scrub-v1.key",
-            "/var/tmp/ciris/lens-scrub-v1.key",
-        ] {
-            assert!(
-                path_looks_ephemeral(std::path::Path::new(ephemeral)),
-                "expected ephemeral: {ephemeral}"
-            );
-        }
-    }
-
-    #[test]
-    fn persistent_paths_not_flagged() {
-        for persistent in [
-            "/var/lib/cirislens/keyring/lens-scrub-v1.key",
-            "/data/ciris/lens-scrub-v1.key",
-            "/srv/ciris/keyring/lens-scrub-v1.key",
-            "/mnt/persistent/lens-scrub-v1.key",
-            "/opt/ciris/lens-scrub-v1.key",
-        ] {
-            assert!(
-                !path_looks_ephemeral(std::path::Path::new(persistent)),
-                "expected persistent: {persistent}"
-            );
-        }
-    }
-
-    /// RAII guard for env-var test mutation. Saves the prior
-    /// value on construction; restores on drop (including panic
-    /// drop), so test failures don't pollute the env for
-    /// downstream tests in the same process.
-    struct EnvGuard {
-        key: &'static str,
-        prev: Option<String>,
-    }
-    impl EnvGuard {
-        fn set(key: &'static str, value: impl AsRef<std::ffi::OsStr>) -> Self {
-            let prev = std::env::var(key).ok();
-            std::env::set_var(key, value);
-            Self { key, prev }
-        }
-        fn unset(key: &'static str) -> Self {
-            let prev = std::env::var(key).ok();
-            std::env::remove_var(key);
-            Self { key, prev }
-        }
-    }
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            match &self.prev {
-                Some(v) => std::env::set_var(self.key, v),
-                None => std::env::remove_var(self.key),
-            }
-        }
-    }
-
-    /// v0.1.14 — `bootstrap_lock_path` reflects `CIRIS_DATA_DIR`
-    /// with the `/tmp` fallback. The cohabitation flock relies on
-    /// the path being deterministic across processes on the same
-    /// host; drift here breaks the multi-worker serialization.
-    ///
-    /// `serial(env_ciris_data_dir)` keeps env-mutating tests in
-    /// this module from racing — Rust runs tests in parallel by
-    /// default and a leaked `CIRIS_DATA_DIR` can pollute peer tests
-    /// (CI saw `acquire_bootstrap_lock` panic with PermissionDenied
-    /// because a peer test left `/var/lib/cirislens/keyring` set
-    /// and the runner can't write there).
-    #[test]
-    #[serial_test::serial(env_ciris_data_dir)]
-    fn bootstrap_lock_path_resolution() {
-        let _g = EnvGuard::set("CIRIS_DATA_DIR", "/var/lib/cirislens");
-        assert_eq!(
-            bootstrap_lock_path(),
-            std::path::PathBuf::from("/var/lib/cirislens/.persist-bootstrap.lock")
-        );
-
-        let _g = EnvGuard::unset("CIRIS_DATA_DIR");
-        assert_eq!(
-            bootstrap_lock_path(),
-            std::path::PathBuf::from("/tmp/ciris-persist-bootstrap.lock")
-        );
-    }
-
-    /// v0.1.14 — `acquire_bootstrap_lock` opens-and-locks an FD;
-    /// dropping it releases the lock. Smoke test against a tempdir
-    /// path so we don't pollute /tmp on the host.
-    #[test]
-    #[serial_test::serial(env_ciris_data_dir)]
-    fn bootstrap_lock_acquire_and_release() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let _g = EnvGuard::set("CIRIS_DATA_DIR", dir.path());
-
-        let f1 = acquire_bootstrap_lock().expect("first acquire");
-        assert!(f1.is_some(), "lock should be acquired on writable tempdir");
-        assert!(dir.path().join(".persist-bootstrap.lock").exists());
-        drop(f1);
-        let f2 = acquire_bootstrap_lock().expect("second acquire");
-        assert!(f2.is_some());
-        drop(f2);
-        // _g (EnvGuard) drops at end of scope; CIRIS_DATA_DIR
-        // restored to its prior value (None or whatever the
-        // outer test process had).
-    }
-
-    /// v0.1.9 — `storage_kind_token` returns the right discriminant
-    /// per StorageDescriptor variant. The token is what `/health`
-    /// surfaces; drift here is a contract change.
-    #[test]
-    fn storage_kind_token_dispatch() {
-        use ciris_keyring::HardwareType;
-        use std::path::PathBuf;
-
-        assert_eq!(
-            storage_kind_token(&StorageDescriptor::Hardware {
-                hardware_type: HardwareType::TpmDiscrete,
-                blob_path: None,
-            }),
-            "hardware_hsm_only"
-        );
-        assert_eq!(
-            storage_kind_token(&StorageDescriptor::Hardware {
-                hardware_type: HardwareType::AndroidKeystore,
-                blob_path: Some(PathBuf::from("/data/keystore.blob")),
-            }),
-            "hardware_wrapped_blob"
-        );
-        assert_eq!(
-            storage_kind_token(&StorageDescriptor::SoftwareFile {
-                path: PathBuf::from("/var/lib/x/y.key"),
-            }),
-            "software_file"
-        );
-        assert_eq!(
-            storage_kind_token(&StorageDescriptor::SoftwareOsKeyring {
-                backend: "secret-service".into(),
-                scope: KeyringScope::User,
-            }),
-            "software_os_keyring_user"
-        );
-        assert_eq!(
-            storage_kind_token(&StorageDescriptor::SoftwareOsKeyring {
-                backend: "keychain".into(),
-                scope: KeyringScope::System,
-            }),
-            "software_os_keyring_system"
-        );
-        assert_eq!(
-            storage_kind_token(&StorageDescriptor::InMemory),
-            "in_memory"
-        );
-    }
-
-    // ── v1.13.0 (CIRISPersist#92) — current_rust_engine tests ───────
-    //
-    // These build an `EngineCell` directly and install it into the
-    // process-global `ENGINE_SINGLETON`, then exercise the public
-    // `current_rust_engine` / `current_runtime_handle` accessors.
-    // They share the global slot, so `serial(engine_singleton)`
-    // keeps them from racing each other and any other singleton test.
-
-    /// Build a minimal `EngineCell` over an in-memory SQLite backend
-    /// for the `current_rust_engine` tests, and install it into the
-    /// process singleton. Returns the backend `Arc` so a test can
-    /// assert pointer-identity with the one `current_rust_engine`
-    /// yields.
-    #[cfg(feature = "sqlite")]
-    fn install_test_sqlite_cell() -> Arc<SqliteBackend> {
-        use crate::store::Backend;
-
-        let runtime = SharedRuntime::new(Runtime::new().expect("tokio runtime"));
-        let sq = runtime.block_on(async {
-            let sq = SqliteBackend::open_in_memory()
-                .await
-                .expect("open in-memory sqlite");
-            sq.run_migrations().await.expect("migrations");
-            Arc::new(sq)
-        });
-        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[0x92; 32]);
-        let local = Arc::new(crate::signing::LocalSigner::from_parts(
-            signing_key,
-            "test-rust-engine-steward".to_string(),
-            None,
-            None,
-        ));
-        let signer: Arc<dyn HardwareSigner> =
-            Arc::new(crate::signing::LocalSignerHardwareAdapter::new(local));
-        let cell = Arc::new(EngineCell {
-            backend: BackendDispatch::Sqlite(sq.clone()),
-            runtime,
-            scrubber: Arc::new(crate::scrub::NullScrubber),
-            signer: signer.clone(),
-            signer_key_id: "test-rust-engine-steward".to_string(),
-            local_signer: None,
-            #[cfg(all(feature = "sqlite", feature = "cirisaudit"))]
-            sqlite_audit: None,
-            consumers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            subscriptions: Arc::new(std::sync::Mutex::new(SubscriptionState::default())),
-            config_fingerprint: "test-rust-engine".to_string(),
-            construction_pid: std::process::id(),
-            closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            rust_engine: std::sync::OnceLock::new(),
-            replication_config: std::sync::RwLock::new(Arc::new(
-                crate::federation::ReplicationConfig::default(),
-            )),
-            sweeper: std::sync::Mutex::new(None),
-            reack_sweeper: std::sync::Mutex::new(None),
-            disk_pressure: std::sync::Mutex::new(None),
-            disk_pressure_handle: std::sync::Mutex::new(None),
-        });
-        *engine_slot() = Some(cell);
-        sq
-    }
-
-    /// Clear the singleton slot — the deterministic teardown for the
-    /// `serial(engine_singleton)` tests so a leaked cell doesn't
-    /// pollute a peer.
-    fn clear_singleton_slot() {
-        if let Some(cell) = engine_slot().as_ref() {
-            cell.closed
-                .store(true, std::sync::atomic::Ordering::Release);
-        }
-        *engine_slot() = None;
-    }
-
-    /// v1.13.0 (#92) — with no engine constructed, `current_rust_engine`
-    /// yields `None` (and so does `current_runtime_handle`).
-    #[test]
-    #[serial_test::serial(engine_singleton)]
-    fn current_rust_engine_none_when_no_engine() {
-        clear_singleton_slot();
-        assert!(super::current_rust_engine().is_none());
-        assert!(super::current_runtime_handle().is_none());
-    }
-
-    /// v1.13.0 (#92) — after a (SQLite) engine is installed,
-    /// `current_rust_engine` yields `Some`, repeated calls return the
-    /// SAME cached `Arc<Engine>`, and the yielded engine's backend Arc
-    /// is pointer-identical to the singleton's — the cohabitation
-    /// invariant: one process, one pool.
-    #[cfg(feature = "sqlite")]
-    #[test]
-    #[serial_test::serial(engine_singleton)]
-    fn current_rust_engine_shares_singleton_backend() {
-        let cell_backend = install_test_sqlite_cell();
-
-        let e1 = super::current_rust_engine().expect("engine after install");
-        let e2 = super::current_rust_engine().expect("engine on second call");
-        // OnceLock cache → same `Arc<Engine>` allocation.
-        assert!(
-            Arc::ptr_eq(&e1, &e2),
-            "repeated calls must return the cached Arc<Engine>"
-        );
-
-        // The engine's backend Arc is the SAME allocation the cell
-        // holds — no second connection pool.
-        let engine_sq = e1.sqlite_backend().expect("sqlite backend on engine");
-        assert!(
-            Arc::ptr_eq(engine_sq, &cell_backend),
-            "Engine must share the singleton's backend Arc"
-        );
-
-        // The runtime handle is exposed for consumers that drive the
-        // engine's async.
-        assert!(super::current_runtime_handle().is_some());
-
-        clear_singleton_slot();
-    }
-
-    /// v1.13.0 (#92) — a write through the singleton's backend is
-    /// visible through the `current_rust_engine` view: same engine,
-    /// same data. Drives async on the singleton's runtime handle (the
-    /// `current_runtime_handle` contract).
-    #[cfg(feature = "sqlite")]
-    #[test]
-    #[serial_test::serial(engine_singleton)]
-    fn current_rust_engine_write_is_visible_through_view() {
-        use crate::federation::FederationDirectory;
-
-        let cell_backend = install_test_sqlite_cell();
-        let handle = super::current_runtime_handle().expect("runtime handle");
-        let engine = super::current_rust_engine().expect("engine");
-
-        // A read against an empty federation directory through the
-        // Engine view returns Ok(None) — confirms the view is live.
-        let engine_sq = engine.sqlite_backend().expect("sqlite backend").clone();
-        let before = handle.block_on(async {
-            FederationDirectory::lookup_public_key(&*engine_sq, "rust-engine-92")
-                .await
-                .expect("lookup")
-        });
-        assert!(before.is_none(), "fresh directory has no key");
-
-        // Pointer-identity already proves shared state; assert it once
-        // more here so this test is self-contained.
-        assert!(Arc::ptr_eq(&engine_sq, &cell_backend));
-
-        // After close(), the accessor must yield None.
-        clear_singleton_slot();
-        assert!(super::current_rust_engine().is_none());
-    }
-
-    /// v1.13.0 (#92) — backend conformance: `current_rust_engine`
-    /// yields a Postgres-backed `Engine` view when the singleton was
-    /// built on Postgres, sharing the singleton's connection pool
-    /// (`Arc` pointer-identity). Skips when `CIRIS_PERSIST_TEST_PG_URL`
-    /// is unset.
-    #[cfg(feature = "postgres")]
-    #[test]
-    // v30.1.0 (CIRISPersist#610 follow-on) — BOTH groups. `engine_singleton`
-    // alone does not exclude the `postgres` group, so this test ran
-    // concurrently with 562 postgres-group tests against the same database and
-    // could perturb any of them. serial_test's group lock only excludes members
-    // of the SAME group; a test that touches two shared resources must name
-    // both.
-    #[serial_test::serial(engine_singleton, postgres)]
-    fn current_rust_engine_shares_singleton_backend_postgres() {
-        use crate::store::Backend;
-
-        let Some(dsn) = crate::test_pg::dsn() else {
-            eprintln!("skipping: CIRIS_PERSIST_TEST_PG_URL unset");
-            return;
-        };
-
-        let runtime = SharedRuntime::new(Runtime::new().expect("tokio runtime"));
-        let pg = runtime.block_on(async {
-            let pg = PostgresBackend::connect(&dsn)
-                .await
-                .expect("connect postgres");
-            pg.run_migrations().await.expect("migrations");
-            Arc::new(pg)
-        });
-        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[0x93; 32]);
-        let local = Arc::new(crate::signing::LocalSigner::from_parts(
-            signing_key,
-            "test-rust-engine-pg-steward".to_string(),
-            None,
-            None,
-        ));
-        let signer: Arc<dyn HardwareSigner> =
-            Arc::new(crate::signing::LocalSignerHardwareAdapter::new(local));
-        let cell = Arc::new(EngineCell {
-            backend: BackendDispatch::Postgres(pg.clone()),
-            runtime,
-            scrubber: Arc::new(crate::scrub::NullScrubber),
-            signer: signer.clone(),
-            signer_key_id: "test-rust-engine-pg-steward".to_string(),
-            local_signer: None,
-            #[cfg(all(feature = "sqlite", feature = "cirisaudit"))]
-            sqlite_audit: None,
-            consumers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            subscriptions: Arc::new(std::sync::Mutex::new(SubscriptionState::default())),
-            config_fingerprint: "test-rust-engine-pg".to_string(),
-            construction_pid: std::process::id(),
-            closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            rust_engine: std::sync::OnceLock::new(),
-            replication_config: std::sync::RwLock::new(Arc::new(
-                crate::federation::ReplicationConfig::default(),
-            )),
-            sweeper: std::sync::Mutex::new(None),
-            reack_sweeper: std::sync::Mutex::new(None),
-            disk_pressure: std::sync::Mutex::new(None),
-            disk_pressure_handle: std::sync::Mutex::new(None),
-        });
-        *engine_slot() = Some(cell);
-
-        let e1 = super::current_rust_engine().expect("engine after install");
-        let e2 = super::current_rust_engine().expect("engine on second call");
-        assert!(Arc::ptr_eq(&e1, &e2), "cached Arc<Engine>");
-
-        let engine_pg = e1.postgres_backend().expect("postgres backend on engine");
-        assert!(
-            Arc::ptr_eq(engine_pg, &pg),
-            "Engine must share the singleton's Postgres backend Arc"
-        );
-
-        clear_singleton_slot();
-    }
-
-    /// v1.13.0 (#92) — `current_rust_engine` yields `None` once the
-    /// engine is closed, even though the cell is still in the slot.
-    #[cfg(feature = "sqlite")]
-    #[test]
-    #[serial_test::serial(engine_singleton)]
-    fn current_rust_engine_none_after_close() {
-        install_test_sqlite_cell();
-        assert!(super::current_rust_engine().is_some());
-        // Flip the closed flag without clearing the slot.
-        if let Some(cell) = engine_slot().as_ref() {
-            cell.closed
-                .store(true, std::sync::atomic::Ordering::Release);
-        }
-        assert!(
-            super::current_rust_engine().is_none(),
-            "closed engine must not be handed out"
-        );
-        assert!(super::current_runtime_handle().is_none());
-        clear_singleton_slot();
-    }
-
-    // ── v2.0.1 (CIRISPersist#95) — cohabitation accessor tests ──────
-    //
-    // `federation_directory` / `outbound_queue` / `keyring_signer` on
-    // `PyEngine`. These don't touch the process-singleton slot —
-    // they build a cell and construct `PyEngine` via `from_cell`
-    // directly — so they don't need `#[serial(engine_singleton)]`.
-
-    #[cfg(feature = "sqlite")]
-    fn build_cell_for_cohab_test() -> (Arc<EngineCell>, Arc<SqliteBackend>) {
-        use crate::store::Backend;
-        let runtime = SharedRuntime::new(Runtime::new().expect("tokio runtime"));
-        let sq = runtime.block_on(async {
-            let sq = SqliteBackend::open_in_memory()
-                .await
-                .expect("open in-memory sqlite");
-            sq.run_migrations().await.expect("migrations");
-            Arc::new(sq)
-        });
-        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[0x95; 32]);
-        let local = Arc::new(crate::signing::LocalSigner::from_parts(
-            signing_key,
-            "test-cohab-steward".to_string(),
-            None,
-            None,
-        ));
-        let signer: Arc<dyn HardwareSigner> = Arc::new(
-            crate::signing::LocalSignerHardwareAdapter::new(local.clone()),
-        );
-        let cell = Arc::new(EngineCell {
-            backend: BackendDispatch::Sqlite(sq.clone()),
-            runtime,
-            scrubber: Arc::new(crate::scrub::NullScrubber),
-            signer,
-            signer_key_id: "test-cohab-steward".to_string(),
-            local_signer: Some(local),
-            #[cfg(all(feature = "sqlite", feature = "cirisaudit"))]
-            sqlite_audit: None,
-            consumers: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
-            subscriptions: Arc::new(std::sync::Mutex::new(SubscriptionState::default())),
-            config_fingerprint: "test-cohab".to_string(),
-            construction_pid: std::process::id(),
-            closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            rust_engine: std::sync::OnceLock::new(),
-            replication_config: std::sync::RwLock::new(Arc::new(
-                crate::federation::ReplicationConfig::default(),
-            )),
-            sweeper: std::sync::Mutex::new(None),
-            reack_sweeper: std::sync::Mutex::new(None),
-            disk_pressure: std::sync::Mutex::new(None),
-            disk_pressure_handle: std::sync::Mutex::new(None),
-        });
-        (cell, sq)
-    }
-
-    /// v39.0.0 — the cohabitation path (a PyEngine reconstructing a
-    /// hybrid-capable Engine over the shared backend) crosses a row this node
-    /// authored: the node signs AS THE ACTOR, over the same bytes.
-    #[cfg(feature = "sqlite")]
-    #[test]
-    fn enter_mesh_via_cohab_reconstruction_hybrid_signs() {
-        use crate::federation::{
-            crossing, CrossingBasis, FederationDirectory, MeshCrossingOutcome,
-        };
-        use ciris_keyring::MlDsa65SoftwareSigner;
-        let runtime = Runtime::new().expect("tokio runtime");
-        runtime.block_on(async {
-            let sq = {
-                use crate::store::Backend;
-                let sq = SqliteBackend::open_in_memory().await.unwrap();
-                sq.run_migrations().await.unwrap();
-                Arc::new(sq)
-            };
-            let signing_key = ed25519_dalek::SigningKey::from_bytes(&[0x42; 32]);
-            let pqc = MlDsa65SoftwareSigner::from_seed_bytes(&[0x42 ^ 0x55; 32], "promote-pqc")
-                .expect("pqc seed");
-            let local = Arc::new(crate::signing::LocalSigner::from_parts(
-                signing_key,
-                "occ".to_string(),
-                Some(Arc::new(pqc)),
-                Some("promote-pqc".to_string()),
-            ));
-            let derived = local.derived_key_id();
-            assert_ne!(derived, "occ", "derived id differs from the alias");
-            let signer: Arc<dyn HardwareSigner> = Arc::new(
-                crate::signing::LocalSignerHardwareAdapter::new(local.clone()),
-            );
-            let engine = crate::Engine::from_shared_with_local(
-                crate::engine::BackendDispatch::Sqlite(sq.clone()),
-                signer,
-                Some(local),
-            );
-            // The node's REAL pubkeys: the crossing verifies the actor's
-            // signature against the registered record.
-            let registered = engine
-                .register_self_federation_key("steward", "ref", None, serde_json::json!({}), vec![])
-                .await
-                .expect("register self");
-            assert_eq!(registered, derived);
-            let att_id = sq
-                .attestation_upsert_local(crate::federation::types::LocalAttestationInput {
-                    attestation_id: None,
-                    attesting_key_id: derived.clone(),
-                    attested_key_id: None,
-                    attestation_type: crate::federation::types::attestation_type::SCORES.into(),
-                    weight: Some(1.0),
-                    expires_at: None,
-                    attestation_envelope: crate::federation::envelope::EnvelopeCore::from_value(
-                        serde_json::json!({
-                            "id": "att-1", "dimension": "identity_binding:v1",
-                            "score": 1.0, "confidence": 0.9,
-                        }),
-                    )
-                    .unwrap(),
-                    subject_key_ids: vec![],
-                    cohort_scope: crate::federation::types::cohort_scope::SELF.to_string(),
-                    scrub_signature_classical: None,
-                    scrub_signature_pqc: None,
-                })
-                .await
-                .unwrap();
-            let before = sq.get_attestation(&att_id).await.unwrap().expect("row");
-            let ci = crossing::describe(
-                &before,
-                crate::federation::Audience::SelfOnly,
-                CrossingBasis::ProducerAuthority,
-            )
-            .unwrap();
-            assert!(
-                matches!(
-                    engine.enter_mesh(&att_id, &ci, None).await.unwrap(),
-                    MeshCrossingOutcome::Crossed(_)
-                ),
-                "first crossing flips local→federation"
-            );
-            assert!(
-                matches!(
-                    engine.enter_mesh(&att_id, &ci, None).await.unwrap(),
-                    MeshCrossingOutcome::AlreadyInMesh { .. }
-                ),
-                "re-crossing is idempotent (already in the mesh)"
-            );
-
-            let row = sq.get_attestation(&att_id).await.unwrap().expect("row");
-            assert_eq!(
-                row.tier,
-                crate::federation::types::attestation_tier::FEDERATION
-            );
-            assert_eq!(row.scrub_key_id, derived, "the node signed AS THE ACTOR");
-            assert!(!row.scrub_signature_classical.is_empty(), "Ed25519 signed");
-            assert!(
-                row.scrub_signature_pqc
-                    .as_deref()
-                    .is_some_and(|s| !s.is_empty()),
-                "ML-DSA-65 signed (synchronous hybrid)"
-            );
-            assert_eq!(row.original_content_hash.len(), 64);
-        });
-    }
-
-    /// #95 — `federation_directory()` yields the singleton's backend
-    /// Arc (pointer-identical), wrapped in `engine::BackendDispatch`.
-    /// No second pool, no second connection.
-    #[cfg(feature = "sqlite")]
-    #[test]
-    fn federation_directory_yields_singleton_backend_sqlite() {
-        let (cell, sq) = build_cell_for_cohab_test();
-        let py = super::PyEngine::from_cell(&cell);
-        match py.federation_directory() {
-            crate::engine::BackendDispatch::Sqlite(b) => {
-                assert!(
-                    Arc::ptr_eq(&b, &sq),
-                    "federation_directory must return the singleton's backend Arc"
-                );
-            }
-            #[cfg(feature = "postgres")]
-            crate::engine::BackendDispatch::Postgres(_) => panic!("expected sqlite arm"),
-        }
-    }
-
-    /// #95 — `outbound_queue()` yields the same singleton backend Arc
-    /// as `federation_directory` — both traits live on the same
-    /// concrete backend type.
-    #[cfg(feature = "sqlite")]
-    #[test]
-    fn outbound_queue_yields_singleton_backend_sqlite() {
-        let (cell, sq) = build_cell_for_cohab_test();
-        let py = super::PyEngine::from_cell(&cell);
-        match py.outbound_queue() {
-            crate::engine::BackendDispatch::Sqlite(b) => {
-                assert!(Arc::ptr_eq(&b, &sq));
-            }
-            #[cfg(feature = "postgres")]
-            crate::engine::BackendDispatch::Postgres(_) => panic!("expected sqlite arm"),
-        }
-    }
-
-    /// #95 — `keyring_signer()` returns the singleton's signer Arc +
-    /// key_id; `pqc_signer` is `None` for a non-PQC `LocalSigner`. The
-    /// returned signer is pointer-identical to the cell's — no
-    /// keyring re-bootstrap (cohabitation rule 1).
-    #[cfg(feature = "sqlite")]
-    #[test]
-    fn keyring_signer_handle_carries_singleton_parts() {
-        let (cell, _sq) = build_cell_for_cohab_test();
-        let py = super::PyEngine::from_cell(&cell);
-        let h = py.keyring_signer();
-        assert_eq!(h.key_id, "test-cohab-steward");
-        assert!(
-            Arc::ptr_eq(&h.signer, &cell.signer),
-            "keyring_signer must return the singleton's signer Arc — \
-             no keyring re-bootstrap"
-        );
-        assert!(
-            h.pqc_signer.is_none(),
-            "non-PQC LocalSigner — pqc_signer must be None"
-        );
-    }
-
-    // ── v2.7.0 (CIRISPersist#109) — PyCapsule accessor tests ──────
-    //
-    // The capsule round-trip test is on Edge's side (CIRISEdge#22 will
-    // load both wheels separately and verify init_edge_runtime can
-    // extract the capsules via PyAny.call_method0). Persist's local
-    // verification is compile + clippy clean on the three accessors —
-    // they're 8 lines each, no logic to regression-test.
-
-    // ── #104 audit_chain_proof helper tests ─────────────────────────
-    //
-    // These exercise `build_audit_chain_proof` directly (the helper
-    // the `audit_chain_proof` pymethod delegates to) so we hit the
-    // backend dispatch + the per-backend audit-log walk without
-    // standing up a real PyEngine — same shape as the SQLite/PG
-    // topology tests in `src/store/{sqlite,postgres}.rs`.
-
-    #[cfg(all(feature = "sqlite", feature = "cirisaudit"))]
-    async fn seed_audit_entries_sqlite(
-        audit: &crate::audit::sqlite::SqliteAuditBackend,
-        tenant: &str,
-        trace_id: &str,
-        n: i64,
-    ) -> Vec<u8> {
-        use crate::audit::types::AuditEntry;
-        use crate::audit::verify::canonical_bytes_for_entry;
-        use crate::audit::AuditService;
-        use base64::engine::general_purpose::STANDARD as B64;
-        use base64::Engine as _;
-        use ed25519_dalek::Signer;
-        use ed25519_dalek::SigningKey;
-        let key = SigningKey::from_bytes(&[0xCE; 32]);
-        let pubkey_b64 = B64.encode(key.verifying_key().to_bytes());
-        let mut prev_hash = crate::audit::GENESIS_PREV_HASH.to_vec();
-        let mut last_hash = prev_hash.clone();
-        for i in 1..=n {
-            let subj = if i == n {
-                trace_id.to_owned()
-            } else {
-                format!("seed-{i}")
-            };
-            // Truncate to microseconds — the SQLite layer's
-            // `parse_datetime` round-trip canonicalises at micro
-            // resolution, and the audit chain's `entry_hash` is
-            // computed from canonical bytes, so anything finer
-            // would break the chain check on re-derivation.
-            let ts = chrono::Utc::now()
-                .with_timezone(&chrono::Utc)
-                .timestamp_micros();
-            let recorded_at = chrono::DateTime::<chrono::Utc>::from_timestamp_micros(ts).unwrap();
-            let mut e = AuditEntry {
-                entry_id: uuid::Uuid::new_v4().to_string(),
-                sequence_number: i,
-                tenant_id: tenant.to_owned(),
-                actor_id: pubkey_b64.clone(),
-                action_type: "system_event".into(),
-                subject_kind: "task".into(),
-                subject_id: subj,
-                payload: serde_json::json!({"i": i}),
-                prev_hash: prev_hash.clone(),
-                entry_hash: vec![],
-                recorded_at,
-                signature: String::new(),
-            };
-            let h = crate::audit::verify::compute_entry_hash(&e).unwrap();
-            e.entry_hash = h.to_vec();
-            let canon = canonical_bytes_for_entry(&e).unwrap();
-            let sig = key.sign(&canon);
-            e.signature = B64.encode(sig.to_bytes());
-            last_hash = e.entry_hash.clone();
-            audit.record_entry(e).await.unwrap();
-            prev_hash = last_hash.clone();
-        }
-        last_hash
-    }
-
-    /// #104 — audit_chain_proof walks genesis → trace row on SQLite.
-    #[cfg(all(feature = "sqlite", feature = "cirisaudit"))]
-    #[tokio::test]
-    async fn audit_chain_proof_walks_to_trace_sqlite() {
-        let runtime = tokio::runtime::Handle::current();
-        let _ = runtime;
-        let backend = Arc::new(
-            SqliteBackend::open_in_memory()
-                .await
-                .expect("open in-memory sqlite"),
-        );
-        backend.run_migrations().await.expect("migrations");
-        let audit = crate::audit::sqlite::SqliteAuditBackend::new(backend.conn_handle());
-        let tenant = format!("ap-tenant-{}", uuid::Uuid::new_v4().simple());
-        let trace_id = format!("trace-104-{}", uuid::Uuid::new_v4().simple());
-        seed_audit_entries_sqlite(&audit, &tenant, &trace_id, 3).await;
-        let dispatch = super::BackendDispatch::Sqlite(backend);
-        let proof = super::build_audit_chain_proof(&dispatch, &trace_id)
-            .await
-            .expect("audit_chain_proof");
-        assert_eq!(proof.trace_id, trace_id);
-        assert_eq!(proof.entries.len(), 3);
-        assert_eq!(proof.entries[0].sequence_number, 1);
-        assert_eq!(proof.entries[0].tenant_id, tenant);
-        assert!(
-            proof.entries[0].prev_hash.is_none(),
-            "genesis row prev_hash is None"
-        );
-        assert_eq!(proof.entries.last().unwrap().sequence_number, 3);
-        assert!(
-            proof.entries[1].prev_hash.is_some(),
-            "non-genesis prev_hash is hex"
-        );
-        // head_signature: tolerant — no Merkle signer installed in this
-        // fixture, so the field is None. The assertion is loose so the
-        // test stays green if a downstream change wires a signer
-        // through the default test path.
-        assert!(proof.head_signature.is_none());
-    }
-
-    /// #104 — audit_chain_proof returns an empty-entries proof when
-    /// no row references the given trace_id.
-    #[cfg(all(feature = "sqlite", feature = "cirisaudit"))]
-    #[tokio::test]
-    async fn audit_chain_proof_empty_sqlite() {
-        let backend = Arc::new(
-            SqliteBackend::open_in_memory()
-                .await
-                .expect("open in-memory sqlite"),
-        );
-        backend.run_migrations().await.expect("migrations");
-        let dispatch = super::BackendDispatch::Sqlite(backend);
-        let proof = super::build_audit_chain_proof(&dispatch, "no-such-trace")
-            .await
-            .expect("audit_chain_proof");
-        assert_eq!(proof.trace_id, "no-such-trace");
-        assert!(proof.entries.is_empty());
-        assert!(proof.head_signature.is_none());
-    }
-
-    /// #104 — audit_chain_proof against Postgres. Skipped when
-    /// `CIRIS_PERSIST_TEST_PG_URL` is unset.
-    #[cfg(all(feature = "postgres", feature = "cirisaudit"))]
-    #[tokio::test]
-    #[serial_test::serial(postgres)]
-    async fn audit_chain_proof_walks_to_trace_pg() {
-        use crate::audit::types::AuditEntry;
-        use crate::audit::verify::canonical_bytes_for_entry;
-        use crate::audit::AuditService;
-        use base64::engine::general_purpose::STANDARD as B64;
-        use base64::Engine as _;
-        use ed25519_dalek::Signer;
-        use ed25519_dalek::SigningKey;
-        let Some(dsn) = crate::test_pg::dsn() else {
-            eprintln!("skipping: CIRIS_PERSIST_TEST_PG_URL unset");
-            return;
-        };
-        let backend = Arc::new(
-            PostgresBackend::connect(&dsn)
-                .await
-                .expect("connect postgres"),
-        );
-        backend.run_migrations().await.expect("migrations");
-        let key = SigningKey::from_bytes(&[0xCF; 32]);
-        let pubkey_b64 = B64.encode(key.verifying_key().to_bytes());
-        let suffix = uuid::Uuid::new_v4().simple().to_string();
-        let tenant = format!("ap-pg-{suffix}");
-        let trace_id = format!("trace-pg-104-{suffix}");
-        let mut prev_hash = crate::audit::GENESIS_PREV_HASH.to_vec();
-        for i in 1..=3i64 {
-            let subj = if i == 3 {
-                trace_id.clone()
-            } else {
-                format!("seed-pg-{i}")
-            };
-            let ts = chrono::Utc::now().timestamp_micros();
-            let recorded_at = chrono::DateTime::<chrono::Utc>::from_timestamp_micros(ts).unwrap();
-            let mut e = AuditEntry {
-                entry_id: uuid::Uuid::new_v4().to_string(),
-                sequence_number: i,
-                tenant_id: tenant.clone(),
-                actor_id: pubkey_b64.clone(),
-                action_type: "system_event".into(),
-                subject_kind: "task".into(),
-                subject_id: subj,
-                payload: serde_json::json!({"i": i}),
-                prev_hash: prev_hash.clone(),
-                entry_hash: vec![],
-                recorded_at,
-                signature: String::new(),
-            };
-            let h = crate::audit::verify::compute_entry_hash(&e).unwrap();
-            e.entry_hash = h.to_vec();
-            let canon = canonical_bytes_for_entry(&e).unwrap();
-            let sig = key.sign(&canon);
-            e.signature = B64.encode(sig.to_bytes());
-            prev_hash = e.entry_hash.clone();
-            backend.record_entry(e).await.expect("record");
-        }
-        let dispatch = super::BackendDispatch::Postgres(backend);
-        let proof = super::build_audit_chain_proof(&dispatch, &trace_id)
-            .await
-            .expect("audit_chain_proof");
-        assert_eq!(proof.trace_id, trace_id);
-        assert_eq!(proof.entries.len(), 3);
-        assert_eq!(proof.entries[0].sequence_number, 1);
-        assert!(proof.entries[0].prev_hash.is_none());
-        assert!(proof.entries.last().unwrap().prev_hash.is_some());
-    }
-
-    /// #104 — Postgres parity for the empty case.
-    #[cfg(all(feature = "postgres", feature = "cirisaudit"))]
-    #[tokio::test]
-    #[serial_test::serial(postgres)]
-    async fn audit_chain_proof_empty_pg() {
-        let Some(dsn) = crate::test_pg::dsn() else {
-            eprintln!("skipping: CIRIS_PERSIST_TEST_PG_URL unset");
-            return;
-        };
-        let backend = Arc::new(
-            PostgresBackend::connect(&dsn)
-                .await
-                .expect("connect postgres"),
-        );
-        backend.run_migrations().await.expect("migrations");
-        let dispatch = super::BackendDispatch::Postgres(backend);
-        let proof = super::build_audit_chain_proof(&dispatch, "no-such-trace-pg")
-            .await
-            .expect("audit_chain_proof");
-        assert!(proof.entries.is_empty());
-        assert!(proof.head_signature.is_none());
-    }
-
-    // ─── v3.4.0 (CIRISPersist#123) — PyO3 surface tests ────────────
-    //
-    // The three PyO3 methods (`set_trust_threshold`,
-    // `set_storage_budget_bytes`, `sweep_evictions_once`) are tested
-    // via the EngineCell's interior `replication_config` rather than
-    // through the PyO3 method dispatch boundary — instantiating a
-    // `PyEngine` from `cargo test` requires a live Python interpreter
-    // attached, which the `--lib` test harness does not provide. The
-    // PyO3 method bodies are thin wrappers over Engine + cell-config
-    // mutation; the underlying Rust-side surface is exercised here
-    // and via the broader Engine sweeper tests.
-
-    /// v3.4.0 (CIRISPersist#123) — `set_trust_threshold` clamps to
-    /// `[0.0, 1.0]` and updates the cell's replication_config.
-    #[cfg(feature = "sqlite")]
-    #[test]
-    #[serial_test::serial(engine_singleton)]
-    fn pyo3_set_trust_threshold_clamps_and_updates_cell() {
-        clear_singleton_slot();
-        install_test_sqlite_cell();
-        // Simulate the same mutation the PyO3 setter performs.
-        {
-            let slot = engine_slot();
-            let cell = slot.as_ref().unwrap();
-            let mut guard = cell
-                .replication_config
-                .write()
-                .unwrap_or_else(|p| p.into_inner());
-            let mut next = (**guard).clone();
-            next.trust_threshold = 1.5_f64.clamp(0.0, 1.0);
-            *guard = Arc::new(next);
-        }
-        {
-            let slot = engine_slot();
-            let cell = slot.as_ref().unwrap();
-            let snapshot = cell
-                .replication_config
-                .read()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone();
-            assert_eq!(snapshot.trust_threshold, 1.0);
-        }
-        clear_singleton_slot();
-    }
-
-    /// v3.4.0 (CIRISPersist#123) — `set_storage_budget_bytes` updates
-    /// the cell config and flips the sweeper_active state.
-    #[cfg(feature = "sqlite")]
-    #[test]
-    #[serial_test::serial(engine_singleton)]
-    fn pyo3_set_storage_budget_bytes_activates_sweeper() {
-        clear_singleton_slot();
-        install_test_sqlite_cell();
-        // Default → sweeper_active() == false (budget u64::MAX).
-        {
-            let slot = engine_slot();
-            let cell = slot.as_ref().unwrap();
-            let snap = cell
-                .replication_config
-                .read()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone();
-            assert!(!snap.sweeper_active());
-        }
-        // Apply same mutation set_storage_budget_bytes does.
-        {
-            let slot = engine_slot();
-            let cell = slot.as_ref().unwrap();
-            let mut guard = cell
-                .replication_config
-                .write()
-                .unwrap_or_else(|p| p.into_inner());
-            let mut next = (**guard).clone();
-            next.storage_budget_bytes = 1_000_000;
-            *guard = Arc::new(next);
-        }
-        {
-            let slot = engine_slot();
-            let cell = slot.as_ref().unwrap();
-            let snap = cell
-                .replication_config
-                .read()
-                .unwrap_or_else(|p| p.into_inner())
-                .clone();
-            assert!(snap.sweeper_active());
-            assert_eq!(snap.storage_budget_bytes, 1_000_000);
-        }
-        clear_singleton_slot();
-    }
-
-    /// v3.4.0 (CIRISPersist#123) — `sweep_evictions_once` returns the
-    /// row count from Engine::sweep_evictions_once. Drives a real
-    /// sweep through the cell's runtime and checks the report.
-    #[cfg(feature = "sqlite")]
-    #[test]
-    #[serial_test::serial(engine_singleton)]
-    fn pyo3_sweep_evictions_once_returns_rows_evicted() {
-        clear_singleton_slot();
-        install_test_sqlite_cell();
-        let slot = engine_slot();
-        let cell = slot.as_ref().unwrap().clone();
-        drop(slot);
-        // Empty federation_blobs + default config → noop returns 0
-        // rows.
-        let snapshot = cell
-            .replication_config
-            .read()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        let engine = crate::Engine::from_shared_with_local(
-            cell.engine_backend_dispatch(),
-            cell.signer.clone(),
-            cell.local_signer.clone(),
-        )
-        .with_replication_config_shared(snapshot);
-        let report = cell
-            .runtime
-            .block_on(async move { engine.sweep_evictions_once().await })
-            .expect("sweep");
-        assert_eq!(report.rows_evicted, 0);
-        clear_singleton_slot();
-    }
-
-    // ── v24.3.0 (CIRISPersist#572) — teardown-race witnesses ────────
-    //
-    // These are the RED-first repro for the native-level wedge behind
-    // CIRISAgent#956. They are deliberately *mechanism* tests: they
-    // hold the real GIL on one OS thread and probe for it from
-    // another, which is exactly what pytest-timeout's timer thread
-    // does when it fails to fire.
-
-    /// How long the forcing-function blocking task stays in flight.
-    /// Long enough that "did the GIL move?" is unambiguous, short
-    /// enough that the suite doesn't notice.
-    ///
-    /// v31.0.0 (CIRISPersist#658) — 1200 ms, widened to 2000 ms. It is the
-    /// SPAN THE TWO VERDICTS ARE SEPARATED BY: a wedged teardown holds the GIL
-    /// for about this long, an unwedged one for a thread spawn. [`GIL_BOUND`]
-    /// is derived from it, so widening the hold widens the healthy path's
-    /// headroom without weakening the detection — see `GIL_BOUND`'s doc for
-    /// why those two move in the same direction here and not in opposite ones.
-    #[cfg(test)]
-    const WEDGE_HOLD_MS: u64 = 2000;
-
-    /// [`WEDGE_HOLD_MS`] as a `Duration`.
-    #[cfg(test)]
-    const WEDGE_HOLD: std::time::Duration = std::time::Duration::from_millis(WEDGE_HOLD_MS);
-
-    /// Start a tokio runtime with ONE `spawn_blocking` task that has
-    /// **provably begun** and will not finish for [`WEDGE_HOLD`].
-    ///
-    /// The "has begun" handshake is what makes the repro deterministic
-    /// rather than probabilistic: `Runtime::drop` waits only for
-    /// blocking tasks that already started executing, so a test that
-    /// merely *queues* one races the blocking pool's dispatch. We
-    /// block on the start signal, so by the time this returns the
-    /// runtime is guaranteed to be un-droppable-without-waiting.
-    #[cfg(test)]
-    fn runtime_with_blocking_task_in_flight() -> Runtime {
-        let rt = Runtime::new().expect("tokio runtime");
-        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
-        rt.spawn_blocking(move || {
-            let _ = started_tx.send(());
-            // Stands in for a real in-flight sqlite `spawn_blocking`
-            // op (the SQLite backend runs every statement on the
-            // blocking pool) or a pool checkout that has not returned.
-            std::thread::sleep(WEDGE_HOLD);
-        });
-        started_rx.recv().expect("blocking task must start");
-        rt
-    }
-
-    /// Spawn an OS thread that models pytest-timeout's timer thread:
-    /// it wants the GIL, and reports the [`Instant`](std::time::Instant)
-    /// at which it actually got it.
-    ///
-    /// **MUST be called from inside a `Python::attach` scope** — the
-    /// whole point is that the probe finds the GIL already taken and
-    /// parks. Arming it on a free GIL measures nothing (the probe
-    /// attaches in microseconds and the test is vacuous).
-    #[cfg(test)]
-    fn arm_gil_probe() -> std::sync::mpsc::Receiver<std::time::Instant> {
-        let (tx, rx) = std::sync::mpsc::channel::<std::time::Instant>();
-        std::thread::spawn(move || {
-            Python::attach(|_py| {
-                let _ = tx.send(std::time::Instant::now());
-            });
-        });
-        // Give the probe thread time to reach the GIL acquire and park
-        // there. We are holding the GIL, so it cannot get past this.
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        rx
-    }
-
-    /// v24.3.0 (CIRISPersist#572) — **the defect, isolated.**
-    ///
-    /// Dropping a bare `tokio::runtime::Runtime` while the GIL is held
-    /// blocks the dropping thread until every already-started
-    /// `spawn_blocking` task finishes, and because the GIL is held the
-    /// whole interpreter goes with it — no other thread can run
-    /// Python, so pytest-timeout's thread-method timer never fires and
-    /// the worker presents as wedged rather than failed.
-    ///
-    /// This test asserts the BAD behaviour on purpose: it is the
-    /// mechanism witness that
-    /// `pyengine_drop_under_the_gil_is_bounded` (below) is actually
-    /// fixing something. If tokio ever makes `Runtime::drop`
-    /// non-blocking this test fails loudly and #572's fix can be
-    /// re-evaluated — that is the intent.
-    #[test]
-    #[serial_test::serial(gil_teardown)]
-    fn bare_runtime_drop_under_the_gil_wedges_the_interpreter() {
-        Python::initialize();
-        let rt = runtime_with_blocking_task_in_flight();
-
-        let (held, t0, probe) = Python::attach(|_py| {
-            let probe = arm_gil_probe();
-            let t0 = std::time::Instant::now();
-            // This is `Py_DECREF(engine)` in production: the last
-            // `Arc<Runtime>` reference dying inside CPython's dealloc,
-            // with the GIL held by definition.
-            drop(rt);
-            // The probe cannot have run yet — we still hold the GIL.
-            assert!(
-                probe.try_recv().is_err(),
-                "probe attached while we still held the GIL"
-            );
-            (t0.elapsed(), t0, probe)
-        });
-
-        assert!(
-            held >= WEDGE_HOLD.mul_f64(0.7),
-            "bare Runtime::drop should have blocked for the in-flight \
-             blocking task; it returned after {held:?}"
-        );
-        let acquired = probe
-            .recv()
-            .expect("probe thread must eventually attach")
-            .duration_since(t0);
-        assert!(
-            acquired >= WEDGE_HOLD.mul_f64(0.7),
-            "the GIL probe should have been starved for the whole \
-             teardown; it attached {acquired:?} after teardown began"
-        );
-    }
-
-    /// The upper bound a teardown step is allowed to hold the GIL for.
-    ///
-    /// # Why it is half of [`WEDGE_HOLD`] and not a round number
-    ///
-    /// v31.0.0 (CIRISPersist#658) — this was a bare 250 ms against a 1200 ms
-    /// wedge: a 4.8x gap, in a test that also has to schedule a probe thread,
-    /// spawn an OS thread and re-acquire the interpreter lock. Under CPU
-    /// oversubscription that is a bound on the SCHEDULER, and the failure it
-    /// produces names a duration rather than a defect — the same class as the
-    /// #598 quota witness that measured machine speed.
-    ///
-    /// The asymmetry is what makes the fix cheap. The two verdicts this
-    /// separates are not symmetric under load:
-    ///
-    /// - a WEDGED teardown blocks for [`WEDGE_HOLD`], which is a `sleep` the
-    ///   test itself controls. Contention can only make it LONGER, never
-    ///   shorter, so the detection margin is monotone-safe and costs nothing
-    ///   to give away;
-    /// - an UNWEDGED teardown hands off to a thread and returns in
-    ///   microseconds. Contention makes THAT longer, and it is the only side
-    ///   that can flake.
-    ///
-    /// So the threshold is pushed as far toward the wedge as it can go while
-    /// leaving the wedge unmistakable: half the hold, against wedge witnesses
-    /// that assert `>= 0.7 * WEDGE_HOLD`, leaving the two regimes separated by
-    /// a clear `[0.5, 0.7] × WEDGE_HOLD` band. The healthy path's headroom
-    /// goes from 250 ms to a full second — four thousand times what a thread
-    /// spawn costs — and a breach still means what it says: teardown blocked
-    /// while holding the interpreter lock.
-    #[cfg(test)]
-    const GIL_BOUND: std::time::Duration = std::time::Duration::from_millis(WEDGE_HOLD_MS / 2);
-
-    /// Install a cell, then hand back a lone `PyEngine` handle that
-    /// owns the LAST reference to the cell's runtime — the exact
-    /// post-`reset_engine()` state a pytest fixture is in when it
-    /// still holds a Python `Engine` object: the slot is cleared, the
-    /// cell is gone, and the final teardown is waiting for the GC.
-    ///
-    /// The returned runtime has one `spawn_blocking` task provably
-    /// in flight, so the teardown has something real to wait for.
-    /// Also returns a `Weak` to the backend, so a test can observe
-    /// WHEN the connection handle is actually freed relative to the
-    /// runtime's shutdown.
-    #[cfg(feature = "sqlite")]
-    #[cfg(test)]
-    fn lone_handle_over_a_busy_runtime() -> (PyEngine, std::sync::Weak<SqliteBackend>) {
-        clear_singleton_slot();
-        let sq = install_test_sqlite_cell();
-        let weak = Arc::downgrade(&sq);
-        let cell = engine_slot().as_ref().expect("cell installed").clone();
-        let handle = PyEngine::from_cell(&cell);
-
-        arm_blocking_task(&cell.runtime);
-
-        // `reset_engine()`-equivalent: slot cleared + cell dropped,
-        // one Python handle still alive.
-        clear_singleton_slot();
-        drop(cell);
-        drop(sq);
-        (handle, weak)
-    }
-
-    /// Put one `spawn_blocking` task on `runtime` and return only once
-    /// it has provably started — see
-    /// [`runtime_with_blocking_task_in_flight`] for why the handshake
-    /// is what makes these tests deterministic.
-    #[cfg(feature = "sqlite")]
-    #[cfg(test)]
-    fn arm_blocking_task(runtime: &SharedRuntime) {
-        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
-        runtime.spawn_blocking(move || {
-            let _ = started_tx.send(());
-            // Shaped exactly like a real in-flight SQLite write: that
-            // backend runs every statement on the blocking pool.
-            std::thread::sleep(WEDGE_HOLD);
-        });
-        started_rx.recv().expect("blocking task must start");
-    }
-
-    /// v24.3.0 (CIRISPersist#572) — **the fix, at the production
-    /// path.** Dropping the last `Engine` handle is what CPython does
-    /// inside `Py_DECREF` during a `gc.collect()`, with the GIL held.
-    /// It must return promptly and must not starve any other thread of
-    /// the interpreter, even with backend I/O still in flight.
-    #[cfg(feature = "sqlite")]
-    #[test]
-    #[serial_test::serial(engine_singleton, gil_teardown)]
-    fn pyengine_drop_under_the_gil_is_bounded() {
-        Python::initialize();
-        let (handle, _weak) = lone_handle_over_a_busy_runtime();
-
-        let (held, t0, probe) = Python::attach(|_py| {
-            let probe = arm_gil_probe();
-            let t0 = std::time::Instant::now();
-            drop(handle);
-            (t0.elapsed(), t0, probe)
-        });
-
-        assert!(
-            held < GIL_BOUND,
-            "dropping the last Engine handle held the GIL for {held:?} \
-             — teardown must never block while the GIL is held (#572). \
-             The in-flight task is a {WEDGE_HOLD:?} sleep and the bound is \
-             {GIL_BOUND:?}: at or near the former this drop WAITED for the \
-             runtime, which is the wedge; well under it and a slow box is \
-             the only other reading."
-        );
-        let acquired = probe
-            .recv()
-            .expect("probe thread must attach")
-            .duration_since(t0);
-        assert!(
-            acquired < GIL_BOUND,
-            "the GIL probe was starved for {acquired:?} by an Engine \
-             teardown (#572) — a second Python thread could not run while \
-             the handle was dropped. The forcing task holds {WEDGE_HOLD:?}; \
-             a starvation near that length is the wedge, not contention."
-        );
-
-        // The teardown is deferred, not skipped: it really does finish,
-        // and it finishes only once the in-flight blocking task is done.
-        assert!(
-            crate::engine::teardown::wait_quiesced(WEDGE_HOLD * 4),
-            "the retired runtime never finished winding down"
-        );
-    }
-
-    // ─────────────────────────────────────────────────────────────
-    //  v25.x (CIRISPersist#580) — the READ-path half of #572's rule.
-    // ─────────────────────────────────────────────────────────────
-
-    /// **The defect, isolated.** A `runtime.block_on` performed while the
-    /// GIL is held starves every other Python thread for the whole wait.
-    ///
-    /// This is what `Engine.verify_trace` did before #580: its
-    /// `TraceKeyDirectory::lookup` bridges the synchronous
-    /// `PublicKeyDirectory` trait to the async backend with `block_on`, and
-    /// nothing released the GIL around it. A stalled Postgres connection
-    /// there wedges the INTERPRETER, not one thread — and a watchdog cannot
-    /// fire through it, because a watchdog needs the GIL to be scheduled.
-    ///
-    /// Asserts the BAD behaviour on purpose, exactly as
-    /// `bare_runtime_drop_under_the_gil_wedges_the_interpreter` does for the
-    /// teardown half: it is the mechanism witness that
-    /// `directory_lookup_detached_from_the_gil_is_bounded` below is really
-    /// fixing something.
-    #[test]
-    #[serial_test::serial(gil_teardown)]
-    fn block_on_under_the_gil_starves_the_interpreter() {
-        Python::initialize();
-        let rt = Runtime::new().expect("tokio runtime");
-
-        let (held, t0, probe) = Python::attach(|_py| {
-            let probe = arm_gil_probe();
-            let t0 = std::time::Instant::now();
-            // Stands in for `TraceKeyDirectory::lookup` waiting on a
-            // connection that never comes back.
-            rt.block_on(async { tokio::time::sleep(WEDGE_HOLD).await });
-            assert!(
-                probe.try_recv().is_err(),
-                "probe attached while we still held the GIL"
-            );
-            (t0.elapsed(), t0, probe)
-        });
-
-        assert!(
-            held >= WEDGE_HOLD.mul_f64(0.7),
-            "the blocking wait should have taken the whole stall; it \
-             returned after {held:?}"
-        );
-        let acquired = probe
-            .recv()
-            .expect("probe thread must eventually attach")
-            .duration_since(t0);
-        assert!(
-            acquired >= WEDGE_HOLD.mul_f64(0.7),
-            "the GIL probe should have been starved for the whole blocking \
-             wait; it attached {acquired:?} after the wait began"
-        );
-    }
-
-    /// The same stall, with the GIL released around it — the #580 fix's
-    /// shape. The probe must get the GIL immediately, so a watchdog CAN
-    /// fire while a directory lookup is stuck.
-    #[test]
-    #[serial_test::serial(gil_teardown)]
-    fn directory_lookup_detached_from_the_gil_is_bounded() {
-        Python::initialize();
-        let rt = Runtime::new().expect("tokio runtime");
-
-        let (t0, probe) = Python::attach(|py| {
-            let probe = arm_gil_probe();
-            let t0 = std::time::Instant::now();
-            py.detach(|| rt.block_on(async { tokio::time::sleep(WEDGE_HOLD).await }));
-            (t0, probe)
-        });
-
-        let acquired = probe
-            .recv()
-            .expect("probe thread must attach")
-            .duration_since(t0);
-        assert!(
-            acquired < GIL_BOUND,
-            "the GIL probe was starved for {acquired:?} by a DETACHED \
-             blocking wait — the detach is not doing its job (#580). The \
-             wait is {WEDGE_HOLD:?} long and the bound is {GIL_BOUND:?}: a \
-             starvation approaching the former means `py.detach` did not \
-             release the interpreter, which is the whole of #580."
-        );
-    }
-
-    // ── the surface-wide gate ────────────────────────────────────────
-    //
-    // #580 asked which read paths call `block_on` while holding the GIL.
-    // The answer at the time was "exactly one" — but a textual sweep for
-    // `block_on` inside `#[pymethods]` bodies would have returned ZERO and
-    // missed it, because `verify_trace`'s body contains no `block_on` at
-    // all: it reaches one through the `TraceKeyDirectory` sync-trait shim.
-    // The same blind spot covers `accord_dispatch!`, whose `block_on` lives
-    // in the macro DEFINITION so every call site looks clean.
-    //
-    // So the gate is stated over the whole file with named exceptions, and
-    // each exception is PAID FOR by its own clause below.
-    //
-    // v61.1.0 (CIRISPersist#1239) — the `TraceKeyDirectory` shim is gone:
-    // `verify_trace` now runs ingest's async verify step and its `block_on`
-    // is written inside the method's own `py.detach`, so clause 1 covers it
-    // directly. Its exception and the clause that paid for it went with it;
-    // keeping either would exempt a span that no longer exists.
-
-    /// Blank out comments, string literals and char literals, preserving
-    /// length and newlines so byte offsets and line numbers stay valid.
-    /// Rust lifetimes (`'py`, `'static`) are not char literals and survive.
-    #[cfg(test)]
-    fn strip_rust_noise(s: &str) -> String {
-        let b: Vec<char> = s.chars().collect();
-        let mut out = b.clone();
-        let blank = |out: &mut Vec<char>, a: usize, z: usize| {
-            for c in out.iter_mut().take(z.min(b.len())).skip(a) {
-                if *c != '\n' {
-                    *c = ' ';
-                }
-            }
-        };
-        let mut i = 0usize;
-        while i < b.len() {
-            if b[i] == '/' && i + 1 < b.len() && b[i + 1] == '/' {
-                let mut j = i;
-                while j < b.len() && b[j] != '\n' {
-                    j += 1;
-                }
-                blank(&mut out, i, j);
-                i = j;
-            } else if b[i] == '/' && i + 1 < b.len() && b[i + 1] == '*' {
-                let mut depth = 0usize;
-                let mut j = i;
-                while j < b.len() {
-                    if b[j] == '/' && j + 1 < b.len() && b[j + 1] == '*' {
-                        depth += 1;
-                        j += 2;
-                    } else if b[j] == '*' && j + 1 < b.len() && b[j + 1] == '/' {
-                        depth -= 1;
-                        j += 2;
-                        if depth == 0 {
-                            break;
-                        }
-                    } else {
-                        j += 1;
-                    }
-                }
-                blank(&mut out, i, j);
-                i = j;
-            } else if b[i] == 'r' && i + 1 < b.len() && (b[i + 1] == '#' || b[i + 1] == '"') {
-                let mut h = 0usize;
-                let mut j = i + 1;
-                while j < b.len() && b[j] == '#' {
-                    h += 1;
-                    j += 1;
-                }
-                if j < b.len() && b[j] == '"' {
-                    let close: String = std::iter::once('"')
-                        .chain(std::iter::repeat_n('#', h))
-                        .collect();
-                    let rest: String = b[j + 1..].iter().collect();
-                    let k = rest.find(&close).map_or(b.len(), |k| {
-                        j + 1 + rest[..k].chars().count() + close.chars().count()
-                    });
-                    blank(&mut out, i, k);
-                    i = k;
-                } else {
-                    i += 1;
-                }
-            } else if b[i] == '"' {
-                let mut j = i + 1;
-                while j < b.len() {
-                    if b[j] == '\\' {
-                        j += 2;
-                        continue;
-                    }
-                    if b[j] == '"' {
-                        j += 1;
-                        break;
-                    }
-                    j += 1;
-                }
-                blank(&mut out, i, j);
-                i = j;
-            } else if b[i] == '\'' {
-                // char literal iff  'x'  or  '\x'  — otherwise a lifetime.
-                let is_char = (i + 2 < b.len() && b[i + 2] == '\'' && b[i + 1] != '\\')
-                    || (i + 3 < b.len() && b[i + 1] == '\\' && b[i + 3] == '\'');
-                if is_char {
-                    let z = if b[i + 1] == '\\' { i + 4 } else { i + 3 };
-                    blank(&mut out, i, z);
-                    i = z;
-                } else {
-                    i += 1;
-                }
-            } else {
-                i += 1;
-            }
-        }
-        out.into_iter().collect()
-    }
-
-    /// Index just past the `}` matching the `{` at `open`.
-    #[cfg(test)]
-    fn match_brace(s: &[char], open: usize) -> usize {
-        let mut depth = 0usize;
-        let mut j = open;
-        while j < s.len() {
-            match s[j] {
-                '{' => depth += 1,
-                '}' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return j + 1;
-                    }
-                }
-                _ => {}
-            }
-            j += 1;
-        }
-        s.len()
-    }
-
-    /// Index just past the `)` matching the first `(` at or after `from`.
-    #[cfg(test)]
-    fn match_paren(s: &[char], from: usize) -> usize {
-        let mut j = from;
-        while j < s.len() && s[j] != '(' {
-            j += 1;
-        }
-        let mut depth = 0usize;
-        while j < s.len() {
-            match s[j] {
-                '(' => depth += 1,
-                ')' => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return j + 1;
-                    }
-                }
-                _ => {}
-            }
-            j += 1;
-        }
-        s.len()
-    }
-
-    /// Byte-agnostic char-index → 1-based line number.
-    #[cfg(test)]
-    fn line_at(s: &[char], pos: usize) -> usize {
-        s.iter().take(pos).filter(|c| **c == '\n').count() + 1
-    }
-
-    /// All `(start, end)` char spans of `needle`-introduced brace blocks.
-    #[cfg(test)]
-    fn spans_of(s: &[char], flat: &str, needle: &str) -> Vec<(usize, usize)> {
-        let mut out = Vec::new();
-        let mut from = 0usize;
-        while let Some(rel) = flat[from..].find(needle) {
-            let at = flat[..from + rel].chars().count();
-            if let Some(off) = s[at..].iter().position(|c| *c == '{') {
-                out.push((at, match_brace(s, at + off)));
-            }
-            from += rel + needle.len();
-        }
-        out
-    }
-
-    /// v25.x (CIRISPersist#580) — **the surface-wide gate.** Every
-    /// `block_on` reachable from the PyO3 boundary must run with the GIL
-    /// released.
-    ///
-    /// Two clauses. The first states the rule; the second pays for the
-    /// first one's exception, so the exception cannot quietly become a hole:
-    ///
-    /// 1. every non-test `block_on` is lexically inside a `py.detach`,
-    ///    EXCEPT inside the `accord_dispatch!` macro definition (whose
-    ///    `block_on` is expanded at each call site, not executed where it is
-    ///    written);
-    /// 2. every `accord_dispatch!` CALL SITE is inside a `py.detach` — what
-    ///    makes that exception sound.
-    ///
-    /// Until v61.1.0 there was a second exception, the `TraceKeyDirectory`
-    /// sync-trait shim `verify_trace` reached its `block_on` through, and a
-    /// clause that its construction sites were detached (the clause that
-    /// reported both sites as unguarded on pre-#580 `main`). #1239 removed the
-    /// shim: `verify_trace`'s `block_on` is now written inside its own
-    /// `py.detach`, which clause 1 checks.
-    #[test]
-    fn no_block_on_reaches_the_pyo3_boundary_holding_the_gil() {
-        let raw = include_str!("pyo3.rs");
-        let stripped = strip_rust_noise(raw);
-        let s: Vec<char> = stripped.chars().collect();
-
-        // v54.1.0 (#1026): a test module is one whose attribute line is
-        // test-only by `crate::test_cfg` (`#[cfg(all(test, …))]` too), not
-        // only the literal `#[cfg(test)]\nmod `.
-        let test_mods: Vec<(usize, usize)> = {
-            let mut v = Vec::new();
-            let lines: Vec<&str> = stripped.split('\n').collect();
-            let mut line_start = 0usize;
-            for (k, line) in lines.iter().enumerate() {
-                let next = lines.get(k + 1).map_or("", |l| l.trim_start());
-                let is_mod = ["mod ", "pub mod ", "pub(crate) mod ", "pub(super) mod "]
-                    .iter()
-                    .any(|m| next.starts_with(m));
-                if is_mod && crate::test_cfg::is_test_only_cfg(line) {
-                    let at = stripped[..line_start].chars().count();
-                    if let Some(off) = s[at..].iter().position(|c| *c == '{') {
-                        v.push((at, match_brace(&s, at + off)));
-                    }
-                }
-                line_start += line.len() + 1;
-            }
-            v
-        };
-        // A detach span runs to the matching CLOSE PAREN of `.detach(`, not to
-        // some following brace: `py.detach(|| runtime.block_on(x))` has no
-        // block at all, and brace-matching there would swallow an unrelated
-        // `{` further down the file and silently mark real offenders as
-        // guarded. The receiver must be exactly `py` — any other `.detach(`
-        // is not a GIL release and must not create a span.
-        let detaches: Vec<(usize, usize)> = {
-            let mut v = Vec::new();
-            let mut f = 0usize;
-            while let Some(rel) = stripped[f..].find(".detach(") {
-                let byte_at = f + rel;
-                let head = stripped[..byte_at].trim_end();
-                let receiver_is_py = head.ends_with("py")
-                    && !head[..head.len() - 2].ends_with(|c: char| c.is_alphanumeric() || c == '_');
-                if receiver_is_py {
-                    let at = stripped[..byte_at].chars().count();
-                    let open = at + ".detach".chars().count();
-                    v.push((at, match_paren(&s, open)));
-                }
-                f = byte_at + ".detach(".len();
-            }
-            v
-        };
-        let macro_def = spans_of(&s, &stripped, "macro_rules! accord_dispatch");
-
-        let inside =
-            |spans: &[(usize, usize)], p: usize| spans.iter().any(|(a, b)| *a <= p && p < *b);
-
-        // ── clause 1 ──
-        let mut offenders = Vec::new();
-        let mut from = 0usize;
-        while let Some(rel) = stripped[from..].find("block_on(") {
-            let at = stripped[..from + rel].chars().count();
-            if !inside(&test_mods, at) && !inside(&detaches, at) && !inside(&macro_def, at) {
-                offenders.push(line_at(&s, at));
-            }
-            from += rel + "block_on(".len();
-        }
-        assert!(
-            offenders.is_empty(),
-            "CIRISPersist#580 clause 1 — `block_on` reachable from the PyO3 \
-             boundary WITHOUT releasing the GIL, at pyo3.rs lines {offenders:?}. \
-             A blocking wait under the GIL wedges the whole interpreter and no \
-             watchdog can fire through it. Wrap the call in `py.detach(...)`."
-        );
-
-        // ── clause 2 — pays for the exception ──
-        let mut sites = Vec::new();
-        let mut from = 0usize;
-        while let Some(rel) = stripped[from..].find("accord_dispatch!") {
-            let at = stripped[..from + rel].chars().count();
-            if !inside(&test_mods, at) && !inside(&macro_def, at) && !inside(&detaches, at) {
-                sites.push(line_at(&s, at));
-            }
-            from += rel + 1;
-        }
-        assert!(
-            sites.is_empty(),
-            "CIRISPersist#580 clause 2 — `accord_dispatch!` invoked OUTSIDE a \
-             `py.detach` at pyo3.rs lines {sites:?}. The macro expands to \
-             `runtime.block_on(...)`, so a call site that does not detach blocks \
-             under the GIL even though its body mentions no `block_on`."
-        );
-    }
-
-    /// v24.3.0 (CIRISPersist#572) — **the SIGBUS half.** The backend
-    /// connection handle must not be freed until the runtime has
-    /// finished winding down: a `spawn_blocking` task that is still
-    /// executing is still holding that connection, and pulling the
-    /// SQLite handle out from under it is the "Bus error" the
-    /// downstream fixture comment blames on "pending async I/O racing
-    /// the teardown".
-    ///
-    /// Asserts the ordering directly: mid-teardown the backend is
-    /// still alive, and it is gone once teardown completes.
-    #[cfg(feature = "sqlite")]
-    #[test]
-    #[serial_test::serial(engine_singleton, gil_teardown)]
-    fn teardown_frees_the_backend_only_after_the_runtime() {
-        Python::initialize();
-        let (handle, weak) = lone_handle_over_a_busy_runtime();
-        assert!(weak.upgrade().is_some(), "backend alive before teardown");
-
-        Python::attach(|_py| drop(handle));
-
-        // We are back with microseconds to spare while the teardown
-        // thread is still inside tokio's shutdown — the keepalive is
-        // what is holding the connection open right now.
-        assert!(
-            weak.upgrade().is_some(),
-            "backend was freed while the runtime was still winding down \
-             — that is the #572 use-after-free"
-        );
-        assert!(crate::engine::teardown::wait_quiesced(WEDGE_HOLD * 4));
-        assert!(
-            weak.upgrade().is_none(),
-            "backend must be released once teardown completes"
-        );
-    }
-
-    /// v24.3.0 (CIRISPersist#572) — `reset_engine()` reports which of
-    /// the two situations it is in, instead of returning promptly and
-    /// leaving the caller to guess (and then sleep).
-    #[cfg(feature = "sqlite")]
-    #[test]
-    #[serial_test::serial(engine_singleton, gil_teardown)]
-    fn reset_engine_reports_deferred_then_drains() {
-        Python::initialize();
-        clear_singleton_slot();
-        let sq = install_test_sqlite_cell();
-        let cell = engine_slot().as_ref().expect("cell installed").clone();
-        let handle = PyEngine::from_cell(&cell);
-        arm_blocking_task(&cell.runtime);
-        drop(cell);
-        drop(sq);
-
-        // A live Python `Engine` object still holds the runtime, so
-        // the teardown provably cannot complete here. Saying "drained"
-        // would be the lie that the 200 ms sleep was papering over.
-        let outcome = Python::attach(|py| reset_engine(py, 1.0));
-        assert_eq!(outcome, "deferred");
-
-        // Dropping the last handle is what completes it — GIL-safely.
-        Python::attach(|_py| drop(handle));
-        assert_eq!(
-            Python::attach(|py| engine_teardown_wait(py, 5.0)),
-            "drained"
-        );
-        assert_eq!(engine_teardowns_in_flight(), 0);
-    }
-
-    /// v24.3.0 (CIRISPersist#572) — with no handle outstanding,
-    /// `reset_engine()` owns the last reference and the wait is a real
-    /// one: it returns `"drained"` only after the in-flight blocking
-    /// task has finished, and it does that with the GIL detached.
-    #[cfg(feature = "sqlite")]
-    #[test]
-    #[serial_test::serial(engine_singleton, gil_teardown)]
-    fn reset_engine_drains_when_it_owns_the_last_reference() {
-        Python::initialize();
-        clear_singleton_slot();
-        let sq = install_test_sqlite_cell();
-        let cell = engine_slot().as_ref().expect("cell installed").clone();
-        arm_blocking_task(&cell.runtime);
-        drop(cell);
-        drop(sq);
-
-        let (outcome, elapsed, probe, t0) = Python::attach(|py| {
-            let probe = arm_gil_probe();
-            let t0 = std::time::Instant::now();
-            let outcome = reset_engine(py, 10.0);
-            (outcome, t0.elapsed(), probe, t0)
-        });
-        assert_eq!(outcome, "drained");
-        assert!(
-            elapsed >= WEDGE_HOLD.mul_f64(0.5),
-            "the wait must actually wait for the in-flight task; it \
-             returned after {elapsed:?}"
-        );
-        // …and it waited with the GIL RELEASED. This is the property
-        // that distinguishes a bounded drain from the #572 wedge: a
-        // second thread ran Python throughout.
-        let acquired = probe
-            .recv()
-            .expect("probe thread must attach")
-            .duration_since(t0);
-        assert!(
-            acquired < GIL_BOUND,
-            "reset_engine held the GIL for {acquired:?} while draining. The \
-             drain waits on a {WEDGE_HOLD:?} in-flight task and the bound is \
-             {GIL_BOUND:?}: a starvation approaching the former means the \
-             drain waited with the GIL HELD, which is a bounded drain and a \
-             #572 wedge wearing the same outcome string."
-        );
-        assert_eq!(engine_teardowns_in_flight(), 0);
-    }
-
-    /// v24.3.0 (CIRISPersist#572) — `Engine.close_blocking()`: the
-    /// single-call door the downstream fixture asked for. It gives up
-    /// the calling handle's own claim, which is what lets a
-    /// single-handle process report `"drained"` rather than
-    /// `"deferred"`.
-    #[cfg(feature = "sqlite")]
-    #[test]
-    #[serial_test::serial(engine_singleton, gil_teardown)]
-    fn close_blocking_drains_the_single_handle_case() {
-        Python::initialize();
-        clear_singleton_slot();
-        let sq = install_test_sqlite_cell();
-        let cell = engine_slot().as_ref().expect("cell installed").clone();
-        let mut handle = PyEngine::from_cell(&cell);
-        arm_blocking_task(&cell.runtime);
-        drop(cell);
-        drop(sq);
-
-        let outcome = Python::attach(|py| handle.close_blocking(py, 10.0, false))
-            .expect("close_blocking must not raise");
-        assert_eq!(outcome, "drained");
-        assert_eq!(engine_teardowns_in_flight(), 0);
-        // The handle is closed, so nothing can reach the retired
-        // runtime — every method checks `ensure_usable()` first,
-        // including the two capsule accessors that hand the runtime
-        // itself to a co-resident consumer.
-        assert!(handle.ensure_usable().is_err());
-        Python::attach(|py| {
-            assert!(
-                handle.runtime_handle_capsule_py(py).is_err(),
-                "a retired handle must refuse to hand out its runtime"
-            );
-            assert!(
-                handle.executor_capsule_py(py).is_err(),
-                "a retired handle must refuse to hand out its executor"
-            );
-        });
-        // A second call is a clean no-op, not a double-retire.
-        assert_eq!(
-            Python::attach(|py| handle.close_blocking(py, 1.0, false))
-                .expect("idempotent close_blocking"),
-            "no_engine"
-        );
-    }
-
-    /// v24.3.0 (CIRISPersist#572) — `close()` kept every bit of its
-    /// pre-#572 contract while the drop moved off the GIL: it clears
-    /// the process slot, flips `is_closed`, is idempotent, and leaves
-    /// the singleton free for a fresh construction. The teardown logic
-    /// now lives in the shared `detach_cell` helper, so this pins the
-    /// behaviour that refactor had to preserve.
-    #[cfg(feature = "sqlite")]
-    #[test]
-    #[serial_test::serial(engine_singleton, gil_teardown)]
-    fn close_still_clears_the_slot_and_stays_idempotent() {
-        Python::initialize();
-        clear_singleton_slot();
-        let sq = install_test_sqlite_cell();
-        let cell = engine_slot().as_ref().expect("cell installed").clone();
-        let handle = PyEngine::from_cell(&cell);
-        drop(cell);
-        drop(sq);
-
-        assert!(!handle.is_closed());
-        Python::attach(|py| handle.close(py, false)).expect("close");
-        assert!(handle.is_closed());
-        assert!(engine_slot().is_none(), "close() must clear the slot");
-        // Idempotent — a second close finds nothing and does nothing.
-        Python::attach(|py| handle.close(py, false)).expect("second close");
-        assert!(engine_slot().is_none());
-
-        // The slot is free for a fresh engine straight away.
-        let sq2 = install_test_sqlite_cell();
-        assert!(engine_slot().is_some());
-        drop(sq2);
-        clear_singleton_slot();
-
-        Python::attach(|_py| drop(handle));
-        assert!(crate::engine::teardown::wait_quiesced(WEDGE_HOLD * 4));
-    }
-
-    /// v24.3.0 (CIRISPersist#572) — a zero/negative/NaN timeout means
-    /// "don't wait", never "wait forever". An unbounded wait is not a
-    /// configuration this surface offers.
-    #[test]
-    fn teardown_timeout_never_unbounded() {
-        assert_eq!(teardown_timeout(0.0), std::time::Duration::ZERO);
-        assert_eq!(teardown_timeout(-5.0), std::time::Duration::ZERO);
-        assert_eq!(teardown_timeout(f64::NAN), std::time::Duration::ZERO);
-        assert_eq!(
-            teardown_timeout(f64::INFINITY),
-            std::time::Duration::from_secs(3600)
-        );
-        assert_eq!(
-            teardown_timeout(2.5),
-            std::time::Duration::from_secs_f64(2.5)
-        );
-    }
-}
-
 /// v0.5.3 (CIRISPersist#27) — typed Python exception that PyO3's
 /// `catch_panic` wrapper raises when a Rust panic propagates through
 /// the FFI boundary.
@@ -37946,6 +26875,20 @@ mod lens_query_error {
     pyo3::create_exception!(ciris_persist, LensQueryError, pyo3::exceptions::PyException);
 }
 pub use lens_query_error::LensQueryError;
+
+/// v62.0.0 (LF-fix2, P4) — **the one shared Engine view every PyO3 path
+/// builds**, through [`Engine::try_from_shared_with_local`](crate::Engine::try_from_shared_with_local):
+/// a `node_key_conflict` (the shared backend already knows a DIFFERENT
+/// identity-ref as its node key) is a Python `RuntimeError`, the class the
+/// engine-open errors use (`connect: ..`, `migrations: ..`), never a panic.
+fn shared_view(
+    backend: crate::engine::BackendDispatch,
+    signer: Arc<dyn ciris_keyring::HardwareSigner>,
+    local_signer: Option<Arc<crate::signing::LocalSigner>>,
+) -> PyResult<crate::Engine> {
+    crate::Engine::try_from_shared_with_local(backend, signer, local_signer)
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+}
 
 /// v0.5.3 (CIRISPersist#27) — wrap a PyO3 method body with explicit
 /// panic catching. Converts any panic payload into a typed
@@ -38106,10 +27049,10 @@ fn reset_engine(py: Python<'_>, timeout_seconds: f64) -> &'static str {
         // Release outside the slot lock and off this thread: even with
         // the GIL detached, a blocking drop under the slot lock would
         // stall every concurrent `Engine(...)` constructor.
-        crate::engine::teardown::retire_payload(Box::new(cell));
+        crate::ffi::teardown::retire_payload(Box::new(cell));
         if !sole_owner {
             TeardownOutcome::Deferred.token()
-        } else if crate::engine::teardown::wait_quiesced(timeout) {
+        } else if crate::ffi::teardown::wait_quiesced(timeout) {
             TeardownOutcome::Drained.token()
         } else {
             TeardownOutcome::TimedOut.token()
@@ -38139,7 +27082,7 @@ fn reset_engine(py: Python<'_>, timeout_seconds: f64) -> &'static str {
 fn engine_teardown_wait(py: Python<'_>, timeout_seconds: f64) -> &'static str {
     let timeout = teardown_timeout(timeout_seconds);
     py.detach(move || {
-        if crate::engine::teardown::wait_quiesced(timeout) {
+        if crate::ffi::teardown::wait_quiesced(timeout) {
             TeardownOutcome::Drained.token()
         } else {
             TeardownOutcome::TimedOut.token()
@@ -38158,7 +27101,7 @@ fn engine_teardown_wait(py: Python<'_>, timeout_seconds: f64) -> &'static str {
 /// is changed. A label is 1 to 48 bytes of `[a-z][a-z0-9_.:-]*` and not
 /// `"unattributed"`; anything else raises `ValueError` and leaves the scope
 /// unchanged. Past 128 distinct labels per process (`MAX_CALLER_LABELS`;
-/// 32 before v61.4.3) every new label is counted under `"other"`.
+/// 32 before v62.0.0) every new label is counted under `"other"`.
 #[pyfunction]
 #[pyo3(signature = (label=None))]
 fn set_caller_scope(label: Option<&str>) -> PyResult<Option<String>> {
@@ -38178,7 +27121,7 @@ fn set_caller_scope(label: Option<&str>) -> PyResult<Option<String>> {
 /// never finished".
 #[pyfunction]
 fn engine_teardowns_in_flight() -> usize {
-    crate::engine::teardown::in_flight()
+    crate::ffi::teardown::in_flight()
 }
 
 impl EngineCell {
@@ -38208,12 +27151,15 @@ impl EngineCell {
     /// read the snapshot cheaply (no statvfs per call); the
     /// force-evict-proxy sweep reads the config's family predicate.
     /// Shares the cell's backend + signer (no second pool).
-    fn engine_view(&self) -> crate::Engine {
-        let mut engine = crate::Engine::from_shared_with_local(
+    ///
+    /// # Errors
+    /// `node_key_conflict` (`RuntimeError`, [`shared_view`]).
+    fn engine_view(&self) -> PyResult<crate::Engine> {
+        let mut engine = shared_view(
             self.engine_backend_dispatch(),
             self.signer.clone(),
             self.local_signer.clone(),
-        );
+        )?;
         let cfg = self
             .replication_config
             .read()
@@ -38230,7 +27176,7 @@ impl EngineCell {
                 .with_disk_pressure_config_shared(monitor.config())
                 .with_disk_pressure_state_shared(monitor.subscribe());
         }
-        engine
+        Ok(engine)
     }
 }
 
@@ -38281,26 +27227,32 @@ impl EngineCell {
 ///
 /// Returns `None` when no engine is constructed yet, or after
 /// `close()` / `reset_engine()` cleared the slot.
-pub fn current_rust_engine() -> Option<Arc<crate::Engine>> {
+pub fn current_rust_engine() -> Result<Option<Arc<crate::Engine>>, crate::engine::EngineError> {
     let slot = engine_slot();
-    let cell = slot.as_ref()?;
+    let Some(cell) = slot.as_ref() else {
+        return Ok(None);
+    };
     if cell.closed.load(std::sync::atomic::Ordering::Acquire) {
-        return None;
+        return Ok(None);
     }
-    let engine = cell.rust_engine.get_or_init(|| {
-        // v2.12.0 (#112) — propagate the EngineCell's local_signer so
-        // `Engine::sign_hybrid` works on co-resident Rust consumers
-        // (CIRISLensCore client-mode trace signing, EgressFilter
-        // re-sign). The singleton already holds the LocalSigner;
-        // sharing it across the cohabitation boundary doesn't
-        // duplicate identity.
-        Arc::new(crate::Engine::from_shared_with_local(
-            cell.engine_backend_dispatch(),
-            cell.signer.clone(),
-            cell.local_signer.clone(),
-        ))
-    });
-    Some(engine.clone())
+    if let Some(engine) = cell.rust_engine.get() {
+        return Ok(Some(engine.clone()));
+    }
+    // v2.12.0 (#112) — propagate the EngineCell's local_signer so
+    // `Engine::sign_hybrid` works on co-resident Rust consumers
+    // (CIRISLensCore client-mode trace signing, EgressFilter
+    // re-sign). The singleton already holds the LocalSigner;
+    // sharing it across the cohabitation boundary doesn't
+    // duplicate identity.
+    // v62.0.0 (LF-fix2, P4) — built through the fallible constructor: a
+    // `node_key_conflict` is the caller's typed error, never a panic. A
+    // racing first call may build twice; the slot keeps one.
+    let built = Arc::new(crate::Engine::try_from_shared_with_local(
+        cell.engine_backend_dispatch(),
+        cell.signer.clone(),
+        cell.local_signer.clone(),
+    )?);
+    Ok(Some(cell.rust_engine.get_or_init(|| built).clone()))
 }
 
 /// v1.13.0 (CIRISPersist#92) — the process-singleton's long-lived
@@ -38513,23 +27465,6 @@ impl ScoringFactorStream {
     }
 }
 
-/// v21.7.0 (CIRISPersist#519 / CIRISConformance#83) — run persist's
-/// manifest-driven field-conformance harness against the LIVE wheel and
-/// return the violations (an empty list ⇒ conformant). This is the surface a
-/// shared CIRISConformance harness calls to drive the REAL persist wheel
-/// against exactly the `field_processor_matrix` fields persist is tagged to
-/// own (the "same table generates every processor's tests" pattern). Pure —
-/// no engine handle needed.
-#[pyfunction]
-fn persist_field_conformance() -> PyResult<Vec<String>> {
-    Ok(
-        match crate::federation::namespace::conformance::run_persist_field_conformance() {
-            Ok(()) => Vec::new(),
-            Err(violations) => violations,
-        },
-    )
-}
-
 /// v21.7.0 (CIRISPersist#519) — the vendored namespace-supersets manifest
 /// version (`_meta.manifest_version`), so a cross-repo harness can assert
 /// every wheel pins the byte-identical manifest cut.
@@ -38560,6 +27495,18 @@ fn accord_threshold_for(roster_size: usize) -> usize {
 /// refusal's stable token (the segment after the kind in the `ValueError`
 /// text). Persist's own answer, so a bridge keeps no table of its own.
 /// Raises `ValueError` for a token outside the set — never a guess.
+/// v62.0.0 (JSON-cut slice D; CC 2.6.1.12) — are the earlier-form doors shut
+/// on this build? `False` until slice F flips
+/// `edition2::door::EARLIER_FORM_DOORS_SHUT`; then every earlier-form door
+/// (the JSON `put_*` / `apply_replicated_*` methods) raises
+/// `ValueError(federation_malformed_row: <plane>: earlier_form_object)`
+/// before it decodes its object. A host reads it to know which form its
+/// peers' doors take; a Python witness of the refusal gates on it.
+#[pyfunction]
+fn earlier_form_doors_shut() -> bool {
+    crate::federation::edition2::door::earlier_form_doors_shut()
+}
+
 #[pyfunction]
 fn key_grant_refusal_is_retryable(reason: &str) -> PyResult<bool> {
     crate::federation::key_grant::KeyGrantRefusalReason::from_token(reason)
@@ -38581,20 +27528,120 @@ fn dimension_rejection_is_retryable(reason: &str) -> PyResult<bool> {
     })
 }
 
-/// v61.3.0 (CIRISPersist#1252) — THE ref rule for an attestation-plane row
-/// (`wire_index::attestation_wire_hash`): the lowercase-hex wire-index
-/// content hash of the row whose JSON is `row_json`. A cosignable group row
-/// (a widening or removal) is named by its act, not its signatures; every
-/// other row by `sha256` of its bytes. A host takes its refs here, never as
-/// its own `sha256(bytes)`. Raises `ValueError` when `row_json` is not an
-/// attestation row.
+/// v3.12.x (CIRISPersist#156) — diagnostic counter exposed to Python.
+/// Counts every panic captured by the [`crate::debug::install_panic_logger`]
+/// hook since process start. Returns 0 if the hook was never armed
+/// (env var unset) or if no panics have fired.
+#[cfg(feature = "debug-tools")]
 #[pyfunction]
-fn attestation_wire_hash(row_json: &str) -> PyResult<String> {
-    let row: crate::federation::Attestation = serde_json::from_str(row_json)
-        .map_err(|e| PyValueError::new_err(format!("attestation_wire_hash: not a row: {e}")))?;
-    Ok(crate::federation::wire_index::attestation_wire_hash_hex(
-        &row,
-    ))
+fn panic_count() -> u64 {
+    crate::debug::PANIC_COUNT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// v3.12.x (CIRISPersist#156) — manually arm the panic-logging hook.
+/// Normally fires automatically on `import ciris_persist` when
+/// `CIRIS_PERSIST_PANIC_LOG` is set; exposed so harnesses can install
+/// it post-import (e.g., after toggling the env var from Python).
+/// Returns `True` if the hook is active, `False` if the env var was
+/// absent at call time.
+#[cfg(feature = "debug-tools")]
+#[pyfunction]
+fn install_panic_logger() -> bool {
+    crate::debug::install_panic_logger()
+}
+
+/// v61.2.0 (CIRISPersist#1242) — I1703: every raw-layout capsule `PyEngine`
+/// hands out is named `ciris_persist::<base>@<CARGO_PKG_VERSION>`, on sqlite
+/// and postgres.
+#[cfg(test)]
+mod capsule_names_1242_tests;
+
+/// v2.0.5 — walk every tenant's audit chain. Independent of any
+/// external registry: persist validates its own chain integrity.
+#[cfg(feature = "cirisaudit")]
+async fn boot_audit_self_verify(backend: &BackendDispatch) -> Result<BootAuditSummary, String> {
+    use crate::audit::AuditService;
+    let tenant_ids: Vec<String> = match backend {
+        #[cfg(feature = "postgres")]
+        BackendDispatch::Postgres(pg) => pg
+            .checkout()
+            .await
+            .map_err(|e| format!("pool: {e}"))?
+            // v59.1.2 — the Postgres table is `cirislens.audit_log` (V014);
+            // `cirislens_audit_log` is the SQLite spelling, so every Postgres
+            // boot logged "list tenants: db error" and checked nothing.
+            .query("SELECT DISTINCT tenant_id FROM cirislens.audit_log", &[])
+            .await
+            .map_err(|e| format!("list tenants: {e}"))?
+            .iter()
+            .map(|r| r.get::<_, String>(0))
+            .collect(),
+        #[cfg(feature = "sqlite")]
+        BackendDispatch::Sqlite(sq) => {
+            let conn = sq.conn_handle();
+            (move || {
+                let guard = conn.lock();
+                let mut stmt = guard
+                    .prepare("SELECT DISTINCT tenant_id FROM cirislens_audit_log")
+                    .map_err(|e| format!("list tenants: {e}"))?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(|e| format!("list tenants query: {e}"))?;
+                let mut ids = Vec::new();
+                for r in rows {
+                    ids.push(r.map_err(|e| format!("tenant row: {e}"))?);
+                }
+                Ok::<_, String>(ids)
+            })()?
+        }
+    };
+
+    let mut summary = BootAuditSummary {
+        tenants_checked: tenant_ids.len(),
+        total_entries_walked: 0,
+        all_ok: true,
+        breaks: Vec::new(),
+    };
+
+    for tid in &tenant_ids {
+        let verif = match backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(pg) => pg.verify_chain(tid, 1, None).await,
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(sq) => {
+                let audit = crate::audit::sqlite::SqliteAuditBackend::new(sq.conn_handle());
+                audit.verify_chain(tid, 1, None).await
+            }
+        };
+        match verif {
+            Ok(v) => {
+                summary.total_entries_walked += v.entries_walked;
+                if let crate::audit::types::ChainVerifyOutcome::Break {
+                    at_sequence,
+                    reason,
+                    detail,
+                } = v.outcome
+                {
+                    summary.all_ok = false;
+                    summary.breaks.push(BootAuditBreak {
+                        tenant_id: tid.clone(),
+                        at_sequence,
+                        reason: format!("{reason:?}: {detail}"),
+                    });
+                }
+            }
+            Err(e) => {
+                summary.all_ok = false;
+                summary.breaks.push(BootAuditBreak {
+                    tenant_id: tid.clone(),
+                    at_sequence: 0,
+                    reason: format!("verify_chain error: {e}"),
+                });
+            }
+        }
+    }
+
+    Ok(summary)
 }
 
 /// Mirrors `ciris-lens-core`'s `pub fn register`. The `#[pymodule]` entry
@@ -38645,6 +27692,8 @@ pub fn register(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     // v59.1.2 — a starved Postgres pool (a RuntimeError subclass).
     m.add("PoolExhausted", py.get_type::<PoolExhausted>())?;
+    // v62.0.0 (CC 2.7) — a federation refusal that says WAIT.
+    m.add("Waiting", py.get_type::<Waiting>())?;
     // v1.10.1 (CIRISPersist#88) — handle-free process-singleton
     // reset; the deterministic teardown door for consumer test
     // suites and the cohabitation epic.
@@ -38661,16 +27710,16 @@ pub fn register(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     // v21.7.0 (CIRISPersist#519 / CIRISConformance#83) — the manifest-driven
     // field-conformance surface: a shared harness drives the real wheel
     // against the fields persist is tagged to own in the shared table.
-    m.add_function(pyo3::wrap_pyfunction!(persist_field_conformance, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(namespace_manifest_version, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(transform_algebra_hash, m)?)?;
     // v60.1.0 (CIRISPersist#1117) — the accord strict-majority rule.
     m.add_function(pyo3::wrap_pyfunction!(accord_threshold_for, m)?)?;
     // v60.1.0 (CIRISPersist#1064) — persist's own retryability answers.
     m.add_function(pyo3::wrap_pyfunction!(key_grant_refusal_is_retryable, m)?)?;
+    // v62.0.0 (JSON-cut slice D) — the earlier-form switch, read-only.
+    m.add_function(pyo3::wrap_pyfunction!(earlier_form_doors_shut, m)?)?;
     m.add_function(pyo3::wrap_pyfunction!(dimension_rejection_is_retryable, m)?)?;
     // v61.3.0 (CIRISPersist#1252) — the one ref rule.
-    m.add_function(pyo3::wrap_pyfunction!(attestation_wire_hash, m)?)?;
     // v0.5.4 (CIRISPersist#29) — feature-gated panic injector for the
     // Python regression suite. Off in release wheels.
     #[cfg(feature = "test-panic")]
@@ -38702,613 +27751,3 @@ pub fn register(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
 fn ciris_persist(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     register(py, m)
 }
-
-/// v3.12.x (CIRISPersist#156) — diagnostic counter exposed to Python.
-/// Counts every panic captured by the [`crate::debug::install_panic_logger`]
-/// hook since process start. Returns 0 if the hook was never armed
-/// (env var unset) or if no panics have fired.
-#[cfg(feature = "debug-tools")]
-#[pyfunction]
-fn panic_count() -> u64 {
-    crate::debug::PANIC_COUNT.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// v3.12.x (CIRISPersist#156) — manually arm the panic-logging hook.
-/// Normally fires automatically on `import ciris_persist` when
-/// `CIRIS_PERSIST_PANIC_LOG` is set; exposed so harnesses can install
-/// it post-import (e.g., after toggling the env var from Python).
-/// Returns `True` if the hook is active, `False` if the env var was
-/// absent at call time.
-#[cfg(feature = "debug-tools")]
-#[pyfunction]
-fn install_panic_logger() -> bool {
-    crate::debug::install_panic_logger()
-}
-
-// ─── CIRISPersist#735 — the FFI canonicalization parity witness ─────────
-
-/// v37.0.0 (CIRISPersist#735) — **the FFI signing/verifying surface must mint
-/// and rebuild the bytes the Rust gates rebuild.**
-///
-/// This is the THIRD instance of the #714 / #716 class (`#714` →
-/// `canonicalize_envelope_for_signing`, fixed v35.0.0 `060b8e9`; `#716` →
-/// `canonicalize_for_edge_signing`, flipping in v37.0.0; this → the PyO3
-/// cold-path PQC signer and the PyO3 `verify_signed_*` rebuild). Every
-/// instance was found while fixing the previous one, so the witness is
-/// written to fail for the whole class, not for one address.
-///
-/// # Why an ASCII test proves nothing here
-///
-/// `PythonJsonDumpsCanonicalizer` and `ceg_produce_canonicalize` (RFC 8785
-/// JCS at the current produce epoch) agree **byte-for-byte** on the
-/// structured-ASCII shapes persist's own envelopes usually carry — key_ids,
-/// SHA-256 hex, ISO stamps, base64. That agreement is exactly why this defect
-/// survived from the v4.15.0 produce flip to v37.0.0 with a green suite. So
-/// every assertion below runs on a corpus that is pinned to DIVERGE
-/// (`the_divergent_corpus_actually_diverges`), and the parity assertions are
-/// paired with that pin so a future reader can tell the witness is
-/// load-bearing rather than vacuous.
-///
-/// `blobs.rs`'s `put_blob_signing_canonicalizer_identity_holding_claim_envelope`
-/// and `pipeline.rs`'s edge-signing pins record the ASCII-AGREEMENT property;
-/// this module is deliberately their mirror image.
-#[cfg(test)]
-mod canonicalizer_parity_735 {
-    // Deliberately NO `use super::*`: every reference to the two functions
-    // under test is spelled `super::` at the call site, so a reader can see
-    // which module's rule is being pinned without resolving a glob.
-    use crate::verify::canonical::{ceg_produce_canonicalize, Canonicalizer};
-    use crate::verify::PythonJsonDumpsCanonicalizer;
-    use base64::engine::general_purpose::STANDARD as B64;
-    use base64::Engine as _;
-
-    /// Envelopes on which the two canonicalization rules DISAGREE, in the two
-    /// ways they can: raw UTF-8 vs `\uXXXX` escapes, and wire float tokens
-    /// vs ECMAScript number serialization.
-    ///
-    /// These are not synthetic. `family_name`, `reason` and `policy_blob` all
-    /// reach federation signed bytes and nothing on any write path enforces
-    /// ASCII, so a multilingual mesh mints these envelopes as a matter of
-    /// course.
-    fn divergent_corpus() -> Vec<serde_json::Value> {
-        vec![
-            // Non-ASCII on the fields that genuinely reach a signed envelope.
-            serde_json::json!({
-                "family_name": "家族",
-                "reason": "révocation — clé compromise",
-                "purpose": "⚠️ federation registration",
-            }),
-            // A policy_blob carrying non-ASCII nested below the top level:
-            // the divergence is not a top-level-only property.
-            serde_json::json!({
-                "policy_blob": {"note": "h\u{00e9}llo", "tier": "commons"},
-                "kind": "registration",
-            }),
-            // Non-ES float tokens. `1e-05` and the long decimal are preserved
-            // verbatim by serde_json's arbitrary_precision parse and
-            // re-serialized per ECMAScript rules by JCS — unicode is not the
-            // only axis (this is the shape #714's commit message calls out).
-            serde_json::from_str::<serde_json::Value>(
-                r#"{"cost_usd":0.0031992000000000006,"score":1e-05,"kind":"attestation"}"#,
-            )
-            .expect("wire float fixture parses"),
-        ]
-    }
-
-    /// The one envelope the round-trip witnesses mint and verify over.
-    fn divergent_envelope() -> serde_json::Value {
-        divergent_corpus()
-            .into_iter()
-            .next()
-            .expect("corpus is non-empty")
-    }
-
-    /// **The anti-vacuity pin.** Every other test in this module asserts
-    /// PARITY between two rules; on an all-ASCII corpus those assertions pass
-    /// against the *unfixed* code and prove nothing (feedback: a check that
-    /// cannot fail is a report). This test asserts the corpus actually
-    /// exercises the V1/V2 divergence, so a later "simplification" of the
-    /// fixtures to ASCII reds HERE rather than silently disarming the module.
-    #[test]
-    fn the_divergent_corpus_actually_diverges() {
-        for env in divergent_corpus() {
-            let v1 = PythonJsonDumpsCanonicalizer
-                .canonicalize_value(&env)
-                .expect("v1 canonicalize");
-            let jcs = ceg_produce_canonicalize(&env).expect("jcs canonicalize");
-            assert_ne!(
-                v1, jcs,
-                "fixture must exercise the V1/V2 divergence — an all-agreeing \
-                 corpus makes every parity assertion in this module vacuous: {env}"
-            );
-        }
-    }
-
-    /// **CIRISPersist#735 — `cold_path_pqc_sign` mints a PQC half the gates
-    /// can rebuild.**
-    ///
-    /// Mint through the FFI cold path exactly as `put_public_key` /
-    /// `put_attestation` / `put_revocation` auto-fire do (six call sites) and
-    /// as the backfill sweep does (three more), then verify with
-    /// [`crate::verify::hybrid::verify_hybrid`] over
-    /// `ceg_produce_canonicalize(envelope)` — the bytes
-    /// `register::verify_key_registration`, the accord-family quorum in
-    /// `admission.rs` and `blobs.rs`'s holder cross-check all reconstruct.
-    ///
-    /// `verify_hybrid` binds the PQC leg over `(canonical || classical_sig)`
-    /// internally, which is the same bound-signature shape `cold_path_pqc_sign`
-    /// assembles — so this test compares the two constructions end to end and
-    /// not merely two calls to one helper.
-    ///
-    /// Against the unfixed code (`PythonJsonDumpsCanonicalizer` inside
-    /// `cold_path_pqc_sign`) this FAILS on the non-ASCII envelope: the stored
-    /// PQC half is over bytes no verifier will ever rebuild, and because
-    /// nothing re-mints an already-attached half, that row is permanently
-    /// PQC-dark.
-    #[tokio::test]
-    async fn cold_path_pqc_sign_mints_the_bytes_the_gates_rebuild() {
-        use ciris_keyring::PqcSigner as _;
-        let envelope = divergent_envelope();
-
-        // The gate's reconstruction — the ONLY bytes any Rust verifier builds.
-        let gate_bytes = ceg_produce_canonicalize(&envelope).expect("gate canonicalize");
-
-        // Classical half, signed over the gate bytes (what a correct producer
-        // does; `register::verify_key_registration` re-checks exactly this).
-        let ed_sk = ed25519_dalek::SigningKey::from_bytes(&[0x73; 32]);
-        let ed_sig = {
-            use ed25519_dalek::Signer as _;
-            ed_sk.sign(&gate_bytes).to_bytes()
-        };
-        let classical_sig_b64 = B64.encode(ed_sig);
-
-        // Mint the PQC half through the FFI cold path under test.
-        let signer = ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(
-            &[0x35; 32],
-            "cold-path-735-mldsa",
-        )
-        .expect("deterministic ml-dsa seed");
-        let (pqc_pubkey_b64, pqc_sig_b64) =
-            super::cold_path_pqc_sign(&signer, &envelope, &classical_sig_b64)
-                .await
-                .expect("cold path pqc sign");
-
-        // The pubkey the helper returns is the signer's own — a sanity leg so
-        // a helper that returned some OTHER key's bytes cannot pass.
-        let expected_pk = signer.public_key().await.expect("ml-dsa pubkey");
-        assert_eq!(
-            pqc_pubkey_b64,
-            B64.encode(&expected_pk),
-            "the cold path must publish the key it signed with"
-        );
-
-        let outcome = crate::verify::hybrid::verify_hybrid(
-            &gate_bytes,
-            &classical_sig_b64,
-            Some(&pqc_sig_b64),
-            &B64.encode(ed_sk.verifying_key().to_bytes()),
-            Some(&pqc_pubkey_b64),
-            crate::verify::hybrid::HybridPolicy::Strict,
-            None,
-        )
-        .expect(
-            "a PQC half minted by the FFI cold path MUST verify against the bytes \
-             every Rust gate rebuilds — CIRISPersist#735",
-        );
-        assert_eq!(
-            outcome,
-            crate::verify::hybrid::VerifyOutcome::HybridVerified,
-            "Strict policy must reach a full hybrid verify, not a fallback"
-        );
-    }
-
-    /// **CIRISPersist#735 — the mint side really is the gate, byte-for-byte.**
-    ///
-    /// The round-trip above proves the signature verifies; this proves WHY,
-    /// which is the property that survives a future refactor: the preimage
-    /// `cold_path_pqc_sign` signs is `ceg_produce_canonicalize(envelope) ||
-    /// classical_sig`, not `PythonJsonDumpsCanonicalizer(envelope) ||
-    /// classical_sig`. Verified by signing both candidate preimages with the
-    /// same deterministic signer and asserting which one the cold path
-    /// reproduces — a right-outcome-through-the-wrong-mechanism pass is
-    /// therefore not available to it.
-    #[tokio::test]
-    async fn cold_path_pqc_sign_preimage_is_the_produce_gate_not_v1() {
-        use ciris_keyring::PqcSigner as _;
-        let envelope = divergent_envelope();
-        let classical_sig_b64 = B64.encode([0x11u8; 64]);
-        let classical_sig = B64.decode(&classical_sig_b64).expect("fixture decodes");
-
-        let signer = ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(
-            &[0x36; 32],
-            "cold-path-735-preimage",
-        )
-        .expect("deterministic ml-dsa seed");
-
-        let (_pk, actual_sig_b64) =
-            super::cold_path_pqc_sign(&signer, &envelope, &classical_sig_b64)
-                .await
-                .expect("cold path pqc sign");
-
-        let mut jcs_preimage = ceg_produce_canonicalize(&envelope).expect("jcs");
-        jcs_preimage.extend_from_slice(&classical_sig);
-        let mut v1_preimage = PythonJsonDumpsCanonicalizer
-            .canonicalize_value(&envelope)
-            .expect("v1");
-        v1_preimage.extend_from_slice(&classical_sig);
-        assert_ne!(
-            jcs_preimage, v1_preimage,
-            "the fixture must diverge or this test cannot fail"
-        );
-
-        let jcs_sig = signer.sign(&jcs_preimage).await.expect("sign jcs preimage");
-        let v1_sig = signer.sign(&v1_preimage).await.expect("sign v1 preimage");
-        assert_eq!(
-            actual_sig_b64,
-            B64.encode(&jcs_sig),
-            "cold_path_pqc_sign must sign ceg_produce_canonicalize(envelope) || \
-             classical_sig — CIRISPersist#735"
-        );
-        assert_ne!(
-            actual_sig_b64,
-            B64.encode(&v1_sig),
-            "cold_path_pqc_sign must NOT sign PythonJsonDumpsCanonicalizer(envelope) \
-             || classical_sig — that is the #735 defect"
-        );
-    }
-
-    /// **CIRISPersist#735 — the FFI verify side rebuilds the gate's bytes.**
-    ///
-    /// `canonicalize_envelope_value` feeds `verify_signed_key_record`,
-    /// `verify_signed_attestation` and `verify_signed_revocation` — the
-    /// verify-without-storing primitive a peer uses for dry-runs and
-    /// trust-graph audits. Its Rust twins (`register::verify_key_registration`,
-    /// `admission.rs`'s accord quorum, `operational.rs`'s scrub verifies) all
-    /// rebuild with `ceg_produce_canonicalize`.
-    ///
-    /// While it hand-built the V1 rule, a peer's dry-run said VERIFIED about a
-    /// non-ASCII envelope that every write door refuses — a false green in
-    /// front of a closed door, which is worse than a red.
-    ///
-    /// Note the ABSENCE of a signature strip on both sides: these envelopes
-    /// carry their signature in row columns, so the twins canonicalize whole.
-    #[test]
-    fn canonicalize_envelope_value_is_the_produce_gate() {
-        for env in divergent_corpus() {
-            let ffi = super::canonicalize_envelope_value(&env).expect("ffi canonicalize");
-            let gate = ceg_produce_canonicalize(&env).expect("gate canonicalize");
-            assert_eq!(
-                String::from_utf8_lossy(&ffi),
-                String::from_utf8_lossy(&gate),
-                "the FFI verify side must rebuild the bytes the Rust twins rebuild \
-                 — CIRISPersist#735: {env}"
-            );
-            let v1 = PythonJsonDumpsCanonicalizer
-                .canonicalize_value(&env)
-                .expect("v1 canonicalize");
-            assert_ne!(
-                ffi, v1,
-                "and must NOT be the V1 rule on a divergent envelope — otherwise \
-                 this assertion is vacuous: {env}"
-            );
-        }
-    }
-
-    /// **CIRISPersist#735 — mint and verify agree ACROSS the two FFI
-    /// functions.**
-    ///
-    /// The two halves of this fix are separately correct only if they are the
-    /// same rule: a signature minted by `cold_path_pqc_sign` must verify
-    /// against bytes rebuilt by `canonicalize_envelope_value`. Fixing one site
-    /// and not the other leaves the FFI surface internally inconsistent on
-    /// exactly the inputs that matter, so this pins the pair.
-    #[tokio::test]
-    async fn ffi_mint_and_ffi_verify_agree_on_a_non_ascii_envelope() {
-        let envelope = divergent_envelope();
-        let verify_bytes =
-            super::canonicalize_envelope_value(&envelope).expect("ffi verify-side canonicalize");
-
-        let ed_sk = ed25519_dalek::SigningKey::from_bytes(&[0x74; 32]);
-        let ed_sig = {
-            use ed25519_dalek::Signer as _;
-            ed_sk.sign(&verify_bytes).to_bytes()
-        };
-        let classical_sig_b64 = B64.encode(ed_sig);
-
-        let signer = ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(
-            &[0x37; 32],
-            "cold-path-735-crossfoot",
-        )
-        .expect("deterministic ml-dsa seed");
-        let (pqc_pubkey_b64, pqc_sig_b64) =
-            super::cold_path_pqc_sign(&signer, &envelope, &classical_sig_b64)
-                .await
-                .expect("cold path pqc sign");
-
-        let outcome = crate::verify::hybrid::verify_hybrid(
-            &verify_bytes,
-            &classical_sig_b64,
-            Some(&pqc_sig_b64),
-            &B64.encode(ed_sk.verifying_key().to_bytes()),
-            Some(&pqc_pubkey_b64),
-            crate::verify::hybrid::HybridPolicy::Strict,
-            None,
-        )
-        .expect(
-            "the FFI mint side and the FFI verify side must be the SAME rule — \
-             CIRISPersist#735",
-        );
-        assert_eq!(
-            outcome,
-            crate::verify::hybrid::VerifyOutcome::HybridVerified
-        );
-    }
-}
-
-// ─── the #714 / #716 / #735 class, instance FIVE — the verify_trace gate ────
-
-/// v37.0.0 — **`Engine.verify_trace` and `receive_and_persist` must return the
-/// SAME answer about the same trace.**
-///
-/// The FIFTH instance of the class documented on [`canonicalizer_parity_735`]
-/// (#714 → #716 → #735 → `Engine::register_self_federation_key` →
-/// here). Instances 1–4 were *produce*-side: bytes minted under one rule and
-/// rebuilt under another. This one is *verify*-side and worse in a specific
-/// way — it does not corrupt a row, it makes **one library give two answers**.
-/// [`super::PyEngine::verify_trace`] hard-coded
-/// [`PythonJsonDumpsCanonicalizer`] while ingest's verify step (since
-/// v61.1.0 `crate::ingest::verify_trace_for_admission`) resolves the
-/// canonicalizer from the trace's own signed
-/// `trace_schema_version` (`src/ingest.rs`, *"signed-bytes-bound, not
-/// caller-selectable"*). `"3.0.0"` is a supported schema
-/// ([`crate::schema::version::SUPPORTED_VERSIONS`]) and IS the JCS cutover
-/// epoch, so a 3.0.0 trace with a non-ASCII payload was **stored by
-/// `receive_and_persist` and rejected by `Engine.verify_trace`** — and
-/// `verify_trace` is precisely the primitive a peer runs BEFORE storing.
-///
-/// # Why the corpus must be non-ASCII, and why both epochs are exercised
-///
-/// The two rules agree byte-for-byte on ASCII, so an ASCII trace verifies
-/// under either and proves nothing (feedback: a check that cannot fail is a
-/// report). [`the_trace_corpus_actually_diverges`] pins the divergence.
-///
-/// And the fix is a GATE, not a flip: the 2.7.0 leg below asserts a pre-cutover
-/// Python-signed trace still verifies. A "fix" that hard-coded JCS instead
-/// would pass every 3.0.0 assertion here and red that one.
-///
-/// v61.1.0 (CIRISPersist#1239) — the dry-run no longer chooses a
-/// canonicalizer: it runs ingest's verify step, which calls
-/// `crate::ingest::trace_canonicalizer`. These tests pin that one rule on the
-/// classical half; the hybrid verdict parity is `verify_trace_1239_tests`
-/// (I1569).
-#[cfg(test)]
-mod verify_trace_canon_parity_class {
-    use crate::schema::{
-        CompleteTrace, ComponentType, ReasoningEventType, SchemaVersion, TraceComponent, TraceLevel,
-    };
-    use crate::verify::canonical::{canonicalizer_for, Canonicalizer, JcsCanonicalizer};
-    use crate::verify::ed25519::{
-        canon_version_for_trace_schema, canonical_payload_value_v279, verify_trace_via_directory,
-        PublicKeyDirectory,
-    };
-    use crate::verify::PythonJsonDumpsCanonicalizer;
-    use base64::engine::general_purpose::STANDARD as B64;
-    use base64::Engine as _;
-    use ed25519_dalek::{Signer as _, SigningKey, VerifyingKey};
-    use std::collections::HashMap;
-
-    /// In-memory [`PublicKeyDirectory`] for the classical-half checks below.
-    struct MemKeys(HashMap<String, VerifyingKey>);
-    impl PublicKeyDirectory for MemKeys {
-        fn lookup(
-            &self,
-            key_id: &str,
-        ) -> Result<Option<VerifyingKey>, Box<dyn std::error::Error + Send + Sync>> {
-            Ok(self.0.get(key_id).copied())
-        }
-    }
-
-    const KEY_ID: &str = "ciris-agent-key:verify-trace-parity";
-
-    /// A trace whose component payload carries the two divergence axes: raw
-    /// UTF-8 vs `\uXXXX` escapes, and a wire float token vs ECMAScript number
-    /// serialization. `rationale` / `thought_content` are exactly the fields
-    /// CIRISAgent#174 measured as the multilingual breaking set.
-    fn unsigned_trace(schema: &str) -> CompleteTrace {
-        let data: serde_json::Map<String, serde_json::Value> = serde_json::from_str(
-            r#"{
-                "rationale": "用户推理 — conscience passed",
-                "note": "⚠️ héllo",
-                "latency_seconds": 1e-05,
-                "cost_usd": 0.0031992000000000006
-            }"#,
-        )
-        .expect("component data fixture parses");
-        CompleteTrace {
-            trace_id: "trace-verify-parity-1".into(),
-            thought_id: "th-1".into(),
-            task_id: None,
-            agent_id_hash: "7c3f8e2b1d9a4f60".into(),
-            started_at: "2026-04-30T00:15:53.123456+00:00".parse().unwrap(),
-            completed_at: "2026-04-30T00:16:12.789012+00:00".parse().unwrap(),
-            trace_level: TraceLevel::Generic,
-            trace_schema_version: SchemaVersion::parse(schema).expect("supported schema"),
-            components: vec![TraceComponent {
-                component_type: ComponentType::Conscience,
-                event_type: ReasoningEventType::ConscienceResult,
-                timestamp: "2026-04-30T00:15:53.123456+00:00".parse().unwrap(),
-                data,
-                agent_id_hash: Some("7c3f8e2b1d9a4f60".into()),
-            }],
-            deployment_profile: None,
-            cohort_scope: "federation".into(),
-            cohort_target_id: None,
-            signature: String::new(),
-            signature_key_id: KEY_ID.into(),
-            signature_ml_dsa_65: None,
-            pubkey_ml_dsa_65: None,
-            pqc_key_id: None,
-            run_kind: None,
-        }
-    }
-
-    /// Sign a trace the way a producer at that epoch signs it: Python-compat
-    /// below 3.x, JCS at 3.x — i.e. under `canonicalizer_for(canon_version_
-    /// for_trace_schema(schema))`, the producer side of the same gate.
-    fn signed_trace(schema: &str, sk: &SigningKey) -> (CompleteTrace, MemKeys) {
-        let unsigned = unsigned_trace(schema);
-        let payload = canonical_payload_value_v279(&unsigned);
-        let bytes = canonicalizer_for(canon_version_for_trace_schema(schema))
-            .canonicalize_value(&payload)
-            .expect("producer canonicalize");
-        let trace = CompleteTrace {
-            signature: B64.encode(sk.sign(&bytes).to_bytes()),
-            ..unsigned
-        };
-        let mut keys = HashMap::new();
-        keys.insert(KEY_ID.to_owned(), sk.verifying_key());
-        (trace, MemKeys(keys))
-    }
-
-    fn fixed_key() -> SigningKey {
-        SigningKey::from_bytes(&[0x51; 32])
-    }
-
-    /// **The anti-vacuity pin.** On an ASCII, ES-float-clean payload the two
-    /// rules emit identical bytes, every assertion in this module passes
-    /// against the UNFIXED code, and the module becomes a report. This asserts
-    /// the fixture genuinely exercises the divergence, so trimming it to ASCII
-    /// reds HERE.
-    #[test]
-    fn the_trace_corpus_actually_diverges() {
-        let payload = canonical_payload_value_v279(&unsigned_trace("3.0.0"));
-        let v1 = PythonJsonDumpsCanonicalizer
-            .canonicalize_value(&payload)
-            .expect("v1");
-        let jcs = JcsCanonicalizer.canonicalize_value(&payload).expect("jcs");
-        assert_ne!(
-            v1, jcs,
-            "the trace fixture must exercise the V1/V2 divergence — an all-ASCII \
-             payload makes every assertion in this module vacuous"
-        );
-    }
-
-    /// **The FFI's rule IS ingest's rule, spelled from the same expression.**
-    ///
-    /// `src/ingest.rs` resolves the canonicalizer as
-    /// `canonicalizer_for(canon_version_for_trace_schema(trace.trace_schema_version))`.
-    /// Asserted over EVERY supported schema version — including the ones where
-    /// the two rules agree — because the defect is a missing gate, not a wrong
-    /// branch: pinning only 3.0.0 would let a future "optimization" that
-    /// short-circuits 2.7.x back onto a hard-coded rule survive.
-    #[test]
-    fn verify_trace_and_ingest_agree_on_the_canon_gate() {
-        let payload = canonical_payload_value_v279(&unsigned_trace("3.0.0"));
-        for schema in crate::schema::version::SUPPORTED_VERSIONS {
-            let ffi = crate::ingest::trace_canonicalizer(schema)
-                .canonicalize_value(&payload)
-                .expect("ffi canonicalize");
-            let ingest = canonicalizer_for(canon_version_for_trace_schema(schema))
-                .canonicalize_value(&payload)
-                .expect("ingest canonicalize");
-            assert_eq!(
-                String::from_utf8_lossy(&ffi),
-                String::from_utf8_lossy(&ingest),
-                "the FFI verify surface must resolve the canonicalizer exactly as \
-                 src/ingest.rs does, at schema {schema}"
-            );
-        }
-    }
-
-    /// **The bug, tested directly: one trace, two answers.**
-    ///
-    /// A 3.0.0 JCS-signed non-ASCII trace — the shape `receive_and_persist`
-    /// ADMITS — must verify through the canonicalizer
-    /// [`super::PyEngine::verify_trace`] now selects, and must NOT verify under
-    /// the hard-coded V1 rule it used until v36.x. The second assertion is the
-    /// defect stated as a fact: it is what the shipped FFI did.
-    #[test]
-    fn a_3_0_0_non_ascii_trace_verifies_through_the_ffi_gate_and_not_under_v1() {
-        let sk = fixed_key();
-        let (trace, keys) = signed_trace("3.0.0", &sk);
-
-        assert_eq!(
-            canon_version_for_trace_schema("3.0.0"),
-            crate::verify::canonical::CanonVersion::V2Jcs,
-            "3.0.0 is the JCS cutover epoch"
-        );
-
-        // The ingest path's verdict — what `receive_and_persist` decides.
-        let ingest_canon = canonicalizer_for(canon_version_for_trace_schema(
-            trace.trace_schema_version.as_str(),
-        ));
-        verify_trace_via_directory(&trace, ingest_canon, &keys)
-            .expect("the ingest path ADMITS this trace");
-
-        // The FFI's verdict — what `Engine.verify_trace` reports. Same answer.
-        verify_trace_via_directory(
-            &trace,
-            crate::ingest::trace_canonicalizer(trace.trace_schema_version.as_str()),
-            &keys,
-        )
-        .expect(
-            "Engine.verify_trace must return the SAME answer as receive_and_persist \
-             for the same trace — the #714/#716/#735 class, instance 5",
-        );
-
-        // And the rule that WAS hard-coded here refuses it — so the assertion
-        // above is discriminating, not a tautology over two agreeing rules.
-        assert!(
-            verify_trace_via_directory(&trace, &PythonJsonDumpsCanonicalizer, &keys).is_err(),
-            "the hard-coded V1 rule REJECTS a trace the ingest path stores — that \
-             disagreement is the defect"
-        );
-    }
-
-    /// **The fix is a GATE, not a flip to JCS.**
-    ///
-    /// Pre-cutover 2.7.x traces are signed under Python-compat and must keep
-    /// verifying — the whole reason `canon_version_for_trace_schema` reads a
-    /// per-row signed epoch instead of a global constant. A "fix" that replaced
-    /// the hard-coded V1 rule with a hard-coded JCS rule passes every 3.0.0
-    /// assertion above and reds here.
-    #[test]
-    fn a_2_7_9_non_ascii_trace_still_verifies_under_the_pre_cutover_rule() {
-        let sk = fixed_key();
-        let (trace, keys) = signed_trace("2.7.9", &sk);
-
-        verify_trace_via_directory(
-            &trace,
-            crate::ingest::trace_canonicalizer(trace.trace_schema_version.as_str()),
-            &keys,
-        )
-        .expect("a pre-cutover 2.7.9 trace MUST keep verifying under Python-compat");
-
-        assert!(
-            verify_trace_via_directory(&trace, &JcsCanonicalizer, &keys).is_err(),
-            "and JCS must REFUSE it — otherwise this leg cannot detect a blanket \
-             flip and the epoch gate is not being exercised"
-        );
-    }
-}
-
-/// v61 (CC 2.6.2) — I-IFP-10: the Python open settles stored instant forms.
-#[cfg(test)]
-mod instant_form_open_tests;
-
-/// v61.1.0 (CIRISPersist#1233) — I1560, I1561, I1567: the Python verify doors
-/// accept only `"strict"`; `audit_chain_proof` does not serve a refused head.
-#[cfg(test)]
-mod hybrid_policy_1233_tests;
-
-/// v61.1.0 (CIRISPersist#1239) — I1569: `Engine.verify_trace`, the dry-run,
-/// gives ingest's verdict (it runs ingest's verify step) on sqlite and
-/// postgres.
-#[cfg(test)]
-mod verify_trace_1239_tests;
-
-/// v61.2.0 (CIRISPersist#1242) — I1703: every raw-layout capsule `PyEngine`
-/// hands out is named `ciris_persist::<base>@<CARGO_PKG_VERSION>`, on sqlite
-/// and postgres.
-#[cfg(test)]
-mod capsule_names_1242_tests;

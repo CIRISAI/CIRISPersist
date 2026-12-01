@@ -34,9 +34,7 @@
 
 use std::collections::BTreeSet;
 
-use super::replication_audience::{audience_nodes, Audience};
-use super::types::cohort_scope as cs;
-use super::{Error, FederationDirectory};
+use super::FederationDirectory;
 
 /// The shipped fountain tuple's source-symbol count `N` (CC 6.1.5 §R-policy,
 /// restating CIRISEdge `DEFAULT_N_SOURCE`). CC restates the constant; it does
@@ -93,55 +91,6 @@ pub enum ContentAudience {
     Unresolvable,
 }
 
-/// **The audience of content stored at `cohort_scope`**, from the row's own
-/// provenance (`author_key_id`, and `group_key_id` — the family or community
-/// the row is bound to). One resolver
-/// ([`audience_nodes`](super::replication_audience::audience_nodes)); this
-/// only chooses its `target`:
-///
-/// - `self`: the author's principals (the human behind an occurrence or a
-///   node, [`principals_of`](super::self_collective::principals_of)) — the
-///   union of each principal's own nodes that `self` content reaches;
-/// - `family` / `community` / `affiliations`: the named group;
-/// - the commons: every peer.
-pub async fn content_audience<D>(
-    dir: &D,
-    cohort_scope: &str,
-    author_key_id: Option<&str>,
-    group_key_id: Option<&str>,
-) -> Result<ContentAudience, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let Some(scope) = cs::Scope::parse(cohort_scope) else {
-        return Ok(ContentAudience::Unresolvable);
-    };
-    let from = |a: Audience| match a {
-        Audience::Everyone => ContentAudience::Everyone,
-        Audience::Nodes(n) => ContentAudience::Nodes(n),
-    };
-    match scope.placement() {
-        cs::Placement::Commons => Ok(ContentAudience::Everyone),
-        cs::Placement::SelfCollective => {
-            let Some(author) = author_key_id.filter(|a| !a.is_empty()) else {
-                return Ok(ContentAudience::Unresolvable);
-            };
-            let mut out = BTreeSet::new();
-            for p in super::self_collective::principals_of(dir, author).await? {
-                match audience_nodes(dir, cohort_scope, Some(&p)).await? {
-                    Audience::Everyone => return Ok(ContentAudience::Everyone),
-                    Audience::Nodes(n) => out.extend(n),
-                }
-            }
-            Ok(ContentAudience::Nodes(out))
-        }
-        cs::Placement::Targeted(_) => match group_key_id.filter(|g| !g.is_empty()) {
-            Some(group) => Ok(from(audience_nodes(dir, cohort_scope, Some(group)).await?)),
-            None => Ok(ContentAudience::Unresolvable),
-        },
-    }
-}
-
 /// The deficit's audience, as far as it can be enumerated.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case", tag = "kind", content = "nodes")]
@@ -182,115 +131,6 @@ pub struct DurabilityDeficit {
     pub withheld: Option<String>,
 }
 
-/// **The durability deficit of `at_rest_sha256`** for `viewer_key_id`,
-/// authorized exactly as the custody view (a stranger is `NotGranted` and
-/// learns nothing). The audience is [`content_audience`] over the row's own
-/// provenance, or for a plaintext row the union over every room the bytes
-/// were written into ([`blob_associations`](super::BlobStorage::blob_associations));
-/// each audience node's verdict is S2's per-device fold
-/// ([`custody_view`](super::custody_ack::custody_view) for the devices it
-/// names, [`device_custody_of`](super::custody_ack::device_custody_of) for an
-/// audience node it does not), at `now`. `stream_id` adds that stream's
-/// delivery receipts, which read `received` — still missing: a receipt is not
-/// a copy. Consent is supreme: a `here` from a node outside the audience is
-/// not counted, and no node outside it is ever listed.
-///
-/// **What `here` asserts for a chunk DAG:** a report persist's engine files
-/// for its own node means the manifest AND every chunk are held there
-/// ([`custody_ack_input_for`](super::custody_ack::custody_ack_input_for)). A
-/// report signed by another implementation asserts what that signer checked.
-pub async fn durability_deficit<B>(
-    backend: &B,
-    at_rest_sha256: &[u8; 32],
-    viewer_key_id: &str,
-    stream_id: Option<&str>,
-    n_plus_k: usize,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<DurabilityDeficit, super::BlobError>
-where
-    B: super::BlobStorage + FederationDirectory + Sync,
-{
-    use super::custody_ack::{custody_view, CustodyVerdict};
-    use super::BlobError;
-    let view = custody_view(backend, at_rest_sha256, viewer_key_id, stream_id, now).await?;
-    let prov = backend
-        .blob_provenance(at_rest_sha256)
-        .await?
-        .ok_or_else(|| BlobError::NotHeld {
-            sha256_hex: hex::encode(at_rest_sha256),
-        })?;
-    // v53.1.2 (#984 row 4) — the group is the epoch binding's community for
-    // a community row, else the group the row itself records (V177): a
-    // family row has no binding, and resolved to nothing before.
-    //
-    // v54.0.0 (Codex round 2 on PR #1050) — a PLAINTEXT row is every room it
-    // was written into (V184 `blob_associations`), and its provenance columns
-    // name only the first. Resolved from the provenance alone, a node that is
-    // only in a later room was in no audience: never a target, never missing,
-    // while that room held no copy. The audience is the union over the
-    // associations; a sealed row has none, and its room is its binding.
-    let associations = backend.blob_associations(at_rest_sha256).await?;
-    let audience = if associations.is_empty() {
-        content_audience(
-            backend,
-            &prov.cohort_scope,
-            prov.author_key_id.as_deref(),
-            prov.community_key_id
-                .as_deref()
-                .or(prov.group_key_id.as_deref()),
-        )
-        .await
-    } else {
-        associations_audience(backend, &associations, prov.author_key_id.as_deref()).await
-    }
-    .map_err(|e| BlobError::Backend(format!("durability deficit: audience: {e}")))?;
-    let known: std::collections::BTreeMap<String, CustodyVerdict> = view
-        .devices
-        .iter()
-        .map(|d| (d.device_key_id.clone(), d.state))
-        .collect();
-    deficit_over(backend, &view.sha256_hex, audience, &known, n_plus_k, now)
-        .await
-        .map_err(|e| BlobError::Backend(format!("durability deficit: {e}")))
-}
-
-/// v54.0.0 (Codex round 2 on PR #1050) — **the audience of a plaintext row
-/// over every room it was written into** (its V184 associations): the union
-/// of each room's [`content_audience`].
-///
-/// v54.0.0 (Codex round 3 on PR #1050) — each association is resolved with
-/// ITS OWN principal. A `self` room's principal is the group that write named
-/// (V177: the owner identity, for `self`), and the row's author only when the
-/// association names none. `author_key_id` is the FIRST content-addressed
-/// writer's, so resolving every association with it put a later owner's nodes
-/// in no audience: never a target, never missing. The storage floor refuses
-/// plaintext at `self` today (`StorageFloor::check_scope`), so no door writes
-/// such an association; this keeps the fold right for the shape the table
-/// can hold, rather than leaning on a refusal two layers away.
-pub(crate) async fn associations_audience<D>(
-    dir: &D,
-    associations: &[(String, Option<String>)],
-    author_key_id: Option<&str>,
-) -> Result<ContentAudience, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let mut audience: Option<ContentAudience> = None;
-    for (scope, group) in associations {
-        let group = group.as_deref().filter(|g| !g.is_empty());
-        let self_room =
-            cs::Scope::parse(scope).is_some_and(|s| s.placement() == cs::Placement::SelfCollective);
-        let principal = if self_room {
-            group.or(author_key_id)
-        } else {
-            author_key_id
-        };
-        let room = content_audience(dir, scope, principal, group).await?;
-        audience = Some(union_audience(audience, room));
-    }
-    Ok(audience.unwrap_or(ContentAudience::Unresolvable))
-}
-
 /// v54.0.0 (Codex round 2 on PR #1050) — two rooms' audiences as one: any
 /// room that reaches everyone makes the content reach everyone; node sets
 /// union; a room whose audience cannot be resolved adds no node, and the
@@ -313,85 +153,6 @@ fn union_audience(acc: Option<ContentAudience>, room: ContentAudience) -> Conten
             ContentAudience::Unresolvable
         }
     }
-}
-
-/// **The deficit over a resolved audience** — the directory-only core of
-/// [`durability_deficit`]. `known` holds verdicts already folded for this blob
-/// (the custody view's, with its receipts); every other audience node is
-/// folded here by [`device_custody_of`](super::custody_ack::device_custody_of)
-/// with no receipt. Only a `here` verdict is a copy.
-pub async fn deficit_over<D>(
-    dir: &D,
-    sha256_hex: &str,
-    audience: ContentAudience,
-    known: &std::collections::BTreeMap<String, super::custody_ack::CustodyVerdict>,
-    n_plus_k: usize,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<DurabilityDeficit, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    use super::custody_ack::{device_custody_of, CustodyVerdict};
-    let mut raw = [0u8; 32];
-    let withheld = if hex::decode_to_slice(sha256_hex, &mut raw).is_ok() {
-        super::steward_purge::purge_withheld(dir, &raw).await?
-    } else {
-        None
-    };
-    let nodes = match audience {
-        ContentAudience::Everyone | ContentAudience::Unresolvable => {
-            return Ok(DurabilityDeficit {
-                sha256_hex: sha256_hex.to_owned(),
-                audience: if audience == ContentAudience::Everyone {
-                    DeficitAudience::Everyone
-                } else {
-                    DeficitAudience::Unresolvable
-                },
-                live_here: Vec::new(),
-                missing: Vec::new(),
-                mode: None,
-                withheld,
-            })
-        }
-        ContentAudience::Nodes(n) => n,
-    };
-    if withheld.is_some() {
-        // v55.0.0 (CIRISEdge v55) — taken-down content is never deficit:
-        // nothing is missing, so nothing is repaired.
-        return Ok(DurabilityDeficit {
-            sha256_hex: sha256_hex.to_owned(),
-            audience: DeficitAudience::Nodes(nodes.into_iter().collect()),
-            live_here: Vec::new(),
-            missing: Vec::new(),
-            mode: None,
-            withheld,
-        });
-    }
-    let mut live_here = Vec::new();
-    let mut missing = Vec::new();
-    for node in &nodes {
-        let verdict = match known.get(node) {
-            Some(v) => *v,
-            None => {
-                device_custody_of(dir, node, sha256_hex, None, now)
-                    .await?
-                    .state
-            }
-        };
-        if verdict == CustodyVerdict::Here {
-            live_here.push(node.clone());
-        } else {
-            missing.push(node.clone());
-        }
-    }
-    Ok(DurabilityDeficit {
-        sha256_hex: sha256_hex.to_owned(),
-        mode: Some(durability_mode(nodes.len(), n_plus_k)),
-        audience: DeficitAudience::Nodes(nodes.into_iter().collect()),
-        live_here,
-        missing,
-        withheld: None,
-    })
 }
 
 #[cfg(test)]

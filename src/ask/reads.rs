@@ -1,0 +1,731 @@
+//! Reads the host asks of the store: a node's route, the nodes at a
+//! destination, route changes since a cursor, and the feed's row id and class.
+//!
+//! Nothing here decides a rule over rows. A read that would need one returns
+//! an error naming what is undecided, or hands the caller every row it holds
+//! and lets the rule crate choose.
+
+use crate::ask::route::{route_change, route_of, NodeRoute, RouteChange, RouteError};
+use crate::ask::rows::{self, decode_statement, load_row, Loaded, Scan};
+use crate::federation::edition2::names::RowId;
+use crate::federation::edition2::occurrence::OCCURRENCE_FAMILY;
+use crate::federation::edition2::store::StatementCursor;
+use crate::federation::FederationDirectory;
+use crate::present::route::PRoute;
+use crate::present::Key;
+use crate::present::PresentError;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub use crate::present::k5::route::KeyState;
+
+/// Why a read could not be answered.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadError {
+    /// A directory read failed (or the directory has no edition-2 store).
+    #[error("directory: {0}")]
+    Directory(Box<crate::federation::Error>),
+    /// A gathering read ([`rows::Scan`], [`rows::load_row`]) failed in a way
+    /// no other variant names (a scan past its bound).
+    #[error("gathering rows: {0}")]
+    Gather(Box<rows::Error>),
+    /// A held statement does not decode as the row it is held under, or is
+    /// not a row statement at all. Never skipped.
+    #[error("statement {statement:?} of row {row:?} does not decode: {why}")]
+    Undecodable {
+        /// The row id, where it was known.
+        row: Option<RowId>,
+        /// The statement id, where it was known.
+        statement: Option<[u8; 32]>,
+        /// What did not read.
+        why: &'static str,
+    },
+    /// The bytes are a signed object that is not a row (a genesis bundle):
+    /// it has no family and no row id, so it has no class.
+    #[error("the statement is a signed object, not a row")]
+    NotARowStatement,
+    /// A held row cannot be presented as one row.
+    #[error("row {0:?} is held and not presentable: {1}")]
+    NotPresentable(RowId, PresentError),
+    /// A held occurrence row carries a route that does not read.
+    #[error("row {0:?}: {1}")]
+    Route(RowId, RouteError),
+}
+
+impl From<crate::federation::Error> for ReadError {
+    fn from(e: crate::federation::Error) -> Self {
+        ReadError::Directory(Box::new(e))
+    }
+}
+
+impl From<rows::Error> for ReadError {
+    fn from(e: rows::Error) -> Self {
+        match e {
+            rows::Error::Directory(d) => ReadError::Directory(d),
+            rows::Error::Undecodable { row, why } => ReadError::Undecodable {
+                row: Some(row),
+                statement: None,
+                why,
+            },
+            rows::Error::NotARowStatement => ReadError::NotARowStatement,
+            other => ReadError::Gather(Box::new(other)),
+        }
+    }
+}
+
+// ---- a node's route ---------------------------------------------------------
+
+/// One held row that carries a route, with the held rows that name it as
+/// their `refs.target`.
+///
+/// `replaced_by` and `withdrawn_by` are FACTS about held rows, not a verdict:
+/// a row listed there may itself not be in force.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldRoute {
+    /// The occurrence row.
+    pub row: RowId,
+    /// The route it states.
+    pub route: NodeRoute,
+    /// Held rows that name this row as `refs.target` and that
+    /// [`route_change`] reads as `Superseded` of this row, by row id.
+    pub replaced_by: Vec<RowId>,
+    /// Held rows that name this row as `refs.target` and that
+    /// [`route_change`] reads as `Withdrawn` of this row, by row id.
+    pub withdrawn_by: Vec<RowId>,
+}
+
+/// What [`node_route`] answers: the crate's `route::Answer`, one to one, with
+/// the route read off the row where the answer names one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RouteAnswer {
+    /// No binding of the key is in force.
+    None,
+    /// This binding is in force.
+    InForce(RowId, Box<NodeRoute>),
+    /// The key holds a pinned seat, and this is its binding (the caller's
+    /// `pinned`, held and a binding of the key).
+    Pinned(RowId, Box<NodeRoute>),
+    /// These bindings, two or more, none in the past of another, are each
+    /// unreplaced: NONE is usable until a binding of the key names them all.
+    /// Do not dial or seal to any of them.
+    Contested(BTreeSet<RowId>),
+    /// The answer cannot be told until the caller holds this row.
+    Undecided(RowId),
+}
+
+/// The occurrence family of a held row, from its first held statement;
+/// `None` when no statement is held or the row is of another family.
+async fn is_occurrence_row<D>(dir: &D, id: &RowId) -> Result<bool, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(bytes) = dir.edition2_voices(id).await?.into_iter().next() else {
+        return Ok(false);
+    };
+    match decode_statement(&bytes) {
+        Ok(a) => Ok(a.family == OCCURRENCE_FAMILY),
+        // A signed object, not a row, cannot be a route change.
+        Err("not_a_row_statement") => Ok(false),
+        Err(why) => Err(ReadError::Undecodable {
+            row: Some(*id),
+            statement: None,
+            why,
+        }),
+    }
+}
+
+/// Load one row that must be presented; anything else is an error.
+async fn presented<D>(dir: &D, id: &RowId) -> Result<crate::present::PRow, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match load_row(dir, id).await? {
+        Loaded::Row(p) => Ok(*p),
+        Loaded::NotPresentable { error, .. } => Err(ReadError::NotPresentable(*id, error)),
+        Loaded::Absent => Err(ReadError::Undecodable {
+            row: Some(*id),
+            statement: None,
+            why: "held_statement_without_row",
+        }),
+        Loaded::Object { .. } => Err(ReadError::Undecodable {
+            row: Some(*id),
+            statement: None,
+            why: "row_id_holds_an_object",
+        }),
+    }
+}
+
+/// The held rows naming `route`'s row as `refs.target`, split by what
+/// [`route_change`] reads them as.
+async fn changes_naming<D>(dir: &D, row: &RowId) -> Result<(Vec<RowId>, Vec<RowId>), ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let named: BTreeSet<RowId> = dir
+        .edition2_rows_naming(row, "target")
+        .await?
+        .into_iter()
+        .collect();
+    let (mut replaced_by, mut withdrawn_by) = (Vec::new(), Vec::new());
+    for n in named {
+        // A row of another family that happens to name this one is no route
+        // change, and need not be presentable for that to be so.
+        if !is_occurrence_row(dir, &n).await? {
+            continue;
+        }
+        match route_change(&presented(dir, &n).await?) {
+            Some(RouteChange::Superseded { previous, .. }) if previous == *row => {
+                replaced_by.push(n);
+            }
+            Some(RouteChange::Withdrawn { target, .. }) if target == *row => {
+                withdrawn_by.push(n);
+            }
+            _ => {}
+        }
+    }
+    Ok((replaced_by, withdrawn_by))
+}
+
+async fn held_route<D>(dir: &D, row: RowId, route: NodeRoute) -> Result<HeldRoute, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let (replaced_by, withdrawn_by) = changes_naming(dir, &row).await?;
+    Ok(HeldRoute {
+        row,
+        route,
+        replaced_by,
+        withdrawn_by,
+    })
+}
+
+/// Every held occurrence row about `node_key` (its CWT `sub`) that
+/// [`route_of`] reads as carrying a route, each with the held rows that
+/// replace or withdraw it. Ordered by row id, which means nothing.
+///
+/// A held row that is not presentable, or a route that does not read, is an
+/// error naming the row; it is never skipped.
+///
+/// # Errors
+/// [`ReadError`].
+pub async fn node_routes<D>(dir: &D, node_key: &str) -> Result<Vec<HeldRoute>, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = Vec::new();
+    for id in rows::rows_about_in_family(dir, OCCURRENCE_FAMILY, node_key).await? {
+        let row = presented(dir, &id).await?;
+        if let Some(route) = route_of(&row).map_err(|e| ReadError::Route(id, e))? {
+            out.push(held_route(dir, id, route).await?);
+        }
+    }
+    Ok(out)
+}
+
+/// The causal past, as the crate's `Past` asks it: built beforehand from the
+/// store (the crate's question is synchronous), one walk of the names per row.
+struct PastOracle {
+    /// Every id reached from each row by names, the row itself left out.
+    reached: BTreeMap<RowId, BTreeSet<RowId>>,
+    /// The ids a walk from each row reached that are not held.
+    lacking: BTreeMap<RowId, BTreeSet<RowId>>,
+}
+
+impl crate::present::k5::conferral::Past<RowId> for PastOracle {
+    fn in_past(&self, a: &RowId, b: &RowId) -> Result<bool, RowId> {
+        let Some(reached) = self.reached.get(b) else {
+            return Err(*b);
+        };
+        if reached.contains(a) {
+            return Ok(true);
+        }
+        // A row not held may name `a`: the walk cannot tell.
+        match self.lacking.get(b).and_then(|l| l.iter().next()) {
+            Some(missing) => Err(*missing),
+            None => Ok(false),
+        }
+    }
+}
+
+/// The rows that bear on one node key's route, presented, and the past
+/// between them.
+struct Gathered {
+    rows: Vec<PRoute>,
+    oracle: PastOracle,
+}
+
+/// The caller's inputs to a route read that are not per node key.
+#[derive(Clone, Copy, Debug)]
+pub struct RouteContext<'a> {
+    /// The instant `expired` reads, POSIX ms, STATED by the caller (never the
+    /// host clock).
+    pub now_ms: i64,
+    /// Withdrawals the caller says are admitted and concluded though signed by
+    /// no voice of their target (an eviction under the self roster's count).
+    // NEEDS A RULE(lead): no producing function identified.
+    pub concluding: &'a BTreeSet<RowId>,
+    /// The most rows one causal-past walk reads.
+    pub past_limit: usize,
+}
+
+async fn gather<D>(
+    dir: &D,
+    node_key: &str,
+    pinned: Option<&RowId>,
+    ctx: &RouteContext<'_>,
+) -> Result<Gathered, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // The key's own occurrence-family rows, then every occurrence-family row
+    // that names one of those as its `refs.target`, and so on.
+    let mut ids: BTreeSet<RowId> = rows::rows_about_in_family(dir, OCCURRENCE_FAMILY, node_key)
+        .await?
+        .into_iter()
+        .collect();
+    ids.extend(pinned.copied());
+    let mut rows_out: BTreeMap<RowId, PRoute> = BTreeMap::new();
+    let mut todo: Vec<RowId> = ids.iter().copied().collect();
+    while let Some(id) = todo.pop() {
+        if rows_out.contains_key(&id) {
+            continue;
+        }
+        // A pinned row that is not held is the crate's `Undecided`.
+        if pinned == Some(&id) && matches!(load_row(dir, &id).await?, Loaded::Absent) {
+            continue;
+        }
+        let row = presented(dir, &id).await?;
+        let pr = PRoute::new(row, ctx.now_ms, ctx.concluding.contains(&id))
+            .map_err(|e| ReadError::Route(id, e))?;
+        if pr.route().is_some() {
+            for n in dir.edition2_rows_naming(&id, "target").await? {
+                if !rows_out.contains_key(&n) && is_occurrence_row(dir, &n).await? {
+                    todo.push(n);
+                }
+            }
+        }
+        rows_out.insert(id, pr);
+    }
+    let mut oracle = PastOracle {
+        reached: BTreeMap::new(),
+        lacking: BTreeMap::new(),
+    };
+    for id in rows_out.keys() {
+        let past = rows::past_of(dir, id, ctx.past_limit).await?;
+        let mut reached: BTreeSet<RowId> = past.rows.keys().copied().collect();
+        reached.extend(past.objects.iter().copied());
+        reached.extend(past.not_presentable.iter().map(|(i, _)| *i));
+        reached.extend(past.lacks.iter().copied());
+        reached.remove(id);
+        oracle.lacking.insert(*id, past.lacks);
+        oracle.reached.insert(*id, reached);
+    }
+    Ok(Gathered {
+        rows: rows_out.into_values().collect(),
+        oracle,
+    })
+}
+
+fn answer_of(
+    g: &Gathered,
+    node_key: &Key,
+    key_state: KeyState,
+    pinned: Option<&RowId>,
+) -> Result<RouteAnswer, ReadError> {
+    use crate::present::k5::route::{in_force, Answer, Pin};
+    let refs: Vec<&PRoute> = g.rows.iter().collect();
+    let route_of_id = |id: &RowId| -> Result<Box<NodeRoute>, ReadError> {
+        g.rows
+            .iter()
+            .find(|r| r.row().id == *id)
+            .and_then(|r| r.route().cloned())
+            .map(Box::new)
+            .ok_or(ReadError::Undecodable {
+                row: Some(*id),
+                statement: None,
+                why: "answer_row_without_route",
+            })
+    };
+    Ok(
+        match in_force(
+            &refs,
+            node_key,
+            key_state,
+            pinned.map(Pin::Cited),
+            &g.oracle,
+        ) {
+            Answer::None => RouteAnswer::None,
+            Answer::InForce(id) => RouteAnswer::InForce(id, route_of_id(&id)?),
+            Answer::Pinned(id) => RouteAnswer::Pinned(id, route_of_id(&id)?),
+            Answer::Contested(set) => RouteAnswer::Contested(set),
+            Answer::Undecided(id) => RouteAnswer::Undecided(id),
+        },
+    )
+}
+
+/// The route row in force for `node_key`, as the rule crate answers it
+/// (`route::in_force`) over the node key's occurrence-family rows, the rows
+/// that name them as `refs.target`, and the causal past between them. Which
+/// row is in force is the crate's answer and is mapped one to one; nothing
+/// here replaces, withdraws or picks a row, and a signer-stated instant,
+/// arrival order or row id never decides.
+///
+/// Inputs the CALLER supplies (none is computed here):
+/// - `key_state`: how the node key stands now, from the key lane: `Revoked`
+///   where the key's own `key:revocation` is held, else `Lapsed` where
+///   `key_end::live` is false, else `Live` (`key_end`, WIRE_MAP 7.14).
+/// - `pinned`: the binding of the key's seat that the bundle in force cites
+///   under `refs.also.cites`, replaced by the newest `transport:canonical_rebind`
+///   that concluded over that bundle's holders; from `root::Root::in_force`.
+///   `None` where the key holds no seat.
+/// - `ctx`: the instant `expired` reads, the withdrawals the caller says
+///   conclude, and the walk bound ([`RouteContext`]).
+///
+/// A usable route is `InForce` or `Pinned`. `Contested` and `None` give none.
+///
+/// # Errors
+/// [`ReadError`]: a held row that is not presentable, or whose route does not
+/// read, is an error naming the row; it is never skipped.
+pub async fn node_route<D>(
+    dir: &D,
+    node_key: &str,
+    key_state: KeyState,
+    pinned: Option<&RowId>,
+    ctx: &RouteContext<'_>,
+) -> Result<RouteAnswer, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let g = gather(dir, node_key, pinned, ctx).await?;
+    answer_of(&g, &node_key.to_owned(), key_state, pinned)
+}
+
+/// One node in force (or pinned) at a destination.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NodeAtHit {
+    /// The node key.
+    pub node_key: Key,
+    /// The binding.
+    pub row: RowId,
+    /// The route it states.
+    pub route: Box<NodeRoute>,
+    /// The binding is the key's pinned seat.
+    pub pinned: bool,
+}
+
+/// What [`node_at`] answers: every node key whose route is usable at the
+/// destination, and the nodes that are not yet decided there.
+///
+/// More than one entry in `in_force` means more than one node states the same
+/// destination. The route rule is per node key; the crate has no answer for
+/// which node wins a destination, and none is chosen here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NodesAt {
+    /// Nodes whose route in force (or pinned) has the destination.
+    pub in_force: Vec<NodeAtHit>,
+    /// Nodes whose contested bindings include one at the destination: no
+    /// route of theirs is usable.
+    pub contested: Vec<(Key, BTreeSet<RowId>)>,
+    /// Nodes whose answer waits on a row, and that hold a binding at the
+    /// destination.
+    pub undecided: Vec<(Key, RowId)>,
+}
+
+/// The nodes at one destination: for each node key with an occurrence row
+/// held, [`node_route`], keeping the nodes whose answer has a binding whose
+/// `destination_hash` is `destination_hash` (compared as stated on the row;
+/// none is derived).
+///
+/// `key_state` and `pinned` are the caller's inputs of [`node_route`], asked
+/// per node key.
+// SLOW(lead): reads every held statement to find the node keys (see the
+// report, MISSING READS).
+///
+/// # Errors
+/// As [`node_route`], and [`ReadError::Gather`] for a scan past its bound.
+pub async fn node_at<D>(
+    dir: &D,
+    destination_hash: [u8; 16],
+    key_state: &(dyn Fn(&Key) -> KeyState + Sync),
+    pinned: &(dyn Fn(&Key) -> Option<RowId> + Sync),
+    ctx: &RouteContext<'_>,
+) -> Result<NodesAt, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let scan = Scan::of(dir).await?;
+    let nodes: BTreeSet<Key> = scan
+        .rows
+        .values()
+        .filter(|r| r.family == OCCURRENCE_FAMILY)
+        .map(|r| r.sub.clone())
+        .collect();
+    let mut out = NodesAt::default();
+    for node in nodes {
+        let pin = pinned(&node);
+        let g = gather(dir, &node, pin.as_ref(), ctx).await?;
+        let at_dest = |id: &RowId| {
+            g.rows
+                .iter()
+                .find(|r| r.row().id == *id)
+                .and_then(|r| r.route())
+                .is_some_and(|r| r.destination_hash == destination_hash)
+        };
+        match answer_of(&g, &node, key_state(&node), pin.as_ref())? {
+            RouteAnswer::InForce(row, route) if route.destination_hash == destination_hash => {
+                out.in_force.push(NodeAtHit {
+                    node_key: node,
+                    row,
+                    route,
+                    pinned: false,
+                });
+            }
+            RouteAnswer::Pinned(row, route) if route.destination_hash == destination_hash => {
+                out.in_force.push(NodeAtHit {
+                    node_key: node,
+                    row,
+                    route,
+                    pinned: true,
+                });
+            }
+            RouteAnswer::Contested(set) if set.iter().any(at_dest) => {
+                out.contested.push((node, set));
+            }
+            RouteAnswer::Undecided(row) if g.rows.iter().any(|r| at_dest(&r.row().id)) => {
+                out.undecided.push((node, row));
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+// ---- route changes since a cursor ------------------------------------------
+
+/// A page of route changes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RouteChanges {
+    /// The rows this page examined that [`route_change`] recognises, in feed
+    /// order, each row once.
+    pub changes: Vec<(RowId, RouteChange)>,
+    /// The cursor of the LAST statement examined (not the last kept); `None`
+    /// only when nothing was examined. Pass it back to read on.
+    pub next: Option<StatementCursor>,
+    /// Occurrence rows this page examined that are held and not presentable
+    /// yet (a voice is missing). They are not changes. The missing voice, when
+    /// it lands, is a later statement and the row is examined again then.
+    pub not_presentable: Vec<(RowId, PresentError)>,
+}
+
+/// Page the statement feed from `cursor` (at most `limit`, which the store
+/// clamps), and keep the rows [`route_change`] recognises. A recognition from
+/// one row: whether a change is in force is the rule crate's answer.
+///
+/// A row appears at most once per page. A row held as several statements
+/// appears on each page that holds one of them: with a `limit` of 1 it
+/// necessarily appears on successive pages, so a caller must treat a repeated
+/// row id as idempotent.
+///
+/// # Errors
+/// [`ReadError`].
+pub async fn node_routes_changed_since<D>(
+    dir: &D,
+    cursor: Option<&StatementCursor>,
+    limit: u32,
+) -> Result<RouteChanges, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let page = dir.edition2_statements_since(cursor, limit).await?;
+    let mut out = RouteChanges {
+        changes: Vec::new(),
+        next: page.last().map(|s| s.cursor),
+        not_presentable: Vec::new(),
+    };
+    let mut seen: BTreeSet<RowId> = BTreeSet::new();
+    for s in &page {
+        // A signed object (a genesis bundle) is in the feed and is no row.
+        if RowId::of_statement(&s.bytes).is_none() {
+            continue;
+        }
+        let a = decode_statement(&s.bytes).map_err(|why| ReadError::Undecodable {
+            row: None,
+            statement: Some(s.cursor.statement_id),
+            why,
+        })?;
+        if a.family != OCCURRENCE_FAMILY || !seen.insert(a.row_id) {
+            continue;
+        }
+        match load_row(dir, &a.row_id).await? {
+            Loaded::Row(p) => {
+                if let Some(c) = route_change(&p) {
+                    out.changes.push((a.row_id, c));
+                }
+            }
+            Loaded::NotPresentable { error, .. } => out.not_presentable.push((a.row_id, error)),
+            Loaded::Absent | Loaded::Object { .. } => {
+                return Err(ReadError::Undecodable {
+                    row: Some(a.row_id),
+                    statement: Some(a.statement_id),
+                    why: "fed_statement_not_held_as_a_row",
+                })
+            }
+        }
+    }
+    Ok(out)
+}
+
+// ---- the feed's item ids and class -----------------------------------------
+
+/// The order in which a peer is offered statements: lower first.
+///
+/// The class is a serving ORDER only. It changes nothing about a statement's
+/// validity or who may be served it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum FeedClass {
+    /// Key records and revocations, occurrences, owner bindings, trust roots.
+    Identity = 0,
+    /// The accord's own rows: lifecycle, invocations, the dignity row.
+    Accord = 1,
+    /// Group rosters, membership, key grants, consent.
+    Membership = 2,
+    /// A room's chat rows.
+    Chat = 3,
+    /// Everything else, and any family not in [`FEED_CLASSES`].
+    Rest = 4,
+    /// File rows, stream heads and their delivery acknowledgements: bulk,
+    /// served last.
+    File = 5,
+}
+
+/// Every family id with a class other than [`FeedClass::Rest`], each spelled
+/// exactly once as a row header writes it (`{name}` written `.name`). The one
+/// place the table is kept: [`feed_class_of`] reads nothing else. A family
+/// not here is `Rest`.
+pub const FEED_CLASSES: &[(&str, FeedClass)] = &[
+    // Identity
+    ("key:record", FeedClass::Identity),
+    ("key:revocation", FeedClass::Identity),
+    ("identity:occurrence", FeedClass::Identity),
+    ("identity:occurrence_revocation", FeedClass::Identity),
+    (
+        "ownership:.relation:.target_kind:.version",
+        FeedClass::Identity,
+    ),
+    // A root grant (`present::root::GRANT_FAMILY`).
+    ("trust:.job:.version", FeedClass::Identity),
+    // Membership
+    ("group:roster", FeedClass::Membership),
+    ("membership:.stage", FeedClass::Membership),
+    ("key_grant:.axis", FeedClass::Membership),
+    ("consent:community_trust", FeedClass::Membership),
+    ("consent:decay:.stage", FeedClass::Membership),
+    ("consent:deletion_complete", FeedClass::Membership),
+    ("consent:deletion_sla:.days", FeedClass::Membership),
+    ("consent:partnership_accept", FeedClass::Membership),
+    ("consent:partnership_grant", FeedClass::Membership),
+    ("consent:replication:.version", FeedClass::Membership),
+    ("consent:scope:.kind", FeedClass::Membership),
+    ("consent:state:.stance", FeedClass::Membership),
+    ("consent:stream:.kind", FeedClass::Membership),
+    ("consent:.kind", FeedClass::Membership),
+    // Accord
+    ("accord:.", FeedClass::Accord),
+    ("accord:human_dignity", FeedClass::Accord),
+    ("accord:invoke:constitutional:.halt_id", FeedClass::Accord),
+    ("accord:invoke:drill:.drill_id", FeedClass::Accord),
+    ("accord:invoke:notify:.notify_id", FeedClass::Accord),
+    ("accord:lifecycle", FeedClass::Accord),
+    ("accord:lifecycle:.kind", FeedClass::Accord),
+    // Chat
+    ("chat:.", FeedClass::Chat),
+    // File
+    ("file:.version", FeedClass::File),
+    ("stream:head", FeedClass::File),
+    ("delivery_ack:.stream_id", FeedClass::File),
+];
+
+/// The class of one family id, by exact equality with an entry of
+/// [`FEED_CLASSES`] (no prefix or substring match). A family not there is
+/// [`FeedClass::Rest`]. Changes nothing about validity or audience.
+#[must_use]
+pub fn feed_class_of(family: &str) -> FeedClass {
+    FEED_CLASSES
+        .iter()
+        .find(|(f, _)| *f == family)
+        .map_or(FeedClass::Rest, |(_, c)| *c)
+}
+
+/// One feed statement, named and classed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FeedItem {
+    /// The statement id.
+    pub statement_id: [u8; 32],
+    /// The row id the statement is a voice of.
+    pub row: RowId,
+    /// The serving order of its family. Changes nothing about validity or
+    /// audience.
+    pub class: FeedClass,
+}
+
+/// Name and class one held statement from its bytes. The class is decided
+/// from the row's family alone ([`feed_class_of`]).
+///
+/// # Errors
+/// [`ReadError::NotARowStatement`] for bytes that are not a row statement (a
+/// signed object such as a genesis bundle has no family, so no class; the
+/// caller decides its order);
+/// [`ReadError::Undecodable`] for bytes that do not read.
+pub fn feed_item(bytes: &[u8]) -> Result<FeedItem, ReadError> {
+    if RowId::of_statement(bytes).is_none() {
+        return Err(ReadError::NotARowStatement);
+    }
+    let a = decode_statement(bytes).map_err(|why| ReadError::Undecodable {
+        row: None,
+        statement: None,
+        why,
+    })?;
+    Ok(FeedItem {
+        statement_id: a.statement_id,
+        row: a.row_id,
+        class: feed_class_of(&a.family),
+    })
+}
+
+// ---- an agent's deferrals and identity amendments (CC 3.1.5) --------------
+
+/// The held deferral-plane rows about one agent, by row id.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentDeferrals {
+    /// `deferral:request:v1` rows about the agent.
+    pub requests: Vec<RowId>,
+    /// `deferral:response:{approved,rejected}:v1` rows about the agent.
+    pub responses: Vec<RowId>,
+    /// `identity_amendment:v1` rows about the agent; the chain is each row's
+    /// `refs.prev`.
+    pub amendments: Vec<RowId>,
+}
+
+/// The deferral requests, the responses to them and the identity amendments
+/// held about `agent`. Rows only: whether an amendment is authorised (its
+/// cited response approved, answering this agent's request, with the same
+/// `amendment_digest`) is read from the rows by the caller in 62.0.
+///
+/// # Errors
+/// [`ReadError`] from the row reads.
+pub async fn deferrals_of<D>(
+    dir: &D,
+    agent: &str,
+) -> Result<AgentDeferrals, crate::ask::rows::Error>
+where
+    D: crate::federation::FederationDirectory + ?Sized,
+{
+    use crate::ask::rows::rows_about_in_family;
+    use ciris_verify_core::namespace_match::family_id;
+    Ok(AgentDeferrals {
+        requests: rows_about_in_family(dir, &family_id("deferral:request"), agent).await?,
+        responses: rows_about_in_family(dir, &family_id("deferral:response:{outcome}"), agent)
+            .await?,
+        amendments: rows_about_in_family(dir, &family_id("identity_amendment"), agent).await?,
+    })
+}

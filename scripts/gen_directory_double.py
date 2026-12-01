@@ -63,6 +63,11 @@ from pathlib import Path
 # operation: backends override it, it composes no other trait method through
 # `self`, and a consumer wrapping a backend in this double must reach the
 # override rather than the default.
+# v62.0.0 (WD-fix11) — trait methods gated `#[cfg(test)]` on the trait (the
+# retired trusted-local occurrence write's storage, a test seam): their
+# delegation is gated too, so a `test-anchor` build has neither.
+TEST_ONLY = ("test_seam_put_identity_occurrence",)
+
 DELEGATED_DEFAULTS = (
     # The wire-hash family's one non-`Unsupported` member (its default is a
     # generic `Backend` "not implemented"); the rest of the family is found.
@@ -70,25 +75,41 @@ DELEGATED_DEFAULTS = (
     # delegating one and not another would make that relationship differ
     # through the double from what it is against a bare backend.
     "lookup_signed_record_by_content_hash",
-    # v50.0.0 (#916) — defaulted no-op, overridden by sqlite/postgres (the
-    # receive doors' re-wrap); through the double it must reach the override.
-    "rewrap_own_epochs_for_device",
-    # v55.0.0 (CIRISPersist#989) — the key-grant hooks: leaf operations the
-    # sqlite / postgres backends override (the held content's author, the
-    # projection into the grant tables); neither composes a trait method.
+    # v50.0.0 (#916) `rewrap_own_epochs_for_device` and v55.0.0 (#989)
+    # `project_key_grant_row` were listed here while they defaulted to a
+    # silent no-op; v62.0.0 (PX-fix1) made each an `Unsupported` leaf, found
+    # automatically.
+    # v55.0.0 (CIRISPersist#989) — the key-grant held-owner hook: a leaf the
+    # sqlite / postgres backends override (the held content's author); it
+    # composes no trait method.
     "key_grant_held_owner",
-    "project_key_grant_row",
-    # v50.0.0 (PR #921 review, F1) — defaulted `None`, overridden by every
-    # backend. A SYNC accessor (emitted by name in `render`): the double hands
-    # out the INNER backend's cache, so a verdict read through the double is
-    # cached where the backend caches it, while every input the cache key
-    # reads still goes through this double's fault table. Without it a fault
-    # injected here could never meet a cached verdict.
-    "trust_root_standing_cache",
     # #973 (CC 3.2 T4a) — defaulted "none held", overridden by every backend;
     # the trust-root reads ask it for every unlabelled `delegates_to`, so
     # through the double it must reach the backend's held set.
     "trust_direction_held_among",
+    # v62.0.0 (wave P1c) — the edition-2 statement store's leaves: each
+    # defaulted a `Backend` refusal or "none held", overridden by sqlite and
+    # postgres, composing no trait method. Before this, the double answered
+    # every edition-2 read with the default, so a fault injected on the key
+    # plane (`edition2_statements_about`) was never observed and a witness
+    # counting the door's reads through the double could not fail.
+    # `key_edition` stays out: its default is a composition over
+    # `lookup_public_key`.
+    # v62.0.0 (PX-fix1) — the store's READS (`edition2_statements_about`,
+    # `edition2_voices`, `edition2_rows_naming`, `edition2_objects`) and the
+    # fold store's reads below now default to `Unsupported`, so they are
+    # found as leaves and left this list (with `edition2_statement` and
+    # `edition2_statement_ids_since`, which the double did not delegate
+    # before). The store's WRITES (`put_edition2_object`,
+    # `put_edition2_statement`, `upsert_edition2_key_projection`) defaulted to
+    # a `Backend` refusal; PX-fix1 made every unrouted default `Unsupported`
+    # (I2180), so they are found too.
+    "edition2_statements_since",
+    # v62.0.0 (wave G0) — the fold store's reads (`fold_held`,
+    # `fold_held_page`, `fold_dependents`, `fold_state`, `fold_slot_rows`,
+    # `fold_any_refolding`, `fold_slot_held`) were listed here while they
+    # defaulted "none held"; v62.0.0 (PX-fix1) made each an `Unsupported`
+    # leaf, found automatically.
 )
 
 # NOT_DELEGATED — an `Unsupported`-bodied default the double must NOT delegate,
@@ -488,6 +509,10 @@ def render(methods) -> str:
     A("#[async_trait::async_trait]")
     A("impl FederationDirectory for FaultInjectingDirectory {")
     for name, args_src, ret in methods:
+        # v62.0.0 (WD-fix11) — a trait method compiled for persist's own
+        # tests only carries the same gate on its delegation.
+        if name in TEST_ONLY:
+            A("    #[cfg(test)]")
         args = split_args(args_src)
         # drop the receiver
         params = [a for a in args if a.strip() not in ("&self", "self", "&mut self")]

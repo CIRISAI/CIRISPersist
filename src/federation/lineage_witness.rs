@@ -65,7 +65,7 @@ pub struct LineageHeadCosign {
 
 impl LineageHeadCosign {
     /// The signed envelope: every member but the signatures, plus the domain
-    /// label. The verifier is [`crate::federation::tier_ingest::verify_envelope_hybrid_signature`]
+    /// label. The verifier is `verify_envelope_hybrid_signature` (deleted v62.0.0, F0-cp8)
     /// over this value, exactly as every other signed persist object.
     pub fn signing_envelope(&self) -> serde_json::Value {
         let mut v = serde_json::json!({
@@ -151,182 +151,16 @@ pub enum LineageCosignOutcome {
         /// The rule.
         reason: LineageCosignRefusal,
     },
-}
-
-/// **The cosign door** (FSD `TRUST_ROOT_RC6.md` §2.1) — every refusal in door
-/// order, then the store. `now` is the door's one clock read (round-9
-/// discipline). A cosign for a head this node does not hold is STORED and
-/// reported `HeldForUnknownHead` (evidence; effective when the head arrives).
-/// No cosign is ever deleted.
-pub async fn admit_lineage_head_cosign<F>(
-    directory: &F,
-    cosign: &LineageHeadCosign,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<LineageCosignOutcome, crate::federation::Error>
-where
-    F: crate::federation::FederationDirectory + ?Sized,
-{
-    let refused = |reason: LineageCosignRefusal| Ok(LineageCosignOutcome::Refused { reason });
-    // 0. shape
-    let hex64 = |s: &str| {
-        s.len() == 64
-            && s.bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    };
-    if cosign.lineage_key_id.is_empty()
-        || cosign.witness_key_id.is_empty()
-        || !hex64(&cosign.head_digest_sha256_hex)
-        || cosign
-            .prior_head_digest_sha256_hex
-            .as_deref()
-            .is_some_and(|p| !hex64(p))
-    {
-        return refused(LineageCosignRefusal::Malformed);
-    }
-    let parse =
-        |s: &str| chrono::DateTime::parse_from_rfc3339(s).map(|t| t.with_timezone(&chrono::Utc));
-    let (Ok(head_at), Ok(signed_at)) = (parse(&cosign.head_asserted_at), parse(&cosign.signed_at))
-    else {
-        return refused(LineageCosignRefusal::Malformed);
-    };
-    // 1–2. the witness: registered, identity_type ⊇ {witness}, and a key that
-    //      was VALID at the instant it signed (lifetime + revocations).
-    let principal = match witness_standing_at(directory, &cosign.witness_key_id, signed_at).await? {
-        WitnessStanding::NotRegistered => {
-            return refused(LineageCosignRefusal::WitnessNotRegistered)
-        }
-        WitnessStanding::NotWitness => return refused(LineageCosignRefusal::WitnessNotWitnessType),
-        WitnessStanding::NotValidAt => return refused(LineageCosignRefusal::WitnessNotValidAt),
-        WitnessStanding::Counts { principal } => principal,
-    };
-    // 3. independence: the witness's PERSON is not a founder of the lineage (on
-    //    any version of the chain this node holds) — a family's members
-    //    likewise. Judged at the principal, so a founder's second,
-    //    witness-typed key does not launder the founder into a witness.
-    let held = directory
-        .lookup_signed_community(&cosign.lineage_key_id)
-        .await?;
-    let family = match held {
-        Some(_) => None,
-        None => directory.lookup_family(&cosign.lineage_key_id).await?,
-    };
-    let mut founders: Vec<String> = Vec::new();
-    if let Some(h) = &held {
-        for v in h.lineage.iter().chain(std::iter::once(h)) {
-            founders.extend(
-                crate::federation::canonical_community::founders(&v.community)
-                    .into_iter()
-                    .map(str::to_owned),
-            );
-        }
-    }
-    if let Some(f) = &family {
-        founders.extend(f.members.iter().map(|m| m.key_id.clone()));
-    }
-    let founder_principals = principals_of(directory, &founders).await?;
-    if founder_principals.contains(&principal)
-        || founders.iter().any(|f| f == &cosign.witness_key_id)
-    {
-        return refused(LineageCosignRefusal::WitnessIsFounder);
-    }
-    // 4. the signature, hybrid-Strict over the domain-labelled envelope
-    if crate::federation::tier_ingest::verify_envelope_hybrid_signature(
-        directory,
-        &cosign.witness_key_id,
-        &cosign.signing_envelope(),
-        &cosign.signature_classical,
-        cosign.signature_pqc.as_deref(),
-    )
-    .await
-    .is_err()
-    {
-        return refused(LineageCosignRefusal::SignatureInvalid);
-    }
-    // 8 (before the head checks, it needs no row): skew — the witness's instant
-    //    within CC 2.6.7's bound of now, and not before the head's instant.
-    if crate::federation::operational::check_skew_bound(signed_at, now).is_err()
-        || signed_at < head_at
-    {
-        return refused(LineageCosignRefusal::Skew);
-    }
-    // 5–7. the head this node holds
-    let held_versions: Vec<(String, chrono::DateTime<chrono::Utc>)> = match (&held, &family) {
-        (Some(h), _) => h
-            .lineage
-            .iter()
-            .chain(std::iter::once(h))
-            .map(|v| {
-                (
-                    v.community.persist_row_hash.clone(),
-                    crate::federation::canonical_community::head_instant(v),
-                )
-            })
-            .collect(),
-        (None, Some(f)) => vec![(f.persist_row_hash.clone(), f.founded_at)],
-        (None, None) => Vec::new(),
-    };
-    let known = held_versions
-        .iter()
-        .find(|(digest, _)| digest == &cosign.head_digest_sha256_hex);
-    let outcome = match known {
-        None => LineageCosignOutcome::HeldForUnknownHead,
-        Some((_, instant)) => {
-            // 6. the head's signer-stamped instant, byte-exact as an instant
-            if *instant != head_at {
-                return refused(LineageCosignRefusal::HeadInstantMismatch);
-            }
-            // 7. a prior this node HOLDS must be an ancestor of the head
-            if let Some(prior) = &cosign.prior_head_digest_sha256_hex {
-                let head_pos = held_versions
-                    .iter()
-                    .position(|(d, _)| d == &cosign.head_digest_sha256_hex)
-                    .unwrap_or(0);
-                let prior_pos = held_versions.iter().position(|(d, _)| d == prior);
-                if let Some(pp) = prior_pos {
-                    if pp > head_pos {
-                        return refused(LineageCosignRefusal::PriorNotAncestor);
-                    }
-                }
-                // an unknown prior is stored: it may be the other head of an
-                // equivocation this node has not seen (evidence), or a version
-                // not yet received.
-            }
-            // 7b (v53.0.0, CC 3.2 T6 consequence (ii)) — witnesses do not
-            //    cosign a lagging head. Only the HELD head can lag (an older
-            //    version is history), judged at the witness's own instant so
-            //    every node holding the same rows agrees. With witnessed mode
-            //    off the lag is reported and nothing else changes.
-            let is_held_head = held_versions
-                .last()
-                .is_some_and(|(d, _)| d == &cosign.head_digest_sha256_hex);
-            if is_held_head
-                && witnessed_mode_on(declared_witness_quorum(
-                    crate::federation::canonical_community::charter_members_for(
-                        directory,
-                        &cosign.lineage_key_id,
-                    )
-                    .await?
-                    .and_then(|c| c.witness_quorum),
-                ))
-                && crate::federation::roster_head::roster_lag(
-                    directory,
-                    &cosign.lineage_key_id,
-                    signed_at,
-                )
-                .await?
-                .is_some()
-            {
-                return refused(LineageCosignRefusal::HeadLagsRoster);
-            }
-            LineageCosignOutcome::Inserted
-        }
-    };
-    let inserted = directory.store_lineage_head_cosign(cosign).await?;
-    Ok(if inserted {
-        outcome
-    } else {
-        LineageCosignOutcome::Unchanged
-    })
+    /// v62.0.0 (wave GC3; CC 2.7, rc21 item 15) — STORED, and it does not
+    /// count toward the head's quorum: the rule it fails reads OTHER rows
+    /// (the held versions, their founders, the roster), so the cosign is
+    /// kept, and the witnessed-head fold ([`effective_cosigns`],
+    /// [`witnesses_of`]) leaves it out by the same rule. A lagging head's
+    /// cosign therefore goes stale through the T4a freshness gate.
+    KeptNotCounted {
+        /// The rule it fails.
+        reason: LineageCosignRefusal,
+    },
 }
 
 /// The witness's standing at an instant (PR #943 review).
@@ -348,7 +182,7 @@ pub enum WitnessStanding {
 /// A witness key's standing at `at`: registered, `identity_type ⊇ {witness}`,
 /// `valid_from <= at < valid_until`, no admitted revocation effective at or
 /// before `at`; and the PERSON it resolves to (occurrence axis, then
-/// owner-binding axis — [`crate::federation::admission::admission_identity_for_writer`]).
+/// owner-binding axis — [`crate::federation::admission::writer_principal`]).
 /// An ambiguous owner resolves to the key itself.
 pub async fn witness_standing_at<F>(
     directory: &F,
@@ -376,10 +210,9 @@ where
     {
         return Ok(WitnessStanding::NotValidAt);
     }
-    let principal =
-        crate::federation::admission::admission_identity_for_writer(directory, witness_key_id)
-            .await
-            .unwrap_or_else(|_| witness_key_id.to_owned());
+    let principal = crate::federation::admission::writer_principal(directory, witness_key_id)
+        .await
+        .unwrap_or_else(|_| witness_key_id.to_owned());
     Ok(WitnessStanding::Counts { principal })
 }
 
@@ -395,7 +228,7 @@ where
     let mut out = std::collections::BTreeSet::new();
     for k in keys {
         out.insert(
-            crate::federation::admission::admission_identity_for_writer(directory, k)
+            crate::federation::admission::writer_principal(directory, k)
                 .await
                 .unwrap_or_else(|_| k.clone()),
         );
@@ -421,58 +254,6 @@ pub struct EffectiveCosign {
     pub witness_key_id: String,
     /// The witness's instant.
     pub signed_at: chrono::DateTime<chrono::Utc>,
-}
-
-/// Filter `cosigns` to the ones that count, against the versions this node
-/// holds (`known`: digest and signer-stamped instant, oldest first).
-pub async fn effective_cosigns<F>(
-    directory: &F,
-    cosigns: &[LineageHeadCosign],
-    known: &[(String, chrono::DateTime<chrono::Utc>)],
-) -> Result<Vec<EffectiveCosign>, crate::federation::Error>
-where
-    F: crate::federation::FederationDirectory + ?Sized,
-{
-    let parse = |s: &str| {
-        chrono::DateTime::parse_from_rfc3339(s)
-            .ok()
-            .map(|t| t.with_timezone(&chrono::Utc))
-    };
-    let mut out = Vec::new();
-    for c in cosigns {
-        let (Some(signed_at), Some(head_at)) = (parse(&c.signed_at), parse(&c.head_asserted_at))
-        else {
-            continue;
-        };
-        let WitnessStanding::Counts { principal } =
-            witness_standing_at(directory, &c.witness_key_id, signed_at).await?
-        else {
-            continue;
-        };
-        if let Some(pos) = known
-            .iter()
-            .position(|(d, _)| d == &c.head_digest_sha256_hex)
-        {
-            if known[pos].1 != head_at {
-                continue;
-            }
-            if let Some(p) = &c.prior_head_digest_sha256_hex {
-                if let Some(pp) = known.iter().position(|(d, _)| d == p) {
-                    if pp >= pos {
-                        continue;
-                    }
-                }
-            }
-        }
-        out.push(EffectiveCosign {
-            head_digest: c.head_digest_sha256_hex.clone(),
-            prior: c.prior_head_digest_sha256_hex.clone(),
-            principal,
-            witness_key_id: c.witness_key_id.clone(),
-            signed_at,
-        });
-    }
-    Ok(out)
 }
 
 /// `witnessed(head)` — at least `quorum` effective cosigns for `head_digest`

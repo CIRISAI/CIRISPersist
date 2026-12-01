@@ -336,13 +336,20 @@ pub trait FreeBytesSource: Send + Sync {
     fn free_bytes(&self, path: &Path) -> std::io::Result<u64>;
 }
 
+/// v62.0.0 (slice D, P2): a NATIVE host's source, behind `host` (fs4). A
+/// node host passes its own source (`storage.free-bytes`, e.g.
+/// `host::abi::AbiFreeBytes` under `host-abi`) to
+/// [`DiskPressureMonitor::with_source`].
+///
 /// Production [`FreeBytesSource`] — `statvfs`-backed via the in-tree
 /// `fs4` crate. `fs4::available_space` returns `f_bavail × f_frsize`
 /// (Unix) / `GetDiskFreeSpaceEx` (Windows), exactly the free-bytes
 /// semantic issue #149 specifies.
+#[cfg(feature = "host")]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct StatvfsFreeBytes;
 
+#[cfg(feature = "host")]
 impl FreeBytesSource for StatvfsFreeBytes {
     fn free_bytes(&self, path: &Path) -> std::io::Result<u64> {
         fs4::available_space(path)
@@ -433,7 +440,8 @@ pub struct DiskPressureMonitor {
 }
 
 impl DiskPressureMonitor {
-    /// Construct with the production statvfs source.
+    /// Construct with the production statvfs source (a native host).
+    #[cfg(feature = "host")]
     pub fn new(cfg: DiskPressureConfig) -> Self {
         Self::with_source(cfg, Arc::new(StatvfsFreeBytes))
     }
@@ -573,7 +581,7 @@ impl DiskPressureMonitor {
         let shutdown_for_loop = shutdown.clone();
         let interval = self.cfg.effective_poll_interval();
         let monitor = self.clone();
-        let join_handle = tokio::spawn(async move {
+        let join_handle = crate::host::rt::spawn(async move {
             // Prime once immediately so the first poll happens without
             // waiting a full interval.
             monitor.poll_once();
@@ -585,7 +593,7 @@ impl DiskPressureMonitor {
                         );
                         return;
                     }
-                    _ = tokio::time::sleep(interval) => {
+                    _ = crate::host::rt::sleep(interval) => {
                         monitor.poll_once();
                     }
                 }
@@ -603,14 +611,14 @@ impl DiskPressureMonitor {
 /// `EngineCell` holds it so cohabitation views don't spawn a second
 /// loop; `close()` calls [`Self::stop`] to shut it down.
 pub struct DiskPressureMonitorHandle {
-    join_handle: tokio::task::JoinHandle<()>,
+    join_handle: crate::host::TaskHandle,
     shutdown: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl DiskPressureMonitorHandle {
     /// Signal the poll loop to stop and return its `JoinHandle`. The
     /// task observes the `Notify` and exits at its next `select!` poll.
-    pub fn stop(self) -> tokio::task::JoinHandle<()> {
+    pub fn stop(self) -> crate::host::TaskHandle {
         self.shutdown.notify_one();
         self.join_handle
     }
@@ -755,6 +763,7 @@ mod tests {
         assert!(rx.borrow().refuses_proxy_writes);
     }
 
+    #[cfg(feature = "host")]
     #[tokio::test]
     async fn statvfs_read_failure_keeps_prior_tier() {
         // Path does not exist → fs4 errors; monitor must NOT downgrade

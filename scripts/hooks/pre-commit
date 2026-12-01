@@ -186,10 +186,35 @@ if gate_script_present scripts/ci_feature_matrix.py "cargo clippy (shipped shape
         echo "  Refusing to run clippy with no features — that would pass vacuously." >&2
         exit 1
     fi
-    echo "─── pre-commit: cargo clippy (shipped shape, all targets) ───"
+    # v62.0.0 — WHICH TARGETS. CI lints `--all-targets` with this same feature
+    # set (ci.yml, "cargo clippy (shipped shape)") on every push and pull
+    # request; that run stays the gate for the in-library test build and the
+    # benchmarks. Locally the hook lints the library, the binaries, every
+    # integration test and the examples, two build jobs at a time.
+    #
+    # Why not `--all-targets` here: the in-library test build (`--lib` under
+    # `cfg(test)`, about 250 test files; `--benches` pulls it in too, because
+    # the library is itself a bench target) type-checks at 10 to 11.5 GB.
+    # The shared build box admits such a job only when it is otherwise idle,
+    # so on 2026-11-29 two commits waited for hours and held up four other
+    # teams' queues. Measured the same day on this tree: this target set
+    # peaks at 4.4 GB in 70 s (grace-sched history, kind "persist lint: lib
+    # + integration tests, 2 jobs").
+    #
+    # `CIRIS_HOOK_ALL_TARGETS=1 git commit ...` runs the full local lint,
+    # as before. Run it (or wait for CI) before a release tag.
+    if [ "${CIRIS_HOOK_ALL_TARGETS:-0}" = "1" ]; then
+        LINT_TARGETS=(--all-targets)
+        LINT_TARGETS_LABEL="all targets"
+    else
+        LINT_TARGETS=(--lib --bins --test '*' --examples)
+        LINT_TARGETS_LABEL="library + integration tests; CI lints all targets"
+        export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}"
+    fi
+    echo "─── pre-commit: cargo clippy (shipped shape, ${LINT_TARGETS_LABEL}) ───"
     if ! cargo clippy \
             --features "$LINT_FEATURES" \
-            --all-targets \
+            "${LINT_TARGETS[@]}" \
             -- -D warnings; then
         echo
         echo "✗ clippy found warnings. Fix them; re-stage; re-commit." >&2

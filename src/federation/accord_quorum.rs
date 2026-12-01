@@ -24,219 +24,154 @@
 //! handles `fire` / `roster_change` / `resume` only.
 
 use chrono::{DateTime, Utc};
-use ciris_verify_core::accord_live_quorum::{AccordDecision, AccordParticipation, AccordProposal};
-use ciris_verify_core::threshold::ThresholdMember;
-
-use super::types::compute_persist_row_hash;
-use super::Error;
-
-/// Parse an RFC-3339 timestamp (the verify-core wire form) into a UTC
-/// instant for the indexed timestamp columns. Fail-closed on a malformed
-/// `window_until` / `signed_at` — a row with an unparseable window can't be
-/// filtered by the C2 server-arrival gate.
-fn parse_rfc3339(field: &str, value: &str) -> Result<DateTime<Utc>, Error> {
-    DateTime::parse_from_rfc3339(value)
-        .map(|dt| dt.with_timezone(&Utc))
-        .map_err(|e| {
-            Error::InvalidArgument(format!("accord {field} not RFC-3339 ({value:?}): {e}"))
-        })
-}
+use sha2::Digest as _;
 
 // ─────────────────────────────────────────────────────────────────────
-// Prepared write columns — derived from the verify-core objects, ready for
-// the backends to INSERT. Backends do the SQL; this module owns the
-// derivation + verification so all three stay byte-identical.
+// v62.0.0 (VA-quorum; CIRISVerify 23.3.3 removes `accord_live_quorum`) —
+// the earlier accord-quorum objects, as an upgraded store holds them and the
+// retired capsule ops carry them. SERDE-IDENTICAL stand-ins for Verify's
+// `accord_live_quorum::{AccordAction, Vote, AccordProposal,
+// AccordParticipation, AccordDecision}` and `threshold::ThresholdSignature`
+// (CIRISVerify v23.3.2 `accord_live_quorum.rs` l.118–245 and l.1737,
+// `threshold.rs` l.125–136): the same field names, order, serde
+// attributes and enum spellings, so every held `*_json` and every op an old
+// consumer sends decodes unchanged. Pinned by `wire_tests` below. Nothing
+// here verifies a signature: rc20 retired the participation verify and the
+// tally with the write doors; the objects are read and relayed only.
 // ─────────────────────────────────────────────────────────────────────
 
-/// The indexed + verbatim columns for an `accord_proposal` INSERT, derived
-/// from a verify-core [`AccordProposal`].
-#[allow(dead_code)] // #302: fields are the SQL write contract (sqlite/postgres); memory ignores some via `..`
-pub(crate) struct PreparedProposal {
-    pub proposal_digest: String,
-    pub family_key_id: String,
-    pub action: String,
-    pub nonce: String,
-    pub window_until: DateTime<Utc>,
-    pub prior_family_digest: String,
-    pub payload_sha256: String,
-    pub proposal_json: serde_json::Value,
-    pub authority_signature: Option<serde_json::Value>,
-    pub persist_row_hash: String,
-    pub created_at: DateTime<Utc>,
+/// Domain prefix of [`AccordProposal::canonical_bytes`] (Verify's
+/// `PROPOSAL_DOMAIN_PREFIX`).
+pub const PROPOSAL_DOMAIN_PREFIX: &str = "ciris.accord_proposal.v1\n";
+
+/// The action an accord proposal names (Verify's `AccordAction`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccordAction {
+    /// A roster change.
+    RosterChange,
 }
 
-/// v54.1.0 (CIRISPersist#1042 follow-up C) — the stable refusal token of
-/// [`Error::AccordProposalNonceReused`].
-pub const ACCORD_PROPOSAL_NONCE_REUSED: &str = "accord_proposal_nonce_reused";
-
-/// v54.1.0 (CIRISPersist#1047) — the refusal of a proposal whose
-/// proposer-minted nonce already names `other` (a different proposal) in its
-/// family. Single use is the substrate's dedup (verify checks the nonce's
-/// form). Typed (#1042 follow-up C): [`Error::AccordProposalNonceReused`].
-pub(crate) fn nonce_reused(proposal: &AccordProposal, other: &str) -> Error {
-    Error::AccordProposalNonceReused {
-        family_key_id: proposal.family_key_id.clone(),
-        nonce: proposal.nonce.clone(),
-        existing_proposal_digest: other.to_owned(),
+impl AccordAction {
+    /// The wire spelling (`roster_change`).
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::RosterChange => "roster_change",
+        }
     }
 }
 
-/// v54.1.0 (CIRISPersist#1047) — the postgres advisory-lock key a
-/// `put_accord_proposal` takes in its transaction, so the single-use read
-/// and the insert are one step across every process sharing the database.
-/// A fixed 64-bit constant (the ASCII bytes of `"acnonce1"`), distinct from
-/// every other key this crate takes.
-#[cfg(feature = "postgres")]
-pub(crate) const ACCORD_PROPOSAL_NONCE_LOCK_KEY: i64 = 0x6163_6e6f_6e63_6531;
-
-/// Derive the `accord_proposal` columns from the verify-core object. The
-/// digest is `AccordProposal::digest()` (never caller-supplied); the action
-/// is the canonical token. Stores the object verbatim.
-pub(crate) fn prepare_proposal(
-    proposal: &AccordProposal,
-    authority_signature: Option<serde_json::Value>,
-    created_at: DateTime<Utc>,
-) -> Result<PreparedProposal, Error> {
-    let window_until = parse_rfc3339("proposal.window_until", &proposal.window_until)?;
-    let proposal_json = serde_json::to_value(proposal)
-        .map_err(|e| Error::Backend(format!("serialize accord proposal: {e}")))?;
-    Ok(PreparedProposal {
-        proposal_digest: proposal.digest(),
-        family_key_id: proposal.family_key_id.clone(),
-        action: proposal.action.as_str().to_owned(),
-        nonce: proposal.nonce.clone(),
-        window_until,
-        prior_family_digest: proposal.prior_family_digest.clone(),
-        payload_sha256: proposal.payload_sha256.clone(),
-        persist_row_hash: compute_persist_row_hash(proposal)?,
-        proposal_json,
-        authority_signature,
-        created_at,
-    })
+/// A participation's vote (Verify's `Vote`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Vote {
+    /// Yes.
+    Yes,
+    /// No.
+    No,
+    /// Abstain.
+    Abstain,
 }
 
-/// The columns for an `accord_participation` INSERT, after a fail-closed
-/// verify-core verification.
-#[allow(dead_code)] // #302: fields are the SQL write contract (sqlite/postgres); memory ignores some via `..`
-pub(crate) struct PreparedParticipation {
-    pub proposal_digest: String,
+/// One member's earlier-form threshold signature (Verify's
+/// `threshold::ThresholdSignature`), carried verbatim and never verified.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AccordSignature {
+    /// The signing member.
     pub member_id: String,
-    /// The M6 dedup key — the member's PINNED Ed25519 pubkey (base64), NOT
-    /// the self-attested `member_id` string.
-    pub pinned_pubkey: String,
-    pub vote: String,
-    pub window_until: DateTime<Utc>,
-    pub signed_at: DateTime<Utc>,
-    pub server_arrival_at: DateTime<Utc>,
-    pub participation_json: serde_json::Value,
-    pub persist_row_hash: String,
+    /// Ed25519 signature, base64 standard.
+    pub ed25519_signature_base64: String,
+    /// ML-DSA-65 signature, base64 standard, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mldsa65_signature_base64: Option<String>,
 }
 
-/// Verify a participation against the stored proposal + the caller-supplied
-/// standing roster, then derive its INSERT columns. Fail-closed:
-///
-/// 1. The participation's `member_id` MUST resolve to a member of the
-///    standing roster (C3 — L ⊆ standing roster; the live set only narrows
-///    which standing signers count).
-/// 2. [`AccordParticipation::verify`] (verify-core) MUST pass — it binds the
-///    proposal digest, family, member seat, vote + window inside the hybrid
-///    signature (C1/M3/M5). Persist verifies BEFORE the row lands.
-///
-/// The M6 dedup key is the member's PINNED Ed25519 pubkey (so a relay can't
-/// double-count a holder by varying the `member_id` string). C2: the caller
-/// passes `server_arrival_at` (the authoritative arrival instant) — never
-/// the advisory `signed_at`.
-pub(crate) fn verify_and_prepare_participation(
-    proposal: &AccordProposal,
-    participation: &AccordParticipation,
-    standing_roster: &[ThresholdMember],
-    server_arrival_at: DateTime<Utc>,
-) -> Result<PreparedParticipation, Error> {
-    // (1) member ∈ standing roster (C3).
-    let member = standing_roster
-        .iter()
-        .find(|m| m.member_id == participation.member_id)
-        .ok_or_else(|| {
-            Error::InvalidArgument(format!(
-                "accord participation: member {:?} is not in the standing roster (C3)",
-                participation.member_id
-            ))
-        })?;
-    // (2) verify-core fail-closed verify (sig + proposal-digest + family +
-    //     seat consistency). Binds participation to THIS proposal.
-    participation.verify(member, proposal).map_err(|e| {
-        Error::InvalidArgument(format!(
-            "accord participation verify failed (fail-closed): {e}"
-        ))
-    })?;
-
-    let window_until = parse_rfc3339("participation.window_until", &participation.window_until)?;
-    let signed_at = parse_rfc3339("participation.signed_at", &participation.signed_at)?;
-    let participation_json = serde_json::to_value(participation)
-        .map_err(|e| Error::Backend(format!("serialize accord participation: {e}")))?;
-    Ok(PreparedParticipation {
-        proposal_digest: participation.proposal_digest.clone(),
-        member_id: participation.member_id.clone(),
-        pinned_pubkey: member.ed25519_public_key_base64.clone(),
-        vote: participation.vote.as_str().to_owned(),
-        window_until,
-        signed_at,
-        server_arrival_at,
-        participation_json,
-        persist_row_hash: compute_persist_row_hash(participation)?,
-    })
-}
-
-/// The columns for an `accord_decision` INSERT (the frozen-L snapshot, M2).
-#[allow(dead_code)] // #302: fields are the SQL write contract (sqlite/postgres); memory ignores some via `..`
-pub(crate) struct PreparedDecision {
-    pub proposal_digest: String,
+/// An earlier-form accord proposal (Verify's `AccordProposal`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AccordProposal {
+    /// The accord family.
     pub family_key_id: String,
-    pub authorized: bool,
-    pub yes: i64,
-    pub no: i64,
-    pub abstain: i64,
-    pub live_set: serde_json::Value,
-    pub window_until: DateTime<Utc>,
-    pub decision_json: serde_json::Value,
-    pub persist_row_hash: String,
-    pub decided_at: DateTime<Utc>,
+    /// The action.
+    pub action: AccordAction,
+    /// The proposal nonce.
+    pub nonce: String,
+    /// The voting window's end (RFC 3339).
+    pub window_until: String,
+    /// The prior family record's digest.
+    pub prior_family_digest: String,
+    /// The payload's SHA-256 (hex).
+    pub payload_sha256: String,
 }
 
-/// Derive the `accord_decision` columns from the verify-core
-/// [`AccordDecision`]. The decision is IMMUTABLE once written (M2): backends
-/// reject a differing re-PUT and no-op an identical one (keyed on the
-/// `persist_row_hash`).
-///
-/// v53.0.0 (CC 4.2.6 rc7, CIRISConstitution#139) — no steward signatures: the
-/// regional-steward backstop (H6) and its restore (H7) and contest are removed,
-/// and a roster change is counted against the standing roster instead.
-pub(crate) fn prepare_decision(
-    decision: &AccordDecision,
-    decided_at: DateTime<Utc>,
-) -> Result<PreparedDecision, Error> {
-    let window_until = parse_rfc3339(
-        "decision.proposal.window_until",
-        &decision.proposal.window_until,
-    )?;
-    let live_set = serde_json::to_value(&decision.live_set)
-        .map_err(|e| Error::Backend(format!("serialize accord live_set: {e}")))?;
-    let decision_json = serde_json::to_value(decision)
-        .map_err(|e| Error::Backend(format!("serialize accord decision: {e}")))?;
-    Ok(PreparedDecision {
-        proposal_digest: decision.proposal.digest(),
-        family_key_id: decision.proposal.family_key_id.clone(),
-        authorized: decision.authorized,
-        yes: decision.yes as i64,
-        no: decision.no as i64,
-        abstain: decision.abstain as i64,
-        live_set,
-        window_until,
-        persist_row_hash: compute_persist_row_hash(decision)?,
-        decision_json,
-        decided_at,
-    })
+impl AccordProposal {
+    /// The proposal's canonical bytes, byte for byte Verify's.
+    #[must_use]
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        format!(
+            "{PROPOSAL_DOMAIN_PREFIX}family_key_id={fk}\naction={action}\nnonce={nonce}\nwindow_until={wu}\nprior_family_digest={pfd}\npayload_sha256={ph}",
+            fk = self.family_key_id,
+            action = self.action.as_str(),
+            nonce = self.nonce,
+            wu = self.window_until,
+            pfd = self.prior_family_digest,
+            ph = self.payload_sha256,
+        )
+        .into_bytes()
+    }
+
+    /// The proposal's content digest (lowercase hex SHA-256 of
+    /// [`Self::canonical_bytes`]), as Verify's.
+    #[must_use]
+    pub fn digest(&self) -> String {
+        hex::encode(sha2::Sha256::digest(self.canonical_bytes()))
+    }
 }
+
+/// An earlier-form accord participation (Verify's `AccordParticipation`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AccordParticipation {
+    /// The accord family.
+    pub family_key_id: String,
+    /// The proposal's digest.
+    pub proposal_digest: String,
+    /// The voting member.
+    pub member_id: String,
+    /// The vote.
+    pub vote: Vote,
+    /// The voting window's end.
+    pub window_until: String,
+    /// When the member signed (advisory).
+    pub signed_at: String,
+    /// The member's signature, carried verbatim.
+    pub signature: AccordSignature,
+}
+
+/// An earlier-form frozen-L decision snapshot (Verify's `AccordDecision`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AccordDecision {
+    /// The proposal decided.
+    pub proposal: AccordProposal,
+    /// The live set.
+    pub live_set: Vec<String>,
+    /// Yes votes.
+    pub yes: usize,
+    /// No votes.
+    pub no: usize,
+    /// Abstentions.
+    pub abstain: usize,
+    /// Whether the decision authorized the proposal.
+    pub authorized: bool,
+}
+
+// v62.0.0 (JSON-cut slice F; CC rc20) — the prepared write columns, the
+// participation verify and the nonce dedup are gone with the write doors:
+// rc20 has no accord proposal, participation or decision object. The read
+// row types below stay for what an upgraded store holds.
+
+/// v54.1.0 (CIRISPersist#1042 follow-up C) — the stable refusal token of
+/// [`crate::federation::Error::AccordProposalNonceReused`].
+pub const ACCORD_PROPOSAL_NONCE_REUSED: &str = "accord_proposal_nonce_reused";
 
 // ─────────────────────────────────────────────────────────────────────
 // Read row types — what list/get return. The verbatim `*_json` round-trips
@@ -292,278 +227,117 @@ pub struct ActiveHalt {
     pub family_key_id: String,
     /// The active CONSTITUTIONAL halt id (a resume binds `sha256(this)`).
     pub active_halt_id: String,
-    /// When the halt became active.
+    /// When the halt became active (the wall instant of receipt: a report).
     pub set_at: DateTime<Utc>,
+    /// v62.0.0 (HALT-235; CIRISVerify 23.5.0) — the node's whole halt latch
+    /// (`ciris_verify_core::accord_halt_latch::HaltLatch`) as JSON: the
+    /// latched halt's counted `elapsed_ms` and the last monotonic checkpoint.
+    /// `None` on a row written before the latch was stored (or by the
+    /// earlier-form `set_active_halt` host verb): the door re-derives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latch_json: Option<String>,
 }
 
-/// #302 — shared test fixtures for the backend parity tests (build a proposal
-/// + a validly-signed participation that passes verify-core's verify).
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod test_fixtures {
+/// v62.0.0 (VA-quorum) — the stand-ins' WIRE is Verify's: field names,
+/// order, enum spellings and the optional ML-DSA half, as JSON literals
+/// written from CIRISVerify v23.3.2's definitions; and the proposal digest
+/// is Verify's canonical-bytes digest.
+#[cfg(test)]
+mod wire_tests {
     use super::*;
-    use crate::federation::operational::test_support::Identity;
-    use ciris_verify_core::accord_live_quorum::{AccordAction, Vote};
-    use ciris_verify_core::threshold::ThresholdSignature;
 
-    /// **I827** (v54.1.0, Codex round 3 on PR #1057) — two backends sharing
-    /// one database race two DIFFERENT proposals under one family's nonce,
-    /// `rounds` times: exactly one is admitted and stored, the other is
-    /// `AccordProposalNonceReused` naming the winner. The database's claim
-    /// (V189 PRIMARY KEY) decides, not one process's lock.
-    #[cfg(any(feature = "sqlite", feature = "postgres"))]
-    pub async fn i827_two_backends_race_one_nonce<B>(a: &B, b: &B, suffix: &str, rounds: usize)
-    where
-        B: crate::federation::FederationDirectory + ?Sized,
-    {
-        use crate::federation::Error;
-        let family = format!("fam-i827-{suffix}");
-        for round in 0..rounds {
-            let nonce = format!("nonce-i827-{suffix}-{round}");
-            let first = proposal(&family, &nonce);
-            let mut second = first.clone();
-            second.window_until = "2030-01-01T00:00:00Z".to_owned();
-            assert_ne!(first.digest(), second.digest());
-            let (ra, rb) = tokio::join!(
-                a.put_accord_proposal(first.clone(), None),
-                b.put_accord_proposal(second.clone(), None)
-            );
-            let (winner, loser, refusal) = match (ra, rb) {
-                (Ok(()), Err(e)) => (&first, &second, e),
-                (Err(e), Ok(())) => (&second, &first, e),
-                (ra, rb) => panic!(
-                    "I827 round {round}: exactly one proposal wins a nonce, got {ra:?} / {rb:?}"
-                ),
-            };
-            assert!(
-                matches!(&refusal, Error::AccordProposalNonceReused { existing_proposal_digest, .. }
-                    if *existing_proposal_digest == winner.digest()),
-                "I827 round {round}: the loser is refused naming the winner: {refusal:?}"
-            );
-            assert!(a
-                .get_accord_proposal(&winner.digest())
-                .await
-                .unwrap()
-                .is_some());
-            assert!(
-                a.get_accord_proposal(&loser.digest())
-                    .await
-                    .unwrap()
-                    .is_none(),
-                "I827 round {round}: the loser is not stored"
-            );
-        }
-    }
-
-    /// A `fire` proposal over `family` with `nonce` (far-future window).
-    pub fn proposal(family: &str, nonce: &str) -> AccordProposal {
+    fn proposal() -> AccordProposal {
         AccordProposal {
-            family_key_id: family.to_owned(),
-            action: AccordAction::Fire,
-            nonce: nonce.to_owned(),
-            window_until: "2031-01-01T00:00:00Z".to_owned(),
-            prior_family_digest: "prior-family-digest-abc".to_owned(),
-            payload_sha256: "payload-sha256-def".to_owned(),
+            family_key_id: "fam".into(),
+            action: AccordAction::RosterChange,
+            nonce: "n1".into(),
+            window_until: "2026-11-20T00:00:00Z".into(),
+            prior_family_digest: "aa".into(),
+            payload_sha256: "bb".into(),
         }
     }
 
-    /// A participation by `id` on `proposal` with `vote`, hybrid-signed so
-    /// [`AccordParticipation::verify`] passes against `id.member()`.
-    pub fn signed_participation(
-        id: &Identity,
-        proposal: &AccordProposal,
-        vote: Vote,
-    ) -> AccordParticipation {
-        let mut p = AccordParticipation {
-            family_key_id: proposal.family_key_id.clone(),
-            proposal_digest: proposal.digest(),
-            member_id: id.key_id.clone(),
-            vote,
-            window_until: proposal.window_until.clone(),
-            signed_at: "2025-06-01T00:00:00Z".to_owned(),
-            signature: ThresholdSignature {
-                member_id: id.key_id.clone(),
-                ed25519_signature_base64: String::new(),
+    /// I2170 (VA-quorum) — the proposal's wire and digest.
+    #[test]
+    fn i2170_proposal_wire_and_digest_are_verifys() {
+        let p = proposal();
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(
+            json,
+            r#"{"family_key_id":"fam","action":"roster_change","nonce":"n1","window_until":"2026-11-20T00:00:00Z","prior_family_digest":"aa","payload_sha256":"bb"}"#,
+            "I2170: the proposal's wire"
+        );
+        assert_eq!(serde_json::from_str::<AccordProposal>(&json).unwrap(), p);
+        assert_eq!(
+            p.digest(),
+            PROPOSAL_DIGEST,
+            "I2170: the digest over Verify's canonical bytes"
+        );
+    }
+
+    /// The digest of [`proposal`]: SHA-256 over
+    /// `ciris.accord_proposal.v1\nfamily_key_id=fam\naction=roster_change\nnonce=n1\n
+    /// window_until=2026-11-20T00:00:00Z\nprior_family_digest=aa\npayload_sha256=bb`.
+    const PROPOSAL_DIGEST: &str =
+        "ac0fce92f00f01193314ae543cc154812c9ed726271750cc2616c65bbed317d1";
+
+    /// I2171 (VA-quorum) — the participation and decision wire.
+    #[test]
+    fn i2171_participation_and_decision_wire_are_verifys() {
+        let part = AccordParticipation {
+            family_key_id: "fam".into(),
+            proposal_digest: "d".into(),
+            member_id: "m".into(),
+            vote: Vote::Abstain,
+            window_until: "w".into(),
+            signed_at: "s".into(),
+            signature: AccordSignature {
+                member_id: "m".into(),
+                ed25519_signature_base64: "e".into(),
                 mldsa65_signature_base64: None,
             },
         };
-        // canonical_bytes excludes the signature, so sign over it then set.
-        p.signature = id.threshold_sig(&p.canonical_bytes());
-        p
-    }
-
-    /// #302 — the full accord live-quorum storage flow, run against ANY
-    /// backend so the three impls assert identical behaviour from ONE source
-    /// (no pg/sqlite/memory asymmetry): the proposer-minted nonce and its
-    /// single use (I629, v54.1.0 #1047), verify-before-mutation (C3 roster + verify-core verify), M6 dedup by
-    /// pinned pubkey, decision immutability (M2), active-halt clear-on-resume
-    /// (H2).
-    pub async fn exercise_accord_storage<B>(backend: &B, suffix: &str)
-    where
-        B: crate::federation::FederationDirectory + ?Sized,
-    {
-        use crate::federation::Error;
-        use ciris_verify_core::accord_live_quorum::{AccordDecision, LiveQuorumTally};
-
-        // Scope family + nonce by `suffix` so the pg parity test (shared DB)
-        // doesn't collide across runs; the standing-roster anchor below is
-        // this proposal's own `prior_family_digest`.
-        let family = format!("fam-{suffix}");
-        let nonce = format!("nonce-{suffix}");
-        let alice = Identity::new("alice");
-        let bob = Identity::new("bob");
-        let roster = vec![alice.member(), bob.member()];
-        let prop = proposal(&family, &nonce);
-        let anchor = prop.prior_family_digest.clone();
-        let digest = prop.digest();
-
-        // I629 (v54.1.0, #1047; CIRISConstitution#146, verify 20) — the nonce
-        // is the PROPOSER's: the proposal admits with nothing issued first
-        // (+ idempotent re-PUT). Kills: the pre-v54.1 issued-nonce gate (M4).
-        backend
-            .put_accord_proposal(prop.clone(), None)
-            .await
-            .unwrap_or_else(|e| panic!("I629: a proposer-minted nonce admits: {e}"));
-        backend
-            .put_accord_proposal(prop.clone(), None)
-            .await
-            .unwrap_or_else(|e| panic!("I629: a byte-identical re-PUT is idempotent: {e}"));
-        // Single use: a DIFFERENT proposal reusing the nonce in this family
-        // is refused and not stored. Kills: the single-use check.
-        let mut reuse = prop.clone();
-        reuse.window_until = "2030-01-01T00:00:00Z".to_owned();
-        assert_ne!(reuse.digest(), digest);
-        match backend.put_accord_proposal(reuse.clone(), None).await {
-            Err(e @ Error::AccordProposalNonceReused { .. }) => {
-                assert_eq!(e.kind(), "federation_accord_proposal_nonce_reused");
-                assert!(
-                    matches!(&e, Error::AccordProposalNonceReused { family_key_id, nonce: n, existing_proposal_digest }
-                        if *family_key_id == family && *n == nonce && *existing_proposal_digest == digest),
-                    "I629: the refusal names the family, the nonce and the proposal it names: {e:?}"
-                );
-                // The Display is the pre-typing text, unchanged (adopters pinned it).
-                assert!(
-                    e.to_string().starts_with(&format!(
-                        "conflicts with existing row: {}: nonce",
-                        crate::federation::accord_quorum::ACCORD_PROPOSAL_NONCE_REUSED
-                    )),
-                    "I629: {e}"
-                );
-            }
-            other => panic!("I629: a reused nonce must be refused typed, got {other:?}"),
-        }
-        assert!(
-            backend
-                .get_accord_proposal(&reuse.digest())
-                .await
-                .unwrap()
-                .is_none(),
-            "I629: the refused proposal is not stored"
-        );
-        // The same nonce in ANOTHER family names nothing there yet. Kills:
-        // single use read across families.
-        backend
-            .put_accord_proposal(proposal(&format!("{family}-b"), &nonce), None)
-            .await
-            .unwrap_or_else(|e| panic!("I629: one nonce in another family admits: {e}"));
-        assert!(backend
-            .get_accord_proposal(&digest)
-            .await
-            .unwrap()
-            .is_some());
-        // Anchor index returns exactly this proposal (digest match below
-        // guards against cross-run rows sharing the fixed anchor).
-        assert!(backend
-            .list_accord_proposals_by_anchor("fire", &anchor)
-            .await
-            .unwrap()
-            .iter()
-            .any(|p| p.proposal.digest() == digest));
-
-        // Participation referencing an unknown proposal → rejected.
-        let unknown = proposal(&family, &format!("{nonce}-other"));
-        assert!(backend
-            .put_accord_participation(signed_participation(&alice, &unknown, Vote::Yes), &roster)
-            .await
-            .is_err());
-
-        // Valid participation; re-PUT idempotent (one row).
-        let pa_yes = signed_participation(&alice, &prop, Vote::Yes);
-        backend
-            .put_accord_participation(pa_yes.clone(), &roster)
-            .await
-            .unwrap();
-        backend
-            .put_accord_participation(pa_yes, &roster)
-            .await
-            .unwrap();
-        let parts = backend.list_accord_participations(&digest).await.unwrap();
-        assert_eq!(parts.len(), 1);
+        let json = serde_json::to_string(&part).unwrap();
         assert_eq!(
-            parts[0].pinned_pubkey,
-            alice.member().ed25519_public_key_base64
+            json,
+            r#"{"family_key_id":"fam","proposal_digest":"d","member_id":"m","vote":"abstain","window_until":"w","signed_at":"s","signature":{"member_id":"m","ed25519_signature_base64":"e"}}"#,
+            "I2171: the participation's wire (no ML-DSA half: omitted)"
         );
-
-        // M6: alice voting DIFFERENTLY on the same proposal → Conflict.
-        let err = backend
-            .put_accord_participation(signed_participation(&alice, &prop, Vote::No), &roster)
-            .await
-            .unwrap_err();
-        assert!(matches!(err, Error::Conflict(_)), "M6: {err:?}");
-
-        // Member outside the standing roster → rejected (C3).
-        let carol = Identity::new("carol");
-        assert!(backend
-            .put_accord_participation(signed_participation(&carol, &prop, Vote::Yes), &roster)
-            .await
-            .is_err());
-
-        // Decision immutability (M2).
-        let tally = LiveQuorumTally {
-            live_set: vec!["alice".to_owned()],
+        assert_eq!(
+            serde_json::from_str::<AccordParticipation>(&json).unwrap(),
+            part
+        );
+        let with_pq =
+            r#"{"member_id":"m","ed25519_signature_base64":"e","mldsa65_signature_base64":"q"}"#;
+        assert_eq!(
+            serde_json::to_string(&serde_json::from_str::<AccordSignature>(with_pq).unwrap())
+                .unwrap(),
+            with_pq,
+            "I2171: the ML-DSA half round-trips"
+        );
+        let d = AccordDecision {
+            proposal: proposal(),
+            live_set: vec!["m".into()],
             yes: 1,
             no: 0,
-            abstain: 0,
+            abstain: 2,
+            authorized: true,
         };
-        backend
-            .put_accord_decision(AccordDecision::new(prop.clone(), &tally, true))
-            .await
-            .unwrap();
-        backend
-            .put_accord_decision(AccordDecision::new(prop.clone(), &tally, true))
-            .await
-            .unwrap(); // idempotent
-        let err = backend
-            .put_accord_decision(AccordDecision::new(prop.clone(), &tally, false))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, Error::Conflict(_)), "M2: {err:?}");
-        assert!(
-            backend
-                .get_accord_decision(&digest)
-                .await
-                .unwrap()
-                .unwrap()
-                .decision
-                .authorized
-        );
-
-        // Active halt (H2): set; wrong-id resume no-ops; right-id clears.
-        backend.set_active_halt(&family, "halt-X").await.unwrap();
+        let json = serde_json::to_value(&d).unwrap();
+        let mut keys: Vec<String> = json.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
         assert_eq!(
-            backend
-                .get_active_halt(&family)
-                .await
-                .unwrap()
-                .unwrap()
-                .active_halt_id,
-            "halt-X"
+            keys,
+            vec!["abstain", "authorized", "live_set", "no", "proposal", "yes"],
+            "I2171: the decision's members"
         );
-        backend
-            .clear_active_halt(&family, "halt-WRONG")
-            .await
-            .unwrap();
-        assert!(backend.get_active_halt(&family).await.unwrap().is_some());
-        backend.clear_active_halt(&family, "halt-X").await.unwrap();
-        assert!(backend.get_active_halt(&family).await.unwrap().is_none());
+        assert_eq!(serde_json::from_value::<AccordDecision>(json).unwrap(), d);
+        for (v, w) in [(Vote::Yes, "\"yes\""), (Vote::No, "\"no\"")] {
+            assert_eq!(
+                serde_json::to_string(&v).unwrap(),
+                w,
+                "I2171: the vote spelling"
+            );
+        }
     }
 }

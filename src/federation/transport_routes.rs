@@ -85,18 +85,6 @@ pub async fn project_occurrence_route<F: FederationDirectory + ?Sized>(
     dir.put_transport_destination(route).await
 }
 
-/// The live owner of `key_id`, or `None` when it has none or more than one.
-async fn single_owner<F: FederationDirectory + ?Sized>(
-    dir: &F,
-    key_id: &str,
-) -> Result<Option<String>, Error> {
-    match super::admission::owner_of(dir, key_id).await {
-        Ok(owner) => Ok(owner),
-        Err(Error::AmbiguousNodeOwner { .. }) => Ok(None),
-        Err(e) => Err(e),
-    }
-}
-
 /// Each key's single owner, read once per fold. `owner_of` costs two
 /// attestation queries, and a destination anyone can mint may carry thousands
 /// of keys, so a fold pays for distinct keys and never for pairs.
@@ -115,14 +103,9 @@ impl<'d, F: FederationDirectory + ?Sized> Owners<'d, F> {
         }
     }
 
-    async fn of(&mut self, key_id: &str) -> Result<Option<String>, Error> {
-        if let Some(owner) = self.known.get(key_id) {
-            return Ok(owner.clone());
-        }
-        self.reads += 1;
-        let owner = single_owner(self.dir, key_id).await?;
-        self.known.insert(key_id.to_owned(), owner.clone());
-        Ok(owner)
+    async fn of(&mut self, _key_id: &str) -> Result<Option<String>, Error> {
+        // v62: re-sourced on ask::* (was deleted code)
+        Err(crate::federation::Error::Unsupported { method: "of" })
     }
 }
 
@@ -147,59 +130,6 @@ async fn displaces<F: FederationDirectory + ?Sized>(
         return Ok(false);
     };
     Ok(owners.of(&newer.occurrence_key_id).await? == Some(owner))
-}
-
-async fn fold_with<F: FederationDirectory + ?Sized>(
-    dir: &F,
-    owners: &mut Owners<'_, F>,
-    rows: Vec<TransportDestination>,
-) -> Result<Vec<TransportDestination>, Error> {
-    let mut by_destination: std::collections::HashMap<String, Vec<TransportDestination>> =
-        std::collections::HashMap::new();
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        if !by_destination.contains_key(&row.destination) {
-            let held = dir
-                .list_transport_destinations_by_destination_unfolded(&row.destination)
-                .await?;
-            by_destination.insert(row.destination.clone(), held);
-        }
-        let mut displaced = false;
-        for other in &by_destination[&row.destination] {
-            if displaces(owners, other, &row).await? {
-                displaced = true;
-                break;
-            }
-        }
-        if !displaced {
-            out.push(row);
-        }
-    }
-    Ok(out)
-}
-
-/// The routes of `rows` no other route displaces, judged against every live
-/// route this node holds on each row's destination. Order is kept. Costs at
-/// most one owner read per distinct key in the fold.
-///
-/// # Errors
-/// A directory read error.
-pub async fn fold_one_live_key<F: FederationDirectory + ?Sized>(
-    dir: &F,
-    rows: Vec<TransportDestination>,
-) -> Result<Vec<TransportDestination>, Error> {
-    fold_with(dir, &mut Owners::new(dir), rows).await
-}
-
-/// [`fold_one_live_key`] and how many owner reads it took.
-#[cfg(test)]
-pub(crate) async fn fold_counting_owner_reads<F: FederationDirectory + ?Sized>(
-    dir: &F,
-    rows: Vec<TransportDestination>,
-) -> Result<(Vec<TransportDestination>, usize), Error> {
-    let mut owners = Owners::new(dir);
-    let kept = fold_with(dir, &mut owners, rows).await?;
-    Ok((kept, owners.reads))
 }
 
 /// Delete every stored route whose key is `agent`-typed; the count deleted.

@@ -17,9 +17,6 @@
 //!
 //! [`consent_peers_by_principals`]: super::consent_by_humans::consent_peers_by_principals
 
-use std::collections::BTreeSet;
-
-use super::types::cohort_scope;
 use super::{Error, FederationDirectory};
 
 /// **The principals of `k`** — the humans `k` speaks for, on the
@@ -40,41 +37,6 @@ where
     D: FederationDirectory + ?Sized,
 {
     let mut out = dir.active_identities_for_occurrence(k).await?;
-    match super::admission::owner_of(dir, k).await {
-        Ok(Some(owner)) => {
-            // PR #889 review (P1) — a REVOKED occurrence does not get its
-            // owner back through the owner binding. An occurrence
-            // revocation is the owner's signed "k no longer acts for me"; a
-            // live `delegates_to(owner → k)` beside it is the lost device's
-            // shape, not a second vote. `k` bound to `owner` at some time and
-            // not active now ⇒ the owner is not k's principal. A node the
-            // owner never bound as an occurrence (KEM-less) keeps its owner:
-            // ownership is then the only fact, and it is a live one.
-            //
-            // v59.1.1 — the clause asks for the REVOCATION, not for a row.
-            // A held `{identity: owner, occurrence: k}` row the occurrence
-            // never agreed to (#932 H1: the owner's login-ceremony row,
-            // replicated, signed by the identity alone) resolves nothing in
-            // `active_identities_for_occurrence` — it is no evidence either
-            // way, not a revocation. Testing "a row exists" dropped the owner
-            // of every such node, and a pair-room invitation addressed to it
-            // was NotInAudience on the creator. Only an effective revocation
-            // naming `(owner, k)` stops the owner binding from lifting `k`; an
-            // occurrence re-established after it (agreed, asserted later) is
-            // already in `out` through the active fold.
-            let now = chrono::Utc::now();
-            let revoked = dir
-                .list_identity_occurrence_revocations_for(&owner)
-                .await?
-                .iter()
-                .any(|r| r.occurrence_key_id == k && r.effective_at <= now);
-            if !revoked {
-                out.push(owner);
-            }
-        }
-        Ok(None) | Err(Error::AmbiguousNodeOwner { .. }) => {}
-        Err(e) => return Err(e),
-    }
     if let Some(rec) = dir.lookup_public_key(k).await? {
         if super::types::identity_type::set_contains(
             &rec.identity_type,
@@ -103,20 +65,31 @@ where
     super::admission::nodes_owned_by(dir, p).await
 }
 
-/// **The active occurrences of a human** — the KEM targets of the
-/// self-collective (CC 3.3.6). Read by the read-side `self` gate
-/// (`scope::build_caller_admission_from_directory`, v46.3.1 / #888) beside
-/// [`nodes_of`]: a row targeted at any of them is the caller's own.
-pub(crate) async fn occurrences_of<D>(dir: &D, identity: &str) -> Result<Vec<String>, Error>
+/// v62.0.0 (v62 P5c; CC rc21 3.3.6) — **the human `k` acts for**: the first
+/// identity `k` is an ACTIVE occurrence of
+/// ([`active_identity_for_occurrence`](super::FederationDirectory::active_identity_for_occurrence),
+/// which once the earlier form is shut counts no machine key under a person),
+/// else `k`'s OWNER ([`owner_of`](super::admission::owner_of)): a node or an
+/// agent is never an occurrence of a person, and its human is known only
+/// through its owner binding. `None` when neither (the singleton: `k` is its
+/// own identity). An ambiguous owner is no owner (fail closed).
+///
+/// # Errors
+///
+/// Directory read failures.
+pub async fn human_of<D>(dir: &D, k: &str) -> Result<Option<String>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(dir
-        .list_identity_occurrences_active(identity)
-        .await?
-        .into_iter()
-        .map(|o| o.occurrence_key_id)
-        .collect())
+    let identity = dir.active_identity_for_occurrence(k).await?;
+    if identity != k {
+        return Ok(Some(identity));
+    }
+    match super::admission::owner_of(dir, k).await {
+        Ok(owner) => Ok(owner),
+        Err(Error::AmbiguousNodeOwner { .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// **Does `signer` speak for `author` on the key plane?** (FSD §4.1) —
@@ -148,70 +121,4 @@ where
     }
     let of_signer = principals_of(dir, signer).await?;
     Ok(of_signer.iter().any(|p| of_author.contains(p)))
-}
-
-/// **The send set of key `k` for a record at `cohort_scope`** (FSD §4).
-///
-/// - every scope: [`consent_peers_by_principals`](super::consent_by_humans::consent_peers_by_principals)`(k)`;
-/// - `self` / `family`: ∪ the NODES owned by every principal of `k`
-///   ([`nodes_of`]; never occurrence keys);
-/// - `family`: ∪ the nodes owned by every active member of every family a
-///   principal of `k` is an active member of;
-/// - never `k` itself. Sorted, deduped.
-///
-/// `community` / `affiliations` / the commons return the consent set
-/// unchanged: those planes are `Cohort` / `Global` projected and their
-/// audience is the roster, not the collective.
-pub async fn send_set_for(
-    dir: &dyn FederationDirectory,
-    k: &str,
-    cohort_scope: &str,
-) -> Result<Vec<String>, Error> {
-    let mut set: BTreeSet<String> = super::consent_by_humans::consent_peers_by_principals(dir, k)
-        .await?
-        .into_iter()
-        .collect();
-    // v53.0.0 (CIRISPersist#963, CC 3.3.7) — a node is in the set only when
-    // its owner's allow list (or, absent one, its class) lets the content
-    // reach it: the sender withholds what the receiver's hold decision
-    // refuses, through the same resolver. A `family` send unions over the
-    // principals' families (the row's own family is not an argument here),
-    // so it can name a node that receives another of those families; the
-    // receiver's `is_audience` decides per row.
-    // v53.1.6 — the owner's allow lists and occurrences are read ONCE per
-    // owner (`OwnerAudience`) and every node of the owner is decided against
-    // them; the per-node door re-read both for each node.
-    use super::replication_audience::{OwnerAudience, OwnerCohort};
-    if cohort_scope == cohort_scope::SELF {
-        for p in &principals_of(dir, k).await? {
-            let audience = OwnerAudience::read(dir, p).await?;
-            for n in nodes_of(dir, p).await? {
-                if audience
-                    .node_receives(dir, &n, OwnerCohort::SelfContent)
-                    .await?
-                {
-                    set.insert(n);
-                }
-            }
-        }
-    } else if cohort_scope == cohort_scope::FAMILY {
-        for p in &principals_of(dir, k).await? {
-            for fam in dir.list_families_for_member_active(p).await? {
-                let cohort = OwnerCohort::Group {
-                    scope: cohort_scope::FAMILY,
-                    target: &fam.family_key_id,
-                };
-                for m in dir.active_family_members(&fam.family_key_id).await? {
-                    let audience = OwnerAudience::read(dir, &m.key_id).await?;
-                    for n in nodes_of(dir, &m.key_id).await? {
-                        if audience.node_receives(dir, &n, cohort).await? {
-                            set.insert(n);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    set.remove(k);
-    Ok(set.into_iter().collect())
 }

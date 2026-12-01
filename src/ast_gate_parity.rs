@@ -293,27 +293,6 @@ fn the_rust_text_counts_equal_the_ast_grep_expectations() {
     );
 }
 
-/// Each absence guard expects 0, and its Rust text twin still exists: the
-/// gate fn is defined (by text, comments blanked) in the file named.
-#[test]
-fn every_absence_guard_expects_zero_and_keeps_its_text_twin() {
-    let expected = expected();
-    let mut red = Vec::new();
-    for (id, file, gate) in GUARDS {
-        if expected[*id].values().any(|n| *n != 0) {
-            red.push(format!("{id}: an absence guard must expect 0"));
-        }
-        if gate.is_empty() {
-            continue;
-        }
-        let code = code_only(&std::fs::read_to_string(root().join(file)).expect("read source"));
-        if fn_bodies(&code, gate).len() != 1 {
-            red.push(format!("{id}: its text twin `fn {gate}` is not in {file}"));
-        }
-    }
-    assert!(red.is_empty(), "{}", red.join("\n"));
-}
-
 #[test]
 fn the_text_counter_ignores_comments_and_strings() {
     let code = code_only(

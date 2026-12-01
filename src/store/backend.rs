@@ -16,9 +16,7 @@
 
 use std::future::Future;
 
-use ed25519_dalek::VerifyingKey;
-
-use super::types::{DeleteSummary, ErasureSummary, TraceEventRow, TraceLlmCallRow};
+use super::types::{ErasureSummary, TraceEventRow, TraceLlmCallRow};
 use super::Error;
 
 /// Persistence Backend trait — the load-bearing abstraction.
@@ -54,6 +52,29 @@ pub trait Backend: Send + Sync {
         rows: &[TraceLlmCallRow],
     ) -> impl Future<Output = Result<usize, Error>> + Send;
 
+    /// v62.0.0 (wave P7; CC 3.1.5, the manifest-only ruling) — **store a
+    /// trace blob** (a `trace:complete:v1` row's content) on the blob plane,
+    /// its bytes exactly as received, under their SHA-256 (the digest the
+    /// row's `evidence_refs` names). The sqlite and postgres backends store it
+    /// through `crate::ingest::store_trace_blob_on`; a backend with no blob
+    /// plane answers [`Error::NotImplemented`], so a statement-carrying trace
+    /// is refused there rather than admitted without its bytes.
+    fn store_trace_blob(
+        &self,
+        sha256: &[u8; 32],
+        blob: Vec<u8>,
+        cohort_scope: &str,
+        group_key_id: Option<&str>,
+        author_key_id: &str,
+    ) -> impl Future<Output = Result<(), Error>> + Send {
+        let _ = (sha256, blob, cohort_scope, group_key_id, author_key_id);
+        async {
+            Err(Error::NotImplemented(
+                "store_trace_blob: this backend has no blob plane",
+            ))
+        }
+    }
+
     /// ## Projection-pinned (v20.1.0, CIRISPersist#477 — recorded decision)
     ///
     /// This surface reads the `trace_events` PROJECTION by design, not the
@@ -83,104 +104,10 @@ pub trait Backend: Send + Sync {
         async { Ok(0) }
     }
 
-    /// Look up a verifying key by `signature_key_id`
-    /// (`accord_public_keys` table).
-    fn lookup_public_key(
-        &self,
-        key_id: &str,
-    ) -> impl Future<Output = Result<Option<VerifyingKey>, Error>> + Send;
-
-    /// v0.1.17 — backend-side diagnostic for the verify-unknown-key
-    /// breadcrumb (CIRISPersist#6). Returns total count of valid
-    /// (unrevoked, unexpired) public-key rows + a sample of up to
-    /// `limit` `key_id` values.
-    ///
-    /// Used ONLY by the `IngestPipeline` warn-log emitted when
-    /// `lookup_public_key` returns `Ok(None)` — surfaces "what does
-    /// the backend actually see at lookup time" so a verify miss can
-    /// be triaged without source-level instrumentation. Default impl
-    /// returns an empty sample (the Memory backend doesn't run a real
-    /// query); the Postgres impl runs `SELECT COUNT(*) ... + LIMIT N`
-    /// against `cirislens.accord_public_keys` with the same filter
-    /// the runtime lookup applies.
-    ///
-    /// **Not part of the public ingest contract.** Don't make
-    /// production decisions on this method's output; it's a
-    /// diagnostic-only escape hatch.
-    fn sample_public_keys(
-        &self,
-        limit: usize,
-    ) -> impl Future<Output = Result<PublicKeySample, Error>> + Send {
-        let _ = limit;
-        async {
-            Ok(PublicKeySample {
-                size: 0,
-                sample: Vec::new(),
-            })
-        }
-    }
-
     /// Run pending migrations against the backend's schema. Phase 1
     /// migrations live in `migrations/postgres/lens/` and
     /// `migrations/sqlite/lens/`; the runner is `refinery`.
     fn run_migrations(&self) -> impl Future<Output = Result<(), Error>> + Send;
-
-    /// v0.3.6 (CIRISPersist#15, CIRISLens#8 ASK 1) — GDPR Article 17
-    /// / DSAR primitive. Per-key scope: deletion is scoped to
-    /// `(agent_id_hash, signing_key_id)` — both required.
-    ///
-    /// `signature_key_id` is the **authorization scope** of the DSAR,
-    /// not just an identity filter. A request signed by key A is
-    /// only authorized to delete traces signed by key A. Without
-    /// per-key scope, any one valid key could file a DSAR deleting
-    /// traces from other agent instances claiming the same logical
-    /// identity (e.g., separate deployments of the same template
-    /// with different signing keys).
-    ///
-    /// **Breaking change vs v0.3.5**: v0.3.5 took only
-    /// `agent_id_hash` and broadened scope to all keys for that
-    /// agent. v0.3.6 requires `signature_key_id` — the per-key
-    /// contract is load-bearing for the federation's authorization
-    /// model. Admin / forensic deletions (operator with explicit
-    /// out-of-band authorization, no DSAR signature) belong in
-    /// standard privileged CRUD, not this primitive.
-    ///
-    /// Deletes:
-    /// - `trace_events` rows where `agent_id_hash` AND
-    ///   `signing_key_id` both match
-    /// - `trace_llm_calls` rows joined by `trace_id` from the deleted
-    ///   trace_events set (LLM call rows don't carry agent_id_hash
-    ///   or signing_key_id per V001 schema; the trace_id bridge
-    ///   ensures cross-key cascade safety)
-    ///
-    /// When `include_federation_key=true`, additionally:
-    /// - the single `federation_keys` row where `key_id =
-    ///   signature_key_id` AND `identity_type='agent'` AND
-    ///   `identity_ref=agent_id_hash`
-    /// - FK-cascade: `federation_attestations` rows referencing that
-    ///   key (attesting / attested / scrub_key_id) deleted first
-    /// - FK-cascade: `federation_revocations` rows referencing that
-    ///   key, deleted before the federation_keys delete
-    ///
-    /// The agent's other registered keys stay alive — the per-key
-    /// authorization model means the DSAR can only revoke the key it
-    /// was signed with.
-    ///
-    /// All deletes happen in a single transaction. The caller's
-    /// `agent_id_hash` and `signature_key_id` are not validated
-    /// against any signing-key proof — that's the lens's
-    /// DSAR-orchestration responsibility. Persist owns the substrate
-    /// row delete; lens owns the audit + signature verification of
-    /// the request envelope.
-    ///
-    /// Idempotent: re-invocation returns a `DeleteSummary` with all
-    /// counts zero.
-    fn delete_traces_for_agent(
-        &self,
-        agent_id_hash: &str,
-        signature_key_id: &str,
-        include_federation_key: bool,
-    ) -> impl Future<Output = Result<DeleteSummary, Error>> + Send;
 
     /// v7.0.0 (CIRISPersist#222) — GDPR Art. 17 / DSAR **full erasure** of
     /// an agent's trace corpus, keyed on `agent_id_hash` ALONE (across all
@@ -522,7 +449,7 @@ pub trait Backend: Send + Sync {
     /// composite + record its aggregation provenance, in ONE transaction:
     ///
     /// 1. Admit the composite via the EXISTING fountain admit path
-    ///    ([`Self::put_fountain_content`] / `check_admission_via_envelope`
+    ///    ([`Self::put_fountain_content`] / `check_admission`
     ///    — the #225 hybrid-manifest verify + per-symbol SHA-256; a
     ///    classical-only composite manifest is REJECTED, the same hard
     ///    cut). Verify-before-mutation (AV-9): nothing is written if the
@@ -585,21 +512,4 @@ impl InsertReport {
     pub fn total_seen(&self) -> usize {
         self.inserted + self.conflicted
     }
-}
-
-/// v0.1.17 — diagnostic snapshot of `accord_public_keys` for the
-/// verify-unknown-key breadcrumb. See [`Backend::sample_public_keys`].
-///
-/// Mission constraint: this is observability scaffolding, not a
-/// production data path. The `sample` is bounded by the caller's
-/// `limit` and is whatever the backend orders the rows by (no
-/// stability guarantee across calls).
-#[derive(Debug, Clone, Default)]
-pub struct PublicKeySample {
-    /// Total count of valid (unrevoked, unexpired) public-key rows
-    /// the backend can see at the time of the call.
-    pub size: usize,
-    /// First N `key_id` values per the backend's natural ordering
-    /// (typically primary-key order on Postgres).
-    pub sample: Vec<String>,
 }

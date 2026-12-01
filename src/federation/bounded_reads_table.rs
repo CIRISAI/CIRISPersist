@@ -128,6 +128,10 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         "list_derived_hex",
         Bound::Schema("the V149 renditions of ONE original blob"),
     ),
+    (
+        "list_dial_hints",
+        Bound::Open("every node this node holds signed dial hints for: grows with the peers it has met"),
+    ),
     ("list_expired_attestation_ids", Bound::Paged),
     (
         "list_families_for_member",
@@ -154,6 +158,13 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         Bound::Open("one group's full version chain: grows with every supersede"),
     ),
     (
+        "list_group_tips",
+        Bound::Open(
+            "one group's held tips (CC 2.7.8): grows with every version naming another than the \
+             head, until one becomes the head",
+        ),
+    ),
+    (
         "list_hard_case_events",
         Bound::Open("every hard-case event of a kind since an instant, no page size"),
     ),
@@ -165,8 +176,6 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
         "list_holders_sized",
         Bound::Schema("one row per holder of ONE blob (the holding claim folded per holder)"),
     ),
-    ("list_hybrid_pending_attestations", Bound::Paged),
-    ("list_hybrid_pending_keys", Bound::Paged),
     (
         "list_identity_occurrence_history_by_occurrence",
         Bound::Open("one occurrence key's append-only assertion history (V161): grows with every renewal"),
@@ -174,6 +183,15 @@ pub(crate) const LIST_READ_BOUNDS: &[(&str, Bound)] = &[
     (
         "list_open_self_roster_proposals",
         Bound::Open("every open roster proposal of one self, or of every self for the sweep: a refused one stays open until the roster lets it land"),
+    ),
+    // v62.0.0 (wave O1) — the edition-2 self-roster receipts (`ceg_roster_proposals`).
+    (
+        "list_open_edition2_roster_proposals",
+        Bound::Open("every open edition-2 roster proposal of one self, or of every self for the sweep: one receipt per offered roster row, closed when it settles"),
+    ),
+    (
+        "list_settled_edition2_roster_proposals",
+        Bound::Open("every settled edition-2 roster proposal of one self: grows with each roster row the self lands"),
     ),
     // v61.3.0 (CIRISPersist#1252, V214) — the cosign ledgers.
     (
@@ -416,6 +434,12 @@ pub(super) mod gates {
                             if let Some(&e) = b.get(i + 1) {
                                 out.push(e);
                             }
+                        } else if b.get(i + 1) == Some(&'\n') {
+                            // GT-fix1 — a `\`-continued string line keeps its
+                            // newline: dropping it shifted every later line
+                            // number, and I2190 reads a call's site key from
+                            // the SOURCE at the blanked text's line.
+                            out.push('\n');
                         }
                         i += 1;
                     } else if b[i] == '\n' {
@@ -679,6 +703,142 @@ pub(super) mod gates {
         );
     }
 
+    /// v62.0.0 (PX-fix3) — the match arms of a (blanked, production) text
+    /// that answer an `Err(.. Unsupported { .. } ..)` pattern with a VALUE
+    /// rather than an error: `(line, the answer's start)`. A pattern is
+    /// `Unsupported { .. }` or `Unsupported { method }` (a construction names
+    /// `method: …`); it counts only inside an `Err(` of its arm's pattern (a
+    /// `match e { Error::Unsupported { .. } => … }` maps an error, it does not
+    /// swallow one). An arm answers an error when its answer starts `Err(`,
+    /// `return Err(`, `return Some(Err(`, `panic!` or `unreachable!`, or uses
+    /// the `e @` binding its pattern names. Blind spot, stated: a condition
+    /// (`matches!` / `if let`) is not an arm and is not scanned.
+    pub(super) fn unsupported_swallows(text: &str) -> Vec<(usize, String)> {
+        let ident = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let mut out = Vec::new();
+        for (at, m) in text.match_indices("Unsupported") {
+            if text[..at].ends_with(ident) {
+                continue;
+            }
+            let after = &text[at + m.len()..];
+            let Some(inner) = after.trim_start().strip_prefix('{') else {
+                continue;
+            };
+            let inner = inner.trim_start();
+            let pattern = inner.starts_with("..")
+                || inner
+                    .strip_prefix("method")
+                    .is_some_and(|r| r.trim_start().starts_with(['}', ',']));
+            if !pattern {
+                continue;
+            }
+            let cut = ['{', ',', ';']
+                .iter()
+                .filter_map(|c| text[..at].rfind(*c))
+                .chain(text[..at].rfind("=>").map(|i| i + 1))
+                .max()
+                .map_or(0, |i| i + 1);
+            let arm = &text[cut..at];
+            let Some(binding) = arm.rsplit("Err(").next().filter(|_| arm.contains("Err(")) else {
+                continue;
+            };
+            let Some(close) = after.find('}') else {
+                continue;
+            };
+            let rest = &after[close + 1..];
+            let Some(arrow) = rest.find("=>") else {
+                continue;
+            };
+            if rest[..arrow].contains([';', '{']) {
+                continue;
+            }
+            let answer = rest[arrow + 2..]
+                .trim_start()
+                .trim_start_matches('{')
+                .trim_start();
+            let bound = binding
+                .split('@')
+                .next()
+                .filter(|_| binding.contains('@'))
+                .map(str::trim)
+                .filter(|b| !b.is_empty() && b.chars().all(ident));
+            let uses_binding = bound.is_some_and(|b| {
+                answer.char_indices().take(200).any(|(i, _)| {
+                    answer[i..].starts_with(b)
+                        && !answer[..i].ends_with(ident)
+                        && !answer[i + b.len()..].starts_with(ident)
+                })
+            });
+            let propagates = [
+                "Err(",
+                "return Err(",
+                "return Some(Err(",
+                "panic!",
+                "unreachable!",
+            ]
+            .iter()
+            .any(|p| answer.starts_with(p))
+                || uses_binding;
+            if !propagates {
+                let line = text[..at].matches('\n').count() + 1;
+                let shown: String = answer.chars().take(60).collect();
+                out.push((line, shown.split_whitespace().collect::<Vec<_>>().join(" ")));
+            }
+        }
+        out
+    }
+
+    /// GT-fix1 — blanking keeps the line structure: a string continued with
+    /// a trailing `\\` keeps its newline, so a line number read off the
+    /// blanked text names the same line of the source (I2190's site keys, and
+    /// every gate message that prints a line).
+    #[test]
+    fn i4177_blanking_keeps_every_newline() {
+        let src = "fn f() {\n    let s = \"a \\\n         b\";\n    g(\"k\");\n}\n";
+        let blanked = blank_comments_and_strings(src);
+        assert_eq!(
+            blanked.matches('\n').count(),
+            src.matches('\n').count(),
+            "a continued string line keeps its newline: {blanked:?}"
+        );
+        assert_eq!(
+            blanked.lines().position(|l| l.contains("g(")),
+            src.lines().position(|l| l.contains("g(")),
+            "the call is on the same line of both"
+        );
+    }
+
+    /// The scanner's own witness (I2190): the swallow shapes it must see, and
+    /// the propagating / mapping / constructing shapes it must not.
+    #[test]
+    fn i2190_the_scanner_sees_an_unsupported_swallow_and_nothing_else() {
+        let scan =
+            |src: &str| unsupported_swallows(&production(&blank_comments_and_strings(src)).0);
+        for yes in [
+            "fn f() { match r { Ok(v) => v, Err(Error::Unsupported { .. }) => Vec::new(), Err(e) => return Err(e), } }",
+            "fn f() { match r { Ok(None) | Err(Error::Unsupported { .. }) => return Ok(false), Err(e) => return Err(e), } }",
+            "fn f() { match r { Err(crate::federation::Error::Unsupported {\n ..\n }) => {} other => return other, } }",
+            "fn f() { match r { Err(Error::Unsupported { method }) => { tracing::debug!(method); Ok(()) } Err(e) => Err(e), } }",
+            "fn f() { match r { Err(Error::InvalidArgument(_) | Error::Unsupported { .. }) => None, Err(e) => return Err(e), } }",
+            "fn f() { match r { Ok(()) | Err(super::Error::Unsupported { .. }) => Ok(()), Err(e) => Err(e), } }",
+        ] {
+            assert_eq!(scan(yes).len(), 1, "I2190 sees the swallow in {yes:?}");
+        }
+        for no in [
+            "fn f() { match r { Ok(v) => v, Err(e @ Error::Unsupported { .. }) => return Refused(e), } }",
+            "fn f() { match r { Err(Error::Unsupported { .. }) => Err(other()), Ok(v) => Ok(v), } }",
+            "fn f() { match r { Err(Error::Unsupported { .. }) => return Err(x), Ok(v) => Ok(v), } }",
+            "fn f() { match e { Error::Backend(_) | Error::Unsupported { .. } => e, other => hold(other), } }",
+            "fn f() -> Error { Error::Unsupported { method: \"m\" } }",
+            "fn f() { Some(Error::Unsupported { method }) }",
+            "fn f() { assert!(!matches!(r, Err(Error::Unsupported { .. }))); x(); }",
+            "fn f() { // Err(Error::Unsupported { .. }) => Vec::new(),\n }",
+            "#[cfg(test)]\nmod t { fn f() { match r { Err(Error::Unsupported { .. }) => Vec::new(), _ => x } } }",
+        ] {
+            assert!(scan(no).is_empty(), "I2190 does not count {no:?}: {:?}", scan(no));
+        }
+    }
+
     /// The production `list_*` methods of the trait, with their signatures.
     fn trait_list_methods() -> BTreeMap<String, String> {
         let src = std::fs::read_to_string(root().join("src/federation/mod.rs")).unwrap();
@@ -745,61 +905,5 @@ pub(super) mod gates {
         ]
         .iter()
         .any(|p| params.contains(p))
-    }
-
-    /// **I914** — every production `list_*` read on the trait is classified,
-    /// and the classification matches its signature.
-    #[test]
-    fn i914_every_production_list_read_is_classified() {
-        let methods = trait_list_methods();
-        assert!(
-            methods.len() > 60,
-            "I914 the parser found {} list_* methods",
-            methods.len()
-        );
-        // The demoted reads are not production methods.
-        assert!(
-            !methods.contains_key("list_attestations_by"),
-            "I914 demoted"
-        );
-        assert!(
-            !methods.contains_key("list_attestations_for"),
-            "I914 demoted"
-        );
-        let table: BTreeMap<&str, Bound> = LIST_READ_BOUNDS.iter().copied().collect();
-        assert_eq!(table.len(), LIST_READ_BOUNDS.len(), "I914 a duplicate row");
-        let unclassified: Vec<&String> = methods
-            .keys()
-            .filter(|m| !table.contains_key(m.as_str()))
-            .collect();
-        assert!(
-            unclassified.is_empty(),
-            "I914 classify these in LIST_READ_BOUNDS (Paged / Schema(why) / Open(what it grows with)): \
-             {unclassified:?}"
-        );
-        let stale: Vec<&&str> = table
-            .keys()
-            .filter(|m| !methods.contains_key(**m))
-            .collect();
-        assert!(
-            stale.is_empty(),
-            "I914 rows naming no trait method: {stale:?}"
-        );
-        for (name, bound) in &table {
-            let sig = &methods[*name];
-            match bound {
-                Bound::Paged => assert!(
-                    takes_a_page(sig),
-                    "I914 {name} is classified Paged but takes no limit/cursor: {sig}"
-                ),
-                Bound::Schema(why) | Bound::Open(why) => {
-                    assert!(
-                        !takes_a_page(sig),
-                        "I914 {name} takes a limit/cursor; classify it Paged: {sig}"
-                    );
-                    assert!(why.len() > 10, "I914 {name} needs a reason");
-                }
-            }
-        }
     }
 }

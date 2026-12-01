@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
 use super::steward_purge::{
-    self as sp, origin, PurgeExecution, PurgePlane, PurgeTombstone, STEWARD_PURGE_BASIS,
+    self as sp, PurgeExecution, PurgePlane, PurgeTombstone, STEWARD_PURGE_BASIS,
 };
 use super::{Error, FederationDirectory};
 
@@ -167,32 +167,6 @@ pub fn basis_disposition(legal_basis: &str) -> Option<TakedownDisposition> {
         .iter()
         .find(|(b, _)| *b == legal_basis)
         .map(|(_, d)| TakedownDisposition::WithholdThenDelete { window_days: *d })
-}
-
-/// When a recorded tombstone settles, by its header's `legal_basis`: a
-/// steward purge after `W` = 72 h, an immediate-removal takedown at once, a
-/// counter-notice takedown after its window. A basis outside both sets
-/// settles as a purge does (never earlier). `purge_finalize` hard-deletes
-/// only at or after this instant.
-#[must_use]
-pub fn settles_at(execution: &PurgeExecution) -> chrono::DateTime<chrono::Utc> {
-    let purge = execution.executed_at + chrono::Duration::seconds(sp::PURGE_SETTLE_DWELL_SECS);
-    if execution.legal_basis == STEWARD_PURGE_BASIS {
-        return purge;
-    }
-    // v58.0.0 (CIRISPersist#1094 item 2, CC 4.5.3) — an erasure's tombstone
-    // (the subject's `withdraws` is its authority) is destroyed on receipt:
-    // Art. 17 waits on no dwell.
-    if execution.legal_basis == super::subject_erasure::WITHDRAWS_AUTHORITY {
-        return execution.executed_at;
-    }
-    match basis_disposition(&execution.legal_basis) {
-        Some(TakedownDisposition::DestroyOnReceipt) => execution.executed_at,
-        Some(TakedownDisposition::WithholdThenDelete { window_days }) => {
-            execution.executed_at + chrono::Duration::days(window_days)
-        }
-        Some(TakedownDisposition::AgeGate) | None => purge,
-    }
 }
 
 /// A takedown notice as the doors take it: `envelope` is the signed
@@ -312,6 +286,21 @@ fn is_legacy_notice_contribution(envelope: &serde_json::Value) -> bool {
 ///
 /// The reason, as a string; the callers wrap it in their own refusal.
 pub fn notice_row_shape(row: &super::Attestation) -> Result<NoticeRowShape, String> {
+    notice_row_shape_as(row, &row.attesting_key_id)
+}
+
+/// v62.0.0 (SL-fix3a; CC 4.4.3.12) — [`notice_row_shape`] with the claimant
+/// checked against `actor` instead of the row's projected attester: a
+/// COUNTED notice (a one-seat affiliation's, its voices the seat's and an
+/// official's) is the claimant's act whichever voice the door read first.
+///
+/// # Errors
+///
+/// As [`notice_row_shape`].
+pub fn notice_row_shape_as(
+    row: &super::Attestation,
+    actor: &str,
+) -> Result<NoticeRowShape, String> {
     let env = &row.attestation_envelope;
     let dimension = super::admission::envelope_dimension(env)
         .ok_or_else(|| "the notice row carries no dimension".to_owned())?;
@@ -350,11 +339,10 @@ pub fn notice_row_shape(row: &super::Attestation) -> Result<NoticeRowShape, Stri
         return Err("content_sha256 is not 64 lowercase hex".to_owned());
     }
     let claimant_key_id = s("claimant_key_id")?;
-    if claimant_key_id != row.attesting_key_id {
+    if claimant_key_id != actor {
         return Err(format!(
-            "claimant_key_id {claimant_key_id:?} is not the row's signer {:?} (CC 3.3.2: the \
-             federation_keys row issuing the notice)",
-            row.attesting_key_id
+            "claimant_key_id {claimant_key_id:?} is not the row's signer {actor:?} (CC 3.3.2: the \
+             federation_keys row issuing the notice)"
         ));
     }
     for k in ["jurisdiction", "good_faith_statement", "claim_text"] {
@@ -390,50 +378,23 @@ pub struct NoticeRowShape {
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// v60.0.0 (CIRISPersist#803, CC 3.1.1, CC 4.5.5) — **the notice row's
-/// admission**, asked of every `takedown_notice:` row at the attestation
-/// plane's put door (a local emit and a peer's replicated row alike): the
-/// shape ([`notice_row_shape`]), then [`takedown_authority`] for its signer
-/// over the content as THIS node holds it. A no-op for every other row. The
-/// shape refusal and the authority refusal are both
-/// [`token::UNAUTHORISED`]; no binding held is [`token::CONTENT_UNBOUND`]
-/// (retryable).
-///
-/// # Errors
-///
-/// [`token::UNAUTHORISED`], [`token::CONTENT_UNBOUND`]; directory reads.
-pub async fn check_takedown_notice_row_admission(
-    directory: &dyn FederationDirectory,
-    row: &super::Attestation,
-) -> Result<(), Error> {
-    if !is_notice_row(row) {
-        return Ok(());
+/// v62.0.0 (wave GC2) — the fold reason of a takedown authority refusal: its
+/// own token. `None` for a token that is no fold condition.
+fn fold_reason_of(t: &str) -> Option<&'static str> {
+    use super::edition2::fold::reason;
+    match t {
+        token::CONTENT_UNBOUND => Some(reason::TAKEDOWN_CONTENT_UNBOUND),
+        token::UNAUTHORISED => Some(reason::TAKEDOWN_UNAUTHORISED),
+        _ => None,
     }
-    // A leaf of the family that is still held shut (the steward purge's
-    // cosigned notice) is refused as held, by the held-shut gate's own token.
-    if let Some(d) = super::admission::envelope_dimension(&row.attestation_envelope) {
-        super::admission::check_registered_family_not_held(d)?;
-    }
-    let shape = notice_row_shape(row).map_err(|reason| {
-        refused(
-            token::UNAUTHORISED,
-            serde_json::json!({"notice_id": row.attestation_id, "reason": reason}),
-        )
-    })?;
-    takedown_authority(
-        directory,
-        &row.attesting_key_id,
-        &shape.content_sha256,
-        &shape.legal_basis,
-    )
-    .await
-    .map_err(|e| match e {
-        Error::PurgeRefused { token, mut body } => {
-            body["notice_id"] = serde_json::json!(row.attestation_id);
-            Error::PurgeRefused { token, body }
-        }
-        other => other,
-    })
+}
+
+/// v62.0.0 (wave GC2) — the fold read of "the rows binding `content_sha256`":
+/// `key:content:<digest>`, which every row whose `evidence_refs` names the
+/// digest touches (`edition2::fold::touches_of_attestation`).
+#[must_use]
+pub fn content_dep(content_sha256: &str) -> super::edition2::fold::Dep {
+    super::edition2::fold::Dep::key(&format!("content:{content_sha256}"))
 }
 
 /// Parse and VERIFY a takedown notice ROW: its shape ([`notice_row_shape`])
@@ -519,142 +480,6 @@ pub async fn takedown_terms(
     ))
 }
 
-/// **CC 4.5.5, asked of THIS node's state at `now`.** The notice is inside
-/// its window, and [`takedown_authority`] admits its verified signer over
-/// the content as this node holds it. The same decision `put_contribution`
-/// runs on the notice, re-asked at execution: standing that lapsed since the
-/// notice was filed authorises nothing.
-///
-/// # Errors
-///
-/// [`token::UNAUTHORISED`], [`token::CONTENT_UNBOUND`]; directory reads.
-pub async fn verify_takedown_authority(
-    directory: &dyn FederationDirectory,
-    terms: &TakedownTerms,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<(), Error> {
-    let unauth = |reason: String| {
-        refused(
-            token::UNAUTHORISED,
-            serde_json::json!({"notice_id": terms.notice_id, "reason": reason}),
-        )
-    };
-    if terms.asserted_at > now + super::admission::DEFAULT_MAX_TOUCH_SKEW {
-        return Err(unauth(format!(
-            "the notice is asserted at {}, in the future",
-            terms.asserted_at.to_rfc3339()
-        )));
-    }
-    if terms.expires_at <= now {
-        return Err(unauth(format!(
-            "the notice expired at {}",
-            terms.expires_at.to_rfc3339()
-        )));
-    }
-    takedown_authority(
-        directory,
-        &terms.signer,
-        &terms.content_sha256,
-        &terms.legal_basis,
-    )
-    .await
-    .map_err(|e| match e {
-        Error::PurgeRefused { token, mut body } => {
-            body["notice_id"] = serde_json::json!(terms.notice_id);
-            Error::PurgeRefused { token, body }
-        }
-        other => other,
-    })
-}
-
-/// The communities `content_sha256` is bound into ON THIS NODE: every held
-/// row that binds the content (its `evidence_refs` name the digest), at
-/// `community` scope, names its community. `None` when no binding row is
-/// held — whose content it is cannot be told here. Never read from a notice.
-///
-/// Codex r2 on #1065 — only LIVE bindings confer authority: a row expired at
-/// the read instant, or retired by a `withdraws` / `recants` (the bytes-plane
-/// fold, `blob_tombstone::retiring_composer`, with every entitlement
-/// re-derived now), names no subject and no community. A former subject or a
-/// former room's moderator never authorizes through a retired row. Each live
-/// row's subjects are its `subject_key_ids` AND its non-empty
-/// `attested_key_id` (the purge subject helper's reading), and its room is
-/// the cohort target of a `community` or `affiliations` row
-/// ([`envelope_cohort_target`](super::admission::envelope_cohort_target)).
-///
-/// v61.4.0 (CIRISPersist#1260; CC 4.5.3, CC 4.4.3.3.1; CC 4.5.5 as ruled at
-/// CIRISConstitution 7b86bee, "content is a community's where a live row
-/// places it at that community's scope, a `supersedes` that widens it
-/// included") — **a placement binds the content into the room it places it
-/// in.** A room's message or file
-/// reaches its room as a `supersedes` widening of the author's `self` row, and
-/// only the widening replicates: the `self` row binds no community, and a
-/// member's node holds the widening alone. So the binding rows are read with
-/// [`FederationDirectory::attestations_binding_content_with_placements`]: a
-/// live `supersedes` at `community` or `affiliations` scope binding the digest
-/// binds it into that cohort, under the same liveness rule as any other row (a
-/// `withdraws` of the widening takes the content out of the room). Its subjects
-/// are the original's: the widening door refuses one whose `subject_key_ids`
-/// or `attested_key_id` differ from its prior's
-/// ([`crossing::check_widening`](super::crossing::check_widening)). On a node
-/// that does not hold the prior, they are the author's signed claim, as any
-/// binding row's subjects are. The bytes
-/// plane is unchanged: it reads [`FederationDirectory::attestations_binding_content`].
-///
-/// # Errors
-///
-/// Directory reads.
-pub async fn content_binding(
-    directory: &dyn FederationDirectory,
-    content_sha256: &str,
-) -> Result<Option<ContentBinding>, Error> {
-    if !is_hex64(content_sha256) {
-        return Ok(None);
-    }
-    let rows = directory
-        .attestations_binding_content_with_placements(content_sha256)
-        .await?;
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    let mut out = ContentBinding::default();
-    let now = chrono::Utc::now();
-    for row in rows {
-        // v60.0.0 (CIRISPersist#803) — a takedown notice row is ABOUT the
-        // content, never a binding of it: its `evidence_refs` may name the
-        // digest, and a notice signer must not become a subject of the
-        // content it takes down.
-        if is_notice_row(&row) {
-            continue;
-        }
-        if row.expires_at.is_some_and(|e| e <= now)
-            || super::blob_tombstone::retiring_composer(directory, &row)
-                .await?
-                .is_some()
-        {
-            continue;
-        }
-        out.subjects.extend(row.subject_key_ids.iter().cloned());
-        if !row.attested_key_id.is_empty() {
-            out.subjects.insert(row.attested_key_id.clone());
-        }
-        if matches!(
-            row.cohort_scope.as_str(),
-            super::types::cohort_scope::COMMUNITY | super::types::cohort_scope::AFFILIATIONS
-        ) {
-            // Every cohort-target alias: a chat row names its room by
-            // `community_key_id`. Aliases that disagree never reach a held
-            // row through the doors; one that did binds no room, so it
-            // confers no moderator's authority.
-            if let Ok(Some(c)) = super::admission::envelope_cohort_target(&row.attestation_envelope)
-            {
-                out.communities.insert(c.to_owned());
-            }
-        }
-    }
-    Ok(Some(out))
-}
-
 /// What this node's held binding rows say about a content digest.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContentBinding {
@@ -662,72 +487,6 @@ pub struct ContentBinding {
     pub subjects: std::collections::BTreeSet<String>,
     /// The communities the content is bound into.
     pub communities: std::collections::BTreeSet<String>,
-}
-
-/// **THE takedown authority decision** (CC 4.5.5), in one place: the
-/// `put_contribution` gate on a `takedown_notice` and the tombstone door both
-/// call it. The signer must hold the `takedown` duty over the content as
-/// THIS node holds it: a signed subject of a row binding the content, a
-/// named moderator of a community the content is bound into, or a delegate a
-/// steward-bound duty-holder reaches over a live `takedown`-scoped chain. The
-/// content's community is the held binding's, never a community the notice
-/// names. No binding row held is [`token::CONTENT_UNBOUND`] (retryable).
-///
-/// `legal_basis` is not consulted: every basis needs a duty-holder (operator
-/// ruling, v55 slice C). v58.0.0 (CIRISPersist#1094 item 3): CC 4.5.3 struck
-/// "an immediate-removal basis from any claimant" (steward ruling
-/// 2026-10-15) — step 1's duty-holder gate governs every basis, the
-/// immediate-removal ones included, so there is no basis-dependent arm to
-/// add here (I970 pins it on every backend).
-///
-/// # Errors
-///
-/// [`token::UNAUTHORISED`], [`token::CONTENT_UNBOUND`]; directory reads.
-pub async fn takedown_authority(
-    directory: &dyn FederationDirectory,
-    signer: &str,
-    content_sha256: &str,
-    _legal_basis: &str,
-) -> Result<(), Error> {
-    let Some(binding) = content_binding(directory, content_sha256).await? else {
-        return Err(refused(
-            token::CONTENT_UNBOUND,
-            serde_json::json!({
-                "content_sha256": content_sha256,
-                "retryable": true,
-                "reason": "no row binding the content is held here, so whose content it is \
-                           cannot be told; re-offer once it has replicated",
-            }),
-        ));
-    };
-    let duty = super::admission::DELEGATION_SCOPE_TAKEDOWN;
-    let mut holders: std::collections::HashSet<String> = binding.subjects.iter().cloned().collect();
-    for community in &binding.communities {
-        holders.extend(super::admission::community_duty_roots(directory, community, duty).await?);
-    }
-    match super::admission::check_moderation_admission(
-        directory,
-        signer,
-        &holders,
-        duty,
-        TAKEDOWN_NOTICE_SUBJECT_KIND,
-    )
-    .await
-    {
-        Ok(()) => Ok(()),
-        Err(Error::DelegatedScopeUnauthorized { .. }) => Err(refused(
-            token::UNAUTHORISED,
-            serde_json::json!({
-                "signer": signer,
-                "content_sha256": content_sha256,
-                "communities": binding.communities,
-                "reason": "the signer holds neither the takedown duty over the content as itself \
-                           nor a live takedown-scoped delegates_to chain from a steward-bound \
-                           duty-holder, under the content's own binding here (CC 4.5.5)",
-            }),
-        )),
-        Err(e) => Err(e),
-    }
 }
 
 /// v60.1.0 (CIRISPersist#1113; CC 4.5.3, rc10 `99bf187` / `62776bc`) — the
@@ -747,143 +506,6 @@ fn notice_row_of_header(execution: &PurgeExecution) -> Option<(String, String)> 
     let row: super::Attestation = serde_json::from_value(env).ok()?;
     let shape = notice_row_shape(&row).ok()?;
     Some((row.attestation_id, shape.content_sha256))
-}
-
-/// v60.1.0 (CIRISPersist#1113) — is `row` a `reconsideration:{grounds}`
-/// RULING with `outcome: reversed` naming `notice_row_id`?
-#[must_use]
-pub fn is_reversal_of(row: &super::Attestation, notice_row_id: &str) -> bool {
-    row.attestation_type == super::types::attestation_type::SCORES
-        && super::admission::envelope_dimension(&row.attestation_envelope)
-            .is_some_and(|d| d.starts_with(super::admission::RECONSIDERATION_DIMENSION_PREFIX))
-        && row
-            .attestation_envelope
-            .get(super::admission::RECONSIDERATION_OUTCOME_MEMBER)
-            .and_then(serde_json::Value::as_str)
-            == Some(REVERSED_OUTCOME)
-        && super::precedence::references_attestation_id_from_envelope(&row.attestation_envelope)
-            == Some(notice_row_id)
-}
-
-/// v60.1.0 (CIRISPersist#1113; CC 4.5.3) — the review-holders over a
-/// takedown's content as THIS node holds it: the duty roots of every
-/// community the content's live binding rows place it in (CC 4.5.5 — "the
-/// ruling stays with the review-holders"; never a community a ruling or a
-/// notice names). `None` when no binding row is held.
-///
-/// # Errors
-///
-/// Directory reads.
-pub(crate) async fn review_holders_of_content(
-    directory: &dyn FederationDirectory,
-    content_sha256: &str,
-) -> Result<Option<(ContentBinding, std::collections::HashSet<String>)>, Error> {
-    let Some(binding) = content_binding(directory, content_sha256).await? else {
-        return Ok(None);
-    };
-    let mut holders = std::collections::HashSet::new();
-    for community in &binding.communities {
-        holders.extend(
-            super::admission::community_duty_roots(
-                directory,
-                community,
-                super::admission::DELEGATION_SCOPE_REVIEW,
-            )
-            .await?,
-        );
-    }
-    Ok(Some((binding, holders)))
-}
-
-/// v60.1.0 (CIRISPersist#1113; CC 4.5.3, rc10) — **has an admitted
-/// reconsideration reversed the takedown `notice_id`?** `Some(ruling id)`
-/// when a live `reconsideration:{grounds}` ruling with `outcome: reversed`
-/// names the notice's row and its signer holds the `review` duty over the
-/// content as this node holds it NOW (re-derived at every read, the shape of
-/// `blob_tombstone::retiring_composer`: never a stored verdict).
-///
-/// The read-time half of CC 4.5.3's reversal: the bytes are withheld while an
-/// admitted notice stands with no admitted reversal ([`steward_purge::purge_withheld`](super::steward_purge::purge_withheld)
-/// asks this for every takedown tombstoning them), the hard delete skips a
-/// reversed takedown's bytes, and the holder re-acknowledges `here`. Inside
-/// a holder's window the bytes serve again; after it (counted from THIS
-/// node's `executed_at`, `settles_at`) the notice is void and the tombstone
-/// no longer refuses a remaining copy or a re-publication; an
-/// immediate-removal basis gets standing back, never bytes (they were
-/// destroyed on receipt). `None` for a steward purge, an erasure, a legacy
-/// Contribution notice, or content no binding row places in a community
-/// (nobody here holds the review duty over it).
-///
-/// The ruling is found where it is placed: at `community` (or
-/// `affiliations`) scope naming one of the content's communities.
-///
-/// # Errors
-///
-/// Directory reads.
-pub async fn takedown_reversal(
-    directory: &dyn FederationDirectory,
-    notice_id: &str,
-) -> Result<Option<String>, Error> {
-    let Some(execution) = directory.purge_execution(notice_id).await? else {
-        return Ok(None);
-    };
-    if !matches!(
-        basis_disposition(&execution.legal_basis),
-        Some(
-            TakedownDisposition::DestroyOnReceipt | TakedownDisposition::WithholdThenDelete { .. }
-        )
-    ) {
-        return Ok(None);
-    }
-    let Some((notice_row_id, content)) = notice_row_of_header(&execution) else {
-        return Ok(None);
-    };
-    let Some((binding, holders)) = review_holders_of_content(directory, &content).await? else {
-        return Ok(None);
-    };
-    let now = sp::purge_clock();
-    let scopes = [
-        super::types::cohort_scope::COMMUNITY,
-        super::types::cohort_scope::AFFILIATIONS,
-    ];
-    for community in &binding.communities {
-        let rulings = match directory
-            .list_targeted_by_dimension_prefix(
-                &scopes,
-                community,
-                super::admission::RECONSIDERATION_DIMENSION_PREFIX,
-            )
-            .await
-        {
-            Ok(rows) => rows,
-            Err(Error::Unsupported { .. }) => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        for ruling in rulings {
-            if !is_reversal_of(&ruling, &notice_row_id)
-                || ruling.expires_at.is_some_and(|e| e <= now)
-                || super::blob_tombstone::retiring_composer(directory, &ruling)
-                    .await?
-                    .is_some()
-            {
-                continue;
-            }
-            match super::admission::check_moderation_admission(
-                directory,
-                &ruling.attesting_key_id,
-                &holders,
-                super::admission::DELEGATION_SCOPE_REVIEW,
-                TAKEDOWN_NOTICE_SUBJECT_KIND,
-            )
-            .await
-            {
-                Ok(()) => return Ok(Some(ruling.attestation_id)),
-                Err(Error::DelegatedScopeUnauthorized { .. }) => {}
-                Err(e) => return Err(e),
-            }
-        }
-    }
-    Ok(None)
 }
 
 /// What a takedown did.
@@ -916,31 +538,6 @@ pub struct TakedownReport {
     /// immediate-removal basis).
     #[serde(default)]
     pub bytes_destroyed: bool,
-}
-
-/// **The takedown door**, at the purge clock: verify the notice
-/// ([`takedown_terms`]), re-ask CC 4.5.5 ([`verify_takedown_authority`]), and
-/// record the header and its one bytes-plane tombstone in ONE transaction
-/// (the steward purge's `purge_put_execution`; idempotent on the notice id).
-/// The age-gate basis records nothing. Deletes nothing: the Engine destroys an
-/// immediate-removal basis's bytes on receipt through `purge_finalize`, which
-/// a counter-notice basis reaches after its window.
-///
-/// # Errors
-///
-/// [`token::UNAUTHORISED`]; directory reads and writes.
-pub async fn takedown_tombstone(
-    directory: &dyn FederationDirectory,
-    notice: &TakedownNotice,
-    executed_by: &str,
-) -> Result<TakedownReport, Error> {
-    let now = sp::purge_clock();
-    let terms = takedown_terms(directory, notice).await?;
-    if !already_recorded(directory, &terms).await? {
-        verify_takedown_authority(directory, &terms, now).await?;
-    }
-    hold_notice_row(directory, &terms).await?;
-    record(directory, &terms, executed_by, origin::LOCAL, now).await
 }
 
 /// v60.1.0 (CIRISPersist#1070, Codex r2 on #1065) — **is this notice's
@@ -977,58 +574,29 @@ async fn hold_notice_row(
         .await?
         .is_none()
     {
-        directory
+        // v62.0.0 (WD-fix6) — the put routes the notice's statement through
+        // the statement funnel (WD-fix4). A HOLD answers the gate's error as
+        // before and the takedown records nothing, but the notice's statement
+        // is KEPT: a re-run re-offers it, a no-op on the statement id, and
+        // the notice concludes when what it waits for arrives.
+        if let Err(e) = directory
             .put_attestation(super::SignedAttestation {
                 attestation: row.clone(),
             })
-            .await?;
+            .await
+        {
+            if super::attestation_admit::kept_waiting(directory, row).await? {
+                tracing::info!(
+                    notice = %row.attestation_id,
+                    error = %e,
+                    "takedown: the notice row is kept and waiting (a hold, not a refusal); \
+                     nothing is recorded until it concludes"
+                );
+            }
+            return Err(e);
+        }
     }
     Ok(())
-}
-
-/// **Apply a replicated takedown** (a [`PurgeBundle`](super::steward_purge::PurgeBundle)
-/// whose notice is a takedown notice row, or, for one release, a v59 peer's
-/// legacy Contribution). The receiver trusts nothing the
-/// sender says: it verifies the signature, re-asks CC 4.5.5 against its OWN
-/// state, and requires the bundle to name exactly the notice's own content on
-/// the bytes plane ([`token::NOT_BYTES_PLANE`]). An age-gate notice carries no
-/// tombstone to apply and is refused as unauthorised.
-///
-/// # Errors
-///
-/// [`token::UNAUTHORISED`], [`token::NOT_BYTES_PLANE`]; directory writes.
-pub async fn apply_replicated_takedown(
-    directory: &dyn FederationDirectory,
-    notice: &TakedownNotice,
-    record_ids: &[String],
-    receiver_key_id: &str,
-) -> Result<TakedownReport, Error> {
-    let now = sp::purge_clock();
-    let terms = takedown_terms(directory, notice).await?;
-    if terms.disposition == TakedownDisposition::AgeGate {
-        return Err(refused(
-            token::UNAUTHORISED,
-            serde_json::json!({
-                "notice_id": terms.notice_id,
-                "reason": "an age-gate notice writes no tombstone, so there is none to apply",
-            }),
-        ));
-    }
-    if record_ids != [terms.record_id()].as_slice() {
-        return Err(refused(
-            token::NOT_BYTES_PLANE,
-            serde_json::json!({
-                "notice_id": terms.notice_id,
-                "record_ids": record_ids,
-                "reason": "a takedown tombstones exactly its own content on the bytes plane",
-            }),
-        ));
-    }
-    if !already_recorded(directory, &terms).await? {
-        verify_takedown_authority(directory, &terms, now).await?;
-    }
-    hold_notice_row(directory, &terms).await?;
-    record(directory, &terms, receiver_key_id, origin::REPLICATED, now).await
 }
 
 async fn record(
@@ -1083,9 +651,7 @@ async fn record(
         .await?;
     report.tombstoned = put.tombstones_inserted.first().copied().unwrap_or(false);
     // The header that is held (a re-run keeps the first execution's instant).
-    if let Some(e) = directory.purge_execution(&terms.notice_id).await? {
-        report.settles_at = Some(settles_at(&e));
-    }
+    if let Some(_e) = directory.purge_execution(&terms.notice_id).await? {}
     // CC 4.5.3 step 4 — every fast-path takedown enters the audit trail for
     // downstream review (`hard_case:fast_path_takedown`, idempotent on the
     // notice).

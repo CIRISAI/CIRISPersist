@@ -264,7 +264,7 @@ pub(crate) struct Counters {
     /// [`MAX_CALLER_LABELS`]. Locked only when a [`Caller`] is made and at
     /// [`snapshot`], never on the read path.
     caller_labels: std::sync::Mutex<Vec<String>>,
-    /// v61.4.3 (OB-fix1) — refusals of a slot at intern time (see
+    /// v62.0.0 (OB-fix1) — refusals of a slot at intern time (see
     /// [`TelemetrySnapshot::caller_label_refusals`]).
     caller_label_refusals: AtomicU64,
 }
@@ -424,7 +424,7 @@ tokio::task_local! {
 /// The most distinct caller labels one counter set interns. Every label
 /// past them is counted under [`CALLER_OTHER`].
 ///
-/// v61.4.3 (CIRISServer workload attribution, rule A1) — 128, was 32. Edge
+/// v62.0.0 (CIRISServer workload attribution, rule A1) — 128, was 32. Edge
 /// alone names 26 labels, which left the server about 5; the server's own
 /// budget is 24 (route groups and loops). Every label in the process,
 /// whoever names it, shares this one set, and an interned label holds its slot
@@ -802,7 +802,7 @@ pub struct TelemetrySnapshot {
     /// listed only when it counts a read). A door's entries sum to its
     /// `reads` entry. Additive: `reads` and `folds` keep their shape.
     pub callers: Vec<CallerReads>,
-    /// v61.4.3 (OB-fix1; CIRISServer workload attribution) — **refusals of a
+    /// v62.0.0 (OB-fix1; CIRISServer workload attribution) — **refusals of a
     /// caller slot at intern time**: one per [`Caller::new`] call whose label
     /// was not interned and found all [`MAX_CALLER_LABELS`] slots taken. That
     /// caller's reads are counted under [`CALLER_OTHER`]. It is NOT a count of

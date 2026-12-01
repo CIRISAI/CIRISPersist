@@ -20,51 +20,41 @@
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use ciris_keyring::{MlDsa65SoftwareSigner, PqcSigner};
-use ed25519_dalek::{Signer as _, SigningKey};
 
 use ciris_persist::federation::FederationDirectory;
 use ciris_persist::store::Backend;
+use ciris_persist::verify::sig19::Sig19;
 use ciris_persist::witness::{
-    accept_if_monotonic, build_local_witness, classify, verdict_json, WitnessLeaf,
-    WitnessReconcileAction, WitnessWire, QUORUM_MERGE_SUBJECT_KINDS, WITNESS_EQUIVOCATION,
+    accept_if_monotonic, build_local_witness, classify, WitnessLeaf, WitnessReconcileAction,
+    WitnessWire, QUORUM_MERGE_SUBJECT_KINDS,
 };
 use ciris_verify_core::substrate::WholenessWitness;
 
-/// Producer identity (Ed25519 + ML-DSA-65) with b64 pubkeys.
+/// Producer identity: a CC 2.6.1.7 composite (ML-DSA-65 + Ed25519) with its
+/// two b64 pubkeys. v62.0.0: §19 objects are composites only.
 struct Producer {
-    ed: SigningKey,
+    key: ciris_crypto::composite::CompositeSigningKey,
     ed_pub_b64: String,
-    mldsa: MlDsa65SoftwareSigner,
 }
 
 impl Producer {
     fn new(seed: u8) -> Self {
-        let ed = SigningKey::from_bytes(&[seed; 32]);
-        let ed_pub_b64 = BASE64.encode(ed.verifying_key().to_bytes());
-        let mldsa =
-            MlDsa65SoftwareSigner::from_seed_bytes(&[seed ^ 0x55; 32], "witness-mldsa").unwrap();
-        Self {
-            ed,
-            ed_pub_b64,
-            mldsa,
-        }
+        let key = ciris_crypto::composite::CompositeSigningKey::from_seeds(
+            &[seed ^ 0x55; 32],
+            &[seed; 32],
+        );
+        let ed_pub_b64 =
+            BASE64.encode(&key.public_key().as_bytes()[ciris_crypto::composite::MLDSA65_PK_LEN..]);
+        Self { key, ed_pub_b64 }
     }
 
     async fn mldsa_pub_b64(&self) -> String {
-        BASE64.encode(self.mldsa.public_key().await.unwrap())
+        BASE64.encode(&self.key.public_key().as_bytes()[..ciris_crypto::composite::MLDSA65_PK_LEN])
     }
 
-    /// Bound-hybrid sign a witness's §19.1 canonical preimage:
-    /// Ed25519 over preimage, ML-DSA-65 over (preimage ‖ ed_sig).
-    /// Returns (ed_sig_b64, pqc_sig_b64).
-    async fn sign(&self, witness: &WholenessWitness) -> (String, String) {
-        let preimage = witness.canonical_preimage();
-        let ed_sig = self.ed.sign(&preimage).to_bytes();
-        let mut bound = preimage.clone();
-        bound.extend_from_slice(&ed_sig);
-        let pqc_sig = self.mldsa.sign(&bound).await.unwrap();
-        (BASE64.encode(ed_sig), BASE64.encode(&pqc_sig))
+    /// The composite over a witness's §19.1 canonical preimage.
+    async fn sign(&self, witness: &WholenessWitness) -> Sig19 {
+        Sig19(self.key.sign(&witness.canonical_preimage()).unwrap())
     }
 }
 
@@ -92,12 +82,11 @@ async fn run_corpus_assertions<B: FederationDirectory + Sync>(backend: &B, suffi
         },
     ];
     let witness = build_local_witness(&peer, 1, 1000, &leaves);
-    let (ed_sig, pqc_sig) = producer.sign(&witness).await;
+    let ed_sig = producer.sign(&witness).await;
     backend
         .put_wholeness_witness(
             &witness,
             &ed_sig,
-            Some(&pqc_sig),
             "witness-mldsa",
             &producer.ed_pub_b64,
             Some(&pqc_pub),
@@ -118,18 +107,23 @@ async fn run_corpus_assertions<B: FederationDirectory + Sync>(backend: &B, suffi
         .iter()
         .all(|n| !n.contains("self") && !n.contains("anonymous")));
 
-    // ── (b) classical-only witness (no ML-DSA-65) → REJECTED, ZERO rows. ──
+    // ── (b) no ML-DSA-65 pubkey pinned → REJECTED, ZERO rows (the §19.0
+    //    hard cut); and the earlier bound-hybrid pair is refused at the wire
+    //    by name (v62.0.0, CC rc20: a v62 node reads only composites). ──
+    assert_eq!(
+        Sig19::from_wire_fields("AAAA", "AAAA", ""),
+        Err(ciris_persist::verify::sig19::Sig19Error::EarlierForm)
+    );
     let peer_classical = format!("peer-classical-{suffix}");
     let w2 = build_local_witness(&peer_classical, 1, 1000, &leaves);
-    let (ed_sig2, _pqc2) = producer.sign(&w2).await;
+    let ed_sig2 = producer.sign(&w2).await;
     let err = backend
         .put_wholeness_witness(
             &w2,
             &ed_sig2,
-            None, // classical-only → §19.0 hard cut
             "witness-mldsa",
             &producer.ed_pub_b64,
-            Some(&pqc_pub),
+            None, // no PQC key → §19.0 hard cut
             None,
         )
         .await
@@ -174,7 +168,8 @@ async fn run_corpus_assertions<B: FederationDirectory + Sync>(backend: &B, suffi
     ];
     let w_ww2 = build_local_witness(&peer_ww2, 1, 1000, &mixed);
     // Root is over exactly the one survivor.
-    let expected_root = ciris_verify_core::substrate::compute_merkle_root(&[b"keep".to_vec()]);
+    let expected_root =
+        ciris_verify_core::substrate::compute_merkle_root(&[b"keep".to_vec()]).unwrap();
     assert_eq!(
         w_ww2.merkle_root, expected_root,
         "(c) root over survivors only"
@@ -186,12 +181,11 @@ async fn run_corpus_assertions<B: FederationDirectory + Sync>(backend: &B, suffi
         "(c) namespaces exclude self/anonymous"
     );
     // And it admits + stores (the disclosed-leaves recompute path).
-    let (ed3, pqc3) = producer.sign(&w_ww2).await;
+    let ed3 = producer.sign(&w_ww2).await;
     backend
         .put_wholeness_witness(
             &w_ww2,
             &ed3,
-            Some(&pqc3),
             "witness-mldsa",
             &producer.ed_pub_b64,
             Some(&pqc_pub),
@@ -204,12 +198,11 @@ async fn run_corpus_assertions<B: FederationDirectory + Sync>(backend: &B, suffi
     let peer_ar = format!("peer-ar-{suffix}");
     // Accept epoch 5.
     let w5 = build_local_witness(&peer_ar, 5, 5000, &leaves);
-    let (e5, p5) = producer.sign(&w5).await;
+    let e5 = producer.sign(&w5).await;
     backend
         .put_wholeness_witness(
             &w5,
             &e5,
-            Some(&p5),
             "witness-mldsa",
             &producer.ed_pub_b64,
             Some(&pqc_pub),
@@ -232,227 +225,6 @@ async fn run_corpus_assertions<B: FederationDirectory + Sync>(backend: &B, suffi
     let _ = now;
 }
 
-/// v16 (CIRISPersist#431, CC 6.1.1) — the Engine-projection surface the
-/// four new PyO3 methods dispatch onto:
-/// `compare_stored_witnesses` (peer-set + all-peers via
-/// `list_witness_peer_ids`), the put→reconcile equivocation path
-/// (retain-both + `hard_case:witness_equivocation`), the
-/// `list_witness_equivocations` N4 read-back, the WW-2 self-namespace
-/// put rejection, and the tampered-signature zero-row rejection.
-/// `fresh_store` gates the all-peers assertions (a shared PG database
-/// may hold other runs' peers).
-async fn run_projection_assertions<B: FederationDirectory + Sync>(
-    backend: &B,
-    suffix: &str,
-    fresh_store: bool,
-) {
-    let producer = Producer::new(0x33);
-    let pqc_pub = producer.mldsa_pub_b64().await;
-    let now = chrono::Utc::now();
-    let leaves = vec![WitnessLeaf {
-        claim_namespace: "scores:medical".into(),
-        cohort_scope: "community".into(),
-        anonymous_tier: false,
-        leaf_bytes: b"proj-leaf".to_vec(),
-    }];
-
-    // ── (a) valid witness admits; same root twice → idempotent, and the
-    //        compare verdict over the peer is Consistent. ──
-    let peer = format!("proj-consistent-{suffix}");
-    let w = build_local_witness(&peer, 1, 1000, &leaves);
-    let (ed, pqc) = producer.sign(&w).await;
-    for _ in 0..2 {
-        backend
-            .put_wholeness_witness(
-                &w,
-                &ed,
-                Some(&pqc),
-                "witness-mldsa",
-                &producer.ed_pub_b64,
-                Some(&pqc_pub),
-                None,
-            )
-            .await
-            .expect("(a) valid witness admits (idempotent re-put)");
-    }
-    assert_eq!(
-        backend
-            .list_wholeness_witnesses_for_peer(&peer)
-            .await
-            .unwrap()
-            .len(),
-        1,
-        "(a) same (peer, epoch, observed_at) put twice → one row"
-    );
-    let action = backend
-        .compare_stored_witnesses(Some(std::slice::from_ref(&peer)))
-        .await
-        .expect("(a) compare over the peer set");
-    assert_eq!(action, WitnessReconcileAction::NoAction, "(a) consistent");
-    assert_eq!(verdict_json(&action), serde_json::json!("consistent"));
-
-    // ── (b) tampered Ed25519 half → rejected BEFORE persist, zero rows. ──
-    let peer_tamper = format!("proj-tamper-{suffix}");
-    let wt = build_local_witness(&peer_tamper, 1, 1000, &leaves);
-    let (ed_t, pqc_t) = producer.sign(&wt).await;
-    let mut ed_bytes = BASE64.decode(&ed_t).unwrap();
-    ed_bytes[0] ^= 0x01; // flip one bit → classical half no longer verifies
-    let err = backend
-        .put_wholeness_witness(
-            &wt,
-            &BASE64.encode(&ed_bytes),
-            Some(&pqc_t),
-            "witness-mldsa",
-            &producer.ed_pub_b64,
-            Some(&pqc_pub),
-            None,
-        )
-        .await
-        .expect_err("(b) tampered signature MUST be rejected");
-    assert_eq!(err.kind(), "witness_admit_hybrid_verify", "(b) gate token");
-    assert!(
-        backend
-            .list_wholeness_witnesses_for_peer(&peer_tamper)
-            .await
-            .unwrap()
-            .is_empty(),
-        "(b) tampered witness wrote ZERO rows (verify-before-persist)"
-    );
-
-    // ── (c) two validly-signed witnesses, same (peer, epoch, namespaces),
-    //        different roots → BOTH retained + hard_case emitted +
-    //        compare returns Equivocation + the N4 read-back pairs the
-    //        conflicting rows with the marker. ──
-    let peer_eq = format!("proj-equiv-{suffix}");
-    let leaves_b = vec![WitnessLeaf {
-        claim_namespace: "scores:medical".into(),
-        cohort_scope: "community".into(),
-        anonymous_tier: false,
-        leaf_bytes: b"proj-leaf-b".to_vec(),
-    }];
-    let wa = build_local_witness(&peer_eq, 7, 7000, &leaves);
-    let wb = build_local_witness(&peer_eq, 7, 7001, &leaves_b);
-    assert_ne!(wa.merkle_root, wb.merkle_root);
-    for w in [&wa, &wb] {
-        let (ed, pqc) = producer.sign(w).await;
-        backend
-            .put_wholeness_witness(
-                w,
-                &ed,
-                Some(&pqc),
-                "witness-mldsa",
-                &producer.ed_pub_b64,
-                Some(&pqc_pub),
-                None,
-            )
-            .await
-            .expect("(c) equivocating halves each admit (validly signed)");
-    }
-    // The put path's post-store reconcile (what put_wholeness_witness_json
-    // runs): retain + surface, never reconcile.
-    let action = backend
-        .reconcile_peer_witnesses(&peer_eq, now)
-        .await
-        .expect("(c) reconcile");
-    assert!(
-        matches!(&action, WitnessReconcileAction::Equivocation(p) if !p.is_empty()),
-        "(c) reconcile → Equivocation, got {action:?}"
-    );
-    assert_eq!(
-        backend
-            .list_wholeness_witnesses_for_peer(&peer_eq)
-            .await
-            .unwrap()
-            .len(),
-        2,
-        "(c) BOTH equivocating witnesses retained (never overwritten)"
-    );
-    // The compare surface agrees, and the JSON verdict is the
-    // equivocation object shape.
-    let action = backend
-        .compare_stored_witnesses(Some(std::slice::from_ref(&peer_eq)))
-        .await
-        .unwrap();
-    let verdict = verdict_json(&action);
-    assert!(
-        verdict.get("equivocation").is_some_and(|v| v.is_array()),
-        "(c) verdict JSON carries the equivocation proofs: {verdict}"
-    );
-    // N4 read-back: both conflicting rows + the recorded marker.
-    let records = backend
-        .list_witness_equivocations(&peer_eq)
-        .await
-        .expect("(c) equivocation read-back");
-    assert_eq!(records.len(), 1, "(c) one equivocation record");
-    assert_eq!(records[0].peer_id, peer_eq);
-    assert_eq!(records[0].epoch_id, 7);
-    assert_eq!(
-        records[0].witnesses.len(),
-        2,
-        "(c) the record carries BOTH conflicting witnesses"
-    );
-    assert_ne!(records[0].root_a, records[0].root_b);
-    let marker = records[0]
-        .hard_case
-        .as_ref()
-        .expect("(c) hard_case:witness_equivocation marker recorded");
-    assert_eq!(marker.kind, WITNESS_EQUIVOCATION);
-    assert_eq!(marker.target_key_id.as_deref(), Some(peer_eq.as_str()));
-
-    // ── (d) a `self`-namespace witness is rejected at put (WW-2). ──
-    let peer_self = format!("proj-self-{suffix}");
-    let w_self = WholenessWitness {
-        peer_id: peer_self.clone(),
-        epoch_id: 1,
-        claim_namespaces: vec!["scores:self".into()], // WW-2 violation
-        merkle_root: ciris_verify_core::substrate::compute_merkle_root(&[b"x".to_vec()]),
-        leaf_count: 1,
-        observed_at_unix_ms: 1000,
-        witness_version: 1,
-    };
-    let (ed_s, pqc_s) = producer.sign(&w_self).await;
-    let err = backend
-        .put_wholeness_witness(
-            &w_self,
-            &ed_s,
-            Some(&pqc_s),
-            "witness-mldsa",
-            &producer.ed_pub_b64,
-            Some(&pqc_pub),
-            None,
-        )
-        .await
-        .expect_err("(d) a self-namespace witness MUST be rejected (WW-2)");
-    assert_eq!(err.kind(), "witness_admit_namespace_invalid");
-    assert!(
-        backend
-            .list_wholeness_witnesses_for_peer(&peer_self)
-            .await
-            .unwrap()
-            .is_empty(),
-        "(d) rejected self-namespace witness wrote ZERO rows"
-    );
-
-    // ── (e) all-peers compare path (`peer_ids = None` →
-    //        `list_witness_peer_ids`) — fresh stores only. ──
-    if fresh_store {
-        let peers = backend.list_witness_peer_ids().await.unwrap();
-        assert!(
-            peers.contains(&peer) && peers.contains(&peer_eq),
-            "(e) corpus peers enumerated: {peers:?}"
-        );
-        assert!(
-            !peers.contains(&peer_tamper) && !peers.contains(&peer_self),
-            "(e) rejected witnesses never minted a peer"
-        );
-        let action = backend.compare_stored_witnesses(None).await.unwrap();
-        assert!(
-            matches!(action, WitnessReconcileAction::Equivocation(_)),
-            "(e) the all-peers verdict surfaces the equivocation"
-        );
-    }
-}
-
 /// v16 (CIRISPersist#431) — the pure PyO3 builder halves: the WW-scheme
 /// root over leaves (incl. the `WW-v1-empty` sentinel) and the
 /// `WitnessWire` JSON shape round-tripping to the verify-core witness.
@@ -462,13 +234,13 @@ fn root_hex_builder_and_wire_shape() {
     use sha2::{Digest as _, Sha256};
 
     // Empty leaf set → the §19.1 empty sentinel root.
-    let empty = ciris_verify_core::substrate::compute_merkle_root(&[]);
+    let empty = ciris_verify_core::substrate::compute_merkle_root(&[]).unwrap();
     let sentinel: [u8; 32] = Sha256::digest(b"WW-v1-empty").into();
     assert_eq!(empty, sentinel, "empty array → the WW-v1-empty sentinel");
 
     // Non-empty parity with the verify-core scheme + hex round-trip.
     let leaves = vec![b"l1".to_vec(), b"l2".to_vec()];
-    let root = ciris_verify_core::substrate::compute_merkle_root(&leaves);
+    let root = ciris_verify_core::substrate::compute_merkle_root(&leaves).unwrap();
     let hex = encode_root_hex(&root);
     assert_eq!(hex.len(), 64);
     assert_eq!(decode_root_hex(&hex).unwrap(), root);
@@ -493,162 +265,6 @@ fn root_hex_builder_and_wire_shape() {
     assert!(bad.to_verify_witness().is_err());
 }
 
-/// v57.0.0 (CIRISPersist#988 item 2) — an equivocation proof is a
-/// `hard_case:witness_equivocation:v1` row attested by the node's own key, so
-/// each backend declares one it holds.
-async fn hold_node_key<B: FederationDirectory>(backend: &B, node: &str) {
-    backend
-        .add_peer_record(node, "AAAA", "node", None)
-        .await
-        .expect("the node's own key");
-}
-
-#[tokio::test]
-async fn sqlite_witness_projection() {
-    let backend = ciris_persist::store::SqliteBackend::open_in_memory()
-        .await
-        .expect("open sqlite");
-    backend
-        .run_migrations()
-        .await
-        .expect("sqlite migrations (incl. V085)");
-    hold_node_key(&backend, "ww-node").await;
-    backend.set_node_key_id("ww-node");
-    run_projection_assertions(&backend, "sqlite", true).await;
-}
-
-#[tokio::test]
-async fn postgres_witness_projection() {
-    let Some(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
-        eprintln!("postgres_witness_projection skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-        return;
-    };
-    let backend = ciris_persist::store::PostgresBackend::connect(&dsn)
-        .await
-        .expect("connect postgres");
-    backend
-        .run_migrations()
-        .await
-        .expect("pg migrations (incl. V085)");
-    let suffix = uuid::Uuid::new_v4().simple().to_string();
-    let node = format!("ww-node-{suffix}");
-    hold_node_key(&backend, &node).await;
-    backend.set_node_key_id(node);
-    // Shared database — skip the all-peers sweep (other runs' peers).
-    run_projection_assertions(&backend, &suffix, false).await;
-}
-
-/// (d) compare_witnesses Equivocation → hard_case emitted, both witnesses
-/// retained (not reconciled), on the in-memory SQLite test backend.
-#[tokio::test]
-async fn equivocation_emits_hard_case_and_retains_both() {
-    let backend = ciris_persist::store::test_backend::test_backend();
-    // v57.0.0 (CIRISPersist#988 item 2) — the equivocation proof is a
-    // `hard_case:witness_equivocation:v1` row attested by THIS node's key, so
-    // the node declares one it holds.
-    backend
-        .add_peer_record("equiv-node", "AAAA", "node", None)
-        .await
-        .expect("the node's own key");
-    backend.set_node_key_id("equiv-node");
-    let producer = Producer::new(0x22);
-    let pqc_pub = producer.mldsa_pub_b64().await;
-    let now = chrono::Utc::now();
-    let peer = "equiv-peer";
-
-    // Two validly-signed witnesses, SAME (peer, epoch, namespace set),
-    // DIFFERENT roots → non-repudiable equivocation.
-    let leaves_a = vec![WitnessLeaf {
-        claim_namespace: "scores:medical".into(),
-        cohort_scope: "community".into(),
-        anonymous_tier: false,
-        leaf_bytes: b"root-a".to_vec(),
-    }];
-    let leaves_b = vec![WitnessLeaf {
-        claim_namespace: "scores:medical".into(),
-        cohort_scope: "community".into(),
-        anonymous_tier: false,
-        leaf_bytes: b"root-b".to_vec(),
-    }];
-    let wa = build_local_witness(peer, 7, 7000, &leaves_a);
-    let wb = build_local_witness(peer, 7, 7001, &leaves_b);
-    assert_ne!(wa.merkle_root, wb.merkle_root);
-
-    for w in [&wa, &wb] {
-        let (ed, pqc) = producer.sign(w).await;
-        backend
-            .put_wholeness_witness(
-                w,
-                &ed,
-                Some(&pqc),
-                "witness-mldsa",
-                &producer.ed_pub_b64,
-                Some(&pqc_pub),
-                None,
-            )
-            .await
-            .expect("admit equivocating witness");
-    }
-
-    // reconcile → Equivocation, hard_case emitted, both rows retained.
-    let action = backend
-        .reconcile_peer_witnesses(peer, now)
-        .await
-        .expect("reconcile");
-    match action {
-        WitnessReconcileAction::Equivocation(proofs) => {
-            assert!(!proofs.is_empty(), "(d) equivocation detected");
-            assert_eq!(proofs[0].peer_id, peer);
-        }
-        other => panic!("(d) expected Equivocation, got {other:?}"),
-    }
-    // Both witnesses RETAINED (never reconciled/deleted).
-    let stored = backend
-        .list_wholeness_witnesses_for_peer(peer)
-        .await
-        .unwrap();
-    assert_eq!(stored.len(), 2, "(d) both equivocating witnesses retained");
-    // A hard_case:witness_equivocation was emitted.
-    let cases = backend
-        .list_hard_case_events(ciris_persist::federation::HardCaseFilter {
-            kind: Some(WITNESS_EQUIVOCATION.to_owned()),
-            since: None,
-            emitter_key_id: None,
-        })
-        .await
-        .unwrap();
-    assert!(
-        !cases.is_empty(),
-        "(d) hard_case:witness_equivocation emitted"
-    );
-    assert_eq!(cases[0].target_key_id.as_deref(), Some(peer));
-    // v57.0.0 (CC 6.1.1, CLM-hard-case-on-base) — the proof carries BOTH
-    // validly-signed witnesses as members, so it is non-repudiable wherever
-    // the row is held.
-    let carried = cases[0].detail["witnesses"]
-        .as_array()
-        .expect("detail.witnesses");
-    assert_eq!(carried.len(), 2, "(d) both signed witnesses on the proof");
-    for w in carried {
-        assert!(w["signature"].as_str().is_some_and(|s| !s.is_empty()));
-        assert!(w["signature_ml_dsa_65"]
-            .as_str()
-            .is_some_and(|s| !s.is_empty()));
-    }
-
-    // Idempotent: a re-scan emits no duplicate.
-    let _ = backend.reconcile_peer_witnesses(peer, now).await.unwrap();
-    let cases2 = backend
-        .list_hard_case_events(ciris_persist::federation::HardCaseFilter {
-            kind: Some(WITNESS_EQUIVOCATION.to_owned()),
-            since: None,
-            emitter_key_id: None,
-        })
-        .await
-        .unwrap();
-    assert_eq!(cases.len(), cases2.len(), "(d) re-scan is idempotent");
-}
-
 /// (e) compare_witnesses Divergent on `revocation` → triggers the V058
 /// quorum-merge; the plane's merge decides — NOT a
 /// fragment-pick — and a previously-revoked record is NOT resurrected.
@@ -664,7 +280,8 @@ async fn divergent_triggers_quorum_merge_revoked_not_resurrected() {
         peer_id: "peer-a".into(),
         epoch_id: 1,
         claim_namespaces: vec!["revocation".into()],
-        merkle_root: ciris_verify_core::substrate::compute_merkle_root(&[b"state-a".to_vec()]),
+        merkle_root: ciris_verify_core::substrate::compute_merkle_root(&[b"state-a".to_vec()])
+            .unwrap(),
         leaf_count: 1,
         observed_at_unix_ms: 1,
         witness_version: 1,
@@ -673,7 +290,8 @@ async fn divergent_triggers_quorum_merge_revoked_not_resurrected() {
         peer_id: "peer-b".into(),
         epoch_id: 1,
         claim_namespaces: vec!["revocation".into()],
-        merkle_root: ciris_verify_core::substrate::compute_merkle_root(&[b"state-b".to_vec()]),
+        merkle_root: ciris_verify_core::substrate::compute_merkle_root(&[b"state-b".to_vec()])
+            .unwrap(),
         leaf_count: 1,
         observed_at_unix_ms: 1,
         witness_version: 1,

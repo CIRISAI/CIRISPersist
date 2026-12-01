@@ -4008,7 +4008,7 @@
     "CIRISPersist types.rs#Attestation.attested_key_id/.subject_key_ids (ALREADY typed; precedent in safety/moderation.rs#emit_moderation_event)",
     "proposed: admission-time self-report equality check colocated with the transport:* rule (no existing symbol; must sit as a contrasting sibling to the capacity check so implementers do not invert them)",
     "proposed:CIRISPersist engine.rs#resolve_contribution_group_key (today defaults per engine.rs:2351 unwrap_or_else, collapsing cross-voter grouping into singletons)",
-    "src/federation/admission.rs#check_single_node_owner_admission (CIRISPersist v21.4.0)"
+    "src/federation/admission.rs#owner_of (CIRISPersist v62.0.0: the kernel owner seat; the single-owner gate is deleted)"
    ],
    "enforcement_point": "admission",
    "enforcement_points_all": [
@@ -14133,7 +14133,8 @@
     "path#symbol": "src/federation/consent_grammar.rs#RestrictionOp::StripField",
     "tsv_target": "evidence/cc_impl.tsv",
     "field": "restrictions",
-    "prefix": "attestation:license_validity"
+    "prefix": "attestation:license_validity",
+    "span_excluded": "an enum variant: span_of hashes items only; CC's register cites this pointer verbatim (claims.tsv CLM-nsproc-restrictions-attestation-license-validity), so it stays until CC re-cites RestrictionOp"
    },
    {
     "decimal_id": "3.1.2",
@@ -14232,47 +14233,6 @@
     "prefix": "detection:distributive:access:{resource_type}"
    },
    {
-    "decimal_id": "3.1.9.2",
-    "claim_id": "CLM-nsproc-community-id-moderation-allegation-type",
-    "repo": "CIRISPersist",
-    "crate": "ciris-persist@21.4.0",
-    "path#symbol": "src/federation/admission.rs#check_delegated_duty_scores_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "field": "community_id",
-    "prefix": "moderation:{allegation_type}",
-    "post_cut_rename_from": "CIRISPersist/src/federation/admission.rs#check_delegated_duty_scores_admission"
-   },
-   {
-    "decimal_id": "3.1.9.2",
-    "claim_id": "CLM-nsproc-community-id-reconsideration-grounds",
-    "repo": "CIRISPersist",
-    "crate": "ciris-persist@21.4.0",
-    "path#symbol": "src/federation/admission.rs#named_moderator_holders",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "field": "community_id",
-    "prefix": "reconsideration:{grounds}"
-   },
-   {
-    "decimal_id": "3.1.9.4",
-    "claim_id": "CLM-nsproc-kind-kind-discriminator-hard-case-kind",
-    "repo": "CIRISPersist",
-    "crate": "ciris-persist@21.4.0",
-    "path#symbol": "src/federation/admission.rs#check_reserved_prefix_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "field": "kind ({kind} discriminator)",
-    "prefix": "hard_case:{kind}"
-   },
-   {
-    "decimal_id": "3.1.9.7",
-    "claim_id": "CLM-nsproc-meta-goal-alignment-goal-scale",
-    "repo": "CIRISPersist",
-    "crate": "ciris-persist@21.4.0",
-    "path#symbol": "src/federation/goal.rs#check_goal_row_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "field": "meta_goal_alignment",
-    "prefix": "goal:{scale}"
-   },
-   {
     "decimal_id": "3.1.9.7",
     "claim_id": "CLM-nsproc-goal-scope-goal-scale",
     "repo": "CIRISPersist",
@@ -14300,7 +14260,7 @@
     "claim_id": "CLM-nsproc-attested-key-id-ownership",
     "repo": "CIRISPersist",
     "crate": "ciris-persist@21.4.0",
-    "path#symbol": "src/federation/admission.rs#check_single_node_owner_admission",
+    "path#symbol": "src/federation/admission.rs#owner_of",
     "tsv_target": "evidence/cc_impl.tsv",
     "field": "attested_key_id",
     "prefix": "ownership:*",
@@ -14332,91 +14292,11 @@
    },
    {
     "decimal_id": "3.2",
-    "decimal_id_status": "PROPOSED - family is UNREGISTERED; the anchor is the governing CC section, not an owned CC 3.1.N row",
-    "claim_id": "CLM-nsproc-pre-rotation-commitment-trust",
-    "repo": "CIRISPersist",
-    "crate": "ciris-persist@21.4.0",
-    "path#symbol": "src/federation/trust_root.rs#check_trust_charter_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "field": "pre_rotation_commitment",
-    "prefix": "trust:*",
-    "manifest_round": "0.3.0-unregistered-addendum"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-halt-not-a-trust-leg",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/trust_root.rs#trust_root_valid",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1094"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-halt-not-a-trust-leg",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/trust_root.rs#transit_eligibility_walk",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1094"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-trust-not-membership",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_user_target_steward_binding_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-nsproc-steward-bound-predicate-trust",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#is_steward_bound",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
     "claim_id": "CLM-nsproc-steward-bindings-read-fold-trust",
     "repo": "CIRISPersist",
     "path#symbol": "src/engine.rs#steward_bindings_of",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-infrastructure-trust-root-admitted-under-accord-quorum",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/canonical_community.rs#check_trust_root_community_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-infrastructure-does-not-vote",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/canonical_community.rs#check_founders_eligible",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-infrastructure-entrenched-supersede",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/canonical_community.rs#prepare_trust_root_supersede",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.3.1",
-    "decimal_id_status": "PROPOSED - family is UNREGISTERED; the anchor is the governing CC section, not an owned CC 3.1.N row",
-    "claim_id": "CLM-nsproc-subject-key-ids-consent",
-    "repo": "CIRISPersist",
-    "crate": "ciris-persist@21.4.0",
-    "path#symbol": "src/federation/admission.rs#resolve_withdraws_admission_rule_at",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "field": "subject_key_ids",
-    "prefix": "consent:*",
-    "manifest_round": "0.3.0-unregistered-addendum"
    },
    {
     "decimal_id": "3.3.1",
@@ -14493,30 +14373,6 @@
    {
     "decimal_id": "3.4.12",
     "decimal_id_status": "PROPOSED - family is UNREGISTERED; the anchor is the governing CC section, not an owned CC 3.1.N row",
-    "claim_id": "CLM-nsproc-attester-independence-capacity-assurance",
-    "repo": "CIRISPersist",
-    "crate": "ciris-persist@21.4.0",
-    "path#symbol": "src/federation/admission.rs#check_adult_incapacity_binding",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "field": "attester_independence",
-    "prefix": "capacity_assurance:*",
-    "manifest_round": "0.3.0-unregistered-addendum"
-   },
-   {
-    "decimal_id": "3.4.12",
-    "decimal_id_status": "PROPOSED - family is UNREGISTERED; the anchor is the governing CC section, not an owned CC 3.1.N row",
-    "claim_id": "CLM-nsproc-valid-until-capacity-assurance",
-    "repo": "CIRISPersist",
-    "crate": "ciris-persist@21.4.0",
-    "path#symbol": "src/federation/admission.rs#check_adult_incapacity_binding",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "field": "valid_until",
-    "prefix": "capacity_assurance:*",
-    "manifest_round": "0.3.0-unregistered-addendum"
-   },
-   {
-    "decimal_id": "3.4.12",
-    "decimal_id_status": "PROPOSED - family is UNREGISTERED; the anchor is the governing CC section, not an owned CC 3.1.N row",
     "claim_id": "CLM-nsproc-attestation-type-capacity-assurance",
     "repo": "CIRISPersist",
     "crate": "ciris-persist@21.4.0",
@@ -14539,14 +14395,6 @@
     "manifest_round": "0.3.0-unregistered-addendum"
    },
    {
-    "decimal_id": "3.4.11",
-    "claim_id": "CLM-nsproc-age-band-resolution-child-protection",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/engine.rs#age_band",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
     "decimal_id": "3.4.13",
     "claim_id": "CLM-child-protection",
     "repo": "CIRISPersist",
@@ -14563,18 +14411,10 @@
     "manifest_round": "backfill-1052"
    },
    {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-pinned-trust-resolves",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/canonical_community.rs#resolve_community",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "4.4.3.8",
+    "decimal_id": "4.4.3.34",
     "claim_id": "CLM-trust-root",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/canonical_community.rs#pin_trust_from_bundle_response",
+    "path#symbol": "src/federation/edition2/genesis.rs#put_genesis_bundle",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
    },
@@ -14667,55 +14507,7 @@
     "decimal_id": "5.3.4",
     "claim_id": "CLM-bundle-seeds-transit-pairs",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/canonical_community.rs#trust_root_bundle_response",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-conferral-plane-named",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/trust_root.rs#ConferralPlane",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052",
-    "tsv_comment_before": [
-     "",
-     "# ── UNASSIGNED — awaiting a CC decimal ───────────────────────────────────────",
-     "# v25.1.0 (CIRISPersist#577 follow-up) — adopted from CIRISVerify's registry",
-     "# (CIRISVerify#233), which shipped this section first and was right to.",
-     "#",
-     "# Shipped, tested persist surface with NO CC identifier yet. Listed here so the",
-     "# Constitution can issue decimals against real implementations rather than",
-     "# against a proposal — the direction that matches how every one of these was",
-     "# actually built (persist implements, CC ratifies, and the RC3 batch #46/#47/",
-     "# #48/#49/#67 is that loop running).",
-     "#",
-     "# The decimal column carries `—`, which is CC check_claims.py's documented skip",
-     "# sentinel (`if not dec or dec == \"—\": continue`). The literal string",
-     "# \"UNASSIGNED\" there would be neither empty nor `—`, so the checker would add",
-     "# it to the backed-DECIMAL set — registering a fake identifier. The",
-     "# awaiting-assignment marker therefore rides the CLM name instead, where it",
-     "# cannot be mistaken for a CC decimal.",
-     "#",
-     "# These cannot rot while they wait: persist's OWN resolver",
-     "# (`evidence_cc_impl_pointers_resolve`) requires a definition for every src/",
-     "# row regardless of decimal, so a rename fails our build even before CC sees",
-     "# it. Proposed CLM names are suggestions, not claims."
-    ]
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-drill-freshness-signal-not-gate",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/trust_root.rs#DrillFreshness",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-transit-eligibility-shared-root",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/trust_root.rs#resolve_transit_eligibility",
+    "path#symbol": "src/server/edition2.rs#trust_root_statements",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
    },
@@ -14744,98 +14536,10 @@
     "manifest_round": "backfill-1052"
    },
    {
-    "decimal_id": "3.3.1",
-    "claim_id": "CLM-deletion-window",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/deletion_window.rs#run_deletion_window_watch",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.1.9.2",
-    "claim_id": "CLM-reverse-quorum-objection",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/reverse_quorum.rs#record_objection",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.1.9.2",
-    "claim_id": "CLM-reverse-quorum-dismissal",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/reverse_quorum.rs#record_objection_dismissal",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.4.5",
-    "claim_id": "CLM-capacity-consent-gate",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_capacity_consent_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "2.6.1.3",
+    "decimal_id": "8.11.5",
     "claim_id": "CLM-envelope-size",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/admission.rs#check_envelope_size_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.4.7",
-    "claim_id": "CLM-peer-deadmission-revocable",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_peer_deadmission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.1.9.4",
-    "claim_id": "CLM-wa-adjudication-family",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/ownership_reclaim.rs#build_reclaim_petition_envelope",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "4.2.6",
-    "claim_id": "CLM-wa-quorum-re-derived",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/ownership_reclaim.rs#wa_quorum_over_body",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-reclaim-authority-fails-closed",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/ownership_reclaim.rs#ReclaimPolicy::from_deployment_pin",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.1.9.2",
-    "claim_id": "CLM-quarantine-marker-not-command",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/quarantine.rs#fold_quarantine",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.1.9.2",
-    "claim_id": "CLM-quarantine-serve-consult",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/quarantine.rs#filter_withheld_rows",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "4.5.5",
-    "claim_id": "CLM-slash-duty-scope",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_delegated_duty_scores_admission",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
    },
@@ -14844,14 +14548,6 @@
     "claim_id": "CLM-admin-action-attributed",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/hard_case.rs#check_admin_action_attribution",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "2.4.1.1",
-    "claim_id": "CLM-revoked-after",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/register.rs#check_revocation_bound",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
    },
@@ -14929,14 +14625,6 @@
    },
    {
     "decimal_id": "3.3.10.1",
-    "claim_id": "CLM-ledger-standard",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_ledger_emitter_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v55-753"
-   },
-   {
-    "decimal_id": "3.3.10.1",
     "claim_id": "CLM-ledger-fold",
     "repo": "CIRISPersist",
     "path#symbol": "src/ledgers/standard.rs#conservation_fold",
@@ -14971,14 +14659,6 @@
     "decimal_id": "3.2",
     "claim_id": "CLM-infrastructure-does-not-vote",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/consensus.rs#eligible",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-infrastructure-does-not-vote",
-    "repo": "CIRISPersist",
     "path#symbol": "src/federation/mod.rs#community_node_bearing_seats",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
@@ -14993,27 +14673,11 @@
    },
    {
     "decimal_id": "3.2",
-    "claim_id": "CLM-family-root-charter",
+    "claim_id": "CLM-infrastructure-quorum-m-of-n",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/trust_root.rs#ConferralPlane",
+    "path#symbol": "src/federation/admission.rs#check_infrastructure_quorum_strict_majority",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-family-root-charter",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/trust_root.rs#family_quorum_over",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.4.7",
-    "claim_id": "CLM-family-root-charter",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/trust_root.rs#check_family_charter_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
+    "manifest_round": "IM-fix1"
    },
    {
     "decimal_id": "4.1.1",
@@ -15028,14 +14692,6 @@
     "claim_id": "CLM-delegation-depth-default",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/topology.rs#build_delegation_graph",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "4.1.1",
-    "claim_id": "CLM-delegation-depth-default",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#resolve_withdraws_admission_rule_at",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
    },
@@ -15088,14 +14744,6 @@
     "manifest_round": "backfill-1052"
    },
    {
-    "decimal_id": "4.2.1.1",
-    "claim_id": "CLM-accord-invoke-lowercase",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/trust_root.rs#ACCORD_HEARTBEAT_DIMENSION",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
     "decimal_id": "3.1.2",
     "claim_id": "CLM-hardware-custody-vocabulary",
     "repo": "CIRISPersist",
@@ -15108,14 +14756,6 @@
     "claim_id": "CLM-hardware-custody-vocabulary",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/hardware_attestation.rs#hardware_class_multiplier",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "5.4.6",
-    "claim_id": "CLM-minor-no-federation-binding",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_minor_owner_binding_not_announced",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
    },
@@ -15152,66 +14792,10 @@
     "manifest_round": "backfill-1052"
    },
    {
-    "decimal_id": "2.4.1.2.1",
-    "claim_id": "CLM-authority-triad",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#emitter_resolves_to_authority",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "2.4.1.2.1",
-    "claim_id": "CLM-authority-triad",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#row_was_issued_under_authority",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "2.4.1.2.1",
+    "decimal_id": "2.4.1.3",
     "claim_id": "CLM-authority-triad",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/topology.rs#build_delegation_graph",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "2.4.1.2.1",
-    "claim_id": "CLM-authority-triad",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/key_grant.rs#admit_replicated_key_grant",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "2.4.1.2.1",
-    "claim_id": "CLM-licence-authority-object",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#emitter_resolves_to_authority",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "2.4.1.2.1",
-    "claim_id": "CLM-licence-authority-object",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#row_was_issued_under_authority",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "2.4.1.2.1",
-    "claim_id": "CLM-licence-authority-object",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/licensure.rs#status_set_for",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "2.4.1.2.1",
-    "claim_id": "CLM-licence-authority-object",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_licensure_delegator_is_authority",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
    },
@@ -15220,22 +14804,6 @@
     "claim_id": "CLM-licensure-status",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/licensure.rs#LicensureStatus",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.1.1",
-    "claim_id": "CLM-licensure-status",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/licensure.rs#fold_status_set",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.1.1",
-    "claim_id": "CLM-licensure-status",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/licensure.rs#status_set_for",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
    },
@@ -15256,22 +14824,6 @@
     "manifest_round": "backfill-1052"
    },
    {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-canonical-community-row",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/canonical_community.rs#check_trust_root_at_door",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-canonical-community-row",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/canonical_community.rs#StoredStanding",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
     "decimal_id": "3.3.1",
     "claim_id": "CLM-consent-scope-is-envelope-member",
     "repo": "CIRISPersist",
@@ -15288,22 +14840,6 @@
     "manifest_round": "backfill-1052"
    },
    {
-    "decimal_id": "3.3.1",
-    "claim_id": "CLM-consent-scope-is-envelope-member",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_capacity_consent_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.3.2",
-    "claim_id": "CLM-key-grant-rows",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/key_grant.rs#check_key_grant_row_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v55-989"
-   },
-   {
     "decimal_id": "3.3.2",
     "claim_id": "CLM-key-grant-rows",
     "repo": "CIRISPersist",
@@ -15312,23 +14848,7 @@
     "manifest_round": "v55-989"
    },
    {
-    "decimal_id": "3.3.2",
-    "claim_id": "CLM-key-grant-rows",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/key_grant.rs#project_key_grant_row",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v55-989"
-   },
-   {
-    "decimal_id": "5.3.3.2.5",
-    "claim_id": "CLM-one-chunk-seal",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/chunk_dag_cascade.rs#register_stream_epoch_dek",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v55-981"
-   },
-   {
-    "decimal_id": "5.3.3.2.5",
+    "decimal_id": "5.3.3.7",
     "claim_id": "CLM-one-chunk-seal",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/chunk_dag_cascade.rs#stream_epoch_verdict",
@@ -15336,7 +14856,7 @@
     "manifest_round": "v55-981"
    },
    {
-    "decimal_id": "5.3.3.2.5",
+    "decimal_id": "5.3.3.7",
     "claim_id": "CLM-one-chunk-seal",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/chunk_dag_cascade.rs#holds_this_dek",
@@ -15361,26 +14881,10 @@
     "manifest_round": "backfill-1052"
    },
    {
-    "decimal_id": "3.4.5.1",
-    "claim_id": "CLM-self-report-route",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_config_renewal_supersedes",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
     "decimal_id": "3.4.7.3",
     "claim_id": "CLM-actor-substrate",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/admission.rs#check_node_agency_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.4.7.3",
-    "claim_id": "CLM-actor-substrate",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/register.rs#check_node_identity_exclusive",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
    },
@@ -15425,54 +14929,6 @@
     "manifest_round": "backfill-1052"
    },
    {
-    "decimal_id": "4.4.3.4.3",
-    "claim_id": "CLM-issuance-scope",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_licensure_delegator_is_authority",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "4.4.3.4.3",
-    "claim_id": "CLM-issuance-scope",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/key_grant.rs#admit_replicated_key_grant",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "4.4.3.8",
-    "claim_id": "CLM-trust-root",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/trust_root.rs#check_trust_charter_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "4.4.3.8",
-    "claim_id": "CLM-trust-root",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/trust_root.rs#trust_root_valid",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "4.4.3.8",
-    "claim_id": "CLM-trust-root",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/trust_root.rs#ConferralPlane",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "4.4.3.8",
-    "claim_id": "CLM-trust-root",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/trust_root.rs#resolve_transit_eligibility",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
     "decimal_id": "4.5.5",
     "claim_id": "CLM-scope-attenuation",
     "repo": "CIRISPersist",
@@ -15492,23 +14948,7 @@
     "decimal_id": "3.2",
     "claim_id": "CLM-attach-freshness",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/canonical_community.rs#check_attach_freshness",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-attach-freshness",
-    "repo": "CIRISPersist",
     "path#symbol": "src/federation/envelope.rs#ATTACH_WINDOW_SECS",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-witnessed-lineage",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/lineage_witness.rs#admit_lineage_head_cosign",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
    },
@@ -15522,25 +14962,9 @@
    },
    {
     "decimal_id": "3.2",
-    "claim_id": "CLM-witnessed-lineage",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/canonical_community.rs#witnessed_head",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
     "claim_id": "CLM-liveness-margin",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/admission.rs#INFRA_RULE_LIVENESS_MARGIN_AT_FOUNDING",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-liveness-margin",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/canonical_community.rs#emit_liveness_transition",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
    },
@@ -15569,50 +14993,10 @@
     "manifest_round": "backfill-1052"
    },
    {
-    "decimal_id": "3.1.1",
-    "claim_id": "CLM-duty",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_duty_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.3.1",
-    "claim_id": "CLM-consent-community-trust",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/community_trust_consent.rs#check_community_trust_grant_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.3.1",
-    "claim_id": "CLM-consent-community-trust",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/community_trust_consent.rs#fold_community_trust",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.1.3.2",
-    "claim_id": "CLM-membership-consent",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/membership_acceptance.rs#check_growth_accepted",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
     "decimal_id": "3.1.3.2",
     "claim_id": "CLM-membership-consent",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/membership_acceptance.rs#check_founding_signers",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.1.3.2",
-    "claim_id": "CLM-membership-consent",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/membership_acceptance.rs#check_community_founding_signers",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "backfill-1052"
    },
@@ -15633,87 +15017,16 @@
     "manifest_round": "backfill-1052"
    },
    {
-    "decimal_id": "6.1.5.3",
-    "claim_id": "CLM-durability-every-tier",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/durability.rs#content_audience",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "6.1.5.3",
-    "claim_id": "CLM-audience-claimed-nodes",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/replication_audience.rs#audience_nodes",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "6.1.5.3",
-    "claim_id": "CLM-audience-claimed-nodes",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/replication_audience.rs#occurrence_may_hold_key",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-canonical-founders-accord",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/canonical_community.rs#founder_arm_at",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-canonical-founders-accord",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/membership_acceptance.rs#node_seated_without_acceptance",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-attach-unlabelled",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/trust_root.rs#direction_denied_ids",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-attach-unlabelled",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/trust_root.rs#names_no_trust_job",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "backfill-1052"
-   },
-   {
-    "decimal_id": "4.1.1",
-    "claim_id": "CLM-anti-pattern-delegation",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_delegation_cycle_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-repin-15-1052"
-   },
-   {
     "decimal_id": "4.1.1",
     "claim_id": "CLM-self-edge-not-cycle",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/admission.rs#check_delegation_cycle_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
+    "tsv_target": "n/a",
+    "tsv_excluded": "v62.0.0 (kernel pass 2): the cycle gate is deleted with its lock; the kernel's trust walk visits a cycle once (CC 4.4.3.34), so no self-edge or other edge is judged for closing one. The claim's trust-plane half stays on is_trust_plane_edge.",
     "manifest_round": "cc-repin-15-1052"
    },
    {
-    "decimal_id": "4.1.1",
-    "claim_id": "CLM-self-edge-not-cycle",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#is_trust_plane_edge",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-repin-15-1052"
-   },
-   {
-    "decimal_id": "4.4.3.2.8",
+    "decimal_id": "4.4.3.12",
     "claim_id": "CLM-affiliation-config-record",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/affiliation_config.rs#check_community_record",
@@ -15721,28 +15034,12 @@
     "manifest_round": "cc-repin-15-1052"
    },
    {
-    "decimal_id": "4.4.3.2.8",
+    "decimal_id": "4.4.3.12",
     "claim_id": "CLM-affiliation-config-record",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/affiliation_config.rs#declared_cohort",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-repin-15-1052"
-   },
-   {
-    "decimal_id": "2.4.1.1",
-    "claim_id": "CLM-purge-tombstone-not-withdraws",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/steward_purge.rs#purge_rows",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-8c8f536-1052"
-   },
-   {
-    "decimal_id": "2.4.1.1",
-    "claim_id": "CLM-purge-tombstone-not-withdraws",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/steward_purge.rs#verify_purge_authorisation",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-8c8f536-1052"
    },
    {
     "decimal_id": "2.4.1.1",
@@ -15802,38 +15099,6 @@
     "manifest_round": "cc-rc8-8c8f536-1052"
    },
    {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-purge-whole-or-not",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/steward_purge.rs#purge_rows",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-8c8f536-1052"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-purge-whole-or-not",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/steward_purge.rs#purge_finalize",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-8c8f536-1052"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-purge-whole-or-not",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/steward_purge.rs#refuse_if_tombstoned_attestation",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-8c8f536-1052"
-   },
-   {
-    "decimal_id": "3.1.3.3",
-    "claim_id": "CLM-custody-receipt",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/holding_claim.rs#emit_holding_claim",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc7-536b8cb-989"
-   },
-   {
     "decimal_id": "3.1.3.3",
     "claim_id": "CLM-custody-receipt",
     "repo": "CIRISPersist",
@@ -15850,93 +15115,12 @@
     "manifest_round": "cc-rc7-536b8cb-989"
    },
    {
-    "decimal_id": "3.1.3.3",
-    "claim_id": "CLM-custody-receipt",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/custody_ack.rs#signed_receipt_at",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60.1-a",
-    "witness": "I1407 (sqlite, postgres)"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-public-community",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/public_room.rs#check_public_room_conformance",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc7-536b8cb-1053"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-public-community",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/public_room.rs#check_community_listing_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc7-536b8cb-1053"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-public-community",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/public_room.rs#live_standing_proposal",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v61-s2-1063"
-   },
-   {
     "decimal_id": "3.1.9.4",
     "claim_id": "CLM-composer-convergent-rank",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/attestation_query.rs#lifecycle_predicate",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "v61-s2-1157"
-   },
-   {
-    "decimal_id": "4.4.3.2.8",
-    "claim_id": "CLM-affiliation-one-voice-countersign",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/affiliation_config.rs#check_one_voice_countersign",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v61-s2-1143"
-   },
-   {
-    "decimal_id": "4.5.13",
-    "claim_id": "CLM-one-voice-room",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_founder_only_above_family",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v61-s2-1123"
-   },
-   {
-    "decimal_id": "2.1",
-    "claim_id": "CLM-subject-within-audience",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_cohort_standing_resolved",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v61-s2-1161"
-   },
-   {
-    "decimal_id": "4.5.13",
-    "claim_id": "CLM-one-voice-room",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/consensus.rs#evaluate_open_self_admit",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v61-s2-1123"
-   },
-   {
-    "decimal_id": "4.5.13",
-    "claim_id": "CLM-vote-once-per-person",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/reverse_quorum.rs#voices",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v61-s2-1123"
-   },
-   {
-    "decimal_id": "4.5.13",
-    "claim_id": "CLM-vote-once-per-person",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/consensus.rs#eligible",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v61-s2-1123"
    },
    {
     "decimal_id": "4.5.13",
@@ -15994,51 +15178,6 @@
     "decimal_id": "4.5.3",
     "claim_id": "CLM-one-tombstone-row",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/takedown_tombstone.rs#takedown_tombstone",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v55-c-1007",
-    "witness": "I786, I787 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-one-tombstone-row",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/takedown_tombstone.rs#apply_replicated_takedown",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v55-c-1007",
-    "witness": "I788, I789 (memory, sqlite, postgres); I795 (sqlite, postgres)"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-one-tombstone-row",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/takedown_tombstone.rs#settles_at",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v55-c-1007",
-    "witness": "I793; I790 (sqlite, postgres)"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-one-tombstone-row",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/engine.rs#takedown_holder_action",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v55-c-1007",
-    "witness": "I790, I795 (sqlite, postgres)"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-one-tombstone-row",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/steward_purge.rs#purge_rows",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v55-c-1007",
-    "witness": "I664, I787 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-one-tombstone-row",
-    "repo": "CIRISPersist",
     "path#symbol": "src/federation/takedown_tombstone.rs#already_recorded",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "v60.1-a",
@@ -16060,7 +15199,7 @@
     "path#symbol": "src/federation/steward_purge.rs#resolve_selection",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "v55-c-1007",
-    "witness": "I654, I662, I820 (memory, sqlite, postgres)"
+    "witness": "I654 (memory, sqlite, postgres); I662 and I820 retired in v62.0.0 (CL-fix1): their fixture was a #598 off-signature asserted_at row that no v62 node can hold"
    },
    {
     "decimal_id": "2.4.1.1",
@@ -16069,43 +15208,7 @@
     "path#symbol": "src/federation/steward_purge.rs#withhold_orphaned_derivatives",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "v55-c-1007",
-    "witness": "I820 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "2.4.1.1",
-    "claim_id": "CLM-derived-rows-follow-reason",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/takedown_tombstone.rs#takedown_tombstone",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v55-c-1007",
-    "witness": "I792, I788 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "2.4.1.1",
-    "claim_id": "CLM-derived-rows-follow-reason",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/steward_purge.rs#purge_withheld",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v55-c-1007",
-    "witness": "I792 (memory, sqlite, postgres); I790 (sqlite, postgres)"
-   },
-   {
-    "decimal_id": "3.3.2",
-    "claim_id": "CLM-steward-purge-authorisation",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/steward_purge.rs#verify_purge_authorisation",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1059",
-    "witness": "I650, I833, I656 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "3.3.2",
-    "claim_id": "CLM-steward-purge-authorisation",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/canonical_community.rs#trust_root_cosigners_over",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1059",
-    "witness": "I650, I833, I656 (memory, sqlite, postgres)"
+    "witness": "NONE on v62.0.0: I820 retired (CL-fix1) with the #598 asserted_at seam its fixture used; a witness through ByActor or MockModelTraces is owed before this row is cited as tested"
    },
    {
     "decimal_id": "4.5.3",
@@ -16118,24 +15221,6 @@
    },
    {
     "decimal_id": "4.5.3",
-    "claim_id": "CLM-purge-atomic-commit",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/store/sqlite.rs#purge_put_execution",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1059",
-    "witness": "I695 (sqlite)"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-purge-atomic-commit",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/store/postgres.rs#purge_put_execution",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1059",
-    "witness": "I695 (postgres)"
-   },
-   {
-    "decimal_id": "4.5.3",
     "claim_id": "CLM-purge-dwell-node-clock",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/steward_purge.rs#purge_clock",
@@ -16145,93 +15230,12 @@
    },
    {
     "decimal_id": "4.5.3",
-    "claim_id": "CLM-purge-dwell-node-clock",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/steward_purge.rs#purge_finalize",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1059",
-    "witness": "I822, I655 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-purge-out-of-order-void",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/steward_purge.rs#tombstone_void_reason",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1059",
-    "witness": "I697, I828 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-purge-out-of-order-void",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/steward_purge.rs#refuse_if_tombstoned_attestation",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1059",
-    "witness": "I697, I828 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-purge-subject-unknown-retryable",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/steward_purge.rs#refuse_if_tombstoned_attestation",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1059",
-    "witness": "I832 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-purge-subject-unknown-retryable",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/steward_purge.rs#refuse_if_tombstoned_trace",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1059",
-    "witness": "I832 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-purge-blob-withheld",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/steward_purge.rs#purge_withheld",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1059",
-    "witness": "I824, I835 (sqlite, postgres)"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-purge-blob-withheld",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/at_rest_cascade.rs#refuse_if_withdrawn",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1059",
-    "witness": "I824, I835 (sqlite, postgres), I836 (from disk)"
-   },
-   {
-    "decimal_id": "4.5.3",
     "claim_id": "CLM-purge-projections-removed",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/steward_purge.rs#ATTESTATION_PROJECTIONS",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc8-1059",
     "witness": "I829b (migrated schema)"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-purge-projections-removed",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/store/sqlite.rs#purge_attestation_projections",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1059",
-    "witness": "I829 (sqlite), I829b"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-purge-projections-removed",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/store/postgres.rs#purge_attestation_projections",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1059",
-    "witness": "I829 (postgres)"
    },
    {
     "decimal_id": "3.1.9.4",
@@ -16246,15 +15250,6 @@
     "decimal_id": "3.1.9.4",
     "claim_id": "CLM-hard-case-on-base",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/attestation_apply.rs#apply_planned",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-cc170",
-    "witness": "I1165 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "3.1.9.4",
-    "claim_id": "CLM-hard-case-on-base",
-    "repo": "CIRISPersist",
     "path#symbol": "src/witness/compare.rs#equivocation_hard_case",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "v57-988",
@@ -16264,7 +15259,7 @@
     "decimal_id": "3.4.8",
     "claim_id": "CLM-detection-on-base",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/attestation_admit.rs#plan_detection_row",
+    "path#symbol": "src/derived/detection_row.rs#check_detection_body",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "v57-988",
     "witness": "I961 (memory, sqlite, postgres)"
@@ -16279,47 +15274,6 @@
     "witness": "I961 (memory, sqlite, postgres)"
    },
    {
-    "decimal_id": "2.4.2",
-    "claim_id": "CLM-silo-projection-rebuildable",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/silo_projection.rs#check_projection_rebuild",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v57-988",
-    "witness": "I960, I961 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "3.1.3",
-    "claim_id": "CLM-planes-as-rows",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/key_plane.rs#plan_key_record_row",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v58-991",
-    "tsv_comment_before": [
-     "",
-     "# v58.0.0 (CIRISPersist#991 plane 1) — the key plane as rows: key:record:v1,",
-     "# key:revocation:v1, identity:occurrence:v1; their tables are projections."
-    ],
-    "witness": "I975 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "3.1.3",
-    "claim_id": "CLM-planes-as-rows",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/register.rs#verify_proof_of_possession",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v58-991",
-    "witness": "I976 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "3.1.3",
-    "claim_id": "CLM-planes-as-rows",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/key_plane.rs#apply_key_plane_row",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v58-991",
-    "witness": "I976, I977 (memory, sqlite, postgres)"
-   },
-   {
     "decimal_id": "3.1.3",
     "claim_id": "CLM-planes-as-rows",
     "repo": "CIRISPersist",
@@ -16332,50 +15286,10 @@
     "decimal_id": "3.1.3",
     "claim_id": "CLM-planes-as-rows",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/key_plane.rs#plan_put_revocation",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v58-991",
-    "witness": "I978 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "3.1.3",
-    "claim_id": "CLM-planes-as-rows",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/register.rs#check_revocation_bound_lowers",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v58-991",
-    "witness": "I978 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "3.1.3",
-    "claim_id": "CLM-planes-as-rows",
-    "repo": "CIRISPersist",
     "path#symbol": "src/federation/key_plane.rs#occurrence_row",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "v58-991",
     "witness": "I979 (memory, sqlite, postgres)"
-   },
-   {
-    "decimal_id": "3.1.3",
-    "claim_id": "CLM-planes-as-rows",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/silo_projection.rs#check_projection_rebuild",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v58-991",
-    "witness": "I975, I978, I979, I980"
-   },
-   {
-    "decimal_id": "3.1.3",
-    "claim_id": "CLM-planes-as-rows",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/key_plane.rs#plan_key_record_write",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-934",
-    "tsv_comment_before": [
-     "# v60.0.0 (CIRISPersist#934 step 3) — every key-record write door decides in one",
-     "# plan; each backend's executor stores its verdict and the key:record:v1 row."
-    ],
-    "witness": "I1183, I1184, I1185, I1186, I1187, I1189, I1190 (memory, sqlite, postgres), I1191 (sqlite, postgres), I1188"
    },
    {
     "decimal_id": "3.1.3",
@@ -16391,60 +15305,6 @@
     "witness": "I1201 (memory, sqlite, postgres)"
    },
    {
-    "decimal_id": "3.1.3",
-    "claim_id": "CLM-planes-as-rows",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/group_plane.rs#plan_group_row",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v61-991",
-    "tsv_comment_before": [
-     "",
-     "# v61 (CIRISPersist#991 planes 2 and 3) — the group records and the roster planes",
-     "# as rows: group:roster:v1, membership:{widening,removal,resignation}:v1."
-    ],
-    "witness": "I1484, I1485 (sqlite, postgres)"
-   },
-   {
-    "decimal_id": "3.1.3",
-    "claim_id": "CLM-planes-as-rows",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/group_plane.rs#apply_group_plane_row",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v61-991",
-    "witness": "I1486 (sqlite, postgres)"
-   },
-   {
-    "decimal_id": "3.1.3",
-    "claim_id": "CLM-planes-as-rows",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/group_plane.rs#rehome_group_records",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v61-991",
-    "witness": "I1489 (sqlite, postgres)"
-   },
-   {
-    "decimal_id": "2.4",
-    "claim_id": "CLM-cosigned-rows",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/tier_ingest.rs#verify_roster_cosignatures",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v61-991",
-    "tsv_comment_before": [
-     "# v61 (CIRISPersist#991) — cosigned rows: the co-signatures ride as additional_scrubs,",
-     "# counted by the one predicate; a retraction is a cosigned withdraws."
-    ],
-    "witness": "I1484, I1485, I1486 (sqlite, postgres)"
-   },
-   {
-    "decimal_id": "2.4",
-    "claim_id": "CLM-cosigned-rows",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/group_plane.rs#check_cosigned_withdraws",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v61-991",
-    "witness": "I1487 (sqlite, postgres)"
-   },
-   {
     "decimal_id": "3.3.1",
     "claim_id": "CLM-nsproc-tier-consent",
     "repo": "CIRISPersist",
@@ -16458,7 +15318,7 @@
     "witness": "I1195 (memory, sqlite, postgres)"
    },
    {
-    "decimal_id": "2.6.1.3",
+    "decimal_id": "8.11.5",
     "claim_id": "CLM-canonical",
     "repo": "CIRISPersist",
     "path#symbol": "src/verify/canonical.rs#JcsCanonicalizer",
@@ -16539,14 +15399,6 @@
     "manifest_round": "cc-rc8-1091"
    },
    {
-    "decimal_id": "3.3.6",
-    "claim_id": "CLM-identity",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#verify_signed_identity_occurrence",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1091"
-   },
-   {
     "decimal_id": "3.3.6.1",
     "claim_id": "CLM-encryption_pubkeys",
     "repo": "CIRISPersist",
@@ -16563,69 +15415,12 @@
     "manifest_round": "cc-rc8-1091"
    },
    {
-    "decimal_id": "3.4.7.1",
-    "claim_id": "CLM-identity-set",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/types.rs#identity_type::set_contains",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1091"
-   },
-   {
-    "decimal_id": "3.5.1",
-    "claim_id": "CLM-concurrent-write",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/precedence.rs#precedence_winner",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1091"
-   },
-   {
-    "decimal_id": "4.4.3.2.1",
-    "claim_id": "CLM-community-three",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/community_dek.rs#encrypt_and_cascade_community",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1091"
-   },
-   {
-    "decimal_id": "4.4.3.4",
-    "claim_id": "CLM-family-policy",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/at_rest_cascade.rs#resolve_recipients",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1091"
-   },
-   {
-    "decimal_id": "4.4.3.4.1",
-    "claim_id": "CLM-cascade",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/at_rest_cascade.rs#encrypt_and_cascade",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1091"
-   },
-   {
     "decimal_id": "4.5.12.2",
     "claim_id": "CLM-envelope-multi",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/admission.rs#DimensionAdmissionPolicy::check_write_cohort_scope",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc8-1091"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-takedown",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/cirisnode/takedown_handler.rs#process_takedown_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1091"
-   },
-   {
-    "decimal_id": "5.3.2.3",
-    "claim_id": "CLM-merge",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_partner_record_revision",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s6",
-    "witness": "I1211 (sqlite, postgres): the monotonic_quorum intent of a licence is revision anti-rollback against the authority"
    },
    {
     "decimal_id": "5.3.2.4",
@@ -16636,7 +15431,7 @@
     "manifest_round": "cc-rc8-1091"
    },
    {
-    "decimal_id": "5.3.2.4.2",
+    "decimal_id": "5.3.2.6",
     "claim_id": "CLM-local",
     "repo": "CIRISPersist",
     "path#symbol": "src/engine.rs#Engine::enter_mesh",
@@ -16663,7 +15458,7 @@
     "post_cut_rename_from": "CIRISPersist/src/federation/stream_seal.rs#stream_nonce"
    },
    {
-    "decimal_id": "5.3.3.6",
+    "decimal_id": "5.3.3.11",
     "claim_id": "CLM-delivery",
     "repo": "CIRISPersist",
     "path#symbol": "src/store/sqlite.rs#put_delivery_receipt",
@@ -16671,7 +15466,7 @@
     "manifest_round": "cc-rc8-1091"
    },
    {
-    "decimal_id": "5.3.3.7",
+    "decimal_id": "5.3.3.12",
     "claim_id": "CLM-normative",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/stream_sth.rs#log_id_for_stream",
@@ -16695,14 +15490,6 @@
     "manifest_round": "cc-rc8-1091"
    },
    {
-    "decimal_id": "2.4.1.1",
-    "claim_id": "CLM-withdraws",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#resolve_withdraws_admission_rule_at",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1091"
-   },
-   {
     "decimal_id": "2.6.7",
     "claim_id": "CLM-time",
     "repo": "CIRISPersist",
@@ -16711,42 +15498,10 @@
     "manifest_round": "cc-rc8-1091"
    },
    {
-    "decimal_id": "3.4.1",
-    "claim_id": "CLM-accord-reservation",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_reserved_prefix_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1091"
-   },
-   {
-    "decimal_id": "3.4.2",
-    "claim_id": "CLM-community-location",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_reserved_prefix_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1091"
-   },
-   {
     "decimal_id": "3.4.3",
     "claim_id": "CLM-system",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/admission.rs#default_reserved_prefix_rules",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1091"
-   },
-   {
-    "decimal_id": "3.4.4",
-    "claim_id": "CLM-family-self",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_reserved_prefix_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1091"
-   },
-   {
-    "decimal_id": "3.4.5",
-    "claim_id": "CLM-capacity-score",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_reserved_prefix_admission",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc8-1091"
    },
@@ -16767,14 +15522,6 @@
     "manifest_round": "cc-rc8-1091"
    },
    {
-    "decimal_id": "4.4.3.5.4",
-    "claim_id": "CLM-multi-subject",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#resolve_withdraws_admission_rule_at",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1091"
-   },
-   {
     "decimal_id": "4.5.1.1",
     "claim_id": "CLM-axis",
     "repo": "CIRISPersist",
@@ -16783,7 +15530,7 @@
     "manifest_round": "cc-rc8-1091"
    },
    {
-    "decimal_id": "5.3.2.4.3",
+    "decimal_id": "5.3.2.7",
     "claim_id": "CLM-two",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/tier_ingest.rs#verify_federation_tier_ingest",
@@ -16791,18 +15538,10 @@
     "manifest_round": "cc-rc8-1091"
    },
    {
-    "decimal_id": "5.3.2.4.3.1",
+    "decimal_id": "5.3.2.8",
     "claim_id": "CLM-admission-pqc",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/tier_ingest.rs#verify_federation_tier_ingest",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1091"
-   },
-   {
-    "decimal_id": "3.3.6.2",
-    "claim_id": "CLM-transit-kex-binding",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/self_at_login.rs#transit_kex_pair_for",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc8-1091"
    },
@@ -16834,7 +15573,7 @@
     "decimal_id": "3.3.6.2",
     "claim_id": "CLM-transit-kex-binding",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#verify_signed_transport_destination",
+    "path#symbol": "src/federation/edition2/occurrence.rs#check_xwing_in_row",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc8-1091"
    },
@@ -16850,38 +15589,6 @@
     "decimal_id": "4.5.3",
     "claim_id": "CLM-erasure-subject-route",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/subject_erasure.rs#plan_store_erasure",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1094"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-erasure-subject-route",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/subject_erasure.rs#erasing_withdraws",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1094"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-erasure-subject-route",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/subject_erasure.rs#apply_replicated_erasure",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1094"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-erasure-subject-route",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#resolve_withdraws_admission_rule_at",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1094"
-   },
-   {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-erasure-subject-route",
-    "repo": "CIRISPersist",
     "path#symbol": "src/federation/hard_case.rs#trace_erasure_event",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc8-1094"
@@ -16890,23 +15597,7 @@
     "decimal_id": "4.5.5",
     "claim_id": "CLM-reconsideration-subject-standing",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_reconsideration_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1094"
-   },
-   {
-    "decimal_id": "4.5.5",
-    "claim_id": "CLM-reconsideration-subject-standing",
-    "repo": "CIRISPersist",
     "path#symbol": "src/federation/admission.rs#reconsideration_target_subjects",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc8-1094"
-   },
-   {
-    "decimal_id": "4.5.5",
-    "claim_id": "CLM-reconsideration-subject-standing",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/takedown_tombstone.rs#takedown_authority",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc8-1094"
    },
@@ -16943,42 +15634,10 @@
     "manifest_round": "cc-rc8-vendor"
    },
    {
-    "decimal_id": "3.3.6.3",
-    "claim_id": "CLM-self-roster-authority",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/self_roster.rs#acts_as_steward_at",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc9-1099"
-   },
-   {
-    "decimal_id": "3.3.6.3",
-    "claim_id": "CLM-self-roster-authority",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/consent_by_humans.rs#grant_is_authored_for",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc9-1099"
-   },
-   {
-    "decimal_id": "3.3.6.3",
-    "claim_id": "CLM-self-roster-authority",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_single_node_owner_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc9-1099"
-   },
-   {
-    "decimal_id": "3.3.6.3",
+    "decimal_id": "3.3.6.4",
     "claim_id": "CLM-self-roster-two-paths",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/two_path.rs#decide",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc9-1099"
-   },
-   {
-    "decimal_id": "3.3.6.3",
-    "claim_id": "CLM-self-roster-two-paths",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/self_roster.rs#gate",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc9-1099"
    },
@@ -16989,30 +15648,6 @@
     "path#symbol": "src/fountain/aggregation.rs#check_distinct_sources",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc9-1102"
-   },
-   {
-    "decimal_id": "2.6.8",
-    "claim_id": "CLM-key-id-fingerprint-verified",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/register.rs#check_key_id_fingerprint",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc9-1103"
-   },
-   {
-    "decimal_id": "3.3.1",
-    "claim_id": "CLM-consent-community-trust-owner-authored",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/community_trust_consent.rs#check_community_trust_grant_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc9-1096"
-   },
-   {
-    "decimal_id": "3.3.1",
-    "claim_id": "CLM-consent-community-trust-owner-authored",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/community_trust_consent.rs#fold_community_trust",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc9-1096"
    },
    {
     "decimal_id": "3.1.5",
@@ -17034,7 +15669,7 @@
     "decimal_id": "5.3.4",
     "claim_id": "CLM-bundle-seeds-transit-pairs",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/genesis/bundle.rs#check_serve_transport_destinations",
+    "path#symbol": "src/federation/edition2/transport_rebind.rs#seat_transit_key",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc9-1106"
    },
@@ -17042,15 +15677,7 @@
     "decimal_id": "5.3.4",
     "claim_id": "CLM-bundle-seeds-transit-pairs",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/genesis/mod.rs#seed_serve_transport_destinations",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc9-1106"
-   },
-   {
-    "decimal_id": "5.3.4",
-    "claim_id": "CLM-bundle-seeds-transit-pairs",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/transport_rebind.rs#check_serve_rotation",
+    "path#symbol": "src/federation/edition2/transport_rebind.rs#put_rebind_voice",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc9-1106"
    },
@@ -17058,7 +15685,7 @@
     "decimal_id": "3.1.5",
     "claim_id": "CLM-canonical-rebind",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/transport_rebind.rs#check_rebind_admission",
+    "path#symbol": "src/federation/edition2/transport_rebind.rs#put_rebind_voice",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc9-1106"
    },
@@ -17066,18 +15693,9 @@
     "decimal_id": "3.1.5",
     "claim_id": "CLM-canonical-rebind",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/transport_rebind.rs#check_serve_rotation",
+    "path#symbol": "src/federation/edition2/transport_rebind.rs#seat_transit_key",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc9-1106"
-   },
-   {
-    "decimal_id": "3.1.1",
-    "claim_id": "CLM-takedown-notice-row",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/takedown_tombstone.rs#check_takedown_notice_row_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s1",
-    "witness": "I1170 (memory, sqlite, postgres; sqlite and postgres engines), I1107"
    },
    {
     "decimal_id": "3.1.1",
@@ -17105,15 +15723,6 @@
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "v60-s1",
     "witness": "I1166 (memory, sqlite, postgres), I1169 (sqlite, postgres)"
-   },
-   {
-    "decimal_id": "2.4.2",
-    "claim_id": "CLM-silo-projection-rebuildable",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/goal_projection.rs#fold_goal",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s2",
-    "witness": "I1177 (unit), I1178 (memory, sqlite, postgres), I1180 (sqlite and postgres engines)"
    },
    {
     "decimal_id": "4.5.13",
@@ -17147,20 +15756,7 @@
     "witness": "two_path the_corridor_refuses_each_pole_by_its_token (PolicyCorridor.lean's examples), I1305"
    },
    {
-    "decimal_id": "2.6.1.7",
-    "claim_id": "CLM-signed-object",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/tier_ingest.rs#check_content_hash",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-1114",
-    "tsv_comment_before": [
-     "# v60.0.0 (CIRISPersist#1114; CC 2.6.1.7, rc10 99bf187) — three signed-object refusals",
-     "# carry their own federation_malformed_row reasons."
-    ],
-    "witness": "I1309 (memory, sqlite, postgres): content_hash_mismatch"
-   },
-   {
-    "decimal_id": "2.6.1.7",
+    "decimal_id": "8.11.9",
     "claim_id": "CLM-signed-object",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/admission.rs#check_row_mirror_members_closed",
@@ -17169,7 +15765,7 @@
     "witness": "I1310 (memory, sqlite, postgres): envelope_row_member_unknown"
    },
    {
-    "decimal_id": "2.6.1.7",
+    "decimal_id": "8.11.9",
     "claim_id": "CLM-signed-object",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/admission.rs#check_envelope_member_shapes",
@@ -17186,97 +15782,13 @@
     "manifest_round": "v61-s0"
    },
    {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-steward-binding-by-custody",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#is_steward_bound",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v61-s0"
-   },
-   {
-    "decimal_id": "2.6.1.7",
+    "decimal_id": "8.11.9",
     "claim_id": "CLM-signed-object",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/mod.rs#validate_subject_key_ids",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "v60-1114",
     "witness": "I1311 (memory, sqlite, postgres), I84: subject_key_id_malformed"
-   },
-   {
-    "decimal_id": "3.3.9",
-    "claim_id": "CLM-authority-id-is-org-id",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#licence_authority_set",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s6",
-    "tsv_comment_before": [
-     "# v60.0.0 S6 (CIRISPersist#1036 items 1-5, #1049, #1062, #1048; CC rc9) — an organisation",
-     "# is an affiliation; organization / org_membership / partner_record retire onto its rows (V205)."
-    ],
-    "witness": "I1214, I1215 (sqlite, postgres): the authority named by community_key_id resolves its keys under its consensus_protocol"
-   },
-   {
-    "decimal_id": "2.4.1.2.1",
-    "claim_id": "CLM-licence-authority-quorum",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_licensure_delegator_is_authority",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s6",
-    "witness": "I1214, I1215 (sqlite, postgres): a licence under a quorum protocol is a cosigned row; a lone member's appointment roots nothing"
-   },
-   {
-    "decimal_id": "2.4.1.2.1",
-    "claim_id": "CLM-licence-authority-quorum",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#community_quorum_cosigned_at",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s6",
-    "witness": "I1215 (sqlite, postgres): the license chain roots at an edge the quorum cosigned"
-   },
-   {
-    "decimal_id": "2.4.1.2.1",
-    "claim_id": "CLM-licence-judged-at-issuance",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#licence_roots_at",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s6",
-    "witness": "I1215 (sqlite, postgres), backdated_licence_is_bounded_by_w_1049 (sqlite, postgres): judged at the signed asserted_at; a withdrawal stops future issuance only"
-   },
-   {
-    "decimal_id": "2.4.1.2.1",
-    "claim_id": "CLM-licence-audience",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_licence_audience",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s6",
-    "witness": "I1216, I1217 (sqlite, postgres): no public default; re-emission to named readers"
-   },
-   {
-    "decimal_id": "2.4.1.1",
-    "claim_id": "CLM-licence-contest",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#resolve_withdraws_admission_rule_at",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s6",
-    "witness": "I1218 (sqlite, postgres): a subject's withdraws against licensure:* / revocation:* is refused"
-   },
-   {
-    "decimal_id": "2.4.1.1",
-    "claim_id": "CLM-licence-contest",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_reconsideration_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s6",
-    "witness": "I1218 (sqlite, postgres): the contest is reconsideration:{grounds}, ruled by the authority's set"
-   },
-   {
-    "decimal_id": "3.2",
-    "claim_id": "CLM-org-on-the-bond",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_owner_binding_affiliation_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s6",
-    "witness": "I1219 (sqlite, postgres): an owner-binding naming an affiliation is cosigned under its protocol"
    },
    {
     "decimal_id": "3.2",
@@ -17288,43 +15800,7 @@
     "witness": "I1219 (sqlite, postgres)"
    },
    {
-    "decimal_id": "4.4.3.2.8",
-    "claim_id": "CLM-delegation-term",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_delegation_term_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s6",
-    "witness": "I1230, I1234 (unit), I1231, I1232 (sqlite, postgres), I1233 (sqlite engine): delegation_term_required"
-   },
-   {
-    "decimal_id": "2.6.7",
-    "claim_id": "CLM-admission-freshness-window",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/key_grant.rs#check_key_grant_row_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s6",
-    "witness": "I1221 (sqlite, postgres): asserted_at_stale on the key_grant sealer chain"
-   },
-   {
-    "decimal_id": "2.6.7",
-    "claim_id": "CLM-admission-freshness-window",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_consent_for_key_admission",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s6",
-    "witness": "I1220 (sqlite, postgres): asserted_at_stale on the consent grant chain"
-   },
-   {
-    "decimal_id": "2.6.7",
-    "claim_id": "CLM-admission-freshness-window",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#check_licensure_delegator_is_authority",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s6",
-    "witness": "backdated_licence_is_bounded_by_w_1049 (sqlite, postgres): asserted_at_stale on the licence chain"
-   },
-   {
-    "decimal_id": "2.6.1.1.1",
+    "decimal_id": "8.11.3",
     "claim_id": "CLM-canonicalization-array",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/operational.rs#check_partner_record_sets",
@@ -17342,16 +15818,7 @@
     "witness": "I1365 (sqlite, postgres): identity_amendment:v1 admits only citing an admitted, approved deferral response about the same agent by a seated WA; identity_amendment_unauthorized otherwise (CIRISPersist#1120)"
    },
    {
-    "decimal_id": "4.5.3",
-    "claim_id": "CLM-takedown-reversal",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/takedown_tombstone.rs#takedown_reversal",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60.1-b",
-    "witness": "I1366, I1367, I1369 (sqlite, postgres): an admitted reconsideration with outcome reversed, signed under the review duty, lifts the takedown at read and at the write floor; withdrawn or expired, it lifts nothing (CIRISPersist#1113)"
-   },
-   {
-    "decimal_id": "4.4.3.4.3",
+    "decimal_id": "4.4.3.19",
     "claim_id": "CLM-scope-infra-relay",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/types.rs#delegation_scope::INFRA",
@@ -17360,21 +15827,7 @@
     "witness": "infra_relay_is_appended_and_pinned_by_position (unit): infra:relay is ALL[24] and INFRA[12], appended; I1361 (sqlite, postgres) (CIRISPersist#1119)"
    },
    {
-    "decimal_id": "5.3",
-    "claim_id": "CLM-serve-seat-announced",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/admission.rs#serve_seat_owner_announced",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v61-s3",
-    "tsv_comment_before": [
-     "",
-     "# v61 slice S3 — a serve seat needs an announced owner (CIRISPersist#1101), and a",
-     "# signed instant is `.sssZ` and nothing else verifies (CC 2.6.2, strict)."
-    ],
-    "witness": "I1101 (sqlite, postgres): a node whose owner binding is self-scope only is refused serve_seat_owner_unannounced at the widening; a later announcement seats it and a withdrawn one does not (CIRISPersist#1101)"
-   },
-   {
-    "decimal_id": "2.6.2",
+    "decimal_id": "8.11.10",
     "claim_id": "CLM-canonicalization",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/admission.rs#signed_instant_form_violation",
@@ -17383,21 +15836,43 @@
     "witness": "I-IFP-2 (unit): the predicate reads every rfc3339-ms member of CC 2.6.1.7; I1494 (sqlite, postgres): CC's refuse_timestamp_form vector is refused envelope_member_invalid; I-IFP-1 (sqlite, postgres): the open-time pass settles a v60 node"
    },
    {
-    "decimal_id": "5.3.2.4.3.1",
+    "decimal_id": "5.3.2.8",
     "claim_id": "CLM-admission-pqc",
     "repo": "CIRISPersist",
-    "path#symbol": "src/verify/hybrid.rs#require_strict_policy",
+    "path#symbol": "src/federation/edition2/composite_verify.rs#verify_composite_via_directory",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "v61.1-1233",
     "tsv_comment_before": [
      "",
-     "# v61.1.0 (CIRISPersist#1233) — the verifier's hybrid-required check is always-on: the",
-     "# caller verify doors accept only strict, and the audit plane's gate is its hybrid-signed head."
+     "# v62.0.0 (F0-cp7) — composite only: one composite under a live edition-2 key; no",
+     "# standalone component verify (the bound-hybrid family is deleted); the audit gate is its composite head."
     ],
-    "witness": "I1568 (unit, trace; sqlite, postgres): the public Rust verify_hybrid, verify_trace_hybrid and verify_hybrid_via_directory refuse every policy but Strict with VerifyError::PolicyViolation (verify_policy_violation) before decode, canonicalization or lookup; I1560, I1561 (sqlite, postgres): Engine.verify_hybrid / verify_hybrid_via_directory / verify_signed_* refuse every policy but strict with verify_policy_violation before decode, lookup or crypto; I1562 (capsule): VerifyHybridViaDirectory refuses every HybridPolicy but Strict; I1563 (wheel). Every caller-facing path asks require_strict_policy; only the two pinned classical-only planes call the crate-private twin verify_hybrid_with_policy"
+    "witness": "I2877–I2881, I2885, I2893 (sqlite, postgres): v62.0.0 (F0-cp7) — the bound-hybrid verify family (verify_hybrid, verify_hybrid_via_directory, verify_hybrid_with_policy, require_strict_policy; verify_trace_hybrid since cp5b) is deleted; ONE composite under a LIVE edition-2 key verifies (verify_composite_via_directory), a lone half is refused verify_component_signature, a separate Ed25519 + ML-DSA-65 pair over the same bytes is refused (earlier_form_object at the row door, verify_composite_invalid at calibration), and scripts/earlier_form_doors.py LONE_VERIFY keeps any standalone component verify out of production code; the audit plane's gate is its composite-signed head (I1564–I1566)"
    },
    {
-    "decimal_id": "5.3.2.4.3.1",
+    "decimal_id": "5.3.2.8",
+    "claim_id": "CLM-admission-pqc",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/audit/verify.rs#verify_entry_signature",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-f0-cp8",
+    "tsv_comment_before": [
+     "",
+     "# v62.0.0 (F0-cp8) — an audit entry carries ONE composite under its signer's identity-ref."
+    ],
+    "witness": "I2894 (preimage layout), I2895–I2898 (sqlite, postgres): v62.0.0 (F0-cp8) — an audit entry's signature is ONE ML-DSA-65-Ed25519 composite over its binary, domain-separated preimage (the ciris.audit_entry.v1 signing domain, edition2::signing_domain::domain_preimage, over u32le-framed tenant_id and actor_id ‖ i64le sequence_number ‖ prev_hash ‖ entry_hash; CC 6.1.3), verified under the live edition-2 key:record of the identity-ref actor_id names (verify_composite_via_directory) at record_entry / try_claim_event (now) and verify_chain (the stored recorded_at); the earlier lone Ed25519 entry, a lone Ed25519 under an identity-ref, and the composite's own Ed25519 half are refused verify_component_signature at both doors; another key's composite or a composite over the earlier JSON bytes is verify_composite_invalid; an unheld signer verify_unknown_key; a non-identity-ref actor verify_not_identity_ref; the Merkle leaf keeps stripping the signature; the CC 1.13.4 own-form exemption (edition2::substrate) and scripts/earlier_form_doors.py's `substrate` verdict are deleted"
+   },
+   {
+    "decimal_id": "5.3.2.8",
+    "claim_id": "CLM-admission-pqc",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/edition2/signing_domain.rs#verify_domain_composite_via_directory",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-f0-cp8",
+    "witness": "I2899 (registry pin; sqlite, postgres): v62.0.0 (F0-cp8; CC 2.6.1.7) — a host artefact is signed with ONE composite over domain_preimage(domain, message) (b\"ciris.signing_domain/v1\\0\" ‖ u32le-framed tag ‖ message) in a CLOSED registry of signing domains (SigningDomain, appended and pinned by position; an unregistered tag is signing_domain_unknown); a composite made in one domain verifies in no other and not as a raw signature over the message, a lone Ed25519 half is verify_component_signature; the accord manifest (v2) verifies only for a holder of the genesis bundle in force (accord_manifest_signer_not_holder otherwise); F0-cp10: an emergency shutdown (ciris.emergency_shutdown.v1) by a person's own composite verifies by identity-ref through the directory (I2061), its authority read by signer_standing (root / wise_authority / owner / none, I2062), the retired ciris.wa.emergency_shutdown.v1 position is refused signing_domain_retired (I2060); the host lone-half signers sign / local_sign / local_pqc_sign are removed for Engine.sign_composite(domain, message)"
+   },
+   {
+    "decimal_id": "5.3.2.8",
     "claim_id": "CLM-admission-pqc",
     "repo": "CIRISPersist",
     "path#symbol": "src/audit/merkle_store.rs#require_hybrid_sth",
@@ -17409,20 +15884,7 @@
     "decimal_id": "3.3.4",
     "claim_id": "CLM-cosign-collection-held",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/mod.rs#roster_event_verdict",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc18-1252",
-    "tsv_comment_before": [
-     "# v61.3.0 (CIRISPersist#1252, CC 3.3.4) — the cosign hold: held on the sole shortfall,",
-     "# collected as cosign:signature rows served to members only, landed through its own door",
-     "# under the quorum key; a cosigned withdraws resolves on every node; a sent signature is not recalled."
-    ]
-   },
-   {
-    "decimal_id": "3.3.4",
-    "claim_id": "CLM-cosign-collection-held",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/cosign.rs#hold",
+    "path#symbol": "src/federation/cosign.rs#hold_if_short",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc18-1252"
    },
@@ -17431,30 +15893,6 @@
     "claim_id": "CLM-cosign-collection-held",
     "repo": "CIRISPersist",
     "path#symbol": "src/federation/cosign.rs#quorum_key_of",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc18-1252"
-   },
-   {
-    "decimal_id": "3.3.4",
-    "claim_id": "CLM-cosign-collection-held",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/cosign.rs#signature_row",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc18-1252"
-   },
-   {
-    "decimal_id": "3.3.4",
-    "claim_id": "CLM-cosign-collection-held",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/cosign.rs#admit_row",
-    "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc18-1252"
-   },
-   {
-    "decimal_id": "3.3.4",
-    "claim_id": "CLM-cosign-collection-held",
-    "repo": "CIRISPersist",
-    "path#symbol": "src/federation/cosign.rs#execute_for",
     "tsv_target": "evidence/cc_impl.tsv",
     "manifest_round": "cc-rc18-1252"
    },
@@ -17483,20 +15921,153 @@
     "manifest_round": "cc-rc18-1252"
    },
    {
-    "decimal_id": "3.3.4",
-    "claim_id": "CLM-cosign-collection-held",
+    "decimal_id": "2.6.1",
+    "claim_id": "CLM-signed-object-cose-planned",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/wire_index.rs#attestation_wire_hash",
+    "path#symbol": "src/federation/edition2/ingest.rs#put_statement",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc18-1252"
+    "manifest_round": "v62-c4-rc20",
+    "tsv_comment_before": [
+     "",
+     "# v62.0.0 (CC rc20): the edition-2 doors (CC 2.6.1), the halt row (CC 4.2.1.1),",
+     "# genesis bundle/2 and canonical standing (CC 5.3.4), key liveness (CC 3.1.3)."
+    ]
    },
    {
-    "decimal_id": "3.3.4",
-    "claim_id": "CLM-cosign-collection-held",
+    "decimal_id": "2.6.1",
+    "claim_id": "CLM-signed-object-cose-planned",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/group_plane.rs#apply_group_plane_row",
+    "path#symbol": "src/federation/edition2/ingest.rs#apply_replicated_statement",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc18-1252"
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "2.6.1",
+    "claim_id": "CLM-signed-object-cose-planned",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/edition2/door.rs#admit_row",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "2.6.1",
+    "claim_id": "CLM-signed-object-cose-planned",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/edition2/door.rs#require_statement_form",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "2.6.1",
+    "claim_id": "CLM-signed-object-cose-planned",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/edition2/door.rs#refuse_edition_one",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "2.6.1",
+    "claim_id": "CLM-signed-object-cose-planned",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/edition2/door.rs#refuse_earlier_form",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "2.6.1",
+    "claim_id": "CLM-signed-object-cose-planned",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/edition2/door.rs#require_key_of_iss",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "2.6.1",
+    "claim_id": "CLM-signed-object-cose-planned",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/edition2/payloads.rs#check",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "2.6.1",
+    "claim_id": "CLM-signed-object-cose-planned",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/edition2/ingest.rs#check_composer_target",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "2.6.1",
+    "claim_id": "CLM-signed-object-cose-planned",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/store/edition_upgrade.rs#delete_earlier_store",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "4.2.1.1",
+    "claim_id": "CLM-halt-one-row",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/edition2/halt.rs#refusal_error",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "4.2.1.1",
+    "claim_id": "CLM-halt-one-row",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/edition2/halt.rs#roster_in_force",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "5.3.4",
+    "claim_id": "CLM-multi-steward",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/edition2/genesis.rs#read_lineage",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "5.3.4",
+    "claim_id": "CLM-multi-steward",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/edition2/genesis.rs#put_genesis_bundle",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "5.3.4",
+    "claim_id": "CLM-multi-steward",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/edition2/genesis.rs#bundles_in_force",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "5.3.4",
+    "claim_id": "CLM-multi-steward",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/edition2/genesis.rs#GenesisInForce::is_canonical",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "5.3.4",
+    "claim_id": "CLM-bundle-seeds-transit-pairs",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/edition2/genesis.rs#GenesisInForce::seat",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
+   },
+   {
+    "decimal_id": "3.4.7.1",
+    "claim_id": "CLM-identity-set",
+    "repo": "CIRISPersist",
+    "path#symbol": "src/federation/types.rs#identity_type::set_contains",
+    "tsv_target": "evidence/cc_impl.tsv",
+    "manifest_round": "v62-c4-rc20"
    }
   ],
   "CIRISServer": [
@@ -42800,7 +41371,7 @@
      {
       "field": "attested_key_id (node_key_id at the CIRISServer wire layer)",
       "owner_component": "persist",
-      "processor": "src/federation/admission.rs#check_single_node_owner_admission (CIRISPersist v21.4.0)",
+      "processor": "src/federation/admission.rs#owner_of (CIRISPersist v62.0.0: the kernel owner seat; the single-owner gate is deleted)",
       "enforcement_point": "admission"
      },
      {

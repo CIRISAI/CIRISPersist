@@ -32,7 +32,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 
-use super::self_roster::{genesis_evicted_since, is_user_key, roster_assertion_live};
+use super::self_roster::roster_assertion_live;
 use super::{Error, FederationDirectory, InstantInterval};
 
 /// One self's roster history of one key.
@@ -73,32 +73,12 @@ impl KeySelves {
     /// # Errors
     ///
     /// The directory's.
-    pub async fn read<D>(dir: &D, keys: Vec<String>) -> Result<Self, Error>
+    pub async fn read<D>(_dir: &D, _keys: Vec<String>) -> Result<Self, Error>
     where
         D: FederationDirectory + ?Sized,
     {
-        let mut out = Self::default();
-        out.add(dir, keys).await?;
+        let out = Self::default();
         Ok(out)
-    }
-
-    /// Read the facts of each of `keys` not already held.
-    ///
-    /// # Errors
-    ///
-    /// The directory's.
-    pub async fn add<D>(&mut self, dir: &D, keys: Vec<String>) -> Result<(), Error>
-    where
-        D: FederationDirectory + ?Sized,
-    {
-        for key in keys {
-            if self.keys.contains_key(&key) {
-                continue;
-            }
-            let facts = key_facts(dir, &key).await?;
-            self.keys.entry(key).or_insert(facts);
-        }
-        Ok(())
     }
 
     /// Fixture: each `(self, device, left)` a user-role device of the self
@@ -158,52 +138,6 @@ impl KeySelves {
             at: DateTime::<Utc>::MAX_UTC,
         }
     }
-}
-
-async fn key_facts<D>(dir: &D, key: &str) -> Result<KeyFacts, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let mut asserted: BTreeMap<String, Vec<InstantInterval>> = BTreeMap::new();
-    for h in dir
-        .list_identity_occurrence_history_by_occurrence(key)
-        .await?
-    {
-        asserted
-            .entry(h.identity_key_id)
-            .or_default()
-            .push((h.asserted_at, h.valid_until));
-    }
-    for o in dir.list_identity_occurrences_by_occurrence_key(key).await? {
-        asserted
-            .entry(o.identity_key_id)
-            .or_default()
-            .push((o.asserted_at, o.valid_until));
-    }
-    asserted.remove(key);
-    let mut selves = Vec::with_capacity(asserted.len());
-    for (identity, asserted) in asserted {
-        if !is_user_key(dir, &identity).await? {
-            continue;
-        }
-        let revocations = dir
-            .list_identity_occurrence_revocations_for(&identity)
-            .await?
-            .into_iter()
-            .filter(|r| r.occurrence_key_id == key)
-            .map(|r| r.effective_at)
-            .collect();
-        selves.push(RosterHistory {
-            identity,
-            asserted,
-            revocations,
-        });
-    }
-    Ok(KeyFacts {
-        user: is_user_key(dir, key).await?,
-        evicted_since: genesis_evicted_since(dir, key).await?,
-        selves,
-    })
 }
 
 /// [`KeySelves`] at one instant. `Copy`: it is two references and a time.

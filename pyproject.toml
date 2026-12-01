@@ -77,8 +77,23 @@ classifiers = [
 # the tag job's signer relies on.
 # v61.0.0 (CIRISVerify v22.0.0 re-pin) — verify MAJOR 20→22. Floor moves to
 # v22.0.0 (`<23`) in lockstep with the seven Rust pins.
+# v62.0.0 (CIRISVerify v23.1.3 re-pin) — verify MAJOR 22→23. Floor moves to
+# v23.1.3 (`<24`) in lockstep with the Rust pins: the minor that ships
+# `PqcSigner::sign_with_context` and the earlier-form verifiers persist calls
+# (23.1.2 carried the same code mis-versioned and was never published).
+# v62.0.0 (CIRISVerify v23.3.1 re-pin, R1) — floor moves to v23.3.1 (`<24`) in
+# lockstep with the seven Rust pins: v62 needs 23.3.1's behaviour (what it
+# brings is listed in FSD/v62_wip/parallel/R1.md and the Cargo.toml comment).
+# v62.0.0 (CIRISVerify v23.3.2 re-pin, R1-v2332) — floor moves to v23.3.2
+# (`<24`) in lockstep with the Rust pins: the body-decimal ceg-value, the
+# own-voice key record and the possession voice's iss.
+# v62.0.0 (CIRISVerify 23.4.0 re-pin, VB-repin; 4l-regen) — floor moves to
+# v23.4.0 (`<24`) in lockstep with the eight Rust pins (release/23.4.0
+# 7943a2af): dial hints, the composite delivery receipt, bundle-voice CWT sub.
+# v62.0.0 (CIRISVerify v23.9.0 re-pin, Eric 11-30) — floor moves to v23.9.0
+# (`<24`) in lockstep with the Rust pins.
 dependencies = [
-    "ciris-verify>=22.0.0,<23",
+    "ciris-verify>=23.9.0,<24",
 ]
 dynamic = ["version"]
 

@@ -99,11 +99,6 @@ impl PlannedConsentRole {
 /// Storage only — every refusal and every membership decision is the plan's.
 #[async_trait::async_trait]
 pub(crate) trait ConsentStore: Send + Sync {
-    /// Overwrite `federation_keys.consent_role` for the planned key, moving
-    /// its serve position (the role is in the served bytes, #707), then
-    /// re-index the stored row (#640). `false` when the key has no row.
-    async fn store_planned_consent_role(&self, planned: PlannedConsentRole) -> Result<bool, Error>;
-
     /// Write the trust columns of `row.key`'s `federation_keys` row (or the
     /// memory backend's trust map). `false` when the key has no row.
     async fn store_planned_trust_grant(&self, row: TrustRow) -> Result<bool, Error>;
@@ -160,24 +155,6 @@ pub(crate) fn plan_set_consent_role(
             .and_then(types::consent_role::wire_from_stored)
             .map(str::to_owned),
     })
-}
-
-/// The `set_consent_role` door every backend runs: the plan, the executor,
-/// and the no-row refusal.
-pub(crate) async fn set_consent_role_planned<D>(
-    dir: &D,
-    key_id: &str,
-    consent_role: Option<&str>,
-) -> Result<(), Error>
-where
-    D: ConsentStore + ?Sized,
-{
-    let planned = plan_set_consent_role(key_id, consent_role)?;
-    if dir.store_planned_consent_role(planned).await? {
-        Ok(())
-    } else {
-        Err(no_key_row("set_consent_role", key_id))
-    }
 }
 
 fn no_key_row(door: &str, key_id: &str) -> Error {
@@ -246,52 +223,6 @@ pub(crate) async fn plan_grant_trust(
         trusted_at: received_at,
         expires_at: grant.expires_at,
     })
-}
-
-/// The `grant_trust` door every backend runs: one clock read, the plan, the
-/// executor, and the no-row refusal (a trust row rides an existing key row:
-/// there is nothing to preserve when the key was never put).
-pub(crate) async fn grant_trust_planned<D>(dir: &D, signed: SignedTrustGrant) -> Result<(), Error>
-where
-    D: ConsentStore + FederationDirectory,
-{
-    let row = plan_grant_trust(dir, signed, Utc::now()).await?;
-    let key = row.key.clone();
-    if dir.store_planned_trust_grant(row).await? {
-        Ok(())
-    } else {
-        Err(Error::InvalidArgument(format!(
-            "federation_keys row {key} does not exist — call put_public_key first"
-        )))
-    }
-}
-
-/// v61 (CIRISPersist#934, S4a) — the door: every backend's `revoke_trust`.
-/// The #721 signature proof first, then ownership against the STORED granter
-/// (only the granter withdraws its own grant), then the expiry stamped with
-/// the door's one clock read (`NOW()` on postgres before v61).
-pub(crate) async fn revoke_trust_planned<D>(
-    dir: &D,
-    revocation: types::SignedTrustRevocation,
-) -> Result<(), Error>
-where
-    D: ConsentStore + FederationDirectory,
-{
-    if revocation.key.is_empty() {
-        return Err(Error::InvalidArgument("key must be non-empty".into()));
-    }
-    super::admission::check_trust_revocation_authority(dir, &revocation).await?;
-    if let Some(granter) = dir.trust_granter(&revocation.key).await? {
-        if granter != revocation.revoked_by {
-            return Err(Error::InvalidArgument(format!(
-                "trust on {} was granted by {granter:?}; {:?} may not revoke it — only the \
-                 granter withdraws its own grant (CIRISPersist#721)",
-                revocation.key, revocation.revoked_by
-            )));
-        }
-    }
-    dir.store_trust_revocation(&revocation.key, Utc::now())
-        .await
 }
 
 // ── reads ──────────────────────────────────────────────────────────────

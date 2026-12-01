@@ -555,93 +555,6 @@ where
     C: Canonicalizer + ?Sized,
     S: Scrubber + ?Sized,
 {
-    /// v54.1.0 (CIRISPersist#1040, #1046) — step 2b of
-    /// [`receive_and_persist_with`](Self::receive_and_persist_with): refuse a
-    /// tombstoned trace on every node, and a trace whose signed `run_kind` is
-    /// `mock` (CC 3.1.5, CIRISConstitution#166) on a node holding the
-    /// `canonical` role (its OWN verified role, re-derived from its own
-    /// directory; a node with no identity set is not the canonical).
-    /// `run_kind` is the trace's SIGNED member (verified in step 2 when it is
-    /// present).
-    async fn refuse_named_traces(&self, env: &BatchEnvelope) -> Result<(), IngestError> {
-        let refused =
-            |kind: &'static str, detail: String| IngestError::TraceRefused { kind, detail };
-        let mut canonical: Option<bool> = None;
-        for event in &env.events {
-            let BatchEvent::CompleteTrace { trace, .. } = event;
-            match self
-                .backend
-                .purge_tombstoned(
-                    crate::federation::steward_purge::PurgePlane::Trace.as_str(),
-                    &trace.trace_id,
-                )
-                .await
-            {
-                Ok(Some(notice_id)) => {
-                    // INTERIM (Codex round 4 on PR #1057) — a trace a PROVEN
-                    // person signed is not purgeable until the notice is a row:
-                    // a receiver applied this tombstone without the trace, so
-                    // the rule is asked here, with the trace in hand. The
-                    // tombstone is void for it.
-                    let signer = self
-                        .backend
-                        .as_dyn_directory()
-                        .lookup_public_key(&trace.signature_key_id)
-                        .await
-                        .map_err(|e| IngestError::Store(StoreError::Backend(e.to_string())))?;
-                    // A signer key not held YET cannot be judged: the existing
-                    // RETRYABLE unknown-signer refusal (`verify_unknown_key`),
-                    // never the terminal tombstone, so the trace is re-offered
-                    // once the key lands (Codex round 4 follow-up).
-                    let Some(signer) = signer else {
-                        return Err(IngestError::Verify(VerifyError::UnknownKey(
-                            trace.signature_key_id.clone(),
-                        )));
-                    };
-                    let person = crate::federation::steward_purge::identity_type_is_person(
-                        &signer.identity_type,
-                    );
-                    if !person {
-                        return Err(refused(
-                            crate::federation::steward_purge::token::TOMBSTONED,
-                            format!("trace_id={} notice_id={notice_id}", trace.trace_id),
-                        ));
-                    }
-                }
-                Ok(None) | Err(crate::federation::Error::Unsupported { .. }) => {}
-                Err(e) => return Err(IngestError::Store(StoreError::Backend(e.to_string()))),
-            }
-            // v56.0.0 (#1089) — the signed run_kind from either place it is
-            // signed (top level, or `deployment_profile.run_kind` at v2.8.0).
-            if trace.signed_run_kind() != Some(crate::federation::steward_purge::RUN_KIND_MOCK) {
-                continue;
-            }
-            let is_canonical = match canonical {
-                Some(c) => c,
-                None => {
-                    let c = match self.backend.node_key_id() {
-                        Some(node) => crate::federation::is_canonical_effective(
-                            self.backend.as_dyn_directory(),
-                            &node,
-                        )
-                        .await
-                        .map_err(|e| IngestError::Store(StoreError::Backend(e.to_string())))?,
-                        None => false,
-                    };
-                    canonical = Some(c);
-                    c
-                }
-            };
-            if is_canonical {
-                return Err(refused(
-                    crate::federation::steward_purge::TRACE_RUN_KIND_MOCK,
-                    format!("trace_id={} run_kind=mock", trace.trace_id),
-                ));
-            }
-        }
-        Ok(())
-    }
-
     /// Run the FSD §3.3 pipeline over a raw HTTP body.
     ///
     /// Step ordering is load-bearing — schema first (fail fast on
@@ -696,20 +609,40 @@ where
         bytes: &[u8],
         verify_mode: VerifyMode,
     ) -> Result<BatchSummary, IngestError> {
-        // v0.1.18 — wire-body sha256 for the SignatureMismatch
-        // breadcrumb, computed once per call so the lens-side
-        // body_sha256_prefix in their POST-receipt log joins
-        // persist's verify-failure log on the same hex prefix.
-        // Cheap (microseconds for a typical batch); only used in
-        // the diagnostic warn, not the hot verify path.
-        let body_sha256 = hex::encode(sha2::Sha256::digest(bytes));
-
         // 1. Schema parse — typed envelope. Schema-version gate fires
         //    here.
         // v33.0.0 (#705) — no longer `mut`: the scrub works on a copy now, so
         // nothing mutates the envelope that becomes the stored record. The
         // compiler noticing this is the change being real.
-        let env = BatchEnvelope::from_json(bytes)?;
+        // v62.0.0 (wave P7) — a statement-carrying event's `trace_blob` (the
+        // trace's exact bytes, base64) is decoded and parsed into its `trace`;
+        // `carried[i]` keeps the statement and the bytes as received.
+        //    A SEALED row-form event (a `self` / `family` trace, its blob an
+        //    at-rest envelope) carries no readable trace: it is taken out of
+        //    the typed batch, its row half checked here, and admitted with the
+        //    others in step 2 (its projection waits for this node's DEK).
+        let ExpandedBatch {
+            rewritten,
+            carried,
+            sealed,
+            sealed_only,
+        } = expand_trace_blobs(bytes)?.unwrap_or_default();
+        for (statement, blob) in &sealed {
+            check_trace_row_shape(statement, blob)?;
+        }
+        if sealed_only {
+            let mut signatures_verified = 0usize;
+            for (statement, blob) in &sealed {
+                admit_trace_statement(self.backend, None, statement, blob).await?;
+                signatures_verified += 1;
+            }
+            return Ok(BatchSummary {
+                envelopes_processed: sealed.len(),
+                signatures_verified,
+                ..BatchSummary::default()
+            });
+        }
+        let env = BatchEnvelope::from_json(rewritten.as_deref().unwrap_or(bytes))?;
 
         // 2. Verify each CompleteTrace signature. Mission constraint
         //    (MISSION.md §3 anti-pattern #2): verify before any
@@ -722,25 +655,67 @@ where
         //    stays 0 because *persist* verified nothing; the
         //    persisted rows are flagged accordingly (see step 6).
         let mut signatures_verified = 0usize;
-        match verify_mode {
-            VerifyMode::Full => {
-                for event in &env.events {
-                    match event {
-                        BatchEvent::CompleteTrace { trace, .. } => {
-                            verify_trace_for_admission(
-                                self.backend,
-                                trace,
-                                &body_sha256,
-                                self.canonicalizer,
-                            )
-                            .await?;
-                            signatures_verified += 1;
-                        }
+        // v62.0.0 (wave P7; CC 3.1.5; the rulings "a replicating trace is a
+        // forward-form row" and "the manifest form is the only form") — a
+        // trace carrying its `trace:complete:v1` statement arrives as the
+        // statement plus the trace BLOB's exact bytes (`trace_blob`), already
+        // expanded into the typed envelope above. It is admitted by the
+        // edition-2 statement door in EITHER mode (the door verifies whoever
+        // relayed it) and counts as a verified signature. A trace without one
+        // is the earlier form: verified (VerifyMode::Full) behind the
+        // earlier-form switch, or, under `TrustPreVerified`, kept LOCAL and
+        // never served (`refuse_unsigned_trace_crossing`).
+        //
+        // Every pure check (each statement's content binding, each
+        // earlier-form verify) runs over the whole batch BEFORE the first
+        // statement is offered to the door, which writes the row: a batch with
+        // a malformed event writes nothing. A door refusal of a later
+        // statement leaves the earlier rows admitted (each is a valid row on
+        // its own; a replay finds them held).
+        for (i, event) in env.events.iter().enumerate() {
+            let BatchEvent::CompleteTrace { trace, .. } = event;
+            match carried.get(i).and_then(Option::as_ref) {
+                Some((statement, blob)) => {
+                    check_trace_statement_binding(statement, trace, blob)?;
+                    // v62.0.0 (P7-fix8) — a trace that cannot DECOMPOSE (an
+                    // `attempt_index` past `MAX_ATTEMPT_INDEX`, AV-17; a
+                    // missing field) is refused here, under its schema token,
+                    // with the batch's other pure checks: before any blob is
+                    // stored or row written. The row's own write would refuse
+                    // it at the projection (`trace_projection_of`), but only
+                    // after the blob plane had kept its bytes.
+                    crate::store::decompose(trace).map_err(|e| match e {
+                        crate::store::Error::Schema(s) => IngestError::Schema(s),
+                        other => IngestError::Store(other),
+                    })?;
+                }
+                None => {
+                    // v62.0.0 (F0-cp5b) — a statement-less trace is the
+                    // earlier form: refused by name under `Full`. Under
+                    // `TrustPreVerified` it is kept LOCAL and never served
+                    // (`refuse_unsigned_trace_crossing`; I3482).
+                    if verify_mode == VerifyMode::Full {
+                        refuse_earlier_form_trace()?;
+                        signatures_verified += 1;
                     }
                 }
             }
-            VerifyMode::TrustPreVerified => {}
         }
+        for (statement, blob) in &sealed {
+            admit_trace_statement(self.backend, None, statement, blob).await?;
+            signatures_verified += 1;
+        }
+        let mut statement_signers: Vec<Option<String>> = vec![None; env.events.len()];
+        for (i, event) in env.events.iter().enumerate() {
+            let BatchEvent::CompleteTrace { trace, .. } = event;
+            if let Some((statement, blob)) = carried.get(i).and_then(Option::as_ref) {
+                let (iss, _held) =
+                    admit_trace_statement(self.backend, Some(trace), statement, blob).await?;
+                statement_signers[i] = Some(iss);
+                signatures_verified += 1;
+            }
+        }
+        let env = with_statement_signers(env, &statement_signers);
 
         // 2b. v54.1.0 — refusals on a NAMED ground, before any write.
         //     (CIRISPersist#1046) a trace a steward purge tombstoned is never
@@ -832,6 +807,13 @@ where
         for (i, event) in env.events.iter().enumerate() {
             match event {
                 BatchEvent::CompleteTrace { trace, .. } => {
+                    // v62.0.0 (wave P7) — a trace that arrived as its row: its
+                    // `trace_events` were projected in the row's own write
+                    // (`project_trace_row_from_held_blob`), never twice.
+                    if matches!(statement_signers.get(i), Some(Some(_))) {
+                        env_idx += trace.components.len();
+                        continue;
+                    }
                     // v0.4.6 (CIRISPersist#22) — typed Schema/Store
                     // split. `decompose` returns `store::Error`, which
                     // can be `Schema(SchemaError)` for missing/wrong
@@ -969,6 +951,27 @@ where
                                         reason = crate::scope::ScopeRefusalReason::MembershipUnresolved;
                                     }
                                 }
+                                // v62.0.0 (wave GC2; lead ruling on row 35, CC 2.7.3) —
+                                // "not a member" reads the roster (OTHER rows), so the
+                                // batch door no longer refuses on it. The trace's
+                                // edition-2 row (`trace:complete:v1`, through
+                                // `put_statement`) is its concluded form, and the fold
+                                // decides it there. Only the unresolved roster (a
+                                // retryable wait for a roster not held) stays here.
+                                if !matches!(
+                                    reason,
+                                    crate::scope::ScopeRefusalReason::MembershipUnresolved
+                                ) {
+                                    tracing::debug!(
+                                        write_path = "trace_ingest",
+                                        scope = %scope,
+                                        reason = %reason.kind(),
+                                        target = ?row.cohort_target_id,
+                                        "ciris-persist: write-scope membership is the fold's (row 35)"
+                                    );
+                                    env_idx += 1;
+                                    continue;
+                                }
                                 // §9.3 — Layer-1 write-side refusal counter.
                                 tracing::warn!(
                                     metric = "persist_refused_write_scope_total",
@@ -1009,8 +1012,13 @@ where
                             })
                         }
                     };
-                    trace_attestation_inputs
-                        .push(self.build_trace_attestation_input(scrubbed_trace)?);
+                    // v62.0.0 (wave P7) — a trace that arrived with its
+                    // `trace:complete:v1` row has that row as its home
+                    // (admitted in step 2); nothing is minted for it.
+                    if !matches!(statement_signers.get(i), Some(Some(_))) {
+                        trace_attestation_inputs
+                            .push(self.build_trace_attestation_input(scrubbed_trace)?);
+                    }
                     events_to_insert.extend(d.events);
                     llm_calls_to_insert.extend(d.llm_calls);
                 }
@@ -1155,6 +1163,79 @@ where
         })
     }
 
+    /// v54.1.0 (CIRISPersist#1040, #1046) — step 2b of
+    /// [`receive_and_persist_with`](Self::receive_and_persist_with): refuse a
+    /// tombstoned trace on every node, and a trace whose signed `run_kind` is
+    /// `mock` (CC 3.1.5, CIRISConstitution#166) on a node holding the
+    /// `canonical` role (its OWN verified role, re-derived from its own
+    /// directory; a node with no identity set is not the canonical).
+    /// `run_kind` is the trace's SIGNED member (verified in step 2 when it is
+    /// present).
+    async fn refuse_named_traces(&self, env: &BatchEnvelope) -> Result<(), IngestError> {
+        let refused =
+            |kind: &'static str, detail: String| IngestError::TraceRefused { kind, detail };
+        let mut canonical: Option<bool> = None;
+        for event in &env.events {
+            let BatchEvent::CompleteTrace { trace, .. } = event;
+            // v62.0.0 (wave GC2; CC rc21 ruling 8, CC 4.5.3) — a tombstone is a
+            // deletion duty while it STANDS: one an admitted reversal lifted
+            // declines nothing, and the re-offered trace is taken again
+            // (`takedown_tombstone::standing_tombstone`).
+            // v62: the purge plane (`takedown_tombstone`) is not on this tree: a
+            // node with no purge plane holds no standing tombstone (that function's
+            // own word for it), so nothing is declined here.
+            match Ok::<Option<String>, crate::federation::Error>(None) {
+                // v62.0.0 (P7-fix6; CC ruling (a): a trace is authored by its
+                // agent, CC 3.1.5 / signer_kind.tsv / key_roles R4) — the
+                // INTERIM person exemption (Codex round 4 on PR #1057: "a trace
+                // a PROVEN person signed is not purgeable") is DELETED (ruling
+                // 4): no person trace exists, the trace door refuses a non-agent
+                // signer (`trace_signer_not_agent`), and the exemption read the
+                // earlier-form `signature_key_id` only. A standing tombstone
+                // declines the trace.
+                Ok(Some(notice_id)) => {
+                    return Err(refused(
+                        crate::federation::steward_purge::token::TOMBSTONED,
+                        format!("trace_id={} notice_id={notice_id}", trace.trace_id),
+                    ));
+                }
+                Ok(None) => {}
+                Err(e) => return Err(IngestError::Store(StoreError::Backend(e.to_string()))),
+            }
+            // v56.0.0 (#1089) — the signed run_kind from either place it is
+            // signed (top level, or `deployment_profile.run_kind` at v2.8.0).
+            // v62.0.0 (P7-fix9; CIRISAgent#1370) — or ANY component's signed
+            // `data.run_kind`: one signed `mock` anywhere is a mock run (fail
+            // closed; a disagreement between places is not its own refusal).
+            if !trace.signs_mock_run() {
+                continue;
+            }
+            let is_canonical = match canonical {
+                Some(c) => c,
+                None => {
+                    let c = match self.backend.node_key_id() {
+                        Some(node) => crate::federation::is_canonical_effective(
+                            self.backend.as_dyn_directory(),
+                            &node,
+                        )
+                        .await
+                        .map_err(|e| IngestError::Store(StoreError::Backend(e.to_string())))?,
+                        None => false,
+                    };
+                    canonical = Some(c);
+                    c
+                }
+            };
+            if is_canonical {
+                return Err(refused(
+                    crate::federation::steward_purge::TRACE_RUN_KIND_MOCK,
+                    format!("trace_id={} run_kind=mock", trace.trace_id),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Compute pre-scrub `original_content_hash` for every component
     /// across every CompleteTrace in the batch. Order is flat:
     /// envelopes[i] corresponds to the i-th component in document
@@ -1275,7 +1356,8 @@ where
             // the inline form; a manifest without it is the legacy shape.
             // v56.0.0 (#1089) — copied from wherever the trace signs it:
             // the top level, or `deployment_profile.run_kind` (v2.8.0).
-            if let Some(kind) = trace.signed_run_kind() {
+            // v62.0.0 (P7-fix9) — the EFFECTIVE kind (mock-dominant).
+            if let Some(kind) = trace.effective_run_kind() {
                 manifest["run_kind"] = serde_json::json!(kind);
             }
             envelope = serde_json::json!({
@@ -1316,8 +1398,9 @@ where
         use sha2::{Digest as _, Sha256};
         // v61 (CC 2.6.2) — the signed instant is at the millisecond, so
         // the envelope's `scrub_timestamp` is the instant the bytes name.
-        let now =
-            crate::federation::admission::truncate_to_substrate_resolution(chrono::Utc::now());
+        let now = crate::federation::admission::truncate_to_substrate_resolution(
+            crate::host::clock::now(),
+        );
         let key_id = self.signer_key_id.to_owned();
         let mut envelopes = Vec::with_capacity(pre_hashes.len());
         let mut idx = 0usize;
@@ -1396,12 +1479,11 @@ where
             // self-referential (#454), so without the second axis a
             // node-signed ingest exercised NO memberships. One spelling,
             // shared with the community write gate and AV-84.
-            let identity =
-                crate::federation::admission::admission_identity_for_writer(self.backend, signer)
-                    .await
-                    .map_err(|e| {
-                        IngestError::Store(StoreError::Backend(format!("writer principal: {e}")))
-                    })?;
+            let identity = crate::federation::admission::writer_principal(self.backend, signer)
+                .await
+                .map_err(|e| {
+                    IngestError::Store(StoreError::Backend(format!("writer principal: {e}")))
+                })?;
             let families = self
                 .backend
                 .admission_family_key_ids(&identity)
@@ -1425,1950 +1507,1083 @@ where
     }
 }
 
-/// v61.1.0 (CIRISPersist#1239, CC 5.3.2.4.3.1) — **the canonicalizer a
-/// trace's signature is checked under, resolved from the trace's own SIGNED
-/// schema epoch.**
-///
-/// One expression:
-/// [`canonicalizer_for`](crate::verify::canonical::canonicalizer_for) over
-/// [`canon_version_for_trace_schema`](crate::verify::ed25519::canon_version_for_trace_schema)
-/// (major ≥ 3 ⇒ RFC 8785 JCS, else Python-compat). Signed-bytes-bound, not
-/// caller-selectable (#176): `trace_schema_version` is inside the signed
-/// bytes, so a forged epoch changes the canonical and fails the signature.
-///
-/// Until v61.1.0 this lived in `src/ffi/pyo3.rs` as a "seam" spelling the
-/// same expression ingest used, for `Engine.verify_trace`. It moved here
-/// because the dry-run no longer chooses a canonicalizer at all: it calls
-/// [`verify_trace_for_admission`], which calls this.
-///
-/// # GIL
-///
-/// Returns a `&'static dyn Canonicalizer`; `Canonicalizer` is `Send + Sync`,
-/// and neither arm touches CPython (`PythonJsonDumpsCanonicalizer` names the
-/// OUTPUT FORMAT it emulates; `JcsCanonicalizer` delegates to
-/// `ciris_verify_core::jcs`), so `Engine.verify_trace` runs it with the GIL
-/// released (CIRISPersist#580).
-pub(crate) fn trace_canonicalizer(schema_version: &str) -> &'static dyn Canonicalizer {
-    crate::verify::canonical::canonicalizer_for(
-        crate::verify::ed25519::canon_version_for_trace_schema(schema_version),
-    )
-}
+/// v62.0.0 — the plane name a trace refusal carries (the `plane` of the
+/// shared earlier-form refusals, [`crate::federation::edition2::door::refuse_earlier_form`]
+/// and [`crate::federation::edition2::projection::refuse_edition2_signer`]).
+pub const TRACE_PLANE: &str = "trace";
 
-/// v61.1.0 (CIRISPersist#1239, CC 5.3.2.4.3.1) — **step 2 of
-/// [`IngestPipeline::receive_and_persist_with`]: the verify a
-/// [`VerifyMode::Full`] trace must pass before anything is written.** It is
-/// also the whole of `Engine.verify_trace`, the dry-run, so the two give one
-/// verdict for one trace because they run one function.
+/// v62.0.0 (wave P7; CC 2.6.1, 3.1.5; the rulings "a replicating trace is a
+/// forward-form row", "the manifest form is the only form", option A for
+/// sealed traces) — **admit a trace's `trace:complete:v1` row and keep its
+/// blob.**
 ///
-/// In order: resolve the Ed25519 key by `signature_key_id` through
-/// [`Backend::lookup_public_key`] (a miss is `verify_unknown_key`); choose the
-/// canonicalizer by [`trace_canonicalizer`]; resolve the ML-DSA-65 key from
-/// the federation directory by `pqc_key_id` when the trace carries a PQC
-/// signature (#789; a missing or unresolvable one is `verify_unknown_key`);
-/// verify both halves through
-/// [`verify_trace_hybrid`](crate::verify::ed25519::verify_trace_hybrid) under
-/// [`HybridPolicy::Strict`](crate::verify::HybridPolicy::Strict). A trace with
-/// no PQC half is refused `verify_hybrid_required` (the #225 hard cut); any
-/// other hybrid failure is `verify_hybrid_failed`.
+/// 1. The row half of the binding ([`check_trace_row_shape`], pure); for a
+///    plaintext blob also the trace half ([`check_trace_row_members`]
+///    against `trace`).
+/// 2. The blob's bytes, exactly as received, go to the blob plane under
+///    their SHA-256 ([`Backend::store_trace_blob`]; a sealed envelope is
+///    stored verbatim at the sealed floor) BEFORE the row, so the row's own
+///    write can project from them.
+/// 3. **The edition-2 statement door** (`put_statement`, tier `federation`):
+///    Verify's reader (the key-of-issuer check), the key plane's liveness at
+///    the row's own `asserted_at`, every attestation gate, and the trace
+///    projection ([`project_trace_row_from_held_blob`]: the row's
+///    `trace_events` in its own write; a sealed blob this node cannot open
+///    holds the row `trace_dek_not_held`).
 ///
-/// Until v61.1.0 the dry-run called `verify_trace_via_directory`, which
-/// checked the Ed25519 half only, so it accepted a classical-only trace this
-/// function refuses. CC 5.3.2.4.3.1 has no classical-only accommodation on a
-/// federation-tier object.
+/// Returns `(iss, held)`: `held` when the door kept the row concluding
+/// nothing (G0's `Pending`).
 ///
-/// `body_sha256` and `diag_canonicalizer` feed only the refusal breadcrumbs
-/// (`tracing::warn!`); neither changes the verdict. Reads only: nothing is
-/// written, so a dry-run caller stores nothing.
-pub(crate) async fn verify_trace_for_admission<B, D>(
+/// # Errors
+/// [`TRACE_STATEMENT_INVALID`], [`TRACE_STATEMENT_CONTENT_MISMATCH`],
+/// [`TRACE_BLOB_SEAL_MISMATCH`], the door's refusals ([`trace_refusal`]); a
+/// blob-plane failure as [`IngestError::Store`].
+pub(crate) async fn admit_trace_statement<B>(
     backend: &B,
-    trace: &CompleteTrace,
-    body_sha256: &str,
-    diag_canonicalizer: &D,
-) -> Result<(), IngestError>
+    trace: Option<&CompleteTrace>,
+    statement: &[u8],
+    blob: &[u8],
+) -> Result<(String, bool), IngestError>
 where
     B: Backend + crate::federation::FederationDirectory + ?Sized,
-    D: Canonicalizer + ?Sized,
 {
-    let key_id = &trace.signature_key_id;
-    // v18.0.0 (#473) — fully-qualified: the pipeline's B is now bound by
-    // BOTH `Backend` and `FederationDirectory`, which each expose a
-    // `lookup_public_key`. The verify path wants the store-trait one
-    // (unchanged pre-18.0 semantics).
-    let lookup = Backend::lookup_public_key(backend, key_id)
+    use crate::federation::edition2::ingest::{put_statement, StatementOutcome, INGEST_TIER};
+    use ciris_verify_core::cde::Value;
+    let (iss, payload) = check_trace_row_shape(statement, blob)?;
+    if let Some(t) = trace {
+        check_trace_row_members(&payload, t)?;
+    }
+    // v62.0.0 (P7-fix6) — the signer kind, BEFORE the blob is stored: a row
+    // the door will refuse `trace_signer_not_agent` leaves no blob behind.
+    // Read from the signer's live `key:record` at the row's own instant; a
+    // signer not live there is the door's to name (retryable), so it passes
+    // here.
+    // v62: the key-liveness read this used is deleted; the signer's own
+    // verified key record is read through `ask::admit::identity_types_of`
+    // (none held, or records that disagree: the door's to name).
+    if let Some(types) = crate::ask::admit::identity_types_of(backend, &iss)
+        .await
+        .map_err(trace_refusal)?
+    {
+        check_trace_signer_kind(Some(TRACE_COMPLETE_DIMENSION), &iss, &types.join(","))
+            .map_err(trace_refusal)?;
+    }
+    let text = |member: &str| payload.get_text(member).and_then(Value::as_text);
+    let cohort_scope = text("cohort_scope").unwrap_or("federation").to_owned();
+    // The group the blob row names: the family, the room, or for a `self`
+    // trace its owner, the agent's identity (`iss`).
+    let group = text("family_id")
+        .or_else(|| text("community_id"))
+        .map(str::to_owned)
+        .or_else(|| (cohort_scope == "self").then(|| iss.clone()));
+    let digest: [u8; 32] = Sha256::digest(blob).into();
+    backend
+        .store_trace_blob(
+            &digest,
+            blob.to_vec(),
+            &cohort_scope,
+            group.as_deref(),
+            &iss,
+        )
         .await
         .map_err(IngestError::Store)?;
-
-    let key = match lookup {
-        Some(k) => k,
-        None => {
-            // v0.1.17 — verify-unknown-key breadcrumb
-            // (CIRISPersist#6). When the backend reports
-            // `Ok(None)` for a key the agent claims to have
-            // signed under, surface lookup-time observables.
-            let sample = backend.sample_public_keys(5).await.ok();
-            tracing::warn!(
-                envelope_signer_id = %key_id,
-                looked_up_id_bytes_hex = %hex::encode(key_id.as_bytes()),
-                looked_up_id_byte_len = key_id.len(),
-                wire_body_sha256 = %body_sha256,
-                accord_public_keys_size = ?sample.as_ref().map(|s| s.size),
-                accord_public_keys_sample = ?sample.as_ref().map(|s| &s.sample),
-                "ciris-persist: verify_unknown_key — lookup miss"
-            );
-            return Err(IngestError::Verify(VerifyError::UnknownKey(key_id.clone())));
-        }
-    };
-
-    // v0.1.18 — verify_signature_mismatch breadcrumb. Mirrors
-    // the v0.1.17 unknown-key breadcrumb on the canonicalization-
-    // failure branch. Both 9-field spec AND 2-field legacy were
-    // tried in `verify_trace` and neither verified. Surfaces:
-    //
-    // - wire_body_sha256: joins lens-side body_sha256_prefix
-    // - canonical_9field_sha256 / canonical_2field_sha256: hex
-    //   sha256 of each canonical-bytes shape persist computed
-    // - canonical_*_bytes_len: length, easy eyeball
-    // - signature_b64_prefix: first 16 chars of the agent's
-    //   signature for cross-correlation against capture logs
-    //
-    // The diagnostic computation is best-effort. If
-    // canonicalization itself fails (which is essentially
-    // impossible — same code path verify_trace just exercised
-    // and bubbled SignatureMismatch from), we still emit the
-    // warn with `None` for the canonical fields and return
-    // the typed SignatureMismatch error.
-    // v4.6 (#176) — select the canonicalizer by the trace's SIGNED
-    // schema epoch (Python-compat 1.x/2.x, JCS 3.x+), not the
-    // struct's injected default. Signed-bytes-bound, not
-    // caller-selectable. (The caller's `diag_canonicalizer` remains
-    // the best-effort diagnostic canonicalizer below; in production
-    // it equals the gate's V1 result for current 1.x/2.x traffic.)
-    let canon = trace_canonicalizer(trace.trace_schema_version.as_str());
-    // v7.2.0 (CIRISPersist#225) — the trace-tier hybrid HARD CUT.
-    // In ingest this runs only for VerifyMode::Full (the
-    // TrustPreVerified / `2.7.legacy` carve-out skips step 2 entirely
-    // upstream in `receive_and_persist_with`); `Engine.verify_trace`
-    // always runs it (#1239). We verify BOTH halves
-    // via `verify_trace_hybrid` under `HybridPolicy::Strict`: a
-    // classical-only trace (`signature_ml_dsa_65 == None`) is
-    // REJECTED AT ADMISSION — no `require_hybrid: false` posture
-    // (CEG 1.0-RC7 §10.1.5.1.1 + CIRISVerify#75; HNDL forge-later on
-    // the durable, replicated, kept-for-posterity corpus).
-    //
-    // The Ed25519 pubkey came from `accord_public_keys`
-    // (`lookup_public_key` above); that directory is Ed25519-only, so
-    // the producer's ML-DSA-65 pubkey rides the trace envelope
-    // (`trace.pubkey_ml_dsa_65`) and is bound into the hybrid verify.
-    //
-    // Ordering invariant (MISSION §4, AV-9): this is step 2,
-    // verify-before-mutation; it MUST NOT be reordered behind dedup
-    // (dedup-first would be a suppression/probe oracle). The
-    // throughput lever is the per-batch verify loop, NOT dedup-first.
-    let ed25519_pubkey_b64 = BASE64.encode(key.to_bytes());
-    // CIRISPersist#789 — the PQC pubkey comes from the DIRECTORY, by
-    // `pqc_key_id`. It is not read off the payload, and there is no
-    // fallback to the payload's copy.
-    //
-    // THE ASYMMETRY THIS CLOSES. The Ed25519 half above is resolved
-    // through `lookup_public_key` — a key this node already vouches for.
-    // The PQC half was taken from the trace itself, so one leg proved "a
-    // key the directory vouches for signed this" and the other proved only
-    // "the keypair named in this payload signed this payload", which any
-    // submitter can satisfy by generating one. A hybrid verify is only as
-    // strong as its weakest identity binding, so the PQC leg was carrying
-    // post-quantum durability and no present identity assurance at all.
-    //
-    // FAIL-CLOSED, with no warn-then-enforce step. A missing `pqc_key_id`,
-    // an unresolvable one, or a directory row without a PQC pubkey is a
-    // REFUSAL. A fallback would leave the gate bypassable by omitting a
-    // field — the caller would choose which key verifies them, which is
-    // the property being removed. The usual argument for a soft landing
-    // (an unregistered producer goes dark on deploy) does not apply here:
-    // the fleet is 100% PQC, so there is no unregistered-producer
-    // population to migrate, and a warn period would only preserve the
-    // bypass for whoever wanted it.
-    //
-    // ORDERING PRESERVED. This is a READ placed before the verify it
-    // feeds, so step 2 remains verify-before-mutation; nothing is
-    // reordered behind dedup and no suppression/probe oracle is created.
-    // ONLY for a trace that actually carries a PQC half.
-    //
-    // A classical-only trace must still be refused by the #225 hard cut
-    // with `HybridRequired` — that refusal is a documented contract with
-    // its own tests and its own operator meaning ("this producer sent
-    // classical-only; it must not"). Resolving the key first made a
-    // classical-only trace fail as `UnknownKey` instead, which is a true
-    // statement about a missing key and the WRONG answer to the question
-    // the operator is actually asking. A refusal's identity is part of its
-    // contract, so the hard cut keeps its own error and this lookup runs
-    // only where a PQC signature exists to verify.
-    let pqc_pubkey_b64 = if trace.signature_ml_dsa_65.is_some() {
-        let Some(pqc_key_id) = trace.pqc_key_id.as_deref() else {
-            return Err(IngestError::Verify(VerifyError::UnknownKey(
-                "trace carries a PQC signature but no pqc_key_id — the \
-                 pubkey is resolved from the directory and is never taken \
-                 from the payload (#789)"
-                    .to_owned(),
-            )));
-        };
-        let pqc_record =
-            crate::federation::FederationDirectory::lookup_public_key(backend, pqc_key_id)
-                .await
-                .map_err(|e| {
-                    IngestError::Verify(VerifyError::HybridVerify(format!(
-                        "pqc pubkey directory read failed for {pqc_key_id}: {e}"
-                    )))
-                })?;
-        let Some(found) = pqc_record.and_then(|r| r.pubkey_ml_dsa_65_base64) else {
-            return Err(IngestError::Verify(VerifyError::UnknownKey(format!(
-                "pqc_key_id {pqc_key_id} has no ML-DSA-65 pubkey in the \
-                 federation directory — refusing rather than falling back \
-                 to the pubkey the payload nominates (#789)"
-            ))));
-        };
-        Some(found)
-    } else {
-        // No PQC half: fall through so `verify_trace_hybrid` produces the
-        // #225 hard cut under `HybridPolicy::Strict`.
-        None
-    };
-    match crate::verify::ed25519::verify_trace_hybrid(
-        trace,
-        canon,
-        &ed25519_pubkey_b64,
-        pqc_pubkey_b64.as_deref(),
-        crate::verify::HybridPolicy::Strict,
-    ) {
-        Ok(_outcome) => Ok(()),
-        Err(crate::verify::HybridVerifyError::HybridPendingRejected) => {
-            // The hard cut: a Full-mode trace arrived classical-only.
-            tracing::warn!(
-                envelope_signer_id = %key_id,
-                wire_body_sha256 = %body_sha256,
-                trace_id = %trace.trace_id,
-                "ciris-persist: verify_hybrid_required — Full-mode classical-only trace REJECTED at admission (#225 trace-tier hard cut)"
-            );
-            Err(IngestError::Verify(VerifyError::HybridRequired))
-        }
-        Err(e) => {
-            // Cryptographic mismatch on a half, or a malformed PQC
-            // field. Emit the same canonical-shape diagnostic the
-            // Ed25519-only path emitted, plus the hybrid error token.
-            let diag =
-                crate::verify::ed25519::canonical_payload_sha256s(trace, diag_canonicalizer).ok();
-            let sig_b64_prefix: String = trace.signature.chars().take(16).collect();
-            tracing::warn!(
-                envelope_signer_id = %key_id,
-                wire_body_sha256 = %body_sha256,
-                hybrid_error = %e.kind(),
-                canonical_9field_sha256 = ?diag.as_ref().map(|d| &d.nine_field_sha256),
-                canonical_2field_sha256 = ?diag.as_ref().map(|d| &d.two_field_sha256),
-                canonical_9field_bytes_len = ?diag.as_ref().map(|d| d.nine_field_bytes.len()),
-                canonical_2field_bytes_len = ?diag.as_ref().map(|d| d.two_field_bytes.len()),
-                signature_b64_prefix = %sig_b64_prefix,
-                "ciris-persist: verify_hybrid_failed — hybrid (Ed25519 + ML-DSA-65) verify rejected the trace"
-            );
-            Err(IngestError::Verify(VerifyError::HybridVerify(
-                e.kind().to_owned(),
-            )))
-        }
+    let outcome = Box::pin(put_statement(backend, statement, None, INGEST_TIER))
+        .await
+        .map_err(trace_refusal)?;
+    match outcome {
+        StatementOutcome::Row { .. } | StatementOutcome::Voice { .. } => Ok((iss, false)),
+        StatementOutcome::Pending { .. } => Ok((iss, true)),
+        StatementOutcome::KeyPlane { .. } => Err(trace_statement_refused(
+            TRACE_STATEMENT_INVALID,
+            "the statement was admitted as a key-plane statement, not a trace row".to_owned(),
+        )),
     }
 }
 
-#[cfg(all(test, feature = "sqlite"))]
-mod tests {
-    use super::*;
-    use crate::schema::SchemaVersion;
-    use crate::scrub::NullScrubber;
-    use crate::store::{decompose, SqliteBackend};
-    use crate::verify::PythonJsonDumpsCanonicalizer;
-    use base64::engine::general_purpose::STANDARD as BASE64;
-    use base64::Engine;
-    use ed25519_dalek::{Signer, SigningKey};
-
-    /// Build a deterministic Ed25519 software signer for tests.
-    /// Per the user's "use the direct trait" call: returns
-    /// `Box<dyn HardwareSigner>` directly, no wrapper. The seed is
-    /// fixed so test runs are reproducible.
-    async fn make_test_signer() -> (Box<dyn HardwareSigner>, String) {
-        use ciris_keyring::Ed25519SoftwareSigner;
-        let key_id = "test-scrub-key-v1".to_owned();
-        let mut signer = Ed25519SoftwareSigner::new(&key_id);
-        // Deterministic 32-byte seed for reproducibility.
-        let seed = [0xA5u8; 32];
-        signer
-            .import_key(&seed)
-            .expect("import_key on Ed25519SoftwareSigner");
-        (Box::new(signer) as Box<dyn HardwareSigner>, key_id)
-    }
-
-    /// v7.2.0 (CIRISPersist#225) — hybrid-sign a trace's canonical bytes
-    /// for the test fixtures, so they satisfy the Full-mode hybrid hard
-    /// cut. Produces the Ed25519 sig (over `canonical`) plus the
-    /// producer's ML-DSA-65 half (the `verify_hybrid` bound input
-    /// `canonical || ed25519_sig`) and the asserted ML-DSA-65 pubkey.
-    /// Mutates `trace` in place: sets `signature`, `signature_ml_dsa_65`,
-    /// `pubkey_ml_dsa_65`, `pqc_key_id`. Deterministic seeds.
-    async fn hybrid_sign_trace(trace: &mut CompleteTrace, ed_sk: &SigningKey) {
-        use ciris_keyring::PqcSigner;
-        let canonical =
-            crate::verify::ed25519::canonical_bytes_for_trace(trace, &PythonJsonDumpsCanonicalizer)
-                .expect("canonicalize for hybrid test signing");
-
-        // Classical half.
-        let ed_sig = ed_sk.sign(&canonical);
-        let ed_sig_bytes = ed_sig.to_bytes();
-
-        // PQC half over the bound input (canonical || classical_sig).
-        let mldsa =
-            ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(&[0x77; 32], "test-mldsa")
-                .expect("ml-dsa seed");
-        let mut bound = Vec::with_capacity(canonical.len() + ed_sig_bytes.len());
-        bound.extend_from_slice(&canonical);
-        bound.extend_from_slice(&ed_sig_bytes);
-        let pqc_sig = mldsa.sign(&bound).await.expect("ml-dsa sign");
-        let pqc_pk = mldsa.public_key().await.expect("ml-dsa pk");
-
-        trace.signature = BASE64.encode(ed_sig_bytes);
-        trace.signature_ml_dsa_65 = Some(BASE64.encode(&pqc_sig));
-        trace.pubkey_ml_dsa_65 = Some(BASE64.encode(&pqc_pk));
-        trace.pqc_key_id = Some("test-mldsa".to_owned());
-    }
-
-    /// CIRISPersist#789 — put the producer's ML-DSA-65 key in the directory.
-    ///
-    /// Since #789, admission resolves the PQC pubkey from `federation_keys` by
-    /// `pqc_key_id` and refuses when it is absent — the payload's own copy is
-    /// no longer trusted, because a key the submitter nominates proves nothing
-    /// about who they are. The fleet is 100% PQC, so a registered PQC key is
-    /// the normal state of the world and a fixture without one was modelling a
-    /// world that does not exist.
-    ///
-    /// Deterministic seed, matching the signer the trace fixtures use.
-    async fn seed_test_pqc_key(backend: &SqliteBackend) {
-        use ciris_keyring::PqcSigner;
-        let mldsa =
-            ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(&[0x77; 32], "test-mldsa")
-                .expect("ml-dsa seed");
-        let pk = mldsa.public_key().await.expect("ml-dsa pk");
-        backend.add_pqc_public_key("test-mldsa", &BASE64.encode(&pk));
-    }
-
-    async fn make_signed_batch_bytes() -> (Vec<u8>, String, ed25519_dalek::VerifyingKey) {
-        let sk = SigningKey::from_bytes(&[0x42; 32]);
-        let key_id = "ciris-agent-key:test";
-
-        let mut trace = CompleteTrace {
-            trace_id: "trace-pipeline-1".into(),
-            thought_id: "th-1".into(),
-            task_id: Some("task-1".into()),
-            agent_id_hash: "deadbeef".into(),
-            started_at: "2026-04-30T00:15:53.123456Z".parse().unwrap(),
-            completed_at: "2026-04-30T00:16:12.789012Z".parse().unwrap(),
-            trace_level: crate::schema::TraceLevel::Generic,
-            trace_schema_version: SchemaVersion::parse("2.7.0").unwrap(),
-            components: vec![
-                crate::schema::TraceComponent {
-                    component_type: crate::schema::ComponentType::Observation,
-                    event_type: crate::schema::ReasoningEventType::ThoughtStart,
-                    timestamp: "2026-04-30T00:15:53.123Z".parse().unwrap(),
-                    data: {
-                        let mut m = serde_json::Map::new();
-                        m.insert("attempt_index".into(), 0.into());
-                        m
-                    },
-                    agent_id_hash: None,
-                },
-                crate::schema::TraceComponent {
-                    component_type: crate::schema::ComponentType::Action,
-                    event_type: crate::schema::ReasoningEventType::ActionResult,
-                    timestamp: "2026-04-30T00:16:12.789Z".parse().unwrap(),
-                    data: {
-                        let mut m = serde_json::Map::new();
-                        m.insert("attempt_index".into(), 0.into());
-                        m.insert("audit_sequence_number".into(), 42.into());
-                        m.insert("audit_entry_hash".into(), "abcd".into());
-                        m.insert("audit_signature".into(), "BBBB".into());
-                        m.insert("llm_calls".into(), 0.into());
-                        m.insert("tokens_total".into(), 100.into());
-                        m.insert("cost_cents".into(), serde_json::json!(0.1));
-                        m
-                    },
-                    agent_id_hash: None,
-                },
-            ],
-            deployment_profile: None,
-            cohort_scope: "federation".into(),
-            cohort_target_id: None,
-            signature: String::new(),
-            signature_key_id: key_id.into(),
-            signature_ml_dsa_65: None,
-            pubkey_ml_dsa_65: None,
-            pqc_key_id: None,
-            run_kind: None,
-        };
-        // v7.2.0 (#225) — hybrid-sign so the Full-mode hard cut admits.
-        hybrid_sign_trace(&mut trace, &sk).await;
-
-        let trace_json = serde_json::to_value(&trace).unwrap();
-        let envelope = serde_json::json!({
-            "events": [{
-                "event_type": "complete_trace",
-                "trace_level": "generic",
-                "trace": trace_json,
-            }],
-            "batch_timestamp": "2026-04-30T15:00:00+00:00",
-            "consent_timestamp": "2025-01-01T00:00:00Z",
-            "trace_level": "generic",
-            "trace_schema_version": "2.7.0",
-        });
-        (
-            envelope.to_string().into_bytes(),
-            key_id.to_owned(),
-            sk.verifying_key(),
-        )
-    }
-
-    /// v4.0 (CIRISPersist#160) — sign a one-component batch carrying a
-    /// producer-declared `(cohort_scope, cohort_target_id)`. Because
-    /// cohort_scope is NOT in the signed canonical allowlist
-    /// (`canonical_payload_value`), the same Ed25519 signature verifies
-    /// regardless of the cohort values — proving the canonical-bytes
-    /// invariant end-to-end through the ingest path.
-    async fn make_signed_batch_bytes_with_cohort(
-        cohort_scope: &str,
-        cohort_target_id: Option<&str>,
-    ) -> (Vec<u8>, String, ed25519_dalek::VerifyingKey) {
-        let sk = SigningKey::from_bytes(&[0x42; 32]);
-        let key_id = "ciris-agent-key:test";
-
-        let mut trace = CompleteTrace {
-            trace_id: "trace-cohort-1".into(),
-            thought_id: "th-1".into(),
-            task_id: None,
-            agent_id_hash: "deadbeef".into(),
-            started_at: "2026-04-30T00:15:53.123456Z".parse().unwrap(),
-            completed_at: "2026-04-30T00:16:12.789012Z".parse().unwrap(),
-            trace_level: crate::schema::TraceLevel::Generic,
-            trace_schema_version: SchemaVersion::parse("2.7.0").unwrap(),
-            components: vec![crate::schema::TraceComponent {
-                component_type: crate::schema::ComponentType::Observation,
-                event_type: crate::schema::ReasoningEventType::ThoughtStart,
-                timestamp: "2026-04-30T00:15:53.123Z".parse().unwrap(),
-                data: {
-                    let mut m = serde_json::Map::new();
-                    m.insert("attempt_index".into(), 0.into());
-                    m
-                },
-                agent_id_hash: None,
-            }],
-            deployment_profile: None,
-            cohort_scope: cohort_scope.to_owned(),
-            cohort_target_id: cohort_target_id.map(str::to_owned),
-            signature: String::new(),
-            signature_key_id: key_id.into(),
-            signature_ml_dsa_65: None,
-            pubkey_ml_dsa_65: None,
-            pqc_key_id: None,
-            run_kind: None,
-        };
-        // Sign over the canonical allowlist — cohort fields excluded.
-        // v7.2.0 (#225) — hybrid-sign so the Full-mode hard cut admits;
-        // the cohort fields are still outside the signed canonical, so
-        // both halves verify regardless of the cohort values.
-        hybrid_sign_trace(&mut trace, &sk).await;
-
-        let trace_json = serde_json::to_value(&trace).unwrap();
-        let envelope = serde_json::json!({
-            "events": [{
-                "event_type": "complete_trace",
-                "trace_level": "generic",
-                "trace": trace_json,
-            }],
-            "batch_timestamp": "2026-04-30T15:00:00+00:00",
-            "consent_timestamp": "2025-01-01T00:00:00Z",
-            "trace_level": "generic",
-            "trace_schema_version": "2.7.0",
-        });
-        (
-            envelope.to_string().into_bytes(),
-            key_id.to_owned(),
-            sk.verifying_key(),
-        )
-    }
-
-    /// v4.0 (CIRISPersist#160, FSD §4.3 + §4.6) — a `community`-scoped
-    /// trace whose writer IS a member of the named community lands with
-    /// that exact (cohort_scope, cohort_target_id) on every row. The
-    /// Commit-F write-gate passes (membership held); the substrate
-    /// records the producer's target verbatim.
-    #[tokio::test]
-    async fn cohort_community_target_round_trips() {
-        let (bytes, key_id, vkey) =
-            make_signed_batch_bytes_with_cohort("community", Some("community-key:lens-alpha"))
-                .await;
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(&key_id, vkey);
-        seed_test_pqc_key(&backend).await;
-
-        let (signer, signer_key_id) = make_test_signer().await;
-        // FSD §4.6 — make the verified WRITER (the signer; unbound, so
-        // identity == occurrence == signer_key_id) a member of the named
-        // community so the write-gate admits the row.
-        backend.add_community_membership("community-key:lens-alpha", &[signer_key_id.as_str()]);
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-
-        let summary = pipeline.receive_and_persist(&bytes).await.unwrap();
-        assert_eq!(summary.signatures_verified, 1, "signature still verifies");
-
-        let snap = backend.snapshot_events();
-        assert!(!snap.is_empty());
-        for row in &snap {
-            assert_eq!(row.cohort_scope, "community");
-            assert_eq!(
-                row.cohort_target_id.as_deref(),
-                Some("community-key:lens-alpha"),
-                "producer-supplied community target is recorded verbatim"
-            );
+/// A federation refusal at the trace door as the ingest error it surfaces
+/// as. A named refusal ([`crate::federation::Error::MalformedRow`]) keeps its
+/// own token (`earlier_form_object`, `kid_not_of_iss`, ...) as
+/// [`IngestError::TraceRefused`]'s `kind`; any other refusal keeps its
+/// `kind()` token (`federation_trace_dimension_invalid`, the retryable
+/// `federation_attester_key_unknown`, ...). Python `ValueError`,
+/// `(kind, detail)`; lens HTTP 422. A directory or backend fault
+/// (`federation_backend`, `federation_ops_proxy_unsupported`) is a store
+/// error (`RuntimeError`, 5xx), never a refusal of the trace.
+fn trace_refusal(e: crate::federation::Error) -> IngestError {
+    match e {
+        crate::federation::Error::MalformedRow {
+            reason, message, ..
+        } => IngestError::TraceRefused {
+            kind: reason,
+            detail: message,
+        },
+        e @ (crate::federation::Error::Backend(_)
+        | crate::federation::Error::Unsupported { .. }) => {
+            IngestError::Store(StoreError::Backend(format!("trace door: {e}")))
         }
+        other => IngestError::TraceRefused {
+            kind: other.kind(),
+            detail: other.to_string(),
+        },
     }
+}
 
-    /// v4.0 (CIRISPersist#160 comment 4, FSD §4.6) — AV-45 write-gate:
-    /// a verified writer that stamps `cohort_scope: community` for a
-    /// community it is NOT a member of is REFUSED, and ZERO rows persist
-    /// (mirrors `signature_mismatch_rejected_no_writes`). This is the
-    /// visibility-downgrade attempt the gate exists to block.
-    #[tokio::test]
-    async fn write_gate_refuses_non_member_community_zero_writes() {
-        let (bytes, key_id, vkey) =
-            make_signed_batch_bytes_with_cohort("community", Some("community-key:not-mine")).await;
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(&key_id, vkey);
-        seed_test_pqc_key(&backend).await;
+/// v62.0.0 (CC 2.6.1.12, RULINGS "composite signatures only") — **the
+/// earlier-form gate of the trace door.** A trace that arrives with no
+/// statement (the bound-hybrid form, or classical-only) is refused
+/// `earlier_form_object` ([`crate::federation::edition2::door::refuse_earlier_form`],
+/// the one switch every door reads) before any key read or verify. It is the
+/// whole of `Engine.verify_trace`, the dry run, and of ingest's
+/// [`VerifyMode::Full`] step for such a trace. v62.0.0 (F0-cp5b): the
+/// bound-hybrid verify behind it (`verify_trace_hybrid`, the `pqc_key_id`
+/// read, the #225 / #789 refusals) and the edition-2-signer arm are deleted;
+/// with the doors shut neither was reachable.
+///
+/// # Errors
+/// [`IngestError::TraceRefused`] with the token.
+pub(crate) fn refuse_earlier_form_trace() -> Result<(), IngestError> {
+    crate::federation::edition2::door::refuse_earlier_form(TRACE_PLANE).map_err(trace_refusal)
+}
 
-        let (signer, signer_key_id) = make_test_signer().await;
-        // The writer (signer) is a member of a DIFFERENT community —
-        // not the one the trace claims. The claimed one EXISTS here with
-        // someone else on its roster, so this is the terminal "not a member"
-        // answer (v47.0.0, #797 — an ABSENT roster is `MembershipUnresolved`,
-        // see `write_gate_unresolved_roster_is_retryable_797`).
-        backend.add_community_membership("community-key:mine", &[signer_key_id.as_str()]);
-        backend.add_community_membership("community-key:not-mine", &["someone-else"]);
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
+/// v62.0.0 (wave P7; CC 3.1.5) — the family id a trace row's header names
+/// (-70002): the registry prefix `trace:{form}:{version}` with each `{name}`
+/// written `.name`. The row's `dimension` (`trace:complete:v1`) resolves to it.
+pub const TRACE_FAMILY_ID: &str = "trace:.form:.version";
 
-        let err = pipeline.receive_and_persist(&bytes).await.unwrap_err();
-        match err {
-            IngestError::ScopeRefused(crate::scope::ScopeRefusalReason::NoCommunityMembership) => {}
-            other => panic!("expected ScopeRefused(NoCommunityMembership), got {other:?}"),
-        }
-        // Stable boundary token + per-reason detail.
-        assert_eq!(err.kind(), "write_scope_refused");
-        assert_eq!(
-            err.detail().as_deref(),
-            Some("scope_no_community_membership")
-        );
-        // Zero writes — the refusal short-circuits before the insert.
-        assert!(
-            backend.snapshot_events().is_empty(),
-            "a refused cohort_scope downgrade must produce zero rows"
-        );
+/// v62.0.0 — the row type of a trace row (header -70001).
+pub const TRACE_ROW_TYPE: &str = "scores";
+
+/// v62.0.0 — the dimension of the canonical trace leaf.
+pub const TRACE_COMPLETE_DIMENSION: &str = "trace:complete:v1";
+
+/// v62.0.0 — the media type a trace blob is stored under.
+pub const TRACE_BLOB_MEDIA_TYPE: &str = "application/json";
+
+/// v62.0.0 — the earlier form's signature members. A forward trace blob
+/// carries none of them (CC ruling: the row's statement signs the manifest
+/// and `content_hash` binds the blob).
+pub const TRACE_SIGNATURE_MEMBERS: [&str; 5] = [
+    "signature",
+    "signature_key_id",
+    "signature_ml_dsa_65",
+    "pubkey_ml_dsa_65",
+    "pqc_key_id",
+];
+
+/// v62.0.0 — refusal: the batch event's `statement` or `trace_blob` is not
+/// base64; the statement is not a `COSE_Sign1` trace row (header family
+/// `trace:.form:.version`, row type `scores`) or is not admitted as a row; an
+/// event carries a statement without its `trace_blob`, or both a
+/// `trace_blob` and an inline `trace`; or the blob is not a JSON object.
+pub const TRACE_STATEMENT_INVALID: &str = "trace_statement_invalid";
+
+/// v62.0.0 — refusal: the row does not commit to the blob beside it: the
+/// SHA-256 of the blob's bytes AS RECEIVED is not `manifest.content_hash` /
+/// in `evidence_refs`, its length is not `byte_len`, or a payload member
+/// (`dimension`, `trace_id`, `agent_id_hash`, `asserted_at`, `cohort_scope`,
+/// the cohort target, `component_count`, `run_kind`) disagrees with the
+/// blob's trace.
+pub const TRACE_STATEMENT_CONTENT_MISMATCH: &str = "trace_statement_content_mismatch";
+
+/// v62.0.0 — refusal: a forward trace blob carries a signature member of its
+/// own ([`TRACE_SIGNATURE_MEMBERS`]); the row's statement is its only
+/// signature.
+pub const TRACE_BLOB_CARRIES_SIGNATURE: &str = "trace_blob_carries_signature";
+
+/// v62.0.0 (P7-fix6; CC 3.1.5, `signer_kind.tsv` `trace:{form}:{version}` =
+/// agent / agent_own, key_roles R4: the agent key signs agent-only uses and
+/// nothing else signs them) — refusal: a `trace:complete:v1` row whose
+/// signer's live key is not an agent's (its `identity_type` set lacks
+/// `agent`, or names a person). A fault in the row and its signer's key
+/// plane, so a refusal by name, never a hold.
+pub const TRACE_SIGNER_NOT_AGENT: &str = "trace_signer_not_agent";
+
+/// v62.0.0 (P7-fix6) — refusal at the PRODUCER: `Engine::seal_trace` found no
+/// agent-kind signer among the keys it holds (or the named one is not one of
+/// them, or is not an agent's). Never a silent fallback to the host's key.
+pub const TRACE_AGENT_SIGNER_NOT_HELD: &str = "trace_agent_signer_not_held";
+
+/// v62.0.0 (P7-fix6) — refusal at the PRODUCER: the Engine holds MORE than
+/// one agent-kind signer and the caller named none (`Engine::seal_trace_as`).
+pub const TRACE_AGENT_SIGNER_AMBIGUOUS: &str = "trace_agent_signer_ambiguous";
+
+/// v62.0.0 (P7-fix6; CC ruling (a)) — **the trace family's signer kind**:
+/// the signer's comma-joined `identity_type` names `agent` and no person
+/// (`user`). The ONE predicate the attestation door
+/// ([`check_trace_signer_kind`]), the batch pre-check
+/// ([`admit_trace_statement`]) and the producer's signer selection
+/// (`Engine::seal_trace`) read.
+#[must_use]
+pub fn trace_signer_is_agent(identity_type: &str) -> bool {
+    use crate::federation::types::identity_type::AGENT;
+    identity_type.split(',').any(|t| t.trim() == AGENT)
+        && !crate::federation::steward_purge::identity_type_is_person(identity_type)
+}
+
+/// v62.0.0 (P7-fix6) — **the attestation door's trace signer rule**: a row
+/// of the trace families (`trace:*`, `trace_summary:*`: CC 3.1.5,
+/// `signer_kind.tsv` attest / withdraw = agent / agent_own), named by
+/// `family` (the row's family token in either form,
+/// [`crate::federation::admission::trace_family_token`]), is admitted only
+/// from a signer [`trace_signer_is_agent`]. Every other row passes.
+/// `identity_type` is the set the door resolved for the signer (its live
+/// edition-2 `key:record` for a statement-carrying row).
+///
+/// # Errors
+/// [`TRACE_SIGNER_NOT_AGENT`] as a named `federation_malformed_row` on plane
+/// [`TRACE_PLANE`].
+pub fn check_trace_signer_kind(
+    family: Option<&str>,
+    signer: &str,
+    identity_type: &str,
+) -> Result<(), crate::federation::Error> {
+    use crate::federation::admission::{TRACE_DIMENSION_PREFIX, TRACE_SUMMARY_DIMENSION_PREFIX};
+    let Some(family) = family.filter(|f| {
+        f.starts_with(TRACE_DIMENSION_PREFIX) || f.starts_with(TRACE_SUMMARY_DIMENSION_PREFIX)
+    }) else {
+        return Ok(());
+    };
+    if trace_signer_is_agent(identity_type) {
+        return Ok(());
     }
+    Err(crate::federation::Error::malformed_row(
+        TRACE_PLANE,
+        TRACE_SIGNER_NOT_AGENT,
+        format!(
+            "{family} is authored by its agent (CC 3.1.5, key_roles R4): signer {signer} is \
+             identity_type {identity_type:?}, not an agent's key"
+        ),
+    ))
+}
 
-    /// v47.0.0 (CIRISPersist#797) — a trace naming a community whose roster
-    /// this node does NOT HOLD is refused (fail-secure, zero writes) as
-    /// `MembershipUnresolved`: retryable, the roster may not have arrived.
-    /// Same split as the attestation put door (I147).
-    #[tokio::test]
-    async fn write_gate_unresolved_roster_is_retryable_797() {
-        let (bytes, key_id, vkey) =
-            make_signed_batch_bytes_with_cohort("community", Some("community-key:unseen")).await;
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(&key_id, vkey);
-        seed_test_pqc_key(&backend).await;
-        let (signer, signer_key_id) = make_test_signer().await;
-        backend.add_community_membership("community-key:mine", &[signer_key_id.as_str()]);
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-        let err = pipeline.receive_and_persist(&bytes).await.unwrap_err();
-        assert!(
-            matches!(
-                err,
-                IngestError::ScopeRefused(crate::scope::ScopeRefusalReason::MembershipUnresolved)
-            ),
-            "an absent roster is unresolved, not 'not a member': {err:?}"
-        );
-        assert_eq!(err.kind(), "write_scope_refused");
-        assert_eq!(err.detail().as_deref(), Some("scope_membership_unresolved"));
-        assert!(
-            backend.snapshot_events().is_empty(),
-            "fail-secure: an unresolved membership still writes nothing"
-        );
+/// v62.0.0 (CC ruling, the lead's relay) — refusal: a `trace:*` row with no
+/// edition-2 statement (an unsigned or earlier-form trace kept local-tier by
+/// `VerifyMode::TrustPreVerified` ingest) offered to the mesh. Such a trace
+/// stays local: CC lets a trace keep its own form only while nothing on the
+/// mesh verifies it. Only a trace with its `trace:complete:v1` statement
+/// crosses.
+pub const TRACE_UNSIGNED_LOCAL_ONLY: &str = "trace_unsigned_local_only";
+
+fn trace_statement_refused(kind: &'static str, detail: String) -> IngestError {
+    IngestError::TraceRefused { kind, detail }
+}
+
+/// v62.0.0 — **a producer's convenience, never a reader's step**: the RFC
+/// 8785 JCS of a trace JSON object less [`TRACE_SIGNATURE_MEMBERS`]. It does
+/// NOT scrub: persist's own producer calls it only on the scrubber's output
+/// ([`scrubbed_trace_blob`]). CC leaves the
+/// blob's encoding to the producer; a reader hashes the bytes it receives and
+/// never re-canonicalises, so ingest never calls this.
+///
+/// # Errors
+/// [`TRACE_STATEMENT_INVALID`] when `trace` is not a JSON object; the
+/// canonicalizer's error.
+pub fn canonical_trace_blob(trace: &serde_json::Value) -> Result<Vec<u8>, IngestError> {
+    let Some(obj) = trace.as_object() else {
+        return Err(trace_statement_refused(
+            TRACE_STATEMENT_INVALID,
+            "a trace is a JSON object".to_owned(),
+        ));
+    };
+    let mut content = obj.clone();
+    for member in TRACE_SIGNATURE_MEMBERS {
+        content.remove(member);
     }
+    crate::verify::canonical::JcsCanonicalizer
+        .canonicalize_value(&serde_json::Value::Object(content))
+        .map_err(IngestError::Verify)
+}
 
-    /// v4.0 (CIRISPersist#160 comment 4, FSD §4.6) — AV-45 write-gate
-    /// pass case: a verified writer that IS a member of the claimed
-    /// community persists normally (companion to the refusal test).
-    #[tokio::test]
-    async fn write_gate_admits_member_community_persists() {
-        let (bytes, key_id, vkey) =
-            make_signed_batch_bytes_with_cohort("community", Some("community-key:mine")).await;
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(&key_id, vkey);
-        seed_test_pqc_key(&backend).await;
-
-        let (signer, signer_key_id) = make_test_signer().await;
-        backend.add_community_membership("community-key:mine", &[signer_key_id.as_str()]);
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-
-        let summary = pipeline.receive_and_persist(&bytes).await.unwrap();
-        assert_eq!(summary.signatures_verified, 1);
-        let snap = backend.snapshot_events();
-        assert!(
-            !snap.is_empty(),
-            "member-claimed community row must persist"
-        );
-        for row in &snap {
-            assert_eq!(row.cohort_scope, "community");
-            assert_eq!(row.cohort_target_id.as_deref(), Some("community-key:mine"));
-        }
-    }
-
-    /// v4.0 (CIRISPersist#160, FSD §4.4 / §12.0 item 1) — a `self`-scoped
-    /// trace's target is RESOLVED FROM THE VERIFIED SIGNER, not trusted
-    /// from the caller. Here the scrub signer key is not bound as an
-    /// IdentityOccurrence, so the singleton-identity fallback applies:
-    /// the substrate stamps the signer key itself as the owner identity.
-    /// Critically, a caller-supplied bogus self-target is OVERWRITTEN.
-    #[tokio::test]
-    async fn cohort_self_target_resolved_from_signer_singleton() {
-        // Caller tries to claim someone else's identity as the self
-        // target — the substrate must ignore it and stamp the signer.
-        let (bytes, key_id, vkey) =
-            make_signed_batch_bytes_with_cohort("self", Some("victim-identity-forged")).await;
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(&key_id, vkey);
-        seed_test_pqc_key(&backend).await;
-
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-
-        pipeline.receive_and_persist(&bytes).await.unwrap();
-
-        let snap = backend.snapshot_events();
-        assert!(!snap.is_empty());
-        for row in &snap {
-            assert_eq!(row.cohort_scope, "self");
-            // Resolved from the verified signer (the scrub_key_id),
-            // NOT the caller-supplied "victim-identity-forged".
-            assert_eq!(
-                row.cohort_target_id.as_deref(),
-                Some(signer_key_id.as_str()),
-                "self-target must be resolved from the verified signer (singleton fallback), \
-                 never trusting the caller-supplied value"
-            );
-            assert_ne!(
-                row.cohort_target_id.as_deref(),
-                Some("victim-identity-forged"),
-                "caller-supplied self-target must be overwritten"
-            );
-            // The signer is the scrub envelope's key — the verified
-            // deployment key.
-            assert_eq!(row.scrub_key_id.as_deref(), Some(signer_key_id.as_str()));
-        }
-    }
-
-    /// v4.0 (CIRISPersist#160, FSD §12.0 item 1) — BACKWARD-COMPAT: a
-    /// trace that carries NO cohort fields (every current producer)
-    /// lands as 'federation' / NULL, preserving pre-v4.0 behavior.
-    #[tokio::test]
-    async fn cohort_absent_defaults_to_federation() {
-        // make_signed_batch_bytes builds a federation/None trace whose
-        // JSON omits the cohort keys (skip_serializing_if).
-        let (bytes, key_id, vkey) = make_signed_batch_bytes().await;
-        // Confirm the wire body really has no cohort keys.
-        let body = String::from_utf8(bytes.clone()).unwrap();
-        assert!(
-            !body.contains("cohort_scope") && !body.contains("cohort_target_id"),
-            "fixture must omit cohort fields on the wire"
-        );
-
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(&key_id, vkey);
-        seed_test_pqc_key(&backend).await;
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-
-        pipeline.receive_and_persist(&bytes).await.unwrap();
-
-        let snap = backend.snapshot_events();
-        assert!(!snap.is_empty());
-        for row in &snap {
-            assert_eq!(
-                row.cohort_scope, "federation",
-                "absent cohort_scope lands as the federation default"
-            );
-            assert_eq!(
-                row.cohort_target_id, None,
-                "absent cohort_target_id lands as NULL"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn happy_path_full_pipeline() {
-        // Mission category §4: end-to-end across schema + verify +
-        // scrub (null) + decompose + backend (memory). Every layer
-        // must succeed with mission-aligned outcome counts.
-        let (bytes, key_id, vkey) = make_signed_batch_bytes().await;
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(&key_id, vkey);
-        seed_test_pqc_key(&backend).await;
-
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-
-        let summary = pipeline
-            .receive_and_persist(&bytes)
-            .await
-            .expect("happy path must succeed");
-
-        assert_eq!(summary.envelopes_processed, 1);
-        assert_eq!(summary.signatures_verified, 1);
-        assert_eq!(
-            summary.trace_events_inserted, 2,
-            "two components → two rows"
-        );
-        assert_eq!(summary.trace_events_conflicted, 0);
-        assert_eq!(summary.trace_llm_calls_inserted, 0);
-        assert_eq!(summary.scrubbed_fields, 0);
-
-        // Snapshot: ACTION_RESULT row carries the audit anchor (FSD §3.2).
-        let snap = backend.snapshot_events();
-        let action = snap
-            .iter()
-            .find(|e| e.event_type == crate::schema::ReasoningEventType::ActionResult)
-            .unwrap();
-        assert_eq!(action.cost_llm_calls, Some(0));
-        assert_eq!(action.cost_tokens, Some(100));
-
-        // THREAT_MODEL.md AV-24 regression: every row carries a
-        // populated scrub envelope. Always present; key never null.
-        for row in &snap {
-            assert!(
-                row.original_content_hash.is_some(),
-                "every v0.1.3+ row populates original_content_hash"
-            );
-            assert!(row.scrub_signature.is_some(), "scrub_signature populated");
-            assert_eq!(
-                row.scrub_key_id.as_deref(),
-                Some(signer_key_id.as_str()),
-                "scrub_key_id matches the signer's id"
-            );
-            assert!(row.scrub_timestamp.is_some(), "scrub_timestamp populated");
-            // CIRISPersist#91 — Full-mode rows attribute authenticity
-            // to persist's own `verify_trace`.
-            assert!(row.signature_verified, "Full-mode row is verified");
-            assert_eq!(
-                row.verification_source,
-                crate::store::VerificationSource::Persist,
-                "Full-mode rows attribute authenticity to persist"
-            );
-        }
-
-        // THREAT_MODEL.md AV-24 verification: ed25519_verify the first row's
-        // scrub_signature against the signer's public key — proving a peer with
-        // the published public key can verify the deployment's attestation.
-        //
-        // v17.7.0 (#470 arc, crypto-DRY closure) — strict-verify through the
-        // canonical `ciris_crypto::Ed25519Verifier::verify_strict` (v10.4.0)
-        // instead of reaching for `ed25519_dalek` directly: ONE Ed25519
-        // acceptance rule in the repo, not two.
-        //
-        // v32.0.0 (CIRISPersist#690) — **the preimage is rebuilt from the
-        // STORED ROW**, not from the envelope the pipeline just handed us.
-        //
-        // That distinction is the entire value of this test, and it is what
-        // caught the defect this version fixes. #690 widened the preimage from
-        // `canonical(post_scrub)` to the whole envelope, and initially shipped
-        // WITHOUT the three treatment columns — so `scrub_signature` covered
-        // three values that were persisted nowhere. It verified once, at
-        // signing time, and was unverifiable by anyone forever after: strictly
-        // worse than the ambiguity #690 set out to remove.
-        //
-        // A test that rebuilt the preimage from the in-memory envelope would
-        // have passed throughout, because the envelope holds fields the row
-        // does not. Reading only what a peer can read is what makes this an
-        // instrument rather than a restatement.
-        let pubkey_bytes = signer.public_key().await.expect("signer.public_key");
-
-        let row0 = &snap[0];
-        let payload_value = serde_json::Value::Object(row0.payload.clone());
-        let canonical = PythonJsonDumpsCanonicalizer
-            .canonicalize_value(&payload_value)
-            .unwrap();
-        let post_sha = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&canonical));
-
-        // Every component of the preimage comes off the row. If any of these is
-        // `None`, this `expect` fires and names the column — which is the
-        // failure mode worth having, because the alternative is a signature
-        // that silently cannot be checked.
-        let preimage = scrub_preimage(
-            &post_sha,
-            row0.original_content_hash
-                .as_deref()
-                .expect("original_content_hash persisted"),
-            row0.scrub_ner_ran
-                .expect("scrub_ner_ran persisted — it is inside the signature preimage"),
-            row0.scrub_applied_trace_level
-                .as_deref()
-                .expect("scrub_applied_trace_level persisted — inside the preimage"),
-            row0.scrub_model_digest.as_deref(),
-            row0.scrub_key_id
-                .as_deref()
-                .expect("scrub_key_id persisted"),
-            row0.scrub_timestamp.expect("scrub_timestamp persisted"),
-        );
-
-        let sig_b64 = row0.scrub_signature.as_ref().unwrap();
-        let sig_bytes = BASE64.decode(sig_b64).expect("base64 decode");
-        let verified = ciris_crypto::Ed25519Verifier
-            .verify_strict(&pubkey_bytes, &preimage, &sig_bytes)
-            .expect("verify_strict parse");
-        assert!(
-            verified,
-            "scrub_signature must verify against a preimage rebuilt ENTIRELY \
-             from persisted columns — if it does not, some field of the \
-             preimage is not being stored and no peer can ever check this \
-             signature"
-        );
-
-        // And the treatment claims are the ones the pipeline actually made,
-        // not defaults that happen to hash correctly. This batch is `generic`,
-        // which by design carries no content text (TRACE_WIRE_FORMAT.md §7), so
-        // the honest triple is "treated at generic, no NER pass, no model" —
-        // and the #690 door does not refuse it, because the label and the
-        // treatment agree.
-        assert_eq!(
-            row0.scrub_applied_trace_level.as_deref(),
-            Some("generic"),
-            "the level TREATED is persisted, and for a generic batch that is \
-             `generic` — not the pipeline's default and not the label of some \
-             other batch"
-        );
-        assert_eq!(
-            row0.scrub_ner_ran,
-            Some(false),
-            "Some(false) — a CLAIM that no pass ran, which is not the same as \
-             None (a pre-v32.0.0 row that made no claim at all). Collapsing \
-             those two is how an unscrubbed row would read as attested"
-        );
-        assert!(
-            row0.scrub_model_digest.is_none(),
-            "no model ran, so none may be named"
-        );
-    }
-
-    /// **CIRISPersist#705 / CIRISServer#418 — the record keeps what the wire
-    /// does not.**
-    ///
-    /// #690 scrubbed inside `receive_and_persist`, which is how an agent
-    /// captures ITS OWN traces — so the original was redacted before it was
-    /// ever stored and the unscrubbed record existed nowhere. Server wired a
-    /// real scrubber, watched self-scoped content change under it, reverted,
-    /// and held their pin.
-    ///
-    /// The privacy boundary is not ingest. `trace_events` is a LOCAL
-    /// projection (`Projection::TraceEvents` — derived on a receiver from an
-    /// admitted attestation) and is never replicated; the ATTESTATION embeds
-    /// the whole trace and is the wire object. So the stored rows come from the
-    /// original envelope and the attestation is minted from a scrubbed copy.
-    ///
-    /// **The assertion is the DISAGREEMENT between them.** Checking only the
-    /// row would pass on a no-op scrubber; checking only the attestation would
-    /// pass on the old both-scrubbed behaviour. Only the pair distinguishes
-    /// this fix from either.
-    #[tokio::test]
-    async fn the_record_keeps_what_the_wire_does_not_705() {
-        const MARKER: &str = "SECRET-MARKER-705";
-
-        /// Redacts the marker and honestly claims a pass, so the #690
-        /// publication gate is satisfied and this test isolates WHERE the
-        /// scrub lands rather than whether the gate fires.
-        struct MarkerScrubber;
-        impl crate::scrub::Scrubber for MarkerScrubber {
-            fn scrub_batch(
-                &self,
-                env: &mut BatchEnvelope,
-            ) -> Result<crate::scrub::ScrubOutcome, crate::scrub::ScrubError> {
-                let mut n = 0usize;
-                for event in &mut env.events {
-                    // `BatchEvent` is single-variant today; an `else` arm
-                    // would be unreachable, so this destructures directly and
-                    // will fail to compile if a variant is ever added — which
-                    // is the right prompt to decide what a scrubber does with it.
-                    let BatchEvent::CompleteTrace { trace, .. } = event;
-                    for c in &mut trace.components {
-                        // Stamps a sentinel instead of redacting a planted one:
-                        // planting would require re-signing the fixture, and the
-                        // property under test is "the copy differs from the
-                        // record", which a stamp witnesses exactly as well.
-                        c.data
-                            .insert(MARKER.to_owned(), serde_json::Value::Bool(true));
-                        n += 1;
-                    }
-                }
-                let lvl = env.trace_level.as_str().to_owned();
-                Ok(crate::scrub::ScrubOutcome {
-                    fields_modified: n,
-                    ner_ran: true,
-                    applied_trace_level: lvl,
-                    scrubber_model_digest: Some("test-model-705".to_owned()),
-                })
-            }
-        }
-
-        let (bytes, key_id, vkey) = make_signed_batch_bytes().await;
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(&key_id, vkey);
-        seed_test_pqc_key(&backend).await;
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &MarkerScrubber,
-            signer: signer.as_ref(),
-            signer_key_id: &signer_key_id,
-        };
-        pipeline
-            .receive_and_persist(&bytes)
-            .await
-            .expect("ingest succeeds");
-
-        // THE RECORD: the stored row still carries the marker. This is the node's
-        // own capture and must retain full fidelity.
-        let rows = backend.snapshot_events();
-        let stored = serde_json::to_string(&rows).expect("serialize rows");
-        assert!(
-            !stored.contains(MARKER),
-            "the STORED row must be the UNTOUCHED original — if the scrubber's \
-             mark is here, ingest is still redacting the node's own record, \
-             which is exactly what CIRISServer#418 reverted over"
-        );
-
-        // THE WIRE: the minted attestation does not.
-        // The mint lands local-tier; this is the only reader for it, and it is
-        // the same one `promote_consented_backlog` walks before publishing.
-        let atts = {
-            use crate::federation::FederationDirectory as _;
-            backend
-                .list_local_tier_attestations(None, 64)
-                .await
-                .expect("list local-tier attestations")
-        };
-        let published = serde_json::to_string(&atts).expect("serialize attestations");
-        assert!(
-            !published.is_empty(),
-            "a trace attestation must be minted, or this test proves nothing"
-        );
-        assert!(
-            published.contains(MARKER),
-            "the ATTESTATION is the wire object and must carry the SCRUBBED \
-             copy — if the scrubber's mark is absent here, nothing was \
-             scrubbed on the way out and unredacted content ships to federation"
-        );
-    }
-
-    #[tokio::test]
-    async fn idempotent_replay() {
-        // Mission category §4 "Idempotency": replaying the same batch
-        // bytes results in 0 inserts + N conflicts the second time.
-        let (bytes, key_id, vkey) = make_signed_batch_bytes().await;
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(&key_id, vkey);
-        seed_test_pqc_key(&backend).await;
-
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-
-        let s1 = pipeline.receive_and_persist(&bytes).await.unwrap();
-        assert_eq!(s1.trace_events_inserted, 2);
-        let s2 = pipeline.receive_and_persist(&bytes).await.unwrap();
-        assert_eq!(s2.trace_events_inserted, 0);
-        assert_eq!(s2.trace_events_conflicted, 2);
-    }
-
-    /// v18.0.0 (CIRISPersist#473) — ENVELOPE-NATIVE witness: an ingested
-    /// trace's canonical home is a local-tier `scores` attestation, visible
-    /// through the REALIZED consumer read (`list_scores`, tier=Local), with
-    /// a deterministic id making replays idempotent.
-    #[tokio::test]
-    async fn envelope_native_trace_mints_scores_attestation_and_replays_idempotently() {
-        use crate::federation::FederationDirectory as _;
-        let (bytes, key_id, vkey) = make_signed_batch_bytes().await;
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(&key_id, vkey);
-        seed_test_pqc_key(&backend).await;
-
-        // NOTE: memory's `add_public_key` seeds BOTH the legacy verify
-        // store AND a minimal federation_keys row — the mint's FK holds.
-
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-
-        // First ingest: events land AND the attestation mints.
-        let s1 = pipeline.receive_and_persist(&bytes).await.unwrap();
-        assert_eq!(s1.trace_attestations_minted, 1, "one trace, one mint");
-        assert_eq!(s1.trace_attestations_skipped, 0);
-
-        // The realized consumer read: list_scores, tier=Local, exact dimension.
-        let filter: crate::read::AttestationFilter = serde_json::from_value(serde_json::json!({
-            "dimension_exact": TRACE_ATTESTATION_DIMENSION,
-            "tier": "Local",
-        }))
-        .unwrap();
-        let page = backend
-            .list_scores(&key_id, filter.clone(), None, 10)
-            .await
-            .expect("list_scores");
-        assert_eq!(page.items.len(), 1, "the trace IS a scores attestation");
-        let att = &page.items[0];
-        assert_eq!(att.attesting_key_id, key_id);
-        assert_eq!(
-            att.subject_key_ids,
-            vec![key_id.clone()],
-            "self-subject (#461)"
-        );
-        assert_eq!(
-            att.attestation_envelope
-                .get("dimension")
-                .and_then(|v| v.as_str()),
-            Some(TRACE_ATTESTATION_DIMENSION)
-        );
-        assert!(
-            att.attestation_envelope.get("trace").is_some(),
-            "small trace rides WHOLE (inline envelope, no manifest)"
-        );
-        let minted_id = att.attestation_id.clone();
-
-        // Replay: same bytes → same deterministic id → still exactly ONE row.
-        let s2 = pipeline.receive_and_persist(&bytes).await.unwrap();
-        assert_eq!(
-            s2.trace_events_inserted, 0,
-            "events dedup (pre-18 behavior)"
-        );
-        assert_eq!(s2.trace_attestations_minted, 1, "mint is replay-idempotent");
-        let page2 = backend
-            .list_scores(&key_id, filter, None, 10)
-            .await
-            .unwrap();
-        assert_eq!(page2.items.len(), 1, "NO duplicate attestation on replay");
-        assert_eq!(
-            page2.items[0].attestation_id, minted_id,
-            "same deterministic id"
-        );
-    }
-
-    /// v21.0.0 (CIRISPersist#501) — THE corpus-leg witness, the exact field
-    /// scenario that sat dark: node A ingests (mints the trace attestation);
-    /// the attestation REPLICATES to node B (arrives via `put_attestation`,
-    /// the wire path — NOT the ingest API); node B's scorer read
-    /// (`list_trace_summaries`) MUST see it. Before this cut node B's
-    /// `put_attestation` wrote `federation_attestations` only — the corpus
-    /// stayed empty forever (`n_summaries=0`, no error).
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn replicated_trace_attestation_materializes_scorer_corpus_501() {
-        use crate::federation::FederationDirectory as _;
-        use crate::read::ReadEngine as _;
-
-        // ── Node A: real ingest (the same fixture as the mint witness). ──
-        let (bytes, key_id, vkey) = make_signed_batch_bytes().await;
-        let node_a = crate::store::test_backend::test_backend();
-        node_a.add_public_key(&key_id, vkey);
-        seed_test_pqc_key(&node_a).await;
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &node_a,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-        let s1 = pipeline.receive_and_persist(&bytes).await.unwrap();
-        assert_eq!(s1.trace_attestations_minted, 1);
-
-        // The minted attestation — what replication carries.
-        let filter: crate::read::AttestationFilter = serde_json::from_value(serde_json::json!({
-            "dimension_exact": TRACE_ATTESTATION_DIMENSION,
-            "tier": "Local",
-        }))
-        .unwrap();
-        let minted = node_a
-            .list_scores(&key_id, filter, None, 10)
-            .await
-            .unwrap()
-            .items
-            .remove(0);
-
-        // ── Node B (the canonical): the attestation arrives over the WIRE
-        // (put_attestation), promoted to federation tier as replication
-        // does. Sign it as the wire admission requires.
-        let node_b = crate::store::sqlite::SqliteBackend::open_in_memory()
-            .await
-            .unwrap();
-        node_b.run_migrations().await.unwrap();
-        node_b
-            .put_public_key(crate::federation::SignedKeyRecord {
-                record: crate::federation::tier_ingest::test_support::replicated_key_record(
-                    &key_id,
-                    "node",
-                    &key_id,
-                    &key_id,
-                    "501-nonce",
-                ),
-            })
-            .await
-            .expect("register producer on node B");
-        let mut replicated = minted.clone();
-        replicated.tier = crate::federation::types::attestation_tier::FEDERATION.to_string();
-        let (och, sig_c, sig_p) = crate::federation::tier_ingest::test_support::sign_envelope(
-            &key_id,
-            &replicated.attestation_envelope,
-        );
-        replicated.original_content_hash = och;
-        replicated.scrub_signature_classical = sig_c;
-        replicated.scrub_signature_pqc = sig_p;
-        replicated.scrub_key_id = key_id.clone();
-        // v31.0.0 (CIRISPersist#643) — the local mint stamped its mirror at the
-        // LOCAL tier; flipping `tier` does not change any bound column, but the
-        // re-seal is what keeps this fixture honest if it ever edits one.
-        crate::federation::tier_ingest::test_support::reseal(&mut replicated);
-        node_b
-            .put_attestation(crate::federation::SignedAttestation {
-                attestation: replicated,
-            })
-            .await
-            .expect("replicated trace attestation admits on node B");
-
-        // ── THE assertion: node B's scorer corpus is no longer dark. ──
-        let summaries = node_b
-            .list_trace_summaries(
-                crate::read::TraceFilter::default(),
-                None,
-                10,
-                crate::scope::CallerScope::Unauthenticated,
+/// Decode a base64 batch member: standard, or URL-safe (padded or not).
+fn decode_b64_member(member: &str, b64: &str) -> Result<Vec<u8>, IngestError> {
+    use base64::engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD};
+    let t = b64.trim();
+    BASE64
+        .decode(t)
+        .or_else(|_| URL_SAFE_NO_PAD.decode(t))
+        .or_else(|_| URL_SAFE.decode(t))
+        .map_err(|e| {
+            trace_statement_refused(
+                TRACE_STATEMENT_INVALID,
+                format!("the event's {member} is not base64: {e}"),
             )
-            .await
-            .expect("list_trace_summaries");
-        assert_eq!(
-            summaries.items.len(),
-            1,
-            "(501) the replicated trace MUST appear in the scorer's corpus"
-        );
-        assert_eq!(
-            summaries.items[0].trace_id,
-            minted
-                .attestation_envelope
-                .get("trace_id")
-                .and_then(|v| v.as_str())
-                .unwrap()
-        );
+        })
+}
 
-        // Idempotent: re-applying the same replication batch is a no-op.
-        let mut again = minted;
-        again.tier = crate::federation::types::attestation_tier::FEDERATION.to_string();
-        let (och2, sig_c2, sig_p2) = crate::federation::tier_ingest::test_support::sign_envelope(
-            &key_id,
-            &again.attestation_envelope,
-        );
-        again.original_content_hash = och2;
-        again.scrub_signature_classical = sig_c2;
-        again.scrub_signature_pqc = sig_p2;
-        again.scrub_key_id = key_id.clone();
-        let _ = node_b
-            .put_attestation(crate::federation::SignedAttestation { attestation: again })
-            .await; // Conflict-or-ok; either way:
-        let after = node_b
-            .list_trace_summaries(
-                crate::read::TraceFilter::default(),
-                None,
-                10,
-                crate::scope::CallerScope::Unauthenticated,
-            )
-            .await
-            .unwrap();
-        assert_eq!(after.items.len(), 1, "no duplicate summaries on replay");
-    }
-
-    /// v18.0.0 (#473) — an UNREGISTERED producer (the relay
-    /// `TrustPreVerified` shape) skips the mint with honest accounting;
-    /// the projection rows still land.
-    #[tokio::test]
-    async fn envelope_native_mint_skips_honestly_when_producer_unregistered() {
-        let (bytes, _key_id, _vkey) = make_signed_batch_bytes().await;
-        let backend = crate::store::test_backend::test_backend();
-        // NO key registered anywhere — the true relay shape: authenticity was
-        // established upstream (TrustPreVerified skips the lookup), and the
-        // producer has not yet federated to THIS node's directory.
-
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-        let s = pipeline
-            .receive_and_persist_with(&bytes, VerifyMode::TrustPreVerified)
-            .await
-            .unwrap();
-        assert!(s.trace_events_inserted > 0, "projection rows still land");
-        assert_eq!(s.trace_attestations_minted, 0);
-        assert_eq!(s.trace_attestations_skipped, 1, "honest skip accounting");
-    }
-
-    #[tokio::test]
-    async fn malformed_json_is_typed_error() {
-        let backend = crate::store::test_backend::test_backend();
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-        let err = pipeline
-            .receive_and_persist(b"{not valid json")
-            .await
-            .unwrap_err();
-        assert!(matches!(err, IngestError::Schema(_)));
-    }
-
-    #[tokio::test]
-    async fn schema_version_mismatch_rejected() {
-        // FSD §3.4 robustness primitive #3.
-        let body = serde_json::json!({
-            "events": [],
-            "batch_timestamp": "2026-04-30T15:00:00+00:00",
-            "consent_timestamp": "2025-01-01T00:00:00Z",
-            "trace_level": "generic",
-            "trace_schema_version": "9.9.9"
-        });
-        let backend = crate::store::test_backend::test_backend();
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-        let err = pipeline
-            .receive_and_persist(body.to_string().as_bytes())
-            .await
-            .unwrap_err();
-        match err {
-            IngestError::Schema(SchemaError::UnsupportedSchemaVersion { got, .. }) => {
-                assert_eq!(got, "9.9.9");
-            }
-            other => panic!("expected UnsupportedSchemaVersion, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn unknown_signing_key_rejected() {
-        let (bytes, key_id, _vkey) = make_signed_batch_bytes().await;
-        let backend = crate::store::test_backend::test_backend();
-        // No key registered → verify must reject with UnknownKey.
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-        let err = pipeline.receive_and_persist(&bytes).await.unwrap_err();
-        match err {
-            IngestError::Verify(VerifyError::UnknownKey(id)) => assert_eq!(id, key_id),
-            other => panic!("expected UnknownKey, got {other:?}"),
-        }
-        // Backend received zero rows.
-        assert!(backend.snapshot_events().is_empty());
-    }
-
-    #[tokio::test]
-    async fn signature_mismatch_rejected_no_writes() {
-        // Mission constraint (MISSION.md §3 anti-pattern #2): unverified
-        // bytes never touch persistence.
-        let (bytes, key_id, _vkey) = make_signed_batch_bytes().await;
-        // Wire a *different* key for the same key_id.
-        let other_sk = SigningKey::from_bytes(&[0x99; 32]);
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(&key_id, other_sk.verifying_key());
-        seed_test_pqc_key(&backend).await;
-
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-        let err = pipeline.receive_and_persist(&bytes).await.unwrap_err();
-        // v7.2.0 (#225): the fixture is now hybrid-signed (both halves
-        // present), but the directory advertises a DIFFERENT Ed25519 key,
-        // so the classical half of the bound hybrid verify fails. The
-        // hard-cut gate surfaces this as HybridVerify (a crypto mismatch
-        // on a half), not the legacy Ed25519-only SignatureMismatch.
-        assert!(
-            matches!(err, IngestError::Verify(VerifyError::HybridVerify(_))),
-            "got {err:?}"
-        );
-        assert!(
-            backend.snapshot_events().is_empty(),
-            "rejected traces must produce zero rows"
-        );
-    }
-
-    /// v2.0 (CIRISPersist#91) — `VerifyMode::TrustPreVerified` skips
-    /// step 2's signature verification (and its directory lookup):
-    /// the batch persists even though NO public key is registered for
-    /// the trace's `signature_key_id`. In `Full` mode that same batch
-    /// is rejected `UnknownKey` (asserted at the end), so a clean
-    /// persist here proves the `lookup_public_key` was bypassed.
-    #[tokio::test]
-    async fn skip_verify_persists_without_directory_lookup() {
-        let (bytes, key_id, _vkey) = make_signed_batch_bytes().await;
-        let backend = crate::store::test_backend::test_backend();
-        // Intentionally register NO public key: a `Full`-mode ingest
-        // would fail at step 2 with `UnknownKey`.
-
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-
-        let summary = pipeline
-            .receive_and_persist_with(&bytes, VerifyMode::TrustPreVerified)
-            .await
-            .expect("skip-verify ingest persists without a registered key");
-
-        // Every non-verify step still ran: schema parse → scrub →
-        // decompose → store, same row counts as the happy path.
-        assert_eq!(summary.envelopes_processed, 1);
-        assert_eq!(
-            summary.trace_events_inserted, 2,
-            "two components → two rows"
-        );
-        assert_eq!(summary.trace_events_conflicted, 0);
-        // Persist verified zero signatures itself.
-        assert_eq!(summary.signatures_verified, 0);
-
-        // Honest row state (CIRISPersist#91): the trace IS authentic
-        // (`signature_verified == true`), and `verification_source`
-        // records that an upstream Edge verifier — not persist —
-        // established that authenticity.
-        let snap = backend.snapshot_events();
-        assert_eq!(snap.len(), 2);
-        for row in &snap {
-            assert!(
-                row.signature_verified,
-                "the trace is authentic — signature_verified stays true"
-            );
-            assert_eq!(
-                row.verification_source,
-                crate::store::VerificationSource::Edge,
-                "skip-verify rows attribute authenticity to Edge"
-            );
-            // Other steps unchanged — scrub envelope still populated.
-            assert!(row.original_content_hash.is_some());
-            assert!(row.scrub_signature.is_some());
-        }
-
-        // Control: the SAME batch in `Full` mode is rejected because
-        // no key is registered — proving skip-mode genuinely bypassed
-        // the directory lookup rather than the key being optional.
-        let err = pipeline
-            .receive_and_persist_with(&bytes, VerifyMode::Full)
-            .await
-            .unwrap_err();
-        match err {
-            IngestError::Verify(VerifyError::UnknownKey(id)) => assert_eq!(id, key_id),
-            other => panic!("expected UnknownKey in Full mode, got {other:?}"),
-        }
-    }
-
-    /// v2.0 (CIRISPersist#91) — `VerifyMode::Full` (and the
-    /// `receive_and_persist` default) is unchanged: it still verifies
-    /// every trace and still rejects a bad signature with zero writes.
-    #[tokio::test]
-    async fn full_mode_unchanged_still_rejects_bad_signature() {
-        let (bytes, key_id, _vkey) = make_signed_batch_bytes().await;
-        // Register a *different* key for the same key_id → mismatch.
-        let other_sk = SigningKey::from_bytes(&[0x99; 32]);
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(&key_id, other_sk.verifying_key());
-        seed_test_pqc_key(&backend).await;
-
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-
-        // Explicit `Full` mode rejects the bad signature. v7.2.0 (#225):
-        // the hybrid-signed fixture's classical half doesn't match the
-        // wrong key the directory advertises → HybridVerify (crypto
-        // mismatch on a half), the hard-cut gate's wrapping of the legacy
-        // Ed25519-only SignatureMismatch.
-        let err = pipeline
-            .receive_and_persist_with(&bytes, VerifyMode::Full)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(err, IngestError::Verify(VerifyError::HybridVerify(_))),
-            "got {err:?}"
-        );
-        // The `receive_and_persist` convenience (Full-by-default)
-        // behaves identically.
-        let err2 = pipeline.receive_and_persist(&bytes).await.unwrap_err();
-        assert!(
-            matches!(err2, IngestError::Verify(VerifyError::HybridVerify(_))),
-            "got {err2:?}"
-        );
-        assert!(
-            backend.snapshot_events().is_empty(),
-            "Full mode still writes zero rows for a bad signature"
-        );
-    }
-
-    /// v0.4.6 (CIRISPersist#22) — decompose's schema-layer rejects
-    /// MUST surface as `IngestError::Schema` (lens 422), not
-    /// `IngestError::Store` (lens 503 + Retry-After). Pre-fix the
-    /// blanket `map_err(IngestError::Store)` triggered hot agent
-    /// retry loops on deterministic schema mismatches — agents saw
-    /// 503+Retry-After and hammered the lens forever. The fix
-    /// preserves the variant via a typed `match` on `store::Error`.
-    #[tokio::test]
-    async fn decompose_schema_error_routes_to_schema_variant() {
-        // Build a 2.7.9 trace that parses cleanly + verifies + then
-        // fails at decompose because `data.attempt_index` is missing
-        // on a component (2.7.9 strict gate). Note: deployment_profile
-        // is required by BatchEnvelope::from_json at 2.7.9.
-        let sk = SigningKey::from_bytes(&[0x42; 32]);
-        let key_id = "ciris-agent-key:test-22";
-
-        let mut trace = CompleteTrace {
-            trace_id: "trace-22-schema-route".into(),
-            thought_id: "th-1".into(),
-            task_id: None,
-            agent_id_hash: "deadbeef".into(),
-            started_at: "2026-04-30T00:15:53.123456Z".parse().unwrap(),
-            completed_at: "2026-04-30T00:16:12.789012Z".parse().unwrap(),
-            trace_level: crate::schema::TraceLevel::Generic,
-            trace_schema_version: SchemaVersion::parse("2.7.9").unwrap(),
-            components: vec![crate::schema::TraceComponent {
-                component_type: crate::schema::ComponentType::Observation,
-                event_type: crate::schema::ReasoningEventType::ThoughtStart,
-                timestamp: "2026-04-30T00:15:53.123Z".parse().unwrap(),
-                // Empty data → no attempt_index → 2.7.9 strict gate fires.
-                data: serde_json::Map::new(),
-                // 2.7.9 requires per-component agent_id_hash locked-equal
-                // to the envelope.
-                agent_id_hash: Some("deadbeef".into()),
-            }],
-            // 2.7.9 envelope gate requires deployment_profile.
-            deployment_profile: Some(crate::schema::DeploymentProfile {
-                agent_role: "ally".into(),
-                agent_template: "ally-v3-default".into(),
-                deployment_domain: "moderation".into(),
-                deployment_type: "production".into(),
-                deployment_region: Some("US".into()),
-                deployment_trust_mode: "federated_peer".into(),
-                run_kind: None,
-                trace_format_version: None,
-                calibration_version: None,
-                pipeline_metadata: None,
-            }),
-            cohort_scope: "federation".into(),
-            cohort_target_id: None,
-            signature: String::new(),
-            signature_key_id: key_id.into(),
-            signature_ml_dsa_65: None,
-            pubkey_ml_dsa_65: None,
-            pqc_key_id: None,
-            run_kind: None,
-        };
-        // Hybrid-sign the 2.7.9 canonical (per-component agent_id_hash
-        // included; deployment_profile in the envelope alpha-position).
-        // v7.2.0 (#225): MUST be hybrid so it passes the Full-mode hard
-        // cut and reaches decompose — proving the schema reject lands at
-        // decompose, strictly AFTER the verify gate (ordering invariant).
-        hybrid_sign_trace(&mut trace, &sk).await;
-
-        let trace_json = serde_json::to_value(&trace).unwrap();
-        let envelope = serde_json::json!({
-            "events": [{
-                "event_type": "complete_trace",
-                "trace_level": "generic",
-                "trace": trace_json,
-            }],
-            "batch_timestamp": "2026-04-30T15:00:00+00:00",
-            "consent_timestamp": "2025-01-01T00:00:00Z",
-            "trace_level": "generic",
-            "trace_schema_version": "2.7.9",
-        });
-
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(key_id, sk.verifying_key());
-        seed_test_pqc_key(&backend).await;
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-
-        let err = pipeline
-            .receive_and_persist(envelope.to_string().as_bytes())
-            .await
-            .unwrap_err();
-
-        // The whole point of the fix: this must be Schema, NOT Store.
-        match err {
-            IngestError::Schema(SchemaError::MissingField("attempt_index")) => {}
-            IngestError::Store(_) => panic!(
-                "REGRESSION (CIRISPersist#22): decompose schema reject \
-                 misclassified as Store — would trigger 503+Retry-After \
-                 hot retry loop on a deterministic 4xx mismatch"
+/// v62.0.0 — a trace blob's bytes parsed as the JSON object they hold,
+/// refused when they carry a signature member.
+///
+/// # Errors
+/// [`TRACE_STATEMENT_INVALID`] for bytes that are no JSON object;
+/// [`TRACE_BLOB_CARRIES_SIGNATURE`].
+pub fn parse_trace_blob(blob: &[u8]) -> Result<serde_json::Value, IngestError> {
+    let v: serde_json::Value = serde_json::from_slice(blob).map_err(|e| {
+        trace_statement_refused(
+            TRACE_STATEMENT_INVALID,
+            format!("the trace blob is not JSON: {e}"),
+        )
+    })?;
+    let Some(obj) = v.as_object() else {
+        return Err(trace_statement_refused(
+            TRACE_STATEMENT_INVALID,
+            "the trace blob is not a JSON object".to_owned(),
+        ));
+    };
+    if let Some(m) = TRACE_SIGNATURE_MEMBERS
+        .iter()
+        .find(|m| obj.contains_key(**m))
+    {
+        return Err(trace_statement_refused(
+            TRACE_BLOB_CARRIES_SIGNATURE,
+            format!(
+                "the trace blob carries {m:?}: a forward trace is signed by its \
+                 trace:complete:v1 statement only"
             ),
-            other => panic!("expected Schema(MissingField(attempt_index)), got {other:?}"),
-        }
-
-        // Backend received zero rows — the schema reject must short-circuit
-        // before any insert.
-        assert!(backend.snapshot_events().is_empty());
-    }
-
-    /// v0.4.6 (CIRISPersist#22) — `IngestError::detail()` surfaces the
-    /// dynamic field name for `MissingField`. Lens consumers read
-    /// `e.args[1]` (or `e.detail()` on the Rust side) instead of
-    /// source-diving persist to find which field was missing.
-    #[test]
-    fn ingest_error_detail_surfaces_missing_field_name() {
-        let e = IngestError::Schema(SchemaError::MissingField("attempt_index"));
-        assert_eq!(e.kind(), "schema_missing_field");
-        assert_eq!(e.detail(), Some("attempt_index".to_string()));
-
-        let e = IngestError::Schema(SchemaError::MissingField("data.parent_event_type"));
-        assert_eq!(e.kind(), "schema_missing_field");
-        assert_eq!(e.detail(), Some("data.parent_event_type".to_string()));
-
-        // Non-schema variants → None today (verify/scrub/store/sign
-        // don't yet expose detail; expanding is a follow-up).
-        let e = IngestError::Sign("keyring locked".into());
-        assert_eq!(e.kind(), "sign_keyring");
-        assert_eq!(e.detail(), None);
-    }
-
-    #[tokio::test]
-    async fn empty_events_array_rejected() {
-        // FSD §3.3 step 1; MISSION.md §3 anti-pattern #7.
-        let body = serde_json::json!({
-            "events": [],
-            "batch_timestamp": "2026-04-30T15:00:00+00:00",
-            "consent_timestamp": "2025-01-01T00:00:00Z",
-            "trace_level": "generic",
-            "trace_schema_version": "2.7.0"
-        });
-        let backend = crate::store::test_backend::test_backend();
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-        let err = pipeline
-            .receive_and_persist(body.to_string().as_bytes())
-            .await
-            .unwrap_err();
-        assert!(matches!(
-            err,
-            IngestError::Schema(SchemaError::MissingField("events"))
         ));
     }
+    Ok(v)
+}
 
-    /// Sanity: pure-function decompose remains the path inside the
-    /// pipeline; nothing in ingest mutates the decomposition results.
-    #[test]
-    fn pipeline_decompose_is_pure() {
-        let trace = CompleteTrace {
-            trace_id: "t-1".into(),
-            thought_id: "th-1".into(),
-            task_id: None,
-            agent_id_hash: "deadbeef".into(),
-            started_at: "2026-04-30T00:00:00Z".parse().unwrap(),
-            completed_at: "2026-04-30T00:01:00Z".parse().unwrap(),
-            trace_level: crate::schema::TraceLevel::Generic,
-            trace_schema_version: SchemaVersion::parse("2.7.0").unwrap(),
-            components: vec![],
-            deployment_profile: None,
-            cohort_scope: "federation".into(),
-            cohort_target_id: None,
-            signature: "AAAA".into(),
-            signature_key_id: "k".into(),
-            signature_ml_dsa_65: None,
-            pubkey_ml_dsa_65: None,
-            pqc_key_id: None,
-            run_kind: None,
-        };
-        let d1 = decompose(&trace).unwrap();
-        let d2 = decompose(&trace).unwrap();
-        assert_eq!(d1, d2);
+/// v62.0.0 (wave P7) — refusal: a trace row's cohort and its blob's form
+/// disagree. A `self` / `family` trace blob is SEALED (an at-rest envelope,
+/// `Engine::seal_trace`), and any other trace blob is plaintext JSON.
+pub const TRACE_BLOB_SEAL_MISMATCH: &str = "trace_blob_seal_mismatch";
+
+/// v62.0.0 (wave P7; G0's fold) — HELD reason: a trace row whose blob this
+/// node does not hold yet concludes nothing (no `trace_events`); it re-folds
+/// when the blob lands (`fold::blob_slot`).
+pub const TRACE_BLOB_NOT_HELD: &str = "trace_blob_not_held";
+
+/// v62.0.0 (wave P7; G0's fold) — HELD reason: a SEALED trace blob this node
+/// holds but cannot open (no at-rest grant for it: no DEK). The binding and
+/// the projection wait; the row re-folds when a grant for the blob lands
+/// (`put_at_rest_grant(s)`) or the blob is re-stored.
+pub const TRACE_DEK_NOT_HELD: &str = "trace_dek_not_held";
+
+/// Is `blob` a sealed at-rest envelope (its magic prefix)?
+#[must_use]
+pub fn is_sealed_trace_blob(blob: &[u8]) -> bool {
+    blob.starts_with(&crate::federation::at_rest_cascade::AT_REST_ENVELOPE_MAGIC)
+}
+
+/// Does `cohort_scope` seal its blobs (`self`, `family`: the floor never
+/// records them plaintext)?
+pub(crate) fn cohort_seals(cohort_scope: &str) -> bool {
+    use crate::federation::types::cohort_scope::CryptoTier;
+    crate::federation::StorageFloor::resolved(CryptoTier::Plaintext)
+        .check_scope(cohort_scope)
+        .is_err()
+}
+
+/// v62.0.0 (wave P7) — what [`expand_trace_blobs`] made of a raw batch.
+#[derive(Debug, Default)]
+pub(crate) struct ExpandedBatch {
+    /// The batch with each PLAINTEXT row-form event's blob parsed into its
+    /// `trace`, and every SEALED row-form event removed; `None` when nothing
+    /// was rewritten.
+    pub(crate) rewritten: Option<Vec<u8>>,
+    /// Per remaining event: `(statement, blob)` when it is in the row form.
+    pub(crate) carried: Vec<Option<(Vec<u8>, Vec<u8>)>>,
+    /// The sealed row-form events: `(statement, envelope bytes)`. They carry
+    /// no readable trace; the statement door admits each, and its projection
+    /// waits for this node's DEK (`trace_dek_not_held`).
+    pub(crate) sealed: Vec<(Vec<u8>, Vec<u8>)>,
+    /// No event is left for the typed envelope (every event was sealed).
+    pub(crate) sealed_only: bool,
+}
+
+/// v62.0.0 (wave P7) — the row-form events of a raw batch. Each event with a
+/// `statement` must carry its `trace_blob` (base64 of the blob's exact bytes)
+/// and no inline `trace`.
+/// - A plaintext blob is parsed (no signature members) and put in place as
+///   the event's `trace`, so the typed envelope parses as before.
+/// - A sealed blob (an at-rest envelope) cannot be read here: the event is
+///   taken out of the batch and returned in `sealed`.
+///
+/// `None` when no event is in the row form (the batch is untouched).
+///
+/// # Errors
+/// [`TRACE_STATEMENT_INVALID`], [`TRACE_BLOB_CARRIES_SIGNATURE`]; a batch
+/// that is not JSON as [`IngestError::Schema`].
+pub(crate) fn expand_trace_blobs(bytes: &[u8]) -> Result<Option<ExpandedBatch>, IngestError> {
+    let mentions = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    if !mentions(b"\"statement\"") && !mentions(b"\"trace_blob\"") {
+        return Ok(None);
     }
-
-    // ───────────────────────────────────────────────────────────────
-    // v7.2.0 (CIRISPersist#225) — the trace-tier hybrid hard cut.
-    // CEG 1.0-RC7 §10.1.5.1.1 + CIRISVerify#75. These four tests prove
-    // the cut against the in-memory SQLite test backend; the PG + SQLite
-    // mirror lives in
-    // tests/trace_hybrid_hard_cut.rs (both backends, V083 round-trip).
-    // ───────────────────────────────────────────────────────────────
-
-    /// (a) A Full-mode trace with a VALID hybrid signature is ADMITTED,
-    /// both halves are STORED, and the row round-trips.
-    #[tokio::test]
-    async fn full_mode_hybrid_trace_admitted_and_both_halves_stored() {
-        let (bytes, key_id, vkey) = make_signed_batch_bytes().await;
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(&key_id, vkey);
-        seed_test_pqc_key(&backend).await;
-
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
+    let mut raw: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|e| IngestError::Schema(e.into()))?;
+    let Some(events) = raw
+        .get_mut("events")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return Ok(None);
+    };
+    let mut out = ExpandedBatch::default();
+    let mut kept: Vec<serde_json::Value> = Vec::with_capacity(events.len());
+    let mut any = false;
+    for (i, mut event) in std::mem::take(events).into_iter().enumerate() {
+        let Some(obj) = event.as_object_mut() else {
+            out.carried.push(None);
+            kept.push(event);
+            continue;
         };
-
-        let summary = pipeline
-            .receive_and_persist(&bytes)
-            .await
-            .expect("valid hybrid trace MUST be admitted under the hard cut");
-        assert_eq!(
-            summary.signatures_verified, 1,
-            "persist verified the hybrid"
-        );
-        assert_eq!(summary.trace_events_inserted, 2);
-
-        let snap = backend.snapshot_events();
-        assert_eq!(snap.len(), 2);
-        for row in &snap {
-            assert!(
-                row.signature_ml_dsa_65.is_some(),
-                "the ML-DSA-65 half MUST be stored on every row"
-            );
-            assert!(
-                row.pubkey_ml_dsa_65.is_some(),
-                "the producer ML-DSA-65 pubkey MUST be stored"
-            );
-            assert_eq!(row.pqc_key_id.as_deref(), Some("test-mldsa"));
-            assert!(!row.signature.is_empty(), "classical half still stored");
+        let statement = obj
+            .get("statement")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        let blob = obj
+            .get("trace_blob")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
+        match (statement, blob) {
+            (None, None) => {
+                out.carried.push(None);
+                kept.push(event);
+            }
+            (None, Some(_)) => {
+                return Err(trace_statement_refused(
+                    TRACE_STATEMENT_INVALID,
+                    format!("event {i} carries a trace_blob but no statement"),
+                ))
+            }
+            (Some(_), None) => {
+                return Err(trace_statement_refused(
+                    TRACE_STATEMENT_INVALID,
+                    format!(
+                        "event {i} carries a statement but no trace_blob: a trace row's \
+                         content travels as the blob's exact bytes"
+                    ),
+                ))
+            }
+            (Some(st), Some(b)) => {
+                if obj.contains_key("trace") {
+                    return Err(trace_statement_refused(
+                        TRACE_STATEMENT_INVALID,
+                        format!("event {i} carries both a trace_blob and an inline trace"),
+                    ));
+                }
+                let statement = decode_b64_member("statement", &st)?;
+                let blob = decode_b64_member("trace_blob", &b)?;
+                any = true;
+                if is_sealed_trace_blob(&blob) {
+                    out.sealed.push((statement, blob));
+                    continue;
+                }
+                let trace = parse_trace_blob(&blob)?;
+                obj.remove("trace_blob");
+                obj.insert("trace".to_owned(), trace);
+                out.carried.push(Some((statement, blob)));
+                kept.push(event);
+            }
         }
     }
-
-    /// (b) A Full-mode CLASSICAL-ONLY trace is REJECTED at admission —
-    /// the hard cut. No `require_hybrid: false` posture. Zero rows land.
-    #[tokio::test]
-    async fn full_mode_classical_only_trace_rejected_at_admission() {
-        // Build a classical-only (Ed25519-only) signed trace — exactly
-        // the pre-#225 shape. It must be REJECTED, not warned.
-        let sk = SigningKey::from_bytes(&[0x42; 32]);
-        let key_id = "ciris-agent-key:classical-only";
-        let mut trace = CompleteTrace {
-            trace_id: "trace-classical-only".into(),
-            thought_id: "th-1".into(),
-            task_id: None,
-            agent_id_hash: "deadbeef".into(),
-            started_at: "2026-04-30T00:15:53.123456Z".parse().unwrap(),
-            completed_at: "2026-04-30T00:16:12.789012Z".parse().unwrap(),
-            trace_level: crate::schema::TraceLevel::Generic,
-            trace_schema_version: SchemaVersion::parse("2.7.0").unwrap(),
-            components: vec![crate::schema::TraceComponent {
-                component_type: crate::schema::ComponentType::Observation,
-                event_type: crate::schema::ReasoningEventType::ThoughtStart,
-                timestamp: "2026-04-30T00:15:53.123Z".parse().unwrap(),
-                data: {
-                    let mut m = serde_json::Map::new();
-                    m.insert("attempt_index".into(), 0.into());
-                    m
-                },
-                agent_id_hash: None,
-            }],
-            deployment_profile: None,
-            cohort_scope: "federation".into(),
-            cohort_target_id: None,
-            signature: String::new(),
-            signature_key_id: key_id.into(),
-            // The hard cut: NO ML-DSA-65 half.
-            signature_ml_dsa_65: None,
-            pubkey_ml_dsa_65: None,
-            pqc_key_id: None,
-            run_kind: None,
-        };
-        let canonical = crate::verify::ed25519::canonical_bytes_for_trace(
-            &trace,
-            &PythonJsonDumpsCanonicalizer,
-        )
-        .unwrap();
-        trace.signature = BASE64.encode(sk.sign(&canonical).to_bytes());
-
-        let envelope = serde_json::json!({
-            "events": [{
-                "event_type": "complete_trace",
-                "trace_level": "generic",
-                "trace": serde_json::to_value(&trace).unwrap(),
-            }],
-            "batch_timestamp": "2026-04-30T15:00:00+00:00",
-            "consent_timestamp": "2025-01-01T00:00:00Z",
-            "trace_level": "generic",
-            "trace_schema_version": "2.7.0",
-        });
-
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(key_id, sk.verifying_key());
-        seed_test_pqc_key(&backend).await;
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
-
-        let err = pipeline
-            .receive_and_persist(envelope.to_string().as_bytes())
-            .await
-            .expect_err("a Full-mode classical-only trace MUST be rejected (the hard cut)");
-        assert!(
-            matches!(err, IngestError::Verify(VerifyError::HybridRequired)),
-            "the classical-only reject MUST be the HybridRequired hard cut, got {err:?}"
-        );
-        assert_eq!(err.kind(), "verify_hybrid_required");
-        assert!(
-            backend.snapshot_events().is_empty(),
-            "a rejected classical-only trace MUST write zero rows (verify-before-mutation)"
-        );
+    if !any {
+        return Ok(None);
     }
+    out.sealed_only = kept.is_empty();
+    *events = kept;
+    out.rewritten = Some(serde_json::to_vec(&raw).map_err(|e| IngestError::Schema(e.into()))?);
+    Ok(Some(out))
+}
 
-    /// (c) A `TrustPreVerified` (legacy / `2.7.legacy`) classical-only
-    /// import is ADMITTED — the carve-out. Historical provenance imports
-    /// are attested by import provenance, not re-admitted against the
-    /// hybrid gate; the hard cut applies to NEW federation writes only.
-    #[tokio::test]
-    async fn legacy_pre_verified_classical_only_import_admitted() {
-        // Same classical-only shape as (b), but imported under
-        // VerifyMode::TrustPreVerified — the gate MUST NOT fire.
-        let sk = SigningKey::from_bytes(&[0x42; 32]);
-        let key_id = "ciris-agent-key:legacy-import";
-        let mut trace = CompleteTrace {
-            trace_id: "trace-legacy-import".into(),
-            thought_id: "th-1".into(),
-            task_id: None,
-            agent_id_hash: "deadbeef".into(),
-            started_at: "2026-04-30T00:15:53.123456Z".parse().unwrap(),
-            completed_at: "2026-04-30T00:16:12.789012Z".parse().unwrap(),
-            trace_level: crate::schema::TraceLevel::Generic,
-            // The legacy provenance dialect.
-            trace_schema_version: serde_json::from_str("\"2.7.legacy\"").unwrap(),
-            components: vec![crate::schema::TraceComponent {
-                component_type: crate::schema::ComponentType::Observation,
-                event_type: crate::schema::ReasoningEventType::ThoughtStart,
-                timestamp: "2026-04-30T00:15:53.123Z".parse().unwrap(),
-                data: {
-                    let mut m = serde_json::Map::new();
-                    m.insert("attempt_index".into(), 0.into());
-                    m
-                },
-                agent_id_hash: None,
-            }],
-            deployment_profile: None,
-            cohort_scope: "federation".into(),
-            cohort_target_id: None,
-            signature: String::new(),
-            signature_key_id: key_id.into(),
-            // Classical-only — the original 1.9.x Ed25519 sig as
-            // provenance. No PQC half, and that is LEGITIMATE here.
-            signature_ml_dsa_65: None,
-            pubkey_ml_dsa_65: None,
-            pqc_key_id: None,
-            run_kind: None,
-        };
-        let canonical = crate::verify::ed25519::canonical_bytes_for_trace(
-            &trace,
-            &PythonJsonDumpsCanonicalizer,
+/// v62.0.0 (wave P7) — **the row half of the content binding**, pure: the
+/// statement is a trace row, and its manifest and `evidence_refs` name
+/// `blob`, the blob's bytes EXACTLY as received (for a sealed trace, the
+/// at-rest envelope). Its cohort and the blob's form agree: a `self` /
+/// `family` row names a sealed blob, any other row a plaintext one. Returns
+/// `(iss, payload)`.
+///
+/// # Errors
+/// [`TRACE_STATEMENT_INVALID`] for a statement that is no trace row;
+/// [`TRACE_STATEMENT_CONTENT_MISMATCH`]; [`TRACE_BLOB_SEAL_MISMATCH`].
+pub fn check_trace_row_shape(
+    statement: &[u8],
+    blob: &[u8],
+) -> Result<(String, ciris_verify_core::cde::Value), IngestError> {
+    use ciris_verify_core::cde::Value;
+    let invalid = |why: &str| trace_statement_refused(TRACE_STATEMENT_INVALID, why.to_owned());
+    let (protected, payload) = crate::federation::edition2::liveness::statement_parts(statement)
+        .ok_or_else(|| {
+            invalid("the statement is not a COSE_Sign1 with a decodable header and payload")
+        })?;
+    if protected.get_int(-70002).and_then(Value::as_text) != Some(TRACE_FAMILY_ID) {
+        return Err(invalid(
+            "the statement's family (-70002) is not trace:.form:.version",
+        ));
+    }
+    if protected.get_int(-70001).and_then(Value::as_text) != Some(TRACE_ROW_TYPE) {
+        return Err(invalid("the statement's row type (-70001) is not scores"));
+    }
+    let iss = protected
+        .get_int(15)
+        .and_then(|claims| claims.get_int(1))
+        .and_then(Value::as_text)
+        .ok_or_else(|| invalid("the statement carries no iss"))?
+        .to_owned();
+    let trace_id = payload
+        .get_text("trace_id")
+        .and_then(Value::as_text)
+        .unwrap_or("?")
+        .to_owned();
+    let mismatch = |member: &str, detail: String| {
+        trace_statement_refused(
+            TRACE_STATEMENT_CONTENT_MISMATCH,
+            format!("trace_id={trace_id} {member}: {detail}"),
         )
-        .unwrap();
-        trace.signature = BASE64.encode(sk.sign(&canonical).to_bytes());
-
-        let envelope = serde_json::json!({
-            "events": [{
-                "event_type": "complete_trace",
-                "trace_level": "generic",
-                "trace": serde_json::to_value(&trace).unwrap(),
-            }],
-            "batch_timestamp": "2026-04-30T15:00:00+00:00",
-            "consent_timestamp": "2025-01-01T00:00:00Z",
-            "trace_level": "generic",
-            "trace_schema_version": "2.7.legacy",
+    };
+    let dimension = payload.get_text("dimension").and_then(Value::as_text);
+    if dimension != Some(TRACE_COMPLETE_DIMENSION) {
+        return Err(mismatch(
+            "dimension",
+            format!("{dimension:?}, not {TRACE_COMPLETE_DIMENSION}"),
+        ));
+    }
+    let scope = payload
+        .get_text("cohort_scope")
+        .and_then(Value::as_text)
+        .unwrap_or("federation");
+    if cohort_seals(scope) != is_sealed_trace_blob(blob) {
+        return Err(trace_statement_refused(
+            TRACE_BLOB_SEAL_MISMATCH,
+            format!(
+                "trace_id={trace_id}: a {scope:?} trace's blob must be {} (a self/family \
+                 trace is sealed through Engine::seal_trace)",
+                if cohort_seals(scope) {
+                    "a sealed at-rest envelope"
+                } else {
+                    "plaintext"
+                }
+            ),
+        ));
+    }
+    // The bytes as received: hashed, never re-canonicalised (CC ruling).
+    let digest: [u8; 32] = Sha256::digest(blob).into();
+    let Some(manifest) = payload.get_text("manifest") else {
+        return Err(mismatch("manifest", "absent".to_owned()));
+    };
+    let m_text = |member: &str| manifest.get_text(member).and_then(Value::as_text);
+    let m_uint = |member: &str| manifest.get_text(member).and_then(Value::as_u64);
+    if m_text("schema") != Some("trace_manifest:v1") {
+        return Err(mismatch(
+            "manifest.schema",
+            format!("{:?}", m_text("schema")),
+        ));
+    }
+    let want_hash = format!("sha256:{}", hex::encode(digest));
+    if m_text("content_hash") != Some(want_hash.as_str()) {
+        return Err(mismatch(
+            "manifest.content_hash",
+            format!(
+                "{:?}; the blob's bytes hash to {want_hash}",
+                m_text("content_hash")
+            ),
+        ));
+    }
+    if m_uint("byte_len") != u64::try_from(blob.len()).ok() {
+        return Err(mismatch(
+            "manifest.byte_len",
+            format!("{:?} vs {}", m_uint("byte_len"), blob.len()),
+        ));
+    }
+    let names_content = payload
+        .get_text("evidence_refs")
+        .and_then(Value::as_array)
+        .is_some_and(|refs| {
+            refs.iter().any(|r| match r.as_array() {
+                Some([alg, d]) => {
+                    alg.as_i64() == Some(-16) && d.as_bytes() == Some(digest.as_slice())
+                }
+                _ => false,
+            })
         });
+    if !names_content {
+        return Err(mismatch(
+            "evidence_refs",
+            format!("no [-16, {}] entry", hex::encode(digest)),
+        ));
+    }
+    Ok((iss, payload))
+}
 
-        let backend = crate::store::test_backend::test_backend();
-        // Intentionally register NO key — TrustPreVerified skips lookup
-        // AND the hybrid gate; a clean persist proves the carve-out.
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
-        };
+/// v62.0.0 (wave P7) — **the trace half of the content binding**, pure: the
+/// row's payload members agree with `trace`, the blob's (opened) parse.
+///
+/// # Errors
+/// [`TRACE_STATEMENT_CONTENT_MISMATCH`] naming the first member that
+/// disagrees.
+pub fn check_trace_row_members(
+    payload: &ciris_verify_core::cde::Value,
+    trace: &CompleteTrace,
+) -> Result<(), IngestError> {
+    use ciris_verify_core::cde::Value;
+    let mismatch = |member: &str, detail: String| {
+        trace_statement_refused(
+            TRACE_STATEMENT_CONTENT_MISMATCH,
+            format!("trace_id={} {member}: {detail}", trace.trace_id),
+        )
+    };
+    let text = |member: &str| payload.get_text(member).and_then(Value::as_text);
+    if text("trace_id") != Some(trace.trace_id.as_str()) {
+        return Err(mismatch("trace_id", format!("{:?}", text("trace_id"))));
+    }
+    if text("agent_id_hash") != Some(trace.agent_id_hash.as_str()) {
+        return Err(mismatch(
+            "agent_id_hash",
+            format!("{:?} vs {}", text("agent_id_hash"), trace.agent_id_hash),
+        ));
+    }
+    let completed_ms = u64::try_from(trace.completed_at.parsed().timestamp_millis()).ok();
+    let asserted_at = payload.get_text("asserted_at").and_then(Value::as_u64);
+    if asserted_at.is_none() || asserted_at != completed_ms {
+        return Err(mismatch(
+            "asserted_at",
+            format!(
+                "{asserted_at:?} is not completed_at {} in ms",
+                trace.completed_at.wire()
+            ),
+        ));
+    }
+    let scope = text("cohort_scope").unwrap_or("federation");
+    if scope != trace.cohort_scope {
+        return Err(mismatch(
+            "cohort_scope",
+            format!("{scope} vs the trace's {}", trace.cohort_scope),
+        ));
+    }
+    let target = text("community_id").or_else(|| text("family_id"));
+    if target != trace.cohort_target_id.as_deref() {
+        return Err(mismatch(
+            "community_id/family_id",
+            format!(
+                "{target:?} vs cohort_target_id {:?}",
+                trace.cohort_target_id
+            ),
+        ));
+    }
+    let manifest = payload.get_text("manifest");
+    let m_text = |member: &str| {
+        manifest
+            .and_then(|m| m.get_text(member))
+            .and_then(Value::as_text)
+    };
+    let component_count = manifest
+        .and_then(|m| m.get_text("component_count"))
+        .and_then(Value::as_u64);
+    if component_count != u64::try_from(trace.components.len()).ok() {
+        return Err(mismatch(
+            "manifest.component_count",
+            format!("{component_count:?} vs {}", trace.components.len()),
+        ));
+    }
+    // v62.0.0 (P7-fix9; the lead's ruling) — pinned against the EFFECTIVE
+    // kind: a row whose manifest does not say `mock` for a trace that signs a
+    // mock anywhere (an older encoder's component-only mock) is refused.
+    if m_text("run_kind") != trace.effective_run_kind() {
+        return Err(mismatch(
+            "manifest.run_kind",
+            format!(
+                "{:?} vs {:?}",
+                m_text("run_kind"),
+                trace.effective_run_kind()
+            ),
+        ));
+    }
+    Ok(())
+}
 
-        let summary = pipeline
-            .receive_and_persist_with(
-                envelope.to_string().as_bytes(),
-                VerifyMode::TrustPreVerified,
+/// v62.0.0 (wave P7) — **the content binding of a PLAINTEXT trace**, pure
+/// (no key read, no verify; the statement door verifies the same bytes
+/// next): [`check_trace_row_shape`] then [`check_trace_row_members`], with
+/// `trace` the parse of `blob`. Returns the statement's `iss`.
+///
+/// # Errors
+/// As the two halves.
+pub fn check_trace_statement_binding(
+    statement: &[u8],
+    trace: &CompleteTrace,
+    blob: &[u8],
+) -> Result<String, IngestError> {
+    let (iss, payload) = check_trace_row_shape(statement, blob)?;
+    check_trace_row_members(&payload, trace)?;
+    Ok(iss)
+}
+
+/// v62.0.0 (CC ruling: unsigned ⇒ local, never served) — **the crossing gate
+/// for traces**: a `trace:*` / `trace_summary:*` row that carries no edition-2
+/// statement never enters the mesh. `crossing::plan_enter_mesh` asks it
+/// before anything else, so `Engine::enter_mesh` and every backend's
+/// `enter_mesh` refuse such a row by name. A trace crosses only as its
+/// `trace:complete:v1` statement, which is federation-tier from its door.
+///
+/// # Errors
+/// [`TRACE_UNSIGNED_LOCAL_ONLY`] (`federation_malformed_row`, plane `trace`).
+pub fn refuse_unsigned_trace_crossing(
+    row: &crate::federation::types::Attestation,
+) -> Result<(), crate::federation::Error> {
+    let is_trace = row
+        .attestation_envelope
+        .get("dimension")
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|d| {
+            d.starts_with(crate::federation::admission::TRACE_DIMENSION_PREFIX)
+                || d.starts_with("trace_summary:")
+        });
+    let carries_statement = row
+        .attestation_envelope
+        .get(crate::federation::edition2::ingest::STATEMENT_MEMBER)
+        .is_some();
+    if is_trace && !carries_statement {
+        return Err(crate::federation::Error::malformed_row(
+            TRACE_PLANE,
+            TRACE_UNSIGNED_LOCAL_ONLY,
+            format!(
+                "row {} is a trace with no trace:complete:v1 statement: it was kept local \
+                 (an unsigned trace stays local while nothing on the mesh verifies it) and \
+                 never crosses; offer the agent-signed statement instead",
+                row.attestation_id
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// v62.0.0 (wave P7; CC 3.1.5) — **the payload of a trace's
+/// `trace:complete:v1` row** (the manifest form, the only form; P7.md
+/// "Server/lens-core adoption" is its spec). `blob` is the trace blob's
+/// exact bytes (no signature members inside); `trace` their typed parse;
+/// `iss` the signer's identity-ref (also `author` and the one
+/// `subject_key_ids` entry: a trace is self-emitted, CC 3.4.5).
+/// [`check_trace_statement_binding`] accepts exactly what this builds.
+///
+/// # Errors
+/// [`TRACE_STATEMENT_INVALID`] for a `completed_at` before the epoch.
+pub fn trace_row_payload(
+    trace: &CompleteTrace,
+    blob: &[u8],
+    iss: &str,
+) -> Result<ciris_verify_core::cde::Value, IngestError> {
+    use ciris_verify_core::cde::Value;
+    let digest: [u8; 32] = Sha256::digest(blob).into();
+    let asserted_at =
+        u64::try_from(trace.completed_at.parsed().timestamp_millis()).map_err(|_| {
+            trace_statement_refused(
+                TRACE_STATEMENT_INVALID,
+                format!(
+                    "trace_id={}: completed_at is before the epoch",
+                    trace.trace_id
+                ),
             )
-            .await
-            .expect("legacy pre-verified classical-only import MUST be admitted (carve-out)");
-        assert_eq!(summary.trace_events_inserted, 1);
-        let snap = backend.snapshot_events();
-        assert_eq!(snap.len(), 1);
-        // Honest row state: classical-only (no PQC half), attributed to
-        // Edge — the import provenance, not a persist hybrid verify.
-        assert!(snap[0].signature_ml_dsa_65.is_none());
-        assert_eq!(
-            snap[0].verification_source,
-            crate::store::VerificationSource::Edge
-        );
+        })?;
+    let t = |s: &str| Value::Text(s.to_owned());
+    let mut manifest = vec![
+        (t("schema"), t("trace_manifest:v1")),
+        (
+            t("content_hash"),
+            Value::Text(format!("sha256:{}", hex::encode(digest))),
+        ),
+        (
+            t("byte_len"),
+            Value::Uint(u64::try_from(blob.len()).unwrap_or(u64::MAX)),
+        ),
+        (
+            t("component_count"),
+            Value::Uint(u64::try_from(trace.components.len()).unwrap_or(u64::MAX)),
+        ),
+    ];
+    // v62.0.0 (P7-fix9; the lead's ruling) — the EFFECTIVE kind: `mock` when
+    // any signed place says so, else exactly the signed one (absent stays
+    // absent), so every non-mock row's bytes are unchanged.
+    if let Some(kind) = trace.effective_run_kind() {
+        manifest.push((t("run_kind"), t(kind)));
     }
-
-    /// (d) The stored hybrid signature VERIFIES (both halves) on read.
-    /// Pull the persisted row back, reconstruct the canonical bytes, and
-    /// re-run `verify_hybrid` in Strict mode against the stored halves.
-    #[tokio::test]
-    async fn stored_hybrid_signature_verifies_both_halves_on_read() {
-        let (bytes, key_id, vkey) = make_signed_batch_bytes().await;
-        let backend = crate::store::test_backend::test_backend();
-        backend.add_public_key(&key_id, vkey);
-        seed_test_pqc_key(&backend).await;
-        let (signer, signer_key_id) = make_test_signer().await;
-        let pipeline = IngestPipeline {
-            backend: &backend,
-            canonicalizer: &PythonJsonDumpsCanonicalizer,
-            scrubber: &NullScrubber,
-            signer: &*signer,
-            signer_key_id: &signer_key_id,
+    let mut payload = vec![
+        (t("asserted_at"), Value::Uint(asserted_at)),
+        (t("author"), t(iss)),
+        (t("dimension"), t(TRACE_COMPLETE_DIMENSION)),
+        (t("trace_id"), t(&trace.trace_id)),
+        (t("agent_id_hash"), t(&trace.agent_id_hash)),
+        (t("subject_key_ids"), Value::Array(vec![t(iss)])),
+        (
+            t("evidence_refs"),
+            Value::Array(vec![ciris_verify_core::edition2::hash_digest_value(
+                &digest,
+            )]),
+        ),
+        (t("manifest"), Value::Map(manifest)),
+    ];
+    if trace.cohort_scope != "federation" {
+        payload.push((t("cohort_scope"), t(&trace.cohort_scope)));
+    }
+    if let Some(target) = trace.cohort_target_id.as_deref() {
+        let member = if trace.cohort_scope == "family" {
+            "family_id"
+        } else {
+            "community_id"
         };
-        pipeline.receive_and_persist(&bytes).await.expect("admit");
+        payload.push((t(member), t(target)));
+    }
+    Ok(Value::Map(payload))
+}
 
-        // Reconstruct the producer's CompleteTrace from the wire so the
-        // canonical bytes match what was signed, then verify_hybrid
-        // against the halves stored on the row.
-        let env: serde_json::Value = serde_json::from_slice(&bytes).expect("envelope json");
-        let trace_json = &env["events"][0]["trace"];
-        let trace: CompleteTrace = serde_json::from_value(trace_json.clone()).expect("trace");
+/// v62.0.0 (wave P7) — what [`seal_trace_row`] returns: the row's
+/// `COSE_Sign1` statement and the trace blob it names. Send both as the
+/// batch event's `statement` and `trace_blob` (base64), and store and serve
+/// `trace_blob` exactly as returned: the row binds these bytes, and only
+/// these.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SealedTrace {
+    /// The `trace:complete:v1` row statement.
+    pub statement: Vec<u8>,
+    /// The SCRUBBED trace's bytes (JCS, no signature members).
+    pub trace_blob: Vec<u8>,
+}
 
-        let snap = backend.snapshot_events();
-        let row = &snap[0];
-        let ed25519_pubkey_b64 = BASE64.encode(vkey.to_bytes());
-        let canonical = crate::verify::ed25519::canonical_bytes_for_trace(
-            &trace,
-            &PythonJsonDumpsCanonicalizer,
-        )
-        .unwrap();
-        let outcome = crate::verify::verify_hybrid(
-            &canonical,
-            &row.signature,
-            row.signature_ml_dsa_65.as_deref(),
-            &ed25519_pubkey_b64,
-            row.pubkey_ml_dsa_65.as_deref(),
-            crate::verify::HybridPolicy::Strict,
-            None,
-        )
-        .expect("the STORED hybrid signature must verify both halves on read");
-        assert_eq!(outcome, crate::verify::VerifyOutcome::HybridVerified);
+/// v62.0.0 (wave P7; "the substrate absorbs complexity") — **the only bytes a
+/// sealed trace blob can hold**: `trace` less [`TRACE_SIGNATURE_MEMBERS`],
+/// run through persist's own scrubber
+/// ([`crate::pipeline::scrub::scrub_trace`]) at `level`, then JCS. Nothing
+/// unscrubbed reaches the hash: the scrubber's output is the only input to
+/// the canonicaliser. A trace that states a `trace_level` other than `level`
+/// is refused, so a trace cannot be sealed under a lighter scrub than its own
+/// label.
+///
+/// # Errors
+/// [`TRACE_STATEMENT_INVALID`] (not an object; a `trace_level` mismatch);
+/// the scrubber's refusal under its own token (`scrub_ner_not_configured`
+/// for `full_traces` without NER, `scrub_year_residue`, ...).
+#[cfg(feature = "scrub")]
+pub fn scrubbed_trace_blob(
+    trace: &serde_json::Value,
+    level: TraceLevel,
+) -> Result<Vec<u8>, IngestError> {
+    let Some(obj) = trace.as_object() else {
+        return Err(trace_statement_refused(
+            TRACE_STATEMENT_INVALID,
+            "a trace is a JSON object".to_owned(),
+        ));
+    };
+    if let Some(stated) = obj.get("trace_level") {
+        if stated.as_str() != Some(level.as_str()) {
+            return Err(trace_statement_refused(
+                TRACE_STATEMENT_INVALID,
+                format!(
+                    "the trace states trace_level {stated}, but is sealed at {}",
+                    level.as_str()
+                ),
+            ));
+        }
+    }
+    let mut content = obj.clone();
+    for member in TRACE_SIGNATURE_MEMBERS {
+        content.remove(member);
+    }
+    let scrubbed = crate::pipeline::scrub::scrub_trace(serde_json::Value::Object(content), level)
+        .map_err(|e| {
+        trace_statement_refused(e.kind(), format!("seal: scrub at {}: {e}", level.as_str()))
+    })?;
+    canonical_trace_blob(&scrubbed.value)
+}
+
+/// v62.0.0 (wave P7) — [`seal_trace_row`] up to the signature, pure: the
+/// scrubbed blob ([`scrubbed_trace_blob`]) and the row payload over it
+/// ([`trace_row_payload`]) for `iss`. A producer that signs elsewhere signs
+/// `payload` as a `scores` row of family [`TRACE_FAMILY_ID`] with `sub` =
+/// `iss`.
+///
+/// # Errors
+/// As [`scrubbed_trace_blob`]; [`IngestError::Schema`] for a scrubbed trace
+/// that is no `CompleteTrace`; [`trace_row_payload`]'s.
+#[cfg(feature = "scrub")]
+pub fn prepare_trace_row(
+    trace: &serde_json::Value,
+    level: TraceLevel,
+    iss: &str,
+) -> Result<(Vec<u8>, ciris_verify_core::cde::Value), IngestError> {
+    let blob = scrubbed_trace_blob(trace, level)?;
+    let parsed: CompleteTrace =
+        serde_json::from_slice(&blob).map_err(|e| IngestError::Schema(e.into()))?;
+    // Option A: a self/family trace is sealed before it is signed, which
+    // needs the node's DEK machinery: only `Engine::seal_trace` does that.
+    if cohort_seals(&parsed.cohort_scope) {
+        return Err(trace_statement_refused(
+            TRACE_BLOB_SEAL_MISMATCH,
+            format!(
+                "trace_id={}: a {:?} trace is sealed through Engine::seal_trace \
+                 (Engine.seal_trace_statement), never signed over plaintext",
+                parsed.trace_id, parsed.cohort_scope
+            ),
+        ));
+    }
+    let payload = trace_row_payload(&parsed, &blob, iss)?;
+    Ok((blob, payload))
+}
+
+/// v62.0.0 (wave P7) — **persist's trace producer**: scrub `trace` at
+/// `level` with persist's own scrubber, then seal the SCRUBBED bytes as the
+/// trace's `trace:complete:v1` row, signed once by `signer`'s composite key
+/// ([`crate::federation::edition2::produce::sign_row`]; `iss` = `sub` = the
+/// signer's own identity-ref). It is structurally impossible to seal an
+/// unscrubbed trace through it: the only bytes hashed and returned are the
+/// scrubber's output ([`prepare_trace_row`]).
+///
+/// `iss` is the signer key's own identity-ref: an agent signing with a
+/// rotated key (whose `iss` is its genesis key) is not served here.
+///
+/// # Errors
+/// [`prepare_trace_row`]'s; [`IngestError::Sign`] when the signer has no
+/// composite (no PQC half) or a half fails.
+#[cfg(feature = "scrub")]
+pub async fn seal_trace_row(
+    signer: &crate::signing::LocalSigner,
+    trace: &serde_json::Value,
+    level: TraceLevel,
+) -> Result<SealedTrace, IngestError> {
+    let (_, iss) = crate::federation::edition2::produce::signer_identity(signer)
+        .await
+        .map_err(|e| IngestError::Sign(format!("trace row signer: {e}")))?;
+    let (trace_blob, payload) = prepare_trace_row(trace, level, &iss)?;
+    let statement = crate::federation::edition2::produce::sign_row(
+        signer,
+        &iss,
+        TRACE_ROW_TYPE,
+        TRACE_FAMILY_ID,
+        &payload,
+    )
+    .await
+    .map_err(|e| IngestError::Sign(format!("trace row: {e}")))?;
+    Ok(SealedTrace {
+        statement,
+        trace_blob,
+    })
+}
+
+/// v62.0.0 (wave P7) — the inline bytes of the blob `sha256` if this node
+/// holds it (a trace blob is stored inline), `None` otherwise.
+///
+/// # Errors
+/// A blob-plane read failure, as `federation_backend`.
+pub(crate) async fn held_inline_blob<T>(
+    store: &T,
+    sha256: &[u8; 32],
+) -> Result<Option<Vec<u8>>, crate::federation::Error>
+where
+    T: crate::federation::BlobStorage + Sync,
+{
+    match store
+        .get_blob(sha256)
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("trace blob read: {e}")))?
+    {
+        Some(crate::federation::BlobBody::Inline(bytes)) => Ok(Some(bytes)),
+        _ => Ok(None),
     }
 }
+
+/// v62.0.0 (wave P7) — what this node can read of a trace blob.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum TraceBlobOpen {
+    /// Not held here (yet).
+    NotHeld,
+    /// Held; `stored` is the bytes as held (hashed by the row), `plaintext`
+    /// the trace JSON (equal to `stored` for a plaintext blob).
+    Open {
+        /// The bytes as stored and served.
+        stored: Vec<u8>,
+        /// The trace JSON.
+        plaintext: Vec<u8>,
+    },
+    /// Held, sealed, and this node holds no grant to open it.
+    NoDek(String),
+}
+
+/// The blob digest a stored trace row names (`evidence_refs[0]`, in the
+/// payload's `[-16, hex]` form or as 64 hex).
+fn trace_row_digest(envelope: &serde_json::Value) -> Option<[u8; 32]> {
+    let first = envelope.get("evidence_refs")?.as_array()?.first()?;
+    let text = match first {
+        serde_json::Value::String(s) => s.as_str(),
+        serde_json::Value::Array(a) if a.len() == 2 && a[0].as_i64() == Some(-16) => {
+            a[1].as_str()?
+        }
+        _ => return None,
+    };
+    <[u8; 32]>::try_from(hex::decode(text).ok()?.as_slice()).ok()
+}
+
+/// v62.0.0 (wave P7) — **a trace row's `trace_events`, from its blob**, pure:
+/// the row half of the binding over `stored` (the bytes the row names), the
+/// opened `plaintext` parsed (no signature members), the trace half against
+/// it, the signer set to the row's attester, then the SAME
+/// [`crate::store::decompose::decompose`] the ingest path runs.
+///
+/// # Errors
+/// The binding's refusal as a named `federation_malformed_row` on plane
+/// `trace`.
+fn trace_projection_of(
+    statement: &[u8],
+    stored: &[u8],
+    plaintext: &[u8],
+    signer: &str,
+    federation_row: Option<&str>,
+) -> Result<crate::store::decompose::Decomposed, crate::federation::Error> {
+    let named = |e: IngestError| match e {
+        IngestError::TraceRefused { kind, detail } => {
+            crate::federation::Error::malformed_row(TRACE_PLANE, kind, detail)
+        }
+        other => crate::federation::Error::malformed_row(
+            TRACE_PLANE,
+            TRACE_STATEMENT_INVALID,
+            other.to_string(),
+        ),
+    };
+    let (_, payload) = check_trace_row_shape(statement, stored).map_err(named)?;
+    let raw = parse_trace_blob(plaintext).map_err(named)?;
+    let mut trace: CompleteTrace = serde_json::from_value(raw).map_err(|e| {
+        crate::federation::Error::malformed_row(
+            TRACE_PLANE,
+            TRACE_STATEMENT_INVALID,
+            format!("the trace blob is no CompleteTrace: {e}"),
+        )
+    })?;
+    // v62.0.0 (P7-fix9; the lead's ruling, defense in depth) — with the
+    // trace's SIGNED bytes in hand, a federation-tier row whose trace signs a
+    // mock anywhere is refused `trace_run_kind_mock`, the same token as the
+    // manifest gate (`steward_purge::refuse_mock_trace_attestation`), BEFORE
+    // the member check: an older encoder's row (no `manifest.run_kind`, a
+    // component-only mock) is refused as the mock it is.
+    if let Some(attestation_id) = federation_row {
+        if trace.signs_mock_run() {
+            return Err(crate::federation::steward_purge::mock_trace_refusal(
+                attestation_id,
+            ));
+        }
+    }
+    check_trace_row_members(&payload, &trace).map_err(named)?;
+    trace.signature_key_id = signer.to_owned();
+    crate::store::decompose::decompose(&trace).map_err(|e| {
+        crate::federation::Error::malformed_row(
+            TRACE_PLANE,
+            TRACE_STATEMENT_INVALID,
+            format!("the trace blob does not decompose: {e}"),
+        )
+    })
+}
+
+/// v62.0.0 (wave P7) — the batch with each statement-carrying trace's
+/// `signature_key_id` set to the `iss` its admitted row names (the verified
+/// signer), so step 2b's tombstone check, the write-scope gate and the
+/// projection rows read the signer the door checked.
+fn with_statement_signers(mut env: BatchEnvelope, signers: &[Option<String>]) -> BatchEnvelope {
+    for (event, signer) in env.events.iter_mut().zip(signers) {
+        if let (BatchEvent::CompleteTrace { trace, .. }, Some(iss)) = (event, signer) {
+            trace.signature_key_id.clone_from(iss);
+        }
+    }
+    env
+}
+
+/// v62.0.0 (P7-fix8; the adopters' ask) — test-anchor helpers: sign a
+/// trace's edition-2 row under an agent key and admit it through the real
+/// door. Never in a production build; re-exported from `prelude`.
+#[cfg(any(test, feature = "test-anchor"))]
+pub mod trace_anchor;

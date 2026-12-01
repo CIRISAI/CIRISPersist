@@ -56,9 +56,9 @@
 //! record, an operator-added peer key with no registration signature, a
 //! scrub that does not verify — is still HELD as a key (the directory
 //! resolves it), but it has no row: its projection row's `attestation_id` is
-//! NULL, and the rebuild gate ([`super::silo_projection`]) names it. A held
-//! legacy record that verifies is rehomed by the first key-plane write after
-//! the upgrade.
+//! NULL, and the rebuild gate ([`super::silo_projection`]) names it.
+//! (v62.0.0: there is no rehome. A V300 store carries no earlier-form record;
+//! `edition_upgrade` deletes an earlier store.)
 //!
 //! # The order rule
 //!
@@ -89,48 +89,6 @@ pub const REVOCATION_MEMBER: &str = "revocation";
 /// The envelope member an `identity:occurrence:v1` row carries its signed
 /// occurrence under.
 pub const IDENTITY_OCCURRENCE_MEMBER: &str = "identity_occurrence";
-
-/// v59.0.0 (sealed-transport floor, operator ruling 2026-10-19) — what the
-/// one-way rehome at first open found: every v57-shape object it could give a
-/// row now has one; these are what it could not. Logged at open, one line,
-/// counted.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct KeyPlaneRehomeReport {
-    /// Keys held without a `key:record:v1` row (verify under neither rule).
-    pub keys_without_row: u64,
-    /// Key revocations held without a `key:revocation:v1` row.
-    pub revocations_without_row: u64,
-    /// Signed occurrences held without an `identity:occurrence:v1` row.
-    pub occurrences_without_row: u64,
-    /// Framed occurrence revocations kept as legacy projection rows (V200):
-    /// still revoking, never re-signed, never un-revoked.
-    pub legacy_framed_occurrence_revocations: u64,
-    /// v59.0.0 (CIRISPersist#1104) — what the carrier migration did with
-    /// them: minted carriers, and the user-self revocations without a roster
-    /// quorum (named, for their owners to re-propose through the door).
-    pub carriers: super::occurrence_revocation_carrier::CarrierMigration,
-}
-
-impl KeyPlaneRehomeReport {
-    /// The counted log line.
-    #[cfg(any(feature = "sqlite", feature = "postgres"))]
-    pub(crate) fn log(&self, backend: &'static str) {
-        tracing::info!(
-            backend,
-            keys_without_row = self.keys_without_row,
-            revocations_without_row = self.revocations_without_row,
-            occurrences_without_row = self.occurrences_without_row,
-            legacy_framed_occurrence_revocations = self.legacy_framed_occurrence_revocations,
-            occurrence_revocation_carriers = self.carriers.minted,
-            carriers_without_roster_quorum = ?self.carriers.without_quorum,
-            carriers_not_carried = ?self.carriers.not_carried,
-            "key-plane rehome at open (v59.0.0): every verifiable v57-shape record has its row; \
-             the counted rest is held without one; a user self's legacy occurrence revocation \
-             without a roster quorum stays local — its owner re-proposes it through the two-path \
-             door (CIRISPersist#1104)"
-        );
-    }
-}
 
 /// The three families of the key plane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -662,44 +620,6 @@ pub fn key_record_object(record: &KeyRecord) -> Result<serde_json::Value, Error>
 /// The held pubkeys of a record's base signer, when it is not the key itself.
 pub type HeldSigner = Option<(String, Option<String>)>;
 
-/// **The `key:record:v1` door's decision** (CC 3.1.3), once for every backend
-/// and pure: the record's base scrub verifies — by the key itself against the
-/// keys the record carries (proof of possession), or, in the pre-rc8
-/// conferral shape, by another key against `held_signer`, that key's held
-/// `(ed25519, ml_dsa_65)` (an unheld signer is the retryable ordering gap,
-/// [`Error::AttesterKeyUnknown`]) — and the row is the record, attested by
-/// the key about itself, signed with the record's own signature over its
-/// registration envelope. Its signed instant is the record's
-/// `scrub_timestamp` — the row's own instant, on a fresh registration and on
-/// a rehomed legacy record alike.
-pub fn plan_key_record_row(
-    record: &KeyRecord,
-    held_signer: &HeldSigner,
-) -> Result<Attestation, Error> {
-    if record.scrub_key_id == record.key_id {
-        super::register::verify_proof_of_possession(record)?;
-    } else {
-        let Some((ed25519, ml_dsa_65)) = held_signer else {
-            return Err(Error::unknown_signer(&record.scrub_key_id, "key_record"));
-        };
-        super::register::verify_record_signed_by(record, ed25519, ml_dsa_65.as_deref())?;
-    }
-    plane_row(
-        KeyPlaneFamily::KeyRecord,
-        &record.key_id,
-        &record.key_id,
-        key_record_object(record)?,
-        record.scrub_timestamp,
-        PlaneSignature {
-            scrub_key_id: record.scrub_key_id.clone(),
-            classical: record.scrub_signature_classical.clone(),
-            pqc: record.scrub_signature_pqc.clone(),
-            scrub_timestamp: record.scrub_timestamp,
-            pqc_completed_at: record.pqc_completed_at,
-        },
-    )
-}
-
 /// **The projection** of a `key:record:v1` row: the record it carries, with
 /// `persist_row_hash` recomputed. `consent_role` is `None` (the overlay is
 /// not part of the claim). `None` for any other row.
@@ -714,28 +634,6 @@ pub fn key_record_of_row(row: &Attestation) -> Option<KeyRecord> {
     record.consent_role = None;
     record.persist_row_hash = super::types::compute_persist_row_hash(&record).ok()?;
     Some(record)
-}
-
-/// The `key:record:v1` row a stored record has, or `None` when it verifies
-/// under neither rule (held without a row; the rebuild gate names it). The
-/// refusal is logged, never raised: every key-plane write calls this after it
-/// has stored the record, and an unverifiable record is still a held key.
-#[must_use]
-pub fn key_record_row_if_verifiable(
-    record: &KeyRecord,
-    held_signer: &HeldSigner,
-) -> Option<Attestation> {
-    match plan_key_record_row(record, held_signer) {
-        Ok(row) => Some(row),
-        Err(e) => {
-            tracing::debug!(
-                key_id = %record.key_id,
-                refusal = e.kind(),
-                "key held without a key:record:v1 row: {e}"
-            );
-            None
-        }
-    }
 }
 
 /// The rebuild gate's rendering of one `federation_keys` projection row: the
@@ -803,23 +701,10 @@ pub(crate) async fn verify_plane_row<F>(directory: &F, row: &Attestation) -> Res
 where
     F: super::FederationDirectory + ?Sized,
 {
+    // v62.0.0 (slice J0; CC 2.6.1.12) — the cross-form refusal.
+    super::edition2::projection::refuse_edition2_row_signer(directory, "key_plane", row).await?;
     match KeyPlaneFamily::of_row(row) {
         None => Ok(false),
-        Some(KeyPlaneFamily::KeyRecord) => {
-            let record = key_record_of_row(row).ok_or_else(|| {
-                Error::malformed_row(
-                    "key_record",
-                    super::malformed_row::ENVELOPE_MEMBER_INVALID,
-                    format!(
-                        "key:record:v1 row {} carries no readable `{KEY_RECORD_MEMBER}`",
-                        row.attestation_id
-                    ),
-                )
-            })?;
-            let held_signer = held_signer_of(directory, &record).await?;
-            check_canonical_plane_row(row, &plan_key_record_row(&record, &held_signer)?)?;
-            Ok(true)
-        }
         Some(family) => Err(Error::FederationTierUnverified {
             attestation_id: row.attestation_id.clone(),
             attesting_key_id: row.attesting_key_id.clone(),
@@ -971,22 +856,6 @@ pub fn revocation_projection_rebuild(
     }
 }
 
-/// The `key:revocation:v1` row of a held legacy revocation, for the rehome:
-/// `None` (held without a row; the gate names it) when it is not hybrid.
-#[must_use]
-pub fn revocation_row_if_hybrid(revocation: &super::types::Revocation) -> Option<Attestation> {
-    revocation.scrub_signature_pqc.as_ref()?;
-    revocation_row(revocation)
-        .map_err(|e| {
-            tracing::debug!(
-                revocation_id = %revocation.revocation_id,
-                refusal = e.kind(),
-                "revocation held without a key:revocation:v1 row: {e}"
-            );
-        })
-        .ok()
-}
-
 /// A planned revocation: the projection row and its `key:revocation:v1` row,
 /// stored by the executor in one step.
 #[derive(Debug, Clone)]
@@ -1001,21 +870,6 @@ pub(crate) struct PlannedRevocation {
 /// Storage only — every refusal is the plan's.
 #[async_trait::async_trait]
 pub(crate) trait KeyPlaneStore: super::attestation_admit::AttestationStore {
-    /// Store a planned revocation: the `federation_revocations` row (its
-    /// admission position allocated here, `attestation_id` naming the row) and
-    /// its `key:revocation:v1` row, in one transaction, then its wire-index
-    /// entry.
-    async fn store_planned_revocation(&self, planned: PlannedRevocation) -> Result<(), Error>;
-
-    /// v60.0.0 (CIRISPersist#934 step 3) — store a planned key-record write:
-    /// the `federation_keys` write (its admission or serve position
-    /// allocated here; the atomic re-assertion [`PlannedKeyRecord`] names,
-    /// reported through [`PlannedKeyRecord::raced`] /
-    /// [`PlannedKeyRecord::insert_held`]), then the key's `key:record:v1`
-    /// row ([`key_record_row_step`] over the record as stored), in one
-    /// transaction; then its wire-index entry.
-    async fn store_planned_key_record(&self, planned: PlannedKeyRecord) -> Result<(), Error>;
-
     /// v60.0.0 (CIRISPersist#1105) — run a key-plane holdings page:
     /// [`KeyPlaneHoldingsRead::render`] on SQL, [`KeyPlaneHoldingsRead::admits`]
     /// over the held index on memory; hashes in order, at most `limit`.
@@ -1023,89 +877,6 @@ pub(crate) trait KeyPlaneStore: super::attestation_admit::AttestationStore {
         &self,
         read: KeyPlaneHoldingsRead,
     ) -> Result<Vec<String>, Error>;
-}
-
-/// **The `key:revocation:v1` door's decision** (CC 3.1.3, CC 2.4.1.1), once
-/// for every backend — the gates each backend's `put_revocation` used to run
-/// in its own copy, in the same order, then the row. `received_at` is the
-/// receiving node's clock (the skew ceiling).
-///
-/// The gates: canonical at rest; the #659 envelope binding; the trust gate on
-/// the revoker; a hex content hash; **hybrid** (an Ed25519-only revocation is
-/// refused: a plane row's signature is hybrid — the v58 clean break that ends
-/// the hybrid-pending revocation path); the revoker's hybrid signature,
-/// resolved from this node's directory (an unheld revoker is the retryable
-/// [`Error::AttesterKeyUnknown`] — the order rule); the moderation authority
-/// for revoking another's key; the closed region set; the scrub-time skew
-/// ceiling; the per-subject anti-rollback floor; the signed history bound;
-/// and **`revoked_after` only lowering**
-/// ([`check_revocation_bound_lowers`](super::register::check_revocation_bound_lowers)).
-pub(crate) async fn plan_put_revocation<D>(
-    dir: &D,
-    revocation: super::types::Revocation,
-    received_at: chrono::DateTime<chrono::Utc>,
-) -> Result<PlannedRevocation, Error>
-where
-    D: super::attestation_admit::AttestationStore,
-{
-    let mut row = revocation;
-    // v31.0.0 (CIRISPersist#647) — CANONICAL AT REST.
-    super::canonical_at_rest::canonicalize_in_place(&mut row.revocation_envelope)?;
-    // v31.0.0 (CIRISPersist#659) — THE SUBJECT, before anything else: a pure
-    // function of the row, ahead of the trust gate and the authority walk.
-    super::admission::check_revocation_envelope_binding(&row)?;
-    // v3.4.0 (CIRISPersist#123) — the trust gate; the revoker is the attester.
-    if !row.revoking_key_id.is_empty() {
-        if let Some(gate) = dir.admission_cx().admission_gate {
-            gate.check_federation(&row.revoking_key_id).await?;
-        }
-    }
-    // v31.0.0 (CIRISPersist#660) — a hex content hash, stated.
-    super::admission::check_content_hash_hex("original_content_hash", &row.original_content_hash)?;
-    // v58.0.0 (CIRISPersist#991) — hybrid, like every plane row. A revocation
-    // that carries both halves is hybrid from its signing.
-    if row.scrub_signature_pqc.is_some() && row.pqc_completed_at.is_none() {
-        row.pqc_completed_at = Some(row.scrub_timestamp);
-    }
-    if row.scrub_signature_pqc.is_none() {
-        return Err(Error::SignatureInvalid(format!(
-            "key:revocation:v1 {}: Ed25519-only (hybrid-pending) — a plane row's signature is \
-             hybrid (CC 2.4); the hybrid-pending revocation path ended in v58.0.0 \
-             (CIRISPersist#991)",
-            row.revocation_id
-        )));
-    }
-    // v21.0.0 (CIRISPersist#502 E1) — the revoker's hybrid signature, resolved
-    // from this node's directory.
-    super::verify_revocation_admission(dir, &row).await?;
-    // v30.8.0 (CIRISPersist#596 item 1) — revoking another's key is moderation.
-    super::admission::check_revocation_authority(dir, &row).await?;
-    super::check_observed_region(&row.observed_region)?;
-    // v31.0.0 (CIRISPersist#659) — the anti-rollback dual, before the floor.
-    super::admission::check_revocation_scrub_skew(
-        &row,
-        received_at,
-        super::admission::DEFAULT_MAX_TOUCH_SKEW,
-    )?;
-    // v52.0.0 (#784) — per SUBJECT, and the subject is the digest.
-    let held = dir
-        .revocations_for_subject(&row.revoked_key_sha256_ed25519_raw)
-        .await?;
-    super::admission::check_revocation_anti_rollback(
-        &row.revoked_key_sha256_ed25519_raw,
-        held.iter().map(|r| r.scrub_timestamp).max(),
-        row.scrub_timestamp,
-    )?;
-    // v25.1.0 (CIRISPersist#570 ask 4) — the signed, coherent history bound.
-    super::check_revocation_bound(&row)?;
-    // v58.0.0 (CIRISPersist#991, CC 2.4.1.1) — and it only ever lowers.
-    super::register::check_revocation_bound_lowers(&held, &row)?;
-    row.persist_row_hash = super::types::compute_persist_row_hash(&row)?;
-    let plane = revocation_row(&row)?;
-    Ok(PlannedRevocation {
-        revocation: row,
-        row: plane,
-    })
 }
 
 /// Is exactly this revocation held (the same record, every member)?
@@ -1131,25 +902,6 @@ where
         }))
 }
 
-/// The door every backend's `put_revocation` is: settle a held re-offer, plan,
-/// store.
-pub(crate) async fn put_revocation_planned<D>(
-    dir: &D,
-    revocation: super::SignedRevocation,
-) -> Result<(), Error>
-where
-    D: KeyPlaneStore,
-{
-    // A byte-identical re-offer of a held revocation settles before any verify
-    // (the #672 rule): the whole record, not its id — a relay's re-pasted
-    // column under a held id must still meet the binding gate.
-    if is_held_revocation(dir, &revocation.revocation).await? {
-        return Ok(());
-    }
-    let planned = plan_put_revocation(dir, revocation.revocation, chrono::Utc::now()).await?;
-    dir.store_planned_revocation(planned).await
-}
-
 // ─────────────────────────────────────────────────────────────────────────
 //  key:record:v1 — the write doors (v60.0.0, CIRISPersist#934 step 3)
 // ─────────────────────────────────────────────────────────────────────────
@@ -1161,19 +913,11 @@ where
 /// [`KeyPlaneStore::store_planned_key_record`] only stores what the plan
 /// decided.
 #[derive(Debug)]
-pub(crate) enum KeyRecordWrite<'a> {
+pub(crate) enum KeyRecordWrite {
     /// `put_public_key` (a local mint) and the replicated `Insert` arm.
     Put {
-        /// The record as offered.
-        record: KeyRecord,
-        /// Which of the two insert doors (CC 3.4.7.3 Clause A gates minting).
-        door: super::register::KeyDoor,
-    },
-    /// The genesis seed of one baked accord-holder record (CIRISPersist#347):
-    /// every insert invariant but the fresh-nonce hardware gate; a held
-    /// `key_id` is kept.
-    SeedGenesis {
-        /// The baked record.
+        /// The record as offered. v62.0.0: both insert doors run the same
+        /// gates (CC rc20 3.4.7.1), so the write names no door.
         record: KeyRecord,
     },
     /// The self-signed → anchor-scrubbed upgrade (CIRISPersist#351).
@@ -1200,23 +944,6 @@ pub(crate) enum KeyRecordWrite<'a> {
         /// The record that verifies.
         record: KeyRecord,
     },
-    /// The authenticated genesis re-anchor (CIRISPersist#490).
-    Reanchor {
-        /// The record the bundle carries.
-        record: KeyRecord,
-        /// The bundle whose quorum authorises it.
-        bundle: &'a super::genesis::GenesisBundle,
-    },
-    /// The hybrid completion: an Ed25519-only record gains its ML-DSA-65 key
-    /// and signature (CIRISPersist#657).
-    AttachPqc {
-        /// The held key.
-        key_id: &'a str,
-        /// Its ML-DSA-65 public key.
-        pubkey_ml_dsa_65_base64: &'a str,
-        /// The PQC scrub signature.
-        scrub_signature_pqc: &'a str,
-    },
     /// Write back the `additional_scrubs` a pre-v53.1.4 door dropped
     /// (CIRISPersist#995 row 2).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -1233,8 +960,8 @@ pub(crate) enum OnHeld {
     /// The held row must be byte-identical (same `persist_row_hash`); a
     /// differing one is [`Error::Conflict`].
     Conflict,
-    /// The held row stays as it is (the genesis seed's `DO NOTHING`).
-    Keep,
+    // v62.0.0 (C5-fix1): `Keep` (the baked genesis seed's `DO NOTHING`) is
+    // deleted with the seed.
 }
 
 /// What an in-place rewrite re-asserts about the held row, atomically, at
@@ -1253,8 +980,6 @@ pub(crate) enum RewriteGuard {
         /// That version's `persist_row_hash`.
         prior_hash: String,
     },
-    /// The same pubkey, nothing else (the bundle-authorised re-anchor).
-    SamePubkey,
 }
 
 /// **The plan's verdict for one key-record write**: exactly what the
@@ -1291,20 +1016,6 @@ pub(crate) enum PlannedKeyRecord {
         /// Which replacement.
         kind: super::types::KeyReplacementKind,
     },
-    /// The hybrid completion of a held Ed25519-only row (only while its
-    /// `pqc_completed_at` is still unset).
-    CompletePqc {
-        /// The held key.
-        key_id: String,
-        /// Its ML-DSA-65 public key.
-        pubkey_ml_dsa_65_base64: String,
-        /// The PQC scrub signature.
-        scrub_signature_pqc: String,
-        /// The completion instant (the receipt clock).
-        completed_at: chrono::DateTime<chrono::Utc>,
-        /// The completed record's `persist_row_hash`.
-        persist_row_hash: String,
-    },
     /// Write back `additional_scrubs` (only while the held row's hash is
     /// `record.persist_row_hash` and its scrub set is empty).
     RehydrateScrubs {
@@ -1322,7 +1033,6 @@ impl PlannedKeyRecord {
             | Self::Rewrite { record, .. }
             | Self::Replace { record, .. }
             | Self::RehydrateScrubs { record } => &record.key_id,
-            Self::CompletePqc { key_id, .. } => key_id,
         }
     }
 
@@ -1337,14 +1047,6 @@ impl PlannedKeyRecord {
             // An insert that matched nothing is settled by the held row
             // ([`Self::insert_held`]), not here.
             Self::Insert { .. } => None,
-            Self::Rewrite {
-                guard: RewriteGuard::SamePubkey,
-                ..
-            } => (rows != 1).then(|| {
-                Error::Backend(format!(
-                    "reanchor {kid}: expected 1 row updated, got {rows}"
-                ))
-            }),
             _ if rows > 0 => None,
             Self::Rewrite {
                 guard: RewriteGuard::SelfSigned,
@@ -1359,9 +1061,6 @@ impl PlannedKeyRecord {
                 "{} key registration {kid}: row changed concurrently",
                 kind.as_str()
             ))),
-            Self::CompletePqc { .. } => Some(Error::Conflict(format!(
-                "federation_keys row {kid} was concurrently completed"
-            ))),
             Self::RehydrateScrubs { .. } => Some(Error::Conflict(format!(
                 "rehydrate_dropped_key_scrubs {kid}: row changed concurrently"
             ))),
@@ -1369,22 +1068,37 @@ impl PlannedKeyRecord {
     }
 
     /// An [`Self::Insert`] that found its `key_id` held at write time:
-    /// `Ok(())` when the held row may stand (byte-identical, or
-    /// [`OnHeld::Keep`]), else the conflict.
+    /// `Ok(())` when the held row may stand (byte-identical), else the
+    /// conflict.
     pub(crate) fn insert_held(&self, held_hash: Option<&str>) -> Result<(), Error> {
         match self {
             Self::Insert {
                 record,
                 on_held: OnHeld::Conflict,
-            } if held_hash.is_some_and(|h| h != record.persist_row_hash) => {
-                Err(Error::Conflict(format!(
+            } if held_hash.is_some_and(|h| h != record.persist_row_hash) => Err(rival_key_record(
+                &record.key_id,
+                Error::Conflict(format!(
                     "key_id {} already exists with different content",
                     record.key_id
-                )))
-            }
+                )),
+            )),
             _ => Ok(()),
         }
     }
+}
+
+/// v62.0.0 (wave GC7; CC rc21 items 17/18, CC 5.3.2.3 l.282) — **the one
+/// site where a rival `key:record` for a held `key_id` is answered.** The
+/// ruling: "two rotations of one key are both kept, and a reader reads them
+/// as 2.7.7 rule 2 states". Under a fold attempt (every edition-2 door) the
+/// rival is HELD, reason `key_record_rival`: its statement is kept, the
+/// held record stays the key's, and G0 v4's `ingest::held_keys_for_kid`
+/// skips the held rival, so it is never read as the key's. The read of the
+/// key is declared, so the rival re-folds when the key's plane changes.
+/// Outside an attempt (the earlier-form JSON door) it is the refusal it was.
+fn rival_key_record(key_id: &str, err: Error) -> Error {
+    super::edition2::fold::reads(super::edition2::fold::Dep::key(key_id));
+    super::edition2::fold::hold(super::edition2::fold::reason::KEY_RECORD_RIVAL, err)
 }
 
 /// What [`plan_key_record_write`] decided.
@@ -1432,519 +1146,6 @@ fn admit_consent_role(row: &mut KeyRecord) -> Result<(), Error> {
     Ok(())
 }
 
-/// The insert doors' decision (`put_public_key`, the replicated `Insert`
-/// arm): canonical at rest (#647), the envelope-attested roles lifted before
-/// the role gates (#486), the 32-byte Ed25519 key (#275), CC 3.4.7.3 Clause A
-/// on a local mint (#925), the hardware gate at receipt (#102, #901), the
-/// consent-role token ahead of the four conferral walks (#365, #670), the
-/// conferral gates, the stored-column shapes; then a held `key_id` settles
-/// (byte-identical) or conflicts.
-async fn plan_key_put(
-    dir: &dyn super::FederationDirectory,
-    mut row: KeyRecord,
-    door: super::register::KeyDoor,
-    received_at: chrono::DateTime<chrono::Utc>,
-) -> Result<KeyRecordPlan, Error> {
-    super::canonical_at_rest::canonicalize_in_place(&mut row.registration_envelope)?;
-    super::admission::lift_envelope_attested_roles(&mut row);
-    super::register::validate_registration_pubkey(&row)?;
-    if door == super::register::KeyDoor::LocalMint {
-        super::register::check_node_identity_exclusive(&row)?;
-    }
-    dir.hardware_attestation_policy()
-        .admit_key_record(&row, received_at)?;
-    admit_consent_role(&mut row)?;
-    super::admission::check_canonical_role_admission(dir, &row).await?;
-    super::admission::check_infra_attest_role_admission(dir, &row).await?;
-    super::admission::check_co_steward_role_admission(dir, &row).await?;
-    super::admission::check_privileged_identity_type_admission(dir, &row).await?;
-    row.persist_row_hash = super::types::compute_persist_row_hash(&row)?;
-    check_key_record_columns(&row, "")?;
-    match dir.lookup_public_key(&row.key_id).await? {
-        Some(held) if held.persist_row_hash == row.persist_row_hash => Ok(KeyRecordPlan::Settled),
-        Some(_) => Err(Error::Conflict(format!(
-            "key_id {} already exists with different content",
-            row.key_id
-        ))),
-        None => Ok(KeyRecordPlan::Write(Box::new(PlannedKeyRecord::Insert {
-            record: row,
-            on_held: OnHeld::Conflict,
-        }))),
-    }
-}
-
-/// The genesis seed's decision (CIRISPersist#347): every insert invariant
-/// but the accord-holder fresh-nonce hardware gate — the pinned ceremony
-/// bake IS the trust root, stale by design — and a held `key_id` is kept.
-fn plan_key_seed(mut row: KeyRecord) -> Result<KeyRecordPlan, Error> {
-    super::register::validate_registration_pubkey(&row)?;
-    super::register::check_node_identity_exclusive(&row)?;
-    check_key_record_columns(&row, "genesis seed ")?;
-    admit_consent_role(&mut row)?;
-    row.persist_row_hash = super::types::compute_persist_row_hash(&row)?;
-    Ok(KeyRecordPlan::Write(Box::new(PlannedKeyRecord::Insert {
-        record: row,
-        on_held: OnHeld::Keep,
-    })))
-}
-
-/// The scrub upgrade's decision (CIRISPersist#351): the incoming record is
-/// granting-authority scrubbed; every gate the insert runs (the hardware
-/// gate included, #543 H2 — this door can change `identity_type`); the held
-/// row exists, keeps `node` (#925) and its Ed25519 pubkey, and is still
-/// self-signed — an anchored one settles when byte-identical, else the
-/// downgrade/replace is refused.
-async fn plan_key_scrub_upgrade(
-    dir: &dyn super::FederationDirectory,
-    mut row: KeyRecord,
-    received_at: chrono::DateTime<chrono::Utc>,
-) -> Result<KeyRecordPlan, Error> {
-    super::admission::lift_envelope_attested_roles(&mut row);
-    if row.scrub_key_id == row.key_id {
-        return Err(Error::InvalidArgument(
-            "adopt_scrub_upgrade requires a granting-authority record (scrub_key_id != key_id)"
-                .into(),
-        ));
-    }
-    super::register::validate_registration_pubkey(&row)?;
-    super::register::check_node_identity_exclusive(&row)?;
-    check_key_record_columns(&row, "adopt_scrub_upgrade ")?;
-    dir.hardware_attestation_policy()
-        .admit_key_record(&row, received_at)?;
-    super::admission::check_canonical_role_admission(dir, &row).await?;
-    super::admission::check_infra_attest_role_admission(dir, &row).await?;
-    super::admission::check_co_steward_role_admission(dir, &row).await?;
-    super::admission::check_privileged_identity_type_admission(dir, &row).await?;
-    row.persist_row_hash = super::types::compute_persist_row_hash(&row)?;
-    let existing = dir.lookup_public_key(&row.key_id).await?.ok_or_else(|| {
-        Error::InvalidArgument(format!(
-            "adopt_scrub_upgrade: no existing row for {} — use register_federation_key",
-            row.key_id
-        ))
-    })?;
-    super::register::check_node_identity_unchanged(&existing, &row)?;
-    if existing.pubkey_ed25519_base64 != row.pubkey_ed25519_base64 {
-        return Err(Error::Conflict(format!(
-            "adopt_scrub_upgrade {}: pubkey change refused (different identity)",
-            row.key_id
-        )));
-    }
-    if existing.scrub_key_id != existing.key_id {
-        return if existing.persist_row_hash == row.persist_row_hash {
-            Ok(KeyRecordPlan::Settled)
-        } else {
-            Err(Error::Conflict(format!(
-                "adopt_scrub_upgrade {}: already anchored to a different record \
-                 (downgrade/replace refused)",
-                row.key_id
-            )))
-        };
-    }
-    Ok(KeyRecordPlan::Write(Box::new(PlannedKeyRecord::Rewrite {
-        record: row,
-        guard: RewriteGuard::SelfSigned,
-    })))
-}
-
-/// The canonical supersede's decision (CIRISPersist#405): an anchored
-/// successor of an anchored row with the same pubkeys and `node` (#925); a
-/// byte-identical re-offer settles there, ahead of every verify (#672); then
-/// the role gates on the successor (#543 H2: rotation is not a
-/// role-laundering path) and the supersede policy re-verified from this
-/// node's own state (canonical scope, signed-envelope monotonicity, m-of-n).
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-async fn plan_key_supersede(
-    dir: &dyn super::FederationDirectory,
-    mut row: KeyRecord,
-    received_at: chrono::DateTime<chrono::Utc>,
-) -> Result<KeyRecordPlan, Error> {
-    super::register::validate_registration_pubkey(&row)?;
-    super::register::check_node_identity_exclusive(&row)?;
-    check_key_record_columns(&row, "supersede_canonical_record ")?;
-    if row.scrub_key_id == row.key_id {
-        return Err(Error::InvalidArgument(
-            "supersede_canonical_record requires an anchor-scrubbed record \
-             (scrub_key_id != key_id)"
-                .into(),
-        ));
-    }
-    let existing = dir.lookup_public_key(&row.key_id).await?.ok_or_else(|| {
-        Error::InvalidArgument(format!(
-            "supersede_canonical_record: no existing row for {}",
-            row.key_id
-        ))
-    })?;
-    super::register::check_node_identity_unchanged(&existing, &row)?;
-    if existing.pubkey_ed25519_base64 != row.pubkey_ed25519_base64
-        || existing.pubkey_ml_dsa_65_base64 != row.pubkey_ml_dsa_65_base64
-    {
-        return Err(Error::Conflict(format!(
-            "supersede_canonical_record {}: pubkey change refused (different identity)",
-            row.key_id
-        )));
-    }
-    if existing.scrub_key_id == existing.key_id {
-        return Err(Error::Conflict(format!(
-            "supersede_canonical_record {}: existing row is self-signed (use adopt_scrub_upgrade)",
-            row.key_id
-        )));
-    }
-    // A byte-identical re-offer of the held row settles ahead of every verify
-    // (the #672 rule): the held row already passed this door.
-    row.persist_row_hash = super::types::compute_persist_row_hash(&row)?;
-    if existing.persist_row_hash == row.persist_row_hash {
-        return Ok(KeyRecordPlan::Settled);
-    }
-    dir.hardware_attestation_policy()
-        .admit_key_record(&row, received_at)?;
-    super::admission::check_infra_attest_role_admission(dir, &row).await?;
-    super::admission::check_co_steward_role_admission(dir, &row).await?;
-    super::admission::check_privileged_identity_type_admission(dir, &row).await?;
-    if !super::register::verify_canonical_supersede(dir, &existing, &row).await? {
-        return Err(Error::Conflict(format!(
-            "supersede_canonical_record {}: supersede policy refused",
-            row.key_id
-        )));
-    }
-    Ok(KeyRecordPlan::Write(Box::new(PlannedKeyRecord::Rewrite {
-        record: row,
-        guard: RewriteGuard::Anchored {
-            prior_hash: existing.persist_row_hash,
-        },
-    })))
-}
-
-/// The rebind / invalid-replace decision: the shared pre-check
-/// (`register::prepare_rebind` / `prepare_invalid_replace`) builds the row
-/// to write from the STORED row; a byte-identical one settles.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-async fn plan_key_replace(
-    dir: &dyn super::FederationDirectory,
-    row: KeyRecord,
-    kind: super::types::KeyReplacementKind,
-) -> Result<KeyRecordPlan, Error> {
-    use super::register::RebindPrepared;
-    use super::types::KeyReplacementKind;
-    let signed = super::SignedKeyRecord { record: row };
-    let prepared = match kind {
-        KeyReplacementKind::Rebind => super::register::prepare_rebind(dir, signed).await?,
-        _ => super::register::prepare_invalid_replace(dir, signed).await?,
-    };
-    match prepared {
-        RebindPrepared::Unchanged => Ok(KeyRecordPlan::Settled),
-        RebindPrepared::Replace { new, existing_hash } => {
-            check_key_record_columns(&new, "")?;
-            Ok(KeyRecordPlan::Write(Box::new(PlannedKeyRecord::Replace {
-                record: *new,
-                existing_hash,
-                kind,
-            })))
-        }
-    }
-}
-
-/// The genesis re-anchor's decision (CIRISPersist#490): the bundle quorum
-/// re-verified from this node's own roster and pins; the record one the
-/// bundle carries; the adopt-path gates; the held row exists, keeps `node`
-/// (#925) and its Ed25519 pubkey, and the record is strictly newer
-/// (`valid_from`, anti-rollback).
-async fn plan_key_reanchor(
-    dir: &dyn super::FederationDirectory,
-    mut row: KeyRecord,
-    bundle: &super::genesis::GenesisBundle,
-) -> Result<KeyRecordPlan, Error> {
-    super::genesis::verify_bundle_quorum(dir, bundle).await?;
-    if !bundle.serve_nodes.iter().any(|sn| {
-        sn.record.persist_row_hash == row.persist_row_hash
-            && sn.record.key_id == row.key_id
-            && sn.record.registration_envelope == row.registration_envelope
-    }) {
-        return Err(Error::GenesisBundleInvalid {
-            detail: format!(
-                "re-anchor record {} is not carried by the verified bundle",
-                row.key_id
-            ),
-        });
-    }
-    super::admission::lift_envelope_attested_roles(&mut row);
-    super::register::validate_registration_pubkey(&row)?;
-    super::register::check_node_identity_exclusive(&row)?;
-    super::admission::check_canonical_role_admission(dir, &row).await?;
-    super::admission::check_infra_attest_role_admission(dir, &row).await?;
-    super::admission::check_co_steward_role_admission(dir, &row).await?;
-    super::admission::check_privileged_identity_type_admission(dir, &row).await?;
-    row.persist_row_hash = super::types::compute_persist_row_hash(&row)?;
-    let existing =
-        dir.lookup_public_key(&row.key_id)
-            .await?
-            .ok_or_else(|| Error::GenesisBundleInvalid {
-                detail: format!("re-anchor target {} has no existing row", row.key_id),
-            })?;
-    super::register::check_node_identity_unchanged(&existing, &row)?;
-    if existing.pubkey_ed25519_base64 != row.pubkey_ed25519_base64 {
-        return Err(Error::GenesisBundleInvalid {
-            detail: format!("re-anchor {}: pubkey change refused", row.key_id),
-        });
-    }
-    // Compared at the substrate's signed-instant resolution
-    // (`truncate_to_substrate_resolution`), on both sides: postgres holds the
-    // anchored instant rounded, so a nanosecond bundle record read as newer
-    // than itself there and re-anchored twice (v60.0.0, found by I1189 on
-    // postgres). The bake door's pre-check compares the same way (I1191).
-    use super::admission::truncate_to_substrate_resolution as at_resolution;
-    if at_resolution(row.valid_from) <= at_resolution(existing.valid_from) {
-        return Err(Error::GenesisBundleInvalid {
-            detail: format!(
-                "re-anchor {}: valid_from not newer than anchored — rollback refused",
-                row.key_id
-            ),
-        });
-    }
-    hex::decode(&row.original_content_hash)
-        .map_err(|e| Error::InvalidArgument(format!("original_content_hash hex: {e}")))?;
-    Ok(KeyRecordPlan::Write(Box::new(PlannedKeyRecord::Rewrite {
-        record: row,
-        guard: RewriteGuard::SamePubkey,
-    })))
-}
-
-/// The hybrid completion's decision (CIRISPersist#657): the held row exists
-/// and is not yet complete; verify-before-mutation over the row AS IT WOULD
-/// BE STORED (the envelope names THIS ML-DSA key, #659, and the row
-/// verifies hybrid-Strict with it); the completion instant is the receipt
-/// clock, and the hash is the completed record's.
-async fn plan_key_attach_pqc(
-    dir: &dyn super::FederationDirectory,
-    key_id: &str,
-    pubkey_ml_dsa_65_base64: &str,
-    scrub_signature_pqc: &str,
-    received_at: chrono::DateTime<chrono::Utc>,
-) -> Result<KeyRecordPlan, Error> {
-    let mut row = dir.lookup_public_key(key_id).await?.ok_or_else(|| {
-        Error::InvalidArgument(format!("federation_keys row {key_id} does not exist"))
-    })?;
-    if row.is_pqc_complete() {
-        return Err(Error::Conflict(format!(
-            "federation_keys row {key_id} is already PQC-complete"
-        )));
-    }
-    row.pubkey_ml_dsa_65_base64 = Some(pubkey_ml_dsa_65_base64.to_owned());
-    row.scrub_signature_pqc = Some(scrub_signature_pqc.to_owned());
-    super::admission::check_key_pqc_attachment(dir, &row).await?;
-    row.pqc_completed_at = Some(received_at);
-    row.persist_row_hash = String::new();
-    let persist_row_hash = super::types::compute_persist_row_hash(&row)?;
-    Ok(KeyRecordPlan::Write(Box::new(
-        PlannedKeyRecord::CompletePqc {
-            key_id: key_id.to_owned(),
-            pubkey_ml_dsa_65_base64: pubkey_ml_dsa_65_base64.to_owned(),
-            scrub_signature_pqc: scrub_signature_pqc.to_owned(),
-            completed_at: received_at,
-            persist_row_hash,
-        },
-    )))
-}
-
-/// v60.0.0 (CIRISPersist#934 step 3) — **the key-record write doors'
-/// decision**, once for every backend: each door's gates, in the order its
-/// three copies ran them, and the write they lead to. `received_at` is the
-/// receiving node's clock (the hardware gate's freshness, the hybrid
-/// completion's instant). The `key:record:v1` row is not planned here: it is
-/// a pure function of the record AS STORED ([`key_record_row_step`]), so the
-/// executor derives it after its write, in the same transaction.
-pub(crate) async fn plan_key_record_write(
-    dir: &dyn super::FederationDirectory,
-    write: KeyRecordWrite<'_>,
-    received_at: chrono::DateTime<chrono::Utc>,
-) -> Result<KeyRecordPlan, Error> {
-    // Each arm propagates, so the parity scan follows it (#934).
-    Ok(match write {
-        KeyRecordWrite::Put { record, door } => {
-            plan_key_put(dir, record, door, received_at).await?
-        }
-        KeyRecordWrite::SeedGenesis { record } => plan_key_seed(record)?,
-        KeyRecordWrite::ScrubUpgrade { record } => {
-            plan_key_scrub_upgrade(dir, record, received_at).await?
-        }
-        #[cfg(any(feature = "postgres", feature = "sqlite"))]
-        KeyRecordWrite::SupersedeCanonical { record } => {
-            plan_key_supersede(dir, record, received_at).await?
-        }
-        #[cfg(any(feature = "postgres", feature = "sqlite"))]
-        KeyRecordWrite::Rebind { record } => {
-            plan_key_replace(dir, record, super::types::KeyReplacementKind::Rebind).await?
-        }
-        #[cfg(any(feature = "postgres", feature = "sqlite"))]
-        KeyRecordWrite::InvalidReplace { record } => {
-            plan_key_replace(
-                dir,
-                record,
-                super::types::KeyReplacementKind::InvalidReplaced,
-            )
-            .await?
-        }
-        KeyRecordWrite::Reanchor { record, bundle } => {
-            plan_key_reanchor(dir, record, bundle).await?
-        }
-        KeyRecordWrite::AttachPqc {
-            key_id,
-            pubkey_ml_dsa_65_base64,
-            scrub_signature_pqc,
-        } => {
-            plan_key_attach_pqc(
-                dir,
-                key_id,
-                pubkey_ml_dsa_65_base64,
-                scrub_signature_pqc,
-                received_at,
-            )
-            .await?
-        }
-        #[cfg(any(feature = "postgres", feature = "sqlite"))]
-        KeyRecordWrite::RehydrateScrubs { mut record } => {
-            record.persist_row_hash = super::types::compute_persist_row_hash(&record)?;
-            KeyRecordPlan::Write(Box::new(PlannedKeyRecord::RehydrateScrubs { record }))
-        }
-    })
-}
-
-/// The door every backend's key-record write is: plan, then store.
-pub(crate) async fn key_record_write_planned<D>(
-    dir: &D,
-    write: KeyRecordWrite<'_>,
-) -> Result<KeyRecordWritten, Error>
-where
-    D: KeyPlaneStore,
-{
-    match plan_key_record_write(dir, write, chrono::Utc::now()).await? {
-        KeyRecordPlan::Settled => Ok(KeyRecordWritten::Settled),
-        KeyRecordPlan::Write(planned) => {
-            dir.store_planned_key_record(*planned).await?;
-            Ok(KeyRecordWritten::Written)
-        }
-    }
-}
-
-/// The genesis seed of the HUMANITY_ACCORD holder rows (CIRISPersist#347),
-/// one planned insert per baked record, each in its own write.
-pub(crate) async fn seed_genesis_accord_holders_planned<D>(
-    dir: &D,
-    records: &[super::SignedKeyRecord],
-) -> Result<(), Error>
-where
-    D: KeyPlaneStore,
-{
-    for sr in records {
-        key_record_write_planned(
-            dir,
-            KeyRecordWrite::SeedGenesis {
-                record: sr.record.clone(),
-            },
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-/// v60.0.0 (CIRISPersist#934 step 3; v13.0.0 CIRISPersist#371) — **the
-/// upgrade-aware replicated key apply**, once for every backend: the
-/// classification is
-/// [`plan_replicated_key_apply`](super::register::plan_replicated_key_apply)'s,
-/// and each arm is one of the key-record write doors above. Refusals are
-/// outcomes, not errors; a `Conflict` from the store step (the row changed
-/// between plan and write) is `StoreConflict`, fail-closed and re-offerable;
-/// a CC 3.4.7.3 Clause A / `node`-immutability refusal on a rewrite is typed
-/// (#925 review H3/M5), so the replication cursor records it and moves on.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) async fn apply_replicated_key_record_planned<D>(
-    dir: &D,
-    record: super::SignedKeyRecord,
-) -> Result<super::register::ReplicatedKeyOutcome, Error>
-where
-    D: KeyPlaneStore,
-{
-    use super::register::{KeyRefusalReason, ReplicatedKeyOutcome as O, ReplicatedKeyPlan as P};
-    const RACED: O = O::Refused {
-        reason: KeyRefusalReason::StoreConflict,
-    };
-    let typed = |e: Error| -> Result<O, Error> {
-        match e {
-            Error::NodeIdentityNotExclusive { .. } => Ok(O::Refused {
-                reason: KeyRefusalReason::NodeIdentityFused,
-            }),
-            Error::NodeIdentityImmutable { .. } => Ok(O::Refused {
-                reason: KeyRefusalReason::NodeIdentityChanged,
-            }),
-            Error::Conflict(_) => Ok(RACED),
-            e => Err(e),
-        }
-    };
-    let record = record.record;
-    let (write, written) = match super::register::plan_replicated_key_apply(dir, &record).await? {
-        P::Unchanged => return Ok(O::Unchanged),
-        P::Refused { reason } => return Ok(O::Refused { reason }),
-        P::Insert => {
-            // v21.0.0 (CIRISPersist#502 E2) — the Strict hybrid PoP gate on
-            // a replicated first sight; v54.1.0 (#1042) — a verify failure
-            // is a TYPED refusal (retryable `attester_key_unknown` apart from
-            // terminal `unverifiable_signature`). Nothing is written.
-            if !super::register::record_is_role_gated(&record) {
-                if let Err(e) = super::verify_key_registration(dir, &record).await {
-                    return Ok(O::Refused {
-                        reason: super::register::key_refusal_of_verify_error(e)?,
-                    });
-                }
-            }
-            let write = KeyRecordWrite::Put {
-                record,
-                door: super::register::KeyDoor::ReplicatedInsert,
-            };
-            return match key_record_write_planned(dir, write).await {
-                Ok(_) => Ok(O::Inserted),
-                Err(Error::Conflict(_)) => Ok(RACED),
-                Err(e) => Err(e),
-            };
-        }
-        P::RehydrateScrubs => (
-            KeyRecordWrite::RehydrateScrubs { record },
-            O::ScrubsRehydrated,
-        ),
-        P::Upgrade => (KeyRecordWrite::ScrubUpgrade { record }, O::Upgraded),
-        P::Supersede => (KeyRecordWrite::SupersedeCanonical { record }, O::Superseded),
-        P::Rebind => (KeyRecordWrite::Rebind { record }, O::Rebound),
-        P::ReplaceInvalid => (
-            KeyRecordWrite::InvalidReplace { record },
-            O::InvalidReplaced,
-        ),
-    };
-    match key_record_write_planned(dir, write).await {
-        Ok(KeyRecordWritten::Written) => Ok(written),
-        Ok(KeyRecordWritten::Settled) => Ok(O::Unchanged),
-        Err(e) => typed(e),
-    }
-}
-
-/// Test support: the canonical supersede door alone (the replicated apply
-/// reaches it only through its classification), outcome as the apply reports
-/// it.
-#[cfg(all(test, any(feature = "postgres", feature = "sqlite")))]
-pub(crate) async fn supersede_canonical_planned<D>(
-    dir: &D,
-    record: super::SignedKeyRecord,
-) -> Result<super::register::ReplicatedKeyOutcome, Error>
-where
-    D: KeyPlaneStore,
-{
-    use super::register::ReplicatedKeyOutcome as O;
-    let write = KeyRecordWrite::SupersedeCanonical {
-        record: record.record,
-    };
-    Ok(match key_record_write_planned(dir, write).await? {
-        KeyRecordWritten::Written => O::Superseded,
-        KeyRecordWritten::Settled => O::Unchanged,
-    })
-}
-
 /// What a key's `key:record:v1` row becomes after a write to its record.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum KeyRecordRowStep {
@@ -1954,26 +1155,6 @@ pub(crate) enum KeyRecordRowStep {
     /// the projection points at it), `None` when the record does not verify
     /// (held without a row; the rebuild gate names it) or the key is gone.
     Replace(Option<Box<Attestation>>),
-}
-
-/// v60.0.0 (CIRISPersist#934 step 3; v58.0.0 CIRISPersist#991, CC 3.1.3) —
-/// **the `key:record:v1` row follows its record**: the row the record AS
-/// STORED plans to ([`key_record_row_if_verifiable`]: proof of possession,
-/// or `held_signer`, the base signer's held keys), given what the
-/// projection's `attestation_id` names today. Every backend's executor reads
-/// `stored` back inside its write's transaction (so the row is over the
-/// precision that backend keeps) and applies the step there.
-#[must_use]
-pub(crate) fn key_record_row_step(
-    stored: Option<&KeyRecord>,
-    current: Option<&str>,
-    held_signer: &HeldSigner,
-) -> KeyRecordRowStep {
-    let planned = stored.and_then(|record| key_record_row_if_verifiable(record, held_signer));
-    match (current, planned) {
-        (Some(cur), Some(row)) if cur == row.attestation_id => KeyRecordRowStep::Keep,
-        (_, planned) => KeyRecordRowStep::Replace(planned.map(Box::new)),
-    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -2067,75 +1248,6 @@ pub fn occurrence_of_row(row: &Attestation) -> Option<super::types::SignedIdenti
     Some(signed)
 }
 
-/// v58.0.0 (CIRISPersist#991, CC 3.3.6) — the occurrence revocation a
-/// `withdraws` row is, when its target is a held `identity:occurrence:v1` row:
-/// the pair, revoked and effective at the withdrawal's signed instant, its
-/// `withdrawal_reason`. `None` for any other row (or an unheld target, whose
-/// withdrawal the read side defers like every other).
-pub(crate) async fn occurrence_withdrawal_of<D>(
-    dir: &D,
-    row: &Attestation,
-) -> Result<Option<super::types::IdentityOccurrenceRevocation>, Error>
-where
-    D: super::FederationDirectory + ?Sized,
-{
-    if row.attestation_type != attestation_type::WITHDRAWS {
-        return Ok(None);
-    }
-    let Some(target_id) =
-        super::precedence::references_attestation_id_from_envelope(&row.attestation_envelope)
-    else {
-        return Ok(None);
-    };
-    let Some(target) = dir.get_attestation(target_id).await? else {
-        return Ok(None);
-    };
-    let Some(signed) = occurrence_of_row(&target) else {
-        return Ok(None);
-    };
-    Ok(Some(super::types::IdentityOccurrenceRevocation {
-        identity_key_id: signed.identity_occurrence.identity_key_id,
-        occurrence_key_id: signed.identity_occurrence.occurrence_key_id,
-        revoked_at: row.asserted_at,
-        effective_at: row.asserted_at,
-        reason: row
-            .attestation_envelope
-            .get("withdrawal_reason")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned),
-        witness_set: Vec::new(),
-        persist_row_hash: String::new(),
-    }))
-}
-
-/// v59.0.0 (CIRISPersist#1104; for CIRISEdge) — **the one predicate**: does
-/// `row` revoke an occurrence, and which? `Some((identity, occurrence))` for
-/// a `withdraws` whose target is a held `identity:occurrence:v1` row, and for
-/// an `identity:occurrence_revocation:v1` carrier; `None` for any other row
-/// (or a `withdraws` whose target this node does not hold). Whether the row
-/// is ADMITTED is the door's; this names what it would revoke.
-///
-/// # Errors
-///
-/// A backend failure reading the `withdraws` target.
-pub async fn occurrence_revoked_by<D>(
-    dir: &D,
-    row: &Attestation,
-) -> Result<Option<(String, String)>, Error>
-where
-    D: super::FederationDirectory + ?Sized,
-{
-    if let Some(framed) = super::occurrence_revocation_carrier::carrier_of_row(row) {
-        return Ok(framed
-            .revocation()
-            .ok()
-            .map(|r| (r.identity_key_id, r.occurrence_key_id)));
-    }
-    Ok(occurrence_withdrawal_of(dir, row)
-        .await?
-        .map(|r| (r.identity_key_id, r.occurrence_key_id)))
-}
-
 /// The rebuild gate's rendering of one SIGNED `federation_identity_occurrences`
 /// row: the signed occurrence and the `attestation_id` it names. A
 /// trusted-local (unsigned) occurrence is this node's own self-write, not a
@@ -2211,119 +1323,6 @@ pub enum KeyPlaneApplied {
     Refused(&'static str),
 }
 
-/// **The key-plane door on the attestation plane** — where a `key:record:v1`,
-/// `key:revocation:v1` or `identity:occurrence:v1` row arriving through
-/// `put_attestation` or `apply_replicated_attestation` goes, ahead of the
-/// generic plan (whose resolve-the-attester and verify-over-the-envelope rules
-/// are not this family's). The row must be exactly the row its own signed
-/// object plans to ([`check_canonical_plane_row`]); then the object goes
-/// through its family's door — the same door a local write of the object
-/// uses — which stores it and its row in one step.
-///
-/// - `key:record:v1`: proof of possession (or a held base signer, the
-///   pre-rc8 conferral shape), then the replicated key apply
-///   ([`FederationDirectory::apply_replicated_key_record`](super::FederationDirectory::apply_replicated_key_record)):
-///   insert, scrub upgrade, canonical supersede, rebind, invalid-replace, or
-///   a refusal naming its [`KeyRefusalReason`](super::register::KeyRefusalReason).
-pub(crate) async fn apply_key_plane_row<D>(
-    dir: &D,
-    row: &Attestation,
-) -> Result<KeyPlaneApplied, Error>
-where
-    D: super::FederationDirectory + ?Sized,
-{
-    // A byte-identical re-offer of a held row settles ahead of every verify
-    // (the #672 rule): one signed object, one id, one row.
-    if let Some(held) = dir.get_attestation(&row.attestation_id).await? {
-        if held.persist_row_hash == super::types::compute_persist_row_hash(row)? {
-            return Ok(KeyPlaneApplied::Unchanged);
-        }
-    }
-    match KeyPlaneFamily::of_row(row) {
-        Some(KeyPlaneFamily::KeyRecord) => {
-            let record = key_record_of_row(row).ok_or_else(|| {
-                Error::malformed_row(
-                    "key_record",
-                    super::malformed_row::ENVELOPE_MEMBER_INVALID,
-                    format!(
-                        "key:record:v1 row {} carries no readable `{KEY_RECORD_MEMBER}`",
-                        row.attestation_id
-                    ),
-                )
-            })?;
-            let held_signer = held_signer_of(dir, &record).await?;
-            check_canonical_plane_row(row, &plan_key_record_row(&record, &held_signer)?)?;
-            // v59.0.0 (CIRISPersist#1103, CC 2.6.8) — first contact: the id
-            // names its own key (a held key under a non-matching id is
-            // grandfathered where it is, never introduced again).
-            super::register::check_key_id_fingerprint(dir, &record).await?;
-            use super::register::ReplicatedKeyOutcome as O;
-            Ok(
-                match dir
-                    .apply_replicated_key_record(super::SignedKeyRecord { record })
-                    .await?
-                {
-                    O::Unchanged => KeyPlaneApplied::Unchanged,
-                    O::Refused { reason } => KeyPlaneApplied::Refused(reason.as_str()),
-                    O::Inserted
-                    | O::Upgraded
-                    | O::Rebound
-                    | O::Superseded
-                    | O::ScrubsRehydrated
-                    | O::InvalidReplaced => KeyPlaneApplied::Changed,
-                },
-            )
-        }
-        Some(KeyPlaneFamily::KeyRevocation) => {
-            let revocation = revocation_of_row(row).ok_or_else(|| {
-                Error::malformed_row(
-                    "key_revocation",
-                    super::malformed_row::ENVELOPE_MEMBER_INVALID,
-                    format!(
-                        "key:revocation:v1 row {} carries no readable `{REVOCATION_MEMBER}`",
-                        row.attestation_id
-                    ),
-                )
-            })?;
-            check_canonical_plane_row(row, &revocation_row(&revocation)?)?;
-            if is_held_revocation(dir, &revocation).await? {
-                return Ok(KeyPlaneApplied::Unchanged);
-            }
-            dir.put_revocation(super::SignedRevocation { revocation })
-                .await?;
-            Ok(KeyPlaneApplied::Changed)
-        }
-        Some(KeyPlaneFamily::IdentityOccurrence) => {
-            let signed = occurrence_of_row(row).ok_or_else(|| {
-                Error::malformed_row(
-                    "identity_occurrence",
-                    super::malformed_row::ENVELOPE_MEMBER_INVALID,
-                    format!(
-                        "identity:occurrence:v1 row {} carries no readable \
-                         `{IDENTITY_OCCURRENCE_MEMBER}`",
-                        row.attestation_id
-                    ),
-                )
-            })?;
-            check_canonical_plane_row(row, &occurrence_row(&signed)?)?;
-            let held = dir
-                .list_signed_identity_occurrences_for(&signed.identity_occurrence.identity_key_id)
-                .await?
-                .into_iter()
-                .any(|h| h == signed);
-            if held {
-                return Ok(KeyPlaneApplied::Unchanged);
-            }
-            dir.put_identity_occurrence(signed).await?;
-            Ok(KeyPlaneApplied::Changed)
-        }
-        None => Err(Error::InvalidArgument(format!(
-            "row {} is not a key-plane row",
-            row.attestation_id
-        ))),
-    }
-}
-
 /// v58.0.0 (CIRISPersist#991) — every key record on the plane, as a peer pulls
 /// it: the `key:record:v1` rows of the attestation stream, paged to the end.
 /// A key held without a row (it verifies under neither rule) is not on the
@@ -2335,7 +1334,11 @@ pub async fn key_records_on_the_plane(
     let mut out = Vec::new();
     let mut since = None;
     loop {
-        let page = dir.list_attestations_since(since.clone(), PAGE).await?;
+        // v62.0.0 (RL-fix2b) — persist's own walk: no serve wait.
+        let page = super::edition2::serve::as_internal_read(
+            dir.list_attestations_since(since.clone(), PAGE),
+        )
+        .await?;
         let Some(last) = page.last() else { break };
         since = Some(last.resume_pair());
         let full = page.len() as u32 == PAGE;
@@ -2364,7 +1367,7 @@ pub async fn key_records_on_the_plane(
     allow(dead_code)
 )]
 pub(crate) mod test_support {
-    use super::super::types::{ServedIdentityOccurrence, ServedKeyRecord};
+    use super::super::types::ServedIdentityOccurrence;
     use super::super::{Error, FederationDirectory};
 
     async fn all_rows(
@@ -2382,54 +1385,6 @@ pub(crate) mod test_support {
                 break;
             }
         }
-        Ok(out)
-    }
-
-    /// Every `key:record:v1` row served past `since` — `(admitted_at, key_id)`
-    /// of the row's serve position — as the record it carries.
-    pub(crate) async fn served_key_records(
-        d: &dyn FederationDirectory,
-        since: Option<(chrono::DateTime<chrono::Utc>, String)>,
-        limit: u32,
-    ) -> Result<Vec<ServedKeyRecord>, Error> {
-        let mut out: Vec<ServedKeyRecord> = all_rows(d)
-            .await?
-            .into_iter()
-            .filter_map(|s| {
-                super::key_record_of_row(&s.attestation).map(|record| ServedKeyRecord {
-                    record,
-                    admitted_at: s.admitted_at,
-                })
-            })
-            .filter(|s| {
-                since
-                    .as_ref()
-                    .is_none_or(|c| (s.admitted_at, s.record.key_id.clone()) > *c)
-            })
-            .collect();
-        out.sort_by_key(ServedKeyRecord::resume_pair);
-        out.truncate(limit as usize);
-        Ok(out)
-    }
-
-    /// Every `key:revocation:v1` row served, as the revocation it carries.
-    pub(crate) async fn served_revocations(
-        d: &dyn FederationDirectory,
-        limit: u32,
-    ) -> Result<Vec<super::super::types::ServedRevocation>, Error> {
-        let mut out: Vec<super::super::types::ServedRevocation> = all_rows(d)
-            .await?
-            .into_iter()
-            .filter_map(|s| {
-                super::revocation_of_row(&s.attestation).map(|revocation| {
-                    super::super::types::ServedRevocation {
-                        revocation,
-                        admitted_at: s.admitted_at,
-                    }
-                })
-            })
-            .collect();
-        out.truncate(limit as usize);
         Ok(out)
     }
 

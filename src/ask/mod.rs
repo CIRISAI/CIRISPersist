@@ -1,0 +1,35 @@
+//! Asking: the v62 statement door and the reads behind persist's host
+//! surface, on `ciris-kernel` (v62.0.0, the kernel swap).
+//!
+//! THE SPLIT. One statement's validity is CIRISVerify's. Every rule over a
+//! set of rows is `ciris-kernel`'s. Persist keeps the bytes, indexes what a
+//! row names and what it waits on, presents rows ([`crate::present`]) and
+//! asks. Nothing here decides a rule over rows; nothing here stores a
+//! verdict. `FSD/v62_release/CALLER_DUTIES.md` records the duties a store
+//! holds; read it before changing anything here.
+//!
+//! - [`admit`]: the door. Verify says Valid, Waiting or Invalid for ONE
+//!   statement; persist's own one-row checks; store the bytes; index names
+//!   and waits. A row that names something not held is KEPT and reported as
+//!   held, never refused. A row of a registered family with no rule in this
+//!   release is kept and concludes nothing.
+//! - [`rows`]: gathering. The set of held rows an answer needs (Kernel's
+//!   WIRE_MAP section 8), read from storage and presented.
+//! - [`route`]: a node's route, read off its `identity:occurrence` row.
+//!
+//! Outcomes are answers of the crate over the rows presented, cached in
+//! memory only, keyed by the presented row ids.
+
+pub mod accord;
+pub mod admit;
+pub mod audience;
+pub mod blobs;
+pub mod concluded;
+pub mod hello;
+pub mod produce;
+pub mod reads;
+pub mod root;
+pub mod route;
+pub mod route_read;
+pub mod rows;
+pub mod seats;

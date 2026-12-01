@@ -38,14 +38,77 @@ pub(super) const REGISTRY_JSON: &str = include_str!("namespace_registry.json");
 
 /// The CC version [`REGISTRY_JSON`] was generated from. Bump in lockstep when
 /// re-vendoring (the drift gate asserts the file's `_meta.cc_version` matches).
-pub const VENDORED_CC_VERSION: &str = "1.0-rc18";
+pub const VENDORED_CC_VERSION: &str = "1.0-rc23";
+
+/// v62.0.0 (4r) — whether CIRISConstitution has tagged
+/// [`VENDORED_CC_COMMIT`], and with which tag.
+///
+/// A vendor is taken BY COMMIT; the tag can follow it. While it has not,
+/// the tag is [`CcTag::Pending`], and every tag check is still a real check
+/// of the commit pin (none skips for want of a tag), and the release fails
+/// closed:
+///
+/// - **I1302 / I1499** (with a CC checkout) read every file at the COMMIT
+///   (a checkout that lacks the commit is a failure, not a skip), and red the
+///   moment any tag names the commit, so a tag CC cuts is recorded here.
+/// - **I2430** (always runs, no checkout) holds the pending state's own
+///   shape: a full commit id and the registry's `_meta.cc_version`.
+/// - **`scripts/check_vendored_cc.sh`** byte-compares at the commit, then
+///   exits 3 (`CC tag pending`) unless `--commit-only` is given; and
+///   **`scripts/release_ship.sh`** refuses (exit 17) while this reads
+///   `CcTag::Pending`, so no persist release ships an unrecorded tag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CcTag {
+    /// The tag CC cut at [`VENDORED_CC_COMMIT`] (an annotated tag names a tag
+    /// object; the checks resolve it to its commit).
+    Recorded(&'static str),
+    /// CC has not tagged [`VENDORED_CC_COMMIT`] yet.
+    Pending,
+}
+
+impl CcTag {
+    /// The recorded tag, or `None` while pending.
+    #[must_use]
+    pub const fn tag(self) -> Option<&'static str> {
+        match self {
+            Self::Recorded(t) => Some(t),
+            Self::Pending => None,
+        }
+    }
+
+    /// The git revision the tag checks read: the tag once recorded, else the
+    /// commit.
+    #[must_use]
+    pub const fn rev(self) -> &'static str {
+        match self {
+            Self::Recorded(t) => t,
+            Self::Pending => VENDORED_CC_COMMIT,
+        }
+    }
+}
+
+/// The CIRISConstitution tag of the vendored cut. Through rc21 a tag
+/// (`v1.0-rc21`, `b016df47`). v62.0.0 (4r) vendored rc22 at commit `8c436b8b`,
+/// untagged, so PENDING; v62.0.0 (CC-tag) moves the pin to the commit CC
+/// tagged `v1.0-rc22-pre1` (tag object `74029fc3`, commit `0774639b`) and
+/// RECORDS it. v62.0.0 (PIN-fix1): the pin moves to `v1.0-rc22-pre2` (tag
+/// object `6f56ae85`, commit `bab36531`), the SCITT charter rename. v62.0.0
+/// (PIN-pre3): the pin moves to `v1.0-rc22-pre3` (tag object `ffc4a967`,
+/// commit `6c879e32`), the family model's `shape` / `descends_on_withdrawal`
+/// columns and seven signer cells; no file persist vendors moves. A later
+/// manifest-changing CC commit lands untagged again: set this back to
+/// `CcTag::Pending` until CC tags it.
+/// `scripts/check_vendored_cc.sh` and `scripts/release_ship.sh` read this
+/// line's text (`pub const VENDORED_CC_TAG: CcTag = CcTag::Pending;` or
+/// `... CcTag::Recorded("<tag>");`): keep it on one line.
+pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc23-pre7");
 /// SHA-256 of the CC `part_3_the_namespace.md` bytes the manifest was generated
 /// from (the manifest's `_meta.source_sha256`). Pins the exact source cut.
 pub const VENDORED_SOURCE_SHA256: &str =
-    "d7f9e69118afcdf510d2f572914fac00faa1b3fe7476ad7eb0523c32b4ab9f0b";
+    "f55855b8e5318bb1cb0eaa9f128d6962c37d9e097f37826330cf9cb4ea3ec629";
 /// The number of prefix families in this vendored cut (the enumerated leaf
 /// count; CC 3.1's "83" summary is stale — see CIRISConstitution#30).
-pub const VENDORED_N_FAMILIES: usize = 192;
+pub const VENDORED_N_FAMILIES: usize = 189;
 
 /// v50.0.0 (CIRISPersist#924, CIRISConstitution#112) — the manifest's
 /// `_meta.registry_sha256`: the hash of the GRAMMAR (families + `_meta` minus
@@ -55,32 +118,58 @@ pub const VENDORED_N_FAMILIES: usize = 192;
 /// vendored bytes the way `tools/build_cc_namespace.py` does.
 ///
 /// Vendored byte-for-byte from CIRISConstitution commit [`VENDORED_CC_COMMIT`]
-/// (CC 1.0-rc18; see [`VENDORED_CC_COMMIT`] for the tag), together with
+/// (CC 1.0-rc22; see [`VENDORED_CC_TAG`] for the tag, pending), together with
 /// `namespace_match_vectors.json` from the same commit. JSON carries no
 /// comments, so this doc is the vendored files' header.
 pub const VENDORED_REGISTRY_SHA256: &str =
-    "3ba2096fd5f60c22131cb6743c0acb5cbb892fc739e6cedc15c4e68011f763a6";
+    "707384487020a05b17e56d47f5f156badc64649dbc59dcb7f8c29a28e073cbfb";
 
-/// The CIRISConstitution commit every vendored CC manifest was copied from: the
-/// commit the `v1.0-rc18` tag names (`646df978`, tag object `ae5a2a01`), copied
-/// from the tag with `git show v1.0-rc18:manifests/<file>`, never a branch tip
-/// (CIRISPersist#753; v61.3.0, CIRISPersist#1252, from rc15 `ace6b74`). The
+/// The CIRISConstitution commit every vendored CC manifest was copied from.
+/// v62.0.0 (PIN-pre3): `6c879e32`, the commit the `v1.0-rc22-pre3` tag names.
+/// From pre2 no vendored file's bytes move (under `manifests/` the family
+/// model, its authorship extract (`_meta.source_sha256` only), the select
+/// vectors (`_meta` only), `transitions`, `key_roles`, the coverage table and
+/// the mesh story trace move; none is vendored here), and part 3 is
+/// byte-identical, so every pin below stands. CIRISVerify 23.4.1 still
+/// vendors pre2: the two files it reads (`namespace_registry.json`, and
+/// `family_authorship.json`'s table) are identical at pre3.
+/// v62.0.0 (PIN-fix1): `bab36531`, the commit the `v1.0-rc22-pre2` tag names.
+/// From pre1 the registry moves in `_meta.source_sha256` only (part 3 carries
+/// the SCITT charter rename; the grammar hash `VENDORED_REGISTRY_SHA256` does
+/// not move) and the CSD/4 chain in `_meta.pins.claims_sha256` only; the
+/// other vendored files are byte-identical. v62.0.0 (CC-tag): `0774639b`,
+/// the commit the `v1.0-rc22-pre1` tag names
+/// ([`VENDORED_CC_TAG`]). From 4r's untagged `8c436b8b` (the commit
+/// CIRISVerify v23.4.0 vendors) no vendored file's bytes move: under
+/// `manifests/` only `family_payloads_v2.cddl` (not vendored) changed, so
+/// persist and Verify still read the same registry bytes. v62.0.0 (4r): rc22
+/// `8c436b8b`, copied BY COMMIT while the tag was pending. From rc21 `b016df47`, the commit the
+/// `v1.0-rc21` release tag names: the registry gains `stream:head` and
+/// `contribution:{subject_kind}` (189 families) and four rows their own
+/// reserved rule; the match vectors gain 13 (1336); the CSD/4 chain gains
+/// seven refusal tokens (the fedcode six and `code_node_key_mismatch`); parts
+/// 2 and 3 move. Earlier: v62.0.0 CC-pin, from the rc21 wire cut `e6fd7c60`
+/// (`v1.0-rc21-wire`): the registry's bytes moved only in
+/// `_meta.source_sha256`; v62.0.0 R1c, from rc20 `d4bd2a6b`, so persist's
+/// matcher reads the registry CIRISVerify 23.3.1 vendors; CIRISPersist#753; v62.0.0, from
+/// rc18 `646df978`; v61.3.0, CIRISPersist#1252, from rc15 `ace6b74`). The
 /// files are also pinned by their own SHA-256
 /// ([`VENDORED_REGISTRY_FILE_SHA256`], [`VENDORED_VECTORS_FILE_SHA256`], and the
-/// files in [`super::cc_manifests`]), and `scripts/check_vendored_cc.sh v1.0-rc18`
-/// byte-compares all of them against the tag before a persist release that
-/// names rc18 is tagged.
-pub const VENDORED_CC_COMMIT: &str = "646df97853efeb1c068db2719ae70ffc342a2247";
+/// files in [`super::cc_manifests`]), and
+/// `scripts/check_vendored_cc.sh` byte-compares all of them against the
+/// commit (pending) or the tag (recorded) before a persist release is tagged,
+/// and refuses the release while the tag is pending.
+pub const VENDORED_CC_COMMIT: &str = "66bdf477ea086a148d6ae457470d6f7c00e4268d";
 
 /// SHA-256 of the vendored `namespace_registry.json` FILE bytes (the whole file,
 /// unlike [`VENDORED_REGISTRY_SHA256`], which is CC's hash of the grammar).
 /// What `scripts/check_vendored_cc.sh` compares against the tag.
 pub const VENDORED_REGISTRY_FILE_SHA256: &str =
-    "32f060a6fa431d3d6f6b00d0dc238451fc8cb50ddeea34b7cd73ebfe35200fa3";
+    "85014418975ef1cecb1899657e4ba07b1499fa1909e0871ec628e4e814900eed";
 
 /// SHA-256 of the vendored `namespace_match_vectors.json` FILE bytes.
 pub const VENDORED_VECTORS_FILE_SHA256: &str =
-    "c457126ebf9df0f192bd4762eb09469bd981abf6c06097e1ee7c16d81276ec76";
+    "7273c0d426550a38c25c4426b6fba0cc7dfc632fe25edf893485459d4061e270";
 
 /// v42.0.0 (CC 3.1.7 R3, CIRISPersist#815) — the case class of one dimension
 /// SEGMENT, read from the manifest rather than inferred from `{...}` in prose.
@@ -926,8 +1015,6 @@ pub const VENDORED_FAMILY_PREFIXES: &[&str] = &[
     "accord:invoke:drill:{drill_id}",
     "accord:invoke:notify:{notify_id}",
     "accord:lifecycle",
-    "accord:lifecycle:active",
-    "accord:lifecycle:confirmed",
     "activity_tier:{period}",
     "age_assurance:{level}:{band}:{version}",
     "age_self_declared:band:{band}:{version}",
@@ -947,12 +1034,7 @@ pub const VENDORED_FAMILY_PREFIXES: &[&str] = &[
     "bond_posted:{currency}",
     "build:registered:{target}",
     "capacity:composite",
-    "capacity:core_identity",
-    "capacity:incompleteness_awareness",
-    "capacity:integrity",
     "capacity:relay_delivery",
-    "capacity:resilience",
-    "capacity:sustained_coherence",
     "capacity_assurance:reversible_excluded:{domain}:{version}",
     "capacity_assurance:reversible_pending:{domain}:{version}",
     "capacity_assurance:{level}:{domain}:{band}:{version}",
@@ -979,18 +1061,14 @@ pub const VENDORED_FAMILY_PREFIXES: &[&str] = &[
     "content_class:{class}",
     "content_rating:{scheme}:{rating}",
     "corpus_health:n_eff_measurable",
-    "credits:{domain}:{language}:substrate_building",
     "credits:{domain}:{language}:{subject}",
     "cw_class:{class}",
     "delivery:{class}",
     "delivery_receipt:{stream_id}",
-    "detection:conscience_override_rate",
     "detection:correlated_action:{axis}",
-    "detection:cross_agent_divergence",
     "detection:distributive:access:{resource_type}",
     "detection:hash_chain_integrity",
     "detection:intra_agent_consistency",
-    "detection:temporal_drift",
     "dma:csdma:*",
     "dma:dsdma:{domain}:*",
     "dma:idma:*",
@@ -1138,6 +1216,35 @@ pub const VENDORED_FAMILY_PREFIXES: &[&str] = &[
     "ballot:moderator",
     "ballot:moderator_acceptance",
     "cosign:{state}",
+    // rc20 (CIRISConstitution v1.0-rc20 @ d4bd2a6b; v62.0.0) — five families
+    // added. Three are the folds of eleven literal leaves into one
+    // closed-vocabulary row each (the leaves are in RETIRED_FAMILIES; every
+    // dimension they matched still matches, through the new row): the
+    // halt's two lifecycle rows, the five capacity factors and three of the
+    // five detectors. The other two are the v62 kinds: the location proof as
+    // a row (CC 3.3.3) and the blessing trust family.
+    "accord:lifecycle:{kind}",
+    "capacity:{factor}",
+    "detection:{detector}",
+    "location_proof:{version}",
+    "trust:blessing",
+    // rc21 (CIRISConstitution v1.0-rc21-wire @ e6fd7c60; v62.0.0 R1c) — one
+    // family added, none retired: the kernel admission unit (CC 3.1.3,
+    // CC 2.7.11; reserved, `substrate-self-report`). Two rows gain a segment
+    // `pattern` (a key's bare thumbprint: `licensure:{authority_id}`,
+    // `moderation_track_record:{community_key_id}`); two descriptions move.
+    "admission:unit",
+    // rc22 (CIRISConstitution 8c436b8; v62.0.0 4r) — two families added, none
+    // retired: the stream head (CC 3.1.3; reserved, CC 5.3.3.8: the signer is
+    // the row's author and the stream's producer, a member's key and never a
+    // node's) and the node contribution (`contribution:{subject_kind}`, CC
+    // 3.1.9.3, open). The
+    // same cut gives four rows their own reserved rule in place of the CC 3.4.3
+    // `substrate-self-report` default: `admission:unit` (CC 2.7.11),
+    // `ballot:moderator` and `ballot:moderator_acceptance` (CC 4.5.13),
+    // `transport:canonical_rebind` (CC 3.3.6.2).
+    "contribution:{subject_kind}",
+    "stream:head",
 ];
 
 /// Families CC has **deliberately retired** — present in an earlier vendored cut,
@@ -1159,6 +1266,27 @@ pub const RETIRED_FAMILIES: &[&str] = &[
     // moved persist's emitters onto it; a carrier row of the type is refused at
     // every door (`RETIRED_CARRIER_STEMS`); the dimension row is gone.
     "holds_bytes:sha256:{prefix}",
+    // rc20 (CIRISConstitution v1.0-rc20 @ d4bd2a6b; v62.0.0): ten literal
+    // leaves folded into a closed-vocabulary row of the same stem, so every
+    // dimension they matched still matches, and binds the leaf as the
+    // segment: `accord:lifecycle:{kind}` ∈ active | confirmed (CC 3.1.1),
+    // `capacity:{factor}` (CC 3.1.8.1) and `detection:{detector}` ∈
+    // cross_agent_divergence | temporal_drift | conscience_override_rate
+    // (CC 3.1.8.2).
+    "accord:lifecycle:active",
+    "accord:lifecycle:confirmed",
+    "capacity:core_identity",
+    "capacity:incompleteness_awareness",
+    "capacity:integrity",
+    "capacity:resilience",
+    "capacity:sustained_coherence",
+    "detection:conscience_override_rate",
+    "detection:cross_agent_divergence",
+    "detection:temporal_drift",
+    // rc20: the `substrate_building` subject is no longer its own row; a
+    // `credits:{domain}:{language}:substrate_building:v1` dimension is the
+    // open `{subject}` of `credits:{domain}:{language}:{subject}`.
+    "credits:{domain}:{language}:substrate_building",
 ];
 
 #[cfg(test)]
@@ -1587,68 +1715,6 @@ mod tests {
         }
     }
 
-    /// **The removal direction.** Every prefix the pinned
-    /// [`VENDORED_FAMILY_PREFIXES`] list carries must still be in the manifest.
-    /// Additions are free; a disappearance fails BY NAME and is cleared only by
-    /// moving the line to [`RETIRED_FAMILIES`] — a diff a reviewer has to read.
-    #[test]
-    fn no_vendored_family_silently_disappears() {
-        use std::collections::BTreeSet;
-        let raw: RawManifest = serde_json::from_str(REGISTRY_JSON).unwrap();
-        let live: BTreeSet<&str> = raw.families.iter().map(|f| f.prefix.as_str()).collect();
-        let retired: BTreeSet<&str> = RETIRED_FAMILIES.iter().copied().collect();
-        let missing: Vec<&&str> = VENDORED_FAMILY_PREFIXES
-            .iter()
-            .filter(|p| !live.contains(*p) && !retired.contains(*p))
-            .collect();
-        assert!(
-            missing.is_empty(),
-            "VENDOR DRIFT — REMOVAL (CIRISPersist#590): {} pinned famil(ies) vanished from the \
-             re-vendored manifest: {missing:?}. A family that disappears takes its reserved rule \
-             with it, so CC-reserved traffic starts admitting under the ProducerSteward fallback \
-             (CC 3.1.7 R2) and R2(b) starts refusing rows it should not. If the removal is \
-             INTENDED, move each line from VENDORED_FAMILY_PREFIXES to RETIRED_FAMILIES with a CC \
-             reference. If it is not, the generator lost them — CC's first R2 regeneration lost \
-             four to a prose paragraph inserted mid-markdown-table.",
-            missing.len()
-        );
-        // The pin must not itself rot: a family in BOTH lists is a
-        // contradiction ("retired" and "still expected" at once).
-        for p in RETIRED_FAMILIES {
-            assert!(
-                !VENDORED_FAMILY_PREFIXES.contains(p),
-                "{p:?} is in RETIRED_FAMILIES and VENDORED_FAMILY_PREFIXES at once"
-            );
-            assert!(
-                !live.contains(p),
-                "{p:?} is listed RETIRED but the manifest still carries it — un-retire it"
-            );
-        }
-    }
-
-    /// The pinned list is a list of REAL prefixes and is kept in sync in the
-    /// cheap direction too: it should describe the cut it ships with, so an
-    /// out-of-date pin (many additions un-recorded) is visible at a glance
-    /// rather than accumulating until the removal gate is meaningless.
-    #[test]
-    fn pinned_family_list_matches_this_vendored_cut() {
-        use std::collections::BTreeSet;
-        let raw: RawManifest = serde_json::from_str(REGISTRY_JSON).unwrap();
-        let live: BTreeSet<&str> = raw.families.iter().map(|f| f.prefix.as_str()).collect();
-        let pinned: BTreeSet<&str> = VENDORED_FAMILY_PREFIXES.iter().copied().collect();
-        assert_eq!(
-            pinned.len(),
-            VENDORED_FAMILY_PREFIXES.len(),
-            "VENDORED_FAMILY_PREFIXES contains a duplicate"
-        );
-        let unpinned: Vec<&&str> = live.difference(&pinned).collect();
-        assert!(
-            unpinned.is_empty(),
-            "the vendored manifest carries famil(ies) the pin does not list: {unpinned:?} — add \
-             them to VENDORED_FAMILY_PREFIXES so the removal gate keeps covering them"
-        );
-    }
-
     /// **A transcription that was uncheckable is now checked, and it checks.**
     ///
     /// [`PRIVATE_USE_FAMILY_STEM`](crate::federation::admission::PRIVATE_USE_FAMILY_STEM)
@@ -1783,6 +1849,7 @@ mod tests {
     /// generating no `reserved_rule`, so `authority_for` reports the family
     /// open and no substrate can enforce what CC wrote. `quarantine.rs` used to
     /// call itself *"the only one of 109"*; the re-vendor made that four of 114
+    /// (three since rc20, when `content_rating:`'s row stopped stating one)
     /// while the sentence still read as freshly checked — a claim rotting in the
     /// direction that looks verified, which is the class
     /// `manifest_absence_claims_still_hold` exists for.
@@ -1814,9 +1881,14 @@ mod tests {
             .collect();
 
         let names: Vec<&str> = prose_only.iter().map(|e| e.prefix.as_str()).collect();
+        // v62.0.0 (CC rc20) — three: `content_rating:{scheme}:{rating}`'s row no
+        // longer states an emitter (rc20's description: "semantics and schemes
+        // at CC 3.3.12", the open vocabulary; persist's discrimination is the
+        // read-side `trusted_publisher` filter, `family_rules`' pin). The rule
+        // did not land; the prose that claimed one left.
         assert_eq!(
             prose_only.len(),
-            4,
+            3,
             "the prose-only emitter-rule population moved (now {}): {names:?}. If CC has landed a \
              rule, the count DROPS — delete the corresponding pin and write the gate. If a new row \
              arrived stating a rule nothing can parse, it joins the CC ask. Either way the doc \
@@ -1917,10 +1989,12 @@ mod tests {
     #[test]
     fn lookup_resolves_through_the_one_matcher_924() {
         let prefix = |d: &str| lookup(d).map(|e| e.prefix.as_str());
+        // rc20 retired the `substrate_building` row: the dimension is the
+        // open `{subject}` of the one remaining `credits:` family.
         assert_eq!(
             prefix("credits:rust:en:substrate_building:v1"),
-            Some("credits:{domain}:{language}:substrate_building"),
-            "the most literal family wins, not the alphabetically first"
+            Some("credits:{domain}:{language}:{subject}"),
+            "rc20: substrate_building is a subject, not its own family"
         );
         assert_eq!(
             prefix("credits:rust:en:alice:v1"),

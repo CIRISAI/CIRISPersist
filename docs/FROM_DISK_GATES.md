@@ -65,8 +65,26 @@ The gates below still cut test code out of a file by text before they scan. Each
 | `namespace/supersets.rs::test_regions` | `every_cited_processor_has_a_non_test_caller` | the symbol set is read from the evidence manifest at test time (data-driven); a rule file is static |
 | `sqlite_conn_model.rs::production_text` | the four connection-class gates and the direct-lock gate | per-fn classification from a table in the test (AST-STRUCT, data-driven) |
 | `ffi/pyo3.rs` (`#[cfg(test)]\nmod` spans) | `no_block_on_reaches_the_pyo3_boundary_holding_the_gil` | span containment of `block_on` inside `py.detach(…)` (AST-STRUCT) |
+| `store/restatement_key_gate.rs::production_text` | I3523b (every production `federation_attestations` writer stores the restatement key) | relational: each body holding the insert must call its dialect's stamp helper (AST-STRUCT); items removed wherever they stand (a column-0 test `impl` precedes production in `postgres.rs`) |
 
 Comment-only strippers (`observe/tests.rs::strip_comments`, `durability_invariants.rs::strip_comments`, `store/parity.rs::strip_file`, the line-prefix `//` skips in the I-number invariants) cut no test code; their gates are in the inventory below.
+
+## The earlier-form door gate (v62.0.0)
+
+`scripts/earlier_form_doors.py` holds slice F's property: **no write door admits an object of the earlier form** (CC 2.6.1.12). It is Python and needs no cargo; certify runs it as the fast gate `earlierform`, and ci.yml runs it in `lint`.
+
+| piece | what it does |
+|---|---|
+| the inventory | Found, not listed. Every `FederationDirectory` method whose parameters name an object type (`Signed*`, the cosign, accord-evidence, genesis-bundle, wholeness and accord-payload types, a roster spec, `serde_json::Value`, or a `*json*` parameter). Every PyO3 fn that calls such a trait door, names a `Signed*` type, calls an earlier-form verifier, or is a write verb taking a `*json*` parameter. Every `DirectoryOp` variant whose fields name an object type. Every non-GET HTTP route. |
+| `scripts/earlier_form_doors.tsv` | One row per door: `refuses` with the call chain to `refuse_earlier_form(_row)`, `edition2` with the chain to the statement entry, `retired` (refuses everything with `EnvelopeKindRetired` and reads nothing), or `exempt` with the reason written out. A door with no row, and a row with no door, are both red. |
+| the chain check | Each hop must be called from the previous body. The hops below the dispatch layers (`src/engine.rs`, `src/ffi/`) must be called at the body's top level, not inside a branch, a closure or a short-circuit. The refusal itself must always be at the top level. A trait door is checked on sqlite and postgres alike: the override's body, or the default where a backend does not override. |
+| test code | Comments and literals are blanked first. An item under a test-only cfg is removed, and so is a whole file whose `mod` is declared under one. The cfg is *evaluated*: P is test-only when it cannot hold with `test` false, so `all(feature = .., test)` and `any(test)` are test code and `any(test, feature = ..)` is production. A cfg naming `test` that does not parse is red. |
+| the CP2 ignores | `#[ignore = "v62-CP2: needs EARLIER_FORM_DOORS_SHUT"]` parks a test that needs the doors shut. The switch is read from `edition2/door.rs` (production code). While it is `false` the marker is allowed. Once it is `true`, any marker left in `src/` or `tests/` is red. A marker spelled other than exactly (`v62-CP2…`) is red at any time. A marker in a comment is not an attribute. `earlier_form_doors.py unignore` deletes the markers, and refuses while the switch is off. |
+| `--self-test` | Fixture trees. Each negative names the red it must produce: a door with no row; the refusal removed, commented out, in a string, under an `if`, behind `&&`, or only in test code under four spellings; one backend skipping the hop; a stale row; an exemption without a reason; a host door through an exempt trait door; a retired arm that reads its object again. |
+
+## The standing ratchet (v62.0.0, SD-fix2)
+
+`scripts/one_standing.py` holds the standing questions to a closed, shrinking set of readers: the founder role, the bundle's holders, the delegation walkers, the `quorum:M/N` parse, decision-time roster reads at the host clock, reserved roles read off `identity_type`, and have/need/of result shapes. Every site found today is a `RATCHET` entry `(rule, file, fn): (count, why)`. A new site, a grown count, or a count that fell without its entry being lowered is red, so the list only shrinks as the readers collapse onto one `standing::` module. One rule is not a ratchet: inside the room-duty fns that judge an act (`MAY_ACT`), a walk that reads its edges timelessly is red at every site (SD-fix1; CC 4.5.5). `one_threshold.py` carries the same ratchet (`MORE_RATCHET`) for four more spellings of a count: a fraction, a doubled predicate, a half, and the T7 margin. Both run `--self-test` first, in certify's fast stage and ci.yml `lint`. `one_standing.py list` prints the current sites as entries to paste after a shrink.
 
 ## Inventory
 
@@ -80,7 +98,6 @@ Classes:
 | file | test | inv. | scans | asserts | class |
 |---|---|---|---|---|---|
 | ceg/list/drive_query_invariants.rs | i143_the_chunk_adopt_reaches_python | I143 | ffi/pyo3.rs, ffi_taxonomy.tsv | `fn adopt_sealed_chunk_json(` defined; tsv names it | AST-COUNT + TEXTUAL |
-| federation/accord_roster_invariants.rs | i450i_genesis_runs_the_coverage_rule | I450i | genesis/ceremony_verify.rs | `check_family_record` calls `charter_commitments_cover(` and propagates | AST-STRUCT |
 | federation/admission.rs | trust_plane_ops_are_classified_and_their_gates_resolve_721 | #721 | admission.rs, emit.rs | each TRUST_PLANE_OPS gate has a `fn` | AST-COUNT (def, data-driven) |
 | federation/blob_surface_gates.rs | i8_every_lifecycle_op_is_reachable_from_engine_and_ffi | I8 | engine.rs, pyo3.rs | 17 symbols named in both | AST-COUNT |
 | 〃 | i13_ffi_blob_bindings_route_errors_through_blob_err_to_py | I13 | pyo3.rs | a fn naming a cascade symbol also calls `blob_err_to_py` | AST-STRUCT |

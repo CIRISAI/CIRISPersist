@@ -45,8 +45,9 @@
 //!
 //! Without that quorum the carrier is refused `federation_malformed_row` /
 //! [`malformed_row::CARRIER_WITHOUT_ROSTER_QUORUM`](super::malformed_row::CARRIER_WITHOUT_ROSTER_QUORUM),
-//! and the open's migration count line names the pair for its owner to
-//! re-propose through the two-path door. Once admitted, the carrier is an
+//! and its owner re-proposes it through the two-path door. (v62.0.0: the
+//! v59 open-time carrier migration is gone; a V300 store holds no legacy
+//! framed revocation.) Once admitted, the carrier is an
 //! ordinary attestation row: it replicates, and every node that admits it
 //! projects the revocation (`federation_identity_occurrence_revocations`).
 
@@ -78,7 +79,7 @@ pub struct FramedOccurrenceRevocation {
     /// `revoked_at`, `effective_at`, …).
     pub signed_envelope: serde_json::Value,
     /// The hybrid signature over `JCS(signed_envelope)`.
-    pub signature: ciris_verify_core::transport_binding::TransportBindingSignature,
+    pub signature: crate::federation::types::RetiredPairSignature,
 }
 
 fn malformed(reason: &'static str, message: String) -> Error {
@@ -177,65 +178,19 @@ pub fn carrier_of_row(row: &Attestation) -> Option<FramedOccurrenceRevocation> {
     serde_json::from_value(row.attestation_envelope.get(CARRIER_MEMBER)?.clone()).ok()
 }
 
-/// The framed object's hybrid signature verifies, 1-of-1 and RequireHybrid,
-/// over `JCS(signed_envelope)` against the revoker's HELD keys; the revoker
-/// acts for the identity now (`signer_acts_for`).
+/// v62.0.0 (BH-fix1; RULINGS "composite signatures only") — the framed
+/// object's signature is the separate Ed25519 + ML-DSA-65 pair (Verify's
+/// `ThresholdSignature`) over `JCS(signed_envelope)`. Its verify is DELETED:
+/// a carrier reaching here is refused by name (`earlier_form_object`). An
+/// occurrence revocation is an edition-2 statement through the door.
 async fn verify_framed<D>(dir: &D, framed: &FramedOccurrenceRevocation) -> Result<(), Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    use ciris_verify_core::threshold::{
-        verify_threshold_signatures, ThresholdMember, ThresholdSignature,
-    };
-    let revocation = framed.revocation()?;
-    if framed.field("attesting_key_id")? != framed.attesting_key_id {
-        return Err(malformed(
-            super::malformed_row::TYPED_DIVERGES_FROM_ENVELOPE,
-            "framed occurrence revocation: the signer diverges from the signed envelope's \
-             attesting_key_id"
-                .to_owned(),
-        ));
-    }
-    let Some(signer) = dir.lookup_public_key(&framed.attesting_key_id).await? else {
-        return Err(Error::unknown_signer(
-            &framed.attesting_key_id,
-            "occurrence_revocation_carrier",
-        ));
-    };
-    let bytes = crate::verify::canonical::ceg_produce_canonicalize(&framed.signed_envelope)
-        .map_err(|e| {
-            malformed(
-                super::malformed_row::ENVELOPE_NOT_CANONICAL,
-                format!("framed occurrence revocation canonicalize: {e}"),
-            )
-        })?;
-    let members = [ThresholdMember {
-        member_id: signer.key_id.clone(),
-        ed25519_public_key_base64: signer.pubkey_ed25519_base64.clone(),
-        mldsa65_public_key_base64: signer.pubkey_ml_dsa_65_base64.clone(),
-        role: None,
-    }];
-    let sigs = [ThresholdSignature {
-        member_id: framed.attesting_key_id.clone(),
-        ed25519_signature_base64: framed.signature.ed25519_signature_base64.clone(),
-        mldsa65_signature_base64: framed.signature.mldsa65_signature_base64.clone(),
-    }];
-    if framed.signature.mldsa65_signature_base64.is_none()
-        || verify_threshold_signatures(&bytes, &members, &sigs, 1).is_err()
-    {
-        return Err(Error::SignatureInvalid(format!(
-            "occurrence revocation carrier for {}: the framed object's hybrid signature does not \
-             verify against {}'s held key (CC 3.1.5)",
-            revocation.occurrence_key_id, framed.attesting_key_id
-        )));
-    }
-    super::admission::check_signer_acts_for(
-        dir,
-        &framed.attesting_key_id,
-        &revocation.identity_key_id,
+    let _ = (dir, framed);
+    Err(super::edition2::door::earlier_form_signature(
         "occurrence_revocation_carrier",
-    )
-    .await
+    ))
 }
 
 /// **The structural admission rule** (CC 3.1.5, CIRISPersist#1104): (A) a
@@ -257,51 +212,193 @@ where
     D: FederationDirectory + ?Sized,
 {
     let identity = framed.revocation()?.identity_key_id;
-    let single_signer = dir.lookup_public_key(&identity).await?.is_some_and(|k| {
-        identity_type::set_contains(&k.identity_type, identity_type::NODE)
-            || identity_type::set_contains(&k.identity_type, identity_type::AGENT)
-    });
-    if single_signer {
+    // v62.0.0 (wave GC2; CC 2.7.3) — (A) and (B) read the SUBJECT identity's
+    // key record and its live self roster, OTHER rows than the carrier's own
+    // bytes and its signer's key plane: a fold. The carrier re-folds when the
+    // identity's record or roster changes, and one short of the majority is
+    // HELD (reason `carrier_without_roster_quorum`), not refused. A
+    // cosignature that does not verify stays a refusal (the row's own bytes).
+    super::edition2::fold::reads(super::edition2::fold::Dep::key(&identity));
+    if is_single_signer_identity(dir, &identity).await? {
         return Ok(());
     }
-    let roster = super::self_roster::roster_now(dir, &identity).await?;
-    let mut signed: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-    if roster.contains(&framed.attesting_key_id) {
-        signed.insert(&framed.attesting_key_id);
+    // v62.0.0 (F0-cp9) — a cosignature on the carrier is an earlier-form
+    // scrub (its envelope verify is deleted): refused by name. The carrier's
+    // own signer counts alone.
+    if !row.additional_scrubs.is_empty() {
+        return Err(super::edition2::door::earlier_form_signature(
+            "occurrence_revocation_carrier",
+        ));
     }
-    for (i, scrub) in row.additional_scrubs.iter().enumerate() {
-        super::tier_ingest::verify_envelope_hybrid_signature(
-            dir,
-            &scrub.scrub_key_id,
-            &row.attestation_envelope,
-            &scrub.scrub_signature_classical,
-            scrub.scrub_signature_pqc.as_deref(),
-        )
-        .await
-        .map_err(|e| {
-            Error::SignatureInvalid(format!(
-                "occurrence revocation carrier {}: cosignature [{i}] by {} does not verify: {e}",
-                row.attestation_id, scrub.scrub_key_id
-            ))
-        })?;
-        if roster.contains(&scrub.scrub_key_id) {
-            signed.insert(&scrub.scrub_key_id);
-        }
-    }
-    let need = ciris_verify_core::accord_genesis::strict_majority(roster.len());
-    if roster.is_empty() || signed.len() < need {
-        return Err(malformed(
-            super::malformed_row::CARRIER_WITHOUT_ROSTER_QUORUM,
-            format!(
-                "occurrence revocation carrier for {identity:?}: a user self's carrier needs a \
-                 strict majority of its current live roster ({need} of {}); {} signed — re-propose \
-                 the revocation through the two-path door (CC 3.1.5, 3.3.6.3)",
-                roster.len(),
-                signed.len()
+    let offered: std::collections::BTreeSet<String> =
+        std::iter::once(framed.attesting_key_id.clone()).collect();
+    let count = roster_majority(dir, &identity, &offered).await?;
+    if !count.met() {
+        return Err(super::edition2::fold::hold(
+            super::edition2::fold::reason::CARRIER_WITHOUT_ROSTER_QUORUM,
+            malformed(
+                super::malformed_row::CARRIER_WITHOUT_ROSTER_QUORUM,
+                format!(
+                    "occurrence revocation carrier for {identity:?}: a user self's carrier needs \
+                     a strict majority of its current live roster ({} of {}); {} signed — \
+                     re-propose the revocation through the two-path door (CC 3.1.5, 3.3.6.3)",
+                    count.need, count.roster, count.signed
+                ),
             ),
         ));
     }
     Ok(())
+}
+
+/// v62.0.0 (wave T2) — **(A) of the structural rule**: is `identity` a
+/// `node` or `agent` (single-signer in any case)? Shared by the carrier
+/// ([`check_carrier_admission`]) and the edition-2
+/// `identity:occurrence_revocation` door (`edition2::typed`), so one rule
+/// decides both.
+///
+/// # Errors
+/// Directory reads; an edition-2 identity whose genesis `key:record` is not
+/// held is held (`link_unheld`, the retryable unknown signer), and one with
+/// rival genesis records is held (`genesis_record_rivals`).
+pub(crate) async fn is_single_signer_identity<D>(dir: &D, identity: &str) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // v62.0.0 (wave GC2; lead ruling (a) on G0 v5's `enforce_named_past`) —
+    // an edition-2 identity's type is read from its NAMED past: the
+    // identity's GENESIS `key:record` (the self-recorded record of its own
+    // kid that names no predecessor, where the row's `refs.head` chain
+    // starts), a named, immutable row, declared as `Dep::Row(genesis)`.
+    // Never the current projection. Not held yet: the row WAITS for it.
+    if let Some(kid) = super::edition2::ingest::kid_of_identity_ref(identity) {
+        let rows = genesis_records(dir, &kid).await?;
+        for row in rows.keys() {
+            super::edition2::fold::reads(super::edition2::fold::Dep::Row(*row));
+        }
+        let mut it = rows.into_values();
+        return match (it.next(), it.next()) {
+            (None, _) => Err(super::edition2::fold::hold(
+                super::edition2::fold::reason::LINK_UNHELD,
+                Error::unknown_signer(identity, "occurrence_revocation_genesis_record"),
+            )),
+            // Two self-recorded genesis records of one key are rivals: the
+            // row waits and concludes nothing. No tie-break (a signer-chosen
+            // instant is not a selection axis).
+            (Some(_), Some(_)) => Err(super::edition2::fold::hold(
+                super::edition2::fold::reason::GENESIS_RECORD_RIVALS,
+                Error::InvalidArgument(format!(
+                    "{GENESIS_RECORD_RIVALS_TOKEN}: identity {identity:?} has rival genesis \
+                     key:records; its type is not read until one is withdrawn"
+                )),
+            )),
+            (Some(types), None) => Ok(types
+                .iter()
+                .any(|t| t == identity_type::NODE || t == identity_type::AGENT)),
+        };
+    }
+    // An earlier-form identity (the JSON carrier, never inside a fold
+    // attempt): its stored key row, declared as `key:<identity>`.
+    super::edition2::fold::reads(super::edition2::fold::Dep::key(identity));
+    Ok(dir.lookup_public_key(identity).await?.is_some_and(|k| {
+        identity_type::set_contains(&k.identity_type, identity_type::NODE)
+            || identity_type::set_contains(&k.identity_type, identity_type::AGENT)
+    }))
+}
+
+/// v62.0.0 (wave GC2) — the refusal-detail token for rival genesis records
+/// (the fold reason `reason::GENESIS_RECORD_RIVALS`).
+const GENESIS_RECORD_RIVALS_TOKEN: &str = "genesis_record_rivals";
+
+/// v62.0.0 (wave GC2) — **the GENESIS `key:record`s of the identity whose
+/// thumbprint is `kid`**: the identity-ref NAMES its genesis key, so these are
+/// the held self-recorded `key:record` statements of `kid` itself that name
+/// no predecessor (`refs.target`). By row id, each with its `identity_type`.
+/// Unique by key: one is the genesis; none waits; two or more are rivals
+/// (the caller selects none of them, by any instant).
+///
+/// # Errors
+/// Directory reads.
+async fn genesis_records<D>(
+    dir: &D,
+    kid: &ciris_verify_core::edition2::Digest32,
+) -> Result<std::collections::BTreeMap<super::edition2::names::RowId, Vec<String>>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use super::edition2::names::{names_of, single, RowId};
+    let subject = ciris_verify_core::edition2::identity_ref(kid);
+    let mut out = std::collections::BTreeMap::new();
+    for st in dir
+        .edition2_statements_about(
+            ciris_verify_core::edition2::keys::KEY_RECORD_FAMILY,
+            &subject,
+        )
+        .await?
+    {
+        let Some((_, payload)) = super::edition2::liveness::statement_parts(&st) else {
+            continue;
+        };
+        let Ok(rec) = ciris_verify_core::edition2::keys::check_key_record(&payload) else {
+            continue;
+        };
+        if rec.kid != *kid {
+            continue;
+        }
+        let names = names_of(&payload).unwrap_or_default();
+        if single(&names, "target").is_some() {
+            continue; // a rotation names its predecessor; not the genesis
+        }
+        let Some(row) = RowId::of_statement(&st) else {
+            continue;
+        };
+        out.entry(row).or_insert(rec.identity_type);
+    }
+    Ok(out)
+}
+
+/// v62.0.0 (wave T2) — what [`roster_majority`] counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RosterCount {
+    /// The live roster's size.
+    pub roster: usize,
+    /// How many distinct roster keys signed.
+    pub signed: usize,
+    /// The strict majority of the roster.
+    pub need: usize,
+}
+
+impl RosterCount {
+    /// A strict majority of a non-empty roster signed.
+    #[must_use]
+    pub(crate) fn met(&self) -> bool {
+        self.roster > 0 && self.signed >= self.need
+    }
+}
+
+/// v62.0.0 (wave T2) — **(B) of the structural rule, counted**: of the
+/// `signers` offered, the distinct keys on `identity`'s CURRENT live roster
+/// ([`super::self_roster::roster_now`]), against its strict majority
+/// (verify-core's `strict_majority`). A signer off the roster is not
+/// counted. The carrier's count (the edition-2 door runs the self-roster's
+/// two-path decision instead, `self_roster::gate_edition2`).
+///
+/// # Errors
+/// Directory reads.
+pub(crate) async fn roster_majority<D>(
+    dir: &D,
+    identity: &str,
+    signers: &std::collections::BTreeSet<String>,
+) -> Result<RosterCount, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let roster = super::self_roster::roster_now(dir, identity).await?;
+    let signed = signers.iter().filter(|s| roster.contains(*s)).count();
+    Ok(RosterCount {
+        roster: roster.len(),
+        signed,
+        need: crate::federation::admission::strict_majority(roster.len()),
+    })
 }
 
 /// **The receiver's rule** (the generic verify defers to it, as it does for
@@ -317,6 +414,13 @@ pub async fn verify_carrier_row<D>(dir: &D, row: &Attestation) -> Result<bool, E
 where
     D: FederationDirectory + ?Sized,
 {
+    // v62.0.0 (slice J0; CC 2.6.1.12) — the cross-form refusal.
+    super::edition2::projection::refuse_edition2_row_signer(
+        dir,
+        "occurrence_revocation_carrier",
+        row,
+    )
+    .await?;
     if !is_carrier_row(row) {
         return Ok(false);
     }
@@ -335,79 +439,4 @@ where
     verify_framed(dir, &framed).await?;
     check_carrier_admission(dir, row, &framed).await?;
     Ok(true)
-}
-
-/// v59.0.0 (CIRISPersist#1104) — what the open's carrier migration did.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CarrierMigration {
-    /// Carriers minted and admitted (or already held).
-    pub minted: u64,
-    /// User-self legacy revocations without the roster quorum, by
-    /// `(identity, occurrence)`: they stay the local legacy projection, and
-    /// their owner re-proposes through the door.
-    pub without_quorum: Vec<(String, String)>,
-    /// Legacy revocations that could not be carried for another reason (an
-    /// unheld signer, a signature that does not verify), by pair.
-    pub not_carried: Vec<(String, String)>,
-}
-
-/// The framed objects a backend's legacy projection rows hold, from their
-/// `(attesting_key_id, signed_envelope, signature)` columns (JSON text). A
-/// row whose columns do not parse is skipped (it is counted as legacy by the
-/// open, never carried).
-#[must_use]
-pub fn framed_of_columns(rows: Vec<(String, String, String)>) -> Vec<FramedOccurrenceRevocation> {
-    rows.into_iter()
-        .filter_map(|(attesting_key_id, envelope, signature)| {
-            Some(FramedOccurrenceRevocation {
-                attesting_key_id,
-                signed_envelope: serde_json::from_str(&envelope).ok()?,
-                signature: serde_json::from_str(&signature).ok()?,
-            })
-        })
-        .collect()
-}
-
-/// v59.0.0 (CIRISPersist#1104) — **the migration**: mint the carrier of each
-/// held legacy framed occurrence revocation through the attestation door
-/// (where the structural rule admits it), and name the rest. Nothing held is
-/// rewritten: the legacy projection rows stay as they are.
-///
-/// # Errors
-///
-/// A backend failure; a refusal is counted, never raised.
-pub async fn migrate_legacy_framed<D>(
-    dir: &D,
-    legacy: Vec<FramedOccurrenceRevocation>,
-) -> Result<CarrierMigration, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let mut out = CarrierMigration::default();
-    for framed in legacy {
-        let Ok(revocation) = framed.revocation() else {
-            continue;
-        };
-        let pair = (revocation.identity_key_id, revocation.occurrence_key_id);
-        let row = match carrier_row(&framed) {
-            Ok(r) => r,
-            Err(_) => {
-                out.not_carried.push(pair);
-                continue;
-            }
-        };
-        match dir
-            .put_attestation(super::SignedAttestation { attestation: row })
-            .await
-        {
-            Ok(_) => out.minted += 1,
-            Err(Error::MalformedRow {
-                reason: super::malformed_row::CARRIER_WITHOUT_ROSTER_QUORUM,
-                ..
-            }) => out.without_quorum.push(pair),
-            Err(Error::Backend(e)) => return Err(Error::Backend(e)),
-            Err(_) => out.not_carried.push(pair),
-        }
-    }
-    Ok(out)
 }

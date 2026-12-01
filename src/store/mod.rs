@@ -8,23 +8,24 @@
 //! Phase 1; later phases fill in surfaces, never restructure the
 //! contract.
 
+/// v62.0.0 (FSD §6.4, P10): I1813–I1814. The attestation page in its order,
+/// postgres (the sqlite twins sit in `sqlite.rs`'s tests).
+#[cfg(all(test, feature = "postgres"))]
+mod attestation_page_order_pg_invariants;
 pub mod backend;
 /// v61 (CIRISPersist#934, S4a) — the `Backend` trait's gated doors (the two
 /// trace erasures, the two fountain writes), decided once, with the
 /// per-backend `BackendStore` executor.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod backend_plan;
-/// v60.0.0 (CIRISPersist#1002) — the tests the retired memory backend carried, on SQLite.
-#[cfg(all(test, feature = "sqlite"))]
-mod backend_suite;
 pub mod decompose;
 /// v8.0.0 (CIRISPersist#227) — the shared fountain read assembler.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) mod fountain_read;
 // v3.12.x (CIRISPersist#156) — always-compiled migration-timing
 // diagnostic. Sibling to the `debug-tools`-gated panic hook in
-// `crate::debug`. Gated on `postgres` OR `sqlite` since the type
-// references `refinery::Report`.
+// `crate::debug`. Gated on `postgres` OR `sqlite`, the two backends that
+// migrate.
 /// v31.2.0 (CIRISPersist#670) — **the schema-parity gate.** The sibling of
 /// [`parity`], for the half a Rust scan cannot see: it replays
 /// `migrations/{postgres,sqlite}/lens/V*.sql` and compares the table, column,
@@ -32,8 +33,24 @@ pub(crate) mod fountain_read;
 #[cfg(test)]
 /// CIRISPersist#789 — the crypto-cardinality declaration gate.
 pub(crate) mod crypto_cardinality;
+/// v62.0.0 (slice E2b) — the edition-2 baseline: its version, its additions,
+/// and the I1950 catalog witness.
+pub(crate) mod edition_baseline;
+/// v62.0.0 (slice E2b) — the upgrade deletes the earlier (edition-1) store.
+pub mod edition_upgrade;
+/// v62.0.0 (slice E2b): I1953–I1959. The upgrade witnesses, both dialects.
+#[cfg(test)]
+mod edition_upgrade_invariants;
+/// v62.0.0 (CC 2.7) — I3604, I3605: a foreign-key refusal from either
+/// driver is the one wait, `federation_link_not_held`.
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
+mod link_not_held_invariants;
 /// #840 (I43/I44) — the migration-immutability gate and V070's repair.
 mod migration_immutability;
+/// v62.0.0 (WASM_UEFI_READINESS P6) — persist applies its own migrations:
+/// refinery's decisions, rows and checksums, with the instant the caller's.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) mod migration_runner;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub mod migration_timing;
 /// v31.2.0 (CIRISPersist#670) — **the backend-parity gate.**
@@ -59,8 +76,10 @@ pub(crate) mod postgres_runtime_connect;
 /// `postgres`.
 #[cfg(test)]
 mod foreign_runtime_1231_invariants;
-#[cfg(all(test, feature = "postgres"))]
-mod one_connection_pool_invariants;
+/// v62.0.0 (slice A) — I1796, from disk: node code reaches time, the executor
+/// and shutdown only through `src/host/`.
+#[cfg(test)]
+mod host_seams_gate;
 /// v61 (CIRISPersist#1166) — from disk: every Postgres checkout is the
 /// bounded one.
 #[cfg(test)]
@@ -79,15 +98,14 @@ pub mod sqlite;
 /// `FSD/SQLITE_CONNECTION_MODEL.md`.
 #[cfg(feature = "sqlite")]
 pub mod sqlite_conn_model;
+// v62.0.0 (v62 P8-fix16) — I3523b: every production writer of
+// `federation_attestations` stores the row's restatement key.
+#[cfg(test)]
+mod restatement_key_gate;
 /// v60.0.0 (CIRISPersist#1002) — a migrated in-memory clone of one template
-/// per process: the SQLite genesis scratch and the test constructor.
+/// per process: the test constructor (the genesis scratch is deleted, v62.0.0).
 #[cfg(feature = "sqlite")]
 pub(crate) mod sqlite_scratch;
-/// v61.1.0 (CIRISPersist#1238): I1660–I1663. Every SQLite write transaction
-/// begins `IMMEDIATE`. The from-disk gate runs under every feature set; the
-/// two-connection witness needs `sqlite`.
-#[cfg(test)]
-mod sqlite_write_tx_1238_invariants;
 #[cfg(feature = "sqlite")]
 pub mod test_backend;
 /// v50.0.0 (PR #921 review) — test-only hooks inside a backend's own door.
@@ -99,7 +117,28 @@ pub(crate) mod test_hooks;
 mod tree_read;
 pub mod types;
 
-pub use backend::{Backend, InsertReport, PublicKeySample};
+/// v62.0.0 (WASM_NODE FSD §6.2, the readiness audit's P7) — what the HOST
+/// says about itself when it opens the store: a capability answer, never a
+/// compile target (no `cfg(target_*)` decides it). Postgres ignores it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum HostStoreProfile {
+    /// A native host: other processes may open the file. Today's open,
+    /// unchanged: WAL, the reader pool (`available_parallelism().clamp(2,
+    /// 8)` or `CIRIS_PERSIST_SQLITE_READERS`), mmap and page-cache tuning
+    /// from the environment and the cgroup limit.
+    #[default]
+    Native,
+    /// One process on one thread holds the store (a browser Dedicated
+    /// Worker over OPFS `opfs-sahpool`, a UEFI image). `PRAGMA
+    /// locking_mode = EXCLUSIVE` is the connection's FIRST statement (no
+    /// shared memory: WAL needs the heap wal-index, and any prepare on a WAL
+    /// file before it fails), then WAL; no reader pool (its `Condvar` would
+    /// block the one thread); no mmap, cgroup or environment tuning.
+    SingleProcess,
+}
+
+pub use backend::{Backend, InsertReport};
 pub use decompose::{
     decompose, dedup_key, trace_dedup_shard_key, trace_dedup_shard_key_parts, Decomposed,
     TRACE_DEDUP_SHARD_COUNT,
@@ -251,6 +290,13 @@ pub enum Error {
         /// How long this process waited before giving up.
         waited_secs: u64,
     },
+
+    /// v62.0.0 (slice E2b) — the open found an earlier (edition-1) store it
+    /// will not delete: one under a live legal hold, or a store persist did
+    /// not create. Nothing was deleted; see
+    /// [`crate::store::edition_upgrade`].
+    #[error("{0}")]
+    EarlierStore(crate::store::edition_upgrade::EarlierStoreRefusal),
 }
 
 // Bridge schema errors into the store layer.
@@ -301,6 +347,7 @@ impl Error {
             }
             Error::Migration { .. } => "store_migration",
             Error::MigrationLockTimeout { .. } => "store_migration_lock_timeout",
+            Error::EarlierStore(r) => r.kind(),
             Error::FountainAdmit(e) => e.kind(),
             Error::FountainIntegrity(_) => "fountain_integrity",
             Error::AggregationMetaRejected(e) => e.kind(),

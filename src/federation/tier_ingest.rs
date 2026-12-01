@@ -47,7 +47,7 @@
 //! check with a clear error, and is **not stored** (fail-secure) —
 //! exactly as [`super::register::verify_key_registration`] does.
 //!
-//! Verification runs in [`HybridPolicy::Strict`](crate::verify::HybridPolicy::Strict):
+//! Verification runs in `HybridPolicy::Strict` (deleted v62.0.0):
 //! **both** Ed25519 over `JCS(envelope)` AND ML-DSA-65 over the bound
 //! `JCS(envelope) ‖ ed25519_sig` ([CC 3.1.2.1] bound-payload form,
 //! applied inside the hybrid verifier) are REQUIRED. There is no
@@ -83,12 +83,8 @@
 //!
 //! [CC 3.1.2.1]: the bound-payload form `JCS(envelope) ‖ ed25519_sig`.
 
-use sha2::{Digest, Sha256};
-
 use super::types::attestation_tier;
 use super::{Attestation, Error, FederationDirectory};
-use crate::verify::canonical::ceg_produce_canonicalize;
-use crate::verify::{verify_hybrid, HybridPolicy};
 
 /// Verify a federation-tier [`Attestation`]'s envelope hybrid signature
 /// against the §CC 5.3.2.4.3.1 ingest gate, BEFORE any store. Generic
@@ -109,7 +105,7 @@ use crate::verify::{verify_hybrid, HybridPolicy};
 /// 2. resolve the attester's registered Ed25519 + ML-DSA-65 pubkeys via
 ///    [`FederationDirectory::lookup_public_key`] on `attesting_key_id`
 ///    (unknown attester ⇒ reject);
-/// 3. [`verify_hybrid`] under [`HybridPolicy::Strict`] — both halves
+/// 3. `verify_hybrid` (deleted v62.0.0) under `HybridPolicy::Strict` (deleted v62.0.0) — both halves
 ///    REQUIRED.
 ///
 /// On success returns `Ok(())`; the caller then stores the row. On ANY
@@ -129,26 +125,6 @@ where
     verify_row_hybrid_signature(directory, row).await
 }
 
-/// v60.0.0 (CIRISPersist#1114; CC 2.6.1.7, rc10 `99bf187`) — the row's
-/// declared `original_content_hash` must be the SHA-256 of JCS(its envelope)
-/// (canonicalizer agreement, fail-secure). Terminal for these bytes:
-/// `federation_malformed_row` / `content_hash_mismatch`, the Python type
-/// (ValueError) of the `FederationTierUnverified` arm it replaces.
-pub(crate) fn check_content_hash(row: &Attestation, computed_hash: &str) -> Result<(), Error> {
-    if computed_hash == row.original_content_hash {
-        return Ok(());
-    }
-    Err(Error::malformed_row(
-        "attestation",
-        super::malformed_row::CONTENT_HASH_MISMATCH,
-        format!(
-            "attestation {}: original_content_hash mismatch: envelope canonicalizes to \
-             {computed_hash}, row declares {}",
-            row.attestation_id, row.original_content_hash
-        ),
-    ))
-}
-
 /// v12.6.0 (CIRISPersist#171, §10.1.3 transit-not-rest) — verify an
 /// [`Attestation`] row's envelope bound-hybrid signature **regardless of
 /// tier**. This is the tier-agnostic core [`verify_federation_tier_ingest`]
@@ -161,14 +137,23 @@ pub(crate) fn check_content_hash(row: &Attestation, computed_hash: &str) -> Resu
 ///
 /// Same verify contract as the federation ingest gate: canonicalize the
 /// envelope, cross-check `SHA-256(canonical) == original_content_hash`,
-/// resolve the attester's REGISTERED pubkeys, [`verify_hybrid`] under
-/// [`HybridPolicy::Strict`] (both Ed25519 + ML-DSA-65 REQUIRED; PQC
+/// resolve the attester's REGISTERED pubkeys, `verify_hybrid` (deleted v62.0.0) under
+/// `HybridPolicy::Strict` (deleted v62.0.0) (both Ed25519 + ML-DSA-65 REQUIRED; PQC
 /// mandatory). ANY failure ⇒ [`Error::FederationTierUnverified`],
 /// fail-secure, row NOT stored.
 pub async fn verify_row_hybrid_signature<F>(directory: &F, row: &Attestation) -> Result<(), Error>
 where
     F: FederationDirectory + ?Sized,
 {
+    // v62.0.0 (slice E2a, CIRISPersist#1274; CC 2.6.1.7) — a row carrying an
+    // edition-2 statement is proven by that statement's composite signature,
+    // re-verified here against the edition-2 key plane, and the row must be
+    // exactly the statement's projection.
+    // v62.0.0 (slice J0; CC 2.6.1.12) — every arm below is an earlier-form
+    // verification. A row whose attester or scrubber is an edition-2 key (its
+    // `federation_keys` row is the edition-2 projection, a read model) is
+    // refused by name, before any arm reads that row's pubkeys.
+    super::edition2::projection::refuse_edition2_row_signer(directory, "attestation", row).await?;
     // v58.0.0 (CIRISPersist#991, CC 3.1.3) — a key-plane row's signature is
     // its signed object's own, over the object's own bytes; the row is a pure
     // function of that object. The family's rule, not the generic one
@@ -179,108 +164,20 @@ where
     // v61 (CIRISPersist#991) — a group-plane row is minted from the signed
     // object it carries, under the same rule; its co-signatures are the
     // object's, over the object's own bytes.
-    if super::group_plane::verify_plane_row(directory, row).await? {
-        return Ok(());
-    }
-    // v59.0.0 (CIRISPersist#1099) — a self-roster proposal row is minted from
-    // the signed object it carries, under the same rule.
-    if super::self_roster::verify_proposal_row(directory, row).await? {
-        return Ok(());
-    }
+    // v62.0.0 (WD-fix7) — the self-roster proposal row (minted, earlier form)
+    // is retired: no door stores one, so its signature rule went with it.
     // v61.3.0 (CIRISPersist#1252) — a cosign row is minted from the event it
     // carries; its one statement is over the event's own signing bytes.
-    if super::cosign::verify_row(directory, row).await? {
-        return Ok(());
-    }
     // v59.0.0 (CIRISPersist#1104) — a legacy occurrence revocation's carrier
     // is minted from the framed object it carries; its admission is
     // structural (`occurrence_revocation_carrier`).
     if super::occurrence_revocation_carrier::verify_carrier_row(directory, row).await? {
         return Ok(());
     }
-    verify_envelope_signed_row(directory, row).await
-}
-
-/// v59.0.0 (CIRISPersist#1099) — [`verify_row_hybrid_signature`]'s generic
-/// rule alone: the row's own scrubs over its own canonical envelope, for a row
-/// that is not a minted one. The self-roster door verifies the `withdraws` a
-/// proposal carries with it (that row is never minted).
-pub(crate) async fn verify_envelope_signed_row<F>(
-    directory: &F,
-    row: &Attestation,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let reject = |reason: String| Error::FederationTierUnverified {
-        attestation_id: row.attestation_id.clone(),
-        attesting_key_id: row.attesting_key_id.clone(),
-        reason,
-    };
-    let computed_hash = verify_envelope_hybrid_signature(
-        directory,
-        &row.attesting_key_id,
-        &row.attestation_envelope,
-        &row.scrub_signature_classical,
-        row.scrub_signature_pqc.as_deref(),
-    )
-    .await
-    .map_err(|e| match e {
-        // Re-stamp the row's attestation_id onto the typed error (the
-        // envelope-level helper has no row id).
-        Error::FederationTierUnverified { reason, .. } => reject(reason),
-        other => other,
-    })?;
-
-    // Cross-check the declared original_content_hash matches the envelope's
-    // canonical SHA-256 (canonicalizer agreement, fail-secure).
-    check_content_hash(row, &computed_hash)?;
-
-    // v24.0.0 (CIRISPersist#556) — EVERY scrub, not just the first.
-    //
-    // **The preserve set must equal the verified set** (#541). `additional_scrubs`
-    // is the evidence a family trust root's charter is quorum-signed; if the
-    // verifier looked only at scrub #1, the co-signatures would be
-    // stored-but-unverified — a writer could append garbage or drop the real
-    // ones and the row would still verify, silently downgrading a 2-of-3
-    // charter to one seat. That is the exact class this substrate keeps
-    // re-learning, so the extra scrubs are verified HERE, at the same
-    // admission boundary, over the SAME canonical bytes.
-    //
-    // Fail-secure, and no new denial-of-service surface: an unverifiable
-    // co-signature refuses the row exactly as an unverifiable BASE signature
-    // already does, and anyone able to mangle the co-signatures in flight could
-    // equally mangle the base one. An unresolvable co-signer is likewise a
-    // refusal, for the same reason `attesting_key_id` must resolve — a verifier
-    // that cannot check a signature must not pretend the signature is absent.
-    //
-    // Consequence, stated rather than discovered later: a co-signed row
-    // replicates only to peers that know its co-signers. For accord holders —
-    // the co-signers this field exists for — that is every node, because the
-    // holder records are baked into the genesis seed.
-    for (i, scrub) in row.additional_scrubs.iter().enumerate() {
-        let scrub_hash = verify_envelope_hybrid_signature(
-            directory,
-            &scrub.scrub_key_id,
-            &row.attestation_envelope,
-            &scrub.scrub_signature_classical,
-            scrub.scrub_signature_pqc.as_deref(),
-        )
-        .await
-        .map_err(|e| match e {
-            Error::FederationTierUnverified { reason, .. } => reject(format!(
-                "additional_scrubs[{i}] by {}: {reason}",
-                scrub.scrub_key_id
-            )),
-            other => other,
-        })?;
-        // Every scrub is over the SAME preimage — the rule `ScrubSig` is
-        // documented with. Re-asserted rather than assumed: the helper
-        // canonicalizes the envelope we handed it, so a mismatch here would
-        // mean the canonicalizer disagreed with itself.
-        debug_assert_eq!(scrub_hash, computed_hash);
-    }
-    Ok(())
+    // v62.0.0 (F0-cp9) — the generic rule (the row's own scrubs over its own
+    // envelope) is the earlier form: deleted, refused by name. No vouch
+    // reaches an attestation row's scrubs.
+    Err(super::edition2::door::earlier_form_signature("attestation"))
 }
 
 /// v21.0.0 (CIRISPersist#502 E1) — mechanistic admission for a replicated
@@ -316,315 +213,13 @@ where
 {
     crate::federation::admission::check_revocation_envelope_binding(row)?;
     crate::federation::admission::check_revocation_subject(directory, row).await?;
-    verify_envelope_hybrid_signature(
-        directory,
+    crate::federation::edition2::group::vouched_envelope(
         &row.revoking_key_id,
         &row.revocation_envelope,
         &row.scrub_signature_classical,
-        row.scrub_signature_pqc.as_deref(),
+        "revocation",
     )
-    .await
     .map(|_| ())
-}
-
-/// v12.6.0 (CIRISPersist#171) — the envelope-level bound-hybrid verify
-/// primitive shared by [`verify_row_hybrid_signature`] (row form) and the
-/// §10.1.3 transit revocation local-write path (which has no assembled row
-/// yet — it verifies before building one). Canonicalizes `envelope` through
-/// the CEG produce gate, resolves `attesting_key_id`'s REGISTERED pubkeys via
-/// the directory (unknown attester ⇒ reject, fail-secure), and runs
-/// [`verify_hybrid`] under [`HybridPolicy::Strict`] (both halves REQUIRED,
-/// PQC-mandatory per CC 5.3.2.4.3.1). On success returns the hex-encoded
-/// `SHA-256(canonical)` (the row's `original_content_hash`); on a signature
-/// failure returns [`Error::FederationTierUnverified`] with an empty
-/// `attestation_id` (the caller re-stamps its own where one exists). An
-/// attester this node holds no Key row for is [`Error::AttesterKeyUnknown`]
-/// instead (v54.1.0, CIRISPersist#1042): an ordering gap, retryable. A
-/// backend failure of the attester lookup propagates as that backend error.
-pub async fn verify_envelope_hybrid_signature<F>(
-    directory: &F,
-    attesting_key_id: &str,
-    envelope: &serde_json::Value,
-    scrub_signature_classical: &str,
-    scrub_signature_pqc: Option<&str>,
-) -> Result<String, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let reject = |reason: String| Error::FederationTierUnverified {
-        attestation_id: String::new(),
-        attesting_key_id: attesting_key_id.to_string(),
-        reason,
-    };
-
-    // (1) Canonicalize through the CEG produce gate — the same canonical
-    // form the producer signed — and compute its SHA-256.
-    let canonical = ceg_produce_canonicalize(envelope)
-        .map_err(|e| reject(format!("attestation_envelope canonicalize: {e}")))?;
-    let computed_hash = hex::encode(Sha256::digest(&canonical));
-
-    // (2) Resolve the attester's REGISTERED pubkeys — never pubkeys carried
-    // on the row alone. Unknown/unregistered attester ⇒ reject (fail-secure).
-    // v54.1.0 (CIRISPersist#1042) — typed as the ORDERING gap it is
-    // (`Error::AttesterKeyUnknown`, retryable once the Key row lands), not as
-    // the terminal `FederationTierUnverified` a bad signature is.
-    //
-    // v54.1.0 (CIRISPersist#1042 follow-up, CIRISEdge#858) — a BACKEND failure
-    // of the lookup propagates as itself, as `register::verify_key_registration`'s
-    // twin does: a transient storage error is not a verdict on the row, and
-    // folding it into `FederationTierUnverified` made it read as terminal.
-    let attester = directory
-        .lookup_public_key(attesting_key_id)
-        .await?
-        .ok_or_else(|| Error::unknown_signer(attesting_key_id, "signed_envelope"))?;
-
-    // (3) Strict hybrid verify: Ed25519 (over canonical) AND ML-DSA-65 (over
-    // the bound canonical || classical_sig) both REQUIRED. A classical-only /
-    // hybrid-pending signature is rejected — the CC 5.3.2.4.3.1 guard.
-    verify_hybrid(
-        &canonical,
-        scrub_signature_classical,
-        scrub_signature_pqc,
-        &attester.pubkey_ed25519_base64,
-        attester.pubkey_ml_dsa_65_base64.as_deref(),
-        HybridPolicy::Strict,
-        None,
-    )
-    .map_err(|e| reject(format!("hybrid-verify: {e} ({})", e.kind())))?;
-
-    Ok(computed_hash)
-}
-
-/// v53.0.0 (CC 3.2 T6, operator ruling B-1 on CIRISConstitution#136) — **the
-/// one record the reserved `humanity-accord` id admits through a door: a new
-/// version of the HELD accord that moves only its head.**
-///
-/// The accord's head is its family record at a version and names the charter
-/// in force; a charter re-scrub takes effect only through a new version. The
-/// id stays reserved against every founding and every roster, protocol or
-/// entrenchment change (a squat, or a roster change by another rule). What
-/// passes is exactly: this node holds the accord; the offered record equals
-/// it in everything but `prev_head_digest` / `charter_digest`; it carries a
-/// supersede proof naming the held version, whose change envelope binds the
-/// offered record's content hash (`next_persist_row_hash` — the quorum signs
-/// WHICH charter, not only "the same roster"); and that envelope verifies to
-/// the held roster's own protocol. The prev-head check then runs in the
-/// supersede transaction.
-async fn is_accord_head_version<F>(
-    directory: &F,
-    signed: &super::SignedFamily,
-) -> Result<bool, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let offered = &signed.family;
-    let Some(proof) = signed.supersede_proof.as_ref() else {
-        return Ok(false);
-    };
-    let Some(held) = directory.lookup_family(&offered.family_key_id).await? else {
-        return Ok(false);
-    };
-    let head_only = offered.family_name == held.family_name
-        && offered.members == held.members
-        && offered.founded_at == held.founded_at
-        && offered.consensus_protocol == held.consensus_protocol
-        && offered.consensus_protocol_entrenched == held.consensus_protocol_entrenched
-        && offered.dissolved_at == held.dissolved_at;
-    if !head_only || proof.prior_persist_row_hash != held.persist_row_hash {
-        return Ok(false);
-    }
-    let bound = proof
-        .change_envelope
-        .get(super::canonical_community::NEXT_PERSIST_ROW_HASH)
-        .and_then(|v| v.as_str());
-    if bound != Some(super::types::compute_persist_row_hash(offered)?.as_str()) {
-        return Ok(false);
-    }
-    match directory
-        .verify_membership_quorum(
-            super::cohort::Cohort::Family,
-            &offered.family_key_id,
-            &proof.change_envelope,
-            &proof.quorum_signatures,
-        )
-        .await
-    {
-        Ok(()) => {}
-        Err(Error::Backend(m)) => return Err(Error::Backend(m)),
-        Err(_) => return Ok(false),
-    }
-    // v53.0.0 (CC 3.2 T6 / CC 4.2.6, rc7 `36432c6`) — the accord's version
-    // needs yes-votes from a strict majority of its STANDING roster, whatever
-    // its `consensus_protocol` reads (`quorum:2/3` is that majority only while
-    // the roster is three).
-    accord_standing_majority_signed(directory, &offered.family_key_id, proof).await
-}
-
-/// v53.0.0 (CC 3.2 T6 / CC 4.2.6) — do distinct members of `family`'s standing
-/// roster (the one fold, [`FederationDirectory::active_family_members`]) that
-/// make a strict majority of it sign `proof.change_envelope`? Each signature
-/// is verified against the member's REGISTERED pinned hybrid key, one member
-/// at a time, so a key counts once however many signatures name it.
-pub(crate) async fn accord_standing_majority_signed<F>(
-    directory: &F,
-    family_key_id: &str,
-    proof: &super::types::GroupSupersedeProof,
-) -> Result<bool, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let standing: Vec<String> = directory
-        .active_family_members(family_key_id)
-        .await?
-        .into_iter()
-        .map(|m| m.key_id)
-        .collect();
-    standing_majority_signed_by(directory, &standing, proof).await
-}
-
-/// Do distinct members of `standing` that make a strict majority of it sign
-/// `proof.change_envelope`? Each signature is verified against the member's
-/// REGISTERED pinned hybrid key, one member at a time, so a key counts once
-/// however many signatures name it.
-pub(crate) async fn standing_majority_signed_by<F>(
-    directory: &F,
-    standing: &[String],
-    proof: &super::types::GroupSupersedeProof,
-) -> Result<bool, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    use ciris_verify_core::accord_genesis as ag;
-    let Ok(bytes) = ag::accord_family_signing_bytes(&proof.change_envelope) else {
-        return Ok(false);
-    };
-    let mut signed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for key_id in standing {
-        let Some(rec) = directory.lookup_public_key(key_id).await? else {
-            continue;
-        };
-        let member = ciris_verify_core::threshold::ThresholdMember {
-            member_id: rec.key_id,
-            ed25519_public_key_base64: rec.pubkey_ed25519_base64,
-            mldsa65_public_key_base64: rec.pubkey_ml_dsa_65_base64,
-            role: None,
-        };
-        let verified = proof
-            .quorum_signatures
-            .iter()
-            .filter(|sig| sig.member_id == member.member_id)
-            .any(|sig| {
-                ciris_verify_core::threshold::verify_threshold_signatures(
-                    &bytes,
-                    std::slice::from_ref(&member),
-                    std::slice::from_ref(sig),
-                    1,
-                )
-                .is_ok()
-            });
-        if verified {
-            signed.insert(member.member_id);
-        }
-    }
-    Ok(signed.len() >= ag::strict_majority(standing.len()))
-}
-
-/// v21.0.0 (CIRISPersist#502 E4) — mechanistic admission for a replicated
-/// [`SignedFamily`](super::SignedFamily): hybrid-Strict verify the scrub
-/// signature against the **claimed authority**'s REGISTERED pubkeys, over
-/// [`super::types::Family::signing_envelope`]. Before this, `put_family`
-/// admitted on FK-existence alone — a `Family` is a **keyless declaration**
-/// (no signature at all was carried), so any linked peer could forge one
-/// wholesale. Run BEFORE any DB work (mirrors the #502 E1
-/// `verify_revocation_admission` shape this helper replicates for the family
-/// plane).
-///
-/// # v31.0.0 (CIRISPersist#648) — the constitutional family id is RESERVED here
-///
-/// Until this cut the `humanity-accord` id was protected by an accident of
-/// ordering rather than by a rule: the genesis seed was unconditional, so the
-/// primary key was always already taken before any peer could reach this door,
-/// and `put_family` refuses a collision that carries different content.
-///
-/// #648 makes boot-without-a-seed a supported state, which removes the
-/// accident. What it would have opened is the sharpest hole in the issue: a
-/// registered peer declares a `humanity-accord` family with itself as the sole
-/// seat and `founder_only` as the protocol,
-/// [`family_charter_threshold`](super::trust_root) resolves that to 1, and a
-/// single signature charters the constitutional root of the mesh. The
-/// signature check above would have passed — the peer really did sign it.
-///
-/// So the id is now reserved at the door. It enters this node's directory
-/// through the genesis seeder and the assemble ceremony
-/// ([`put_family_local`](FederationDirectory::put_family_local), which carries
-/// no authority signature because a keyless family has none to carry) and
-/// through nothing else. That single-door property is also what keeps a SECOND
-/// ceremony from replacing a first: the seeder's own already-entrenched check
-/// is a no-op, never an overwrite.
-pub async fn verify_family_admission<F>(
-    directory: &F,
-    signed: &super::SignedFamily,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    if signed.family.family_key_id
-        == ciris_verify_core::accord_genesis::HUMANITY_ACCORD_FAMILY_KEY_ID
-        && !is_accord_head_version(directory, signed).await?
-        // v53.0.0 (CC 4.2.6) — the door's second admitted shape: a holder's
-        // own seat rotated under their pre-committed recovery key. A version
-        // shaped as a recovery that fails a check is refused by that check's
-        // name (`accord_recovery_*`), here and on every peer.
-        && super::accord_recovery::verify_accord_recovery(directory, signed)
-            .await?
-            .is_none()
-        // v53.0.0 (CC 4.2.6) — the third: a roster change covering authorized
-        // decisions, under a strict majority of the standing roster.
-        && super::accord_roster::verify_accord_roster_change(directory, signed)
-            .await?
-            .is_none()
-    {
-        return Err(Error::ConstitutionalFamilyReserved {
-            family_key_id: signed.family.family_key_id.clone(),
-            attesting_key_id: signed.authority_key_id.clone(),
-        });
-    }
-    // v53.0.0 (CC 4.2.6, R2c ruling (a)) — every accord version, whichever
-    // shape, names a charter whose recovery commitments cover exactly its
-    // roster (a recovery's next commitment stands in for its seat's entry).
-    if signed.family.family_key_id
-        == ciris_verify_core::accord_genesis::HUMANITY_ACCORD_FAMILY_KEY_ID
-    {
-        let recovery = signed
-            .supersede_proof
-            .as_ref()
-            .map(|p| &p.change_envelope)
-            .filter(|e| {
-                e.get("kind").and_then(|k| k.as_str())
-                    == Some(super::accord_recovery::RECOVERY_STATEMENT_KIND)
-            });
-        super::accord_roster::check_charter_covers_roster(directory, &signed.family, recovery)
-            .await?;
-    }
-    let envelope = signed.family.signing_envelope();
-    verify_envelope_hybrid_signature(
-        directory,
-        &signed.authority_key_id,
-        &envelope,
-        &signed.scrub_signature_classical,
-        signed.scrub_signature_pqc.as_deref(),
-    )
-    .await?;
-    // v52.0.0 (CIRISPersist#955, Q1) — a founding member's consent is their
-    // co-signature; one that does not verify is refused, never counted.
-    verify_roster_cosignatures(
-        directory,
-        "family",
-        &signed.authority_key_id,
-        &envelope,
-        &signed.cosignatures,
-    )
-    .await
 }
 
 /// v38.5.0 (CIRISPersist#771) — **the attestation twin of
@@ -708,385 +303,14 @@ pub(crate) fn community_reput_verdict(
     )))
 }
 
-/// v21.0.0 (CIRISPersist#502 E4) — mechanistic admission for a replicated
-/// [`SignedCommunity`](super::SignedCommunity). Structural mirror of
-/// [`verify_family_admission`]; verifies over
-/// [`super::types::Community::signing_envelope`].
-pub async fn verify_community_admission<F>(
-    directory: &F,
-    signed: &super::SignedCommunity,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let envelope = signed.community.signing_envelope();
-    verify_envelope_hybrid_signature(
-        directory,
-        &signed.authority_key_id,
-        &envelope,
-        &signed.scrub_signature_classical,
-        signed.scrub_signature_pqc.as_deref(),
-    )
-    .await?;
-    // v50.0.0 (CIRISPersist#926) — the co-signatures a trust-root row carries
-    // are verified at the door exactly as a roster row's are: one that does
-    // not verify is refused, never stored as decoration.
-    verify_roster_cosignatures(
-        directory,
-        "community",
-        &signed.authority_key_id,
-        &envelope,
-        &signed.cosignatures,
-    )
-    .await
-}
-
-/// v49.0.0 (CIRISPersist#908, FSD `ROOM_ROSTER_AUTHORITY.md` §3) — verify a
-/// membership row's co-signatures, AFTER its primary signature has verified.
-///
-/// Every co-signature is a hybrid scrub over the SAME `envelope` the primary
-/// signed, verified by [`verify_envelope_hybrid_signature`] exactly as the
-/// primary is — so a co-signature that does not verify fails exactly as a bad
-/// primary does. A co-signer equal to `primary_key_id`, or one that appears
-/// twice, is refused with [`Error::InvalidArgument`] before any co-signature
-/// is verified: a signature counted twice would let one signer meet a
-/// multi-signature `consensus_protocol` alone.
-async fn verify_roster_cosignatures<F>(
-    directory: &F,
-    row_kind: &str,
-    primary_key_id: &str,
-    envelope: &serde_json::Value,
-    cosignatures: &[super::types::RosterCosignature],
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let mut seen = std::collections::HashSet::with_capacity(cosignatures.len());
-    for c in cosignatures {
-        if c.authority_key_id == primary_key_id {
-            return Err(Error::InvalidArgument(format!(
-                "{row_kind}: co-signer {:?} is the primary signer — a signature is counted once",
-                c.authority_key_id
-            )));
-        }
-        if !seen.insert(c.authority_key_id.as_str()) {
-            return Err(Error::InvalidArgument(format!(
-                "{row_kind}: duplicate co-signer {:?} — a signature is counted once",
-                c.authority_key_id
-            )));
-        }
-    }
-    // v61 (CIRISPersist#991, CC 2.4) — the co-signatures are counted by the
-    // ONE predicate every cosigned family uses
-    // (`reverse_quorum::count_distinct_roster_scrubs`): each is a scrub over
-    // the object's own signed bytes, counted once, hybrid-verified against
-    // this node's registered keys. A roster row admits only when every one
-    // counts; the first that does not is refused by its own verification
-    // error (an unknown co-signer stays the retryable ordering gap).
-    let scrubs: Vec<super::types::ScrubSig> = cosignatures
-        .iter()
-        .map(|c| super::types::ScrubSig {
-            scrub_key_id: c.authority_key_id.clone(),
-            scrub_signature_classical: c.scrub_signature_classical.clone(),
-            scrub_signature_pqc: c.scrub_signature_pqc.clone(),
-            cosigned_at: None,
-        })
-        .collect();
-    let signers: Vec<String> = cosignatures
-        .iter()
-        .map(|c| c.authority_key_id.clone())
-        .collect();
-    let counted =
-        super::reverse_quorum::count_distinct_roster_scrubs(directory, envelope, &scrubs, &signers)
-            .await;
-    if counted.len() == cosignatures.len() {
-        return Ok(());
-    }
-    for c in cosignatures {
-        if !counted.contains(&c.authority_key_id) {
-            verify_envelope_hybrid_signature(
-                directory,
-                &c.authority_key_id,
-                envelope,
-                &c.scrub_signature_classical,
-                c.scrub_signature_pqc.as_deref(),
-            )
-            .await?;
-        }
-    }
-    Err(Error::InvalidArgument(format!(
-        "{row_kind}: a co-signature did not count"
-    )))
-}
-
-/// v21.0.0 (CIRISPersist#502 E4) — mechanistic admission for a replicated
-/// [`SignedFamilyMembershipRevocation`](super::SignedFamilyMembershipRevocation).
-/// Structural mirror of [`verify_family_admission`]; verifies over
-/// [`super::types::FamilyMembershipRevocation::signing_envelope`].
-pub async fn verify_family_membership_revocation_admission<F>(
-    directory: &F,
-    signed: &super::SignedFamilyMembershipRevocation,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let envelope = signed.family_membership_revocation.signing_envelope();
-    verify_envelope_hybrid_signature(
-        directory,
-        &signed.authority_key_id,
-        &envelope,
-        &signed.scrub_signature_classical,
-        signed.scrub_signature_pqc.as_deref(),
-    )
-    .await?;
-    // v49.0.0 (CIRISPersist#908) — every co-signature, over the same envelope.
-    verify_roster_cosignatures(
-        directory,
-        "SignedFamilyMembershipRevocation",
-        &signed.authority_key_id,
-        &envelope,
-        &signed.cosignatures,
-    )
-    .await
-}
-
-/// v21.0.0 (CIRISPersist#502 E4) — mechanistic admission for a replicated
-/// [`SignedCommunityMembershipRevocation`](super::SignedCommunityMembershipRevocation).
-/// THE worst-case E4 closure: before this, a forged community-membership
-/// removal admitted on FK-existence alone and rotated the CC 4.4.3.2.2
-/// community DEK epoch — an unauthenticated forward-secrecy DoS. Structural
-/// mirror of [`verify_family_admission`]; verifies over
-/// [`super::types::CommunityMembershipRevocation::signing_envelope`].
-pub async fn verify_community_membership_revocation_admission<F>(
-    directory: &F,
-    signed: &super::SignedCommunityMembershipRevocation,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let envelope = signed.community_membership_revocation.signing_envelope();
-    verify_envelope_hybrid_signature(
-        directory,
-        &signed.authority_key_id,
-        &envelope,
-        &signed.scrub_signature_classical,
-        signed.scrub_signature_pqc.as_deref(),
-    )
-    .await?;
-    // v49.0.0 (CIRISPersist#908) — every co-signature, over the same envelope.
-    verify_roster_cosignatures(
-        directory,
-        "SignedCommunityMembershipRevocation",
-        &signed.authority_key_id,
-        &envelope,
-        &signed.cosignatures,
-    )
-    .await
-}
-
-/// v48.0.0 (CIRISPersist#860) — the hybrid-signature gate for a community
-/// membership WIDENING: the exact mirror of
-/// [`verify_community_membership_revocation_admission`], over
-/// [`super::types::CommunityMembershipWidening::signing_envelope`].
-pub async fn verify_community_membership_widening_admission<F>(
-    directory: &F,
-    signed: &super::SignedCommunityMembershipWidening,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let envelope = signed.community_membership_widening.signing_envelope();
-    verify_envelope_hybrid_signature(
-        directory,
-        &signed.authority_key_id,
-        &envelope,
-        &signed.scrub_signature_classical,
-        signed.scrub_signature_pqc.as_deref(),
-    )
-    .await?;
-    // v49.0.0 (CIRISPersist#908) — every co-signature, over the same envelope.
-    verify_roster_cosignatures(
-        directory,
-        "SignedCommunityMembershipWidening",
-        &signed.authority_key_id,
-        &envelope,
-        &signed.cosignatures,
-    )
-    .await
-}
-
-/// v49.0.0 (CIRISPersist#910) — the hybrid-signature gate for a FAMILY
-/// membership widening: the family twin of
-/// [`verify_community_membership_widening_admission`], over
-/// [`super::types::FamilyMembershipWidening::signing_envelope`] — the primary,
-/// then every co-signature over the same envelope.
-pub async fn verify_family_membership_widening_admission<F>(
-    directory: &F,
-    signed: &super::SignedFamilyMembershipWidening,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let envelope = signed.family_membership_widening.signing_envelope();
-    verify_envelope_hybrid_signature(
-        directory,
-        &signed.authority_key_id,
-        &envelope,
-        &signed.scrub_signature_classical,
-        signed.scrub_signature_pqc.as_deref(),
-    )
-    .await?;
-    verify_roster_cosignatures(
-        directory,
-        "SignedFamilyMembershipWidening",
-        &signed.authority_key_id,
-        &envelope,
-        &signed.cosignatures,
-    )
-    .await
-}
-
-/// The [`Error::LocationAuthorityUnauthorized`] `rule` token for *"this node
-/// holds no `delegates_to(subject → authority)` at all"* (v37.0.0,
-/// CIRISPersist#734).
-///
-/// **This is the RETRYABLE one, and the distinction is the whole point of the
-/// field.** Federation delivers rows out of order, so a legitimate delegate's
-/// proof can arrive before the `delegates_to` that authorizes it, and persist
-/// holds no deferral queue for location proofs — the refusal returns to the
-/// caller and the row is gone unless the caller re-submits. A caller seeing
-/// this token should retry once the authorizing edge has replicated; a caller
-/// seeing either sibling token below should not, because those mean the edge
-/// IS here and it is dead.
-pub const LOCATION_AUTHORITY_RULE_NO_DELEGATION_EDGE: &str =
-    "location_authority_no_delegation_edge";
-
-/// The [`Error::LocationAuthorityUnauthorized`] `rule` token for *"the
-/// `delegates_to` is here and has been retracted"* — a substantive verdict, not
-/// a delivery-order artifact (v37.0.0, CIRISPersist#734).
-pub const LOCATION_AUTHORITY_RULE_DELEGATION_RETRACTED: &str =
-    "location_authority_delegation_retracted";
-
-/// The [`Error::LocationAuthorityUnauthorized`] `rule` token for *"the
-/// `delegates_to` is here and has lapsed"* — `expires_at` passed, or the CC
-/// 3.4.12 adult-incapacity `valid_until` lapsed. A substantive verdict
-/// (v37.0.0, CIRISPersist#734).
-pub const LOCATION_AUTHORITY_RULE_DELEGATION_EXPIRED: &str =
-    "location_authority_delegation_expired";
-
-/// v21.0.0 (CIRISPersist#502 E4) — mechanistic admission for a replicated
-/// [`SignedLocationProof`](super::SignedLocationProof). Structural mirror of
-/// [`verify_family_admission`]; verifies over
-/// [`super::types::LocationProof::signing_envelope`].
-///
-/// # v37.0.0 (CIRISPersist#734) — WHOSE signature, not just whether there is one
-///
-/// E4 gave this door one leg: the scrub signature must verify against
-/// `authority_key_id`'s REGISTERED pubkeys. It never asked whether that
-/// authority had any standing to speak about `subject_key_id`, and
-/// [`SignedLocationProof::authority_key_id`](super::SignedLocationProof)
-/// documented the gap as deliberate scope. The consequence was that **any**
-/// registered key in the federation could assert a location for **any**
-/// subject and produce a perfectly valid, admitted, wrong row.
-///
-/// The operator's ruling — *"the key is the subject itself or its delegates, no
-/// one else could know where the subject is"* — closes it, and the
-/// justification is epistemic rather than administrative, which is what makes
-/// the rule tight instead of arbitrary. Location is SELF-KNOWLEDGE. A third
-/// party asserting where a subject is has no source for the claim, so a
-/// signature from one proves only that they signed it. The admissible
-/// authority set is exactly
-///
-/// ```text
-/// {location_proof.subject_key_id} ∪ {live delegates of subject_key_id}
-/// ```
-///
-/// Note this is the ONE `authority_key_id` plane where that reasoning holds.
-/// The family / community / membership-revocation siblings admit others BY
-/// DESIGN — an authority legitimately speaks about parties who are not itself
-/// — so the same tightening is NOT applied to them, and must not be by
-/// analogy.
-///
-/// # Leg order is load-bearing
-///
-/// The signature runs FIRST, unchanged. A forged or unregistered authority
-/// still fails as [`Error::SignatureInvalid`] exactly as it did before, which
-/// keeps every pre-existing refusal stable and means the new refusal is only
-/// ever reached by a genuinely registered key holding a genuinely valid
-/// signature — precisely the hole, and precisely what E4 already covered on
-/// the other side.
-///
-/// # This is the chokepoint
-///
-/// All three backends call this function as the sole gate on
-/// [`FederationDirectory::put_location_proof`](super::FederationDirectory::put_location_proof),
-/// and `store::parity` pins that the three call sequences agree. The
-/// `ffi::directory_capsule` and `federation::directory_double` implementations
-/// forward to an inner backend rather than writing, so they inherit the gate;
-/// there is no `put_location_proof_local` bypass. Gating here therefore gates
-/// every writer, which a gate on a per-backend helper would not.
-pub async fn verify_location_proof_admission<F>(
-    directory: &F,
-    signed: &super::SignedLocationProof,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    verify_envelope_hybrid_signature(
-        directory,
-        &signed.authority_key_id,
-        &signed.location_proof.signing_envelope(),
-        &signed.scrub_signature_classical,
-        signed.scrub_signature_pqc.as_deref(),
-    )
-    .await?;
-    check_location_authority(
-        directory,
-        &signed.location_proof.subject_key_id,
-        &signed.authority_key_id,
-    )
-    .await
-}
-
-/// v37.0.0 (CIRISPersist#734) — the authority leg of
-/// [`verify_location_proof_admission`], split out so the rule has one name and
-/// one body.
-///
-/// Admits when `authority` IS `subject` (self-knowledge, the ordinary case) or
-/// when [`topology::live_delegate_standing`](super::topology::live_delegate_standing)
-/// finds a live `delegates_to(subject → authority)`. Every other outcome is
-/// [`Error::LocationAuthorityUnauthorized`], carrying the classified `rule`
-/// token so the caller can tell a delivery-order artifact
-/// ([`LOCATION_AUTHORITY_RULE_NO_DELEGATION_EDGE`], retryable) from a verdict.
-async fn check_location_authority<F>(
-    directory: &F,
-    subject: &str,
-    authority: &str,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    // Self-assertion — the subject speaking about itself. No read needed, and
-    // it must hold even for a subject that has never issued an attestation.
-    if authority == subject {
-        return Ok(());
-    }
-    use super::topology::DelegateStanding;
-    let standing =
-        super::topology::live_delegate_standing(directory, subject, authority, chrono::Utc::now())
-            .await?;
-    let rule = match standing {
-        DelegateStanding::Live => return Ok(()),
-        DelegateStanding::NoEdge => LOCATION_AUTHORITY_RULE_NO_DELEGATION_EDGE,
-        DelegateStanding::Retracted => LOCATION_AUTHORITY_RULE_DELEGATION_RETRACTED,
-        DelegateStanding::Expired => LOCATION_AUTHORITY_RULE_DELEGATION_EXPIRED,
-    };
-    Err(Error::LocationAuthorityUnauthorized {
-        subject_key_id: subject.to_owned(),
-        offered_authority_key_id: authority.to_owned(),
-        rule,
-    })
-}
+/// v62.0.0 (wave GC8; CC 4.5.9.1 rc21, ruling 10) — the
+/// [`Error::LocationAuthorityUnauthorized`] `rule` token for *"the proof's
+/// attester is not its subject"*. A DOOR refusal on the row's own bytes
+/// (`authority_key_id != subject_key_id`): "no delegation mints one", so no
+/// other row can change it and it is never retryable. It replaces the three
+/// delegate-arm tokens (`location_authority_no_delegation_edge`,
+/// `_delegation_retracted`, `_delegation_expired`), removed with the arm.
+pub const LOCATION_AUTHORITY_RULE_NOT_SUBJECT: &str = "location_authority_not_subject";
 
 /// v9.0.0 (CIRISPersist#237) — shared test-support for the
 /// federation-tier ingest gate. Mirrors
@@ -1126,9 +350,11 @@ where
 #[allow(dead_code)]
 pub mod test_support {
     use super::*;
+    use crate::verify::canonical::ceg_produce_canonicalize;
     use base64::engine::general_purpose::STANDARD as B64;
     use base64::Engine as _;
     use ciris_crypto::{ClassicalSigner as _, Ed25519Signer, MlDsa65Signer, PqcSigner as _};
+    use sha2::{Digest, Sha256};
 
     /// Deterministic 32-byte seed for `key_id` — the first ≤32 bytes of
     /// the key_id over a `0x11` fill. Same shape as
@@ -1140,12 +366,95 @@ pub mod test_support {
     /// has two subjects. Put the distinguishing part FIRST, and assert the
     /// pubkeys differ (CIRISPersist#659 hit exactly this, on postgres only,
     /// where the tag carries a uuid).
+    /// v62.0.0 (slice C) — the derived federation key id of every
+    /// [`local_signer`] this process built, mapped to the alias it was seeded
+    /// from: a fixture that co-signs AS an engine's node (its derived key id,
+    /// not the alias) signs with the keys that node registered.
+    fn signer_aliases() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+        static ALIASES: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<String, String>>,
+        > = std::sync::OnceLock::new();
+        ALIASES.get_or_init(Default::default)
+    }
+
     pub(crate) fn seed_for(key_id: &str) -> [u8; 32] {
+        // The guard is dropped before the recursion (an `if let` scrutinee's
+        // temporaries live through its block).
+        let alias = signer_aliases()
+            .lock()
+            .expect("alias map")
+            .get(key_id)
+            .cloned();
+        if let Some(alias) = alias {
+            return seed_for(&alias);
+        }
+        // v62.0.0 (E0) — every identity-ref shares its first 32 bytes, so
+        // seeding from one would give every key the same keypair, silently.
+        // A kid `fixture_switch` minted resolves to its seed through ITS map
+        // (never through the string), so every earlier-form helper here
+        // (`sign_envelope`, `hybrid_pubkeys`, `local_signer`, `actor_reseal`,
+        // `widen`, ...) signs with the same key the kid names; an unminted kid
+        // panics.
+        if key_id.starts_with("urn:") {
+            let seed = crate::federation::edition2::fixture_switch::seed_of(key_id);
+            if seed != key_id {
+                return seed_for(&seed);
+            }
+        }
+        assert!(
+            !key_id.starts_with("urn:"),
+            "seed a signer from the seed name, never from kid() ({key_id}); use \
+             edition2::fixture_switch::seed_of"
+        );
         let mut seed = [0x11u8; 32];
         for (i, b) in key_id.bytes().take(32).enumerate() {
             seed[i] = b;
         }
+        guard_seed_collision(&seed, key_id);
         seed
+    }
+
+    /// v62.0.0 (E0 fix 7) — the seed of each name this process derived a
+    /// key from → the first name seen with it.
+    fn seed_names() -> &'static std::sync::Mutex<std::collections::HashMap<[u8; 32], String>> {
+        static NAMES: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<[u8; 32], String>>,
+        > = std::sync::OnceLock::new();
+        NAMES.get_or_init(Default::default)
+    }
+
+    /// v62.0.0 (E0 fix 7) — **the 32-byte trap, made loud.** A test key seeds
+    /// from the FIRST 32 BYTES of its name, so two DIFFERENT names sharing
+    /// those bytes (`{uuid}-owner` / `{uuid}-node-1`: a 32-char tag in front)
+    /// are ONE key, and the failure surfaced far away as a refusal no one
+    /// could read (L1's I1891, E0's owner == node, E7's detector == root). The
+    /// derivation is unchanged (pinned keys and vectors depend on it). This
+    /// panics instead, naming both names.
+    ///
+    /// Exempt: one name EXTENDING the other (`fp_key_id`'s `<base>-<fp>`, a
+    /// witness of the truncation itself). Those deliberately name one key.
+    ///
+    /// # Panics
+    /// Two different names, neither a prefix of the other, with one seed.
+    pub(crate) fn guard_seed_collision(seed: &[u8; 32], name: &str) {
+        let mut names = seed_names().lock().expect("seed-name map");
+        match names.get(seed) {
+            None => {
+                names.insert(*seed, name.to_owned());
+            }
+            Some(seen)
+                if seen == name || seen.starts_with(name) || name.starts_with(seen.as_str()) => {}
+            Some(seen) => {
+                let seen = seen.clone();
+                drop(names);
+                panic!(
+                    "test key seed collision: {seen:?} and {name:?} share their first 32 bytes, \
+                     so they are ONE key (a test key seeds from the first 32 bytes of its name). \
+                     Put the role FIRST and the tag after it (`owner-{{tag}}`, not \
+                     `{{tag}}-owner`)."
+                );
+            }
+        }
     }
 
     /// The Ed25519 signer for `key_id` (deterministic).
@@ -1159,40 +468,6 @@ pub mod test_support {
     /// single async test frame otherwise overflow the worker stack).
     fn mldsa_signer(key_id: &str) -> Box<MlDsa65Signer> {
         Box::new(MlDsa65Signer::from_seed(&seed_for(key_id)).expect("mldsa seed"))
-    }
-
-    /// v54.1.0 (CIRISPersist#1042 follow-up) — `key_id`'s deterministic hybrid
-    /// signing identity, boxed (the ML-DSA secret is multi-KiB): the signer
-    /// whose pubkeys [`hybrid_pubkeys`] registers, for fixtures that sign
-    /// through verify's `produce_signed_identity_occurrence`.
-    pub fn hybrid_identity(
-        key_id: &str,
-    ) -> Box<ciris_verify_core::self_at_login::HybridSigningIdentity> {
-        Box::new(
-            ciris_verify_core::self_at_login::HybridSigningIdentity::new(
-                key_id,
-                ed_signer(key_id),
-                *mldsa_signer(key_id),
-            ),
-        )
-    }
-
-    /// v59.0.0 (CIRISPersist#1103, CC 2.6.8) — a key id that names its own
-    /// key: `<label padded to 32 bytes>-<fp>`. The test signer seeds from the
-    /// FIRST 32 BYTES of an id, so the suffix does not move the key, and `fp`
-    /// is the fingerprint of that key.
-    pub fn fp_key_id(label: &str) -> String {
-        let mut base = label.to_owned();
-        while base.len() < 32 {
-            base.push('0');
-        }
-        let (ed, _) = hybrid_pubkeys(&base);
-        let id = format!(
-            "{base}-{}",
-            crate::federation::register::key_id_fingerprint(&ed).expect("32-byte test key")
-        );
-        debug_assert_eq!(hybrid_pubkeys(&id).0, ed, "the suffix moved the key");
-        id
     }
 
     /// `key_id`'s registered hybrid pubkeys, base64. Use these to fill a
@@ -1231,8 +506,9 @@ pub mod test_support {
         key: &str,
         revoked_by: &str,
     ) -> crate::federation::SignedTrustRevocation {
-        let revoked_at =
-            crate::federation::admission::truncate_to_substrate_resolution(chrono::Utc::now());
+        let revoked_at = crate::federation::admission::truncate_to_substrate_resolution(
+            crate::host::clock::now(),
+        );
         let bytes = crate::federation::admission::trust_revocation_signing_bytes(
             key,
             revoked_by,
@@ -1257,117 +533,62 @@ pub mod test_support {
     pub fn threshold_sign(
         key_id: &str,
         bytes: &[u8],
-    ) -> ciris_verify_core::threshold::ThresholdSignature {
+    ) -> crate::federation::types::RetiredMemberPairSignature {
         let ed_sig = ed_signer(key_id).sign(bytes).expect("ed sign");
         let mut bound = bytes.to_vec();
         bound.extend_from_slice(&ed_sig);
         let pqc_sig = mldsa_signer(key_id).sign(&bound).expect("mldsa sign");
-        ciris_verify_core::threshold::ThresholdSignature {
+        crate::federation::types::RetiredMemberPairSignature {
             member_id: key_id.to_string(),
             ed25519_signature_base64: B64.encode(&ed_sig),
             mldsa65_signature_base64: Some(B64.encode(&pqc_sig)),
         }
     }
 
-    /// #249 Cut G3 — register `key_id` with its REAL deterministic hybrid
-    /// pubkeys (matching [`hybrid_pubkeys`] / [`threshold_sign`]) via
-    /// `put_public_key`, so a cosignature this key produces verifies against
-    /// the stored roster. The registration row's own scrub fields are
-    /// placeholders (`put_public_key` does not hybrid-verify the
-    /// registration; only the PUBKEYS must be real).
-    pub async fn register_hybrid_key<D: crate::federation::FederationDirectory + ?Sized>(
+    /// v62.0.0 (JSON-cut slice B) — **the edition-2 twin of a fixture key**:
+    /// a self-signed `key:record` of the composite key
+    /// [`local_signer`]`(source)` signs with (its seed is
+    /// [`seed_for`]`(source)`), stating `identity_type` as its identity set.
+    /// Every fixture that registers a test key also holds it on the clean
+    /// mesh, so a producer that signs with that test signer states rows the
+    /// door admits (its kid is a key of its iss). Best effort: a directory
+    /// with no statement store, or a set the end rule refuses, holds no twin.
+    pub async fn register_edition2_twin<D: crate::federation::FederationDirectory + ?Sized>(
         dir: &D,
-        key_id: &str,
-    ) {
-        register_hybrid_key_aliased(dir, key_id, key_id).await
-    }
-
-    /// #249 Cut G3.5 — register `key_id` carrying the hybrid pubkeys OF
-    /// `pubkey_source_key_id` (so two distinct `key_id`s can share one pubkey).
-    /// Used to drive verify's one-seat / one-human-one-seat rejection (two
-    /// key_ids backed by the same pubkey in a roster).
-    pub async fn register_hybrid_key_aliased<D: crate::federation::FederationDirectory + ?Sized>(
-        dir: &D,
-        key_id: &str,
-        pubkey_source_key_id: &str,
-    ) {
-        register_hybrid_key_as(
-            dir,
-            key_id,
-            pubkey_source_key_id,
-            crate::federation::types::identity_type::AGENT,
-        )
-        .await
-    }
-
-    /// Register `key_id` with the deterministic test pubkeys of
-    /// `pubkey_source_key_id` and the given `identity_type` — for fixtures
-    /// whose doors care what KIND of key signs (a community member must be a
-    /// human or steward-bound; an agent is not).
-    pub async fn register_hybrid_key_as<D: crate::federation::FederationDirectory + ?Sized>(
-        dir: &D,
-        key_id: &str,
-        pubkey_source_key_id: &str,
+        source: &str,
         identity_type: &str,
     ) {
-        let (ed_pk, mldsa_pk) = hybrid_pubkeys(pubkey_source_key_id);
-        // v30.12.0 (CIRISPersist#634) — TRUNCATED TO MICROSECONDS. Postgres
-        // `TIMESTAMPTZ` is microsecond precision while `Utc::now()` carries
-        // nanoseconds, so timestamps minted here do not survive the round-trip
-        // byte-for-byte on that backend.
-        //
-        // v31.0.0 (CIRISPersist#640) — this is NO LONGER what keeps the wire
-        // index honest. #634 read the skew as a fixture property; it was not —
-        // the write paths hashed the in-memory row while every read
-        // re-serializes the reloaded one, so the same divergence was reachable
-        // in production (`attach_key_pqc_signature` mints `pqc_completed_at` at
-        // nanosecond precision; replication from a sqlite origin carries
-        // nanosecond RFC-3339 over the wire). That is fixed at the source now:
-        // every `federation_keys` writer indexes the row AS STORED. See
-        // `wire_index::key_entry_as_stored`.
-        //
-        // The truncation stays because this fixture seeds hundreds of tests
-        // that are about something else, and a microsecond-clean row keeps
-        // them measuring what they are for. The #640 regression net is a
-        // DEDICATED nanosecond-bearing witness
-        // (`exercise_nanosecond_key_wire_ref_resolves`) — deliberately not
-        // this shared helper, so the net cannot be silently disarmed by a
-        // future fixture tidy-up.
-        let now = {
-            use chrono::Timelike as _;
-            let dt = chrono::Utc::now();
-            dt.with_nanosecond(dt.nanosecond() / 1_000 * 1_000)
-                .unwrap_or(dt)
+        use ciris_verify_core::edition2::{identity_ref, sign_row_statement, thumbprint};
+        let seed = seed_for(source);
+        let k = ciris_crypto::composite::CompositeSigningKey::from_seeds(&seed, &seed);
+        let iref = identity_ref(&thumbprint(k.public_key()));
+        let roles: Vec<&str> = identity_type.split(',').map(str::trim).collect();
+        let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+        let end = roles
+            .iter()
+            .any(|r| matches!(*r, "node" | "agent"))
+            .then(|| now_ms + ciris_verify_core::edition2::keys::KEY_RECORD_MAX_SECS * 1000);
+        let Ok(payload) = crate::federation::edition2::emit::key_record_payload(
+            k.public_key(),
+            &roles,
+            &iref,
+            now_ms,
+            end,
+            None,
+        ) else {
+            return;
         };
-        let rec = crate::federation::KeyRecord {
-            key_id: key_id.to_owned(),
-            pubkey_ed25519_base64: ed_pk,
-            pubkey_ml_dsa_65_base64: mldsa_pk,
-            algorithm: crate::federation::types::algorithm::HYBRID.to_owned(),
-            identity_type: identity_type.to_owned(),
-            identity_ref: key_id.to_owned(),
-            valid_from: now,
-            valid_until: None,
-            registration_envelope: serde_json::json!({ "id": key_id }),
-            original_content_hash: "deadbeef".to_owned(),
-            scrub_signature_classical: "c2lnbmF0dXJl".to_owned(),
-            scrub_signature_pqc: None,
-            scrub_key_id: key_id.to_owned(),
-            scrub_timestamp: now,
-            pqc_completed_at: None,
-            persist_row_hash: String::new(),
-            capability_roles: Vec::new(),
-            // v47.3.0 (#901, FSD §3.6) — every synthetic identity is hardware-attested.
-            attestation_evidence: Some(
-                crate::federation::hardware_attestation::test_support::fresh_accord_holder_evidence(
-                ),
-            ),
-            consent_role: None,
-            additional_scrubs: Vec::new(),
+        let Ok(st) = sign_row_statement(&k, &iref, &iref, "scores", "key:record", &payload, vec![])
+        else {
+            return;
         };
-        dir.put_public_key(crate::federation::SignedKeyRecord { record: rec })
-            .await
-            .expect("register hybrid key");
+        let _ = crate::federation::edition2::ingest::put_statement(
+            dir,
+            &st,
+            None,
+            crate::federation::edition2::ingest::INGEST_TIER,
+        )
+        .await;
     }
 
     /// Build a PQC-configured [`crate::signing::LocalSigner`] whose
@@ -1386,6 +607,12 @@ pub mod test_support {
     /// `pubkey_ml_dsa_65_base64`; a debug_assert pins that invariant.
     pub fn local_signer(key_id: &str) -> std::sync::Arc<crate::signing::LocalSigner> {
         let seed = seed_for(key_id);
+        // v62.0.0 (E0 fix 3) — register this signer's identity-ref (its
+        // `federation_id`) with the fixture map, so a fixture handed the
+        // engine's id (an identity-ref no `kid()` call minted) re-signs as it.
+        if !key_id.starts_with("urn:") {
+            let _ = crate::federation::edition2::fixture_switch::kid(key_id);
+        }
         let ed = ed25519_dalek::SigningKey::from_bytes(&seed);
         let pqc = std::sync::Arc::new(
             ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(&seed, key_id)
@@ -1396,12 +623,20 @@ pub mod test_support {
         // registered via `hybrid_pubkeys` verifies the emitted sig); if it
         // ever diverged, the ingest gate would reject the emitted withdraws
         // and the eviction/takedown tests would fail loudly.
-        std::sync::Arc::new(crate::signing::LocalSigner::from_parts(
+        let signer = crate::signing::LocalSigner::from_parts(
             ed,
             key_id.to_owned(),
             Some(pqc),
             Some(key_id.to_owned()),
-        ))
+        );
+        let derived = signer.derived_key_id();
+        if derived != key_id {
+            signer_aliases()
+                .lock()
+                .expect("alias map")
+                .insert(derived, key_id.to_owned());
+        }
+        std::sync::Arc::new(signer)
     }
 
     /// Hybrid-sign `envelope` (through the CEG produce canonicalizer)
@@ -1610,73 +845,6 @@ pub mod test_support {
         }
     }
 
-    /// v31.0.0 (CIRISPersist#643) — **stamp the typed-column mirror into a
-    /// hand-built row's envelope, then hybrid-sign it.**
-    ///
-    /// The fixture corpus builds [`Attestation`] rows by hand and signs the
-    /// envelope with [`sign_envelope`], which is exactly the producer shape the
-    /// binding gate now constrains: the SEVEN typed columns must appear inside
-    /// the SIGNED bytes (v31.0.0, CIRISPersist#658 — this said five; the
-    /// authority is [`crate::federation::envelope::row_paths::ALL`]).
-    /// Doing that by hand at every call site would be ~200
-    /// copies of one projection, and a copy that drifts is a fixture certifying
-    /// a row no host can write.
-    ///
-    /// So: hand it a row whose typed columns are final and whose
-    /// `original_content_hash` / `scrub_signature_*` are placeholders, and get
-    /// back the same row sealed — mirror stamped from
-    /// [`RowMirror::of`](crate::federation::envelope::RowMirror::of) (the SAME
-    /// projection the gate compares against), envelope canonicalized, hash and
-    /// both signature halves filled in.
-    ///
-    /// v31.0.0 (CIRISPersist#598) — **also stamps `asserted_at` /
-    /// `expires_at`.** It did not, when the #598 gate ran on `consent:state:*`
-    /// only and the instants were one dimension's property; the gate now binds
-    /// them on EVERY row, so a seal that left them out would produce a row
-    /// this substrate's own put door refuses — a fixture corpus certifying a
-    /// placement no host can write. The witnesses that measure the binding
-    /// itself are therefore NOT fixtures that forgot to seal (that failure
-    /// mode is indistinguishable from a stale fixture); they build the
-    /// divergence deliberately, AFTER sealing.
-    pub fn seal_row(signing_key_id: &str, mut row: Attestation) -> Attestation {
-        seal_row_in_place(signing_key_id, &mut row);
-        row
-    }
-
-    /// v31.0.0 (CIRISPersist#643) — [`seal_row`] in place, for the fixtures
-    /// that MUTATE a built row (change the verb, swap the envelope, add
-    /// subjects) and must re-seal afterwards. The whole corpus's `resign_*`
-    /// helpers delegate here, so "re-sign after mutating" and "re-stamp the
-    /// mirror after mutating" are ONE step that cannot be half-done.
-    pub fn seal_row_in_place(signing_key_id: &str, row: &mut Attestation) {
-        use crate::federation::envelope::paths;
-        // v31.0.0 (CIRISPersist#598) — the INSTANTS are part of the seal, not a
-        // separate step a fixture can forget. `check_instant_binding` now runs
-        // on every dimension, so a row sealed without them is one this
-        // substrate's own put door refuses.
-        //
-        // Through `envelope::stamp_signed_instants` — the SAME function the
-        // production local-write door stamps with — so the fixture corpus
-        // cannot certify a placement no host writes. It truncates the columns
-        // before mirroring them and clears `expires_at` in both directions;
-        // see its doc for why each of those is load-bearing.
-        crate::federation::envelope::stamp_signed_instants(row).expect("envelope is an object");
-        let mirror = crate::federation::envelope::RowMirror::of(row).expect("finite weight");
-        row.attestation_envelope[paths::ROW] =
-            serde_json::to_value(&mirror).expect("RowMirror serializes");
-        let (och, sc, sp) = sign_envelope(signing_key_id, &row.attestation_envelope);
-        row.original_content_hash = och;
-        row.scrub_signature_classical = sc;
-        row.scrub_signature_pqc = sp;
-    }
-
-    /// v31.0.0 (CIRISPersist#643) — [`seal_row_in_place`] under the row's OWN
-    /// `attesting_key_id`, the overwhelmingly common fixture case.
-    pub fn reseal(row: &mut Attestation) {
-        let signer = row.attesting_key_id.clone();
-        seal_row_in_place(&signer, row);
-    }
-
     /// v31.0.0 (CIRISPersist#649) — **the fixture twin of
     /// `Engine::reseal_for_scope`**: re-stamp `row`'s typed-column mirror for
     /// the placement it is about to land at, then hybrid-sign the result with
@@ -1727,7 +895,20 @@ pub mod test_support {
     /// hybrid signature over `JCS(envelope)` of the row as stored (canonical at
     /// rest, so the bytes are the ones `crossing::plan_enter_mesh`
     /// recomputes). Never re-stamps anything.
+    ///
+    /// v62.0.0 (E0 fix 11; CP2) — a row that carries its edition-2 statement
+    /// crosses on that statement (`TierPromotionCustody::Statement`, v62 P8):
+    /// the actor's signature IS the statement, and the crossing refuses a JCS
+    /// custody for it. Its instant is the row's own `asserted_at` + 1 s (the
+    /// actor's signed instant, so inside the signer's key window; never the
+    /// wall clock).
     pub fn actor_reseal(row: &Attestation) -> crate::federation::TierPromotionCustody {
+        if let Some(c) = crate::federation::TierPromotionCustody::of_statement(
+            row,
+            row.asserted_at + chrono::Duration::seconds(1),
+        ) {
+            return c;
+        }
         let mut envelope = row.attestation_envelope.clone();
         crate::federation::canonical_at_rest::canonicalize_in_place(&mut envelope)
             .expect("fixture envelope canonicalizes");
@@ -1754,14 +935,14 @@ pub mod test_support {
             scrub_signature_pqc: pqc,
             // The co-signer stamps its own instant; the crossing writes it.
             cosigned_at: Some(crate::federation::admission::render_signed_instant(
-                chrono::Utc::now(),
+                crate::host::clock::now(),
             )),
         })
     }
 
-    /// v39.0.0 — widen `prior` to `scope` by a `supersedes` signed by the
-    /// prior's attester (its deterministic test key), through the ONE widening
-    /// path (`FederationDirectory::widen_audience`). `strip` names payload
+    /// v39.0.0 — widen `prior` to `scope` by a `supersedes` (v62.0.0: the
+    /// earlier row shape, unsigned) through the ONE widening path
+    /// (`FederationDirectory::widen_audience`). `strip` names payload
     /// members omitted on the way (listed in `differs_in`).
     pub async fn widen<D: crate::federation::FederationDirectory + ?Sized>(
         dir: &D,
@@ -1771,16 +952,14 @@ pub mod test_support {
     ) -> Result<crate::federation::MeshCrossingOutcome, crate::federation::Error> {
         use crate::federation::{attestation_emit, crossing, CrossingBasis, SignedAttestation};
         let ci = describe_for(prior, audience, CrossingBasis::ProducerAuthority);
-        let now = chrono::Utc::now();
+        let now = crate::host::clock::now();
         let mut input = crossing::build_widening(prior, &ci.recipient_see, strip, now)?;
         let canonical =
             attestation_emit::stamp_and_canonicalize(&mut input, &prior.attesting_key_id, now)?;
-        let sig = local_signer(&prior.attesting_key_id)
-            .sign_hybrid(&canonical)
-            .await
-            .expect("test signer signs");
+        // v62.0.0 (VA-pair-signing) — the earlier-form widening row, unsigned
+        // (no separate pair is minted); the door refuses the earlier form.
         let (row, _) =
-            attestation_emit::assemble(prior.attesting_key_id.clone(), &canonical, sig, input)?;
+            attestation_emit::assemble(prior.attesting_key_id.clone(), &canonical, input)?;
         dir.widen_audience(
             &prior.attestation_id,
             &ci,
@@ -1826,7 +1005,7 @@ pub mod test_support {
             scrub_signature_pqc,
             scrub_key_id: signing_key_id.to_owned(),
             scrub_timestamp: crate::federation::admission::truncate_to_substrate_resolution(
-                chrono::Utc::now(),
+                crate::host::clock::now(),
             ),
         }
     }
@@ -1917,172 +1096,21 @@ pub mod test_support {
         }
     }
 
-    /// v50.0.0 (CIRISPersist#925 review H1) — a SIGNED content-only
-    /// occurrence row `{identity → occurrence}` whose signer is `signer`
-    /// (registered with [`hybrid_pubkeys`]`(signer)`), asserted at
-    /// `asserted_at` (truncated to the millisecond, as the gate requires). The
-    /// same envelope `key_grant::publish_signed_content_only_occurrence` builds.
-    pub async fn signed_content_only_occurrence(
-        signer: &str,
-        identity: &str,
-        occurrence: &str,
-        asserted_at: chrono::DateTime<chrono::Utc>,
-    ) -> crate::federation::SignedIdentityOccurrence {
-        signed_content_only_occurrence_until(signer, identity, occurrence, asserted_at, None).await
-    }
-
-    /// CIRISPersist#1198 — [`signed_content_only_occurrence`] with a
-    /// `valid_until`, truncated to the millisecond as `asserted_at` is.
-    pub async fn signed_content_only_occurrence_until(
-        signer: &str,
-        identity: &str,
-        occurrence: &str,
-        asserted_at: chrono::DateTime<chrono::Utc>,
-        valid_until: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> crate::federation::SignedIdentityOccurrence {
-        let ms = |t: chrono::DateTime<chrono::Utc>| {
-            chrono::DateTime::<chrono::Utc>::from_timestamp_millis(t.timestamp_millis())
-                .expect("ms instant")
-        };
-        let asserted_at = ms(asserted_at);
-        let valid_until = valid_until.map(ms);
-        let x_pub = ciris_crypto::x25519::public_from_secret(&seed_for(occurrence));
-        let (_sk, ml_pub) = ciris_crypto::ml_kem::generate_keypair().expect("ml-kem keypair");
-        let enc = crate::federation::EncryptionPubkeys {
-            x25519_base64: B64.encode(x_pub),
-            ml_kem_768_base64: B64.encode(&ml_pub),
-        };
-        let envelope = serde_json::json!({
-            "attesting_key_id": signer,
-            "identity_key_id": identity,
-            "occurrence_key_id": occurrence,
-            "device_class": crate::federation::types::device_class::SERVER,
-            "encryption_pubkeys": {
-                "x25519_base64": enc.x25519_base64,
-                "ml_kem_768_base64": enc.ml_kem_768_base64,
-            },
-            "asserted_at": asserted_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-            "valid_until": valid_until
-                .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
-            "hardware_attestation": serde_json::Value::Null,
-        });
-        let id = Box::new(
-            ciris_verify_core::self_at_login::HybridSigningIdentity::new(
-                signer,
-                ed_signer(signer),
-                *mldsa_signer(signer),
-            ),
-        );
-        let (signed_envelope, signature) =
-            ciris_verify_core::transport_binding::produce_signed_identity_occurrence(
-                id.as_ref(),
-                envelope,
-            )
-            .await
-            .expect("sign occurrence envelope");
-        crate::federation::SignedIdentityOccurrence {
-            identity_occurrence: crate::federation::IdentityOccurrence {
-                identity_key_id: identity.to_owned(),
-                occurrence_key_id: occurrence.to_owned(),
-                device_class: crate::federation::types::device_class::SERVER.to_owned(),
-                hardware_attestation: None,
-                asserted_at,
-                valid_until,
-                encryption_pubkeys: Some(enc),
-                transport_binding: None,
-                persist_row_hash: String::new(),
-            },
-            attesting_key_id: signer.to_owned(),
-            signed_envelope,
-            signature,
-        }
-    }
-
-    /// v58.0.0 (CIRISPersist#991, CC 3.3.6) — an occurrence's revocation: a
-    /// `withdraws` against the pair's held `identity:occurrence:v1` row,
-    /// hybrid-signed by `signer` (the identity or a live occurrence of it),
-    /// asserted (revoked and effective) at `effective_at`. Panics when the
-    /// pair holds no signed occurrence row.
-    pub async fn occurrence_withdrawal<D: crate::federation::FederationDirectory + ?Sized>(
-        dir: &D,
-        signer: &str,
-        identity: &str,
-        occurrence: &str,
-        effective_at: chrono::DateTime<chrono::Utc>,
-    ) -> crate::federation::SignedAttestation {
-        let held = dir
-            .list_signed_identity_occurrences_for(identity)
-            .await
-            .expect("list occurrences")
-            .into_iter()
-            .find(|s| s.identity_occurrence.occurrence_key_id == occurrence)
-            .expect("the pair holds a signed occurrence");
-        let target = crate::federation::key_plane::occurrence_row(&held)
-            .expect("the held occurrence has a row")
-            .attestation_id;
-        let row = Attestation {
-            attestation_id: uuid::Uuid::new_v4().to_string(),
-            attesting_key_id: signer.to_owned(),
-            attested_key_id: identity.to_owned(),
-            attestation_type: crate::federation::types::attestation_type::WITHDRAWS.to_owned(),
-            weight: None,
-            asserted_at: effective_at,
-            expires_at: None,
-            attestation_envelope: serde_json::json!({
-                "dimension": crate::federation::key_plane::IDENTITY_OCCURRENCE_DIMENSION,
-                "references_attestation_id": target,
-                "withdrawal_reason": "occurrence revoked",
-            }),
-            original_content_hash: String::new(),
-            scrub_signature_classical: String::new(),
-            scrub_signature_pqc: None,
-            scrub_key_id: signer.to_owned(),
-            scrub_timestamp: effective_at,
-            pqc_completed_at: Some(effective_at),
-            persist_row_hash: String::new(),
-            subject_key_ids: Vec::new(),
-            withdraws_admission_rule: None,
-            cohort_scope: crate::federation::types::cohort_scope::FEDERATION.to_owned(),
-            tier: crate::federation::types::attestation_tier::FEDERATION.to_owned(),
-            promoted_at: None,
-            additional_scrubs: Vec::new(),
-        };
-        crate::federation::SignedAttestation {
-            attestation: seal_row(signer, row),
-        }
-    }
-
-    /// v52.0.0 (CIRISPersist#955, Q1) — register the placeholder founder
-    /// [`fixture_members`] seats on an `infrastructure` fixture. A founding
-    /// member consents by co-signing the record, so the seat must be a key
-    /// whose signature verifies.
-    pub async fn register_fixture_infrastructure_founder<
-        D: crate::federation::FederationDirectory + ?Sized,
-    >(
-        dir: &D,
-    ) {
-        if dir
-            .lookup_public_key(FIXTURE_INFRASTRUCTURE_FOUNDER)
-            .await
-            .expect("lookup")
-            .is_some()
-        {
-            return;
-        }
-        register_hybrid_key_as(
-            dir,
-            FIXTURE_INFRASTRUCTURE_FOUNDER,
-            FIXTURE_INFRASTRUCTURE_FOUNDER,
-            crate::federation::types::identity_type::USER,
-        )
-        .await;
-    }
-
-    /// The placeholder founder [`fixture_members`] seats.
+    /// The first placeholder founder [`fixture_members`] seats.
     pub const FIXTURE_INFRASTRUCTURE_FOUNDER: &str = "fixture-infrastructure-founder";
 
+    /// v62.0.0 (TR-fix2; CC rc21 3.2 T7) — every placeholder founder an
+    /// `infrastructure` fixture seats: three, at `quorum:2/3` (`M ≥ 2` and
+    /// `N ≥ M + 1`; `quorum:1/1` is refused).
+    pub const FIXTURE_INFRASTRUCTURE_FOUNDERS: [&str; 3] = [
+        FIXTURE_INFRASTRUCTURE_FOUNDER,
+        "fixture-infrastructure-founder-2",
+        "fixture-infrastructure-founder-3",
+    ];
+
     /// v50.0.0 (review) — `members` plus, when `policy_blob` labels the
-    /// fixture `infrastructure`, one founder (a registered human seat): an
+    /// fixture `infrastructure`, three founders (registered human seats; v62.0.0
+    /// TR-fix2): an
     /// infrastructure record with no founder is refused
     /// (`INFRA_RULE_NO_FOUNDER`), and these fixtures test other things.
     pub fn fixture_members(
@@ -2097,26 +1125,30 @@ pub mod test_support {
             .iter()
             .any(|m| m.role.as_deref() == Some(crate::federation::admission::MEMBER_ROLE_FOUNDER));
         if infra && !has_founder {
-            members.push(crate::federation::types::CommunityMember {
-                key_id: FIXTURE_INFRASTRUCTURE_FOUNDER.into(),
-                joined_at: "2026-01-01T00:00:00Z".parse().expect("rfc3339"),
-                role: Some(crate::federation::admission::MEMBER_ROLE_FOUNDER.into()),
-            });
+            for f in FIXTURE_INFRASTRUCTURE_FOUNDERS {
+                members.push(crate::federation::types::CommunityMember {
+                    key_id: f.into(),
+                    joined_at: "2026-01-01T00:00:00Z".parse().expect("rfc3339"),
+                    role: Some(crate::federation::admission::MEMBER_ROLE_FOUNDER.into()),
+                });
+            }
         }
         members
     }
 
     /// v50.0.0 (CIRISPersist#927, CC 3.2) — the `consensus_protocol` a
     /// community fixture declares: `otherwise`, unless `policy_blob` labels it
-    /// `infrastructure`, which admits only a `quorum:M/N` form (a one-founder
-    /// fixture's is `quorum:1/1`).
+    /// `infrastructure`, which admits only a `quorum:M/N` form with `M ≥ 2`
+    /// (v62.0.0 TR-fix2: `quorum:2/3` over [`FIXTURE_INFRASTRUCTURE_FOUNDERS`]).
     pub fn fixture_protocol(policy_blob: Option<&serde_json::Value>, otherwise: &str) -> String {
         let infra = policy_blob
             .and_then(|b| b.get("cohort_subkind"))
             .and_then(|v| v.as_str())
             == Some(crate::federation::admission::COHORT_SUBKIND_INFRASTRUCTURE);
         if infra {
-            "quorum:1/1".to_owned()
+            // v62.0.0 (TR-fix2; CC rc21 3.2 T7): `quorum:1/1` is refused; the
+            // three founders `fixture_members` seats count at 2 of 3.
+            "quorum:2/3".to_owned()
         } else {
             otherwise.to_owned()
         }
@@ -2167,1509 +1199,6 @@ pub mod test_support {
                 }
             })
             .collect()
-    }
-
-    /// v38.2.0 (CIRISPersist#757 / CIRISServer chat wiring) — **an
-    /// owner-signed community row is expressible.**
-    ///
-    /// Before this cut it was not, anywhere on the substrate: every
-    /// backend's `put_attestation` passed a hardcoded `None` target, so
-    /// AV-45's community arm refused the placement outright, and the only
-    /// other door — promotion — re-seals the envelope and stamps
-    /// `scrub_key_id` with the promoting node's own key. A chat message or a
-    /// testimony could therefore never carry its AUTHOR's signature at
-    /// community scope, which is what author-only revocation and
-    /// third-party verification of authorship both rest on.
-    ///
-    /// Three arms: a member's own row lands with the author's signature
-    /// intact; a NON-member naming the same community is refused (the
-    /// membership question AV-45 exists to ask, now askable); and a row
-    /// naming no community at all is still refused, so the fix did not turn
-    /// the community placement into a free-for-all.
-    pub(crate) async fn exercise_owner_signed_community_row(
-        dir: &dyn crate::federation::FederationDirectory,
-        suffix: &str,
-    ) {
-        use crate::federation::types::{attestation_tier, attestation_type, cohort_scope};
-
-        let cid = format!("chat-comm-757-{suffix}");
-        let author = format!("author-757-{suffix}");
-        let stranger = format!("stranger-757-{suffix}");
-        register_hybrid_key(dir, &cid).await;
-        for k in [&author, &stranger] {
-            register_user_role_key(dir, k).await;
-        }
-        seed_two_member_community(dir, &cid, &author, &author).await;
-
-        let row = |producer: &str, target: Option<&str>| {
-            let mut env = serde_json::json!({ "dimension": "chat:message:v1" });
-            if let Some(t) = target {
-                env["community_id"] = serde_json::Value::String(t.to_owned());
-            }
-            crate::federation::types::Attestation {
-                attestation_id: uuid::Uuid::new_v4().to_string(),
-                attesting_key_id: producer.to_owned(),
-                attested_key_id: producer.to_owned(),
-                attestation_type: attestation_type::SCORES.to_owned(),
-                weight: None,
-                asserted_at: chrono::Utc::now(),
-                expires_at: None,
-                attestation_envelope: env,
-                original_content_hash: "ab".repeat(32),
-                scrub_signature_classical: "c2ln".to_owned(),
-                scrub_signature_pqc: None,
-                scrub_key_id: producer.to_owned(),
-                scrub_timestamp: chrono::Utc::now(),
-                pqc_completed_at: None,
-                persist_row_hash: String::new(),
-                subject_key_ids: vec![producer.to_owned()],
-                withdraws_admission_rule: None,
-                cohort_scope: cohort_scope::COMMUNITY.to_owned(),
-                // FEDERATION tier, really signed (PR #759 review): the first
-                // shape of this witness rode tier `local` with placeholder
-                // signatures — and LANDED, because local tier defers
-                // signature verification. That was itself the hole: a
-                // community placement is a membership claim, and an
-                // unverified membership claim is mintable by anyone. The
-                // owner-signed path this witness certifies is the
-                // federation-tier one, under the author's REAL hybrid
-                // signature, verified by `verify_federation_tier_ingest` in
-                // full.
-                tier: attestation_tier::FEDERATION.to_owned(),
-                promoted_at: None,
-                additional_scrubs: Vec::new(),
-            }
-        };
-        let row = |producer: &str, target: Option<&str>| {
-            let mut r = row(producer, target);
-            seal_row_in_place(producer, &mut r);
-            r
-        };
-
-        // (1) THE UNBLOCK — a member's own community row, signed by the
-        // author, admitted at the door that preserves that signature.
-        let mine = row(&author, Some(&cid));
-        let signed_author = mine.scrub_key_id.clone();
-        dir.put_attestation(crate::federation::SignedAttestation { attestation: mine })
-            .await
-            .unwrap_or_else(|e| {
-                panic!(
-                    "({suffix}) #757: a member's own community-scoped row must be expressible \
-                     — this is the wall CIRISServer's chat wiring hit: {e}"
-                )
-            });
-        assert_eq!(
-            signed_author, author,
-            "({suffix}) the row carries the AUTHOR's scrub key, not the node's"
-        );
-
-        // (PROBE) A member's row ABOUT A THIRD PARTY, published to the whole
-        // community. AV-84 refuses this at the promote door; the put door
-        // was SHUT, so nothing asked there. Opening the put door without
-        // AV-84 would let it through.
-        let mut third_party = row(&author, Some(&cid));
-        third_party.attested_key_id = stranger.clone();
-        third_party.subject_key_ids = vec![stranger.clone()];
-        stamp_mirror(&mut third_party);
-        let probe = dir
-            .put_attestation(crate::federation::SignedAttestation {
-                attestation: third_party,
-            })
-            .await;
-        assert!(
-            probe.is_err(),
-            "({suffix}) #757 REGRESSION: a member placed a row ABOUT A THIRD PARTY into the \
-             community plane. AV-84 (check_promotion_cohort_standing) refuses exactly this at \
-             the promote door, and justifies being promote-only by asserting the put door is \
-             SHUT. Opening the put door means AV-84 must run there too."
-        );
-
-        // (2) A non-member naming the same community is refused — the
-        // membership question AV-45 exists to ask, now askable.
-        let err = dir
-            .put_attestation(crate::federation::SignedAttestation {
-                attestation: row(&stranger, Some(&cid)),
-            })
-            .await
-            .err()
-            .unwrap_or_else(|| {
-                panic!(
-                    "({suffix}) #757: a NON-member must not place a row into a community it \
-                     does not belong to — reading the target must not become admitting anyone"
-                )
-            });
-        let msg = format!("{err}");
-        assert!(
-            msg.to_lowercase().contains("communit") || msg.to_lowercase().contains("scope"),
-            "({suffix}) the refusal names the membership question: {msg}"
-        );
-
-        // (3) A community-scoped row naming NO community is still refused —
-        // the placement is not a free-for-all now that the target is read.
-        assert!(
-            dir.put_attestation(crate::federation::SignedAttestation {
-                attestation: row(&author, None)
-            })
-            .await
-            .is_err(),
-            "({suffix}) #757: a community placement with no named community must still refuse"
-        );
-
-        // (4) REVOCATION BITES AT THE WRITE DOOR. The roster is append-only;
-        // effective membership is admitted AND NOT revoked (the #709 fold,
-        // `active_community_members`). Raw `members` containment counts a
-        // revoked member as a member — and through v38.0.0 that mismatch was
-        // vacuously unreachable here, because the door refused everything.
-        // Opening the door (#757) made the fold choice load-bearing: with the
-        // raw fold, a REMOVED member keeps writing into the community's plane
-        // forever, the exact failure the removal primitive exists to prevent.
-        // v49.0.0 (#908): signed as the room's protocol requires — the room
-        // key alone no longer has standing.
-        dir.put_community_membership_revocation(
-            sign_revocation_by_consensus(
-                dir,
-                crate::federation::types::CommunityMembershipRevocation {
-                    community_key_id: cid.clone(),
-                    removed_identity_key_id: author.clone(),
-                    removed_at: chrono::Utc::now(),
-                    effective_at: chrono::Utc::now(),
-                    reason: None,
-                    witness_set: vec![],
-                    persist_row_hash: String::new(),
-                },
-            )
-            .await,
-        )
-        .await
-        .unwrap_or_else(|e| panic!("({suffix}) revoke author's membership: {e}"));
-        assert!(
-            dir.put_attestation(crate::federation::SignedAttestation {
-                attestation: row(&author, Some(&cid)),
-            })
-            .await
-            .is_err(),
-            "({suffix}) #757: a REVOKED member wrote into the community plane — the write \
-             gate consulted raw roster containment instead of the active fold \
-             (admitted AND NOT revoked)"
-        );
-
-        // Arms 5-7 need an ACTIVE member (arm 4 revoked `author` out of
-        // `cid`), so they run against a second community.
-        let bob_observer = format!("observer-757-{suffix}");
-        let cid2 = format!("chat-comm2-757-{suffix}");
-        register_user_role_key(dir, &bob_observer).await;
-        register_hybrid_key(dir, &cid2).await;
-        seed_two_member_community(dir, &cid2, &bob_observer, &bob_observer).await;
-
-        // (5) SPLIT-BRAIN TARGET REFUSES (PR #759 review). Membership was
-        // proven for the FIRST alias only, while consumers that walk every
-        // alias (the moderator gate) key the row on the second — a member of
-        // C1 must not smuggle a row keyed on C2.
-        let mut split = row(&bob_observer, Some(&cid2));
-        split.attestation_envelope["community_key_id"] =
-            serde_json::Value::String(format!("other-comm-757-{suffix}"));
-        seal_row_in_place(&bob_observer, &mut split);
-        let err = dir
-            .put_attestation(crate::federation::SignedAttestation { attestation: split })
-            .await
-            .err()
-            .unwrap_or_else(|| {
-                panic!("({suffix}) PR#759: disagreeing cohort-target aliases must refuse")
-            });
-        assert!(
-            format!("{err}").contains("aliases disagree"),
-            "({suffix}) the refusal names the split-brain: {err}"
-        );
-
-        // (6) LOCAL TIER + TARGETED SCOPE REFUSES (PR #759 review). Local
-        // rows defer signature verification, so a community placement there
-        // is an unverified membership claim — the shape the FIRST version of
-        // this witness accidentally proved mintable (placeholder signatures,
-        // tier local, landed).
-        let mut local = row(&bob_observer, Some(&cid2));
-        local.tier = attestation_tier::LOCAL.to_owned();
-        local.scrub_signature_classical = "c2ln".to_owned();
-        local.scrub_signature_pqc = None;
-        stamp_mirror(&mut local);
-        let err = dir
-            .put_attestation(crate::federation::SignedAttestation { attestation: local })
-            .await
-            .err()
-            .unwrap_or_else(|| {
-                panic!(
-                    "({suffix}) PR#759: a local-tier community placement carries an \
-                     UNVERIFIED membership claim and must refuse"
-                )
-            });
-        assert!(
-            format!("{err}").contains("federation tier"),
-            "({suffix}) the refusal names the federation-tier requirement: {err}"
-        );
-
-        // (7) A DEVICE OCCURRENCE WRITES AS ITS OWNING IDENTITY (PR #759
-        // review). `attesting = O`, `attested = I`, `resolve(O) = I`: the
-        // identity an occurrence resolves to is NOT a third party — it IS
-        // the producer (#275 / §4.4). The string-compare form of AV-84
-        // refused this as `AttestedParty`, which would have made
-        // owner-attributed device chat unwriteable.
-        let device = format!("device-757-{suffix}");
-        register_user_role_key(dir, &device).await;
-        dir.put_identity_occurrence_local(crate::federation::types::IdentityOccurrence {
-            identity_key_id: bob_observer.clone(),
-            occurrence_key_id: device.clone(),
-            device_class: crate::federation::types::device_class::SERVER.into(),
-            hardware_attestation: None,
-            asserted_at: chrono::Utc::now(),
-            valid_until: None,
-            encryption_pubkeys: None,
-            transport_binding: None,
-            persist_row_hash: String::new(),
-        })
-        .await
-        .unwrap_or_else(|e| panic!("({suffix}) bind device occurrence: {e}"));
-        let mut via_device = row(&device, Some(&cid2));
-        via_device.attested_key_id = bob_observer.clone();
-        via_device.subject_key_ids = vec![bob_observer.clone()];
-        seal_row_in_place(&device, &mut via_device);
-        dir.put_attestation(crate::federation::SignedAttestation {
-            attestation: via_device,
-        })
-        .await
-        .unwrap_or_else(|e| {
-            panic!(
-                "({suffix}) PR#759: a device occurrence writing about its OWN owning \
-                 identity is the producer, not a third party — refused with: {e}"
-            )
-        });
-
-        // (8) AN UNKNOWN TIER REFUSES (PR #761 review). The SQL schemas
-        // CHECK the tier vocabulary; memory checked nothing — and an unknown
-        // tier is signature-EXEMPT (`verify_federation_tier_ingest` verifies
-        // only `federation`), so tier "bogus" was a signature bypass on
-        // exactly one backend. The vocabulary gate is tier-1 and
-        // backend-shared, so all three answer alike.
-        let mut bogus = row(&bob_observer, Some(&cid2));
-        bogus.tier = "bogus".to_owned();
-        stamp_mirror(&mut bogus);
-        let err = dir
-            .put_attestation(crate::federation::SignedAttestation { attestation: bogus })
-            .await
-            .err()
-            .unwrap_or_else(|| {
-                panic!("({suffix}) PR#761: an unknown tier is signature-exempt and must refuse")
-            });
-        assert!(
-            format!("{err}").contains("vocabulary is closed"),
-            "({suffix}) the refusal names the closed tier vocabulary: {err}"
-        );
-
-        // (9) A LOCAL ROW CANNOT BE RE-SCOPED INTO A TARGETED COHORT
-        // (PR #761 review). `set_attestation_cohort_scope` preserves the
-        // stored tier, so re-scoping a local (signature-deferred) row to
-        // `community` would mint the same unverified membership claim the
-        // put door now refuses — the recurring "a rule shipped behind one
-        // door while the motion uses another" class, caught at the door
-        // BESIDE the one the last fix gated.
-        let mut local_row = row(&bob_observer, Some(&cid2));
-        local_row.cohort_scope = crate::federation::types::cohort_scope::SELF.to_owned();
-        local_row.tier = attestation_tier::LOCAL.to_owned();
-        seal_row_in_place(&bob_observer, &mut local_row);
-        let local_id = local_row.attestation_id.clone();
-        dir.put_attestation(crate::federation::SignedAttestation {
-            attestation: local_row.clone(),
-        })
-        .await
-        .unwrap_or_else(|e| panic!("({suffix}) seed local self row: {e}"));
-        // v39.0.0 — a scope change is a `supersedes` through `widen_audience`,
-        // and a LOCAL prior is refused there: it must enter the mesh first.
-        let stored_local = dir
-            .get_attestation(&local_id)
-            .await
-            .unwrap()
-            .expect("the local row exists");
-        let err = test_support::widen(
-            dir,
-            &stored_local,
-            crate::federation::Audience::Community {
-                community_key_id: cid2.clone(),
-            },
-            &[],
-        )
-        .await
-        .err()
-        .unwrap_or_else(|| {
-            panic!(
-                "({suffix}) PR#761: widening a LOCAL row into a community is an \
-                 unverified membership claim and must refuse"
-            )
-        });
-        assert!(
-            matches!(err, crate::federation::Error::WideningMalformed { .. })
-                && format!("{err}").contains("enter_mesh first"),
-            "({suffix}) the refusal names the crossing that must come first: {err}"
-        );
-
-        // (10) A REVOKED DEVICE LOSES ITS OWNER'S MEMBERSHIP (PR #761
-        // review). `lookup_identity_for_occurrence` returns the HISTORICAL
-        // binding — revocation leaves the row intact — so resolving through
-        // it kept a lost/stolen device co-self with its former owner,
-        // regaining exactly the family/community write access the
-        // revocation exists to sever. Resolution now rides the ACTIVE fold;
-        // the revoked device falls back to its singleton identity, which is
-        // not a member.
-        dir.put_identity_occurrence_revocation_local(
-            crate::federation::types::IdentityOccurrenceRevocation {
-                identity_key_id: bob_observer.clone(),
-                occurrence_key_id: device.clone(),
-                revoked_at: chrono::Utc::now(),
-                effective_at: chrono::Utc::now(),
-                reason: None,
-                witness_set: vec![],
-                persist_row_hash: String::new(),
-            },
-        )
-        .await
-        .unwrap_or_else(|e| panic!("({suffix}) revoke device binding: {e}"));
-        let mut via_revoked = row(&device, Some(&cid2));
-        via_revoked.attested_key_id = bob_observer.clone();
-        via_revoked.subject_key_ids = vec![bob_observer.clone()];
-        seal_row_in_place(&device, &mut via_revoked);
-        assert!(
-            dir.put_attestation(crate::federation::SignedAttestation {
-                attestation: via_revoked,
-            })
-            .await
-            .is_err(),
-            "({suffix}) PR#761: a REVOKED device wrote with its former owner's community \
-             membership — resolution consulted the historical binding, not the active fold"
-        );
-    }
-
-    /// v38.6.0 (#773) — a live `delegates_to(owner → node)` carrying the
-    /// CC 1.13.3.3 ownership dimension, sealed by the owner.
-    pub async fn put_owner_binding(
-        dir: &dyn crate::federation::FederationDirectory,
-        owner: &str,
-        node: &str,
-    ) {
-        use crate::federation::types::{attestation_type, delegation_scope as ds, owner_binding};
-        let id = uuid::Uuid::new_v4().to_string();
-        let mut row = bare_attestation(
-            &id,
-            owner,
-            node,
-            &serde_json::json!({
-                "id": id,
-                "kind": "delegates_to",
-                "dimension": owner_binding::DIMENSION,
-                "delegation_purpose": owner_binding::PURPOSE,
-                "scope": [ds::INFRA_SERVE, ds::INFRA_NETWORK_PRESENCE],
-            }),
-        );
-        row.attestation_type = attestation_type::DELEGATES_TO.to_owned();
-        seal_row_in_place(owner, &mut row);
-        dir.put_attestation(crate::federation::SignedAttestation { attestation: row })
-            .await
-            .expect("put owner-binding");
-    }
-
-    /// v38.6.0 (#773) — a live custody claim `delegates_to(steward → subject)`.
-    ///
-    /// Carries the ownership dimension MARKER deliberately: an agent
-    /// `can_accept_for_itself`, so `steward_bindings_of` counts only
-    /// marker-bearing edges for it. An unmarked delegation to a party that
-    /// can accept for itself is a capability conferral — giving them a job,
-    /// not custody of them — and would not make the granter a steward.
-    pub(crate) async fn put_steward_binding(
-        dir: &dyn crate::federation::FederationDirectory,
-        steward: &str,
-        subject: &str,
-    ) {
-        use crate::federation::types::{attestation_type, delegation_scope as ds};
-        let id = uuid::Uuid::new_v4().to_string();
-        let mut row = bare_attestation(
-            &id,
-            steward,
-            subject,
-            &serde_json::json!({
-                "id": id,
-                "kind": "delegates_to",
-                "dimension": crate::federation::types::owner_binding::DIMENSION,
-                "delegation_purpose": crate::federation::types::owner_binding::PURPOSE,
-                "scope": [ds::AGENCY_ACT_ON_BEHALF],
-            }),
-        );
-        row.attestation_type = attestation_type::DELEGATES_TO.to_owned();
-        seal_row_in_place(steward, &mut row);
-        dir.put_attestation(crate::federation::SignedAttestation { attestation: row })
-            .await
-            .expect("put steward-binding");
-    }
-
-    /// v38.6.0 (CIRISPersist#773, CC 3.4.7.3 Clause D) — **may_act_through:
-    /// the node's ONE owner must appear in the agent's steward set.**
-    ///
-    /// Four arms, and the last two are the point. The asymmetry is
-    /// load-bearing (ownership single-valued, stewardship multi-parent), so
-    /// co-stewardship must SUFFICE — that is what makes the community-server
-    /// case expressible without new grammar. And the fail-closed half is
-    /// normative: "different humans" and "could not resolve the owner" must
-    /// NOT share a return value, because on the person/node axis the
-    /// signature failure is a silent withhold, where an unresolved walk
-    /// reads as permission.
-    pub(crate) async fn exercise_may_act_through(
-        dir: &dyn crate::federation::FederationDirectory,
-        suffix: &str,
-    ) {
-        use crate::federation::admission::may_act_through;
-
-        let owner = format!("mat-owner-{suffix}");
-        let other = format!("mat-other-{suffix}");
-        let node = format!("mat-node-{suffix}");
-        let unowned = format!("mat-unowned-{suffix}");
-        let agent_ok = format!("mat-agent-ok-{suffix}");
-        let agent_no = format!("mat-agent-no-{suffix}");
-        for k in [&owner, &other] {
-            register_user_role_key(dir, k).await;
-        }
-        for k in [&node, &unowned, &agent_ok, &agent_no] {
-            register_hybrid_key(dir, k).await;
-        }
-
-        // owner --owner-binding--> node
-        put_owner_binding(dir, &owner, &node).await;
-
-        // CO-STEWARDSHIP, built the way this substrate actually expresses it.
-        //
-        // `steward_bindings_of` has TWO halves, and only together do they
-        // give the multi-parent set CC 3.4.7.3 Clause D relies on:
-        //
-        //  1. the OCCURRENCE half — an agent that is an identity-occurrence
-        //     of a USER is stewarded by that user;
-        //  2. the DELEGATION half — for a party that
-        //     `can_accept_for_itself` (an agent does), only a MARKER-bearing
-        //     custody claim counts; an unmarked delegation is a capability
-        //     conferral, giving them a job rather than custody of them.
-        //
-        // Two marker-bearing claims on ONE key is not a way to build it:
-        // `check_single_node_owner_admission` fires on any marker-bearing
-        // `delegates_to` regardless of the recipient's identity_type, so the
-        // second is refused `NodeAlreadyOwned`. Hence occurrence + one
-        // custody claim.
-        dir.put_identity_occurrence_local(crate::federation::types::IdentityOccurrence {
-            identity_key_id: other.clone(),
-            occurrence_key_id: agent_ok.clone(),
-            device_class: crate::federation::types::device_class::SERVER.into(),
-            hardware_attestation: None,
-            asserted_at: chrono::Utc::now(),
-            valid_until: None,
-            encryption_pubkeys: None,
-            transport_binding: None,
-            persist_row_hash: String::new(),
-        })
-        .await
-        .expect("bind agent_ok as an occurrence of `other`");
-        put_steward_binding(dir, &owner, &agent_ok).await;
-
-        // This agent's only steward is someone who owns no relevant node.
-        put_steward_binding(dir, &other, &agent_no).await;
-
-        // (1) Co-stewardship SUFFICES — the community-server case.
-        assert!(
-            may_act_through(dir, &agent_ok, &node).await.unwrap(),
-            "({suffix}) #773 Clause D: the node's owner appears in the agent's steward set, \
-             which is the whole rule — requiring a SINGLE shared human would wrongly imply \
-             an agent has exactly one steward"
-        );
-
-        // (2) A steward set that EXCLUDES the node owner is inadmissible.
-        assert!(
-            !may_act_through(dir, &agent_no, &node).await.unwrap(),
-            "({suffix}) #773: hosting an agent whose stewards exclude the node owner stays \
-             inadmissible — CC defers that case to an explicit node-owner conferral"
-        );
-
-        // (3) An UNOWNED node is an ERROR, not `false`. Fail-closed, and
-        // distinguishable from arm (2): a caller that cannot tell "no" from
-        // "could not tell" will eventually treat one as the other.
-        let err = may_act_through(dir, &agent_ok, &unowned)
-            .await
-            .err()
-            .unwrap_or_else(|| {
-                panic!(
-                    "({suffix}) #773: an unowned node must REFUSE, never answer — on this \
-                     axis an unresolved walk that reads as permission is a silent withhold"
-                )
-            });
-        assert!(
-            format!("{err}").contains("no live owner-binding"),
-            "({suffix}) and the refusal says which walk failed: {err}"
-        );
-
-        // (4) The two negative answers are DIFFERENT VALUES.
-        assert!(
-            may_act_through(dir, &agent_no, &node).await.is_ok(),
-            "({suffix}) #773: 'different humans' is a resolved `Ok(false)` — it must not \
-             collapse into the unresolved-owner error arm"
-        );
-    }
-
-    /// v38.5.0 (CIRISPersist#771) — **a re-delivered row is a DUPLICATE, not
-    /// a backend failure.**
-    ///
-    /// The production shape, exactly: the same signed attestation delivered
-    /// twice. Before this cut the second delivery raised a UNIQUE violation
-    /// that the error mapping defaulted to `Error::Backend`, so the sender
-    /// saw `federation_backend` — indistinguishable from a broken database —
-    /// and retried forever. 7,536 refusals in six hours on the canonical,
-    /// 428 rows re-sent up to 82 times, none of them lost.
-    ///
-    /// Three arms: the first delivery reports `Inserted`; the byte-identical
-    /// re-delivery reports `AlreadyHeld` (Ok, not Err); and a DIFFERENT row
-    /// under the same id is still a typed `Conflict`, because two rows
-    /// claiming one identity is a real disagreement and the fix for noisy
-    /// refusals must not become "accept anything".
-    pub(crate) async fn exercise_duplicate_is_already_held(
-        dir: &dyn crate::federation::FederationDirectory,
-        suffix: &str,
-    ) {
-        use crate::federation::AttestationOutcome;
-
-        let a = format!("dup-a-771-{suffix}");
-        let b = format!("dup-b-771-{suffix}");
-        for k in [&a, &b] {
-            register_hybrid_key(dir, k).await;
-        }
-
-        let id = uuid::Uuid::new_v4().to_string();
-        let mut row = bare_attestation(
-            &id,
-            &a,
-            &b,
-            &serde_json::json!({ "id": id, "dimension": "scores:medical:v1" }),
-        );
-        row.attestation_type = crate::federation::types::attestation_type::SCORES.to_owned();
-        seal_row_in_place(&a, &mut row);
-
-        // (1) First delivery: a real state change.
-        let first = dir
-            .put_attestation(crate::federation::SignedAttestation {
-                attestation: row.clone(),
-            })
-            .await
-            .unwrap_or_else(|e| panic!("({suffix}) first delivery must land: {e}"));
-        assert_eq!(
-            first,
-            AttestationOutcome::Inserted,
-            "({suffix}) #771: the first delivery is the anti-entropy progress signal"
-        );
-
-        // (2) THE STORM'S SHAPE — the identical row delivered again.
-        let second = dir
-            .put_attestation(crate::federation::SignedAttestation {
-                attestation: row.clone(),
-            })
-            .await
-            .unwrap_or_else(|e| {
-                panic!(
-                    "({suffix}) #771: a re-delivered IDENTICAL row must be idempotent \
-                     success, not an error — reporting it as `federation_backend` is what \
-                     made the sender retry forever (7,536 refusals / 6h): {e}"
-                )
-            });
-        assert_eq!(
-            second,
-            AttestationOutcome::AlreadyHeld,
-            "({suffix}) #771: and it must be distinguishable from Inserted, or the \
-             consumer cannot count it as routine non-progress"
-        );
-
-        // (3) A DIFFERENT row under the same id is still refused.
-        let mut impostor = row.clone();
-        impostor.attestation_envelope["dimension"] =
-            serde_json::Value::String("scores:dental:v1".into());
-        seal_row_in_place(&a, &mut impostor);
-        let err = dir
-            .put_attestation(crate::federation::SignedAttestation {
-                attestation: impostor,
-            })
-            .await
-            .err()
-            .unwrap_or_else(|| {
-                panic!(
-                    "({suffix}) #771: a DIFFERENT row under an occupied id is two rows \
-                     claiming one identity — quieting duplicates must not become \
-                     accepting anything"
-                )
-            });
-        assert!(
-            matches!(err, crate::federation::Error::Conflict(_)),
-            "({suffix}) #771: and the disagreement is TYPED, not a backend error: {err}"
-        );
-    }
-
-    /// CIRISPersist#788 — the serve-tier ladder, on a real directory.
-    ///
-    /// The rung that had no resolver is `MeshServer`, and the thing worth
-    /// witnessing is that it takes BOTH halves: the owner's conferral AND the
-    /// subject's own claim. Either alone is `None`, which is what makes
-    /// `claims_role` visibility-not-conferral (v19.0.0) enforceable rather than
-    /// merely documented — registering the string buys nothing (AV-75).
-    pub(crate) async fn exercise_resolve_serve_tier_788(
-        dir: &dyn crate::federation::FederationDirectory,
-        suffix: &str,
-    ) {
-        use crate::federation::trust_root::{resolve_serve_tier, ServeTier};
-        use crate::federation::types::{attestation_type, delegation_scope as ds, owner_binding};
-
-        let owner = format!("owner-788-{suffix}");
-        let served = format!("node-788-{suffix}");
-        let unclaimed = format!("quiet-788-{suffix}");
-        let orphan = format!("orphan-788-{suffix}");
-        let resolver = format!("resolver-788-{suffix}");
-        register_user_role_key(dir, &owner).await;
-        register_hybrid_key(dir, &resolver).await;
-        // The claim rides `identity_type` as a SET — `claims_role` reads either
-        // surface, and this is the one a node row actually carries.
-        register_identity_key(dir, &served, "node,infra:serve").await;
-        register_identity_key(dir, &unclaimed, "node").await;
-        register_identity_key(dir, &orphan, "node,infra:serve").await;
-
-        // Both nodes get the SAME owner-binding, bearing infra:serve. The only
-        // difference between them is whether the subject claims the role, so
-        // the assertions below isolate exactly that.
-        for node in [&served, &unclaimed] {
-            let id = uuid::Uuid::new_v4().to_string();
-            let mut binding = bare_attestation(
-                &id,
-                &owner,
-                node,
-                &serde_json::json!({
-                    "id": id,
-                    "kind": "delegates_to",
-                    "dimension": owner_binding::DIMENSION,
-                    "delegation_purpose": owner_binding::PURPOSE,
-                    "scope": [ds::INFRA_SERVE, ds::INFRA_NETWORK_PRESENCE],
-                }),
-            );
-            binding.attestation_type = attestation_type::DELEGATES_TO.to_owned();
-            seal_row_in_place(&owner, &mut binding);
-            dir.put_attestation(crate::federation::SignedAttestation {
-                attestation: binding,
-            })
-            .await
-            .unwrap_or_else(|e| panic!("({suffix}) put owner-binding: {e}"));
-        }
-
-        // (1) Conferred AND claimed ⇒ MeshServer. This is the rung that had no
-        // resolver at all: before #788 an owner-conferred-only server could not
-        // be recognized as one, so a fleet's storage helpers were canonicals
-        // only rather than "any conferred server helps".
-        assert_eq!(
-            resolve_serve_tier(dir, &served, &resolver)
-                .await
-                .unwrap_or_else(|e| panic!("({suffix}) resolve served: {e}")),
-            ServeTier::MeshServer,
-            "({suffix}) #788: an owner-conferred node that claims infra:serve is \
-             a mesh server"
-        );
-
-        // (2) Conferred but NOT claimed ⇒ None. The owner offering the
-        // capability is not the operator taking it up.
-        assert_eq!(
-            resolve_serve_tier(dir, &unclaimed, &resolver)
-                .await
-                .unwrap_or_else(|e| panic!("({suffix}) resolve unclaimed: {e}")),
-            ServeTier::None,
-            "({suffix}) #788: an owner may confer serve standing, but a node \
-             that does not claim it is not serving"
-        );
-
-        // (3) Claimed but NOT conferred ⇒ None. The AV-75 property: the string
-        // is free, so it must buy nothing on its own. `orphan` claims it and
-        // has no owner-binding at all.
-        assert_eq!(
-            resolve_serve_tier(dir, &orphan, &resolver)
-                .await
-                .unwrap_or_else(|e| panic!("({suffix}) resolve orphan: {e}")),
-            ServeTier::None,
-            "({suffix}) #788: a self-asserted infra:serve with no owner \
-             conferral confers nothing — claiming is VISIBILITY, never \
-             conferral (v19.0.0)"
-        );
-
-        // (3b) OWNED, and the owner granted something else — still None.
-        //
-        // This is the case (3) cannot reach: `orphan` has no owner at all, so
-        // it returns early at `owner_of` and never exercises the grant check.
-        // A mutation that dropped the grant requirement entirely SURVIVED the
-        // first draft of this witness for exactly that reason. The scope on
-        // the binding is what must carry serve standing, so a binding bearing
-        // only `infra:network_presence` must confer none of it.
-        let owned_no_serve = format!("owned-ns-788-{suffix}");
-        register_identity_key(dir, &owned_no_serve, "node,infra:serve").await;
-        let id = uuid::Uuid::new_v4().to_string();
-        let mut binding = bare_attestation(
-            &id,
-            &owner,
-            &owned_no_serve,
-            &serde_json::json!({
-                "id": id,
-                "kind": "delegates_to",
-                "dimension": owner_binding::DIMENSION,
-                "delegation_purpose": owner_binding::PURPOSE,
-                "scope": [ds::INFRA_NETWORK_PRESENCE],
-            }),
-        );
-        binding.attestation_type = attestation_type::DELEGATES_TO.to_owned();
-        seal_row_in_place(&owner, &mut binding);
-        dir.put_attestation(crate::federation::SignedAttestation {
-            attestation: binding,
-        })
-        .await
-        .unwrap_or_else(|e| panic!("({suffix}) put presence-only binding: {e}"));
-
-        assert_eq!(
-            resolve_serve_tier(dir, &owned_no_serve, &resolver)
-                .await
-                .unwrap_or_else(|e| panic!("({suffix}) resolve owned_no_serve: {e}")),
-            ServeTier::None,
-            "({suffix}) #788: an owner-binding that does NOT bear infra:serve \
-             confers no serve standing, however loudly the node claims it — \
-             the SCOPE on the grant is the conferral, not the binding's \
-             existence"
-        );
-
-        // (3d) A grant whose ENVELOPE `valid_until` has lapsed confers nothing,
-        // even though the row's own `expires_at` is unset.
-        //
-        // #788 review: the authoritative owner-binding fold rejects a lapsed
-        // envelope `valid_until`; this resolver checked only the row column,
-        // so the two reads of "is this grant live" disagreed and the resolver
-        // kept reporting `MeshServer` after the serve grant had ended. Written
-        // with `expires_at` deliberately ABSENT so the envelope field is the
-        // only thing that can refuse it — a mutation removing the envelope
-        // check survives any fixture where the row column would also refuse.
-        // TWO bindings, which is what makes this reachable at all. A single
-        // lapsed binding is invisible to the defect: `owner_of` applies the
-        // same liveness rule, so the node would have NO owner and the resolver
-        // would return early without ever consulting the grant. The reviewer's
-        // scenario is an owner REFRESH — a live binding keeps ownership
-        // resolvable while an older serve grant has lapsed underneath it.
-        let lapsed_node = format!("lapsed-788-{suffix}");
-        register_identity_key(dir, &lapsed_node, "node,infra:serve").await;
-        for (scope, valid_until) in [
-            // The lapsed serve grant.
-            (ds::INFRA_SERVE, Some("2020-01-01T00:00:00.000Z")),
-            // The refresh: live, and deliberately NOT bearing infra:serve, so
-            // ownership resolves while no live grant carries serve standing.
-            (ds::INFRA_NETWORK_PRESENCE, None),
-        ] {
-            let id = uuid::Uuid::new_v4().to_string();
-            let mut env = serde_json::json!({
-                "id": id,
-                "kind": "delegates_to",
-                "dimension": owner_binding::DIMENSION,
-                "delegation_purpose": owner_binding::PURPOSE,
-                "scope": [scope],
-            });
-            if let Some(vu) = valid_until {
-                env["valid_until"] = serde_json::Value::from(vu);
-            }
-            let mut binding = bare_attestation(&id, &owner, &lapsed_node, &env);
-            binding.attestation_type = attestation_type::DELEGATES_TO.to_owned();
-            binding.expires_at = None;
-            seal_row_in_place(&owner, &mut binding);
-            dir.put_attestation(crate::federation::SignedAttestation {
-                attestation: binding,
-            })
-            .await
-            .unwrap_or_else(|e| panic!("({suffix}) put binding: {e}"));
-        }
-
-        // Ownership still resolves — the refresh keeps it live. If this ever
-        // returns None the case below is vacuous, so it is asserted rather
-        // than assumed.
-        assert_eq!(
-            crate::federation::admission::owner_of(dir, &lapsed_node)
-                .await
-                .unwrap_or_else(|e| panic!("({suffix}) owner_of lapsed_node: {e}"))
-                .as_deref(),
-            Some(owner.as_str()),
-            "({suffix}) the refresh binding must keep ownership resolvable, or \
-             this case cannot reach the grant check it exists to test"
-        );
-
-        assert_eq!(
-            resolve_serve_tier(dir, &lapsed_node, &resolver)
-                .await
-                .unwrap_or_else(|e| panic!("({suffix}) resolve lapsed: {e}")),
-            ServeTier::None,
-            "({suffix}) #788: a grant whose envelope `valid_until` has lapsed \
-             is not live — checking only the row's `expires_at` makes this \
-             resolver disagree with the authoritative owner-binding fold and \
-             keep serving standing that has ended"
-        );
-
-        // (3e) An EXPIRED KEY holds no rung, however live its grants.
-        //
-        // #788 review (post-merge): `lookup_public_key` still returns a row
-        // whose `valid_until` has passed, so a node whose KEY expired while
-        // its owner binding and serve grant stayed live kept resolving
-        // `MeshServer`. Built with a live conferral on purpose — the whole
-        // point is that the grant outlasting the identity must not keep the
-        // identity serving.
-        let expired_node = format!("expired-788-{suffix}");
-        dir.put_public_key(crate::federation::SignedKeyRecord {
-            record: expired_key_record(
-                &expired_node,
-                "node,infra:serve",
-                &expired_node,
-                "expired-788",
-                chrono::Utc::now() - chrono::Duration::hours(1),
-            ),
-        })
-        .await
-        .unwrap_or_else(|e| panic!("({suffix}) register expired key: {e}"));
-        let id = uuid::Uuid::new_v4().to_string();
-        let mut binding = bare_attestation(
-            &id,
-            &owner,
-            &expired_node,
-            &serde_json::json!({
-                "id": id,
-                "kind": "delegates_to",
-                "dimension": owner_binding::DIMENSION,
-                "delegation_purpose": owner_binding::PURPOSE,
-                "scope": [ds::INFRA_SERVE],
-            }),
-        );
-        binding.attestation_type = attestation_type::DELEGATES_TO.to_owned();
-        seal_row_in_place(&owner, &mut binding);
-        dir.put_attestation(crate::federation::SignedAttestation {
-            attestation: binding,
-        })
-        .await
-        .unwrap_or_else(|e| panic!("({suffix}) put binding for expired node: {e}"));
-
-        assert_eq!(
-            resolve_serve_tier(dir, &expired_node, &resolver)
-                .await
-                .unwrap_or_else(|e| panic!("({suffix}) resolve expired: {e}")),
-            ServeTier::None,
-            "({suffix}) #788: a key whose own `valid_until` has passed holds no \
-             serve rung, however live the conferral — a grant is authority \
-             ABOUT a key, not a reason to keep honouring one whose validity \
-             window has closed"
-        );
-
-        // (3c) A NON-NODE subject gets no serve standing, however conferred.
-        //
-        // #788 review: `infra:serve` is server-class, both rungs are defined
-        // over a node, and nothing downstream re-checks it. Without this an
-        // owner-bound AGENT key that self-claims the role would be handed
-        // `MeshServer`, and a consumer using the tier as the trace serve gate
-        // would authorize an agent key to serve. Same owner, same binding,
-        // same claim as the passing case above — only the identity class
-        // differs, so this isolates exactly that.
-        let agent_claiming = format!("agent-serve-788-{suffix}");
-        register_identity_key(dir, &agent_claiming, "agent,infra:serve").await;
-        let id = uuid::Uuid::new_v4().to_string();
-        let mut binding = bare_attestation(
-            &id,
-            &owner,
-            &agent_claiming,
-            &serde_json::json!({
-                "id": id,
-                "kind": "delegates_to",
-                "dimension": owner_binding::DIMENSION,
-                "delegation_purpose": owner_binding::PURPOSE,
-                "scope": [ds::INFRA_SERVE],
-            }),
-        );
-        binding.attestation_type = attestation_type::DELEGATES_TO.to_owned();
-        seal_row_in_place(&owner, &mut binding);
-        dir.put_attestation(crate::federation::SignedAttestation {
-            attestation: binding,
-        })
-        .await
-        .unwrap_or_else(|e| panic!("({suffix}) put agent binding: {e}"));
-
-        assert_eq!(
-            resolve_serve_tier(dir, &agent_claiming, &resolver)
-                .await
-                .unwrap_or_else(|e| panic!("({suffix}) resolve agent: {e}")),
-            ServeTier::None,
-            "({suffix}) #788: infra:serve is SERVER-CLASS — an agent key with \
-             a real owner conferral and a real claim still has no serve \
-             standing, or the tier authorizes an agent to serve traces"
-        );
-
-        // (4) An unknown subject is absence, not an error: the lookup SUCCEEDED
-        // and reported nothing. The distinction is the whole Exhibit-C contract
-        // — see the ordering assertion below.
-        assert_eq!(
-            resolve_serve_tier(dir, &format!("ghost-788-{suffix}"), &resolver)
-                .await
-                .unwrap_or_else(|e| panic!("({suffix}) resolve ghost: {e}")),
-            ServeTier::None,
-            "({suffix}) #788: a key with no row has no serve standing"
-        );
-
-        // (5) The ladder is ORDERED, and consumers gate on `>=`. Spelled as a
-        // comparison rather than three equalities because that is how the
-        // consumer will use it, and an ordering that silently changed would
-        // otherwise only show up at their call site.
-        assert!(
-            ServeTier::Canonical > ServeTier::MeshServer && ServeTier::MeshServer > ServeTier::None,
-            "({suffix}) #788: the rungs must stay ordered least-to-most — \
-             `tier >= MeshServer` is the shape edge gates on"
-        );
-    }
-
-    /// v38.3.0 (CIRISPersist#765 + #764) — **a node speaks for its owner**:
-    /// the exact shape CIRISServer's two-node chat ladder refused forever at
-    /// v38.2's community door.
-    ///
-    /// The writer is a NODE whose identity-occurrence row is self-referential
-    /// (the CIRISServer#454 sealing shape), so the occurrence axis resolves
-    /// it to itself and it is a member of nothing. Its authority lives on
-    /// the live `delegates_to(owner → node)` OWNER-BINDING (CC 1.13.3.3),
-    /// which v38.2 never walked — the membership refusal was labelled
-    /// TRANSIENT (`retry_after_community_roster`) but could never
-    /// transition, because the roster's members are persons.
-    ///
-    /// Arms: the binding resolves BOTH directions (`owner_of` /
-    /// `nodes_owned_by`, #764); the bound node's on-behalf community row
-    /// LANDS node-signed; an unbound node refuses; a WITHDRAWN binding
-    /// stops lifting (liveness is `owner_of`'s one fold, #578/#584); the
-    /// bound node naming a THIRD person still refuses (the principal
-    /// equivalence widens to the owner, never past it).
-    pub(crate) async fn exercise_node_speaks_for_owner(
-        dir: &dyn crate::federation::FederationDirectory,
-        suffix: &str,
-    ) {
-        use crate::federation::types::{
-            attestation_type, cohort_scope, delegation_scope as ds, owner_binding,
-        };
-
-        let owner = format!("owner-765-{suffix}");
-        let node = format!("node-765-{suffix}");
-        let stranger_node = format!("lone-node-765-{suffix}");
-        let third = format!("third-765-{suffix}");
-        let cid = format!("pair-765-{suffix}");
-        register_user_role_key(dir, &owner).await;
-        register_user_role_key(dir, &third).await;
-        for k in [&node, &stranger_node, &cid] {
-            register_hybrid_key(dir, k).await;
-        }
-        seed_two_member_community(dir, &cid, &owner, &owner).await;
-
-        // The owner-binding: delegates_to(owner → node), the CC 1.13.3.3
-        // ownership dimension, sealed by the OWNER, through the real door.
-        let binding_id = uuid::Uuid::new_v4().to_string();
-        let mut binding = bare_attestation(
-            &binding_id,
-            &owner,
-            &node,
-            &serde_json::json!({
-                "id": binding_id,
-                "kind": "delegates_to",
-                "dimension": owner_binding::DIMENSION,
-                "delegation_purpose": owner_binding::PURPOSE,
-                "scope": [ds::INFRA_SERVE, ds::INFRA_NETWORK_PRESENCE],
-            }),
-        );
-        binding.attestation_type = attestation_type::DELEGATES_TO.to_owned();
-        seal_row_in_place(&owner, &mut binding);
-        dir.put_attestation(crate::federation::SignedAttestation {
-            attestation: binding,
-        })
-        .await
-        .unwrap_or_else(|e| panic!("({suffix}) put owner-binding: {e}"));
-
-        // (1) BOTH directions resolve through the one fold (#764).
-        assert_eq!(
-            crate::federation::admission::owner_of(dir, &node)
-                .await
-                .unwrap()
-                .as_deref(),
-            Some(owner.as_str()),
-            "({suffix}) owner_of walks the binding"
-        );
-        assert_eq!(
-            crate::federation::admission::nodes_owned_by(dir, &owner)
-                .await
-                .unwrap(),
-            vec![node.clone()],
-            "({suffix}) #764: nodes_owned_by is owner_of's exact reverse"
-        );
-
-        // The on-behalf chat row: node-signed, about the owner, into the
-        // owner's pair community.
-        let chat_row = |producer: &str, about: &str| {
-            let id = uuid::Uuid::new_v4().to_string();
-            let mut r = bare_attestation(
-                &id,
-                producer,
-                about,
-                &serde_json::json!({
-                    "id": id,
-                    "dimension": "chat:message:v1",
-                    "community_id": cid,
-                    "on_behalf_of_key_id": about,
-                }),
-            );
-            r.attestation_type = attestation_type::SCORES.to_owned();
-            r.cohort_scope = cohort_scope::COMMUNITY.to_owned();
-            r.subject_key_ids = vec![about.to_owned()];
-            seal_row_in_place(producer, &mut r);
-            r
-        };
-
-        // (2) THE LADDER ARM — the bound node's on-behalf row LANDS,
-        // node-signed (authorship survives; attribution rides the envelope).
-        dir.put_attestation(crate::federation::SignedAttestation {
-            attestation: chat_row(&node, &owner),
-        })
-        .await
-        .unwrap_or_else(|e| {
-            panic!(
-                "({suffix}) #765: the bound node's on-behalf community row must land — \
-                 this is the refusal CIRISServer's ladder measured as a transient that \
-                 never transitions: {e}"
-            )
-        });
-
-        // (3) An UNBOUND node is nobody's principal — refused.
-        assert!(
-            dir.put_attestation(crate::federation::SignedAttestation {
-                attestation: chat_row(&stranger_node, &owner),
-            })
-            .await
-            .is_err(),
-            "({suffix}) #765: an unbound node must not inherit anyone's membership"
-        );
-
-        // (4) The bound node naming a THIRD person refuses — the principal
-        // equivalence class widens to the OWNER, never past it.
-        assert!(
-            dir.put_attestation(crate::federation::SignedAttestation {
-                attestation: chat_row(&node, &third),
-            })
-            .await
-            .is_err(),
-            "({suffix}) #765: on-behalf covers the PRINCIPAL only — a third party is \
-             still a third party"
-        );
-
-        // (5) A WITHDRAWN binding stops lifting — liveness is owner_of's one
-        // fold, so the walk dies the moment the binding does.
-        put_retraction(dir, &owner, &node, &binding_id, "withdraws")
-            .await
-            .unwrap_or_else(|e| panic!("({suffix}) withdraw the binding: {e}"));
-        assert!(
-            crate::federation::admission::nodes_owned_by(dir, &owner)
-                .await
-                .unwrap()
-                .is_empty(),
-            "({suffix}) #764: a withdrawn binding leaves the reverse walk empty"
-        );
-        assert!(
-            dir.put_attestation(crate::federation::SignedAttestation {
-                attestation: chat_row(&node, &owner),
-            })
-            .await
-            .is_err(),
-            "({suffix}) #765: a withdrawn owner-binding must stop lifting the node — \
-             a decommissioned instrument keeps nothing"
-        );
-    }
-
-    /// v50.0.0 (CIRISPersist#924, CC 5.4.6 / CIRISConstitution#111) — **the
-    /// roster invariant beside [`exercise_node_speaks_for_owner`]: a minor is
-    /// never announced.**
-    ///
-    /// A person's public device roster is exactly their nodes whose
-    /// owner-binding is carried at `cohort_scope: federation`. For an owner in
-    /// the `minor` band that is refused (CC 3.4.13 Q5 — no steward, guardian
-    /// or stacked consent lifts it); the same binding at `self` lands, so the
-    /// minor's node stays on the derived plane, owned and reachable by the
-    /// minor's own nodes. An ADULT-unknown owner (no age proof) announces
-    /// freely — presumption of sovereignty. Run through the real
-    /// `put_attestation` door on every backend.
-    pub(crate) async fn exercise_minor_owner_binding_is_not_announced(
-        dir: &dyn crate::federation::FederationDirectory,
-        suffix: &str,
-    ) {
-        use crate::federation::types::{
-            attestation_type, cohort_scope, delegation_scope as ds, owner_binding,
-        };
-        let minor = format!("minor-924-{suffix}");
-        let adult = format!("adult-924-{suffix}");
-        let node_a = format!("node-a-924-{suffix}");
-        let node_b = format!("node-b-924-{suffix}");
-        let node_c = format!("node-c-924-{suffix}");
-        register_user_role_key(dir, &minor).await;
-        register_user_role_key(dir, &adult).await;
-        for k in [&node_a, &node_b, &node_c] {
-            register_hybrid_key(dir, k).await;
-        }
-        // The owner self-declares MINOR (the subject-signed self rung, CC
-        // 3.4.11; CC rc5's `age_self_declared:band:{band}:{version}` arity).
-        let decl_id = uuid::Uuid::new_v4().to_string();
-        let mut decl = bare_attestation(
-            &decl_id,
-            &minor,
-            &minor,
-            &serde_json::json!({ "id": decl_id }),
-        );
-        decl.attestation_type = "age_self_declared:band:minor:v1".to_owned();
-        seal_row_in_place(&minor, &mut decl);
-        dir.put_attestation(crate::federation::SignedAttestation { attestation: decl })
-            .await
-            .unwrap_or_else(|e| panic!("({suffix}) self-declared minor: {e}"));
-        assert_eq!(
-            crate::federation::age::age_band(dir, &minor).await.unwrap(),
-            crate::federation::age::AgeBand::Minor
-        );
-
-        let binding = |owner: &str, node: &str, scope: &str| {
-            let id = uuid::Uuid::new_v4().to_string();
-            let mut b = bare_attestation(
-                &id,
-                owner,
-                node,
-                &serde_json::json!({
-                    "id": id,
-                    "kind": "delegates_to",
-                    "dimension": owner_binding::DIMENSION,
-                    "delegation_purpose": owner_binding::PURPOSE,
-                    "scope": [ds::INFRA_SERVE, ds::INFRA_NETWORK_PRESENCE],
-                }),
-            );
-            b.attestation_type = attestation_type::DELEGATES_TO.to_owned();
-            b.cohort_scope = scope.to_owned();
-            seal_row_in_place(owner, &mut b);
-            crate::federation::SignedAttestation { attestation: b }
-        };
-
-        // (1) ANNOUNCED — the minor's federation-scope owner-binding refuses,
-        // by its own typed reason, and nothing is stored.
-        let err = dir
-            .put_attestation(binding(&minor, &node_a, cohort_scope::FEDERATION))
-            .await
-            .expect_err("a minor's owner-binding at cohort_scope federation must refuse");
-        assert!(
-            matches!(
-                err,
-                crate::federation::Error::WriteScopeRefused(
-                    crate::scope::ScopeRefusalReason::MinorOwnerBindingAtFederation
-                )
-            ),
-            "({suffix}) CC 5.4.6: refused as the announce of a minor, got {err:?}"
-        );
-        assert!(
-            crate::federation::admission::owner_of(dir, &node_a)
-                .await
-                .unwrap()
-                .is_none(),
-            "({suffix}) the refused binding left nothing behind"
-        );
-
-        // (2) The DERIVED plane — the same binding at `self` lands, and the
-        // node is the minor's.
-        let self_binding = binding(&minor, &node_b, cohort_scope::SELF);
-        let self_binding_id = self_binding.attestation.attestation_id.clone();
-        dir.put_attestation(self_binding)
-            .await
-            .unwrap_or_else(|e| panic!("({suffix}) a minor's self-scope owner-binding: {e}"));
-        assert_eq!(
-            crate::federation::admission::owner_of(dir, &node_b)
-                .await
-                .unwrap()
-                .as_deref(),
-            Some(minor.as_str())
-        );
-
-        // (2b) "admission MUST refuse the PROMOTION" — the promote door's own
-        // stack asks the same question of the row as it would be stored
-        // (a `local` row admitted before the owner's band resolved minor
-        // must not cross). Asked of the stack directly: mutation M16 of the
-        // #924 round showed the put doors alone did not witness it.
-        let promoted = binding(&minor, &node_a, cohort_scope::FEDERATION).attestation;
-        let err = crate::federation::admission::check_promotion_admission(dir, &promoted, None)
-            .await
-            .expect_err("the promotion stack refuses a minor's federation owner-binding");
-        assert!(
-            matches!(
-                err,
-                crate::federation::Error::WriteScopeRefused(
-                    crate::scope::ScopeRefusalReason::MinorOwnerBindingAtFederation
-                )
-            ),
-            "({suffix}) CC 5.4.6 at the promote door, got {err:?}"
-        );
-
-        // (2c) ANNOUNCING = the owner re-signing the binding at federation
-        // (CC 5.4.6, CLM-device-roster-announced) — i.e. `widen_audience`,
-        // the one widening path. The minor's self-scope binding does not
-        // widen (v50.0.0 review HIGH-1: a gate on `delegates_to` alone never
-        // saw the `supersedes` a widening writes).
-        let stored = dir
-            .get_attestation(&self_binding_id)
-            .await
-            .unwrap()
-            .expect("the self-scope binding is stored");
-        let err = widen(dir, &stored, crate::federation::Audience::Federation, &[])
-            .await
-            .expect_err("widening a minor's owner-binding to federation must refuse");
-        assert!(
-            matches!(
-                err,
-                crate::federation::Error::WriteScopeRefused(
-                    crate::scope::ScopeRefusalReason::MinorOwnerBindingAtFederation
-                )
-            ),
-            "({suffix}) CC 5.4.6 at the widening door, got {err:?}"
-        );
-
-        // (3) An owner with no age proof announces freely (presumption of
-        // sovereignty, CC 1.15.6) — the gate keys on the MINOR band, not on
-        // the absence of an adult one — both directly and by widening.
-        dir.put_attestation(binding(&adult, &node_c, cohort_scope::FEDERATION))
-            .await
-            .unwrap_or_else(|e| panic!("({suffix}) an unknown-band owner announces: {e}"));
-        let node_d = format!("node-d-924-{suffix}");
-        register_hybrid_key(dir, &node_d).await;
-        let adult_self = binding(&adult, &node_d, cohort_scope::SELF);
-        let adult_self_id = adult_self.attestation.attestation_id.clone();
-        dir.put_attestation(adult_self)
-            .await
-            .unwrap_or_else(|e| panic!("({suffix}) adult self-scope binding: {e}"));
-        let stored = dir.get_attestation(&adult_self_id).await.unwrap().unwrap();
-        widen(dir, &stored, crate::federation::Audience::Federation, &[])
-            .await
-            .unwrap_or_else(|e| panic!("({suffix}) a non-minor's binding widens: {e}"));
-    }
-
-    /// v38.2.0 — register `key_id` with real hybrid pubkeys as a USER-role
-    /// identity, so it steward-binds ITSELF (clause 1 of
-    /// `steward_bindings_of`). Non-infrastructure community membership is an
-    /// authority act (CC 3.2 / CC 3.4.7.1) and the members of a chat are
-    /// people; [`register_hybrid_key`] mints `agent`, which those gates
-    /// correctly refuse.
-    pub(crate) async fn register_user_role_key(
-        dir: &dyn crate::federation::FederationDirectory,
-        key_id: &str,
-    ) {
-        let (ed_pk, mldsa_pk) = hybrid_pubkeys(key_id);
-        let now = {
-            use chrono::Timelike as _;
-            let dt = chrono::Utc::now();
-            dt.with_nanosecond(dt.nanosecond() / 1_000 * 1_000)
-                .unwrap_or(dt)
-        };
-        let rec = crate::federation::KeyRecord {
-            key_id: key_id.to_owned(),
-            pubkey_ed25519_base64: ed_pk,
-            pubkey_ml_dsa_65_base64: mldsa_pk,
-            algorithm: crate::federation::types::algorithm::HYBRID.to_owned(),
-            identity_type: crate::federation::types::identity_type::USER.to_owned(),
-            identity_ref: key_id.to_owned(),
-            valid_from: now,
-            valid_until: None,
-            registration_envelope: serde_json::json!({ "id": key_id }),
-            original_content_hash: "deadbeef".to_owned(),
-            scrub_signature_classical: "c2lnbmF0dXJl".to_owned(),
-            scrub_signature_pqc: None,
-            scrub_key_id: key_id.to_owned(),
-            scrub_timestamp: now,
-            pqc_completed_at: None,
-            persist_row_hash: String::new(),
-            capability_roles: Vec::new(),
-            // v47.3.0 (#901, FSD §3.6) — every synthetic identity is hardware-attested.
-            attestation_evidence: Some(
-                crate::federation::hardware_attestation::test_support::fresh_accord_holder_evidence(
-                ),
-            ),
-            consent_role: None,
-            additional_scrubs: Vec::new(),
-        };
-        dir.put_public_key(crate::federation::SignedKeyRecord { record: rec })
-            .await
-            .expect("register user-role key");
-    }
-
-    /// v38.2.0 — seed a community authored by its first member.
-    pub(crate) async fn seed_two_member_community(
-        dir: &dyn crate::federation::FederationDirectory,
-        community_key_id: &str,
-        member_a: &str,
-        member_b: &str,
-    ) {
-        seed_two_member_group(dir, community_key_id, member_a, member_b, None).await;
-    }
-
-    /// v54.0.0 (CIRISPersist#1034) — [`seed_two_member_community`] declaring
-    /// itself an affiliation (`policy_blob.cohort_scope`), so rows placed at
-    /// `affiliations` may name it.
-    pub(crate) async fn seed_two_member_affiliation(
-        dir: &dyn crate::federation::FederationDirectory,
-        community_key_id: &str,
-        member_a: &str,
-        member_b: &str,
-    ) {
-        seed_two_member_group(
-            dir,
-            community_key_id,
-            member_a,
-            member_b,
-            Some(serde_json::json!({
-                crate::federation::affiliation_config::POLICY_COHORT_FIELD: "affiliations"
-            })),
-        )
-        .await;
-    }
-
-    async fn seed_two_member_group(
-        dir: &dyn crate::federation::FederationDirectory,
-        community_key_id: &str,
-        member_a: &str,
-        member_b: &str,
-        policy_blob: Option<serde_json::Value>,
-    ) {
-        let member = |k: &str| crate::federation::types::CommunityMember {
-            key_id: k.to_owned(),
-            joined_at: "2026-05-01T00:00:00Z".parse().unwrap(),
-            role: Some("founder".into()),
-        };
-        let mut members = vec![member(member_a)];
-        if member_b != member_a {
-            members.push(member(member_b));
-        }
-        dir.put_community(sign_community(
-            member_a,
-            crate::federation::types::Community {
-                prev_head_digest: String::new(),
-                charter_digest: String::new(),
-                community_key_id: community_key_id.to_owned(),
-                community_name: "chat-pair".to_owned(),
-                members,
-                founded_at: "2026-05-01T00:00:00Z".parse().unwrap(),
-                consensus_protocol: crate::federation::types::consensus_protocol::UNANIMOUS.into(),
-                policy_blob,
-                persist_row_hash: String::new(),
-            },
-        ))
-        .await
-        .expect("seed community");
-    }
-
-    /// v38.2.0 (CIRISPersist#758) — **the convergent-community re-put,
-    /// asserted identically on every backend.**
-    ///
-    /// This defect WAS a backend divergence, so a one-backend witness would
-    /// have proven nothing: sqlite and postgres refused every re-put with a
-    /// PK error, while memory silently OVERWROTE the stored row and its
-    /// authority signature. The three arms below are the three distinct
-    /// facts — first write lands, identical re-put by a DIFFERENT authority
-    /// is an idempotent no-op that does not disturb the stored row, and a
-    /// DIFFERING roster under the same id is refused.
-    pub(crate) async fn exercise_convergent_community_reput(
-        dir: &dyn crate::federation::FederationDirectory,
-        suffix: &str,
-    ) {
-        let cid = format!("chat-pair-758-{suffix}");
-        let alice = format!("alice-758-{suffix}");
-        let bob = format!("bob-758-{suffix}");
-        register_hybrid_key(dir, &cid).await;
-        // The members are USER-role from the START (a re-register with
-        // different content is correctly refused), so they steward-bind
-        // THEMSELVES via clause 1 of `steward_bindings_of` — non-infrastructure
-        // community membership is an authority act (CC 3.2 / CC 3.4.7.1), and
-        // the pair-chat members are people.
-        for k in [&alice, &bob] {
-            register_user_role_key(dir, k).await;
-        }
-
-        // Both ends DERIVE the same community from the same member pair, so
-        // the content is byte-identical; only the signer differs.
-        let derived = |name: &str| crate::federation::types::Community {
-            prev_head_digest: String::new(),
-            charter_digest: String::new(),
-            community_key_id: cid.clone(),
-            community_name: name.to_owned(),
-            members: vec![
-                crate::federation::types::CommunityMember {
-                    key_id: alice.clone(),
-                    joined_at: "2026-05-01T00:00:00Z".parse().unwrap(),
-                    role: Some("founder".into()),
-                },
-                crate::federation::types::CommunityMember {
-                    key_id: bob.clone(),
-                    joined_at: "2026-05-01T00:00:00Z".parse().unwrap(),
-                    role: Some("founder".into()),
-                },
-            ],
-            founded_at: "2026-05-01T00:00:00Z".parse().unwrap(),
-            consensus_protocol: crate::federation::types::consensus_protocol::UNANIMOUS.into(),
-            policy_blob: None,
-            persist_row_hash: String::new(),
-        };
-
-        // (1) Alice's end authors it.
-        dir.put_community(sign_community(&alice, derived("pair-chat")))
-            .await
-            .unwrap_or_else(|e| panic!("({suffix}) the first author must land: {e}"));
-
-        // (2) Bob's end replicates the IDENTICAL content, signed as itself.
-        // Refusing this is refusing convergence; overwriting is worse.
-        dir.put_community(sign_community(&bob, derived("pair-chat")))
-            .await
-            .unwrap_or_else(|e| {
-                panic!(
-                    "({suffix}) #758: a convergent re-put of byte-identical content must be an \
-                     idempotent no-op — the far side can never accept a peer's copy otherwise: {e}"
-                )
-            });
-
-        // …and it did not DISTURB the stored row: the first-accepted
-        // authority survives (memory used to replace it wholesale).
-        let served = dir
-            .list_signed_communities_since(None, u32::MAX)
-            .await
-            .expect("serve communities");
-        let stored = served
-            .iter()
-            .find(|c| c.community.community.community_key_id == cid)
-            .unwrap_or_else(|| panic!("({suffix}) the community must still be served"));
-        assert_eq!(
-            stored.community.authority_key_id, alice,
-            "({suffix}) #758: the no-op must not replace the first-accepted authority"
-        );
-        assert_eq!(
-            stored.community.community.members.len(),
-            2,
-            "({suffix}) the stored roster is untouched"
-        );
-
-        // (3) A DIFFERING roster under the same id is a real disagreement.
-        let err = dir
-            .put_community(sign_community(&bob, derived("a-different-community")))
-            .await
-            .err()
-            .unwrap_or_else(|| {
-                panic!(
-                    "({suffix}) #758: differing content under an occupied community id must be \
-                     REFUSED — accepting it silently is what `DO NOTHING` alone would have done"
-                )
-            });
-        assert_eq!(
-            err.kind(),
-            "federation_conflict",
-            "({suffix}) the refusal is a typed Conflict: {err}"
-        );
     }
 
     /// v21.0.0 (CIRISPersist#502 E4) — sign a
@@ -3899,53 +1428,6 @@ pub mod test_support {
         }
     }
 
-    /// v37.0.0 (CIRISPersist#734) — a `delegates_to(granter → grantee)` really
-    /// signed by `granter`, put through the REAL `put_attestation` door.
-    /// `expires_at` is stamped BEFORE the seal (it is bound in both directions
-    /// since #598, so setting the column afterwards is the divergence the gate
-    /// refuses).
-    pub(crate) async fn put_delegates_to<D: crate::federation::FederationDirectory + ?Sized>(
-        dir: &D,
-        granter: &str,
-        grantee: &str,
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> Result<String, crate::federation::Error> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let envelope = serde_json::json!({
-            "references_attestation_id": id,
-            "scope": ["act_on_behalf"],
-        });
-        let mut row = bare_attestation(&id, granter, grantee, &envelope);
-        row.attestation_type = crate::federation::types::attestation_type::DELEGATES_TO.to_owned();
-        row.expires_at = expires_at;
-        seal_row_in_place(granter, &mut row);
-        dir.put_attestation(crate::federation::SignedAttestation { attestation: row })
-            .await?;
-        Ok(id)
-    }
-
-    /// v37.0.0 (CIRISPersist#734) — retract `target_id` with a `withdraws` /
-    /// `recants` composer authored by `granter` (the §6.1 / CEG §3.2.3 act).
-    pub(crate) async fn put_retraction<D: crate::federation::FederationDirectory + ?Sized>(
-        dir: &D,
-        granter: &str,
-        grantee: &str,
-        target_id: &str,
-        verb: &str,
-    ) -> Result<(), crate::federation::Error> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let envelope = serde_json::json!({
-            "id": id,
-            "references_attestation_id": target_id,
-        });
-        let mut row = bare_attestation(&id, granter, grantee, &envelope);
-        row.attestation_type = verb.to_owned();
-        seal_row_in_place(granter, &mut row);
-        dir.put_attestation(crate::federation::SignedAttestation { attestation: row })
-            .await
-            .map(|_| ())
-    }
-
     /// The unsealed skeleton [`put_delegates_to`] / [`put_retraction`] share.
     pub fn bare_attestation(
         id: &str,
@@ -3953,7 +1435,7 @@ pub mod test_support {
         attested: &str,
         envelope: &serde_json::Value,
     ) -> Attestation {
-        let now = chrono::Utc::now();
+        let now = crate::host::clock::now();
         Attestation {
             attestation_id: id.to_owned(),
             attesting_key_id: attester.to_owned(),
@@ -4029,1095 +1511,11 @@ pub mod test_support {
         }
     }
 
-    /// **CIRISPersist#734 — WHOSE key may assert a location, on any backend.**
-    ///
-    /// The hole: E4 verified that the scrub signature matched
-    /// `authority_key_id`'s registered pubkeys and stopped, so any registered
-    /// key in the federation could assert a location for any subject and get a
-    /// valid, admitted, wrong row. The rule that closes it is the operator's:
-    /// *"the key is the subject itself or its delegates, no one else could know
-    /// where the subject is."*
-    ///
-    /// | # | witness | what it pins |
-    /// |---|---|---|
-    /// | a | subject signs its own proof ⇒ ADMITTED | the ordinary case still works; the gate is not a wall |
-    /// | b | a LIVE delegate signs ⇒ ADMITTED | the delegation leg is reachable, not decorative |
-    /// | c | a REGISTERED third party with a VALID signature ⇒ REFUSED | **the hole.** Not "unregistered keys fail" — E4 already covered that |
-    /// | d | the refused row is NOT stored | verify-before-mutation (AV-9) |
-    /// | e | `withdraws` on the delegation ⇒ REFUSED, `..._retracted` | liveness clause (2)/(3), and the token is a VERDICT |
-    /// | f | `recants` on the delegation ⇒ REFUSED, `..._retracted` | the two retraction verbs are wire-distinct and both kill |
-    /// | g | expired delegation ⇒ REFUSED, `..._expired` | liveness clause (4) |
-    /// | h | proof BEFORE its `delegates_to` ⇒ `..._no_delegation_edge`, then the SAME proof ADMITS once the edge lands | the out-of-order answer: the refusal is transient and the token says so |
-    ///
-    /// Leg (c) is the one that has to be built carefully. The third party is
-    /// registered through the same `register_hybrid_key` every other key uses
-    /// and signs with its own real deterministic keypair, so its signature
-    /// genuinely verifies at the leg above — the refusal can only come from the
-    /// authority leg. A witness that seeded an unregistered key would prove
-    /// only that `SignatureInvalid` still fires.
-    ///
-    /// Legs (e)/(f)/(g) assert the `rule` TOKEN, not merely that a refusal
-    /// occurred. The token is the caller's retry signal: `..._no_delegation_edge`
-    /// may be a delivery-order artifact and is worth retrying, the other two are
-    /// verdicts. A witness blind to which token came back would pass under a gate
-    /// that reported every refusal as retryable, which is the same-outcome-through-
-    /// the-wrong-mechanism shape.
-    ///
-    /// `tag` must be ≤ ~20 chars and is placed AFTER the distinguishing prefix
-    /// on every key id: [`seed_for`] truncates at 32 bytes, so two ids sharing a
-    /// 32-byte prefix are the SAME identity here.
-    pub async fn exercise_location_proof_authority<D>(
-        dir: &D,
-        tag: &str,
-    ) -> Result<(), crate::federation::Error>
-    where
-        D: crate::federation::FederationDirectory + ?Sized,
-    {
-        use crate::federation::types::attestation_type;
-
-        let subject = format!("subj-{tag}");
-        let delegate = format!("dlg-{tag}");
-        let third = format!("third-{tag}");
-        let withdrawn = format!("wdlg-{tag}");
-        let recanted = format!("rdlg-{tag}");
-        let expired = format!("xdlg-{tag}");
-        let late = format!("late-{tag}");
-        for k in [
-            &subject, &delegate, &third, &withdrawn, &recanted, &expired, &late,
-        ] {
-            register_hybrid_key(dir, k).await;
-        }
-        // The fixture's own precondition: seven DISTINCT identities. If two
-        // collided under the 32-byte seed truncation, legs (b) and (c) would be
-        // the same key and (c) would pass for the wrong reason.
-        assert_ne!(
-            hybrid_pubkeys(&delegate),
-            hybrid_pubkeys(&third),
-            "({tag}) the delegate and the third party must be DIFFERENT identities \
-             — `seed_for` truncates at 32 bytes"
-        );
-
-        // ── (a) the subject speaks about itself.
-        dir.put_location_proof(sign_location_proof(
-            &subject,
-            location_proof_at(&subject, "2026-06-09T00:00:00Z"),
-        ))
-        .await
-        .unwrap_or_else(|e| panic!("({tag}) (a) the subject may assert its OWN location: {e}"));
-
-        // ── (b) a live delegate speaks for it.
-        put_delegates_to(dir, &subject, &delegate, None).await?;
-        dir.put_location_proof(sign_location_proof(
-            &delegate,
-            location_proof_at(&subject, "2026-06-09T01:00:00Z"),
-        ))
-        .await
-        .unwrap_or_else(|e| {
-            panic!(
-                "({tag}) (b) a LIVE delegate may assert the subject's \
-                                    location: {e}"
-            )
-        });
-
-        // ── (c) THE HOLE. A registered third party, a valid signature, no
-        //        delegation. Admitted before this cut.
-        assert!(
-            dir.lookup_public_key(&third).await?.is_some(),
-            "({tag}) (c) the third party must be genuinely REGISTERED, or this leg \
-             only re-proves that unregistered keys fail (which E4 already closed)"
-        );
-        let third_proof =
-            sign_location_proof(&third, location_proof_at(&subject, "2026-06-09T02:00:00Z"));
-        let err = dir
-            .put_location_proof(third_proof)
-            .await
-            .expect_err("(c) a third party must NOT be able to assert where the subject is");
-        let (got_subject, got_authority, got_rule) = expect_location_authority_refusal(&err, "c");
-        assert_eq!(
-            got_subject, subject,
-            "({tag}) (c) the refusal must NAME the subject whose location was asserted"
-        );
-        assert_eq!(
-            got_authority, third,
-            "({tag}) (c) the refusal must NAME the authority that was offered"
-        );
-        assert_eq!(
-            got_rule, "location_authority_no_delegation_edge",
-            "({tag}) (c) a third party with no edge at all gets the ABSENT token"
-        );
-        assert_eq!(
-            err.kind(),
-            "federation_location_authority_unauthorized",
-            "({tag}) (c) the stable wire token"
-        );
-
-        // ── (d) verify-before-mutation: nothing was written.
-        let stored = dir.list_location_proofs_for(&subject).await?;
-        assert_eq!(
-            stored.len(),
-            2,
-            "({tag}) (d) exactly the two ADMITTED proofs are stored — the refused \
-             third-party row must not be present: {stored:?}"
-        );
-
-        // ── (e) a WITHDRAWN delegation confers nothing.
-        let w_edge = put_delegates_to(dir, &subject, &withdrawn, None).await?;
-        put_retraction(
-            dir,
-            &subject,
-            &withdrawn,
-            &w_edge,
-            attestation_type::WITHDRAWS,
-        )
-        .await?;
-        let err = dir
-            .put_location_proof(sign_location_proof(
-                &withdrawn,
-                location_proof_at(&subject, "2026-06-09T03:00:00Z"),
-            ))
-            .await
-            .expect_err("(e) a withdrawn delegation must not confer authority");
-        let (_, _, rule) = expect_location_authority_refusal(&err, "e");
-        assert_eq!(
-            rule, "location_authority_delegation_retracted",
-            "({tag}) (e) a retracted edge is a VERDICT, never the retryable \
-             absent-edge token"
-        );
-
-        // ── (f) `recants` is the other retraction verb and must kill too.
-        let r_edge = put_delegates_to(dir, &subject, &recanted, None).await?;
-        put_retraction(dir, &subject, &recanted, &r_edge, attestation_type::RECANTS).await?;
-        let err = dir
-            .put_location_proof(sign_location_proof(
-                &recanted,
-                location_proof_at(&subject, "2026-06-09T04:00:00Z"),
-            ))
-            .await
-            .expect_err("(f) a recanted delegation must not confer authority");
-        let (_, _, rule) = expect_location_authority_refusal(&err, "f");
-        assert_eq!(
-            rule, "location_authority_delegation_retracted",
-            "({tag}) (f) `recants` and `withdraws` are wire-distinct and BOTH kill"
-        );
-
-        // ── (g) an EXPIRED delegation confers nothing.
-        put_delegates_to(
-            dir,
-            &subject,
-            &expired,
-            Some(chrono::Utc::now() - chrono::Duration::hours(1)),
-        )
-        .await?;
-        let err = dir
-            .put_location_proof(sign_location_proof(
-                &expired,
-                location_proof_at(&subject, "2026-06-09T05:00:00Z"),
-            ))
-            .await
-            .expect_err("(g) a lapsed delegation must not confer authority");
-        let (_, _, rule) = expect_location_authority_refusal(&err, "g");
-        assert_eq!(
-            rule, "location_authority_delegation_expired",
-            "({tag}) (g) a lapsed edge is a VERDICT, never the retryable \
-             absent-edge token"
-        );
-
-        // ── (h) THE OUT-OF-ORDER LEG. A legitimate delegate's proof arrives
-        //        BEFORE the `delegates_to` that authorizes it. Persist holds no
-        //        deferral queue for location proofs, so the row is refused and
-        //        dropped — but the refusal carries the RETRYABLE token, and the
-        //        byte-identical proof is admitted once the edge lands. That is
-        //        the whole contract: persist does not retry for you, and it
-        //        tells you that retrying is worth it.
-        let late_proof =
-            sign_location_proof(&late, location_proof_at(&subject, "2026-06-09T06:00:00Z"));
-        let err = dir
-            .put_location_proof(late_proof.clone())
-            .await
-            .expect_err("(h) the authorizing edge has not arrived yet");
-        let (_, _, rule) = expect_location_authority_refusal(&err, "h");
-        assert_eq!(
-            rule, "location_authority_no_delegation_edge",
-            "({tag}) (h) an authorizer that has NOT ARRIVED must be reported as \
-             absent — this token is the caller's signal that a retry is worth \
-             making, and reporting a verdict here is how a legitimate row gets \
-             permanently dropped"
-        );
-        put_delegates_to(dir, &subject, &late, None).await?;
-        dir.put_location_proof(late_proof)
-            .await
-            .unwrap_or_else(|e| {
-                panic!(
-                    "({tag}) (h) the SAME proof must be admitted once \
-                                        the authorizing edge lands — the refusal above is \
-                                        transient, not a verdict: {e}"
-                )
-            });
-        Ok(())
-    }
-
-    /// v21.0.0 (CIRISPersist#502 E4) — build a signed
-    /// [`RevokeSpec`](crate::federation::cohort::RevokeSpec) for
-    /// `revoke_member` / `swap_member` whose authority signature matches
-    /// EXACTLY what `FederationDirectory::revoke_member` constructs
-    /// internally for the `Family`/`Community` cohorts — **`removed_at` is
-    /// `effective_at`**, never a server-minted `now` (see the #502 E4 comment
-    /// on `revoke_member`; the caller cannot predict a server timestamp, so
-    /// the callee never mints one for a field it verifies). `SelfId` takes
-    /// the trusted-local path (no gate) — its `RevokeSpec` carries empty
-    /// authority fields, which is correct (nothing to verify there).
-    pub fn sign_revoke_spec(
-        cohort: crate::federation::cohort::Cohort,
-        authority_key_id: &str,
-        group_key_id: &str,
-        removed_key_id: &str,
-        effective_at: chrono::DateTime<chrono::Utc>,
-        reason: Option<String>,
-        witness_set: Vec<String>,
-    ) -> crate::federation::cohort::RevokeSpec {
-        let mut spec = crate::federation::cohort::RevokeSpec {
-            effective_at,
-            reason,
-            witness_set,
-            authority_key_id: authority_key_id.to_owned(),
-            scrub_signature_classical: String::new(),
-            scrub_signature_pqc: None,
-            cosignatures: Vec::new(),
-        };
-        // v61.1.0 (D7) — over the spec's own envelope, the one `revoke_member`
-        // builds; `SelfId` signs nothing.
-        if let Some(envelope) = spec.signing_envelope(cohort, group_key_id, removed_key_id) {
-            let (_hash, classical, pqc) = sign_envelope(authority_key_id, &envelope);
-            spec.scrub_signature_classical = classical;
-            spec.scrub_signature_pqc = pqc;
-        }
-        spec
-    }
-
-    /// v61.1.0 (CIRISPersist#1226) — add `cosigner`'s co-signature to a
-    /// [`sign_revoke_spec`] spec: a hybrid scrub over the SAME revocation
-    /// `signing_envelope()` the primary covers, rebuilt exactly as
-    /// `FederationDirectory::revoke_member` builds the row (`removed_at` =
-    /// `effective_at`). The companion of
-    /// [`cosign_community_membership_revocation`] for the cohort door.
-    pub fn cosign_revoke_spec(
-        spec: &mut crate::federation::cohort::RevokeSpec,
-        cohort: crate::federation::cohort::Cohort,
-        group_key_id: &str,
-        removed_key_id: &str,
-        cosigner: &str,
-    ) {
-        // v61.1.0 (D7) — the spec's own envelope (`SelfId`: none, so the
-        // co-signature covers `null` and the door refuses it unread).
-        let envelope = spec
-            .signing_envelope(cohort, group_key_id, removed_key_id)
-            .unwrap_or(serde_json::Value::Null);
-        let (_hash, classical, pqc) = sign_envelope(cosigner, &envelope);
-        spec.cosignatures
-            .push(crate::federation::types::RosterCosignature {
-                authority_key_id: cosigner.to_owned(),
-                scrub_signature_classical: classical,
-                scrub_signature_pqc: pqc,
-            });
-    }
-
-    /// #371 — register `key_id` with its REAL deterministic hybrid pubkeys
-    /// and an explicit `identity_type` (the [`register_hybrid_key`] shape,
-    /// but e.g. `user`-role for `owner_of` granters or `node`-role for
-    /// owned-node rows). Self-signed, deterministic timestamps so a rebuilt
-    /// record is byte-identical.
-    pub async fn register_identity_key<D: crate::federation::FederationDirectory + ?Sized>(
-        dir: &D,
-        key_id: &str,
-        identity_type: &str,
-    ) {
-        let record = replicated_key_record(
-            key_id,
-            identity_type,
-            key_id, // self-signed
-            key_id,
-            "register",
-        );
-        dir.put_public_key(crate::federation::SignedKeyRecord { record })
-            .await
-            .expect("register identity key");
-    }
-    /// CIRISPersist#788 — a record whose key validity window has CLOSED.
-    ///
-    /// `valid_until` has been a BOUND subject member since #750, so it cannot
-    /// be set by mutating a minted record: the envelope binds it and the
-    /// subject-binding gate refuses the mismatch. It has to be bound at mint
-    /// time, and nothing in test-support could do that — which is why the
-    /// serve-tier resolver shipped without noticing it never checked the
-    /// subject key's own expiry.
-    pub fn expired_key_record(
-        key_id: &str,
-        identity_type: &str,
-        signer_key_id: &str,
-        nonce: &str,
-        valid_until: chrono::DateTime<chrono::Utc>,
-    ) -> crate::federation::KeyRecord {
-        let mut rec = replicated_key_record_with_expiry(
-            key_id,
-            identity_type,
-            key_id,
-            signer_key_id,
-            nonce,
-            Some(valid_until),
-        );
-        rec.valid_until = Some(valid_until);
-        rec
-    }
-
-    /// The expiry-parameterised core of [`replicated_key_record`].
-    pub fn replicated_key_record_with_expiry(
-        key_id: &str,
-        identity_type: &str,
-        scrub_key_id: &str,
-        signer_key_id: &str,
-        nonce: &str,
-        valid_until: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> crate::federation::KeyRecord {
-        let vu = valid_until.map(|t| t.to_rfc3339());
-        let (ed_pk, mldsa_pk) = hybrid_pubkeys(key_id);
-        let mut envelope = serde_json::json!({
-            "key_id": key_id,
-            "purpose": "federation-peering",
-            "nonce": nonce,
-        });
-        crate::federation::admission::bind_subject_into_envelope(
-            &mut envelope,
-            key_id,
-            identity_type,
-            &ed_pk,
-            mldsa_pk.as_deref(),
-            vu.as_deref(),
-        )
-        .expect("bind the #659 subject into the registration envelope");
-        let (och, classical, pqc) = sign_envelope(signer_key_id, &envelope);
-        let ts: chrono::DateTime<chrono::Utc> = "2026-05-01T00:00:00Z".parse().unwrap();
-        crate::federation::KeyRecord {
-            key_id: key_id.to_owned(),
-            pubkey_ed25519_base64: ed_pk,
-            pubkey_ml_dsa_65_base64: mldsa_pk,
-            algorithm: crate::federation::types::algorithm::HYBRID.to_owned(),
-            identity_type: identity_type.to_owned(),
-            identity_ref: key_id.to_owned(),
-            valid_from: ts,
-            valid_until,
-            registration_envelope: envelope,
-            original_content_hash: och,
-            scrub_signature_classical: classical,
-            scrub_signature_pqc: pqc,
-            scrub_key_id: scrub_key_id.to_owned(),
-            scrub_timestamp: ts,
-            pqc_completed_at: Some(ts),
-            persist_row_hash: String::new(),
-            capability_roles: Vec::new(),
-            // v47.3.0 (CIRISPersist#901, FSD §3.6) — every synthetic identity
-            // is hardware-attested (fresh mock StrongBox evidence): any key a
-            // fixture registers may be a charter holder, and a root is as
-            // attested as its holders. Set `None` explicitly for a
-            // software-class fixture.
-            attestation_evidence: Some(
-                crate::federation::hardware_attestation::test_support::fresh_accord_holder_evidence(
-                ),
-            ),
-            consent_role: None,
-            additional_scrubs: Vec::new(),
-        }
-    }
-
-    /// #371 — build a fully-formed [`KeyRecord`](crate::federation::KeyRecord)
-    /// for `key_id` carrying `key_id`'s REAL deterministic hybrid pubkeys,
-    /// whose registration envelope is hybrid-signed by `signer_key_id`'s
-    /// deterministic keys (through [`sign_envelope`], the exact shape
-    /// `verify_key_registration` Strict-verifies). Deterministic timestamps,
-    /// so building the same record twice is byte-identical (drives the
-    /// idempotent-`Unchanged` arm of the #371 decision table).
-    ///
-    /// - `scrub_key_id == key_id` + `signer_key_id == key_id` ⇒ a verifiable
-    ///   **self-signed** record (the in-place boot state).
-    /// - `scrub_key_id != key_id` + `signer_key_id == scrub_key_id` ⇒ a
-    ///   verifiable **granting-authority (anchor-scrubbed)** record —
-    ///   register the scrubber first ([`register_hybrid_key`] /
-    ///   [`register_identity_key`]) so the Strict gate resolves its pubkeys.
-    /// - `signer_key_id != scrub_key_id` ⇒ a record whose scrub does NOT
-    ///   verify (the bad-signer decision-table row).
-    ///
-    /// `nonce` is folded into the signed envelope, so two records for the
-    /// same `key_id` with different nonces are distinct-but-valid versions
-    /// (drives the conflicting-second-version / duplicity rows).
-    ///
-    /// # v31.0.0 (CIRISPersist#659) — the subject is BOUND
-    ///
-    /// The envelope is stamped with `key_id`, `identity_type` and BOTH of the
-    /// subject's pubkeys through the one shared
-    /// [`crate::federation::admission::bind_subject_into_envelope`] before it is
-    /// canonicalized and signed, so every record this helper builds satisfies
-    /// `verify_key_registration`'s subject-binding gate by construction. This
-    /// is a **preimage change** — the signed bytes differ from pre-#659 — but
-    /// not a signature change: the subject's pubkeys are already derived here
-    /// from `key_id`, so no call site moves.
-    pub fn replicated_key_record(
-        key_id: &str,
-        identity_type: &str,
-        scrub_key_id: &str,
-        signer_key_id: &str,
-        nonce: &str,
-    ) -> crate::federation::KeyRecord {
-        let (ed_pk, mldsa_pk) = hybrid_pubkeys(key_id);
-        let mut envelope = serde_json::json!({
-            "key_id": key_id,
-            "purpose": "federation-peering",
-            "nonce": nonce,
-        });
-        crate::federation::admission::bind_subject_into_envelope(
-            &mut envelope,
-            key_id,
-            identity_type,
-            &ed_pk,
-            mldsa_pk.as_deref(),
-            None,
-        )
-        .expect("bind the #659 subject into the registration envelope");
-        let (och, classical, pqc) = sign_envelope(signer_key_id, &envelope);
-        let ts: chrono::DateTime<chrono::Utc> = "2026-05-01T00:00:00Z".parse().unwrap();
-        crate::federation::KeyRecord {
-            key_id: key_id.to_owned(),
-            pubkey_ed25519_base64: ed_pk,
-            pubkey_ml_dsa_65_base64: mldsa_pk,
-            algorithm: crate::federation::types::algorithm::HYBRID.to_owned(),
-            identity_type: identity_type.to_owned(),
-            identity_ref: key_id.to_owned(),
-            valid_from: ts,
-            valid_until: None,
-            registration_envelope: envelope,
-            original_content_hash: och,
-            scrub_signature_classical: classical,
-            scrub_signature_pqc: pqc,
-            scrub_key_id: scrub_key_id.to_owned(),
-            scrub_timestamp: ts,
-            pqc_completed_at: Some(ts),
-            persist_row_hash: String::new(),
-            capability_roles: Vec::new(),
-            attestation_evidence: None,
-            consent_role: None,
-            additional_scrubs: Vec::new(),
-        }
-    }
-
-    /// v49.0.0 (#908) — the members whose signatures meet `community`'s
-    /// `consensus_protocol` at `at`, from the AUTHORIZED roster: the first
-    /// active founder (`founder_only`), everyone (`unanimous`, `weighted:`,
-    /// `custom:`), a strict majority (`majority`), `M` (`quorum:M/N`), the
-    /// #574 dismissal threshold (`reverse_quorum`). Deterministic (key order).
-    /// A fixture that signs a roster change "as the room" uses this instead of
-    /// hard-coding a signer, so it states the protocol rather than a person.
-    pub async fn roster_consensus_signers<D>(
-        directory: &D,
-        community_key_id: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Vec<String>
-    where
-        D: crate::federation::FederationDirectory + ?Sized,
-    {
-        use crate::federation::types::consensus_protocol as cp;
-        let c = directory
-            .lookup_community(community_key_id)
-            .await
-            .expect("lookup_community")
-            .unwrap_or_else(|| panic!("fixture: no community {community_key_id}"));
-        let mut roster = crate::federation::authorized_community_roster_at(directory, &c, at)
-            .await
-            .expect("authorized roster");
-        roster.sort_by(|a, b| a.key_id.cmp(&b.key_id));
-        let founders: Vec<String> = roster
-            .iter()
-            .filter(|m| {
-                m.role.as_deref() == Some(crate::federation::admission::MEMBER_ROLE_FOUNDER)
-            })
-            .map(|m| m.key_id.clone())
-            .collect();
-        let all: Vec<String> = roster.iter().map(|m| m.key_id.clone()).collect();
-        let p = c.consensus_protocol.as_str();
-        let take = |n: usize| all.iter().take(n.max(1)).cloned().collect::<Vec<_>>();
-        if p == cp::FOUNDER_ONLY {
-            return founders.into_iter().take(1).collect();
-        }
-        if p == cp::MAJORITY {
-            return take(all.len() / 2 + 1);
-        }
-        if let Some(need) = crate::federation::consensus::required_signatures(p, all.len()) {
-            return take(need);
-        }
-        all
-    }
-
-    /// v49.0.0 (#908) — a widening signed by [`roster_consensus_signers`] at
-    /// its `effective_at` (primary = the first, the rest co-sign).
-    pub async fn sign_widening_by_consensus<D>(
-        directory: &D,
-        widening: crate::federation::types::CommunityMembershipWidening,
-    ) -> crate::federation::SignedCommunityMembershipWidening
-    where
-        D: crate::federation::FederationDirectory + ?Sized,
-    {
-        let signers =
-            roster_consensus_signers(directory, &widening.community_key_id, widening.effective_at)
-                .await;
-        let primary = signers.first().unwrap_or_else(|| {
-            panic!(
-                "fixture: no member can meet {}'s protocol",
-                widening.community_key_id
-            )
-        });
-        let mut s = sign_community_membership_widening(primary, widening);
-        for c in &signers[1..] {
-            cosign_community_membership_widening(&mut s, c);
-        }
-        s
-    }
-
-    /// v49.0.0 (#908) — a revocation signed by [`roster_consensus_signers`]
-    /// at its `effective_at`.
-    pub async fn sign_revocation_by_consensus<D>(
-        directory: &D,
-        revocation: crate::federation::types::CommunityMembershipRevocation,
-    ) -> crate::federation::SignedCommunityMembershipRevocation
-    where
-        D: crate::federation::FederationDirectory + ?Sized,
-    {
-        let signers = roster_consensus_signers(
-            directory,
-            &revocation.community_key_id,
-            revocation.effective_at,
-        )
-        .await;
-        let primary = signers.first().unwrap_or_else(|| {
-            panic!(
-                "fixture: no member can meet {}'s protocol",
-                revocation.community_key_id
-            )
-        });
-        let mut s = sign_community_membership_revocation(primary, revocation);
-        for c in &signers[1..] {
-            cosign_community_membership_revocation(&mut s, c);
-        }
-        s
-    }
-
-    /// v49.0.0 (#908) — the [`AdmitSpec`](crate::federation::cohort::AdmitSpec)
-    /// for `add_community_member(community, member, spec)`, signed by
-    /// [`roster_consensus_signers`] over the widening row the door builds.
-    pub async fn widening_admit_spec_by_consensus<D>(
-        directory: &D,
-        community_key_id: &str,
-        member: &crate::federation::types::CommunityMember,
-    ) -> crate::federation::cohort::AdmitSpec
-    where
-        D: crate::federation::FederationDirectory + ?Sized,
-    {
-        let w = crate::federation::types::CommunityMembershipWidening {
-            community_key_id: community_key_id.to_owned(),
-            member_key_id: member.key_id.clone(),
-            joined_at: member.joined_at,
-            effective_at: member.joined_at,
-            role: member.role.clone(),
-            persist_row_hash: String::new(),
-        };
-        let s = sign_widening_by_consensus(directory, w).await;
-        crate::federation::cohort::AdmitSpec {
-            authority_key_id: s.authority_key_id,
-            scrub_signature_classical: s.scrub_signature_classical,
-            scrub_signature_pqc: s.scrub_signature_pqc,
-            cosignatures: s.cosignatures,
-        }
-    }
-
-    /// v49.0.0 (#910) — the family twin of [`roster_consensus_signers`]: the
-    /// members whose signatures meet `family`'s `consensus_protocol` at `at`,
-    /// from the family's AUTHORIZED roster.
-    pub async fn family_roster_consensus_signers<D>(
-        directory: &D,
-        family_key_id: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Vec<String>
-    where
-        D: crate::federation::FederationDirectory + ?Sized,
-    {
-        use crate::federation::types::consensus_protocol as cp;
-        let f = directory
-            .lookup_family(family_key_id)
-            .await
-            .expect("lookup_family")
-            .unwrap_or_else(|| panic!("fixture: no family {family_key_id}"));
-        let mut roster = crate::federation::authorized_family_roster_at(directory, &f, at)
-            .await
-            .expect("authorized family roster");
-        roster.sort_by(|a, b| a.key_id.cmp(&b.key_id));
-        let founders: Vec<String> = roster
-            .iter()
-            .filter(|m| {
-                m.role.as_deref() == Some(crate::federation::admission::MEMBER_ROLE_FOUNDER)
-            })
-            .map(|m| m.key_id.clone())
-            .collect();
-        let all: Vec<String> = roster.iter().map(|m| m.key_id.clone()).collect();
-        let p = f.consensus_protocol.as_str();
-        let take = |n: usize| all.iter().take(n.max(1)).cloned().collect::<Vec<_>>();
-        if p == cp::FOUNDER_ONLY {
-            return founders.into_iter().take(1).collect();
-        }
-        if p == cp::MAJORITY {
-            return take(all.len() / 2 + 1);
-        }
-        if let Some(need) = crate::federation::consensus::required_signatures(p, all.len()) {
-            return take(need);
-        }
-        all
-    }
-
-    /// v49.0.0 (#910) — a family widening signed by
-    /// [`family_roster_consensus_signers`] at its `effective_at` (primary =
-    /// the first, the rest co-sign).
-    pub async fn sign_family_widening_by_consensus<D>(
-        directory: &D,
-        widening: crate::federation::types::FamilyMembershipWidening,
-    ) -> crate::federation::SignedFamilyMembershipWidening
-    where
-        D: crate::federation::FederationDirectory + ?Sized,
-    {
-        let signers = family_roster_consensus_signers(
-            directory,
-            &widening.family_key_id,
-            widening.effective_at,
-        )
-        .await;
-        let primary = signers.first().unwrap_or_else(|| {
-            panic!(
-                "fixture: no member can meet {}'s protocol",
-                widening.family_key_id
-            )
-        });
-        let mut s = sign_family_membership_widening(primary, widening);
-        for c in &signers[1..] {
-            cosign_family_membership_widening(&mut s, c);
-        }
-        s
-    }
-
-    /// v49.0.0 (#910) — a family revocation signed by
-    /// [`family_roster_consensus_signers`] at its `effective_at`.
-    pub async fn sign_family_revocation_by_consensus<D>(
-        directory: &D,
-        revocation: crate::federation::types::FamilyMembershipRevocation,
-    ) -> crate::federation::SignedFamilyMembershipRevocation
-    where
-        D: crate::federation::FederationDirectory + ?Sized,
-    {
-        let signers = family_roster_consensus_signers(
-            directory,
-            &revocation.family_key_id,
-            revocation.effective_at,
-        )
-        .await;
-        let primary = signers.first().unwrap_or_else(|| {
-            panic!(
-                "fixture: no member can meet {}'s protocol",
-                revocation.family_key_id
-            )
-        });
-        let mut s = sign_family_membership_revocation(primary, revocation);
-        for c in &signers[1..] {
-            cosign_family_membership_revocation(&mut s, c);
-        }
-        s
-    }
-
-    /// v49.0.0 (#910) — the [`AdmitSpec`](crate::federation::cohort::AdmitSpec)
-    /// for `add_family_member(family, member, spec)`, signed by
-    /// [`family_roster_consensus_signers`] over the widening row the door
-    /// builds.
-    pub async fn family_widening_admit_spec_by_consensus<D>(
-        directory: &D,
-        family_key_id: &str,
-        member: &crate::federation::types::FamilyMember,
-    ) -> crate::federation::cohort::AdmitSpec
-    where
-        D: crate::federation::FederationDirectory + ?Sized,
-    {
-        let s = sign_family_widening_by_consensus(
-            directory,
-            family_widening_row(family_key_id, member),
-        )
-        .await;
-        crate::federation::cohort::AdmitSpec {
-            authority_key_id: s.authority_key_id,
-            scrub_signature_classical: s.scrub_signature_classical,
-            scrub_signature_pqc: s.scrub_signature_pqc,
-            cosignatures: s.cosignatures,
-        }
-    }
-
-    /// v49.0.0 (#908) — a LIVE `delegates_to(granter → grantee)` scoped to
-    /// the `moderate` duty, federation-tier hybrid-signed by `granter`'s
-    /// deterministic keys: the appointment the roster fold's moderator rule
-    /// walks. Register both keys first.
-    pub fn moderate_delegation_attestation(
-        id: &str,
-        granter: &str,
-        grantee: &str,
-    ) -> crate::federation::Attestation {
-        let mut a = owner_binding_attestation(id, granter, grantee);
-        let mut envelope = serde_json::json!({
-            "id": id,
-            "kind": "delegates_to",
-            "scope": [crate::federation::admission::DELEGATION_SCOPE_MODERATE],
-            "sub_delegation": false,
-        });
-        // v60.0.0 (CIRISPersist#1048, CC 2.4) — a `moderate` appointment
-        // carries a term, measured from its signed instant: signed now (not at
-        // the owner-binding fixture's fixed instant) for 180 days, so the
-        // fixture never decays on a calendar date.
-        let now =
-            crate::federation::admission::truncate_to_substrate_resolution(chrono::Utc::now());
-        a.asserted_at = now;
-        a.scrub_timestamp = now;
-        crate::federation::admission::DelegationTermBounds::until(
-            now + chrono::Duration::days(180),
-        )
-        .stamp(&mut envelope);
-        let (och, classical, pqc) = sign_envelope(granter, &envelope);
-        a.attestation_envelope = envelope;
-        a.original_content_hash = och;
-        a.scrub_signature_classical = classical;
-        a.scrub_signature_pqc = pqc;
-        a.persist_row_hash = String::new();
-        seal_row(granter, a)
-    }
-
-    /// #371 — build a LIVE **owner-binding** `delegates_to(owner → node)`
-    /// (the CC 1.13.3.3 / CC 3.2 ownership dimension the v12.6.0
-    /// single-owner gate + `owner_of` key on), federation-tier
-    /// hybrid-signed by `owner`'s deterministic keys so
-    /// `verify_federation_tier_ingest` admits it. Register `owner` as a
-    /// `user`-role key ([`register_identity_key`]) first.
-    pub fn owner_binding_attestation(
-        id: &str,
-        owner: &str,
-        node: &str,
-    ) -> crate::federation::Attestation {
-        use crate::federation::types::{
-            attestation_tier, attestation_type, delegation_scope as ds, owner_binding,
-        };
-        let envelope = serde_json::json!({
-            "id": id,
-            "kind": "delegates_to",
-            "dimension": owner_binding::DIMENSION,
-            "delegation_purpose": owner_binding::PURPOSE,
-            "scope": [ds::INFRA_SERVE, ds::INFRA_NETWORK_PRESENCE],
-        });
-        let (och, classical, pqc) = sign_envelope(owner, &envelope);
-        let ts: chrono::DateTime<chrono::Utc> = "2026-05-01T00:00:00Z".parse().unwrap();
-        seal_row(
-            owner,
-            crate::federation::Attestation {
-                attestation_id: id.to_owned(),
-                attesting_key_id: owner.to_owned(),
-                attested_key_id: node.to_owned(),
-                attestation_type: attestation_type::DELEGATES_TO.to_owned(),
-                weight: Some(1.0),
-                asserted_at: ts,
-                expires_at: None,
-                attestation_envelope: envelope,
-                original_content_hash: och,
-                scrub_signature_classical: classical,
-                scrub_signature_pqc: pqc,
-                scrub_key_id: owner.to_owned(),
-                scrub_timestamp: ts,
-                pqc_completed_at: None,
-                persist_row_hash: String::new(),
-                subject_key_ids: Vec::new(),
-                withdraws_admission_rule: None,
-                cohort_scope: "federation".to_owned(),
-                tier: attestation_tier::FEDERATION.to_owned(),
-                promoted_at: None,
-                additional_scrubs: Vec::new(),
-            },
-        )
-    }
-}
-
-#[cfg(all(test, any(feature = "postgres", feature = "sqlite")))]
-mod tests {
-    //! v9.0.0 (CIRISPersist#237) — the CC 5.3.2.4.3.1 federation-tier
-    //! ingest-gate matrix, run identically against sqlite and (when
-    //! `CIRIS_PERSIST_TEST_PG_URL` is set) postgres via [`run_tier_ingest_matrix`].
-    //! Test (b) — federation-tier with the ML-DSA-65 half MISSING ⇒
-    //! REJECTED + NOT stored — is the load-bearing CC 5.3.2.4.3.1 guard;
-    //! test (e) — LOCAL-tier without PQC ⇒ ADMITTED — proves the
-    //! breaking-boundary exemption (local-tier producers are not
-    //! over-rejected).
-
-    use super::test_support::{hybrid_pubkeys, sign_envelope};
-    use crate::engine::Engine;
-    use crate::federation::types::{
-        algorithm, attestation_tier, attestation_type, cohort_scope, identity_type,
-    };
-    use crate::federation::{
-        Attestation, FederationDirectory, KeyRecord, SignedAttestation, SignedKeyRecord,
-    };
-    use crate::signing::LocalSigner;
-    use ed25519_dalek::SigningKey;
-    use std::sync::Arc;
-
-    fn test_signer() -> Arc<LocalSigner> {
-        let signing_key = SigningKey::from_bytes(&[0x5Au8; 32]);
-        Arc::new(LocalSigner::from_parts(
-            signing_key,
-            "tier-ingest-test-steward".to_string(),
-            None,
-            None,
-        ))
-    }
-
-    /// Register `key_id` with REAL deterministic hybrid pubkeys (the
-    /// conformant state) via the directory's `put_public_key`. The
-    /// registration row's own scrub-signature fields are placeholders —
-    /// `put_public_key` does not hybrid-verify the registration (that gate
-    /// is `register_federation_key`); only the PUBKEYS must be real for
-    /// the federation-tier ingest gate to verify attestations.
-    pub async fn register_hybrid_key(dir: &dyn FederationDirectory, key_id: &str) {
-        let (ed_pk, mldsa_pk) = hybrid_pubkeys(key_id);
-        let now = chrono::Utc::now();
-        let rec = KeyRecord {
-            key_id: key_id.to_owned(),
-            pubkey_ed25519_base64: ed_pk,
-            pubkey_ml_dsa_65_base64: mldsa_pk,
-            algorithm: algorithm::HYBRID.to_owned(),
-            identity_type: identity_type::AGENT.to_owned(),
-            identity_ref: key_id.to_owned(),
-            valid_from: now,
-            valid_until: None,
-            registration_envelope: serde_json::json!({ "id": key_id }),
-            original_content_hash: "deadbeef".to_owned(),
-            scrub_signature_classical: "c2lnbmF0dXJl".to_owned(),
-            scrub_signature_pqc: None,
-            scrub_key_id: key_id.to_owned(),
-            scrub_timestamp: now,
-            pqc_completed_at: None,
-            persist_row_hash: String::new(),
-            capability_roles: Vec::new(),
-            // v47.3.0 (#901, FSD §3.6) — every synthetic identity is hardware-attested.
-            attestation_evidence: Some(
-                crate::federation::hardware_attestation::test_support::fresh_accord_holder_evidence(
-                ),
-            ),
-            consent_role: None,
-            additional_scrubs: Vec::new(),
-        };
-        dir.put_public_key(SignedKeyRecord { record: rec })
-            .await
-            .expect("register hybrid key");
-    }
-
-    /// Build a `scores` Attestation by `attester` over a fresh envelope.
-    /// `sign` controls whether the envelope is hybrid-signed (true) or
-    /// carries placeholder/partial signatures. `tier` lets (e) write a
-    /// local-tier row.
-    fn att(attester: &str, attested: &str, id: &str, tier: &str) -> Attestation {
-        let envelope = serde_json::json!({
-            "id": id,
-            "dimension": "identity_binding:v1",
-            "score": 1.0,
-            "confidence": 0.9,
-        });
-        let (och, classical, pqc) = sign_envelope(attester, &envelope);
-        let mut sealed_row_ = Attestation {
-            // attestation_id is `::uuid`-cast on the PG write path — use a
-            // real UUID (project_test_fixtures_uuid_vs_uuid_like); `id` is
-            // carried in the signed envelope for per-case uniqueness.
-            attestation_id: uuid::Uuid::new_v4().to_string(),
-            attesting_key_id: attester.to_owned(),
-            attested_key_id: attested.to_owned(),
-            attestation_type: attestation_type::SCORES.to_owned(),
-            weight: Some(1.0),
-            asserted_at: chrono::Utc::now(),
-            expires_at: None,
-            attestation_envelope: envelope,
-            original_content_hash: och,
-            scrub_signature_classical: classical,
-            scrub_signature_pqc: pqc,
-            scrub_key_id: attester.to_owned(),
-            scrub_timestamp: chrono::Utc::now(),
-            pqc_completed_at: Some(chrono::Utc::now()),
-            persist_row_hash: String::new(),
-            subject_key_ids: Vec::new(),
-            withdraws_admission_rule: None,
-            cohort_scope: if tier == attestation_tier::LOCAL {
-                cohort_scope::SELF.to_owned()
-            } else {
-                attestation_tier::FEDERATION.to_owned()
-            },
-            tier: tier.to_owned(),
-            promoted_at: None,
-            additional_scrubs: Vec::new(),
-        };
-        crate::federation::tier_ingest::test_support::seal_row_in_place(attester, &mut sealed_row_);
-        crate::federation::tier_ingest::test_support::reseal(&mut sealed_row_);
-        sealed_row_
-    }
-
-    /// The full CC 5.3.2.4.3.1 ingest-gate matrix, backend-agnostic — runs
-    /// directly against a [`FederationDirectory`] so it covers the memory
-    /// backend too (it runs there in production), not only the engine-wrapped
-    /// sqlite + postgres backends.
-    async fn run_tier_ingest_matrix(dir: &dyn FederationDirectory, tag: &str) {
-        use crate::federation::attestation_query::test_support::AllAttestations as _;
-        let attester = format!("ti-attester-{tag}");
-        let attested = format!("ti-attested-{tag}");
-        register_hybrid_key(dir, &attester).await;
-        register_hybrid_key(dir, &attested).await;
-
-        // (a) federation-tier with a VALID hybrid sig → ADMITTED + readable.
-        let a = att(
-            &attester,
-            &attested,
-            &format!("ti-a-{tag}"),
-            attestation_tier::FEDERATION,
-        );
-        let a_id = a.attestation_id.clone();
-        dir.put_attestation(SignedAttestation { attestation: a })
-            .await
-            .expect("(a) valid hybrid federation-tier row must be admitted");
-        let by = dir.all_attestations_by(&attester).await.expect("list");
-        assert!(
-            by.iter().any(|r| r.attestation_id == a_id),
-            "(a) admitted row must be readable"
-        );
-
-        // (b) federation-tier with the ML-DSA-65 half MISSING (classical-
-        // only) → REJECTED + NOT stored. THE load-bearing CC 5.3.2.4.3.1 guard.
-        let mut b = att(
-            &attester,
-            &attested,
-            &format!("ti-b-{tag}"),
-            attestation_tier::FEDERATION,
-        );
-        let b_id = b.attestation_id.clone();
-        b.scrub_signature_pqc = None; // drop the PQC half
-        b.pqc_completed_at = None;
-        let err = dir
-            .put_attestation(SignedAttestation { attestation: b })
-            .await
-            .expect_err("(b) classical-only federation-tier row must be REJECTED");
-        assert_eq!(
-            err.kind(),
-            "federation_federation_tier_unverified",
-            "(b) rejection must be the tier-ingest gate"
-        );
-        assert!(
-            dir.get_attestation(&b_id).await.expect("get").is_none(),
-            "(b) rejected row must NOT be stored (fail-secure)"
-        );
-
-        // (c) federation-tier with a TAMPERED ML-DSA-65 half → REJECTED.
-        let mut c = att(
-            &attester,
-            &attested,
-            &format!("ti-c-{tag}"),
-            attestation_tier::FEDERATION,
-        );
-        let c_id = c.attestation_id.clone();
-        // Re-sign a DIFFERENT envelope to get a valid-length-but-wrong PQC
-        // sig, then keep the original envelope/hash → the PQC half no
-        // longer verifies over the real bound input.
-        let (_, _, wrong_pqc) = sign_envelope(
-            &attester,
-            &serde_json::json!({ "id": "not-the-real-envelope" }),
-        );
-        c.scrub_signature_pqc = wrong_pqc;
-        let err = dir
-            .put_attestation(SignedAttestation { attestation: c })
-            .await
-            .expect_err("(c) tampered ML-DSA-65 must be REJECTED");
-        assert_eq!(err.kind(), "federation_federation_tier_unverified");
-        assert!(dir.get_attestation(&c_id).await.expect("get").is_none());
-
-        // (d) federation-tier from an UNREGISTERED attester → REJECTED
-        // (no pubkeys to verify against). On the postgres/sqlite backends
-        // the FK check also rejects an unknown attester, but the tier-
-        // ingest gate (which runs there too, with the resolved-but-here
-        // unregistered key) fails first with its own typed error on the
-        // memory backend ordering; either way the row is not stored. We
-        // assert non-storage + a rejection.
-        let unreg = format!("ti-unreg-{tag}");
-        let d = att(
-            &unreg,
-            &attested,
-            &format!("ti-d-{tag}"),
-            attestation_tier::FEDERATION,
-        );
-        let d_id = d.attestation_id.clone();
-        let err = dir
-            .put_attestation(SignedAttestation { attestation: d })
-            .await
-            .expect_err("(d) unregistered attester must be REJECTED");
-        // v54.1.0 (#1042) — whichever check meets the unknown signer first
-        // (the ingest gate or the backend's attester lookup), the refusal is
-        // the typed, retryable ordering gap, never a verdict on the bytes.
-        assert_eq!(
-            err.kind(),
-            "federation_attester_key_unknown",
-            "(d) unexpected rejection kind: {err}"
-        );
-        assert!(dir.get_attestation(&d_id).await.expect("get").is_none());
-
-        // (e) LOCAL-tier row WITHOUT a PQC half → ADMITTED (the exemption;
-        // proves we don't over-reject local-tier). cohort_scope=self is
-        // required at local tier by the existing v4.0 read-gate.
-        let mut e = att(
-            &attester,
-            &attester,
-            &format!("ti-e-{tag}"),
-            attestation_tier::LOCAL,
-        );
-        let e_id = e.attestation_id.clone();
-        e.scrub_signature_pqc = None; // local-tier may defer the signature
-        e.pqc_completed_at = None;
-        dir.put_attestation(SignedAttestation { attestation: e })
-            .await
-            .expect("(e) local-tier row without PQC must be ADMITTED (CC 5.3.2.2 exemption)");
-        assert!(
-            dir.get_attestation(&e_id).await.expect("get").is_some(),
-            "(e) admitted local-tier row must be stored"
-        );
-    }
-
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn tier_ingest_matrix_sqlite() {
-        let engine = Engine::with_signer(test_signer(), "sqlite::memory:")
-            .await
-            .expect("construct sqlite engine");
-        let dir = engine.federation_directory();
-        run_tier_ingest_matrix(&*dir, "sqlite").await;
-    }
-
-    #[cfg(feature = "postgres")]
-    #[tokio::test]
-    #[serial_test::serial(postgres)]
-    async fn tier_ingest_matrix_postgres() {
-        let Some(dsn) = crate::test_pg::dsn() else {
-            eprintln!("skipping tier_ingest_matrix_postgres: CIRIS_PERSIST_TEST_PG_URL unset");
-            return;
-        };
-        let engine = Engine::with_signer(test_signer(), &dsn)
-            .await
-            .expect("construct postgres engine");
-        let tag = format!("pg-{}", uuid::Uuid::new_v4().simple());
-        let dir = engine.federation_directory();
-        run_tier_ingest_matrix(&*dir, &tag).await;
-    }
+    /// v62.0.0 (K2, red round 3) — how many days after the bound key's record
+    /// start ([`key_window_start_ms`](crate::federation::edition2::fixture_switch::key_window_start_ms))
+    /// [`owner_binding_attestation`] dates its binding under the switch. A
+    /// default node / agent window runs 365 days from its start
+    /// (`NODE_DEFAULT_BACK_DAYS` = 180 of them before today), so 150 days in
+    /// is inside it and 30 days before the day the suite runs.
+    pub const OWNER_BINDING_OFFSET_DAYS: i64 = 150;
 }

@@ -1,0 +1,920 @@
+//! Gathering the rows an answer needs. Lane ROWS.
+
+use crate::federation::edition2::door::AdmittedRow;
+use crate::federation::edition2::liveness::statement_parts;
+use crate::federation::edition2::names::{names_of, Name, RowId};
+use crate::federation::edition2::receipts::statement_id_of;
+use crate::federation::edition2::store::{StatementCursor, MAX_PAGE};
+use crate::federation::FederationDirectory;
+use crate::present::{Key, PRow, PresentError};
+use ciris_verify_core::cde::Value;
+use ciris_verify_core::edition2::identity_ref;
+use ciris_verify_core::namespace_match::family_id;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// The most statements one [`Scan`] reads before it refuses.
+pub const SCAN_LIMIT: usize = 2_000_000;
+
+/// The most passes the key-lane fixpoint makes. Each pass adds a row or a
+/// key, so an honest store settles far below this; hitting it is an error,
+/// never a truncated set.
+pub const KEY_LANE_PASSES: usize = 100_000;
+
+/// Why rows could not be loaded or gathered.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// A directory read failed (or the directory has no edition-2 store).
+    #[error("directory: {0}")]
+    Directory(Box<crate::federation::Error>),
+    /// A held statement's bytes no longer decode as the row they are held
+    /// under. Never skipped.
+    #[error("a statement of row {row:?} does not decode: {why}")]
+    Undecodable {
+        /// The row id the statement is held under.
+        row: RowId,
+        /// What did not read.
+        why: &'static str,
+    },
+    /// A statement read by family and `sub` is not a row statement.
+    #[error("a statement held by family and sub is not a row statement")]
+    NotARowStatement,
+    /// The key lane did not settle within its pass bound.
+    #[error("the key lane did not settle in {limit} passes")]
+    LaneLimit {
+        /// The bound.
+        limit: usize,
+    },
+    /// The causal past holds more rows than the caller's limit.
+    #[error("the past holds more than {limit} rows")]
+    PastLimit {
+        /// The caller's limit.
+        limit: usize,
+    },
+    /// A scan over every held statement passed [`SCAN_LIMIT`].
+    #[error("a scan passed {limit} statements")]
+    ScanLimit {
+        /// The bound.
+        limit: usize,
+    },
+}
+
+impl From<crate::federation::Error> for Error {
+    fn from(e: crate::federation::Error) -> Self {
+        Error::Directory(Box::new(e))
+    }
+}
+
+// ---- decoding one stored statement -----------------------------------------
+
+/// Decode one STORED statement into an [`AdmittedRow`] without running the
+/// door: the bytes were admitted when they were kept, so no key is asked and
+/// no rule is judged here. Only the wire is read.
+///
+/// `role` is not stored and is left `None`: `PRow::from_voices` no longer reads
+/// it (the presenting statement is picked by `iss` and statement id).
+///
+/// # Errors
+/// The member that did not read, as a static name.
+pub fn decode_statement(bytes: &[u8]) -> Result<AdmittedRow, &'static str> {
+    let (protected, payload) = statement_parts(bytes).ok_or("not_cose_sign1")?;
+    let row_id = RowId::of_statement(bytes).ok_or("not_a_row_statement")?;
+    let statement_id = statement_id_of(bytes).ok_or("statement_id")?;
+    let kid = protected
+        .get_int(4)
+        .and_then(Value::as_bytes)
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+        .ok_or("kid")?;
+    let claims = protected.get_int(15).ok_or("cwt_claims")?;
+    let iss = claims
+        .get_int(1)
+        .and_then(Value::as_text)
+        .ok_or("iss")?
+        .to_owned();
+    let sub = claims
+        .get_int(2)
+        .and_then(Value::as_text)
+        .ok_or("sub")?
+        .to_owned();
+    let row_type = protected
+        .get_int(-70001)
+        .and_then(Value::as_text)
+        .ok_or("row_type")?
+        .to_owned();
+    let family = protected
+        .get_int(-70002)
+        .and_then(Value::as_text)
+        .ok_or("family")?
+        .to_owned();
+    let author = payload
+        .get_text("author")
+        .and_then(Value::as_text)
+        .map(str::to_owned);
+    let asserted_at_ms = payload
+        .get_text("asserted_at")
+        .and_then(Value::as_u64)
+        .ok_or("asserted_at")?;
+    let names = names_of(&payload).map_err(|_| "refs")?;
+    Ok(AdmittedRow {
+        row_id,
+        statement_id,
+        kid,
+        iss,
+        sub,
+        row_type,
+        family,
+        author,
+        asserted_at_ms,
+        payload,
+        names,
+        // The store keeps no role, and `PRow::from_voices` no longer reads
+        // one: `iss == author` decides the presenting statement.
+        role: None,
+        bytes: bytes.to_vec(),
+    })
+}
+
+/// `attached_head_digest` as `PRow::names` reads it (a `hash-digest`
+/// `[-16, bytes32]`, or the bare 32 bytes).
+// DRY(lead): `present::row::digest_of` is private; this is its twin.
+fn attached_digest(p: &Value) -> Option<RowId> {
+    let v = p.get_text("attached_head_digest")?;
+    let d = match v {
+        Value::Bytes(b) => <[u8; 32]>::try_from(b.as_slice()).ok()?,
+        Value::Array(a) => match a.as_slice() {
+            [alg, d] if alg.as_i64() == Some(-16) => <[u8; 32]>::try_from(d.as_bytes()?).ok()?,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(RowId(d))
+}
+
+/// What a stored statement is, by its own `typ` header (COSE label 16).
+enum Kind {
+    Row,
+    Object,
+    Unreadable,
+}
+
+/// A statement is a row when its `typ` is `ceg-row/2` (or carries no `typ`
+/// but has the row headers), a signed object when its `typ` is another
+/// name, and unreadable when it does not decode as a `COSE_Sign1` at all.
+/// An unreadable statement is an error, never an object.
+fn kind_of(bytes: &[u8]) -> Kind {
+    let Some((protected, _)) = statement_parts(bytes) else {
+        return Kind::Unreadable;
+    };
+    match protected.get_int(16).and_then(Value::as_text) {
+        Some(t) if t == crate::federation::edition2::store::ROW_TYP => Kind::Row,
+        Some(_) => Kind::Object,
+        None if protected.get_int(-70001).is_some() || protected.get_int(-70002).is_some() => {
+            Kind::Row
+        }
+        None => Kind::Unreadable,
+    }
+}
+
+/// The rows a statement's payload names (every `refs` name, and
+/// `attached_head_digest`). A wire fact of the one payload every voice of a
+/// row signs; it does not depend on the row being presentable.
+fn names_of_bytes(bytes: &[u8]) -> Option<BTreeSet<RowId>> {
+    let (_, payload) = statement_parts(bytes)?;
+    let mut out: BTreeSet<RowId> = names_of(&payload).ok()?.iter().map(|n| n.row).collect();
+    out.extend(attached_digest(&payload));
+    Some(out)
+}
+
+/// The statement ids of held bytes.
+fn statement_ids(held: &[Vec<u8>], row: &RowId) -> Result<BTreeSet<[u8; 32]>, Error> {
+    held.iter()
+        .map(|b| {
+            statement_id_of(b).ok_or(Error::Undecodable {
+                row: *row,
+                why: "statement_id",
+            })
+        })
+        .collect()
+}
+
+// ---- LOAD -------------------------------------------------------------------
+
+/// What one row id holds.
+#[derive(Clone, Debug)]
+pub enum Loaded {
+    /// Presented.
+    Row(Box<PRow>),
+    /// No statement is held under this id.
+    Absent,
+    /// Held, and not presentable as one row yet (for example an owner
+    /// binding with one statement). The names are wire facts of the one
+    /// payload, so they are carried and followed.
+    NotPresentable {
+        /// Why.
+        error: PresentError,
+        /// Every row id the payload names.
+        names: BTreeSet<RowId>,
+        /// Each held statement id.
+        statements: BTreeSet<[u8; 32]>,
+    },
+    /// Held under this id, and a signed object that is not a row (a genesis
+    /// bundle): it is not a [`PRow`]. Its names are followed too.
+    Object {
+        /// Every row id its payload names.
+        names: BTreeSet<RowId>,
+        /// Each held statement id.
+        statements: BTreeSet<[u8; 32]>,
+    },
+}
+
+/// Is every voice's first-held instant known? `load_row` knows it only for a
+/// row held in ONE statement: the directory reads the row's least
+/// first-held instant (`edition2_first_held_us`), not one per statement.
+/// Where this is false the per-voice instants are UNKNOWN (`None`), and a
+/// rule that reads them (the root grant's issuance rule) must not be asked.
+// MISSING READ: `SELECT statement_id, first_held_us FROM ceg_statements
+// WHERE row_id = ?` (pg: cirislens.), as a `FederationDirectory` method.
+#[must_use]
+pub fn first_held_known(row: &PRow) -> bool {
+    row.voices.iter().all(|v| v.first_held_us.is_some())
+}
+
+/// Load one row: every held statement of `row_id`, as one [`PRow`].
+///
+/// `first_held_us` per voice: the directory reads only the row's least
+/// first-held instant (`edition2_first_held_us`), so it is given when the
+/// row holds ONE statement (it is then that statement's), and `None` for
+/// every voice of a row held in several (never a guess).
+///
+/// # Errors
+/// [`Error::Directory`]; [`Error::Undecodable`] for a held statement that no
+/// longer decodes or is held under another row's id.
+pub async fn load_row<D>(dir: &D, row_id: &RowId) -> Result<Loaded, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let held = dir.edition2_voices(row_id).await?;
+    if held.is_empty() {
+        return Ok(Loaded::Absent);
+    }
+    let mut voices = Vec::with_capacity(held.len());
+    let mut objects = 0usize;
+    for bytes in &held {
+        match kind_of(bytes) {
+            Kind::Unreadable => {
+                return Err(Error::Undecodable {
+                    row: *row_id,
+                    why: "not_cose_sign1",
+                })
+            }
+            Kind::Object => objects += 1,
+            Kind::Row => {
+                if RowId::of_statement(bytes) != Some(*row_id) {
+                    return Err(Error::Undecodable {
+                        row: *row_id,
+                        why: "held under another row's id, or its headers do not read",
+                    });
+                }
+                let v = decode_statement(bytes)
+                    .map_err(|why| Error::Undecodable { row: *row_id, why })?;
+                voices.push(v);
+            }
+        }
+    }
+    if objects > 0 && !voices.is_empty() {
+        return Err(Error::Undecodable {
+            row: *row_id,
+            why: "a row id also holds a non-row statement",
+        });
+    }
+    if voices.is_empty() {
+        let mut names = BTreeSet::new();
+        for b in &held {
+            names.extend(names_of_bytes(b).ok_or(Error::Undecodable {
+                row: *row_id,
+                why: "refs",
+            })?);
+        }
+        return Ok(Loaded::Object {
+            names,
+            statements: statement_ids(&held, row_id)?,
+        });
+    }
+    let first_held = if voices.len() == 1 {
+        vec![dir.edition2_first_held_us(row_id).await?]
+    } else {
+        vec![None; voices.len()]
+    };
+    Ok(match PRow::from_voices(&voices, &first_held) {
+        Ok(p) => Loaded::Row(Box::new(p)),
+        Err(error) => {
+            let mut names = BTreeSet::new();
+            for v in &voices {
+                names.extend(v.names.iter().map(|n| n.row));
+                names.extend(attached_digest(&v.payload));
+            }
+            Loaded::NotPresentable {
+                error,
+                names,
+                statements: voices.iter().map(|v| v.statement_id).collect(),
+            }
+        }
+    })
+}
+
+/// [`load_row`] for each id, in the order given (an id given twice loads
+/// twice).
+///
+/// # Errors
+/// As [`load_row`], at the first id that fails.
+pub async fn load_rows<D>(dir: &D, ids: &[RowId]) -> Result<Vec<(RowId, Loaded)>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        out.push((*id, load_row(dir, id).await?));
+    }
+    Ok(out)
+}
+
+// ---- THE PAST ---------------------------------------------------------------
+
+/// A row and everything it names, transitively.
+#[derive(Clone, Debug, Default)]
+pub struct Past {
+    /// Every named row that is held and presentable, with the row itself.
+    pub rows: BTreeMap<RowId, PRow>,
+    /// Named ids with no held statement.
+    pub lacks: BTreeSet<RowId>,
+    /// Named ids held as a signed object that is not a row.
+    pub objects: BTreeSet<RowId>,
+    /// Held, named, and not presentable. Their names ARE followed (a wire
+    /// fact of the payload).
+    pub not_presentable: Vec<(RowId, PresentError)>,
+    /// Every statement id held under each held id (row, not presentable, or
+    /// object).
+    pub statements: BTreeMap<RowId, BTreeSet<[u8; 32]>>,
+}
+
+/// What is missing from a gathered set. Returned by `complete`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Incomplete {
+    /// Ids that are not held.
+    pub lacks: Vec<RowId>,
+    /// Ids that are held and not presentable, with why.
+    pub not_presentable: Vec<(RowId, PresentError)>,
+}
+
+fn incomplete(lacks: &BTreeSet<RowId>, np: &[(RowId, PresentError)]) -> Result<(), Incomplete> {
+    if lacks.is_empty() && np.is_empty() {
+        return Ok(());
+    }
+    Err(Incomplete {
+        lacks: lacks.iter().copied().collect(),
+        not_presentable: np.to_vec(),
+    })
+}
+
+impl Past {
+    /// `Ok` only when nothing is lacking or not presentable. A caller MUST
+    /// pass this before asking the rule crate anything over this past: a row
+    /// left out is not an error the crate can see, the answer is then over
+    /// fewer rows. (Objects are held, and are not a gap.)
+    ///
+    /// # Errors
+    /// [`Incomplete`], naming the rows.
+    pub fn complete(&self) -> Result<(), Incomplete> {
+        incomplete(&self.lacks, &self.not_presentable)
+    }
+}
+
+fn follow(names: &BTreeSet<RowId>, seen: &mut BTreeSet<RowId>, queue: &mut VecDeque<RowId>) {
+    for n in names {
+        if seen.insert(*n) {
+            queue.push_back(*n);
+        }
+    }
+}
+
+/// The causal past of `row_id`: the row and every row it names, transitively,
+/// breadth first. At most `limit` held rows (presented or not); more is
+/// [`Error::PastLimit`], never a truncation.
+///
+/// # Errors
+/// [`Error::PastLimit`], and those of [`load_row`].
+pub async fn past_of<D>(dir: &D, row_id: &RowId, limit: usize) -> Result<Past, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut past = Past::default();
+    let mut seen: BTreeSet<RowId> = BTreeSet::new();
+    let mut queue: VecDeque<RowId> = VecDeque::new();
+    seen.insert(*row_id);
+    queue.push_back(*row_id);
+    while let Some(id) = queue.pop_front() {
+        match load_row(dir, &id).await? {
+            Loaded::Row(p) => {
+                follow(&p.names.iter().copied().collect(), &mut seen, &mut queue);
+                past.rows.insert(id, *p);
+            }
+            Loaded::Absent => {
+                past.lacks.insert(id);
+            }
+            Loaded::Object { names, statements } => {
+                follow(&names, &mut seen, &mut queue);
+                past.statements.insert(id, statements);
+                past.objects.insert(id);
+            }
+            Loaded::NotPresentable {
+                error,
+                names,
+                statements,
+            } => {
+                follow(&names, &mut seen, &mut queue);
+                past.statements.insert(id, statements);
+                past.not_presentable.push((id, error));
+            }
+        }
+        if past.rows.len() + past.not_presentable.len() + past.objects.len() > limit {
+            return Err(Error::PastLimit { limit });
+        }
+    }
+    Ok(past)
+}
+
+// ---- GATHERING --------------------------------------------------------------
+
+/// What a row is, read off its stored statements; no [`PRow`] is built.
+#[derive(Clone, Debug)]
+pub struct ScanRow {
+    /// The family id, as written.
+    pub family: String,
+    /// The CWT `sub`.
+    pub sub: String,
+    /// The payload's `author`.
+    pub author: Option<String>,
+    /// Every row id the payload names (refs, and `attached_head_digest`).
+    pub names: BTreeSet<RowId>,
+    /// The identity reference of each signing key held.
+    pub keys: BTreeSet<Key>,
+    /// Each held statement id.
+    pub statements: BTreeSet<[u8; 32]>,
+    /// The payload's `identity_key_id`.
+    pub identity_key_id: Option<String>,
+    /// The payload's `occurrence_key_id`.
+    pub occurrence_key_id: Option<String>,
+    /// The rows named under `refs.target`.
+    pub targets: BTreeSet<RowId>,
+}
+
+/// Every held row statement, read once, for selectors the indexed reads do
+/// not serve. One pass over `edition2_statements_since` pages.
+// SLOW(lead): needs an indexed read (see the report, MISSING READS).
+#[derive(Clone, Debug, Default)]
+pub struct Scan {
+    /// One entry per held row id.
+    pub rows: BTreeMap<RowId, ScanRow>,
+}
+
+impl Scan {
+    /// Read every held row statement. A statement that is not a row
+    /// statement (a signed object) is not a row and is passed over; a row
+    /// statement that does not decode is an error.
+    ///
+    /// # Errors
+    /// [`Error::Directory`], [`Error::Undecodable`], [`Error::ScanLimit`].
+    pub async fn of<D>(dir: &D) -> Result<Scan, Error>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        let mut rows: BTreeMap<RowId, ScanRow> = BTreeMap::new();
+        let mut cursor: Option<StatementCursor> = None;
+        let mut read = 0usize;
+        loop {
+            let page = dir
+                .edition2_statements_since(cursor.as_ref(), MAX_PAGE)
+                .await?;
+            let Some(last) = page.last() else { break };
+            cursor = Some(last.cursor);
+            read += page.len();
+            if read > SCAN_LIMIT {
+                return Err(Error::ScanLimit { limit: SCAN_LIMIT });
+            }
+            for s in &page {
+                match kind_of(&s.bytes) {
+                    Kind::Object => continue,
+                    Kind::Unreadable => {
+                        return Err(Error::Undecodable {
+                            row: RowId([0; 32]),
+                            why: "not_cose_sign1",
+                        })
+                    }
+                    Kind::Row => {}
+                }
+                let row_id = RowId::of_statement(&s.bytes).ok_or(Error::Undecodable {
+                    row: RowId([0; 32]),
+                    why: "row headers do not read",
+                })?;
+                let v = decode_statement(&s.bytes)
+                    .map_err(|why| Error::Undecodable { row: row_id, why })?;
+                let e = rows.entry(row_id).or_insert_with(|| {
+                    let mut names: BTreeSet<RowId> = v.names.iter().map(|n: &Name| n.row).collect();
+                    names.extend(attached_digest(&v.payload));
+                    ScanRow {
+                        family: v.family.clone(),
+                        sub: v.sub.clone(),
+                        author: v.author.clone(),
+                        names,
+                        keys: BTreeSet::new(),
+                        statements: BTreeSet::new(),
+                        identity_key_id: text(&v.payload, "identity_key_id"),
+                        occurrence_key_id: text(&v.payload, "occurrence_key_id"),
+                        targets: v
+                            .names
+                            .iter()
+                            .filter(|n| n.role == "target")
+                            .map(|n| n.row)
+                            .collect(),
+                    }
+                });
+                e.keys.insert(identity_ref(&v.kid));
+                e.statements.insert(v.statement_id);
+            }
+        }
+        Ok(Scan { rows })
+    }
+
+    fn pick(&self, f: impl Fn(&ScanRow) -> bool) -> BTreeSet<RowId> {
+        self.rows
+            .iter()
+            .filter(|(_, r)| f(r))
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    /// Every held row that names `id` in any member of its signed refs (or
+    /// `attached_head_digest`).
+    #[must_use]
+    pub fn naming(&self, id: &RowId) -> BTreeSet<RowId> {
+        self.pick(|r| r.names.contains(id))
+    }
+
+    /// Every row whose past contains one of `seeds`, and the seeds held
+    /// themselves: the closure of "names", reversed.
+    #[must_use]
+    pub fn descendants(&self, seeds: &BTreeSet<RowId>) -> BTreeSet<RowId> {
+        let mut by_name: BTreeMap<RowId, Vec<RowId>> = BTreeMap::new();
+        for (id, r) in &self.rows {
+            for n in &r.names {
+                by_name.entry(*n).or_default().push(*id);
+            }
+        }
+        let mut out: BTreeSet<RowId> = seeds
+            .iter()
+            .filter(|s| self.rows.contains_key(s))
+            .copied()
+            .collect();
+        let mut queue: VecDeque<RowId> = seeds.iter().copied().collect();
+        while let Some(id) = queue.pop_front() {
+            for d in by_name.get(&id).into_iter().flatten() {
+                if out.insert(*d) {
+                    queue.push_back(*d);
+                }
+            }
+        }
+        out
+    }
+
+    /// See [`over_object`].
+    #[must_use]
+    pub fn over(&self, obj: &Object) -> BTreeSet<RowId> {
+        match obj {
+            Object::Row(founding) => self.descendants(&BTreeSet::from([*founding])),
+            Object::Key(k) => {
+                let seeds = self.pick(|r| r.sub == *k);
+                self.descendants(&seeds)
+            }
+        }
+    }
+
+    /// See [`key_lane_of`]: a FIXPOINT over keys and rows, by names and keys
+    /// only. Nothing decides which record is live.
+    ///
+    /// # Errors
+    /// [`Error::LaneLimit`].
+    pub fn key_lane(&self, keys: &[Key]) -> Result<BTreeSet<RowId>, Error> {
+        let rec = family_id("key:record");
+        let rev = family_id("key:revocation");
+        let occ = family_id("identity:occurrence");
+        let occ_rev = family_id("identity:occurrence_revocation");
+        let mut ks: BTreeSet<Key> = keys.iter().cloned().collect();
+        let mut lane: BTreeSet<RowId> = BTreeSet::new();
+        for _ in 0..KEY_LANE_PASSES {
+            let before = (ks.len(), lane.len());
+            // Records named as a target by a gathered record.
+            let named: BTreeSet<RowId> = lane
+                .iter()
+                .filter_map(|i| self.rows.get(i))
+                .filter(|r| r.family == rec)
+                .flat_map(|r| r.targets.iter().copied())
+                .collect();
+            for (id, r) in &self.rows {
+                let hit = if r.family == rec {
+                    ks.contains(&r.sub)
+                        || named.contains(id)
+                        || r.targets.iter().any(|t| lane.contains(t))
+                } else if r.family == rev {
+                    ks.contains(&r.sub)
+                } else if r.family == occ || r.family == occ_rev {
+                    ks.contains(&r.sub)
+                        || r.identity_key_id.as_ref().is_some_and(|k| ks.contains(k))
+                        || r.occurrence_key_id.as_ref().is_some_and(|k| ks.contains(k))
+                } else {
+                    false
+                };
+                if !hit {
+                    continue;
+                }
+                lane.insert(*id);
+                if r.family == rec {
+                    ks.insert(r.sub.clone());
+                } else if r.family == occ || r.family == occ_rev {
+                    ks.extend(r.identity_key_id.iter().cloned());
+                    ks.extend(r.occurrence_key_id.iter().cloned());
+                    ks.extend(r.keys.iter().cloned());
+                }
+            }
+            if before == (ks.len(), lane.len()) {
+                return Ok(lane);
+            }
+        }
+        Err(Error::LaneLimit {
+            limit: KEY_LANE_PASSES,
+        })
+    }
+}
+
+fn text(p: &Value, member: &str) -> Option<String> {
+    p.get_text(member)?.as_text().map(str::to_owned)
+}
+
+/// The object an answer is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Object {
+    /// A group's (or any row-object's) founding row id.
+    Row(RowId),
+    /// A key, as its identity reference.
+    Key(Key),
+}
+
+fn sorted(s: BTreeSet<RowId>) -> Vec<RowId> {
+    s.into_iter().collect()
+}
+
+/// WIRE_MAP section 8 item 1 (key side) and item 2: every held row whose CWT
+/// `sub` is `sub`, in any family. Scans (see [`Scan`]); the indexed read is
+/// [`rows_about_in_family`].
+///
+/// # Errors
+/// As [`Scan::of`].
+pub async fn rows_about<D>(dir: &D, sub: &str) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let scan = Scan::of(dir).await?;
+    Ok(sorted(scan.pick(|r| r.sub == sub)))
+}
+
+/// [`rows_about`] for one family, by the indexed read
+/// (`edition2_statements_about`: `family`, `sub`).
+///
+/// # Errors
+/// [`Error::Directory`]; [`Error::Undecodable`].
+pub async fn rows_about_in_family<D>(dir: &D, family: &str, sub: &str) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = BTreeSet::new();
+    for b in dir.edition2_statements_about(family, sub).await? {
+        let id = RowId::of_statement(&b).ok_or(Error::NotARowStatement)?;
+        out.insert(id);
+    }
+    Ok(sorted(out))
+}
+
+/// WIRE_MAP section 8 item 1: every held row that names `row_id` in ANY
+/// member of its signed refs. The indexed read (`edition2_rows_naming`) asks
+/// for one role at a time and roles are open (`also:*`), so this scans.
+// SLOW(lead): needs an indexed read.
+///
+/// # Errors
+/// As [`Scan::of`].
+pub async fn rows_naming<D>(dir: &D, row_id: &RowId) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(sorted(Scan::of(dir).await?.naming(row_id)))
+}
+
+/// [`rows_naming`] under one role, by the indexed read.
+///
+/// # Errors
+/// [`Error::Directory`].
+pub async fn rows_naming_role<D>(dir: &D, row_id: &RowId, role: &str) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut v = dir.edition2_rows_naming(row_id, role).await?;
+    v.sort();
+    v.dedup();
+    Ok(v)
+}
+
+/// WIRE_MAP section 8 item 3 (and 1): every held row with a statement signed
+/// by `key` (the key's identity reference, from the statement's `kid`).
+// SLOW(lead): needs an indexed read.
+///
+/// # Errors
+/// As [`Scan::of`].
+pub async fn rows_by_signer<D>(dir: &D, key: &str) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(sorted(Scan::of(dir).await?.pick(|r| r.keys.contains(key))))
+}
+
+/// WIRE_MAP section 8 item 1: every held row of the family `family`, as
+/// written.
+// SLOW(lead): needs an indexed read.
+///
+/// # Errors
+/// As [`Scan::of`].
+pub async fn rows_by_family<D>(dir: &D, family: &str) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(sorted(Scan::of(dir).await?.pick(|r| r.family == family)))
+}
+
+/// WIRE_MAP section 8 item 1: "every held row over the object".
+///
+/// Storage facts used: each row's names (signed `refs` members and
+/// `attached_head_digest`, as `PRow::names` reads them). For a founding row
+/// `g`: `g` itself (if held) and every row whose causal past contains `g`
+/// (the reverse transitive closure of "names"): concurrent cuts, contests,
+/// tips and held growth all name the founding row through their heads. For a
+/// key `k`: the rows whose CWT `sub` is `k`, and every row whose past
+/// contains one of those. No row is judged.
+// SLOW(lead): needs an indexed read (a recursive walk of `ceg_row_names`).
+///
+/// # Errors
+/// As [`Scan::of`].
+pub async fn over_object<D>(dir: &D, obj: &Object) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(sorted(Scan::of(dir).await?.over(obj)))
+}
+
+/// WIRE_MAP section 8 item 2: for each key, its `key:record` rows (every
+/// renewal, and the successor records of a rotation that name its records),
+/// its `key:revocation` rows, and its self-roster rows
+/// (`identity:occurrence`, `identity:occurrence_revocation`) whose `sub`,
+/// `identity_key_id` or `occurrence_key_id` is the key. Families are matched
+/// by `namespace_match::family_id`, exactly as `present::seat` does.
+// SLOW(lead): needs an indexed read.
+///
+/// # Errors
+/// As [`Scan::of`].
+pub async fn key_lane_of<D>(dir: &D, keys: &[Key]) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(sorted(Scan::of(dir).await?.key_lane(keys)?))
+}
+
+/// WIRE_MAP section 8 item 3: the reader's own rows over `obj`: the rows of
+/// [`over_object`] with a statement signed by one of `reader_keys`.
+// SLOW(lead): needs an indexed read.
+///
+/// # Errors
+/// As [`Scan::of`].
+pub async fn signed_by_over<D>(
+    dir: &D,
+    reader_keys: &[Key],
+    obj: &Object,
+) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let scan = Scan::of(dir).await?;
+    let over = scan.over(obj);
+    Ok(sorted(
+        over.into_iter()
+            .filter(|id| {
+                scan.rows
+                    .get(id)
+                    .is_some_and(|r| reader_keys.iter().any(|k| r.keys.contains(k)))
+            })
+            .collect(),
+    ))
+}
+
+// ---- A SET ------------------------------------------------------------------
+
+/// The rows one answer is asked over.
+#[derive(Clone, Debug, Default)]
+pub struct RowSet {
+    /// Presented rows, by id.
+    pub rows: BTreeMap<RowId, PRow>,
+    /// Asked for and not held.
+    pub lacks: BTreeSet<RowId>,
+    /// Asked for, held, and not presentable.
+    pub not_presentable: Vec<(RowId, PresentError)>,
+    /// Asked for, held, and a signed object that is not a row.
+    pub objects: BTreeSet<RowId>,
+    /// Every statement id held under each not-presentable or object id.
+    pub statements: BTreeMap<RowId, BTreeSet<[u8; 32]>>,
+}
+
+impl RowSet {
+    /// Load and de-duplicate `ids`.
+    ///
+    /// # Errors
+    /// As [`load_row`].
+    pub async fn gather<D>(dir: &D, ids: &[RowId]) -> Result<RowSet, Error>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        let mut set = RowSet::default();
+        let unique: BTreeSet<RowId> = ids.iter().copied().collect();
+        for id in unique {
+            match load_row(dir, &id).await? {
+                Loaded::Row(p) => {
+                    set.rows.insert(id, *p);
+                }
+                Loaded::Absent => {
+                    set.lacks.insert(id);
+                }
+                Loaded::NotPresentable {
+                    error, statements, ..
+                } => {
+                    set.statements.insert(id, statements);
+                    set.not_presentable.push((id, error));
+                }
+                Loaded::Object { statements, .. } => {
+                    set.statements.insert(id, statements);
+                    set.objects.insert(id);
+                }
+            }
+        }
+        Ok(set)
+    }
+
+    /// `Ok` only when nothing is lacking or not presentable. A caller MUST
+    /// pass this before asking the rule crate anything over this set: a row
+    /// left out is not an error the crate can see.
+    ///
+    /// # Errors
+    /// [`Incomplete`], naming the rows.
+    pub fn complete(&self) -> Result<(), Incomplete> {
+        incomplete(&self.lacks, &self.not_presentable)
+    }
+
+    /// A stable digest of the set: every entry (presented, not presentable,
+    /// object) with its sorted statement ids, and the ids that lack. A new
+    /// voice on ANY held entry, or a lacking row landing, changes it; input
+    /// order does not. It keys the GIVEN ids only: a cache must also drop
+    /// its entry when a row arrives that a selector would now return.
+    #[must_use]
+    pub fn key(&self) -> [u8; 32] {
+        fn entry(h: &mut Sha256, tag: &[u8], id: &RowId, st: &BTreeSet<[u8; 32]>) {
+            h.update(tag);
+            h.update(id.0);
+            h.update((st.len() as u64).to_be_bytes());
+            for s in st {
+                h.update(s);
+            }
+        }
+        let mut h = Sha256::new();
+        h.update(b"ciris-persist/ask-rowset-key/2");
+        for (id, row) in &self.rows {
+            let st: BTreeSet<[u8; 32]> = row.voices.iter().map(|v| v.statement_id).collect();
+            entry(&mut h, b"R", id, &st);
+        }
+        for (id, _) in &self.not_presentable {
+            let st = self.statements.get(id).cloned().unwrap_or_default();
+            entry(&mut h, b"N", id, &st);
+        }
+        for id in &self.objects {
+            let st = self.statements.get(id).cloned().unwrap_or_default();
+            entry(&mut h, b"O", id, &st);
+        }
+        for id in &self.lacks {
+            h.update(b"L");
+            h.update(id.0);
+        }
+        h.finalize().into()
+    }
+}

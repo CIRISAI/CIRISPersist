@@ -1,0 +1,149 @@
+# Adopting 62.0.0
+
+62.0.0 is the kernel swap. Persist stores signed statements and asks
+`ciris-kernel` every question over more than one row. The earlier model's
+code is deleted. A v62 mesh is a fresh mesh; no v61 data is migrated.
+
+Pins: CIRISVerify `v23.9.0`, `ciris-kernel` 0.6.0, Constitution `v1.0-rc23-pre7`.
+
+## What a host calls now
+
+| Need | Call |
+|---|---|
+| Store one statement (local or delivered) | `Engine::put_edition2_statement`, `Engine::apply_replicated_statement` |
+| Admit a genesis bundle; read the root | `Engine::put_genesis_bundle`, `Engine::genesis_in_force`, `ask::root::in_force` |
+| Make a row | an `ask::produce::*` draft, signed (`Engine::sign_draft`), then the put |
+| Owner binding | `Engine::owner_binding_draft`, `Engine::submit_owner_binding` |
+| Accept the root | `Engine::accept_root` |
+| Found a room | `Engine::state_community_founding` |
+| Seats, rooms, devices, persons | `ask::seats::*` |
+| Routes and key state | `ask::route_read::*`, `ask::reads::*` |
+| May a peer receive a row | `ask::audience::may_receive`, `may_receive_many`, `AudienceContext` |
+| What a stranger needs first | `ask::hello::route_admission_set`, `ask::accord::accord_set` |
+| A feed item and its class | `ask::reads::feed_item` (Identity, Accord, Membership, Chat, Rest, File) |
+| A file's bytes | `Engine::put_file_bytes`, `ask::blobs::{may_serve, get, has, cut_if_withdrawn, file_row_of}` |
+| Invite, accept, decline | `ask::produce::{propose_member, accept_invitation, decline_invitation}` |
+| A file row | `ask::produce::file_row` |
+
+`Pending` from a put means the statement is kept and waits on something not
+yet held. It reads kept when that arrives. Do not re-offer it.
+
+A statement dated before its signer's key record (or before the record's
+`valid_until` ends, or under a key not yet proven of its issuer) waits on a
+covering record and stays `Pending`: `Engine::edition2_held_reason(row)`
+answers reason `waits_on_key` (detail names `CoveringRecord` or `Proof`).
+Never backdate a statement before its signer's key record.
+
+`may_receive` answers `Yes`, `No`, `Waiting` or `Undecided`. A peer node
+receives a row placed for a set of keys when the node key is in the set, or
+its one live owner is, or one of that owner's live keys is. A room's rows
+are placed over the room's concluded wrap set.
+
+A public room admits by invitation (CC 3.1.3.2, 3.2): there is no open
+door and no standing proposal.
+
+## Retired: these return `Unsupported`
+
+| Call | Why | Use |
+|---|---|---|
+| `Engine::emit_attestation_self` | the JSON producer; every row is a statement | `ask::produce::*` |
+| `Engine::apply_replicated_attestation` | the JSON replicated door | `Engine::apply_replicated_statement` |
+| `Engine::trust_acceptance_envelope` | a JSON envelope for an acceptance | `Engine::accept_root` |
+| `Engine::enter_mesh`, `widen_audience`, `promote_consented_backlog` | no consent rows or consent reads in 62.0 | none |
+| `Engine::execute_self_roster_due` | the earlier window sweep; the kernel counts the rows | `ask::seats::pending_of` |
+| `Engine::resolve_quarantine` | no quarantine rows | none |
+| Python `put_public_key`, `register_federation_key` | the JSON key-record door | `put_edition2_statement` with an `ask::produce::key_record` draft |
+
+## Not built in 62.0: these return `Unsupported` or a neutral value
+
+- The at-rest encryption cascade over blobs (`federation::at_rest_cascade`):
+  sealing a blob to a room's key epochs and re-keying on a roster change. A
+  device mints its own epochs in v62; the cascade over them is not wired.
+- `admission::owner_of`, `nodes_owned_by`, `node_owner_binding`,
+  `steward_bindings_of`, `steward_binding_chain`, `reachable_under_scope`.
+  Use `ask::seats::owner_reading` and `ask::hello::owner_binding_set`.
+- `self_roster::standing`, `self_of_at`. Use `ask::seats::person_at`,
+  `person_keys`, `devices_of`.
+- `Engine::self_at_login` does the bind step only. Its partnership,
+  delegation, key-epoch and transport-destination fields are empty.
+- `Engine::seat_community_member` emits nothing and reports
+  `skipped: "not_a_minter"`.
+- `Engine::state_community_founding` carries no `policy_blob` or
+  `charter_digest`.
+- Reads of the earlier keys table, attestation rows, family and community
+  tables and the occurrence read model return nothing for statements admitted
+  by this release. The directory trait still names them; their default
+  answers `Unsupported`.
+
+## Named limits
+
+- Statements waiting on a key record not yet held are kept without a cap.
+- No per-class feed and no store watch; a host polls
+  `ask::reads::node_routes_changed_since` and the statement-id feed.
+- No consent rows, no contact-ignored row, no detection producer.
+- `put_genesis_bundle` returns the earlier admission type. A four-outcome
+  return (counted, held, refused, already held) is planned.
+- `ask::audience::may_receive` loads its context on each call. For a batch
+  use `may_receive_many`, or load one `AudienceContext` and call
+  `may_receive_in`. A context is valid until the next statement is stored.
+- Chunked files (`stream_id`) are named but not served: the blob plane keeps
+  and serves inline files (`digest`) only. No holder listing, no owed list,
+  no delivery receipts.
+- No standing read for who may be shown a node's address.
+- No referral read (CC 5.4.6): persist does not list the announced nodes
+  whose owners offer relay, with their routes, for a full node to hand to a
+  peer it refuses. A host's referral list is empty in 62.0. The read is
+  planned for 62.1.
+- The secrets server refuses every capability request
+  (`conferrer_unresolved`): the owner's conferral is not read in 62.0.
+- `Engine::seal_trace_as` (the `scrub` feature) refuses with
+  `trace_sealing_unsupported`.
+- `publish_bind` takes no `room_binding_xwing_pubkey`; a device add made
+  with `ask::produce::occurrence` does.
+- One minted seat vector is known to be wrong (`persons.keys_device_revoked`:
+  its revocation carries no `revoked_after`, which the wire reads as
+  revoke-all). Persist's answer is right for the row as minted; the test
+  names it until Verify re-mints.
+- A file's bytes are cut only by a withdraw or recant signed by the key
+  that signed the file row. A withdrawal the author signs from another of its
+  devices, one by a party the file names, or a moderator's removal does NOT
+  cut the file: it stays served until the crate's `content::answers_named`
+  is read (next rev).
+- A room row's audience at its head reads the room's current wrap set, not
+  `seat::members_at` at the row's head: a row naming a since-removed member
+  is refused, never widened.
+- `Engine::evict_actor` returns `Unsupported`: it withdrew an actor's
+  earlier holding claims, which v62 does not keep.
+- Trace erasure (`delete_traces_for_agent_id_hash`) deletes every trace
+  event and LLM call of the agent, its orphaned thought signatures and its
+  rollup groups, in one transaction (CC 2.4.1.1 rule 5). It no longer
+  tombstones detections: v62 keeps no pre-v57 detection rows.
+- Kernel 0.6.0: a community duty seat conferred by a lone duty holder
+  (`Conf::Seat` or `Conf::Own` over the room), once accepted, reads ENDED
+  when its conferrer later withdraws. The Constitution says it stands
+  (CC 2.7.5, 4.5.4 iv). Kernel 0.6.1 restores it, with no API change; a
+  62.0.x re-pins it.
+- Identity amendments: none is authorised in 62.0 (the agent runs its
+  template alone, `profile_unanchored`). The drafts and `ask::reads::
+  deferrals_of` are in; the verdict is the crate's, in a later Kernel release.
+- In-library tests that named deleted code were removed with it. Some of
+  those modules also held witnesses of surviving code; they are rebuilt in
+  62.1.
+
+## Routes after an eviction
+
+`ask::route_read` answers `Undecided`, naming the row, whenever an
+`identity:occurrence_revocation` naming the node key is held, whatever its
+state. That row is already held: asking again does not change the answer.
+Treat this `Undecided` as NO ROUTE, never as a fetch to retry. In 62.0 this
+also covers a key re-added as a device under another identity after an
+eviction; a later release reads the crate's eviction for it.
+
+## Python
+
+The Python surface is the plain-storage methods: tasks, thoughts, tickets,
+correlations, deferrals, graph, telemetry, audit, secrets, certificates,
+token revocation, incidents, maintenance, signing. Their names and
+signatures are unchanged.
+
+Findings from hosts after this tag go into 62.1.

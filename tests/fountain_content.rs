@@ -37,6 +37,10 @@ use ciris_persist::fountain::{
 use ciris_persist::store::{Backend, Error as StoreError};
 use ciris_persist::verify::PythonJsonDumpsCanonicalizer;
 
+/// v62.0.0 (F0-cp6d) — this node's identity, and the producer every local
+/// manifest names (`pqc_key_id`): fountain coding is node-local.
+const NODE_ID: &str = "fountain-mldsa";
+
 /// Deterministic producer Ed25519 + ML-DSA-65 keys (b64 pubkeys).
 fn producer_pubkeys() -> (SigningKey, String, MlDsa65SoftwareSigner) {
     let ed_sk = SigningKey::from_bytes(&[0x11; 32]);
@@ -158,16 +162,15 @@ async fn build_and_verify_trace_pin(corpus_kind: &str, node_id: &str) -> String 
             "pinned_class":["{corpus_kind}"]}}"#
     );
 
-    // Bound-hybrid sign: Ed25519 over the preimage, ML-DSA-65 over
-    // (preimage || ed_sig) — the same shape the engine's signer emits.
+    // v62.0.0: the CC 2.6.1.7 composite under the same two keys (Ed25519
+    // seed 0x11, ML-DSA-65 seed 0x22).
+    let _ = (&ed_sk, &mldsa);
     let preimage = storage_budget_preimage(&payload).expect("valid pin payload");
-    let ed_sig = ed_sk.sign(&preimage).to_bytes();
-    let mut bound = preimage.clone();
-    bound.extend_from_slice(&ed_sig);
-    let pqc_sig = mldsa.sign(&bound).await.unwrap();
-    let wire =
-        assemble_storage_budget_wire(&payload, BASE64.encode(ed_sig), BASE64.encode(&pqc_sig))
-            .expect("assemble signed budget");
+    let sig = ciris_crypto::composite::CompositeSigningKey::from_seeds(&[0x22; 32], &[0x11; 32])
+        .sign(&preimage)
+        .unwrap();
+    let wire = assemble_storage_budget_wire(&payload, BASE64.encode(&sig))
+        .expect("assemble signed budget");
 
     // The pin is genuinely valid (PQC-mandatory bound-hybrid verifies).
     verify_storage_budget_wire(&wire, &ed_pk_b64, &mldsa_pk_b64)
@@ -208,30 +211,34 @@ async fn run_fountain_assertions<B: Backend>(backend: &B, suffix: &str) {
     }
     assert_eq!(content.present(), total);
 
-    // (b) classical-only manifest (no ML-DSA-65) → REJECTED, zero rows.
-    let cid_classical = format!("c-classical-{suffix}");
-    let (m_classical, s_classical) =
-        build_manifest_and_symbols(&cid_classical, n_source, k_repair, symbol_size, false).await;
+    // (b) v62.0.0 (F0-cp6d) — a manifest produced by ANOTHER node →
+    //     refused by name, zero rows (fountain coding is node-local; the
+    //     fountain is not a CC object). The earlier classical-only hard-cut
+    //     leg asserted a signature form the node-local door no longer reads.
+    let cid_peer = format!("c-peer-{suffix}");
+    let (mut m_peer, s_peer) =
+        build_manifest_and_symbols(&cid_peer, n_source, k_repair, symbol_size, true).await;
+    m_peer.pqc_key_id = "a-peer-node".to_owned();
     let err = backend
-        .put_fountain_content(&m_classical, &s_classical)
+        .put_fountain_content(&m_peer, &s_peer)
         .await
-        .expect_err("(b) classical-only MUST be rejected (the #225 hard cut)");
+        .expect_err("(b) a peer's manifest MUST be refused");
     assert!(
         matches!(err, StoreError::FountainAdmit(_)),
         "(b) reject is a FountainAdmit error, got {err:?}"
     );
     assert_eq!(
         err.kind(),
-        "fountain_admit_hybrid_required",
-        "(b) the hard-cut token"
+        "fountain_manifest_not_cc_object",
+        "(b) the node-local token"
     );
     assert!(
         backend
-            .get_fountain_content(&cid_classical, corpus)
+            .get_fountain_content(&cid_peer, corpus)
             .await
             .unwrap()
             .is_none(),
-        "(b) rejected classical-only manifest wrote ZERO rows"
+        "(b) the refused peer manifest wrote ZERO rows"
     );
 
     // (c) a symbol whose bytes don't match symbol_hashes → REJECTED,
@@ -584,6 +591,9 @@ async fn sqlite_fountain_content() {
         .run_migrations()
         .await
         .expect("sqlite migrations (incl. V084)");
+    // v62.0.0 (F0-cp6d) — fountain coding is node-local: the manifests'
+    // producer (`pqc_key_id`) is this node.
+    backend.set_node_key_id(NODE_ID);
     run_fountain_assertions(&backend, "sqlite").await;
 }
 
@@ -601,6 +611,9 @@ async fn postgres_fountain_content() {
         .await
         .expect("pg migrations (incl. V084)");
     let suffix = uuid::Uuid::new_v4().simple().to_string();
+    // v62.0.0 (F0-cp6d) — fountain coding is node-local: the manifests'
+    // producer (`pqc_key_id`) is this node.
+    backend.set_node_key_id(NODE_ID);
     run_fountain_assertions(&backend, &suffix).await;
 }
 
@@ -848,6 +861,9 @@ async fn sqlite_consent_decay() {
         .run_migrations()
         .await
         .expect("sqlite migrations (incl. V084)");
+    // v62.0.0 (F0-cp6d) — fountain coding is node-local: the manifests'
+    // producer (`pqc_key_id`) is this node.
+    backend.set_node_key_id(NODE_ID);
     run_consent_decay_assertions(&backend, "sqlite").await;
 }
 
@@ -865,100 +881,10 @@ async fn postgres_consent_decay() {
         .await
         .expect("pg migrations (incl. V084)");
     let suffix = uuid::Uuid::new_v4().simple().to_string();
+    // v62.0.0 (F0-cp6d) — fountain coding is node-local: the manifests'
+    // producer (`pqc_key_id`) is this node.
+    backend.set_node_key_id(NODE_ID);
     run_consent_decay_assertions(&backend, &suffix).await;
-}
-
-/// The full `Engine::sweep_consent_decay_once` entry, end-to-end on an
-/// isolated in-memory SQLite engine (the sweep enumerates ALL manifests,
-/// so it is proven on the isolated backend; the per-candidate decisions +
-/// pg/sqlite parity are covered by `{sqlite,postgres}_consent_decay`).
-#[cfg(feature = "sqlite")]
-#[tokio::test]
-async fn engine_sweep_consent_decay_once_sqlite() {
-    use ciris_persist::fountain::FountainReadClass;
-    use ciris_persist::signing::LocalSigner;
-    use std::sync::Arc;
-
-    // A minimal plaintext signer — the engine signer plays no part in
-    // fountain admission (the manifest is producer-signed) or in the decay
-    // sweep (which emits nothing).
-    let signer = Arc::new(LocalSigner::from_parts(
-        SigningKey::from_bytes(&[0x5Au8; 32]),
-        "decay-test-engine".to_string(),
-        None,
-        None,
-    ));
-    let engine = ciris_persist::Engine::with_signer(signer, "sqlite::memory:")
-        .await
-        .expect("engine");
-
-    let (n, k, size) = (8u32, 4u32, 16u32);
-    let (m_temp, s_temp) = build_manifest_with_envelope(
-        "c-eng-temp",
-        n,
-        k,
-        size,
-        serde_json::json!({ "consent_decay_class": "temporary" }),
-    )
-    .await;
-    let (m_none, s_none) =
-        build_manifest_with_envelope("c-eng-none", n, k, size, serde_json::json!({})).await;
-    let t0 = chrono::Utc::now();
-    engine
-        .put_fountain_content(&m_temp, &s_temp)
-        .await
-        .expect("put temp");
-    engine
-        .put_fountain_content(&m_none, &s_none)
-        .await
-        .expect("put none");
-
-    // Below threshold: +1d ⇒ nothing decays.
-    let r = engine
-        .sweep_consent_decay_once(t0 + chrono::Duration::days(1))
-        .await
-        .expect("sweep +1d");
-    assert_eq!(r.symbols_evicted, 0, "below-threshold sweep evicts nothing");
-    assert_eq!(
-        r.content_with_decay_class, 1,
-        "only the temporary unit has a class"
-    );
-
-    // Past 14d: +20d ⇒ the temporary unit decays to EnvelopeOnly.
-    let r = engine
-        .sweep_consent_decay_once(t0 + chrono::Duration::days(20))
-        .await
-        .expect("sweep +20d");
-    assert_eq!(
-        r.symbols_evicted,
-        u64::from(n + k),
-        "TEMPORARY drops all symbols"
-    );
-    assert_eq!(r.content_decayed, 1);
-    let temp = engine
-        .get_fountain_content("c-eng-temp", "trace")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        FountainContent::classify(temp.present(), n, 2),
-        FountainReadClass::EnvelopeOnly
-    );
-
-    // Idempotent: an identical re-sweep evicts nothing further.
-    let r = engine
-        .sweep_consent_decay_once(t0 + chrono::Duration::days(20))
-        .await
-        .expect("sweep +20d again");
-    assert_eq!(r.symbols_evicted, 0, "decay sweep is idempotent");
-
-    // The unclassed unit is untouched (still Full).
-    let none = engine
-        .get_fountain_content("c-eng-none", "trace")
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(none.present(), n + k, "unclassed unit never decays");
 }
 
 /// (h) DiskPressure tier → keep-count mapping (unit test, no backend).

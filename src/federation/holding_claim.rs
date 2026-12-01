@@ -33,12 +33,17 @@
 //! # Emission
 //!
 //! [`emit_holding_claim`] announces a claim for a row this node ALREADY
-//! stores, through [`BlobStorage::put_holding_claim`]. The write doors that
-//! store and announce in one transaction (`put_blob_with_scope`,
-//! `adopt_sealed_blob_at`) rebuild the same row through
-//! [`prepare_holding_claim_row`]. Either way the row is
-//! [`holding_claim_row`], signed by [`sign_holding_claim`], admitted through
-//! the custody gate (audience at a bounded scope).
+//! stores: an edition-2 `custody` statement, composite-signed (CC 6.1.3),
+//! through the statement door. v62.0.0 (T2-fix10/fix11; CC 6.1.3) — every
+//! holding claim is that statement: the adopt cascade announces through
+//! [`emit_holding_claim`], and the put doors (`put_blob`,
+//! `put_blob_with_scope`) take the holder's statement and admit it through
+//! the statement door (`blob_admit::put_blob_planned`). The earlier form
+//! (`PutBlobAttestation`, its bound-hybrid signer `sign_holding_claim`, the
+//! announce door `put_holding_claim` and the row rebuild
+//! `prepare_holding_claim_row`) is deleted (ruling 4). The row is
+//! [`holding_claim_row`]'s shape, admitted through the custody gate
+//! (audience at a bounded scope).
 //!
 //! # Legacy `holds_bytes` rows
 //!
@@ -53,12 +58,11 @@
 
 use chrono::{DateTime, Utc};
 
-use super::attestation_query::{AttestationQuery, FOLD_PAGE};
 use super::custody_ack::{
-    custody_ack_envelope, parse_custody_ack, CustodyState, CUSTODY_ACK_DIMENSION, CUSTODY_LIVE_SECS,
+    custody_ack_envelope, parse_custody_ack, CustodyState, CUSTODY_LIVE_SECS,
 };
 use super::types::cohort_scope::{self as cs, CryptoTier};
-use super::{Attestation, BlobError, BlobStorage, Error, FederationDirectory, PutBlobAttestation};
+use super::{Attestation, BlobError, BlobStorage, Error, FederationDirectory};
 
 /// **Where a holding claim is placed** (CC 3.1.3.3 rule 1): the content's
 /// cohort, as the claim's `cohort_scope` and the cohort target its envelope
@@ -174,10 +178,8 @@ pub const CUSTODY_ACK_SCOPE_MISMATCH: &str = "custody_ack_scope_mismatch";
 /// instant + [`CUSTODY_LIVE_SECS`] (CC 3.1.3.3 rule 5). The scrub fields are
 /// blank for whoever fills them.
 ///
-/// A pure function of its inputs, so the door that stores the claim REBUILDS
-/// these bytes and checks the caller signed them
-/// ([`prepare_holding_claim_row`]) — the party that mints the bytes stamps,
-/// the party that receives them checks.
+/// A pure function of its inputs: [`emit_holding_claim`] states the edition-2
+/// claim from it.
 ///
 /// # Errors
 ///
@@ -238,202 +240,6 @@ pub fn holding_claim_row(
     super::envelope::RowMirror::stamp_row(&mut row)
         .map_err(|e| BlobError::Backend(format!("holding claim mirror: {e}")))?;
     Ok(row)
-}
-
-/// **Sign a holding claim** for `sha256` at `scope` as this node: the
-/// [`holding_claim_row`] envelope, the produce-side canonicalizer, the
-/// signer's DERIVED key id as attester and `scrub_key_id` (I23).
-///
-/// HYBRID/PQC ONLY (CIRISPersist#851 §20.5): a claim rides the federation
-/// plane and every peer's ingest gate demands both halves, so a `local` with
-/// no ML-DSA-65 key refuses here rather than producing a claim no peer will
-/// admit.
-///
-/// # Errors
-///
-/// [`BlobError::AttestationEmissionFailed`] when `local` has no PQC half;
-/// [`BlobError::InvalidArgument`] as [`holding_claim_row`].
-pub async fn sign_holding_claim(
-    local: &crate::signing::LocalSigner,
-    sha256: &[u8; 32],
-    attestation_id: uuid::Uuid,
-    now: DateTime<Utc>,
-    size: u64,
-    scope: &ClaimScope,
-) -> Result<PutBlobAttestation, BlobError> {
-    use base64::engine::general_purpose::STANDARD as B64;
-    use base64::Engine as _;
-    use sha2::{Digest, Sha256};
-
-    let holder = local.derived_key_id();
-    let row = holding_claim_row(
-        sha256,
-        &holder,
-        &attestation_id.to_string(),
-        now,
-        size,
-        scope,
-    )?;
-    let canonical = crate::verify::canonical::ceg_produce_canonicalize(&row.attestation_envelope)
-        .map_err(|e| {
-        BlobError::InvalidArgument(format!("canonicalize holding claim envelope: {e}"))
-    })?;
-    let original_content_hash_hex = hex::encode(Sha256::digest(&canonical));
-    let sig = local.sign_hybrid(&canonical).await.map_err(|e| {
-        BlobError::AttestationEmissionFailed(match e {
-            crate::signing::LocalSignerError::PqcNotConfigured => format!(
-                "hybrid-only: {holder} has no ML-DSA-65 key, so it cannot sign a holding claim; \
-                 a classical-only producer does not announce (CIRISPersist#851 §20.5 / CC \
-                 5.3.2.4.3.1)"
-            ),
-            other => format!("sign_hybrid: {other}"),
-        })
-    })?;
-    Ok(PutBlobAttestation {
-        attesting_key_id: holder.clone(),
-        attestation_id: attestation_id.to_string(),
-        size,
-        original_content_hash_hex,
-        scrub_signature_classical: B64.encode(&sig.classical.signature),
-        scrub_signature_pqc: Some(B64.encode(&sig.pqc.signature)),
-        scrub_key_id: holder,
-        scrub_timestamp: row.asserted_at,
-        asserted_at: row.asserted_at,
-    })
-}
-
-/// A holding-claim row a backend inserts verbatim: the admitted row plus the
-/// two serialized columns both dialects store beside it.
-#[derive(Debug, Clone)]
-pub struct PreparedHoldingClaim {
-    /// The admitted row, every column populated.
-    pub row: Attestation,
-    /// `attestation_envelope` as stored (JSON text).
-    pub envelope_text: String,
-    /// `original_content_hash` decoded from the caller's hex.
-    pub original_content_hash: Vec<u8>,
-}
-
-/// **Rebuild and ADMIT the holding claim** for `sha256` at `scope` from the
-/// caller's signed components: rebuild the row ([`holding_claim_row`]),
-/// copy the caller's scrub in, run the door's own gates (the future-skew
-/// bound, and the caller's hash covering the bytes persist rebuilt —
-/// [`super::blobs::check_put_blob_admission`]), parse it back as a custody
-/// report, and stamp the row hash. Refuses before anything is written.
-///
-/// The audience half of the custody gate needs the directory and is asked
-/// by the async caller ([`check_holding_claim_audience`]).
-///
-/// # Errors
-///
-/// As [`holding_claim_row`] and `check_put_blob_admission`.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) fn prepare_holding_claim_row(
-    sha256: &[u8; 32],
-    claim: &PutBlobAttestation,
-    scope: &ClaimScope,
-) -> Result<PreparedHoldingClaim, BlobError> {
-    let original_content_hash = hex::decode(&claim.original_content_hash_hex).map_err(|e| {
-        BlobError::InvalidArgument(format!("original_content_hash hex decode: {e}"))
-    })?;
-    let mut row = holding_claim_row(
-        sha256,
-        &claim.attesting_key_id,
-        &claim.attestation_id,
-        claim.asserted_at,
-        claim.size,
-        scope,
-    )?;
-    row.original_content_hash = claim.original_content_hash_hex.clone();
-    row.scrub_signature_classical = claim.scrub_signature_classical.clone();
-    row.scrub_signature_pqc = claim.scrub_signature_pqc.clone();
-    row.scrub_key_id = claim.scrub_key_id.clone();
-    row.scrub_timestamp = claim.scrub_timestamp;
-    super::blobs::check_put_blob_admission(&row, &claim.original_content_hash_hex, Utc::now())?;
-    parse_custody_ack(&row)
-        .map_err(|e| BlobError::InvalidArgument(e.to_string()))?
-        .ok_or_else(|| {
-            BlobError::Backend("holding claim row did not parse as a custody report".into())
-        })?;
-    row.persist_row_hash = super::types::compute_persist_row_hash(&row)
-        .map_err(|e| BlobError::Backend(format!("persist_row_hash: {e}")))?;
-    let envelope_text = serde_json::to_string(&row.attestation_envelope)
-        .map_err(|e| BlobError::Backend(format!("envelope serialize: {e}")))?;
-    Ok(PreparedHoldingClaim {
-        row,
-        envelope_text,
-        original_content_hash,
-    })
-}
-
-/// **The pre-transaction half of `BlobStorage::put_holding_claim`**, shared by
-/// both backends: the scope must be the stored content's
-/// (`custody_ack_scope_mismatch`), the claim's size the stored length (AV-89),
-/// the row rebuilt and admitted ([`prepare_holding_claim_row`]) and the holder
-/// in the cohort ([`check_holding_claim_audience`]). Returns the prepared row
-/// for the backend's transaction, which re-checks the row is still held.
-///
-/// # Errors
-///
-/// [`BlobError::NotHeld`] when nothing is held; the refusals above.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) async fn prepare_announcement<B>(
-    backend: &B,
-    sha256: &[u8; 32],
-    claim: &PutBlobAttestation,
-    scope: &ClaimScope,
-) -> Result<PreparedHoldingClaim, BlobError>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    let not_held = || BlobError::NotHeld {
-        sha256_hex: hex::encode(sha256),
-    };
-    let want = content_claim_scope(backend, sha256)
-        .await?
-        .ok_or_else(not_held)?;
-    if &want != scope {
-        return Err(BlobError::InvalidArgument(format!(
-            "{CUSTODY_ACK_SCOPE_MISMATCH}: a holding claim about {} at {} {:?}, but the stored \
-             content is at {} {:?} (CC 3.1.3.3 rule 1)",
-            hex::encode(sha256),
-            scope.cohort_scope,
-            scope.target,
-            want.cohort_scope,
-            want.target
-        )));
-    }
-    let size = backend
-        .blob_head(sha256)
-        .await?
-        .ok_or_else(not_held)?
-        .size_bytes;
-    if claim.size != size {
-        return Err(BlobError::InvalidArgument(format!(
-            "holding claim declares size {} but the stored bytes are {size} (CC 5.3.2.5 / AV-89: \
-             a holder announces exactly what it holds)",
-            claim.size
-        )));
-    }
-    let prepared = prepare_holding_claim_row(sha256, claim, scope)?;
-    check_holding_claim_audience(backend, &prepared.row).await?;
-    Ok(prepared)
-}
-
-/// **The audience half of the custody gate** for a holding claim a blob door
-/// is about to write (CC 3.1.3.3 rule 2): the holder must be in the claim's
-/// cohort. Trivially true at `federation`.
-///
-/// # Errors
-///
-/// `custody_ack_outside_cohort` (as the attestation door refuses it).
-pub async fn check_holding_claim_audience(
-    dir: &dyn FederationDirectory,
-    row: &Attestation,
-) -> Result<(), BlobError> {
-    super::custody_ack::check_custody_ack_admission(dir, row)
-        .await
-        .map_err(|e| BlobError::InvalidArgument(e.to_string()))
 }
 
 /// **The claim scope of the content this node stores for `sha256`**, or
@@ -497,11 +303,38 @@ where
     else {
         return Ok(());
     };
+    // v62.0.0 (wave GC2; CC 2.7.3) — the scope compared against is THIS
+    // node's holding of the blob (another plane's state), so it is a fold
+    // read: the claim re-folds when the blob lands here or leaves
+    // ([`blob_dep`]), and a claim at the wrong scope is HELD, not refused.
+    super::edition2::fold::reads(blob_dep(&sha));
     // A held sealed row that records no group (pre-V177) has no derivable
     // target: the content's scope cannot be judged here, as for a blob not
     // held.
     let want = match backend.held_claim_scope(&sha).await {
         Ok(Some(w)) => w,
+        // v62.0.0 (T2-fix7; E8-fix2's residual, BLOB_ENCRYPTION_AT_REST
+        // §11.5 / I28) — THIS node's own `here` claim about bytes it does not
+        // hold (an eviction committed between the announce and the claim, or
+        // the bytes are gone) WAITS, `blob_not_held`, reading the blob
+        // (above): it concludes when the bytes land, and a claim that
+        // concluded before an eviction is re-folded by the eviction's touch
+        // (`refold_on_blob`) and taken out. Another holder's claim about
+        // bytes this node does not hold is not judged here.
+        Ok(None)
+            if ack.state == CustodyState::Here
+                && backend.own_holder_key_id().as_deref()
+                    == Some(row.attesting_key_id.as_str()) =>
+        {
+            return Err(super::edition2::fold::hold(
+                super::edition2::fold::reason::BLOB_NOT_HELD,
+                Error::InvalidArgument(format!(
+                    "blob_not_held: this node's own holding claim says `here` about {}, which it \
+                     does not hold (BLOB_ENCRYPTION_AT_REST §11.5: a claim names bytes held)",
+                    ack.blob_sha256_hex
+                )),
+            ));
+        }
         Ok(None) => return Ok(()),
         Err(Error::InvalidArgument(m)) if m.contains(HOLDING_CLAIM_SCOPE_UNRESOLVED) => {
             return Ok(())
@@ -515,13 +348,25 @@ where
     if agrees {
         Ok(())
     } else {
-        Err(Error::InvalidArgument(format!(
-            "{CUSTODY_ACK_SCOPE_MISMATCH}: a holding claim about {} is placed at {} {:?}, but the \
-             content is at {} {:?} — a claim is placed at its content's scope, never one its \
-             emitter chooses (CC 3.1.3.3 rule 1)",
-            ack.blob_sha256_hex, got.cohort_scope, got.target, want.cohort_scope, want.target
-        )))
+        Err(super::edition2::fold::hold(
+            super::edition2::fold::reason::CUSTODY_ACK_SCOPE_MISMATCH,
+            Error::InvalidArgument(format!(
+                "{CUSTODY_ACK_SCOPE_MISMATCH}: a holding claim about {} is placed at {} {:?}, but \
+                 the content is at {} {:?} — a claim is placed at its content's scope, never one \
+                 its emitter chooses (CC 3.1.3.3 rule 1)",
+                ack.blob_sha256_hex, got.cohort_scope, got.target, want.cohort_scope, want.target
+            )),
+        ))
     }
+}
+
+/// v62.0.0 (wave GC2) — the fold read of "this node's holding of the blob
+/// `sha256`": `key:blob:<hex>`. The bytes plane touches it when a blob lands
+/// or leaves (`edition2::fold::refold_touched`), so a holding claim judged
+/// against the blob's scope re-folds then.
+#[must_use]
+pub fn blob_dep(sha256: &[u8; 32]) -> super::edition2::fold::Dep {
+    super::edition2::fold::Dep::key(&format!("blob:{}", hex::encode(sha256)))
 }
 
 /// What [`emit_holding_claim`] did.
@@ -533,12 +378,27 @@ pub enum HoldingClaimOutcome {
         attestation_id: String,
         /// Where it was placed.
         scope: ClaimScope,
+        /// v62.0.0 (VD-step2) — what became of the claim: `Seated` = it
+        /// LANDED; `Waiting` = kept and held (its reason), concluding
+        /// nothing, so its bytes are kept-but-not-served
+        /// (`fold::bytes_servable`).
+        outcome: super::edition2::second_signer_voice::VoiceOutcome,
     },
     /// This node is not in the content's cohort, so it cannot claim (CC
     /// 3.1.3.3 rule 2: the holder of a bounded-cohort claim is in the
     /// cohort). Decided structurally, before signing; nothing was written.
     /// Never at `federation`, where everyone is audience.
     NotInCohort {
+        /// The scope the claim would have been placed at.
+        scope: ClaimScope,
+    },
+    /// v62.0.0 (HEAD-4.rev2; Constitution, head cases (3): "an unowned node
+    /// signs only possession rows ... does NOT sign ... holding claims until
+    /// owned") — this node's key is a `node` key with no counted owner
+    /// binding, so it signs no claim: a claim is a node's act for its owner,
+    /// and it would name no head (`act_names_no_head`). Decided before
+    /// signing; nothing was written. A person's own key is never skipped.
+    Unowned {
         /// The scope the claim would have been placed at.
         scope: ClaimScope,
     },
@@ -552,77 +412,53 @@ impl HoldingClaimOutcome {
     }
 }
 
-/// **Emit this node's holding claim for a blob it already stores** (CC
-/// 3.1.3.3): the one shared emission every door after the bytes reaches.
-///
-/// The scope is the stored content's ([`content_claim_scope`]); the size is
-/// the stored length. At a bounded scope the claim is emitted only when this
-/// node is in the cohort ([`HoldingClaimOutcome::NotInCohort`] otherwise — an
-/// unclaimed node, or a server-class occurrence holding its owner's `self`
-/// content, reports nothing). Signed by `local` (hybrid only) and stored
-/// through [`BlobStorage::put_holding_claim`], which checks the row is still
-/// held and runs the custody gate.
-///
-/// A chunk DAG is claimed by its manifest; the write doors that call this
-/// hold every chunk by construction. A node asking for a DAG it adopted uses
-/// `put_custody_ack`, which checks completeness first.
-///
-/// v55.0.0 (Codex r3 on #1065) — **never about withheld bytes.** Bytes a
-/// tombstone withholds (a counter-notice takedown keeps them on disk through
-/// its window; `steward_purge::purge_withheld` names the notice) are refused
-/// [`BlobError::Purged`] before anything is signed, so no caller — a write
-/// door, the re-ack, the upgrade conversion — re-advertises them.
-///
-/// # Errors
-///
-/// [`BlobError::NotHeld`] when no row is held; [`BlobError::Purged`] when a
-/// tombstone withholds the bytes; signing and admission errors.
-pub async fn emit_holding_claim<B>(
-    backend: &B,
-    local: &crate::signing::LocalSigner,
-    sha256: &[u8; 32],
-    now: DateTime<Utc>,
-) -> Result<HoldingClaimOutcome, BlobError>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    let not_held = || BlobError::NotHeld {
-        sha256_hex: hex::encode(sha256),
-    };
-    if let Some(notice_id) = withheld_by(backend, sha256).await? {
-        return Err(BlobError::Purged {
-            sha256_hex: hex::encode(sha256),
-            notice_id,
-        });
-    }
-    let scope = content_claim_scope(backend, sha256)
-        .await?
-        .ok_or_else(not_held)?;
-    let size = backend
-        .blob_head(sha256)
-        .await?
-        .ok_or_else(not_held)?
-        .size_bytes;
-    let holder = local.derived_key_id();
-    if !scope.is_directory()
-        && !super::custody_ack::holder_in_cohort(
-            backend,
-            &holder,
-            scope.cohort_scope(),
-            scope.target(),
-        )
-        .await
-        .map_err(|e| BlobError::Backend(format!("holding claim audience: {e}")))?
-    {
-        return Ok(HoldingClaimOutcome::NotInCohort { scope });
-    }
-    let attestation_id = uuid::Uuid::new_v4();
-    let claim = sign_holding_claim(local, sha256, attestation_id, now, size, &scope).await?;
-    backend.put_holding_claim(sha256, claim, &scope).await?;
-    Ok(HoldingClaimOutcome::Emitted {
-        attestation_id: attestation_id.to_string(),
-        scope,
-    })
+/// v62.0.0 (HEAD-7) — the claim pass's window: blobs read per statement.
+const CLAIM_WINDOW: u32 = 256;
+
+/// v62.0.0 (HEAD-7) — one node's walk of its claim backlog, kept in this
+/// process across sweep passes.
+#[derive(Clone, Copy, Debug, Default)]
+struct ClaimWalk {
+    /// The last blob sha read; the next window starts after it.
+    cursor: Option<[u8; 32]>,
+    /// A claim in this walk failed: the walk restarts instead of finishing.
+    failed: bool,
+    /// The walk reached the end with nothing failed: no further query.
+    done: bool,
+}
+
+/// The walks, by the node's identity-ref. Per process: a restart walks once
+/// more (a durable watermark would need a table V300 does not have).
+fn claim_backlog() -> &'static std::sync::Mutex<std::collections::HashMap<String, ClaimWalk>> {
+    static WALKS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<String, ClaimWalk>>,
+    > = std::sync::OnceLock::new();
+    WALKS.get_or_init(Default::default)
+}
+
+/// The walk to run for `me` this pass, or `None` when its backlog is done.
+fn claim_backlog_open(me: &str) -> Option<ClaimWalk> {
+    let walk = claim_backlog()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(me)
+        .copied()
+        .unwrap_or_default();
+    (!walk.done).then_some(walk)
+}
+
+fn claim_backlog_keep(me: &str, walk: ClaimWalk) {
+    claim_backlog()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(me.to_owned(), walk);
+}
+
+fn claim_backlog_forget(me: &str) {
+    claim_backlog()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(me);
 }
 
 // ── the re-ack (CC 3.1.3.3 rule 5) ───────────────────────────────────
@@ -692,175 +528,12 @@ pub struct ReackReport {
     /// reconsideration has since reversed: still held, so claimed `here`
     /// again (the holder's re-ack).
     pub restored: u64,
-}
-
-/// **Re-acknowledge this node's own holdings** (CC 3.1.3.3 rule 5: "freshness
-/// is the row's"): every blob whose latest claim by this node is `here`, whose
-/// bytes this node still holds, and whose claim is at least
-/// [`HOLDING_CLAIM_REACK_AFTER_SECS`] old gets a fresh claim through
-/// [`emit_holding_claim`] — the same door, the same content-derived scope.
-/// Without it every claim lapses 72 h after it was signed and the holder
-/// directory goes dark.
-///
-/// After an upgrade it also claims, once, each blob this node still holds and
-/// had announced under the retired rc6 carrier with its OWN row, and has made
-/// no custody report about ([`ReackReport::converted`]); a peer's retired row
-/// stays inert (CC 2.4).
-///
-/// v56.0.0 (CIRISPersist#1071): at most [`HOLDING_CLAIM_REACK_MAX_PER_PASS`]
-/// emissions a pass, the oldest claims first; what is left over is
-/// [`ReackReport::deferred`] and the next pass takes it.
-///
-/// Idempotent: a renewed claim is fresh, so a second pass at the same `now`
-/// renews nothing. It never claims a blob this node did not already claim
-/// (a `LocalOnly` copy stays unannounced) and never renews a claim about bytes
-/// that are gone. A failure on one blob is counted and the pass goes on.
-///
-/// # Errors
-///
-/// Directory errors on the scan.
-pub async fn reack_own_claims<B>(
-    backend: &B,
-    local: &crate::signing::LocalSigner,
-    now: DateTime<Utc>,
-) -> Result<ReackReport, BlobError>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    let me = local.derived_key_id();
-    let mut report = ReackReport::default();
-    // v56.0.0 (#1071) — every emission this pass may make.
-    let mut budget = HOLDING_CLAIM_REACK_MAX_PER_PASS;
-    let shas = held_by(backend, &me, now, false)
-        .await
-        .map_err(|e| BlobError::Backend(format!("reack: {e}")))?;
-    // First the due set: each held blob whose latest `here` is a day old (or
-    // absent), with that instant. Bounded by the blobs this node claims, not
-    // by its history.
-    let mut due: Vec<(DateTime<Utc>, [u8; 32])> = Vec::new();
-    for sha in shas {
-        // One row at a time, each read its own short acquisition; yield
-        // between rows so a long walk never starves the writers.
-        tokio::task::yield_now().await;
-        report.scanned += 1;
-        // Codex r2 on #1065 — a maintenance scan reads the row HEAD, never
-        // `has_blob`, which counts as an access (access_count,
-        // last_accessed_at): an hourly re-ack must not keep cold bytes hot.
-        if backend.blob_head(&sha).await?.is_none() {
-            report.not_held += 1;
-            continue;
-        }
-        let latest = super::custody_ack::custody_acks_of(backend, &me, &hex::encode(sha))
-            .await
-            .map_err(|e| BlobError::Backend(format!("reack: {e}")))?
-            .into_iter()
-            .filter(|a| a.state == CustodyState::Here)
-            .map(|a| a.instant)
-            .max();
-        if latest.is_some_and(|t| (now - t).num_seconds() < HOLDING_CLAIM_REACK_AFTER_SECS) {
-            report.fresh += 1;
-            continue;
-        }
-        due.push((latest.unwrap_or(DateTime::<Utc>::MIN_UTC), sha));
-    }
-    // v60.1.0 (CIRISPersist#1113, CC 4.5.3) — the reversal's re-ack: held
-    // bytes whose takedown is reversed and whose own claims are all retired
-    // join the due set first (they carry no live claim at all), under the
-    // same cap, and count as `restored` rather than `renewed`.
-    let restoring = reversed_takedown_holdings(backend, &me).await?;
-    due.extend(restoring.iter().map(|sha| (DateTime::<Utc>::MIN_UTC, *sha)));
-    // Oldest first: the nearest expiry is renewed before a later one, so the
-    // cap defers only claims with the most time left (#1071).
-    due.sort_unstable();
-    for (_, sha) in due {
-        if budget == 0 {
-            report.deferred += 1;
-            continue;
-        }
-        budget -= 1;
-        match emit_holding_claim(backend, local, &sha, now).await {
-            Ok(HoldingClaimOutcome::Emitted { .. }) if restoring.contains(&sha) => {
-                report.restored += 1;
-            }
-            Ok(HoldingClaimOutcome::Emitted { .. }) => report.renewed += 1,
-            Ok(HoldingClaimOutcome::NotInCohort { .. }) => report.not_in_cohort += 1,
-            Err(BlobError::Purged { .. }) => report.withheld += 1,
-            Err(e) => {
-                report.failed += 1;
-                tracing::warn!(
-                    error = %e,
-                    sha256_prefix = &hex::encode(sha)[..16],
-                    "holding-claim re-ack failed; the next pass retries"
-                );
-            }
-        }
-    }
-    // The upgrade conversion: a blob this node still holds and announced
-    // under the retired rc6 carrier (its OWN row; a peer's is inert, CC 2.4)
-    // and has made no custody report about — not even `none` — is claimed
-    // now, at the content's scope. Once: the claim it emits is a custody
-    // report, so a later pass finds it above and only renews it.
-    //
-    // v56.0.0 (#1071) — the retired rows are SOUGHT (the `holds_bytes:` type
-    // prefix on the attester+type index), not filtered out of every row this
-    // node ever authored, and walked a page at a time: no full-history Vec.
-    // The conversion shares the pass's budget, after the renewals (a
-    // conversion is a new claim; a renewal is one about to lapse).
-    let mut seen: std::collections::HashSet<[u8; 32]> = std::collections::HashSet::new();
-    let mut pages = AttestationQuery::by(&me, FOLD_PAGE)
-        .type_prefix(super::namespace::registry::RETIRED_HOLDING_CLAIM_STEM)
-        .pages();
-    while let Some(page) = pages
-        .next(backend)
-        .await
-        .map_err(|e| BlobError::Backend(format!("reack: {e}")))?
-    {
-        for r in page {
-            let Some(sha) = r
-                .attestation_envelope
-                .get("evidence_refs")
-                .and_then(|v| v.get(0))
-                .and_then(serde_json::Value::as_str)
-                .and_then(|h| hex::decode(h).ok())
-                .and_then(|b| <[u8; 32]>::try_from(b).ok())
-            else {
-                continue;
-            };
-            if !seen.insert(sha) {
-                continue;
-            }
-            tokio::task::yield_now().await;
-            if backend.blob_head(&sha).await?.is_none()
-                || !super::custody_ack::custody_acks_of(backend, &me, &hex::encode(sha))
-                    .await
-                    .map_err(|e| BlobError::Backend(format!("reack: {e}")))?
-                    .is_empty()
-            {
-                continue;
-            }
-            if budget == 0 {
-                report.deferred += 1;
-                continue;
-            }
-            budget -= 1;
-            match emit_holding_claim(backend, local, &sha, now).await {
-                Ok(HoldingClaimOutcome::Emitted { .. }) => report.converted += 1,
-                Ok(HoldingClaimOutcome::NotInCohort { .. }) => report.not_in_cohort += 1,
-                // Codex r3 on #1065 — a counter-notice takedown keeps the bytes
-                // through its window; the conversion never re-advertises them.
-                Err(BlobError::Purged { .. }) => report.withheld += 1,
-                Err(e) => {
-                    report.failed += 1;
-                    tracing::warn!(
-                        error = %e,
-                        sha256_prefix = &hex::encode(sha)[..16],
-                        "retired-claim conversion failed; the next pass retries"
-                    );
-                }
-            }
-        }
-    }
-    Ok(report)
+    /// v62.0.0 (HEAD-4.rev2) — claims skipped because this node is unowned
+    /// ([`HoldingClaimOutcome::Unowned`]).
+    pub unowned: u64,
+    /// v62.0.0 (HEAD-6) — first claims of held blobs this node had made no
+    /// report about (the claim pass: blobs stored while it was unowned).
+    pub claimed: u64,
 }
 
 // ── the holder directory ─────────────────────────────────────────────
@@ -882,433 +555,4 @@ pub struct HolderClaimState {
     pub live: bool,
 }
 
-/// **Every holder's latest claim about `sha256`**, re-derived from the rows:
-/// for each attester of a `custody:ack:v1` row citing the blob, its latest
-/// non-retired report (by signed instant, ties by row hash), folded exactly
-/// as the custody view folds a device ([`super::custody_ack::custody_acks_of`]).
-/// Sorted by holder.
-///
-/// # Errors
-///
-/// Directory errors.
-pub async fn holder_claims<D>(
-    dir: &D,
-    sha256: &[u8; 32],
-    now: DateTime<Utc>,
-) -> Result<Vec<HolderClaimState>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let hex_sha = hex::encode(sha256);
-    let mut holders: Vec<String> = dir
-        .list_attestations_citing_by_dimension(CUSTODY_ACK_DIMENSION, &hex_sha)
-        .await?
-        .into_iter()
-        .map(|r| r.attesting_key_id)
-        .collect();
-    holders.sort();
-    holders.dedup();
-    let mut out = Vec::with_capacity(holders.len());
-    for h in holders {
-        let acks = super::custody_ack::custody_acks_of(dir, &h, &hex_sha).await?;
-        let Some(latest) = acks
-            .iter()
-            .max_by(|a, b| (a.instant, &a.row_hash).cmp(&(b.instant, &b.row_hash)))
-        else {
-            continue;
-        };
-        out.push(HolderClaimState {
-            holder_key_id: h,
-            state: latest.state,
-            size: latest.size,
-            instant: latest.instant,
-            attestation_id: latest.attestation_id.clone(),
-            live: super::custody_ack::is_live(latest.instant, now),
-        });
-    }
-    Ok(out)
-}
-
-/// **The holder directory read** (CC 5.3.2.1): every holder whose latest
-/// claim about `sha256` is a LIVE `here`. Sorted.
-///
-/// # Errors
-///
-/// Directory errors.
-pub async fn live_holders<D>(
-    dir: &D,
-    sha256: &[u8; 32],
-    now: DateTime<Utc>,
-) -> Result<Vec<String>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    Ok(holder_claims(dir, sha256, now)
-        .await?
-        .into_iter()
-        .filter(|c| c.live && c.state == CustodyState::Here)
-        .map(|c| c.holder_key_id)
-        .collect())
-}
-
-/// **Every blob `holder` claims `here`** (the inverse read): the blobs its
-/// `custody:ack:v1` rows cite whose latest non-retired report by `holder` is
-/// `here`, live at `now` when `live_only`. Sorted, deduplicated.
-///
-/// # Errors
-///
-/// Directory errors.
-pub async fn held_by<D>(
-    dir: &D,
-    holder_key_id: &str,
-    now: DateTime<Utc>,
-    live_only: bool,
-) -> Result<Vec<[u8; 32]>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    // v56.0.0 (#1071) — deduped as the pages arrive: the holder's reports
-    // include every daily renewal, so a Vec of every row's sha grew with
-    // the claim history; the set holds one entry per blob.
-    let mut shas: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut pages = AttestationQuery::by(holder_key_id, FOLD_PAGE)
-        .dimension_prefix(CUSTODY_ACK_DIMENSION)
-        .pages();
-    while let Some(page) = pages.next(dir).await? {
-        shas.extend(
-            page.iter()
-                .filter_map(|r| parse_custody_ack(r).ok().flatten())
-                .map(|a| a.blob_sha256_hex),
-        );
-    }
-    let mut out = Vec::with_capacity(shas.len());
-    for hex_sha in shas {
-        let acks = super::custody_ack::custody_acks_of(dir, holder_key_id, &hex_sha).await?;
-        let Some(latest) = acks
-            .iter()
-            .max_by(|a, b| (a.instant, &a.row_hash).cmp(&(b.instant, &b.row_hash)))
-        else {
-            continue;
-        };
-        if latest.state != CustodyState::Here
-            || (live_only && !super::custody_ack::is_live(latest.instant, now))
-        {
-            continue;
-        }
-        if let Ok(sha) = <[u8; 32]>::try_from(hex::decode(&hex_sha).unwrap_or_default()) {
-            out.push(sha);
-        }
-    }
-    Ok(out)
-}
-
-/// The `attestation_id`s of `holder`'s own non-retired `here` claims about
-/// `sha256` — what an eviction retracts with the holder's own `withdraws`
-/// (rule 4: the signer retracts; nobody else).
-///
-/// # Errors
-///
-/// Directory errors.
-pub async fn own_here_claims<D>(
-    dir: &D,
-    holder_key_id: &str,
-    sha256: &[u8; 32],
-) -> Result<Vec<String>, Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    Ok(
-        super::custody_ack::custody_acks_of(dir, holder_key_id, &hex::encode(sha256))
-            .await?
-            .into_iter()
-            .filter(|a| a.state == CustodyState::Here)
-            .map(|a| a.attestation_id)
-            .collect(),
-    )
-}
-
 // ── the BlobStorage holder doors, once ───────────────────────────────
-
-/// **`BlobStorage::list_holders`, one implementation for every backend**:
-/// [`live_holders`] — every holder whose latest claim about `sha256` is a live
-/// `here`. When this node holds the bytes itself, freshness is not asked
-/// (v3.6.4, CIRISPersist#130: the 72 h window is a backstop for peers that go
-/// silent; for bytes held here the row's age says nothing), and a holder's own
-/// retraction or later `none` is still honoured.
-///
-/// # Errors
-///
-/// Backend errors.
-pub async fn list_holders_of<B>(backend: &B, sha256: &[u8; 32]) -> Result<Vec<String>, BlobError>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    // v55.0.0 (CIRISEdge v55) — withheld bytes have no holder to fetch from
-    // or fan out to: the takedown's content is never a pull or repair target.
-    if is_withheld(backend, sha256).await? {
-        return Ok(Vec::new());
-    }
-    // A directory read, not an access to the bytes (Codex r2 on #1065).
-    let held_here = backend.blob_head(sha256).await?.is_some();
-    let claims = holder_claims(backend, sha256, Utc::now())
-        .await
-        .map_err(|e| BlobError::Backend(format!("list_holders: {e}")))?;
-    Ok(claims
-        .into_iter()
-        .filter(|c| c.state == CustodyState::Here && (held_here || c.live))
-        .map(|c| c.holder_key_id)
-        .collect())
-}
-
-/// **`BlobStorage::list_local_holders`, once**: empty when this node does not
-/// hold the bytes; otherwise every holder whose latest claim is `here`,
-/// whatever its age (the local-truth read, CIRISPersist#130).
-///
-/// # Errors
-///
-/// Backend errors.
-pub async fn list_local_holders_of<B>(
-    backend: &B,
-    sha256: &[u8; 32],
-) -> Result<Vec<String>, BlobError>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    if backend.blob_head(sha256).await?.is_none() || is_withheld(backend, sha256).await? {
-        return Ok(Vec::new());
-    }
-    Ok(holder_claims(backend, sha256, Utc::now())
-        .await
-        .map_err(|e| BlobError::Backend(format!("list_local_holders: {e}")))?
-        .into_iter()
-        .filter(|c| c.state == CustodyState::Here)
-        .map(|c| c.holder_key_id)
-        .collect())
-}
-
-/// **`BlobStorage::list_held_by`, once**: [`held_by`] at the 72 h freshness.
-///
-/// # Errors
-///
-/// Backend errors.
-pub async fn list_held_by_of<B>(
-    backend: &B,
-    holder_key_id: &str,
-) -> Result<Vec<[u8; 32]>, BlobError>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    let mut out = Vec::new();
-    for sha in held_by(backend, holder_key_id, Utc::now(), true)
-        .await
-        .map_err(|e| BlobError::Backend(format!("list_held_by: {e}")))?
-    {
-        // v55.0.0 (CIRISEdge v55) — a withheld blob is no adopt suggestion.
-        if !is_withheld(backend, &sha).await? {
-            out.push(sha);
-        }
-    }
-    Ok(out)
-}
-
-/// v55.0.0 (CIRISEdge v55) — **is `sha256` withheld by a tombstone here?**
-/// The ONE question every read that feeds replication or repair asks
-/// ([`steward_purge::purge_withheld`](super::steward_purge::purge_withheld)):
-/// the holder directory, the durability deficit, the custody view.
-///
-/// # Errors
-///
-/// Directory reads.
-pub async fn is_withheld<D>(dir: &D, sha256: &[u8; 32]) -> Result<bool, BlobError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    Ok(withheld_by(dir, sha256).await?.is_some())
-}
-
-/// [`is_withheld`], naming the notice that withholds the bytes.
-///
-/// # Errors
-///
-/// Directory reads.
-pub async fn withheld_by<D>(dir: &D, sha256: &[u8; 32]) -> Result<Option<String>, BlobError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    super::steward_purge::purge_withheld(dir, sha256)
-        .await
-        .map_err(|e| BlobError::Backend(format!("tombstone: {e}")))
-}
-
-/// v60.1.0 (CIRISPersist#1113, CC 4.5.3) — **the reversal's re-ack
-/// candidates**: the blobs this node still holds, whose every claim of its
-/// own is retired, that a takedown tombstoned and that no tombstone withholds
-/// any more (every takedown naming them is reversed).
-/// [`reack_own_claims`] claims them `here` again ([`ReackReport::restored`]).
-/// Keyed on the tombstone, so a claim retracted for any other reason (an
-/// eviction that aborted after its retraction) is never re-advertised here.
-async fn reversed_takedown_holdings<B>(
-    backend: &B,
-    me: &str,
-) -> Result<std::collections::BTreeSet<[u8; 32]>, BlobError>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    let mut out = std::collections::BTreeSet::new();
-    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let mut pages = AttestationQuery::by(me, FOLD_PAGE)
-        .dimension_prefix(CUSTODY_ACK_DIMENSION)
-        .pages();
-    while let Some(page) = pages
-        .next(backend)
-        .await
-        .map_err(|e| BlobError::Backend(format!("reack: {e}")))?
-    {
-        for r in page {
-            let Some(hex_sha) = parse_custody_ack(&r)
-                .ok()
-                .flatten()
-                .map(|a| a.blob_sha256_hex)
-            else {
-                continue;
-            };
-            if !seen.insert(hex_sha.clone()) {
-                continue;
-            }
-            let Ok(sha) = <[u8; 32]>::try_from(hex::decode(&hex_sha).unwrap_or_default()) else {
-                continue;
-            };
-            tokio::task::yield_now().await;
-            // Cheapest first: most blobs carry no tombstone at all (and a
-            // backend without the purge plane tombstones nothing).
-            let tombstoned = match backend
-                .purge_tombstone_notices(super::steward_purge::PurgePlane::Blob.as_str(), &hex_sha)
-                .await
-            {
-                Ok(n) => !n.is_empty(),
-                Err(Error::Unsupported { .. }) => false,
-                Err(e) => return Err(BlobError::Backend(format!("reack: {e}"))),
-            };
-            if tombstoned
-                && backend.blob_head(&sha).await?.is_some()
-                && super::custody_ack::custody_acks_of(backend, me, &hex_sha)
-                    .await
-                    .map_err(|e| BlobError::Backend(format!("reack: {e}")))?
-                    .is_empty()
-                && withheld_by(backend, &sha).await?.is_none()
-            {
-                out.insert(sha);
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// **`BlobStorage::evict_actor`, once.** Every blob `actor` claims `here`
-/// (whatever the claim's age) is deleted from this node, and `signer`'s OWN
-/// `here` claims about each are retracted with its own `withdraws` (CC
-/// 3.1.3.3 rule 4: the signer retracts; nobody retracts another device's
-/// claim — so when `actor` is a peer, its claims stand and only this node's
-/// copies and claims go). Fail-honest as before: the bytes go even when a
-/// retraction fails, and the report counts both.
-///
-/// # Errors
-///
-/// Backend errors on the read or the delete.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub async fn evict_actor_of<B>(
-    backend: &B,
-    actor: &str,
-    signer: &crate::signing::LocalSigner,
-    now: DateTime<Utc>,
-) -> Result<super::EvictActorReport, BlobError>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    let shas = held_by(backend, actor, now, false)
-        .await
-        .map_err(|e| BlobError::Backend(format!("evict_actor: {e}")))?;
-    let me = signer.derived_key_id();
-    let mut report = super::EvictActorReport::default();
-    for sha in shas {
-        let own = own_here_claims(backend, &me, &sha)
-            .await
-            .map_err(|e| BlobError::Backend(format!("evict_actor: {e}")))?;
-        for claim_id in own {
-            let Some(prior) = backend
-                .get_attestation(&claim_id)
-                .await
-                .map_err(|e| BlobError::Backend(format!("evict_actor: {e}")))?
-            else {
-                continue;
-            };
-            match super::blobs::emit_withdraws_attestation_helper(&prior, &me, signer, backend, now)
-                .await
-            {
-                Ok(()) => report.withdraws_emitted += 1,
-                Err(e) => {
-                    report.withdraws_failed += 1;
-                    tracing::warn!(
-                        error = %e,
-                        actor = %actor,
-                        sha256_prefix = &hex::encode(sha)[..16],
-                        "evict_actor: holding-claim retraction failed"
-                    );
-                }
-            }
-        }
-        if backend.delete_blob(&sha).await? {
-            report.blobs_evicted += 1;
-        }
-    }
-    Ok(report)
-}
-
-/// **Retract this node's own holding claims about `sha256`** (CC 3.1.3.3 rule
-/// 4): every non-retired `here` claim `holder_key_id` (this node — `signer`'s
-/// derived key) made about the blob gets `signer`'s own `withdraws`, placed at
-/// the claim's scope. A claim already
-/// retracted is not re-retracted (the fold drops it), so a retry after a
-/// partial failure is safe. The first retraction that cannot be admitted
-/// ABORTS with its error: the doors that delete bytes after this (epoch
-/// eviction, purge eviction) leave the bytes in place for the retry rather
-/// than leave a claim naming bytes that are gone. Returns how many were
-/// retracted.
-///
-/// # Errors
-///
-/// [`BlobError::AttestationEmissionFailed`] naming the claim; backend errors.
-#[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub async fn retract_own_claims(
-    dir: &dyn FederationDirectory,
-    holder_key_id: &str,
-    signer: &crate::signing::LocalSigner,
-    sha256: &[u8; 32],
-    now: DateTime<Utc>,
-) -> Result<usize, BlobError> {
-    let me = holder_key_id;
-    let ids = own_here_claims(dir, me, sha256)
-        .await
-        .map_err(|e| BlobError::Backend(format!("own holding claims: {e}")))?;
-    let mut n = 0;
-    for id in ids {
-        let Some(prior) = dir
-            .get_attestation(&id)
-            .await
-            .map_err(|e| BlobError::Backend(format!("holding claim {id}: {e}")))?
-        else {
-            continue;
-        };
-        super::blobs::emit_withdraws_attestation_helper(&prior, me, signer, dir, now)
-            .await
-            .map_err(|e| {
-                BlobError::AttestationEmissionFailed(format!(
-                    "the retraction of holding claim {id} about {} could not be admitted; bytes \
-                     left in place for retry: {e}",
-                    hex::encode(sha256)
-                ))
-            })?;
-        n += 1;
-    }
-    Ok(n)
-}

@@ -319,7 +319,7 @@ pub fn is_admin_action(kind: &str) -> bool {
 /// admin-action record is *evidence*, and a node that has not yet received the
 /// delegation row would then destroy the evidence of an act it did observe —
 /// the same mistake
-/// [`record_objection`](crate::federation::reverse_quorum::record_objection)
+/// `record_objection` (deleted v62.0.0, F0-cp9)
 /// deliberately does not make with a late objection. Store everything, adjudicate
 /// carefully.
 ///
@@ -947,21 +947,124 @@ pub fn project_hard_case_row(row: &super::types::Attestation) -> Option<HardCase
     if !is_hard_case_dimension(dimension) {
         return None;
     }
-    let body = row.attestation_envelope.get(BODY_MEMBER)?;
-    let mut event: HardCaseEvent = serde_json::from_value(body.clone()).ok()?;
-    // The body must be the event the dimension and the id name: a row whose
-    // three disagree is not one this door wrote. v61.1.0 (H3) — the id is the
-    // v1 id or the signer's emitter-bound fallback.
-    if hard_case_dimension(&event.kind) != dimension
-        || !(hard_case_attestation_id(&event.event_id) == row.attestation_id
-            || hard_case_attestation_id_for_emitter(&row.attesting_key_id, &event.event_id)
-                == row.attestation_id)
+    // v62.0.0 (v62 P3, CC 2.6.1.3) — a row carrying an edition-2 statement is
+    // fenced by the id the statement's bytes compute, never by an id derived
+    // from its `event_id` ([`edition2_hard_case_event`]).
+    let mut event = match row
+        .attestation_envelope
+        .get(super::edition2::ingest::STATEMENT_MEMBER)
     {
+        Some(carried) => edition2_hard_case_event(row, carried)?,
+        None => {
+            let body = row.attestation_envelope.get(BODY_MEMBER)?;
+            let event: HardCaseEvent = serde_json::from_value(body.clone()).ok()?;
+            // The body must be the event the id names: a row whose parts
+            // disagree is not one this door wrote. v61.1.0 (H3) — the id is
+            // the v1 id or the signer's emitter-bound fallback.
+            if !(hard_case_attestation_id(&event.event_id) == row.attestation_id
+                || hard_case_attestation_id_for_emitter(&row.attesting_key_id, &event.event_id)
+                    == row.attestation_id)
+            {
+                return None;
+            }
+            event
+        }
+    };
+    // The body must be the event the dimension names, in either form.
+    if hard_case_dimension(&event.kind) != dimension {
         return None;
     }
     // v60.0.0 — the emitter is the row's SIGNER, whatever the body says.
     event.emitter_key_id = row.attesting_key_id.clone();
     Some(event)
+}
+
+/// v62.0.0 (v62 P3; CC 2.6.1.3, CLM-silo-projection-rebuildable) — **the id
+/// fence for a `hard_case:*` row carrying an edition-2 statement.**
+///
+/// The earlier form stored a hard_case row under an id derived from its
+/// event ([`hard_case_attestation_id`], or the signer's
+/// [`hard_case_attestation_id_for_emitter`]), and the projection's fence
+/// asked that id. That fence protected three things: the row's parts agree
+/// (its id, its dimension and its body name one event), a re-record of the
+/// same observation by the same emitter names the same row (idempotence),
+/// and no other key can occupy the id this emitter's record lands under (no
+/// pre-claim). In edition 2 no row is stored under a derived id: the id is
+/// the one this node computes from the statement's bytes,
+/// `SHA-256(CDE(["CEG-row/2", type, family, sub, author, payload]))`
+/// ([`RowId::of_statement`](super::edition2::names::RowId::of_statement)),
+/// so the derived-id comparison can never hold and no edition-2 row would
+/// project. The same three properties, over what an edition-2 row carries:
+///
+/// - **the id is the statement's**: the carried statement's computed row id
+///   equals `attestation_id`. The payload (event body and dimension) and the
+///   author are under that hash, so a row whose id and body disagree cannot
+///   be built from a statement. The crypto tier (`ingest::verify_carried`)
+///   checked the signature when the row came in; this check is pure, so the
+///   from-rows rebuild asks the same.
+/// - **the emitter is the author the id commits to**: `hard_case:{kind}` is an
+///   authored family, so the payload's `author` is in the id; it must be the
+///   row's signer. Two emitters' records of one event are two ids, and no key
+///   can build a statement under another key's id (no pre-claim); one
+///   emitter re-putting the same statement names the same row, and the door
+///   keeps it once (idempotence).
+/// - **the parts agree**: the envelope's `dimension` and `hard_case` members
+///   are the statement payload's, and the row type is `scores`. The event
+///   projected is read from the payload, never from envelope text alone.
+///
+/// `hard_case_events` stays keyed on `event_id`: when two held rows project
+/// one `event_id` (two emitters, or one emitter's two statements for it),
+/// [`projection_outranks`] names the one the table holds, in every arrival
+/// order. An edition-2 row id (64 hex) is never the v1 id (a UUID), so it
+/// ranks as an emitter-bound row.
+///
+/// An `emitted_at` the payload carries as POSIX ms (CC 2.6.2's instant form)
+/// is read as that instant; the text form is read as before.
+fn edition2_hard_case_event(
+    row: &super::types::Attestation,
+    carried: &serde_json::Value,
+) -> Option<HardCaseEvent> {
+    use super::edition2::ingest::json_of;
+    use super::edition2::liveness::statement_parts;
+    use super::edition2::names::RowId;
+    let bytes = hex::decode(carried.as_str()?).ok()?;
+    // The id is the statement's, computed here.
+    if RowId::of_statement(&bytes)?.hex() != row.attestation_id {
+        return None;
+    }
+    let (protected, payload) = statement_parts(&bytes)?;
+    if protected.get_int(-70001)?.as_text()? != super::types::attestation_type::SCORES {
+        return None;
+    }
+    // The emitter the id commits to is the row's signer.
+    if payload.get_text("author")?.as_text()? != row.attesting_key_id {
+        return None;
+    }
+    // The envelope's members are the payload's.
+    let dimension = json_of(payload.get_text("dimension")?);
+    let body = json_of(payload.get_text(BODY_MEMBER)?);
+    if row.attestation_envelope.get("dimension") != Some(&dimension)
+        || row.attestation_envelope.get(BODY_MEMBER) != Some(&body)
+    {
+        return None;
+    }
+    serde_json::from_value(edition2_body_instants(body)).ok()
+}
+
+/// The `emitted_at` of an edition-2 hard_case body as the text instant the
+/// event type reads: a POSIX ms integer (CC 2.6.2) becomes
+/// `YYYY-MM-DDTHH:MM:SS.sssZ`; any other value is left for serde to judge.
+fn edition2_body_instants(mut body: serde_json::Value) -> serde_json::Value {
+    let ms = body.get("emitted_at").and_then(serde_json::Value::as_i64);
+    if let (Some(ms), Some(members)) = (ms, body.as_object_mut()) {
+        if let Some(at) = DateTime::<Utc>::from_timestamp_millis(ms) {
+            members.insert(
+                "emitted_at".to_owned(),
+                serde_json::Value::String(at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            );
+        }
+    }
+    body
 }
 
 /// v57.0.0 (CIRISPersist#988 item 2) — record an OBSERVATION riding on
@@ -992,95 +1095,6 @@ where
     }
 }
 
-/// Test support: hold `key_id` as a `lenscore_detector` key (a detection
-/// row's attester).
-#[cfg(test)]
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
-pub(crate) async fn test_support_hold<D>(dir: &D, key_id: &str)
-where
-    D: crate::federation::FederationDirectory + ?Sized,
-{
-    if dir
-        .lookup_public_key(key_id)
-        .await
-        .expect("lookup")
-        .is_some()
-    {
-        return;
-    }
-    crate::federation::tier_ingest::test_support::register_hybrid_key_as(
-        dir,
-        key_id,
-        key_id,
-        crate::federation::types::identity_type::LENSCORE_DETECTOR,
-    )
-    .await;
-}
-
-/// Test support: give a bare backend the node identity a hard_case row needs.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) mod test_support {
-    /// The inherent `set_node_key_id` of each backend, behind one name.
-    pub(crate) trait DeclaresNode {
-        /// Set this backend's node key id.
-        fn declare_node_key_for_test(&self, key_id: &str);
-    }
-
-    #[cfg(feature = "sqlite")]
-    impl DeclaresNode for crate::store::sqlite::SqliteBackend {
-        fn declare_node_key_for_test(&self, key_id: &str) {
-            self.set_node_key_id(key_id);
-        }
-    }
-
-    #[cfg(feature = "postgres")]
-    impl DeclaresNode for crate::store::postgres::PostgresBackend {
-        fn declare_node_key_for_test(&self, key_id: &str) {
-            self.set_node_key_id(key_id);
-        }
-    }
-
-    /// v57.0.0 (CIRISPersist#988) — hold `key_id` as an `identity_type` key,
-    /// unless this directory already holds it (a shared test database).
-    #[cfg(feature = "postgres")]
-    pub(crate) async fn hold_key_as<D>(dir: &D, key_id: &str, identity_type: &str)
-    where
-        D: crate::federation::FederationDirectory + ?Sized,
-    {
-        if dir
-            .lookup_public_key(key_id)
-            .await
-            .expect("lookup")
-            .is_none()
-        {
-            crate::federation::tier_ingest::test_support::register_hybrid_key_as(
-                dir,
-                key_id,
-                key_id,
-                identity_type,
-            )
-            .await;
-        }
-    }
-
-    /// v57.0.0 (CIRISPersist#988 item 2) — register `key_id` as a held `node`
-    /// key and declare it this backend's node key: the attester every
-    /// `hard_case:{kind}:v1` row needs.
-    pub(crate) async fn declare_node<B>(b: &B, key_id: &str)
-    where
-        B: crate::federation::FederationDirectory + DeclaresNode,
-    {
-        crate::federation::tier_ingest::test_support::register_hybrid_key_as(
-            b,
-            key_id,
-            key_id,
-            crate::federation::types::identity_type::NODE,
-        )
-        .await;
-        b.declare_node_key_for_test(key_id);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1103,7 +1117,11 @@ mod tests {
             emitter_key_id: String::new(),
         };
         let row = |id: &str, envelope: serde_json::Value| {
-            let mut r = ts::bare_attestation(id, "i1165-node", "", &envelope);
+            // v62.0.0 — a pure projection over the typed row, built in the
+            // earlier shape on purpose: the projection's id fence reads a
+            // peer-chosen id (`hard_case_attestation_id`), which an edition-2
+            // row (node-computed id) never carries.
+            let mut r = { ts::bare_attestation(id, "i1165-node", "", &envelope) };
             r.attestation_type = super::super::types::attestation_type::SCORES.to_owned();
             r
         };
@@ -1158,7 +1176,8 @@ mod tests {
         );
         let id = hard_case_attestation_id(&event.event_id);
         let row = |envelope: &serde_json::Value| {
-            let mut r = ts::bare_attestation(&id, "i1165-signer", "", envelope);
+            // v62.0.0 — the earlier shape on purpose (see I1165 above).
+            let mut r = { ts::bare_attestation(&id, "i1165-signer", "", envelope) };
             r.attestation_type = super::super::types::attestation_type::SCORES.to_owned();
             r
         };

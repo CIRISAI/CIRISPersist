@@ -58,6 +58,15 @@
 #
 # Exit codes: 75 slot wait exceeded · 76 memory floor never met · 77 usage ·
 # otherwise the wrapped command's own code (137 = OOM-killed in its scope).
+# 0. GRACE — 2026-11-19 (Eric): every session on the box schedules through
+#    `grace sched` (CIRISGrace). When ~/CIRISGrace is installed this script
+#    only delegates to it (same call shape: CARGO_GUARD_MAX_GB is the cap,
+#    CARGO_GUARD_WAIT_SECS the wait). The body below is the fallback for a
+#    box without CIRISGrace. While sessions migrate, grace's heavy jobs also
+#    hold this guard's slot locks, so old and new guards do not double up.
+#    `grace-sched status` shows who runs and who waits.
+export GRACE_SCHED_OWNER="${GRACE_SCHED_OWNER:-persist}"
+g="$HOME/CIRISGrace/bin/cargo_guard.sh"; [ -x "$g" ] && exec "$g" "$@"
 set -uo pipefail
 [ $# -ge 1 ] || { echo "usage: $0 <cargo|maturin|...> args..." >&2; exit 77; }
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

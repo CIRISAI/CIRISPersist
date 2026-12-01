@@ -135,6 +135,17 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
+/// v62.0.0 (VA-custody; CIRISVerify 23.3.3 removes the accord custody
+/// attestation bundle) — the `kind` of a generation-custody attestation, as
+/// held evidence and the ceremony's producer spell it (CIRISVerify v23.3.2
+/// `accord_custody_attestation::ACCORD_CUSTODY_ATTESTATION_KIND`, l.87).
+pub const ACCORD_CUSTODY_ATTESTATION_KIND: &str = "accord_holder_custody_attestation";
+
+/// v62.0.0 (VA-custody) — the custody tier the real ceremony asserts, as a
+/// stored policy and its evidence spell it (CIRISVerify v23.3.2
+/// `accord_custody_attestation::CUSTODY_TIER_PORTABLE_2FA`, l.90).
+pub const CUSTODY_TIER_PORTABLE_2FA: &str = "portable_2fa";
+
 use chrono::{DateTime, Utc};
 use ciris_keyring::{HardwareType, PlatformAttestation};
 use serde::{Deserialize, Serialize};
@@ -241,11 +252,7 @@ impl Default for HardwareAttestationPolicy {
             // v23.1.0 (CIRISPersist#554) — the tier the real ceremony
             // asserts. Sourced from verify's const so persist and the
             // producer cannot drift on the spelling.
-            accepted_custody_tiers: [
-                ciris_verify_core::accord_custody_attestation::CUSTODY_TIER_PORTABLE_2FA.to_owned(),
-            ]
-            .into_iter()
-            .collect(),
+            accepted_custody_tiers: [CUSTODY_TIER_PORTABLE_2FA.to_owned()].into_iter().collect(),
             // v47.3.0 (CIRISPersist#901) — the Yubico root the holder-hardware
             // leg walks YubiKey PIV chains against (Layer B). The real pinned
             // root by default; a witness swaps in a mock CA's root.
@@ -343,6 +350,91 @@ pub enum AttestationEvidence {
     /// `accord_custody_attestation` admits the same tier under the same
     /// condition). Never admissible without a live test anchor.
     SoftwareOnlyTest(SoftwareOnlyTestMarker),
+    /// v62.0.0 (wave W1b; CC 4.2.2.1) — **an edition-2 key record's custody
+    /// evidence**, as the read model projects it
+    /// (`edition2::projection::attestation_evidence_of`): the class, the
+    /// ML-DSA half's custody and the attestation chain. Checked by walking
+    /// the chain to this node's key-attestation roots for the record's own
+    /// Ed25519 half, as the genesis reader's custody gate does at seating.
+    /// LAST: an untagged parse tries every earlier shape first.
+    Edition2Custody(Edition2CustodyEvidence),
+}
+
+/// v62.0.0 (wave W1b; CC 4.2.2.1) — the body of
+/// [`AttestationEvidence::Edition2Custody`]. A member the record does not
+/// state is absent (never `null`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Edition2CustodyEvidence {
+    /// The hardware class the holder claims (`YubiKey_5_FIPS`, ...).
+    pub hardware_class: String,
+    /// `same_element` | `removable_offline`, where stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pq_custody: Option<String>,
+    /// The attestation chain, hex DER, leaf first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<String>,
+}
+
+/// v62.0.0 (wave W1b; CC 4.2.2.1) — the edition-2 custody gate over a key
+/// record's projected evidence: the class is a YubiKey PIV class with a
+/// chain (other classes' chains are not verified yet: unattested, as the
+/// genesis reader holds them), the chain verifies to one of this node's
+/// key-attestation roots (`edition2::genesis::attestation_roots`) for the
+/// record's Ed25519 half and attests that class, and `pq_custody`, where
+/// stated, is one of the two CC values.
+fn check_edition2_custody(
+    key_id: &str,
+    attested_ed25519: Option<&[u8]>,
+    ev: &Edition2CustodyEvidence,
+) -> Result<(), Error> {
+    use ciris_verify_core::trust_anchor_store::{environments, Purpose};
+    let refuse = |detail: String| Error::AccordHolderRequiresAttestationEvidence {
+        key_id: key_id.to_owned(),
+        detail,
+    };
+    if let Some(c) = ev.pq_custody.as_deref() {
+        if c != "same_element" && c != "removable_offline" {
+            return Err(refuse(format!(
+                "pq_custody {c:?} is not a CC 4.2.2.1 value"
+            )));
+        }
+    }
+    if ev.hardware_class != ciris_verify_core::edition2::genesis::CLASS_YUBIKEY_5_FIPS
+        || ev.chain.is_empty()
+    {
+        return Err(refuse(format!(
+            "hardware_class {:?} with {} chain certificate(s): unattested (only a YubiKey PIV \
+             chain is verified)",
+            ev.hardware_class,
+            ev.chain.len()
+        )));
+    }
+    let Some(ed) = attested_ed25519 else {
+        return Err(refuse(
+            "the record carries no Ed25519 half to attest".into(),
+        ));
+    };
+    let chain: Vec<Vec<u8>> = ev
+        .chain
+        .iter()
+        .map(|h| hex::decode(h).map_err(|e| refuse(format!("chain: {e}"))))
+        .collect::<Result<_, _>>()?;
+    let (leaf, above) = chain.split_first().expect("non-empty");
+    let above: Vec<&[u8]> = above.iter().map(Vec::as_slice).collect();
+    let roots = crate::federation::edition2::genesis::attestation_roots();
+    for root in roots.resolve_x509(Purpose::KeyAttestation, environments::YUBIKEY_PIV) {
+        if let Ok(v) = ciris_verify_core::accord_custody_attestation::verify_yubikey_piv_attestation(
+            leaf, &above, root, ed,
+        ) {
+            if v.hardware_class == ev.hardware_class {
+                return Ok(());
+            }
+        }
+    }
+    Err(refuse(
+        "the attestation chain does not verify to a key-attestation root for this key".into(),
+    ))
 }
 
 /// The hardware arm's body — the pre-#545 `AttestationEvidence` shape,
@@ -381,7 +473,7 @@ pub struct GenerationCustodyAttestation {
     /// Relay-envelope schema tag — [`ciris_verify_core::ceg_outbox::SCHEMA`].
     pub schema: String,
     /// The CEG object kind; must be
-    /// [`ciris_verify_core::accord_custody_attestation::ACCORD_CUSTODY_ATTESTATION_KIND`].
+    /// [`ACCORD_CUSTODY_ATTESTATION_KIND`].
     pub kind: String,
     /// The signing identity's federation `key_id`.
     pub key_id: String,
@@ -597,6 +689,11 @@ impl HardwareAttestationPolicy {
                     .check_android_generation_custody(key_id, attested_ed25519, &a)
                     .map(Some);
             }
+            // v62.0.0 (wave W1b; CC 4.2.2.1) — an edition-2 record's custody.
+            AttestationEvidence::Edition2Custody(ev) => {
+                check_edition2_custody(key_id, attested_ed25519, &ev)?;
+                return Ok(None);
+            }
             AttestationEvidence::Hardware(hw) => *hw,
         };
 
@@ -723,10 +820,6 @@ impl HardwareAttestationPolicy {
         attested_ed25519: Option<&[u8]>,
         a: &AndroidGenerationCustody,
     ) -> Result<HardwareType, Error> {
-        use ciris_verify_core::device_attestation::{
-            verify_android_key_attestation_with_challenge_policy, AndroidChallengePolicy,
-            AndroidSecurityLevel,
-        };
         let refuse = |detail: String| Error::AccordHolderRequiresAttestationEvidence {
             key_id: key_id.to_owned(),
             detail,
@@ -749,12 +842,43 @@ impl HardwareAttestationPolicy {
             .map_err(|e| refuse(format!("android attestation chain is not hex: {e}")))?;
         let chain: Vec<&[u8]> = chain.iter().map(Vec::as_slice).collect();
 
+        let hw = self.walk_android_chain(&leaf, &chain, key, &refuse)?;
+        if !self.accepted_hardware_types.contains(&hw) {
+            let mut accepted: Vec<String> = self
+                .accepted_hardware_types
+                .iter()
+                .map(|t| format!("{t:?}"))
+                .collect();
+            accepted.sort();
+            return Err(Error::HardwareTypeNotAccepted {
+                got: format!("{hw:?}"),
+                accepted,
+            });
+        }
+        Ok(hw)
+    }
+
+    /// v62.0.0 (slice D) — the Android chain walk itself: CIRISVerify's
+    /// `device_attestation`, which is Verify's `host` tier (X.509 + the
+    /// KeyDescription parser), so a NATIVE host's (persist feature `host`).
+    #[cfg(feature = "host")]
+    fn walk_android_chain(
+        &self,
+        leaf: &[u8],
+        chain: &[&[u8]],
+        key: &[u8],
+        refuse: &dyn Fn(String) -> Error,
+    ) -> Result<HardwareType, Error> {
+        use ciris_verify_core::device_attestation::{
+            verify_android_key_attestation_with_challenge_policy, AndroidChallengePolicy,
+            AndroidSecurityLevel,
+        };
         let mut verdict = None;
         let mut last = None;
         for root in &self.android_root_ders {
             match verify_android_key_attestation_with_challenge_policy(
-                &leaf,
-                &chain,
+                leaf,
+                chain,
                 root,
                 key,
                 AndroidChallengePolicy::GenerationOnly,
@@ -775,24 +899,30 @@ impl HardwareAttestationPolicy {
             ),
         })?;
 
-        let hw = match verdict.keymint_security_level {
+        Ok(match verdict.keymint_security_level {
             AndroidSecurityLevel::StrongBox => HardwareType::AndroidStrongbox,
             AndroidSecurityLevel::TrustedEnvironment => HardwareType::AndroidKeystore,
             AndroidSecurityLevel::Software => HardwareType::SoftwareOnly,
-        };
-        if !self.accepted_hardware_types.contains(&hw) {
-            let mut accepted: Vec<String> = self
-                .accepted_hardware_types
-                .iter()
-                .map(|t| format!("{t:?}"))
-                .collect();
-            accepted.sort();
-            return Err(Error::HardwareTypeNotAccepted {
-                got: format!("{hw:?}"),
-                accepted,
-            });
-        }
-        Ok(hw)
+        })
+    }
+
+    /// A node build carries no Android chain walker (Verify's `host` tier):
+    /// the evidence is refused by name, fail closed, never admitted unwalked.
+    #[cfg(not(feature = "host"))]
+    #[allow(clippy::unused_self)]
+    fn walk_android_chain(
+        &self,
+        _leaf: &[u8],
+        _chain: &[&[u8]],
+        _key: &[u8],
+        refuse: &dyn Fn(String) -> Error,
+    ) -> Result<HardwareType, Error> {
+        Err(refuse(
+            "android_chain_walk_unavailable: this build has no Android key-attestation \
+             walker (CIRISVerify's device_attestation is its host tier; persist feature \
+             `host`) — refusing rather than admitting the chain unwalked"
+                .into(),
+        ))
     }
 
     /// v23.1.0 (CIRISPersist#554) — the admissibility decision for
@@ -852,13 +982,12 @@ impl HardwareAttestationPolicy {
     /// *production* root runs **here, in persist**, roughly 4,300 lines below
     /// this comment:
     ///
-    /// - [`super::admission::verify_member_fips_custody_against`] — ungated
-    ///   `pub fn`, calling verify's `verify_accord_custody_attestation`.
-    /// - Reached at runtime from `verify_accord_family_coscrub_with`, under
-    ///   the canonical-role gate, against the pinned
-    ///   [`super::admission::YUBICO_ATTESTATION_ROOT_1_DER`] — production
-    ///   code, not a fixture. A caller-supplied root never reaches the
-    ///   admission path.
+    /// - v62.0.0 (TR-fix1): the earlier `admission::verify_member_fips_custody_against`
+    ///   (Verify's v1 `verify_accord_custody_attestation`) is DELETED. Custody
+    ///   is gated where the genesis bundle seats each holder key (CC 4.2.2.1:
+    ///   Verify's bundle reader runs `verify_yubikey_piv_attestation` per
+    ///   seated holder, every bundle in force), and the canonical-role gate
+    ///   reads the bundle's serve seats.
     /// - The **baked production holders have actually been walked**:
     ///   `baked_accord_holders_fips_custody_verifies_513` runs the real A1 /
     ///   B1 / C1 genesis records against the real pinned root — holder
@@ -895,7 +1024,6 @@ impl HardwareAttestationPolicy {
         key_id: &str,
         att: &GenerationCustodyAttestation,
     ) -> Result<(), Error> {
-        use ciris_verify_core::accord_custody_attestation::ACCORD_CUSTODY_ATTESTATION_KIND;
         use ciris_verify_core::ceg_outbox::SCHEMA as CEG_SCHEMA;
 
         // Every refusal below is TYPED and names the failing check. A custody
@@ -1182,7 +1310,7 @@ pub mod test_support {
     pub fn fresh_accord_holder_evidence() -> serde_json::Value {
         static NONCE: std::sync::Mutex<Option<chrono::DateTime<chrono::Utc>>> =
             std::sync::Mutex::new(None);
-        let captured = process_nonce_instant(&NONCE, chrono::Utc::now());
+        let captured = process_nonce_instant(&NONCE, crate::host::clock::now());
         serde_json::json!({
             "platform_attestation": {
                 "Android": {
@@ -1863,7 +1991,7 @@ mod tests {
         let chain = [0x30u8, 0x82, 0x02, 0x00];
         serde_json::json!({
             "schema": ciris_verify_core::ceg_outbox::SCHEMA,
-            "kind": ciris_verify_core::accord_custody_attestation::ACCORD_CUSTODY_ATTESTATION_KIND,
+            "kind": super::ACCORD_CUSTODY_ATTESTATION_KIND,
             "key_id": holder,
             "created_at": "2026-06-23T03:16:34Z",
             "body": {

@@ -1,0 +1,1721 @@
+//! The test-fixture codec switch and the test codec (slice E2a's switch, J0's
+//! codec, made the suite's one fixture surface by the v62 fixture flip, E0).
+//!
+//! The JSON cut flips the suite's fixtures onto edition 2. This module is the
+//! one place a fixture signs an edition-2 row:
+//!
+//! - **the switch** ([`emit_edition2`], default ON): the typed-row builders
+//!   (`tier_ingest::test_support::seal_row` and every builder that seals
+//!   through it, the key-record builders) read it. ON, a builder returns the
+//!   edition-2 shape: the statement through the door
+//!   ([`admit_row`](super::door::admit_row)) and the mapping
+//!   ([`attestation_of`](super::ingest::attestation_of)). [`with_earlier_form`]
+//!   turns it off on this thread until slice F deletes the earlier form.
+//! - **keys and ids** ([`signing_key`], [`kid`], [`rid`]): the composite key a
+//!   test seed names (the seed is the text's first 32 bytes over a `0x11`
+//!   fill, both halves: the keys `tier_ingest::test_support::local_signer`
+//!   signs with), its identity-ref, and a row's node-computed id.
+//! - **the codec** ([`statement_of`], [`row_of`]): an earlier-form-shaped
+//!   [`Attestation`] as an edition-2 statement and back. The inverse of
+//!   `ingest::json_of` / `attestation_of`.
+//! - **the key plane** ([`key_record`], [`key_row`]): a `key:record` that
+//!   makes a key live, and its `federation_keys` read model.
+//! - **store helpers** ([`put_key`], [`put_row`], [`put_signed`]): through the
+//!   one statement entry, `ingest::put_statement`, so on every backend.
+//!
+//! [`FLIP`] lists every typed-row builder on disk (I1912 re-derives it); I2541
+//! checks from disk that each one not in [`NOT_FLIPPED`] reaches the switch.
+//!
+//! This is test-only surface (`cfg(any(test, feature = "test-anchor"))`): it
+//! signs with deterministic test keys and panics on a fixture mistake.
+
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
+use ciris_crypto::composite::CompositeSigningKey;
+use ciris_verify_core::cde::{self, Value};
+use ciris_verify_core::edition2::family::{
+    select::Act, FamilyModel as _, RuleAnswer, SelectContext, VendoredFamilyModel,
+};
+use ciris_verify_core::edition2::{
+    cose_key, identity_ref, is_identity_ref, sign_row_statement, thumbprint, Digest32,
+};
+use ciris_verify_core::namespace_match;
+
+use super::door::{admit_row, AdmittedRow};
+use super::ingest::{
+    attestation_of, StatementOutcome, INGEST_TIER, INSTANT_MEMBERS, REFERENCES_MEMBER,
+    SCALED_MEMBERS, STATEMENT_MEMBER,
+};
+use super::liveness::{statement_parts, HeldKeys};
+use super::names::RowId;
+use super::payloads::{self, Ty};
+use crate::federation::types::{attestation_type, Attestation, KeyRecord, SignedAttestation};
+use crate::federation::{Error, FederationDirectory};
+
+// ---------------------------------------------------------------------------
+// 1. The switch
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    // v62.0.0 (E0) — default ON: the suite's fixtures emit edition 2.
+    static EDITION2: Cell<bool> = const { Cell::new(true) };
+}
+
+tokio::task_local! {
+    // v62.0.0 (E0) — the switch for one future and everything it polls
+    // ([`with_earlier_form_async`] / [`with_edition2_async`]), on whichever
+    // worker thread polls it. Read before the thread-local.
+    static EDITION2_TASK: bool;
+}
+
+/// Should a fixture builder emit an edition-2 statement here? The scoped
+/// task's switch when inside [`with_earlier_form_async`] /
+/// [`with_edition2_async`], else this thread's. Default ON.
+#[must_use]
+pub fn emit_edition2() -> bool {
+    if let Ok(on) = EDITION2_TASK.try_with(|v| *v) {
+        return on;
+    }
+    EDITION2.with(Cell::get)
+}
+
+/// Run the future `f` with every builder and every flipped store helper it
+/// polls emitting the EARLIER form (a task-local, so a multi-thread
+/// runtime's workers are covered). A task `f` SPAWNS does not inherit it
+/// (tokio task-locals do not cross `spawn`): wrap the spawned future too.
+pub async fn with_earlier_form_async<F: std::future::Future>(f: F) -> F::Output {
+    EDITION2_TASK.scope(false, f).await
+}
+
+/// [`with_earlier_form_async`]'s twin: the future emits edition 2 (inside an
+/// earlier-form scope).
+pub async fn with_edition2_async<F: std::future::Future>(f: F) -> F::Output {
+    EDITION2_TASK.scope(true, f).await
+}
+
+fn with_switch<R>(on: bool, f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            EDITION2.with(|c| c.set(self.0));
+        }
+    }
+    let _restore = Restore(EDITION2.with(|c| c.replace(on)));
+    f()
+}
+
+/// Run `f` with the fixture builders emitting edition 2 on this thread.
+pub fn with_edition2<R>(f: impl FnOnce() -> R) -> R {
+    with_switch(true, f)
+}
+
+/// Run `f` with the fixture builders emitting the EARLIER form on this
+/// thread. For the witnesses that still drive an earlier-form door until
+/// slice F shuts it (each one is a deletion candidate then).
+pub fn with_earlier_form<R>(f: impl FnOnce() -> R) -> R {
+    with_switch(false, f)
+}
+
+/// The typed-row builders on disk, as `file::function`: every `test_support`
+/// function returning a typed row (`Attestation`, `SignedAttestation`,
+/// `KeyRecord`, `SignedKeyRecord`, `SignedFamily`, `SignedCommunity`).
+/// I1912 re-derives the list from disk, so a new builder that is not listed
+/// is red. v62.0.0 (E0): the two zero-caller `*_widening_by_consensus`
+/// builders are deleted (37 → 35). v62.0.0 (pass 4d): `reverse_quorum.rs`
+/// deleted its `signed_row` builder (35 → 34).
+pub const FLIP: &[&str] = &[
+    "src/federation/bootstrap_admission.rs::consent_scope_row",
+    "src/federation/bootstrap_admission.rs::consent_scope_row_superseding",
+    "src/federation/bootstrap_admission.rs::consent_withdraws_row",
+    "src/federation/bootstrap_admission.rs::scores_row",
+    "src/federation/bootstrap_admission.rs::typed_family_row",
+    "src/federation/consent_peer_set.rs::grant",
+    "src/federation/membership_acceptance.rs::acceptance_row",
+    "src/federation/membership_acceptance.rs::proposal_row",
+    "src/federation/operational.rs::accord_conferred",
+    "src/federation/operational.rs::co_signed_trust_attestation",
+    "src/federation/operational.rs::signed_canonical_record",
+    "src/federation/operational.rs::signed_canonical_record_with_roles",
+    "src/federation/operational.rs::signed_trust_attestation",
+    "src/federation/operational.rs::steward_key_record",
+    "src/federation/register.rs::authority_signed_record",
+    "src/federation/register.rs::self_scrubbed_record_signed_at",
+    "src/federation/tier_ingest.rs::bare_attestation",
+    "src/federation/tier_ingest.rs::community_naming_held",
+    "src/federation/tier_ingest.rs::expired_key_record",
+    "src/federation/tier_ingest.rs::family_naming_held",
+    "src/federation/tier_ingest.rs::moderate_delegation_attestation",
+    "src/federation/tier_ingest.rs::occurrence_withdrawal",
+    "src/federation/tier_ingest.rs::owner_binding_attestation",
+    "src/federation/tier_ingest.rs::replicated_key_record",
+    "src/federation/tier_ingest.rs::replicated_key_record_with_expiry",
+    "src/federation/tier_ingest.rs::seal_row",
+    "src/federation/tier_ingest.rs::sign_community",
+    "src/federation/tier_ingest.rs::sign_community_membership_revocation",
+    "src/federation/tier_ingest.rs::sign_community_membership_widening",
+    "src/federation/tier_ingest.rs::sign_family",
+    "src/federation/tier_ingest.rs::sign_family_membership_revocation",
+    "src/federation/tier_ingest.rs::sign_family_membership_widening",
+    "src/federation/tier_ingest.rs::sign_family_revocation_by_consensus",
+    "src/federation/tier_ingest.rs::sign_revocation_by_consensus",
+];
+
+/// The builders of [`FLIP`] that do NOT read the switch, each with why.
+/// - the typed planes: no edition-2 projection onto `SignedFamily` /
+///   `SignedCommunity` / the membership structs exists; their statements are
+///   [`roster_statement`] / [`membership_statement`];
+/// - `bare_attestation`: an unsigned skeleton, sealed (and so flipped) by its
+///   caller.
+pub const NOT_FLIPPED: &[&str] = &[
+    "src/federation/tier_ingest.rs::bare_attestation",
+    "src/federation/tier_ingest.rs::community_naming_held",
+    "src/federation/tier_ingest.rs::family_naming_held",
+    "src/federation/tier_ingest.rs::sign_community",
+    "src/federation/tier_ingest.rs::sign_community_membership_revocation",
+    "src/federation/tier_ingest.rs::sign_community_membership_widening",
+    "src/federation/tier_ingest.rs::sign_family",
+    "src/federation/tier_ingest.rs::sign_family_membership_revocation",
+    "src/federation/tier_ingest.rs::sign_family_membership_widening",
+    "src/federation/tier_ingest.rs::sign_family_revocation_by_consensus",
+    "src/federation/tier_ingest.rs::sign_revocation_by_consensus",
+];
+
+// ---------------------------------------------------------------------------
+// 2. Keys and ids
+// ---------------------------------------------------------------------------
+
+/// identity-ref → the seed text it was derived from (so a row whose
+/// `attesting_key_id` is already a kid re-seals under the same key).
+fn seeds() -> &'static Mutex<HashMap<String, String>> {
+    static SEEDS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    SEEDS.get_or_init(Default::default)
+}
+
+/// row id (hex) → its family: a composer names its target by id and carries
+/// the target's family, so the codec remembers each row it minted.
+fn row_families() -> &'static Mutex<HashMap<String, String>> {
+    static FAMILIES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    FAMILIES.get_or_init(Default::default)
+}
+
+/// v62.0.0 (E0 fix 3) — the literal `attestation_id` a fixture gave an
+/// earlier-shaped row → the id this node computed for it. A fixture that
+/// names a target by the id IT chose (`references_attestation_id: "w-1"`,
+/// a uuid) names the row it sealed under that id: an edition-2 row is named
+/// by its computed id, and this is the codec's record of which one.
+fn row_aliases() -> &'static Mutex<HashMap<String, String>> {
+    static ALIASES: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    ALIASES.get_or_init(Default::default)
+}
+
+/// Record a minted statement: its row id's family and, when the literal row
+/// carried an id of its own choosing, that id as an alias of the row id.
+///
+/// v62.0.0 (E0 fix 11) — a RE-SEAL follows the alias. A mapped row's
+/// `attestation_id` is its computed row id, so the suite's "build (sealed),
+/// change the scope, `reseal`" signs a NEW row id while the literal id the
+/// fixture chose still named the FIRST seal's: a later `supersedes` naming
+/// that literal id named a row never put (`config:load:v1 is a supersedes
+/// naming no resolvable target held here`). A re-seal of a row (`literal_id`
+/// is an earlier seal's row id) re-points every alias of that row to the new
+/// one, as the earlier form's id stayed the row's across re-signs. A
+/// composer is never a re-seal of its target (`composer_of` clones the
+/// target), so a composer's seal moves no alias.
+fn remember_row(statement: &[u8], literal_id: &str, family: &str, row_type: &str) {
+    if let Some(id) = RowId::of_statement(statement) {
+        let hex = id.hex();
+        row_families()
+            .lock()
+            .expect("family map")
+            .insert(hex.clone(), family.to_owned());
+        if literal_id.is_empty() {
+            return;
+        }
+        let mut aliases = row_aliases().lock().expect("alias map");
+        if !is_hex64(literal_id) {
+            aliases.insert(literal_id.to_owned(), hex);
+        } else if !super::emit::names_a_target(row_type) {
+            let earlier = literal_id.to_ascii_lowercase();
+            if earlier != hex {
+                for v in aliases.values_mut() {
+                    if *v == earlier {
+                        v.clone_from(&hex);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The row id a target name means: a 64-hex row id as is; an id a fixture
+/// chose for a row it sealed, that row's computed id. `None` for a name no
+/// row carries.
+#[must_use]
+pub fn resolve_target(name: &str) -> Option<String> {
+    if is_hex64(name) {
+        // v62.0.0 (HEAD-2) — a sealed row re-signed with its head is held
+        // under the re-signed id ([`with_head_resolved`]).
+        let id = name.to_ascii_lowercase();
+        let moved = reheaded().lock().expect("rehead map").get(&id).cloned();
+        return Some(moved.unwrap_or(id));
+    }
+    row_aliases().lock().expect("alias map").get(name).cloned()
+}
+
+/// v62.0.0 (E0 fix 11) — **the id a row is held under**, for a fixture
+/// that kept the literal id it chose: that row's computed row id (its latest
+/// seal, [`resolve_target`]), or `id` as given (a row id already, or a name
+/// no sealed row carries). Under the earlier form the literal id is the
+/// stored one.
+#[must_use]
+pub fn held_row_id(id: &str) -> String {
+    resolve_target(id).unwrap_or_else(|| id.to_owned())
+}
+
+fn key_of_seed_text(seed: &str) -> CompositeSigningKey {
+    let resolved = seed_of(seed);
+    let seed = resolved.as_str();
+    // Every identity-ref shares its first 32 bytes
+    // (`urn:ietf:params:oauth:ckt:sha-25…`), and a test signer seeds from the
+    // first 32 bytes: seeding from a kid would give EVERY key one keypair.
+    assert!(
+        !seed.starts_with("urn:"),
+        "fixture_switch: seed a signer from the seed name, never from kid() ({seed})"
+    );
+    let s = crate::federation::tier_ingest::test_support::seed_for(seed);
+    CompositeSigningKey::from_seeds(&s, &s)
+}
+
+/// The composite key a test seed names. An identity-ref this module derived
+/// before resolves to the seed it came from.
+///
+/// # Panics
+/// An identity-ref this process never derived (sign with the seed).
+#[must_use]
+pub fn signing_key(seed: &str) -> CompositeSigningKey {
+    if is_identity_ref(seed) {
+        let known = seeds().lock().expect("seed map").get(seed).cloned();
+        let Some(text) = known else {
+            assert!(
+                !is_foreign_kid(seed),
+                "fixture_switch: {seed} is a key no seed names (put_key_for_composite / \
+                 put_key_for_signer): sign its rows with statement_of_with_key or its signer"
+            );
+            panic!(
+                "fixture_switch: {seed} is an identity-ref no fixture derived; sign with the seed \
+                 text it was derived from"
+            )
+        };
+        return key_of_seed_text(&text);
+    }
+    let k = key_of_seed_text(seed);
+    let iref = identity_ref(&thumbprint(k.public_key()));
+    // Resolved BEFORE the lock: `seed_of` takes the same map's lock.
+    let text = seed_of(seed);
+    seeds()
+        .lock()
+        .expect("seed map")
+        .entry(iref)
+        .or_insert(text);
+    k
+}
+
+/// The identity-ref of [`signing_key`]`(seed)`: what persist stores and
+/// compares as an edition-2 key id. An identity-ref is returned unchanged.
+///
+/// v62.0.0 (GID-fixtures) — **or a founded room's DERIVED id.** A name a
+/// fixture FOUNDED a group under (a seed, or the identity-ref a test computed
+/// from one) answers that group's derived id ([`founded_group_id`]); a
+/// group-ref is returned unchanged. The name → id map is **per test
+/// process** and is written ONLY by the founding helpers
+/// (`group_fixtures::roster_voices` / `fixture_switch::roster_statement` at
+/// version 1, through [`note_founded_group`]).
+///
+/// **The trap:** `kid(name)` called BEFORE the room is founded returns the
+/// KEY thumbprint of `name`, and a value kept from that call stays the key
+/// (it is a plain `String`; nothing re-reads it). Where a test means the
+/// ROOM, call [`room_id`] after founding: it panics instead of answering a
+/// key. `kid` stays for the bulk of the sites, which ask after founding.
+#[must_use]
+pub fn kid(seed: &str) -> String {
+    if let Some(g) = founded_group_id(seed) {
+        return g;
+    }
+    if is_identity_ref(seed) || super::group_id::is_group_ref(seed) {
+        return seed.to_owned();
+    }
+    // Cached: a kid is asked for far more often than a key signs, and an
+    // ML-DSA-65 key generation per call is the cost.
+    static KIDS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    let kids = KIDS.get_or_init(Default::default);
+    let cached = kids.lock().expect("kid cache").get(seed).cloned();
+    if let Some(k) = cached {
+        // The cache holds the KEY thumbprint; a room founded under that
+        // identity-ref since it was cached answers its derived id.
+        return founded_group_id(&k).unwrap_or(k);
+    }
+    let k = identity_ref(&thumbprint(signing_key(seed).public_key()));
+    kids.lock()
+        .expect("kid cache")
+        .insert(seed.to_owned(), k.clone());
+    founded_group_id(&k).unwrap_or(k)
+}
+
+// ── v62.0.0 (GID-fixtures) — the derived group id, for fixtures ───────────
+//
+// A group's id is derived from its first version (`edition2::group_id`), so a
+// fixture cannot choose it. A fixture still NAMES its room (a seed, or the
+// identity-ref it computed from one); the codec founds the room under the
+// derived id and records the name here, so every later `kid(name)` /
+// `kid_or_keep(name)` answers the derived id. The id's two fixture-chosen
+// inputs are functions of the NAME, never of the wall clock: the nonce
+// (`fixture_group_nonce`) and `founded_at` (`fixture_founded_at_ms`), so
+// founding the same record on a second node derives the same id.
+
+/// One founded room: its derived id, nonce and `founded_at` (ms).
+type FoundedGroup = (String, [u8; 32], u64);
+
+fn founded_groups() -> &'static Mutex<HashMap<String, FoundedGroup>> {
+    static G: OnceLock<Mutex<HashMap<String, FoundedGroup>>> = OnceLock::new();
+    G.get_or_init(Default::default)
+}
+
+/// v62.0.0 (GID-fixtures-mech.rev2) — how many days before the fixture day
+/// anchor every fixture room is founded.
+pub const FIXTURE_FOUNDING_BACK_DAYS: u64 = 2;
+
+/// v62.0.0 (GID-fixtures-mech.rev2) — **the base of every fixture room's
+/// `founded_at`**, FIXED once per test process: the day anchor the default
+/// node / agent key windows are cut from (today 00:00 UTC, the frame of
+/// [`NODE_DEFAULT_BACK_DAYS`]) less [`FIXTURE_FOUNDING_BACK_DAYS`], read
+/// ONCE and kept. `founded_at` is an input of the derived id, so a
+/// per-call wall-clock instant derived a different id on each node that
+/// founds "the same room"; this base is one value for every node and every
+/// call of the process.
+///
+/// Why not an absolute constant: the founding is read against the members'
+/// key windows (`membership_acceptance::node_seated_without_acceptance` at
+/// the record's `founded_at`, I4290), and a default node key lives
+/// [`NODE_DEFAULT_BACK_DAYS`] before today to 185 days after (the 365-day
+/// key maximum). A constant instant falls out of that window as the
+/// calendar moves: coverage that decays on a date. Swapping this body for a
+/// constant is the one line to change if that is ruled.
+///
+/// RULED (lead, 11-22): this per-process pinned base stands, never an
+/// absolute constant. Three conditions:
+///
+/// 1. **Read ONCE per process, and the only clock read for a fixture's
+///    `founded_at`.** No fixture reads the clock for `founded_at` anywhere
+///    else: the codec REPLACES whatever `founded_at` a fixture's record
+///    carries (`group_fixtures::fixture_founding`,
+///    [`roster_statement`]) before the id is derived. A first version
+///    built outside the codec reads no clock for it either: I5717/I5718
+///    take this base, and the hand-built ones (`group_serve`,
+///    `group_invariants`, `gc5_fold`, `group_codec`, `verdict` invariants)
+///    use fixed instants until the compile loop moves them onto the codec.
+///    I5719 witnesses the property.
+/// 2. **No test pins a derived FIXTURE group id as a literal**: it changes
+///    daily. The only literal group ids are CIRISConstitution's two known
+///    answers (`group_id::tests::the_known_group_ids`), which use their own
+///    fixed `founded_at` through the production
+///    [`derive_group_id`](super::group_id::derive_group_id), not this base.
+/// 3. **Nothing that crosses processes may assume two processes derive the
+///    same fixture id** (the Python suite's engines, `tests/` binaries, a
+///    shared store file, a baked fixture): two processes started on two
+///    days derive two ids. Such sites are listed as `needs judgement` in
+///    the GID-fixtures worklist.
+#[must_use]
+pub fn fixture_founding_base_ms() -> u64 {
+    static BASE: OnceLock<u64> = OnceLock::new();
+    *BASE.get_or_init(|| {
+        let now = ms(crate::host::clock::now());
+        (now / DAY_MS * DAY_MS).saturating_sub(FIXTURE_FOUNDING_BACK_DAYS * DAY_MS)
+    })
+}
+
+/// The derived id of the group a fixture founded under the name `alias`
+/// (`None` before its founding).
+#[must_use]
+pub fn founded_group_id(alias: &str) -> Option<String> {
+    founded_groups()
+        .lock()
+        .expect("founded groups")
+        .get(alias)
+        .map(|(g, _, _)| g.clone())
+}
+
+/// v62.0.0 (GID-fixtures) — **the derived id of the room a fixture founded
+/// under `name`** (a seed, its identity-ref, or the derived id itself).
+/// Unlike [`kid`], never a key: it PANICS when no room was founded under
+/// `name` in this test process (the map [`note_founded_group`] writes), so
+/// an id asked for before its founding fails where it is asked, not at a
+/// later lookup that finds nothing.
+///
+/// # Panics
+/// When `name` (or, for a seed, its identity-ref) names no room founded in
+/// this process.
+#[must_use]
+#[track_caller]
+pub fn room_id(name: &str) -> String {
+    if let Some(g) = founded_group_id(name) {
+        return g;
+    }
+    if !is_identity_ref(name) && !super::group_id::is_group_ref(name) {
+        if let Some(g) = founded_group_id(&kid(name)) {
+            return g;
+        }
+    }
+    panic!(
+        "fixture_switch::room_id: no room was founded under {name:?} in this process \
+         (found it first; kid() before founding answers a KEY, not the room)"
+    )
+}
+
+/// The founding nonce a fixture uses for the room named `alias`: the one it
+/// was founded under, or SHA-256 of a fixed label and the name.
+#[must_use]
+pub fn fixture_group_nonce(alias: &str) -> [u8; 32] {
+    use sha2::Digest as _;
+    if let Some((_, n, _)) = founded_groups().lock().expect("founded groups").get(alias) {
+        return *n;
+    }
+    let mut h = sha2::Sha256::new();
+    h.update(b"CIRISPersist fixture group nonce/1\0");
+    h.update(alias.as_bytes());
+    h.finalize().into()
+}
+
+/// v62.0.0 (GID-fixtures-mech.rev2) — **the `founded_at` (ms) a fixture
+/// founds the room named `alias` at**: the one it was founded at, else
+/// [`fixture_founding_base_ms`] plus an offset under one day from SHA-256 of
+/// a fixed label and the name. Never a per-call wall-clock instant, and
+/// never the instant a test passes for the founding (that is the row's `asserted_at`, the test's
+/// clock seam, which a freshness window reads; the id does not).
+#[must_use]
+pub fn fixture_founded_at_ms(alias: &str) -> u64 {
+    use sha2::Digest as _;
+    if let Some((_, _, at)) = founded_groups().lock().expect("founded groups").get(alias) {
+        return *at;
+    }
+    let mut h = sha2::Sha256::new();
+    h.update(b"CIRISPersist fixture group founded_at/1\0");
+    h.update(alias.as_bytes());
+    let d: [u8; 32] = h.finalize().into();
+    fixture_founding_base_ms() + u64::from(u32::from_be_bytes([d[0], d[1], d[2], d[3]])) % DAY_MS
+}
+
+/// [`fixture_founded_at_ms`] as an instant.
+///
+/// # Panics
+/// Never for a fixture instant (it is in range).
+#[must_use]
+pub fn fixture_founded_at(alias: &str) -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
+        i64::try_from(fixture_founded_at_ms(alias)).expect("fixture instant"),
+    )
+    .expect("fixture instant")
+}
+
+/// Record that the room named by each of `aliases` was founded as `group_id`
+/// under `nonce` at `founded_at_ms` (the derived id is an alias of itself).
+pub fn note_founded_group(aliases: &[&str], group_id: &str, nonce: [u8; 32], founded_at_ms: u64) {
+    let mut g = founded_groups().lock().expect("founded groups");
+    for a in aliases.iter().copied().chain(std::iter::once(group_id)) {
+        g.insert(a.to_owned(), (group_id.to_owned(), nonce, founded_at_ms));
+    }
+}
+
+/// v62.0.0 (GID-fixtures-mech.rev2.fix2) — **the identity-ref of
+/// [`signing_key`]`(seed)`, ALWAYS the key**: unlike [`kid`], never the
+/// derived id of a room a fixture founded under that identity-ref. For a
+/// fixture whose seed names both a key it registers and a room it founds
+/// (the earlier "a group signs with its own key" shape), the KEY is spelled
+/// `key_id(seed)` and the ROOM [`room_id`].
+#[must_use]
+pub fn key_id(seed: &str) -> String {
+    if is_identity_ref(seed) {
+        return seed.to_owned();
+    }
+    identity_ref(&thumbprint(signing_key(seed).public_key()))
+}
+
+/// The thumbprint (the COSE `kid`) of [`signing_key`]`(seed)`.
+#[must_use]
+pub fn kid_digest(seed: &str) -> Digest32 {
+    thumbprint(signing_key(seed).public_key())
+}
+
+/// Is `s` already an identity-ref?
+#[must_use]
+pub fn is_kid(s: &str) -> bool {
+    is_identity_ref(s)
+}
+
+/// The seed text a minted identity-ref was derived from; any other text is
+/// returned unchanged (it is a seed already). `seed_of(&kid(x)) == x` for
+/// every `x` this process derived a kid from.
+#[must_use]
+pub fn seed_of(s: &str) -> String {
+    if is_identity_ref(s) {
+        if let Some(seed) = seeds().lock().expect("seed map").get(s) {
+            return seed.clone();
+        }
+        return s.to_owned();
+    }
+    // v62.0.0 (E0 fix 3) — a seed DERIVED from a kid by suffixing it
+    // (`format!("{kid}-succ-a")`, a fixture naming a successor key after its
+    // predecessor): the minted kid's seed carries the same suffix. Resolved
+    // through the map, never through the string's (shared) first 32 bytes.
+    let iref_len = ciris_verify_core::edition2::IDENTITY_REF_PREFIX.len() + 43;
+    if s.len() > iref_len && s.is_char_boundary(iref_len) {
+        let (head, tail) = s.split_at(iref_len);
+        if is_identity_ref(head) {
+            if let Some(seed) = seeds().lock().expect("seed map").get(head) {
+                return format!("{seed}{tail}");
+            }
+        }
+    }
+    s.to_owned()
+}
+
+/// The bare thumbprint of [`kid`]`(seed)`: the 43 base64url characters after
+/// `urn:ietf:params:oauth:ckt:sha-256:`, the form a key takes inside a family
+/// name / dimension (CC rc21: `licensure:{kid_thumb}:v1`). By the ruling this
+/// equals `namespace::key_segment::segment_of(&kid(seed))`.
+#[must_use]
+pub fn kid_thumb(seed: &str) -> String {
+    let k = kid(seed);
+    k.strip_prefix(ciris_verify_core::edition2::IDENTITY_REF_PREFIX)
+        .unwrap_or_else(|| panic!("fixture_switch: {k} is not an identity-ref"))
+        .to_owned()
+}
+
+/// An earlier comma-joined `identity_type` as a set (trimmed, sorted, unique).
+#[must_use]
+pub fn identity_types_of(identity_type: &str) -> Vec<&str> {
+    let mut types: Vec<&str> = identity_type
+        .split(',')
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
+    types.sort_unstable();
+    types.dedup();
+    types
+}
+
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// A row's id as stored (lowercase hex). A row carrying its statement: the
+/// id this node computes from the statement; else its `attestation_id`.
+#[must_use]
+pub fn rid(row: &Attestation) -> String {
+    carried_statement(row)
+        .and_then(|st| RowId::of_statement(&st))
+        .map_or_else(|| row.attestation_id.clone(), |id| id.hex())
+}
+
+/// [`rid`] as bytes.
+///
+/// # Panics
+/// A row whose id is not 64 hex.
+#[must_use]
+pub fn rid_digest(row: &Attestation) -> Digest32 {
+    let id = rid(row);
+    <[u8; 32]>::try_from(hex::decode(&id).unwrap_or_default().as_slice())
+        .unwrap_or_else(|_| panic!("fixture_switch: row id {id:?} is not 64 hex"))
+}
+
+/// `[2, [-16, rid]]`: an edition-2 row-ref to `row`, for a payload's `refs`.
+#[must_use]
+pub fn row_ref(row: &Attestation) -> Value {
+    ciris_verify_core::edition2::row_ref(&rid_digest(row))
+}
+
+// ---------------------------------------------------------------------------
+// 3. The codec
+// ---------------------------------------------------------------------------
+
+fn text(s: &str) -> Value {
+    Value::Text(s.to_owned())
+}
+
+/// A deterministic map: entries sorted by their keys' encodings.
+fn det_map(mut m: Vec<(Value, Value)>) -> Value {
+    m.sort_by_key(|(k, _)| cde::encode(k));
+    Value::Map(m)
+}
+
+/// A sorted, de-duplicated CBOR set.
+fn det_set(mut a: Vec<Value>) -> Value {
+    a.sort_by_key(cde::encode);
+    a.dedup_by(|x, y| cde::encode(x) == cde::encode(y));
+    Value::Array(a)
+}
+
+fn int_value(i: i64) -> Value {
+    if i >= 0 {
+        Value::Uint(i.unsigned_abs())
+    } else {
+        Value::Nint(i.unsigned_abs() - 1)
+    }
+}
+
+fn ms_of_text(s: &str) -> u64 {
+    u64::try_from(
+        chrono::DateTime::parse_from_rfc3339(s)
+            .unwrap_or_else(|e| panic!("fixture_switch: instant {s:?}: {e}"))
+            .timestamp_millis(),
+    )
+    .expect("fixture_switch: an instant before the epoch")
+}
+
+/// POSIX ms of an instant.
+///
+/// # Panics
+/// An instant before the epoch.
+#[must_use]
+pub fn ms(at: chrono::DateTime<chrono::Utc>) -> u64 {
+    u64::try_from(at.timestamp_millis()).expect("fixture_switch: an instant before the epoch")
+}
+
+fn ms_value(v: &serde_json::Value, member: &str) -> Value {
+    match v {
+        serde_json::Value::String(s) => Value::Uint(ms_of_text(s)),
+        serde_json::Value::Number(n) => Value::Uint(
+            n.as_u64()
+                .unwrap_or_else(|| panic!("fixture_switch: `{member}` is not ms")),
+        ),
+        other => panic!("fixture_switch: `{member}` is not an instant: {other}"),
+    }
+}
+
+fn hex_bytes(v: &serde_json::Value, member: &str) -> Vec<u8> {
+    v.as_str()
+        .and_then(|s| hex::decode(s).ok())
+        .unwrap_or_else(|| panic!("fixture_switch: `{member}` is not hex: {v}"))
+}
+
+/// A digest member: 64 hex, or the mapping's own `[-16, "hex"]`.
+fn digest_value(v: &serde_json::Value, member: &str) -> Value {
+    let bytes = match v {
+        serde_json::Value::Array(a) if a.len() == 2 && a[0].as_i64() == Some(-16) => {
+            hex_bytes(&a[1], member)
+        }
+        _ => hex_bytes(v, member),
+    };
+    assert_eq!(
+        bytes.len(),
+        32,
+        "fixture_switch: `{member}` is not 32 bytes"
+    );
+    Value::Array(vec![int_value(-16), Value::Bytes(bytes)])
+}
+
+/// A `[+ hash-digest]` sequence: non-empty, in the order given (signed
+/// order; P1: not sorted, not de-duplicated).
+fn digests_value(v: &serde_json::Value, member: &str) -> Value {
+    let a = v
+        .as_array()
+        .filter(|a| !a.is_empty())
+        .unwrap_or_else(|| panic!("fixture_switch: `{member}` is not a non-empty array"));
+    Value::Array(a.iter().map(|x| digest_value(x, member)).collect())
+}
+
+/// A JSON value as CBOR, maps in the deterministic order.
+fn cbor_of(v: &serde_json::Value, member: Option<&str>) -> Value {
+    use serde_json::Value as J;
+    match v {
+        J::Null => Value::Null,
+        J::Bool(b) => Value::Bool(*b),
+        J::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                Value::Uint(u)
+            } else if let Some(i) = n.as_i64() {
+                int_value(i)
+            } else {
+                // v62.0.0 (E0 fix 3) — a real outside the fixed-scale members is
+                // stated as P1's exact number (an integral one a plain integer,
+                // a non-integral one a normalised tag-4 decimal), as every
+                // producer states it (`emit::payload_from_envelope`).
+                payloads::body_number(n).unwrap_or_else(|e| {
+                    panic!("fixture_switch: a real outside the fixed-scale members ({member:?}: {n}): {e}")
+                })
+            }
+        }
+        J::String(s) => Value::Text(s.clone()),
+        J::Array(a) => Value::Array(a.iter().map(|x| cbor_of(x, member)).collect()),
+        J::Object(o) => det_map(
+            o.iter()
+                .map(|(k, x)| (text(k), cbor_of(x, Some(k))))
+                .collect(),
+        ),
+    }
+}
+
+/// `refs` as the mapping renders it (`json_of`): every `[-16, "hex"]` is a
+/// digest again, and a row-ref `[n, [-16, "hex"]]` is a row-ref.
+fn refs_value(v: &serde_json::Value) -> Value {
+    use serde_json::Value as J;
+    match v {
+        J::Array(a) if a.len() == 2 && a[0].as_i64() == Some(-16) && a[1].is_string() => {
+            digest_value(v, "refs")
+        }
+        J::Array(a) => Value::Array(a.iter().map(refs_value).collect()),
+        J::Object(o) => det_map(o.iter().map(|(k, x)| (text(k), refs_value(x))).collect()),
+        other => cbor_of(other, Some("refs")),
+    }
+}
+
+/// `refs` from row ids by role, as `emit::payload_from_envelope` states
+/// them: a top-level role naming one row is that row-ref, several a sorted
+/// set; an `also:<r>` role is `also: { <r>: [sorted row-refs] }`.
+fn refs_value_of(roles: &std::collections::BTreeMap<&'static str, Vec<Digest32>>) -> Value {
+    let set = |ids: &Vec<Digest32>| {
+        let mut ids = ids.clone();
+        ids.sort_unstable();
+        ids.dedup();
+        det_set(
+            ids.iter()
+                .map(ciris_verify_core::edition2::row_ref)
+                .collect(),
+        )
+    };
+    let mut top: Vec<(Value, Value)> = Vec::new();
+    let mut also: Vec<(Value, Value)> = Vec::new();
+    for (role, ids) in roles {
+        if let Some(r) = role.strip_prefix("also:") {
+            also.push((text(r), set(ids)));
+        } else if ids.len() == 1 {
+            top.push((text(role), ciris_verify_core::edition2::row_ref(&ids[0])));
+        } else {
+            top.push((text(role), set(ids)));
+        }
+    }
+    if !also.is_empty() {
+        top.push((text("also"), det_map(also)));
+    }
+    det_map(top)
+}
+
+/// The payload member types of the family id `family`
+/// ([`payloads::FAMILIES`], keyed by pattern).
+fn member_types(family: &str) -> Vec<(&'static str, Ty)> {
+    payloads::FAMILIES
+        .iter()
+        .filter(|f| namespace_match::family_id(f.family) == family)
+        .flat_map(|f| f.members.iter().map(|m| (m.name, m.ty)))
+        .collect()
+}
+
+/// v62.0.0 (E0 fix 2) — **the earlier-form row in its edition-2 shape**,
+/// before anything is read from it:
+/// - a TYPE-keyed row (an `attestation_type` outside the five row types,
+///   e.g. `age_self_declared:band:adult`) with no dimension is a `scores`
+///   row whose dimension is that type: edition 2 has no type-keyed shape
+///   (the row type is one of five, CC 2.6.1);
+/// - a dimension Verify's matcher refuses ONLY for its missing trailing
+///   version segment (`capacity:integrity`, `cert_validity:probe`) carries
+///   `:v1` when that resolves to a registered family (the rc21 R3 rule).
+///   Any other refusal, and open vocabulary, are left for the door to
+///   refuse.
+fn edition2_shape(a: &Attestation) -> std::borrow::Cow<'_, Attestation> {
+    let mut out = std::borrow::Cow::Borrowed(a);
+    let has_dimension = a.attestation_envelope.get("dimension").is_some();
+    if !has_dimension && !attestation_type::ALL.contains(&a.attestation_type.as_str()) {
+        let row = out.to_mut();
+        let ty = std::mem::replace(
+            &mut row.attestation_type,
+            attestation_type::SCORES.to_owned(),
+        );
+        if let Some(o) = row.attestation_envelope.as_object_mut() {
+            o.insert("dimension".to_owned(), serde_json::Value::String(ty));
+        }
+    }
+    let dim = out
+        .attestation_envelope
+        .get("dimension")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    if let Some(d) = dim {
+        if matches!(namespace_match::resolve(&d), Err(r) if r.token == "missing_version_segment") {
+            let versioned = format!("{d}:v1");
+            if matches!(
+                namespace_match::resolve(&versioned),
+                Ok(namespace_match::Resolved::Family { .. })
+            ) {
+                out.to_mut().attestation_envelope["dimension"] =
+                    serde_json::Value::String(versioned);
+            }
+        }
+    }
+    out
+}
+
+fn try_family_of(row: &Attestation) -> Result<String, String> {
+    let row = &*edition2_shape(row);
+    let env = &row.attestation_envelope;
+    if let Some(d) = env.get("dimension").and_then(serde_json::Value::as_str) {
+        return match namespace_match::resolve(d) {
+            Ok(namespace_match::Resolved::Family { family_id, .. }) => Ok(family_id),
+            Ok(_) => Err(format!(
+                "dimension {d:?} is open vocabulary: no registered family claims it, and the \
+                 edition-2 door refuses it (move the fixture to a registered dimension)"
+            )),
+            Err(r) => Err(format!(
+                "dimension {d:?} is refused by Verify's matcher ({})",
+                r.token
+            )),
+        };
+    }
+    let ty = row.attestation_type.as_str();
+    if super::emit::names_a_target(ty) {
+        let target = env
+            .get(REFERENCES_MEMBER)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        let resolved = resolve_target(target).unwrap_or_else(|| target.to_owned());
+        return row_families()
+            .lock()
+            .expect("family map")
+            .get(&resolved)
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "the {ty} row names target {target:?}, a row no fixture minted: a composer \
+                     carries its target's family (use composer_of / statement_of_family)"
+                )
+            });
+    }
+    if ty == attestation_type::DELEGATES_TO {
+        return Ok("self:delegates_to".to_owned());
+    }
+    if let Ok(namespace_match::Resolved::Family { family_id, .. }) = namespace_match::resolve(ty) {
+        return Ok(family_id);
+    }
+    Err(format!(
+        "a `{ty}` row with no dimension names no family: use statement_of_family"
+    ))
+}
+
+/// The family (header -70002) an earlier-form-shaped row is a row of: the
+/// family its `dimension` resolves to under Verify's matcher; a composer's
+/// target's; `self:delegates_to` for a `delegates_to` with no dimension.
+///
+/// # Panics
+/// A row that names no family (module docs of E0.api.md).
+#[must_use]
+pub fn family_of(row: &Attestation) -> String {
+    try_family_of(row).unwrap_or_else(|e| panic!("fixture_switch: {e}"))
+}
+
+/// Is `family` counted (no `author`) for a row with this `dimension`, signed
+/// as one signer's own row?
+fn counted(family: &str, dimension: Option<&str>) -> bool {
+    let leaf = dimension.and_then(|d| {
+        let prefix = namespace_match::prefix_of_family_id(family)?;
+        namespace_match::bind_leaf(prefix, d).ok().map(|b| b.leaf)
+    });
+    let ctx = SelectContext {
+        act: Some(Act::Own),
+        ..SelectContext::default()
+    };
+    matches!(
+        VendoredFamilyModel.rule_for(family, leaf.as_deref(), &ctx),
+        RuleAnswer::Rule(r) if !r.authored
+    )
+}
+
+/// The payload members a row of `family` / `row_type` may state, when the
+/// door closes the list: a composer the common members only
+/// (`payloads::check_composer`); a family `payloads` maps its own members
+/// and the common ones (`payloads::check`). `None` when the list is open (a
+/// family with no list; one whose payload is the event's).
+fn closed_members(family: &str, row_type: &str) -> Option<Vec<&'static str>> {
+    if super::emit::names_a_target(row_type) {
+        return Some(payloads::COMMON.to_vec());
+    }
+    let f = payloads::family_by_id(family)?;
+    if payloads::OVER_THE_EVENT.contains(&f.family) {
+        return None;
+    }
+    let mut out: Vec<&'static str> = f.members.iter().map(|m| m.name).collect();
+    out.extend_from_slice(payloads::COMMON);
+    Some(out)
+}
+
+/// v62.0.0 (E0 fix 3) — **an earlier member a closed payload does not list
+/// goes under `body`** (CC 2.6.1.10: the free-form body of a row), by its own
+/// name, so the row stays one the door admits and stays distinct (an
+/// earlier `id` nonce keeps two otherwise equal rows apart):
+/// - a composer's `withdrawal_reason` (free text) is `body.note`;
+/// - a `reason` that is text (the common `reason` is a uint code) is
+///   `body.note` when no note is stated, else `body.reason`;
+/// - anything else (`id`, `kind`, `scope`, ...) is `body.<name>`.
+///
+/// An open list is left as it is.
+fn fold_into_body(m: Vec<(Value, Value)>, family: &str, row_type: &str) -> Vec<(Value, Value)> {
+    let Some(allowed) = closed_members(family, row_type) else {
+        return m;
+    };
+    let mut kept = Vec::with_capacity(m.len());
+    let mut body: Vec<(Value, Value)> = Vec::new();
+    let mut moved: Vec<(String, Value)> = Vec::new();
+    for (k, v) in m {
+        let name = k.as_text().unwrap_or_default().to_owned();
+        if name == "body" {
+            if let Value::Map(b) = v {
+                body.extend(b);
+            } else {
+                moved.push(("body".to_owned(), v));
+            }
+            continue;
+        }
+        let text_reason = name == "reason" && v.as_u64().is_none();
+        if allowed.contains(&name.as_str()) && !text_reason {
+            kept.push((k, v));
+        } else {
+            moved.push((name, v));
+        }
+    }
+    if moved.is_empty() && body.is_empty() {
+        return kept;
+    }
+    let has_note = |b: &[(Value, Value)]| b.iter().any(|(k, _)| k.as_text() == Some("note"));
+    for (name, v) in moved {
+        let to_note = (name == "withdrawal_reason" || name == "reason")
+            && v.as_text().is_some()
+            && !has_note(&body);
+        let key = if to_note { "note".to_owned() } else { name };
+        body.retain(|(k, _)| k.as_text() != Some(key.as_str()));
+        body.push((text(&key), v));
+    }
+    kept.push((text("body"), det_map(body)));
+    kept
+}
+
+/// v62.0.0 (E0 fix 8) — is `row` a composer (`withdraws` / `recants` /
+/// `supersedes`) that names no target yet: no `refs` and no
+/// `references_attestation_id` other than its own id (a self-echo names
+/// nothing)? Such a row cannot be a statement (the door requires
+/// `refs.target`); `tier_ingest::test_support::seal_row_in_place` leaves it
+/// unsealed until its target is set.
+#[must_use]
+pub fn is_untargeted_composer(row: &Attestation) -> bool {
+    if !super::emit::names_a_target(&row.attestation_type) {
+        return false;
+    }
+    let env = &row.attestation_envelope;
+    if env.get("refs").is_some_and(|r| !r.is_null()) {
+        return false;
+    }
+    // v62.0.0 (E0 fix 11) — a composer's `references_attestation_id` names
+    // its target even when it equals the row's own (cloned-from-target) id.
+    // It is untargeted only while the name resolves to no row this codec
+    // knows (`resolve_target`), so a premature seal stays a no-op and never
+    // panics on a name the fixture has not set yet.
+    match env
+        .get(REFERENCES_MEMBER)
+        .and_then(serde_json::Value::as_str)
+    {
+        None => true,
+        Some(t) => t.is_empty() || resolve_target(t).is_none(),
+    }
+}
+
+/// The `iss` (CWT claim 1) a statement names.
+fn statement_iss(statement: &[u8]) -> Option<String> {
+    let (protected, _) = statement_parts(statement)?;
+    protected
+        .get_int(15)?
+        .get_int(1)?
+        .as_text()
+        .map(str::to_owned)
+}
+
+/// The signer's own `key:record` (a `user` record from 0, no end): enough
+/// for the door's key-of-issuer check and liveness at any instant.
+fn signer_held(statement: &[u8]) -> HeldKeys {
+    let mut keys = HeldKeys::new();
+    if let Some(iss) = statement_iss(statement) {
+        if seeds().lock().expect("seed map").contains_key(&iss) {
+            keys.insert_record(key_record_with(
+                &iss,
+                &["user"],
+                &KeyRecordOptions {
+                    asserted_at_ms: Some(0),
+                    ..KeyRecordOptions::default()
+                },
+            ));
+        } else if let Some(rec) = foreign_records().lock().expect("foreign map").get(&iss) {
+            keys.insert_record(rec.clone());
+        }
+    }
+    keys
+}
+
+fn tier_of(a: &Attestation) -> &str {
+    if a.tier.is_empty() {
+        INGEST_TIER
+    } else {
+        a.tier.as_str()
+    }
+}
+
+/// The statement a mapped row carries (its envelope's `ceg_statement`).
+#[must_use]
+pub fn carried_statement(row: &Attestation) -> Option<Vec<u8>> {
+    row.attestation_envelope
+        .get(STATEMENT_MEMBER)
+        .and_then(serde_json::Value::as_str)
+        .and_then(|h| hex::decode(h).ok())
+}
+
+/// **A further voice** of the row `statement` is a voice of: the same row
+/// type, family, subject and payload bytes, signed by `seed`. A counted row
+/// (no `author`) has one row id for every voice.
+///
+/// # Panics
+/// Not a row statement.
+#[must_use]
+pub fn voice_of(statement: &[u8], seed: &str) -> Vec<u8> {
+    let (protected, payload) =
+        statement_parts(statement).expect("fixture_switch: voice_of: not a statement");
+    let row_type = protected
+        .get_int(-70001)
+        .and_then(Value::as_text)
+        .expect("row type");
+    let family = protected
+        .get_int(-70002)
+        .and_then(Value::as_text)
+        .expect("family");
+    let sub = protected
+        .get_int(15)
+        .and_then(|c| c.get_int(2))
+        .and_then(Value::as_text)
+        .expect("sub");
+    let key = signing_key(seed);
+    let iref = identity_ref(&thumbprint(key.public_key()));
+    sign_row_statement(&key, &iref, sub, row_type, family, &payload, vec![])
+        .expect("fixture_switch: sign a voice")
+}
+
+/// Each of `seeds`' voices over the statement `row` carries.
+///
+/// # Panics
+/// A row that carries no statement.
+#[must_use]
+pub fn voices_of(row: &Attestation, seeds_: &[&str]) -> Vec<Vec<u8>> {
+    let st = carried_statement(row).expect("fixture_switch: the row carries no statement");
+    seeds_.iter().map(|s| voice_of(&st, s)).collect()
+}
+
+// ---------------------------------------------------------------------------
+// 4. The key plane
+// ---------------------------------------------------------------------------
+
+/// The longest a node or agent record may run: 365 days, in ms (Verify's
+/// `KEY_RECORD_MAX_SECS`).
+pub const NODE_KEY_MAX_MS: u64 = ciris_verify_core::edition2::keys::KEY_RECORD_MAX_SECS * 1000;
+
+const DAY_MS: u64 = 86_400_000;
+
+/// How far before today 00:00 UTC a default node / agent record starts: 180
+/// days (live until today + 185 days). **Rows signed by a node / agent key
+/// must be NOW-RELATIVE** (today minus N days): such a key ends by its own
+/// record and its rows lapse by that end (CC 2.4.1.1), at most 365 days, so a
+/// FIXED calendar date stops verifying within a year of it whatever start the
+/// key is given. Fixed dates are for keys with no end (`user`,
+/// `accord_holder`). A default key signing outside its window panics at the
+/// put, naming that rule ([`put_signed`], [`put_row`]).
+pub const NODE_DEFAULT_BACK_DAYS: u64 = 180;
+
+/// identity-ref → the window `[from, until]` (ms) of the DEFAULT node /
+/// agent record a fixture put for it.
+fn default_windows() -> &'static Mutex<HashMap<String, (u64, u64)>> {
+    static W: OnceLock<Mutex<HashMap<String, (u64, u64)>>> = OnceLock::new();
+    W.get_or_init(Default::default)
+}
+
+/// v62.0.0 (K2 fix3) — identity-refs of keys a fixture put with an EXPLICIT
+/// window (a given `asserted_at` or `valid_until`), whose start
+/// [`key_window_start_ms`] cannot read.
+fn explicit_windows() -> &'static Mutex<std::collections::HashSet<String>> {
+    static N: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+    N.get_or_init(Default::default)
+}
+
+/// v62.0.0 (K2 fix3) — remember whether `seed`'s key was last put with an
+/// explicit window.
+fn note_explicit(seed: &str, explicit: bool) {
+    let k = kid(seed);
+    let mut n = explicit_windows().lock().expect("explicit-window set");
+    if explicit {
+        n.insert(k);
+    } else {
+        n.remove(&k);
+    }
+}
+
+/// Remember (`Some`) or forget (`None`: an explicit record) the default
+/// window of `seed`'s key.
+fn note_window(seed: &str, window: Option<(u64, u64)>) {
+    let k = kid(seed);
+    let mut w = default_windows().lock().expect("window map");
+    match window {
+        Some(x) => {
+            w.insert(k, x);
+        }
+        None => {
+            w.remove(&k);
+        }
+    }
+}
+
+/// v62.0.0 (K2, red round 3) — **where `seed`'s key record starts**, POSIX ms.
+/// A fixture that signs a row a node key must voice dates it from here plus a
+/// fixed offset, so the row sits at a fixed place inside the key's own window
+/// rather than at a calendar date the window moves past. There is no pinned
+/// fixture clock: the default window is itself derived from the day the suite
+/// runs, and this reads that one derivation.
+///
+/// - a key [`put_key`] put with its DEFAULT node / agent window: that
+///   window's start;
+/// - a key not put yet (a builder that never stores its row, or one called
+///   before the key is put): the start a default node / agent record gets
+///   today ([`NODE_DEFAULT_BACK_DAYS`] before today 00:00 UTC), which is the
+///   window a default [`put_key`] of it will have.
+///
+/// A key with no end (`user` / `accord_holder`, default options) also reads
+/// the default node start: every instant after its record is inside it.
+///
+/// # Panics
+/// (K2 fix3) A key put with an EXPLICIT window (`put_key_with` with
+/// `asserted_at_ms` / `valid_until_ms`, or `key_row_for_earlier` with an
+/// instant): date the row from that record's own `asserted_at_ms` and
+/// re-seal. Named, never read as a default window the key does not have.
+#[must_use]
+pub fn key_window_start_ms(seed: &str) -> u64 {
+    try_key_window_start_ms(seed).unwrap_or_else(|| {
+        panic!(
+            "fixture_switch: key_window_start_ms({seed}): {} was put with an explicit window \
+             (asserted_at / valid_until given), which this cannot read: date the row from that \
+             record's own asserted_at_ms and re-seal",
+            kid(seed)
+        )
+    })
+}
+
+/// v62.0.0 (E0 fix 9) — [`key_window_start_ms`], or `None` for a key put with
+/// an EXPLICIT window (a builder whose caller re-dates the row then needs no
+/// default; it never reads a window the key does not have).
+#[must_use]
+pub fn try_key_window_start_ms(seed: &str) -> Option<u64> {
+    let k = kid(seed);
+    if let Some((from, _)) = default_windows()
+        .lock()
+        .expect("window map")
+        .get(&k)
+        .copied()
+    {
+        return Some(from);
+    }
+    if explicit_windows()
+        .lock()
+        .expect("explicit-window set")
+        .contains(&k)
+    {
+        return None;
+    }
+    Some(default_asserted_at(&["node"]))
+}
+
+/// The default window a node / agent key gets with no options.
+fn default_window(identity_types: &[&str]) -> Option<(u64, u64)> {
+    must_end(identity_types).then(|| {
+        let from = default_asserted_at(identity_types);
+        (from, from.saturating_add(NODE_KEY_MAX_MS))
+    })
+}
+
+/// **The fixed-instant guard**: a statement signed by a key whose record is
+/// a DEFAULT node / agent window, asserted outside that window, panics with
+/// the fix instead of the store's waiting / not-covered refusal.
+///
+/// # Panics
+/// As above.
+fn check_default_window(statement: &[u8]) {
+    let Some(iss) = statement_iss(statement) else {
+        return;
+    };
+    let Some(at) = statement_parts(statement)
+        .and_then(|(_, p)| p.get_text("asserted_at").and_then(Value::as_u64))
+    else {
+        return;
+    };
+    let window = default_windows()
+        .lock()
+        .expect("window map")
+        .get(&iss)
+        .copied();
+    if let Some((from, until)) = window {
+        assert!(
+            from <= at && at <= until,
+            "fixed-instant fixture: a node/agent key's rows lapse with its own record (CC \
+             2.4.1.1, at most 365 days), so make the rows NOW-RELATIVE (today minus N days), or \
+             sign fixed calendar dates with a key that has no end (user / accord_holder); \
+             put_key_with with a fixed start is not a fix. {} signed at {at} ms, outside its \
+             node/agent window [{from}, {until}]",
+            seed_of(&iss)
+        );
+    }
+}
+
+/// How a fixture's `key:record` is shaped. Every field defaults (module docs
+/// of E0.api.md).
+#[derive(Clone, Debug, Default)]
+pub struct KeyRecordOptions {
+    /// The record's `asserted_at`. Default: a `user` / `accord_holder` (or any
+    /// set with no `node` / `agent`) 0; a `node` / `agent` today 00:00 UTC
+    /// less [`NODE_DEFAULT_BACK_DAYS`] (180 days): for now-relative rows only.
+    pub asserted_at_ms: Option<u64>,
+    /// The record's end. Default: a `node` / `agent` `asserted_at` +
+    /// [`NODE_KEY_MAX_MS`]; others none.
+    pub valid_until_ms: Option<u64>,
+    /// No `valid_until` even for a `node` / `agent` (a witness of the
+    /// end-rule refusal).
+    pub no_end: bool,
+    /// The record's `valid_from`, if any.
+    pub valid_from_ms: Option<u64>,
+    /// A record signed by another key (a seed). Default: the key itself.
+    pub signer: Option<String>,
+    /// `refs.target`: the predecessor record's row id (a rotation).
+    pub prev: Option<Digest32>,
+    /// Further payload members.
+    pub extra: Vec<(String, Value)>,
+}
+
+fn must_end(identity_types: &[&str]) -> bool {
+    identity_types
+        .iter()
+        .any(|t| matches!(*t, "node" | "agent"))
+}
+
+fn default_asserted_at(identity_types: &[&str]) -> u64 {
+    if must_end(identity_types) {
+        let now = ms(crate::host::clock::now());
+        (now / DAY_MS * DAY_MS).saturating_sub(NODE_DEFAULT_BACK_DAYS * DAY_MS)
+    } else {
+        0
+    }
+}
+
+/// A self-signed `key:record` of `seed`'s key with these identity types.
+#[must_use]
+pub fn key_record(seed: &str, identity_types: &[&str]) -> Vec<u8> {
+    key_record_with(seed, identity_types, &KeyRecordOptions::default())
+}
+
+/// A `key:record` of `seed`'s key, shaped by `opts`.
+///
+/// # Panics
+/// A signing failure.
+#[must_use]
+pub fn key_record_with(seed: &str, identity_types: &[&str], opts: &KeyRecordOptions) -> Vec<u8> {
+    let subject = signing_key(seed);
+    let signer = opts
+        .signer
+        .as_deref()
+        .map_or_else(|| signing_key(seed), signing_key);
+    let iss = identity_ref(&thumbprint(signer.public_key()));
+    let payload = key_record_payload(subject.public_key(), &iss, identity_types, opts);
+    sign_row_statement(
+        &signer,
+        &iss,
+        &identity_ref(&thumbprint(subject.public_key())),
+        "scores",
+        ciris_verify_core::edition2::keys::KEY_RECORD_FAMILY,
+        &payload,
+        vec![],
+    )
+    .expect("fixture_switch: sign a key record")
+}
+
+/// The payload of a `key:record` of `subject`, authored by `iss`.
+fn key_record_payload(
+    subject: &ciris_crypto::composite::CompositePublicKey,
+    iss: &str,
+    identity_types: &[&str],
+    opts: &KeyRecordOptions,
+) -> Value {
+    let at = opts
+        .asserted_at_ms
+        .unwrap_or_else(|| default_asserted_at(identity_types));
+    let until = if opts.no_end {
+        None
+    } else {
+        opts.valid_until_ms
+            .or_else(|| must_end(identity_types).then(|| at.saturating_add(NODE_KEY_MAX_MS)))
+    };
+    let mut m = vec![
+        (text("key"), cose_key(subject)),
+        (
+            text("identity_type"),
+            det_set(identity_types.iter().map(|t| text(t)).collect()),
+        ),
+        (text("asserted_at"), Value::Uint(at)),
+        (text("author"), text(iss)),
+    ];
+    if let Some(u) = until {
+        m.push((text("valid_until"), Value::Uint(u)));
+    }
+    if let Some(f) = opts.valid_from_ms {
+        m.push((text("valid_from"), Value::Uint(f)));
+    }
+    if let Some(p) = opts.prev {
+        m.push((
+            text("refs"),
+            det_map(vec![(
+                text("target"),
+                ciris_verify_core::edition2::row_ref(&p),
+            )]),
+        ));
+    }
+    for (k, v) in &opts.extra {
+        m.push((text(k), v.clone()));
+    }
+    det_map(m)
+}
+
+/// identity-ref → a `user` record (from 0) of a key NOT derived from a seed
+/// (an engine's signer, an STH producer), signed by that key: what the
+/// in-memory door holds for it ([`signer_held`]).
+fn foreign_records() -> &'static Mutex<HashMap<String, Vec<u8>>> {
+    static F: OnceLock<Mutex<HashMap<String, Vec<u8>>>> = OnceLock::new();
+    F.get_or_init(Default::default)
+}
+
+/// Is `s` the kid of a key registered by [`put_key_for_composite`] /
+/// [`put_key_for_signer`] that no seed names?
+#[must_use]
+pub fn is_foreign_kid(s: &str) -> bool {
+    foreign_records()
+        .lock()
+        .expect("foreign map")
+        .contains_key(s)
+}
+
+/// v62.0.0 (E0 fix 9) — **let the in-memory door hold a key no seed names**
+/// (a genesis bundle holder's, a hand-built composite) without putting it in
+/// a store: [`row_of_statement`] / [`admit`] then read its statements as they
+/// read a seeded signer's (a `user` record of it from 0, signed by itself).
+/// Its kid. A seed still cannot be recovered from it ([`is_foreign_kid`]).
+#[must_use]
+pub fn register_foreign_key(key: &CompositeSigningKey) -> String {
+    let k = identity_ref(&thumbprint(key.public_key()));
+    let rec = key_record_for_composite(
+        key,
+        &["user"],
+        &KeyRecordOptions {
+            asserted_at_ms: Some(0),
+            ..KeyRecordOptions::default()
+        },
+    );
+    foreign_records()
+        .lock()
+        .expect("foreign map")
+        .insert(k.clone(), rec);
+    k
+}
+
+/// A self-signed `key:record` of a composite key NOT derived from a seed.
+///
+/// # Panics
+/// A signing failure.
+#[must_use]
+pub fn key_record_for_composite(
+    key: &CompositeSigningKey,
+    identity_types: &[&str],
+    opts: &KeyRecordOptions,
+) -> Vec<u8> {
+    let iss = identity_ref(&thumbprint(key.public_key()));
+    sign_row_statement(
+        key,
+        &iss,
+        &iss,
+        "scores",
+        ciris_verify_core::edition2::keys::KEY_RECORD_FAMILY,
+        &key_record_payload(key.public_key(), &iss, identity_types, opts),
+        vec![],
+    )
+    .expect("fixture_switch: sign a key record")
+}
+
+/// A `key:revocation` of `subject_seed`'s key, signed by `signer_seed`.
+#[must_use]
+pub fn key_revocation(
+    signer_seed: &str,
+    subject_seed: &str,
+    revoked_after_ms: Option<u64>,
+) -> Vec<u8> {
+    let signer = signing_key(signer_seed);
+    let iss = identity_ref(&thumbprint(signer.public_key()));
+    let mut m = vec![
+        (
+            text("asserted_at"),
+            Value::Uint(ms(crate::host::clock::now())),
+        ),
+        (text("author"), text(&iss)),
+    ];
+    if let Some(b) = revoked_after_ms {
+        m.push((text("revoked_after"), Value::Uint(b)));
+    }
+    sign_row_statement(
+        &signer,
+        &iss,
+        &kid(subject_seed),
+        "scores",
+        super::liveness::KEY_REVOCATION_FAMILY,
+        &det_map(m),
+        vec![],
+    )
+    .expect("fixture_switch: sign a key revocation")
+}
+
+/// A reader holding each `(seed, identity types)`'s [`key_record`].
+#[must_use]
+pub fn held_keys(records: &[(&str, &[&str])]) -> HeldKeys {
+    let mut keys = HeldKeys::new();
+    for (seed, types) in records {
+        keys.insert_record(key_record(seed, types));
+    }
+    keys
+}
+
+/// The `key:record` statement a [`key_row`] carries.
+#[must_use]
+pub fn key_statement_of(rec: &KeyRecord) -> Option<Vec<u8>> {
+    rec.registration_envelope
+        .get(STATEMENT_MEMBER)
+        .and_then(serde_json::Value::as_str)
+        .and_then(|h| hex::decode(h).ok())
+}
+
+// ---------------------------------------------------------------------------
+// The typed planes' statements (their struct builders are not flipped)
+// ---------------------------------------------------------------------------
+
+/// One `group:roster` member.
+#[derive(Clone, Debug)]
+pub struct RosterMember<'a> {
+    /// The member's seed.
+    pub seed: &'a str,
+    /// When it joined, POSIX ms.
+    pub joined_at_ms: u64,
+    /// Its role, if any.
+    pub role: Option<&'a str>,
+}
+
+/// A `group:roster` row (counted: no author), as `signer_seed`'s voice.
+/// Each further member's voice is [`voice_of`].
+///
+/// v62.0.0 (GID-fixtures-mech.rev2) — `asserted_at_ms` is the row's
+/// `asserted_at` only. Its `founded_at` is the room's fixture instant
+/// ([`fixture_founded_at_ms`] of `group_seed`), never the instant passed in:
+/// it is an input of the derived id.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn roster_statement(
+    group_kind: &str,
+    group_seed: &str,
+    name: &str,
+    version: u64,
+    members: &[RosterMember<'_>],
+    consensus_protocol: &str,
+    asserted_at_ms: u64,
+    prev: Option<Digest32>,
+    signer_seed: &str,
+) -> Vec<u8> {
+    let group = kid(group_seed);
+    let founded_at_ms = fixture_founded_at_ms(group_seed);
+    let mut ms_: Vec<Value> = members
+        .iter()
+        .map(|m| {
+            let mut e = vec![
+                (text("key"), text(&kid(m.seed))),
+                (text("joined_at"), Value::Uint(m.joined_at_ms)),
+            ];
+            if let Some(r) = m.role {
+                e.push((text("role"), text(r)));
+            }
+            det_map(e)
+        })
+        .collect();
+    // Sorted by each entry's full encoding (P1's set rule), not by `key`.
+    ms_.sort_by_key(cde::encode);
+    let mut p = vec![
+        (text("asserted_at"), Value::Uint(asserted_at_ms)),
+        (text("group_kind"), text(group_kind)),
+        (text("group"), text(&group)),
+        (text("name"), text(name)),
+        (text("version"), Value::Uint(version)),
+        (text("members"), Value::Array(ms_)),
+        (text("founded_at"), Value::Uint(founded_at_ms)),
+        (text("consensus_protocol"), text(consensus_protocol)),
+    ];
+    if let Some(d) = prev {
+        p.push((
+            text("refs"),
+            det_map(vec![(
+                // P1: a roster names its predecessor version by `refs.head`.
+                text("head"),
+                ciris_verify_core::edition2::row_ref(&d),
+            )]),
+        ));
+    }
+    // v62.0.0 (GID-fixtures) — a FIRST version is founded under its DERIVED
+    // id (the name's fixture nonce), and a roster "signed by the group's own
+    // key" (a fiction: a group has no key) is signed by its first member.
+    let mut group = group;
+    let mut signer_seed = signer_seed;
+    if version == 1 && prev.is_none() {
+        let founders: Vec<String> = members.iter().map(|m| kid(m.seed)).collect();
+        let refs: Vec<&str> = founders.iter().map(String::as_str).collect();
+        let nonce = fixture_group_nonce(group_seed);
+        let gid = super::group_id::derive_group_id(group_kind, &refs, founded_at_ms, &nonce);
+        note_founded_group(&[group_seed, &group], &gid, nonce, founded_at_ms);
+        p.push((text("nonce"), Value::Bytes(nonce.to_vec())));
+        p.retain(|(k, _)| k.as_text() != Some("group"));
+        p.push((text("group"), text(&gid)));
+        group = gid;
+    }
+    if kid(signer_seed) == group {
+        if let Some(first) = members.first() {
+            signer_seed = first.seed;
+        }
+    }
+    let key = signing_key(signer_seed);
+    let iref = identity_ref(&thumbprint(key.public_key()));
+    sign_row_statement(
+        &key,
+        &iref,
+        &group,
+        "scores",
+        "group:roster",
+        &det_map(p),
+        vec![],
+    )
+    .expect("fixture_switch: sign a roster")
+}
+
+/// A `membership:{stage}` row (`removal` | `widening`; counted), as
+/// `signer_seed`'s voice. The dimension is `membership:{stage}:v1`.
+#[must_use]
+pub fn membership_statement(
+    stage: &str,
+    group_kind: &str,
+    group_seed: &str,
+    member_seed: &str,
+    effective_at_ms: u64,
+    signer_seed: &str,
+) -> Vec<u8> {
+    let member = kid(member_seed);
+    let mut p = vec![
+        (text("asserted_at"), Value::Uint(effective_at_ms)),
+        (text("dimension"), text(&format!("membership:{stage}:v1"))),
+        (text("group_kind"), text(group_kind)),
+        (text("group"), text(&kid(group_seed))),
+        (text("member"), text(&member)),
+        (text("effective_at"), Value::Uint(effective_at_ms)),
+    ];
+    match stage {
+        "removal" => p.push((text("removed_at"), Value::Uint(effective_at_ms))),
+        "widening" => p.push((text("joined_at"), Value::Uint(effective_at_ms))),
+        other => panic!("fixture_switch: membership stage {other:?}"),
+    }
+    let key = signing_key(signer_seed);
+    let iref = identity_ref(&thumbprint(key.public_key()));
+    sign_row_statement(
+        &key,
+        &iref,
+        &member,
+        "scores",
+        "membership:.stage",
+        &det_map(p),
+        vec![],
+    )
+    .expect("fixture_switch: sign a membership change")
+}
+
+// ---------------------------------------------------------------------------
+// 5. Store helpers (any FederationDirectory: sqlite AND postgres)
+// ---------------------------------------------------------------------------
+
+/// v62.0.0 (HEAD-2) — sealed row id → the id of its re-signed twin that
+/// names its head ([`with_head_resolved`]): [`resolve_target`] follows it, so
+/// a fixture naming the row it sealed (a composer's target, `held_row_id`)
+/// names the row the door holds.
+fn reheaded() -> &'static Mutex<HashMap<String, String>> {
+    static REHEADED: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+    REHEADED.get_or_init(Default::default)
+}
+
+/// v62.0.0 (E0 fix 6) — a second-signer role the resolved model names that
+/// no fixture key can voice, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnvoicedRole {
+    /// The role's name in the family model (`delegate`, `delegate_owner`, ...).
+    pub role: String,
+    /// Why no voice was found (and what to do).
+    pub why: String,
+}
+
+// v62.0.0 (wave T1) — the typed-plane builders' edition-2 twins
+// (`family_voices`, `community_voices`, `family_revocation_voices`, ...,
+// `put_voices`, `row_id_of`), so a held test reaches them as `e2::..`.
+pub use super::group_fixtures::*;
+
+/// v62.0.0 (E0 fix 7) — the members that name a cohort's group key (the
+/// earlier gates' cohort-target aliases): stated as identity-refs.
+const GROUP_KEY_MEMBERS: &[&str] = &[
+    "community_id",
+    "community_key_id",
+    "family_id",
+    "family_key_id",
+];
+
+/// v62.0.0 (E0 fix 7) — a key as the store names it in the form the test
+/// runs under: its identity-ref under the switch, the label in a held test.
+#[must_use]
+pub fn stored_id(seed: &str) -> String {
+    if emit_edition2() {
+        kid(seed)
+    } else {
+        seed.to_owned()
+    }
+}
+
+fn require_landed(what: &str, out: StatementOutcome) -> Result<(), Error> {
+    match out {
+        StatementOutcome::Row { .. } | StatementOutcome::KeyPlane { .. } => Ok(()),
+        other => Err(Error::InvalidArgument(format!(
+            "fixture_switch: {what} did not land as a row: {other:?} (a voice short of the \
+             group's protocol; stand up every listed member's key)"
+        ))),
+    }
+}
+
+/// v62.0.0 (wave O1) — the shared `identity:occurrence` bind builders
+/// (`edition2::fixture_occurrence`; O1.api.md).
+pub use super::fixture_occurrence::{
+    occurrence_bind_voices, put_agent_owner_binding, put_bind, BindOptions,
+};
+
+// v62.0.0 (wave T2) — the remaining typed planes' edition-2 twins
+// (`revocation_statement`, `occurrence_revocation_voice`,
+// `takedown_statement`, `custody_statement`, `key_grant_statement`,
+// `delivery_receipt_statement`, `cosign_statement`), as `e2::..`.
+pub use super::typed_fixtures::*;

@@ -47,8 +47,6 @@
 #[cfg(feature = "sqlite")]
 pub mod sqlite_open;
 pub mod types;
-// v54.0.0 (#996) — I577: the status counts equal the rows, on every backend.
-mod counts_invariants;
 
 #[cfg(feature = "sqlite")]
 pub use sqlite_open::EdgeOutboundQueueSqlite;

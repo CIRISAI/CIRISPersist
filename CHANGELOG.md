@@ -5,57 +5,124 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [61.4.4] - 2026-11-22
+## [62.0.0] - 2026-11-30
 
-Persist's LTS line moves to CIRISVerify v22.2.4. Nothing in persist's own code changes. A host that pins persist 61.4.x and wants Verify's 22.2.x fixes needs this release: Cargo treats a different git tag as a different source, so a host on Verify 22.2.4 beside a persist pinned at 22.2.0 would build two copies of Verify.
+The kernel swap. Persist stores signed statements and asks; it holds no rule
+over rows. One statement's validity is CIRISVerify's. Every rule over more
+than one row is `ciris-kernel`'s. Nothing derived that encodes a verdict is
+written at admission.
+
+Pins: CIRISVerify `v23.9.0`; `ciris-kernel` 0.6.0; Constitution
+`v1.0-rc23-pre7`. A v62 mesh is a fresh mesh: no data is migrated from v61.
 
 ### Changed
 
-- **`ciris-keyring`, `ciris-verify-core` and `ciris-crypto` are pinned at tag `v22.2.4`, were `v22.2.0`** (all seven pin lines in `Cargo.toml`, moved together). What that brings, in Verify's words:
-  - 22.2.1 drops `hickory-resolver` and takes the `rustix` and `quinn-udp` advisory fixes.
-  - 22.2.2 signs `valid_until` with millisecond precision, as `.sssZ` (CIRISPersist#659).
-  - 22.2.3 makes self-verification find Verify's module by address, and adds two serde-defaulted fields to `SelfVerificationResult`.
-  - 22.2.4 takes `url` 2.5.9.
-- **`url` is 2.5.9 in the lock, was 2.5.8** (RUSTSEC-2026-0592).
+- **The statement door** (`ask::admit`). A size cap, one-row checks, one call
+  to Verify's row and family check, then the statement, its names, receipts
+  and instants are stored. `Engine::put_edition2_statement` and
+  `Engine::apply_replicated_statement` reach it; their signatures are
+  unchanged.
+  - A statement that waits on a key record, a covering record, a named row or
+    a voice is KEPT and answered `Pending`. It reads kept once what it waits
+    on is held; no second offer is needed. (Before: refused
+    `federation_attester_key_unknown` and not kept.)
+  - A statement dated more than 300 seconds ahead of the receiving node's
+    clock is refused, `federation_clock_skew_violation`, every family
+    (CC 2.6.7).
+  - A device's own key record is held until the kernel concludes its add
+    (`ask::concluded`); an error reads "not concluded".
+  - The door gives Verify no revocation: whether a row counts after its key
+    ended is a read-time answer of the kernel's key view.
+  - The earlier door's own holds are gone (`community_no_moderator`,
+    `policy_row_unreadable`, `act_names_no_head`, `end_names_old_head`,
+    `count_short`). There is no `Voice` outcome.
+- **The presentation layer** (`present::*`): persist's held rows presented
+  through the kernel's traits (seat, window, key, content, audience, root,
+  route). It maps wire members to accessors and decides nothing.
+- **The answer layer** (`ask::*`), each read taking the store handle and
+  returning the kernel's answer over held rows, or `Waiting` / `Undecided`,
+  never an answer over an incomplete set:
+  - `ask::seats`: `room_member`, `wrap_set`, `roster_change`,
+    `room_removals`, `person_keys`, `person_at`, `devices_of`,
+    `person_of_key`, `rooms_of`, `group_view`, `roster_heads`, `pending_of`,
+    `row_concluded`, `occurrence_concluded`, `owner_reading`.
+  - `ask::root::in_force`: the genesis in force, from Verify's lineage reader
+    and the kernel's root.
+  - `ask::route_read`: `route_of_node`, `nodes_at`, `key_state_of`;
+    `ask::reads`: `node_routes`, `node_routes_changed_since`, `feed_item`
+    (row id and serving class).
+  - `ask::audience`: `may_receive`, `may_receive_many`, `AudienceContext`.
+    `Yes` only where the kernel places the row at commons. A missing scope is
+    never read as the widest one.
+  - `ask::accord::accord_set`: the bundles that count on this node, the key
+    records and seat binding they cite, and the accord rows, in serving
+    order, bounded by the caller.
+  - `ask::hello`: `route_admission_set` (what a stranger needs to admit this
+    node's route), `owner_binding_set`.
+  - `ask::held`: a public key from a key record the door reads as kept; a
+    held row in the earlier attestation shape, without the fields that were
+    verdicts.
+- **Row producers** (`ask::produce`), each a draft the host signs: key
+  record, owner binding, occurrence (a node's route row; a device add),
+  accept root, room founding, acceptance, counted removal, resignation,
+  widening, a further voice, key grant, content row with edit, withdraw and
+  recant, eviction of a device or room key. A room row states its placement
+  from a required input or its target; a private-room row names exactly one
+  voice head; a key grant and a content row name the roster head.
+- **Room rows reach members' nodes.** `ask::audience::may_receive` places a
+  room's rows over the room's concluded wrap set and answers per peer node
+  (new `MayReceive::No`); `may_receive_many` and `AudienceContext` batch it.
+- **The owner binding seats.** A row's seated / held state is the kernel's
+  conclusion (`verdict::row_state` asks `ask::seats::row_concluded`); a held
+  row names the rows it lacks.
+- **The blob plane for inline files** (`ask::blobs`, CC 3.3.13, 5.3.3.8):
+  `Engine::put_file_bytes` keeps bytes only when they hash to the file row's
+  `digest`; `may_serve` serves them by the row's audience and never once the
+  row is withdrawn or recanted; `cut_if_withdrawn` deletes them.
+- **Producers**: `file_row` (`digest` or `stream_id`, `size`, a public or a
+  sealed body), `propose_member`, `decline_invitation`, and an occurrence's
+  `room_binding_xwing_pubkey` (refused `room_binding_ml_kem_768_reuse` /
+  `room_binding_x25519_reuse` when a half repeats another KEM key on the row).
+- **The feed's class**: Identity, Accord, Membership, Chat, Rest, File.
+- **A root acceptance** carries no scope and names its head as a digest
+  (Verify refuses the earlier shape).
+- **Indexed reads over held statements**: by family, subject, signer, issuer,
+  named row under any role, keys named in a payload, descendants.
 
 ### Removed
 
-- **Seventeen advisory exemptions in `deny.toml`.** They covered `hickory-proto`, which reached persist only through Verify's resolver. No hickory crate is in the dependency graph now, so `cargo deny` reported that each exemption matched nothing.
+- Persist's own rule code: the earlier statement door and its plane doors,
+  the folds and held reasons, the `ciris-kernel` 0.2.2 adapter and that
+  dependency, consensus counting, the retraction fold, the trust-root walk,
+  the canonical-community code, the reverse-quorum fold, the earlier key
+  registration gate, ownership reclaim, the substrate state machine, the wire
+  index, per-community key epochs (a device mints its own), quarantine,
+  cohort and public-room surfaces, trust scoring at admission, and the
+  in-source tests of all of them.
+- The derived tables' writers. Reads of the earlier keys table, attestation
+  rows, family and community tables and the occurrence read model have no
+  source for statements admitted by this release.
+- The Python surface is cut to the storage methods the Agent calls (tasks,
+  thoughts, tickets, correlations, deferrals, graph, telemetry, audit,
+  secrets, certificates, token revocation, incidents, maintenance, signing).
 
-### Adoption notes (CIRISEdge, CIRISServer)
+### Adoption notes
 
-- Move persist to 61.4.4 and Verify to tag `v22.2.4` in the same change. Either one alone gives two Verify source trees.
-- No persist API, schema or stored format changes. No migration runs.
-- `SelfVerificationResult` gains two fields that default when absent. A consumer that builds one with a struct literal needs them; one that reads fields does not.
-
-### Tested
-
-- The full certify suite on sqlite and postgres, against the new pins.
-- `cargo deny --all-features check`: advisories, bans, licenses and sources all pass with the seventeen exemptions removed.
-
-## [61.4.3] - 2026-11-21
-
-Read telemetry can name more callers. A host credits its reads to a caller label so that workload can be attributed and shed in an emergency; the label set held 32, CIRISEdge names 26 of them, and that left CIRISServer about 5. Reads past the cap are counted under `other`, so on a busy node most of the server's reads could not be told apart.
-
-### Changed
-
-- **`MAX_CALLER_LABELS` is 128, was 32** (`src/observe/mod.rs`). The per-caller table is a fixed static: 2 backends × 19 doors × 129 slots × 24 bytes, about 118 KB (was about 30 KB). The read path is unchanged: one atomic add per read made under a caller scope.
-
-### Added
-
-- **`caller_label_refusals`** on `TelemetrySnapshot`, and as a key of `Engine.telemetry_snapshot()` in Python. It is how many times a caller label that was not yet interned was refused a slot because the set was full. Those reads are counted under `other`.
-  - It counts refusals, not distinct labels: persist keeps no record of a refused label's name. A host that makes each `Caller` once and reuses it sees one per refused label; one that re-makes an overflowed label sees one per re-make.
-  - A host naming `other` itself, and a label already interned, are not counted.
-
-### Adoption notes (CIRISEdge, CIRISServer)
-
-- A snapshot can now list up to 128 caller labels plus `other` and `unattributed` for each `(backend, door)`, where it listed up to 32. Only rows that counted a read are listed.
-- `TelemetrySnapshot` gains a field. A consumer that builds one with a struct literal needs it; one that reads fields does not. The Python dict gains a key.
-- A label still holds its slot for the life of the process, and persist does not check what a label means: do not use a peer id, a key id or any other unbounded value as a label.
+See `FSD/v62_release/ADOPTION_62.md` for the list of host calls that are
+retired or return `Unsupported` in 62.0.0, each with its replacement, and for
+the named limits of this release.
 
 ### Tested
 
-- I1583 (the cap, now read from the constant) and I1586 (the snapshot's keys) carry the new count: a refusal is counted for each new label that finds the set full, a repeat of an overflowed label included; a re-made interned label and the host's own `other` are not.
+- The minted kernel cases (seats, key view, persons, voices) replay through
+  the door and agree with Verify's expected verdict per statement.
+- The kernel's own fixtures replay through the presentation: seat law, person
+  keys, routes, audience placement.
+- The 2026-11-21 genesis replays valid; a first bundle short of any holder's
+  valid voice is not in force; with no anchor or a wrong one nothing is
+  stored.
+- Two-engine carries through the public put: a node's key record and route;
+  the hello's admission set.
 
 ## [61.4.2] - 2026-11-19
 

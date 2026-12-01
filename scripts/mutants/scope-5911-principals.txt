@@ -16,5 +16,4 @@
 # Grammar: docs/MUTATION_TESTING.md.
 tests: test(/i147[0-2]|i398|occurrence_principal_invariants::run::|membership_acceptance|epoch_minter_invariants::run::/)
 src/federation/self_collective.rs principals_of
-src/federation/replication_audience.rs may_receive_group_plane
 src/federation/epoch_minter.rs resolve

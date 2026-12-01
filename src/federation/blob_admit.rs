@@ -12,8 +12,7 @@
 //!   inside it by [`stream_claim_verdict`], a shared plan the executor
 //!   re-asks; each item's answer is [`item_answer`];
 //! - the stream plane's records (`stream_dek_insert`,
-//!   `stream_dek_put_grants`, `put_stream_sth`, `put_delivery_receipt`,
-//!   `put_holding_claim`): the gates, then a write that reports what it
+//!   `stream_dek_put_grants`, `put_stream_sth`, `put_delivery_receipt`): the gates, then a write that reports what it
 //!   found under the key for the plan to judge.
 //!
 //! # Which instant each plan reads
@@ -25,7 +24,7 @@
 use super::blobs::{
     self, BlobStorage, ChunkFloorItem, EpochBinding, StorageFloor, StreamClaim, StreamDekRecord,
 };
-use super::steward_purge::{self, ReversedTakedowns, TombstoneFloor};
+use super::steward_purge::TombstoneFloor;
 use super::{BlobError, FederationDirectory};
 
 // ── the chunk floor ─────────────────────────────────────────────────────
@@ -157,15 +156,6 @@ pub(crate) trait BlobFloorStore: BlobStorage + FederationDirectory + Sized {
         receipt: PlannedReceipt<'_>,
     ) -> Result<ReceiptWrite, BlobError>;
 
-    /// In ONE transaction: re-ask "still held" (§11.5 / I28), then insert
-    /// the claim row; after the commit, index it. `false`: not held, nothing
-    /// written.
-    async fn store_holding_claim(
-        &self,
-        sha256: &[u8; 32],
-        prepared: super::holding_claim::PreparedHoldingClaim,
-    ) -> Result<bool, BlobError>;
-
     /// Insert the stream DEK row if absent, and read back the stored one.
     async fn store_stream_dek(
         &self,
@@ -183,6 +173,20 @@ pub(crate) trait BlobFloorStore: BlobStorage + FederationDirectory + Sized {
         cohort_scope: &str,
         wraps: &[super::GrantWrap],
     ) -> Result<usize, BlobError>;
+}
+
+/// v62.0.0 (wave GC7; CC 2.7.3) — the reason tokens of the byte doors'
+/// fold conditions, and the one marker every one of them uses: a refusal
+/// that read ANOTHER row (a held stream, a held chunk at the slot, an epoch
+/// row, a tombstone, a published STH, a held receipt, this node's own blob
+/// row) marks the running fold attempt held with `reason` and declares the
+/// stream / content it read; outside an attempt it is the refusal it was.
+/// The byte checks (cap, hash, scope, name, arity) and the epoch CAP (a
+/// resource limit) stay refusals.
+fn held_on(reason: &'static str, read: &str, err: BlobError) -> BlobError {
+    super::edition2::fold::reads(super::edition2::fold::Dep::key(read));
+    super::edition2::fold::hold_detail(reason, err.to_string());
+    err
 }
 
 /// **The stream claim's verdict** (#837 §12.9 / I41, #954), asked by the
@@ -203,6 +207,13 @@ pub(crate) fn stream_claim_verdict(
 /// The held stream rows an append may not land on.
 fn refuse_held_stream(batch: &PlannedChunkBatch, held: &HeldStream) -> Result<(), BlobError> {
     let stream_id = batch.stream_id.as_str();
+    // v62.0.0 (T2-fix8; lead's GC7 ruling, T2-fix7.md §2) — NOT a fold hold.
+    // No production path ever clears this blocker (an abandoned stream, the
+    // first append's cohort / owner, a held slot, a moved epoch), so no held
+    // bytes could ever be released: this arm is a terminal REFUSAL, and v62
+    // keeps no held chunk store. (These doors also run outside any fold
+    // attempt, where a mark was inert.) Same-author `seq_held` equivocation
+    // ("both kept, neither concludes") is a post-v62 CC policy question.
     if held.abandoned {
         return Err(blobs::stream_abandoned_refusal(stream_id));
     }
@@ -242,6 +253,16 @@ fn item_answer(
     (seq, sha): (u64, [u8; 32]),
     got: ItemAppended,
 ) -> Result<[u8; 32], BlobError> {
+    use super::edition2::fold::reason;
+    // v62.0.0 (T2-fix8; lead's GC7 ruling, T2-fix7.md §2) — NOT a fold hold.
+    // No production path ever clears this blocker (an abandoned stream, the
+    // first append's cohort / owner, a held slot, a moved epoch), so no held
+    // bytes could ever be released: this arm is a terminal REFUSAL, and v62
+    // keeps no held chunk store. (These doors also run outside any fold
+    // attempt, where a mark was inert.) Same-author `seq_held` equivocation
+    // ("both kept, neither concludes") is a post-v62 CC policy question.
+    // The epoch cap is a resource limit. Only the tombstone arm keeps its
+    // mark (GC2's reversal item; a purge order, not a slot conflict).
     Err(match got {
         ItemAppended::Ok => return Ok(sha),
         ItemAppended::SeqConflict => {
@@ -261,10 +282,14 @@ fn item_answer(
             claim.stream_key.map_or(0, |k| k.counter),
         ),
         ItemAppended::StreamEpochClosed => blobs::stream_epoch_closed_refusal(batch_stream, epoch),
-        ItemAppended::Purged(notice_id) => BlobError::Purged {
-            sha256_hex: hex::encode(sha),
-            notice_id,
-        },
+        ItemAppended::Purged(notice_id) => held_on(
+            reason::BLOB_PURGED,
+            &hex::encode(sha),
+            BlobError::Purged {
+                sha256_hex: hex::encode(sha),
+                notice_id,
+            },
+        ),
     })
 }
 
@@ -295,95 +320,6 @@ fn prepare_chunk_item(
     })
 }
 
-/// #832 (§12.3) / #846 (§6.2) / #957 — **the chunk floor**, shared by the
-/// write door and the adopt doors, batched. A refusal of the batch's own
-/// shape (scope, name, bounds, stream-key arity) or of the stream refuses
-/// the whole batch; an item refused by its floor check, its tombstone or its
-/// savepoint answers `Err` in its slot and the rest commit.
-#[allow(clippy::too_many_arguments)]
-async fn chunk_floor_planned<D: BlobFloorStore>(
-    dir: &D,
-    stream_id: &str,
-    items: Vec<ChunkFloorItem>,
-    epoch: u64,
-    cohort_scope: &str,
-    floor: StorageFloor,
-    binding: Option<EpochBinding>,
-    claim: StreamClaim,
-    bind_as_declared: bool,
-) -> Result<Vec<Result<[u8; 32], BlobError>>, BlobError> {
-    floor.check_scope(cohort_scope)?;
-    super::stream_sth::refuse_reserved_stream_id(stream_id)?;
-    blobs::check_chunk_batch_bounds(&items)?;
-    blobs::check_stream_key_batch(&claim, items.len())?;
-    let epoch_i64 = i64::try_from(epoch)
-        .map_err(|_| BlobError::InvalidArgument("put_blob_chunk: epoch exceeds i64".into()))?;
-    let cap = dir.inline_bytes_cap();
-    let mut results: Vec<Option<Result<[u8; 32], BlobError>>> = Vec::with_capacity(items.len());
-    let mut ready = Vec::with_capacity(items.len());
-    for (slot, item) in items.iter().enumerate() {
-        match prepare_chunk_item(slot, item, cap, floor) {
-            Ok(row) => {
-                results.push(None);
-                ready.push(row);
-            }
-            Err(e) => results.push(Some(Err(e))),
-        }
-    }
-    // v55.0.0 (#1007) — taken-down bytes never come back: that item's answer
-    // is the refusal, as for any other per-item refusal.
-    let mut rows = Vec::with_capacity(ready.len());
-    let mut reversed = ReversedTakedowns::default();
-    for row in ready {
-        match steward_purge::refuse_tombstoned_bytes(dir, &row.sha256).await {
-            Ok(r) => {
-                reversed.absorb(r);
-                rows.push(row);
-            }
-            Err(e) => results[row.slot] = Some(Err(e)),
-        }
-    }
-    // v60.1.0 (#1070) — the in-transaction second look's inputs, and the
-    // witnesses' seam between the pre-read and the write.
-    let tombstones = TombstoneFloor::new(dir.tombstone_plane_present(), reversed);
-    #[cfg(test)]
-    dir.pause_after_tombstone_precheck().await;
-    let meta: Vec<(usize, u64, [u8; 32])> =
-        rows.iter().map(|r| (r.slot, r.seq, r.sha256)).collect();
-    let batch = PlannedChunkBatch {
-        stream_id: stream_id.to_owned(),
-        epoch_i64,
-        cohort_scope: cohort_scope.to_owned(),
-        tier: floor.tier().as_str().to_owned(),
-        binding: binding.clone(),
-        bind_as_declared,
-        claim: claim.clone(),
-        tombstones,
-        rows,
-    };
-    // The stream is judged even when every item was refused before the
-    // transaction: a refused stream refuses the whole batch.
-    let appended = dir.store_planned_chunk_batch(batch).await?;
-    for (slot, got) in appended {
-        let &(_, seq, sha) = meta
-            .iter()
-            .find(|(s, _, _)| *s == slot)
-            .expect("the executor answers the planned slots");
-        results[slot] = Some(item_answer(
-            stream_id,
-            epoch,
-            binding.as_ref(),
-            &claim,
-            (seq, sha),
-            got,
-        ));
-    }
-    Ok(results
-        .into_iter()
-        .map(|r| r.expect("every slot answered"))
-        .collect())
-}
-
 /// The adopt doors' claim (#846 §6.2, I50): the AUTHOR is the claimed owner,
 /// so the adopter can never append to the stream as its own (I41 carried
 /// across nodes); the provenance's community, bound or not (#977).
@@ -404,116 +340,6 @@ fn adopt_claim(
 /// The one answer of a batch of one.
 fn only(mut out: Vec<Result<[u8; 32], BlobError>>) -> Result<[u8; 32], BlobError> {
     out.pop().expect("a batch of one answers with one result")
-}
-
-/// The door: every backend's `put_blob_chunk_with_scope`. #832 (§12.3 /
-/// I17) — a WRITE binds the current epoch.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn put_blob_chunk_planned<D: BlobFloorStore>(
-    dir: &D,
-    stream_id: &str,
-    seq: u64,
-    body: super::BlobBody,
-    epoch: u64,
-    plaintext_size: u64,
-    cohort_scope: &str,
-    floor: StorageFloor,
-    binding: Option<EpochBinding>,
-    claim: StreamClaim,
-) -> Result<[u8; 32], BlobError> {
-    let item = ChunkFloorItem {
-        seq,
-        body,
-        plaintext_size,
-    };
-    only(
-        chunk_floor_planned(
-            dir,
-            stream_id,
-            vec![item],
-            epoch,
-            cohort_scope,
-            floor,
-            binding,
-            claim,
-            false,
-        )
-        .await?,
-    )
-}
-
-/// The door: every backend's `adopt_sealed_chunk_at`. The binding is
-/// written AS DECLARED (no current-epoch check).
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn adopt_sealed_chunk_planned<D: BlobFloorStore>(
-    dir: &D,
-    stream_id: &str,
-    seq: u64,
-    envelope_bytes: Vec<u8>,
-    epoch: u64,
-    plaintext_size: u64,
-    cohort_scope: &str,
-    author_key_id: &str,
-    floor: StorageFloor,
-    binding: Option<EpochBinding>,
-    community_key_id: Option<&str>,
-) -> Result<[u8; 32], BlobError> {
-    let claim = adopt_claim(author_key_id, binding.as_ref(), community_key_id);
-    let item = ChunkFloorItem {
-        seq,
-        body: super::BlobBody::Inline(envelope_bytes),
-        plaintext_size,
-    };
-    only(
-        chunk_floor_planned(
-            dir,
-            stream_id,
-            vec![item],
-            epoch,
-            cohort_scope,
-            floor,
-            binding,
-            claim,
-            true,
-        )
-        .await?,
-    )
-}
-
-/// The door: every backend's `adopt_sealed_chunks_at`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn adopt_sealed_chunks_planned<D: BlobFloorStore>(
-    dir: &D,
-    stream_id: &str,
-    items: Vec<(u64, Vec<u8>, u64)>,
-    epoch: u64,
-    cohort_scope: &str,
-    author_key_id: &str,
-    floor: StorageFloor,
-    binding: Option<EpochBinding>,
-    community_key_id: Option<&str>,
-) -> Result<Vec<Result<[u8; 32], BlobError>>, BlobError> {
-    let claim = adopt_claim(author_key_id, binding.as_ref(), community_key_id);
-    let items = items
-        .into_iter()
-        .map(|(seq, envelope, plaintext_size)| ChunkFloorItem {
-            seq,
-            body: super::BlobBody::Inline(envelope),
-            plaintext_size,
-        })
-        .collect();
-    chunk_floor_planned(
-        dir,
-        stream_id,
-        items,
-        epoch,
-        cohort_scope,
-        floor,
-        binding,
-        claim,
-        true,
-    )
-    .await
 }
 
 // ── the stream plane's records ──────────────────────────────────────────
@@ -562,53 +388,43 @@ pub(crate) enum ReceiptWrite {
     Held(Vec<u8>),
 }
 
-/// The door: every backend's `put_stream_sth`.
-pub(crate) async fn put_stream_sth_planned<D: BlobFloorStore>(
-    dir: &D,
-    sth: ciris_verify_core::transparency::SignedTreeHead,
-    producer_key_id: &str,
-) -> Result<(), BlobError> {
-    use super::stream_sth;
-    // Step 1: the stream (`log_id` must be `stream:<id>`).
-    let stream_id = stream_sth::parse_stream_id(&sth.log_id)?.to_string();
-    // Steps 2–4: recompute the RFC 6962 root from persist's own chunks and
-    // assert equality (the anti-equivocation gate; it also refuses an
-    // over-claimed tree_size).
-    let chunk_hashes = dir.read_stream_chunk_hashes(&stream_id).await?;
-    stream_sth::recompute_and_assert_root(&sth, &chunk_hashes)?;
-    // Step 5: the producer's hybrid signature, and (v31.0.0, #657) every
-    // witness cosignature, verified the same way.
-    blobs::verify_stream_sth_signature(dir, &sth, producer_key_id).await?;
-    blobs::verify_stream_sth_witnesses(dir, &sth).await?;
-    let tree_size_i64 = i64::try_from(sth.tree_size)
-        .map_err(|_| BlobError::InvalidArgument("put_stream_sth: tree_size exceeds i64".into()))?;
-    let planned = PlannedSth {
-        stream_id: &stream_id,
-        tree_size_i64,
-        sth: &sth,
-        producer_key_id,
-        signature_blob: stream_sth::serialize_signature(&sth.signature)?,
-        witness_json: stream_sth::serialize_witness_signatures(&sth.witness_signatures)?,
-    };
-    // Step 6: a held (stream_id, tree_size) with a DIFFERENT root is an
-    // equivocation; an identical one an idempotent re-put.
-    match dir.store_stream_sth(planned).await? {
-        Some(held) if held != sth.root_hash.to_vec() => Err(BlobError::InvalidArgument(format!(
-            "put_stream_sth: equivocation — an STH at stream={stream_id} tree_size={} already \
-             exists with a different root",
-            sth.tree_size
-        ))),
-        _ => Ok(()),
-    }
-}
-
 /// The door: every backend's `put_delivery_receipt`.
 pub(crate) async fn put_delivery_receipt_planned<D: BlobFloorStore>(
     dir: &D,
     receipt: super::stream_receipt::DeliveryReceipt,
 ) -> Result<(), BlobError> {
-    // Step 1: the subscriber's hybrid signature. Necessary, NOT sufficient.
-    super::stream_receipt::verify_receipt_signature(dir, &receipt).await?;
+    super::edition2::door::refuse_earlier_form("delivery_receipt")
+        .map_err(|e| BlobError::InvalidArgument(e.to_string()))?;
+    // v62.0.0 (F0-cp5) — the earlier receipt's bound-hybrid verify is
+    // deleted, so this door admits nothing whatever the switch says: it
+    // never stores a receipt it has not verified.
+    let _ = (dir, receipt);
+    Err(BlobError::InvalidArgument(
+        "put_delivery_receipt: the earlier-form receipt (a bound-hybrid \
+         signature) admits nothing; send a delivery_receipt:{stream_id} statement \
+         (v62.0.0)"
+            .into(),
+    ))
+}
+
+/// v62.0.0 (wave T2) — **the receipt door for an edition-2
+/// `delivery_receipt:{stream_id}` statement** (`edition2::typed`). The
+/// edition-2 door verified the subscriber's composite statement (its step
+/// 1); the JOIN and equivocation steps are this door's own
+/// ([`store_receipt_checked`]), the same ones the earlier form meets.
+pub(crate) async fn put_delivery_receipt_edition2_planned<D: BlobFloorStore>(
+    dir: &D,
+    receipt: super::stream_receipt::DeliveryReceipt,
+) -> Result<(), BlobError> {
+    store_receipt_checked(dir, receipt).await
+}
+
+/// The receipt door's steps after the signature: the JOIN against a
+/// published STH and the equivocation check. Shared by both forms.
+async fn store_receipt_checked<D: BlobFloorStore>(
+    dir: &D,
+    receipt: super::stream_receipt::DeliveryReceipt,
+) -> Result<(), BlobError> {
     let k_i64 = i64::try_from(receipt.k)
         .map_err(|_| BlobError::InvalidArgument("put_delivery_receipt: k exceeds i64".into()))?;
     let epoch_i64 = i64::try_from(receipt.epoch).map_err(|_| {
@@ -618,46 +434,37 @@ pub(crate) async fn put_delivery_receipt_planned<D: BlobFloorStore>(
         receipt: &receipt,
         k_i64,
         epoch_i64,
-        signature_blob: super::stream_sth::serialize_signature(&receipt.signature)?,
-        received_at: chrono::Utc::now(),
+        // v62.0.0 (VA-pair-carriers) — the composite's raw bytes.
+        signature_blob: receipt.composite_signature.clone(),
+        received_at: crate::host::clock::now(),
     };
     match dir.store_delivery_receipt(planned).await? {
         // Step 2: the JOIN gate. The signature proved WHO; a root this node
         // published at tree_size >= k proves the root is REAL.
-        ReceiptWrite::Unpublished => Err(BlobError::InvalidArgument(format!(
-            "put_delivery_receipt: no published STH for stream={} matches the acknowledged \
-             chunk_root at tree_size >= {} (a subscriber cannot acknowledge an unpublished root)",
-            receipt.stream_id, receipt.k
-        ))),
+        // v62.0.0 (wave GC7; CC 2.7.3) — the publication is another row: the
+        // receipt WAITS for it (held, re-folded when the STH lands).
+        ReceiptWrite::Unpublished => Err(held_on(
+            super::edition2::fold::reason::RECEIPT_ROOT_UNPUBLISHED,
+            &receipt.stream_id,
+            BlobError::InvalidArgument(format!(
+                "put_delivery_receipt: no published STH for stream={} matches the acknowledged \
+                 chunk_root at tree_size >= {} (a subscriber cannot acknowledge an unpublished \
+                 root)",
+                receipt.stream_id, receipt.k
+            )),
+        )),
         // Step 3: a held receipt with a DIFFERENT root is a subscriber
         // equivocation; an identical one an idempotent re-put.
-        ReceiptWrite::Held(root) if root != receipt.chunk_root.to_vec() => {
-            Err(BlobError::InvalidArgument(format!(
+        ReceiptWrite::Held(root) if root != receipt.chunk_root.to_vec() => Err(held_on(
+            super::edition2::fold::reason::RECEIPT_EQUIVOCATION,
+            &receipt.stream_id,
+            BlobError::InvalidArgument(format!(
                 "put_delivery_receipt: subscriber equivocation — a receipt for stream={} \
                  subscriber={} k={} already exists with a different chunk_root",
                 receipt.stream_id, receipt.subscriber_key_id, receipt.k
-            )))
-        }
+            )),
+        )),
         ReceiptWrite::Held(_) | ReceiptWrite::Inserted => Ok(()),
-    }
-}
-
-/// The door: every backend's `put_holding_claim`. v55.0.0 (#989) — scope,
-/// size, rebuild and audience before the transaction; the transaction
-/// re-asks only "still held".
-pub(crate) async fn put_holding_claim_planned<D: BlobFloorStore>(
-    dir: &D,
-    sha256: &[u8; 32],
-    claim: super::PutBlobAttestation,
-    scope: &super::holding_claim::ClaimScope,
-) -> Result<(), BlobError> {
-    let prepared = super::holding_claim::prepare_announcement(dir, sha256, &claim, scope).await?;
-    if dir.store_holding_claim(sha256, prepared).await? {
-        Ok(())
-    } else {
-        Err(BlobError::NotHeld {
-            sha256_hex: hex::encode(sha256),
-        })
     }
 }
 
@@ -702,6 +509,11 @@ pub(crate) trait BlobWriteStore: BlobFloorStore {
     /// one, and the holding claim when there is one; after the commit, index
     /// the claim.
     async fn store_planned_blob(&self, planned: PlannedBlob) -> Result<(), BlobError>;
+
+    /// v62.0.0 (wave T2) — delete the blob row (as `BlobStorage::delete_blob`)
+    /// UNLESS a `custody:ack:v1` `here` row cites it, judged in the same
+    /// transaction as the delete. `false`: kept (claimed, or absent).
+    async fn delete_blob_unless_claimed(&self, sha256: &[u8; 32]) -> Result<bool, BlobError>;
 
     /// §11.5 / I28 — an announcement never stores. In ONE transaction:
     /// re-ask that the row is held (and bound, for a community-DEK token),
@@ -767,8 +579,6 @@ pub(crate) struct PlannedBlob {
     /// The binding AS DECLARED (#846 §3, the adopt floor's): the epoch the
     /// author sealed under, with no key-state check.
     pub(crate) binding: Option<EpochBinding>,
-    /// The holding claim, in the same transaction as the row.
-    pub(crate) claim: Option<super::holding_claim::PreparedHoldingClaim>,
     /// The in-transaction tombstone look's inputs.
     pub(crate) tombstones: TombstoneFloor,
     /// The door, for an error's text.
@@ -786,8 +596,6 @@ pub(crate) struct PlannedAnnouncement {
     /// A community-DEK token: the row must also be bound (an evicted binding
     /// is an eviction RECORD, not a bound row).
     pub(crate) needs_binding: bool,
-    /// The claim.
-    pub(crate) claim: super::holding_claim::PreparedHoldingClaim,
 }
 
 /// A chunk DAG the plan admitted: its prepared rows (chunks first, the
@@ -850,23 +658,6 @@ pub(crate) enum SealWrite {
     EpochMoved,
 }
 
-/// v55.0.0 (#1007) / v60.1.0 (#1070) — a byte write's tombstone pre-read
-/// (every address it stores), the floor its transaction re-asks with, and
-/// the witnesses' seam between the two.
-async fn tombstone_floor<D: BlobFloorStore>(
-    dir: &D,
-    shas: &[[u8; 32]],
-) -> Result<TombstoneFloor, BlobError> {
-    let mut reversed = ReversedTakedowns::default();
-    for sha in shas {
-        reversed.absorb(steward_purge::refuse_tombstoned_bytes(dir, sha).await?);
-    }
-    let floor = TombstoneFloor::new(dir.tombstone_plane_present(), reversed);
-    #[cfg(test)]
-    dir.pause_after_tombstone_precheck().await;
-    Ok(floor)
-}
-
 /// A single-row body's stored columns: `(storage_kind, bytes_inline,
 /// external_ref, size_bytes)`.
 type BodyColumns = (String, Option<Vec<u8>>, Option<String>, i64);
@@ -916,273 +707,66 @@ fn check_claim_size(declared: u64, stored: u64, what: &str) -> Result<(), BlobEr
     }
 }
 
-/// The door: every backend's `put_blob_with_scope`. Admission order (v3.4.0,
-/// #123): scope, tombstone, empty attester, trust threshold, body, claim
-/// size, claim scope and rebuild (#989, CC 3.1.3.3), audience; then one
-/// transaction that stores (plaintext) or announces (sealed tiers).
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn put_blob_planned<D: BlobWriteStore>(
-    dir: &D,
-    author_key_id: Option<&str>,
-    sha256: &[u8; 32],
-    body: super::BlobBody,
-    media_type: Option<&str>,
-    attestation: super::PutBlobAttestation,
-    cohort_scope: &str,
-    floor: StorageFloor,
-    group_key_id: Option<&str>,
-) -> Result<(), BlobError> {
-    use super::types::cohort_scope::CryptoTier;
-    floor.check_scope(cohort_scope)?;
-    let tombstones = tombstone_floor(dir, &[*sha256]).await?;
-    if attestation.attesting_key_id.is_empty() {
+/// v62.0.0 (E8-fix2) — an announce is of SEALED content a cascade already
+/// stored: a plaintext floor stores its bytes and claims them in one write
+/// (`store_blob_local` + the claim), never through the announce.
+///
+/// # Errors
+/// [`BlobError::InvalidArgument`] for a plaintext floor.
+fn refuse_plaintext_announce(floor: StorageFloor) -> Result<(), BlobError> {
+    if floor.tier() == super::types::cohort_scope::CryptoTier::Plaintext {
         return Err(BlobError::InvalidArgument(
-            "attesting_key_id is empty".into(),
+            "announce_held_blob: a plaintext floor stores its bytes; only sealed content a \
+             cascade already stored is announced (§11.5 / I28)"
+                .into(),
         ));
     }
-    if let Some(gate) = dir.blob_admission_gate() {
-        gate.check_blob(&attestation.attesting_key_id).await?;
-    }
-    let (storage_kind, bytes_inline, external_ref, size_bytes) =
-        plan_blob_body("put_blob", sha256, &body, dir.inline_bytes_cap())?;
-    check_claim_size(attestation.size, body.size_bytes(), "stored")?;
-    // v55.0.0 (#989, CC 3.1.3.3 rule 1) — the claim is placed at the content's
-    // scope: this write's for plaintext; for a sealed-tier token, read off the
-    // row a cascade already stored, and an absent row is NotHeld (§11.5 / I28).
-    let plaintext = floor.tier() == CryptoTier::Plaintext;
-    let claim_scope = if plaintext {
-        super::holding_claim::ClaimScope::of_content(floor.tier(), cohort_scope, group_key_id)?
-    } else {
-        super::holding_claim::content_claim_scope(dir, sha256)
-            .await?
-            .ok_or_else(|| BlobError::NotHeld {
-                sha256_hex: hex::encode(sha256),
-            })?
-    };
-    let claim =
-        super::holding_claim::prepare_holding_claim_row(sha256, &attestation, &claim_scope)?;
-    super::holding_claim::check_holding_claim_audience(dir, &claim.row).await?;
-    // §20.5 (PR #852 review) — the ROW's author is the supplied one (a proxy
-    // write's peer); absent that, the claim's attester.
-    let author = author_key_id
-        .map(str::to_owned)
-        .unwrap_or_else(|| attestation.attesting_key_id.clone());
-    if !plaintext {
-        let held = dir
-            .store_planned_announcement(PlannedAnnouncement {
-                sha256: *sha256,
-                author_key_id: author,
-                needs_binding: floor.tier() == CryptoTier::CommunityDek,
-                claim,
-            })
-            .await?;
-        return if held {
-            Ok(())
-        } else {
-            Err(BlobError::NotHeld {
-                sha256_hex: hex::encode(sha256),
-            })
-        };
-    }
-    dir.store_planned_blob(PlannedBlob {
-        row: PlannedBlobRow {
-            sha256: *sha256,
-            storage_kind,
-            bytes_inline,
-            external_ref,
-            size_bytes,
-            media_type: media_type.map(str::to_owned),
-            cohort_scope: cohort_scope.to_owned(),
-            tier: floor.tier().as_str().to_owned(),
-            author_key_id: Some(author),
-            group_key_id: group_key_id.map(str::to_owned),
-        },
-        associate: true,
-        binding: None,
-        claim: Some(claim),
-        tombstones,
-        door: "put_blob",
-    })
-    .await
+    Ok(())
 }
 
-/// The door: every backend's `store_blob_local`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn store_blob_local_planned<D: BlobWriteStore>(
+/// v62.0.0 (E8-fix2; the I27 / I28 regression of d5b39133, cut B) — **the
+/// sealed-floor announce, edition 2**: every backend's
+/// `BlobStorage::announce_held_blob`. §11.5 / I28: an announcement never
+/// stores; I27: a community-DEK announce takes the community's
+/// serialization boundary. In ONE transaction (the backend's
+/// [`BlobWriteStore::store_planned_announcement`], no claim row): re-ask that
+/// the row is held, and for a community-DEK floor that it is bound (an
+/// evicted binding is an eviction record, #833), under the bound community's
+/// lock on postgres (sqlite: the connection mutex, §11.4); name the
+/// announcer as the author of a row the cascade could not attribute. The
+/// claim itself is the caller's edition-2 `custody` statement, emitted after
+/// this commits (`holding_claim::emit_holding_claim`).
+///
+/// # Errors
+/// `NotHeld` (a hold on the row, CC 2.7.3: the cascade's row is another
+/// row) when the row is not held, or a community-DEK row is not bound;
+/// storage faults.
+pub(crate) async fn announce_held_blob_planned<D: BlobWriteStore>(
     dir: &D,
     sha256: &[u8; 32],
-    body: super::BlobBody,
-    media_type: Option<&str>,
-    cohort_scope: &str,
-    floor: StorageFloor,
-    author_key_id: Option<&str>,
-    group_key_id: Option<&str>,
-) -> Result<(), BlobError> {
-    floor.check_scope(cohort_scope)?;
-    let tombstones = tombstone_floor(dir, &[*sha256]).await?;
-    let (storage_kind, bytes_inline, external_ref, size_bytes) =
-        plan_blob_body("store_blob_local", sha256, &body, dir.inline_bytes_cap())?;
-    let tier = floor.tier();
-    dir.store_planned_blob(PlannedBlob {
-        row: PlannedBlobRow {
-            sha256: *sha256,
-            storage_kind,
-            bytes_inline,
-            external_ref,
-            size_bytes,
-            media_type: media_type.map(str::to_owned),
-            cohort_scope: cohort_scope.to_owned(),
-            tier: tier.as_str().to_owned(),
-            author_key_id: author_key_id.map(str::to_owned),
-            group_key_id: group_key_id.map(str::to_owned),
-        },
-        associate: tier == super::types::cohort_scope::CryptoTier::Plaintext,
-        binding: None,
-        claim: None,
-        tombstones,
-        door: "store_blob_local",
-    })
-    .await
-}
-
-/// The door: every backend's `adopt_sealed_blob_at` (#846 §6.1). The
-/// address is the SHA-256 of the CIPHERTEXT, computed here from the bytes
-/// stored, never trusted from the sender; the row, the binding and the
-/// author are recorded AS DECLARED.
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn adopt_sealed_blob_planned<D: BlobWriteStore>(
-    dir: &D,
-    envelope_bytes: Vec<u8>,
-    media_type: Option<&str>,
-    cohort_scope: &str,
     author_key_id: &str,
     floor: StorageFloor,
-    binding: Option<EpochBinding>,
-    group_key_id: Option<&str>,
-    announce: Option<super::PutBlobAttestation>,
-) -> Result<[u8; 32], BlobError> {
-    use sha2::Digest as _;
-    floor.check_scope(cohort_scope)?;
-    let cap = dir.inline_bytes_cap();
-    if envelope_bytes.len() > cap {
-        return Err(BlobError::InlineSizeExceeded {
-            size: envelope_bytes.len(),
-            cap,
-        });
-    }
-    let sha256: [u8; 32] = sha2::Sha256::digest(&envelope_bytes).into();
-    let tombstones = tombstone_floor(dir, &[sha256]).await?;
-    let size_bytes = i64::try_from(envelope_bytes.len()).map_err(|_| {
-        BlobError::InvalidArgument("adopt_sealed_blob_at: size_bytes exceeds i64".into())
-    })?;
-    if let Some(a) = &announce {
-        check_claim_size(a.size, envelope_bytes.len() as u64, "adopted")?;
-    }
-    // v55.0.0 (#989, CC 3.1.3.3 rule 1) — the group a sealed room row names
-    // is its binding's community: a group that disagrees is refused.
-    if let (Some(b), Some(g)) = (&binding, group_key_id) {
-        if b.community_key_id != g {
-            return Err(BlobError::InvalidArgument(format!(
-                "adopt_sealed_blob_at: group {g:?} is not the binding's community {:?}",
-                b.community_key_id
-            )));
-        }
-    }
-    let group = group_key_id
-        .map(str::to_owned)
-        .or_else(|| binding.as_ref().map(|b| b.community_key_id.clone()));
-    // The holding claim on the same terms as `put_blob`'s: at the content's
-    // scope, the holder in the cohort.
-    let claim = match announce.as_ref() {
-        Some(a) => {
-            let claim_scope = super::holding_claim::ClaimScope::of_content(
-                floor.tier(),
-                cohort_scope,
-                group.as_deref(),
-            )?;
-            let p = super::holding_claim::prepare_holding_claim_row(&sha256, a, &claim_scope)?;
-            super::holding_claim::check_holding_claim_audience(dir, &p.row).await?;
-            Some(p)
-        }
-        None => None,
-    };
-    dir.store_planned_blob(PlannedBlob {
-        row: PlannedBlobRow {
-            sha256,
-            storage_kind: "inline".to_owned(),
-            bytes_inline: Some(envelope_bytes),
-            external_ref: None,
-            size_bytes,
-            media_type: media_type.map(str::to_owned),
-            cohort_scope: cohort_scope.to_owned(),
-            tier: floor.tier().as_str().to_owned(),
-            author_key_id: Some(author_key_id.to_owned()),
-            group_key_id: group,
-        },
-        associate: false,
-        binding,
-        claim,
-        tombstones,
-        door: "adopt_sealed_blob_at",
-    })
-    .await?;
-    Ok(sha256)
-}
-
-/// The door: every backend's `put_blob_chunks`. Validation and row
-/// preparation (chunks first, the manifest last); no chunk and not the
-/// manifest when taken down.
-pub(crate) async fn put_blob_chunks_planned<D: BlobWriteStore>(
-    dir: &D,
-    manifest: super::ChunkManifest,
-    chunks: Vec<([u8; 32], super::BlobBody)>,
 ) -> Result<(), BlobError> {
-    let rows = blobs::prepare_chunk_rows(&manifest, &chunks, dir.inline_bytes_cap())?;
-    let shas: Vec<[u8; 32]> = rows.iter().map(|r| r.sha256).collect();
-    let tombstones = tombstone_floor(dir, &shas).await?;
-    // Codex r2 on #1065 — the manifest's chunk relation, in the same
-    // transaction.
-    let (links, link_stream) = blobs::manifest_chunk_links(&manifest);
-    dir.store_planned_dag(PlannedDag {
-        rows,
-        held_chunks: Vec::new(),
-        links,
-        link_stream,
-        tombstones,
-    })
-    .await
-}
-
-/// The door: every backend's `put_dag_manifest_over_held` (v55.0.0, #952):
-/// the incremental plaintext DAG's finalize. Every chunk the manifest names
-/// is read in the transaction that writes the manifest row, so the row lands
-/// only over a whole DAG.
-pub(crate) async fn put_dag_manifest_over_held_planned<D: BlobWriteStore>(
-    dir: &D,
-    manifest: super::ChunkManifest,
-) -> Result<[u8; 32], BlobError> {
-    let row = blobs::prepare_manifest_row(&manifest, dir.inline_bytes_cap())?;
-    let sha = row.sha256;
-    // Neither the manifest nor a withheld chunk becomes a DAG.
-    let shas: Vec<[u8; 32]> = std::iter::once(row.sha256)
-        .chain(manifest.chunks.iter().map(|c| c.sha))
-        .collect();
-    let tombstones = tombstone_floor(dir, &shas).await?;
-    let held_chunks = manifest
-        .chunks
-        .iter()
-        .map(|c| (c.sha, u64::from(c.size)))
-        .collect();
-    let (links, link_stream) = blobs::manifest_chunk_links(&manifest);
-    dir.store_planned_dag_over_held(PlannedDag {
-        rows: vec![row],
-        held_chunks,
-        links,
-        link_stream,
-        tombstones,
-    })
-    .await?;
-    Ok(sha)
+    use super::types::cohort_scope::CryptoTier;
+    refuse_plaintext_announce(floor)?;
+    let held = dir
+        .store_planned_announcement(PlannedAnnouncement {
+            sha256: *sha256,
+            author_key_id: author_key_id.to_owned(),
+            needs_binding: floor.tier() == CryptoTier::CommunityDek,
+        })
+        .await?;
+    if held {
+        Ok(())
+    } else {
+        Err(held_on(
+            super::edition2::fold::reason::BLOB_NOT_HELD,
+            &hex::encode(sha256),
+            BlobError::NotHeld {
+                sha256_hex: hex::encode(sha256),
+            },
+        ))
+    }
 }
 
 /// **The finalize's held-chunk verdict**, asked by the executor inside its
@@ -1240,6 +824,10 @@ pub(crate) async fn seal_stream_planned<D: BlobWriteStore>(
             binding: binding.clone(),
         })
         .await?;
+    // v62.0.0 (T2-fix8; lead's GC7 ruling) — this node's OWN seal of its
+    // own stream (LOCAL: the producer re-seals). Every arm is a refusal, not
+    // a fold hold: the seal runs outside any fold attempt, and no blocker
+    // here is released by another row's arrival.
     match written {
         SealWrite::Sealed => Ok(()),
         SealWrite::Abandoned => Err(blobs::stream_abandoned_refusal(stream_id)),
@@ -1253,9 +841,118 @@ pub(crate) async fn seal_stream_planned<D: BlobWriteStore>(
         SealWrite::EpochMoved => {
             let b = binding.expect("EpochMoved only arises with a binding");
             Err(BlobError::EpochNotCurrent {
-                community_key_id: b.community_key_id,
+                community_key_id: b.community_key_id.clone(),
                 epoch: b.epoch,
             })
         }
+    }
+}
+
+/// **I3916** (wave GC7; T2-fix8 per the lead's GC7 ruling): the chunk
+/// savepoint's slot answers (a held seq, a moved epoch / counter, a closed
+/// epoch) are terminal REFUSALS that mark nothing, even inside a fold
+/// attempt (no held chunk store; no blocker clears); the tombstone answer
+/// keeps its `blob_purged` mark; the epoch CAP (a resource limit) marks
+/// nothing; outside an attempt every one is the refusal it was.
+/// The door: every backend's `store_blob_local`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn store_blob_local_planned<D: BlobWriteStore>(
+    dir: &D,
+    sha256: &[u8; 32],
+    body: super::BlobBody,
+    media_type: Option<&str>,
+    cohort_scope: &str,
+    floor: StorageFloor,
+    author_key_id: Option<&str>,
+    group_key_id: Option<&str>,
+) -> Result<(), BlobError> {
+    floor.check_scope(cohort_scope)?;
+    // v62.0.0: no purge plane in this release; the floor carries the plane flag.
+    let tombstones = super::steward_purge::TombstoneFloor::new(
+        dir.tombstone_plane_present(),
+        super::steward_purge::ReversedTakedowns::default(),
+    );
+    let (storage_kind, bytes_inline, external_ref, size_bytes) =
+        plan_blob_body("store_blob_local", sha256, &body, dir.inline_bytes_cap())?;
+    let tier = floor.tier();
+    dir.store_planned_blob(PlannedBlob {
+        row: PlannedBlobRow {
+            sha256: *sha256,
+            storage_kind,
+            bytes_inline,
+            external_ref,
+            size_bytes,
+            media_type: media_type.map(str::to_owned),
+            cohort_scope: cohort_scope.to_owned(),
+            tier: tier.as_str().to_owned(),
+            author_key_id: author_key_id.map(str::to_owned),
+            group_key_id: group_key_id.map(str::to_owned),
+        },
+        associate: tier == super::types::cohort_scope::CryptoTier::Plaintext,
+        binding: None,
+        tombstones,
+        door: "store_blob_local",
+    })
+    .await
+}
+
+#[cfg(test)]
+mod gc7_fold_marks {
+    use super::*;
+    use crate::federation::edition2::fold::{self, reason, Dep};
+    use crate::federation::edition2::names::RowId;
+
+    async fn marked(got: ItemAppended) -> Option<String> {
+        let (out, att) = fold::attempt(RowId([0x79; 32]), None, async {
+            item_answer("s1", 0, None, &StreamClaim::default(), (3, [7; 32]), got)
+        })
+        .await;
+        assert!(out.is_err(), "I3916: still an Err inside the attempt");
+        if att.held.is_some() {
+            assert!(
+                att.reads.contains(&Dep::key("s1").read_key())
+                    || att
+                        .reads
+                        .contains(&Dep::key(&hex::encode([7u8; 32])).read_key()),
+                "I3916: the slot's input is declared: {:?}",
+                att.reads
+            );
+        }
+        att.held.map(|(r, _)| r)
+    }
+
+    #[tokio::test]
+    async fn i3916_chunk_slot_answers_hold_and_the_cap_refuses() {
+        for got in [
+            ItemAppended::SeqConflict,
+            ItemAppended::StreamCounterMoved,
+            ItemAppended::StreamEpochClosed,
+        ] {
+            assert_eq!(
+                marked(got).await,
+                None,
+                "I3916: a slot conflict is a terminal refusal, never a hold (GC7 ruling)"
+            );
+        }
+        assert_eq!(
+            marked(ItemAppended::Purged("n1".into())).await.as_deref(),
+            Some(reason::BLOB_PURGED)
+        );
+        assert_eq!(
+            marked(ItemAppended::CapReached).await,
+            None,
+            "I3916: the epoch cap is a resource limit: refused, not held"
+        );
+        // Outside an attempt: the same refusal, nothing marked.
+        assert!(!fold::in_attempt());
+        assert!(item_answer(
+            "s1",
+            0,
+            None,
+            &StreamClaim::default(),
+            (3, [7; 32]),
+            ItemAppended::SeqConflict
+        )
+        .is_err());
     }
 }

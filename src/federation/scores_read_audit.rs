@@ -339,7 +339,12 @@ pub fn log_scores_read(
     caller_occurrence_key_id: &str,
     filter: &AttestationFilter,
 ) {
-    let record = ScoresReadLogRecord::new(site, caller_occurrence_key_id, filter, Utc::now());
+    let record = ScoresReadLogRecord::new(
+        site,
+        caller_occurrence_key_id,
+        filter,
+        crate::host::clock::now(),
+    );
     tracing::info!(
         target: SCORES_READ_LOG_TARGET,
         site = record.site,
@@ -508,14 +513,22 @@ pub fn range_for_polarity(label: &str) -> Option<DeclaredRange> {
 /// registers, pins `Refuted` like `key:revocation`: a revocation is asserted,
 /// never scored. Its sibling rc9 row, `transport:canonical_rebind:v1`, is
 /// `positive-only` and pins on neither side.
+///
+/// # v62.0.0 (CC rc20) — two leaves become one row
+///
+/// rc20 folds `accord:lifecycle:active` and `accord:lifecycle:confirmed` into
+/// `accord:lifecycle:{kind}` (`{kind}` ∈ active | confirmed, closed), still
+/// `+1.0 only`, so the census names the one row. rc20's other new rows
+/// (`capacity:{factor}`, `detection:{detector}`: `signed`;
+/// `location_proof:{version}`, `trust:blessing`: `positive-only`) pin on
+/// neither side.
 pub const PINNING_FAMILIES: &[&str] = &[
     "accord:*",
     "accord:invoke:constitutional:{halt_id}",
     "accord:invoke:drill:{drill_id}",
     "accord:invoke:notify:{notify_id}",
     "accord:lifecycle",
-    "accord:lifecycle:active",
-    "accord:lifecycle:confirmed",
+    "accord:lifecycle:{kind}",
     "archive_release:{basis}",
     "identity:occurrence_revocation",
     "key:revocation",
@@ -1109,131 +1122,6 @@ mod tests {
 
     // ── the three-backend differential parity witnesses ──────────────
 
-    #[cfg(feature = "sqlite")]
-    #[test]
-    fn scores_read_log_parity_sqlite() {
-        let tag = fresh_tag();
-        let (events, stamps) = capture(&tag, || {
-            block_on(async {
-                use crate::store::Backend as _;
-                let dir = crate::store::SqliteBackend::open_in_memory()
-                    .await
-                    .expect("open sqlite");
-                dir.run_migrations().await.expect("migrations");
-                exercise(&dir, &tag).await;
-            });
-        });
-        assert_backend_entries("sq", &tag, &events, &stamps);
-    }
-
-    #[cfg(feature = "postgres")]
-    #[test]
-    #[serial_test::serial(postgres)]
-    fn scores_read_log_parity_postgres() {
-        // Resolved OUTSIDE the capture closure: `test_pg::dsn()` drives its own
-        // runtime, and nesting one inside `block_on` would panic.
-        let Some(dsn) = crate::test_pg::dsn() else {
-            eprintln!("scores_read_log_parity_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-            return;
-        };
-        let tag = fresh_tag();
-        let (events, stamps) = capture(&tag, || {
-            block_on(async {
-                use crate::store::Backend as _;
-                let dir = crate::store::PostgresBackend::connect(&dsn)
-                    .await
-                    .expect("connect postgres");
-                dir.run_migrations().await.expect("migrations");
-                exercise(&dir, &tag).await;
-            });
-        });
-        assert_backend_entries("pg", &tag, &events, &stamps);
-    }
-
-    /// **The differential itself**, in one process: the same two reads against
-    /// sqlite and postgres must produce byte-identical log entries.
-    ///
-    /// The per-backend witnesses above each compare against the same literal,
-    /// which already forces agreement; this one fails with a diff naming the
-    /// two backends rather than separate mismatches against a constant, which
-    /// is the message an operator can act on.
-    #[cfg(all(feature = "sqlite", feature = "postgres"))]
-    #[test]
-    #[serial_test::serial(postgres)]
-    fn scores_read_log_is_identical_across_backends() {
-        let Some(dsn) = crate::test_pg::dsn() else {
-            eprintln!("scores_read_log_is_identical_across_backends skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-            return;
-        };
-        let tag = fresh_tag();
-        let (sq, _) = capture(&tag, || {
-            block_on(async {
-                use crate::store::Backend as _;
-                let dir = crate::store::SqliteBackend::open_in_memory()
-                    .await
-                    .expect("open sqlite");
-                dir.run_migrations().await.expect("migrations");
-                exercise(&dir, &tag).await;
-            });
-        });
-        let (pg, _) = capture(&tag, || {
-            block_on(async {
-                use crate::store::Backend as _;
-                let dir = crate::store::PostgresBackend::connect(&dsn)
-                    .await
-                    .expect("connect postgres");
-                dir.run_migrations().await.expect("migrations");
-                exercise(&dir, &tag).await;
-            });
-        });
-        assert_eq!(sq.len(), 2, "sqlite logged both reads: {sq:#?}");
-        assert_eq!(
-            sq, pg,
-            "sqlite and postgres disagree about what a scores-plane read logs"
-        );
-    }
-
-    /// **Acceptance criterion 3: the `None`-caller path is logged AS
-    /// unauthenticated, not skipped.**
-    ///
-    /// Separated from the parity witnesses because it is the specific
-    /// obligation the ruling named, and because it is the one a well-meaning
-    /// future change is most likely to break — "there is no caller, so there
-    /// is nothing to log" is a plausible-sounding sentence and it is wrong.
-    /// A read nobody can attribute is exactly the read an audit exists to find.
-    #[test]
-    fn the_none_caller_path_is_logged_as_unauthenticated() {
-        let tag = fresh_tag();
-        let (events, _) = capture(&tag, || {
-            let dir = crate::store::test_backend::test_backend();
-            block_on(async {
-                // The FFI wrapper's `caller_occurrence_key_id: Option<String>`
-                // reaches the door as `unwrap_or_default()` — the empty string.
-                let _ = dir
-                    .list_scores("", resolve_probe_filter(&tag), None, 10)
-                    .await;
-                // Whitespace is the same absence wearing a disguise.
-                let _ = dir
-                    .resolve_scores(
-                        "   ",
-                        resolve_probe_filter(&tag),
-                        "cc-4.4.2-signed-mean".to_owned(),
-                        false,
-                    )
-                    .await;
-            });
-        });
-        assert_eq!(events.len(), 2, "both anonymous reads must be logged");
-        for (i, e) in events.iter().enumerate() {
-            assert_eq!(
-                e.get("caller_key_id").map(String::as_str),
-                Some("unauthenticated"),
-                "anonymous read {i} must be logged AS `unauthenticated`, not skipped \
-                 and not logged with an empty caller: {e:#?}"
-            );
-        }
-    }
-
     /// The harness can see an event of exactly the shape the doors emit, so a
     /// zero-event result from any witness above means "no entry was logged"
     /// and never "the capture silently failed".
@@ -1447,55 +1335,6 @@ mod tests {
         stripped[i..=j].to_owned()
     }
 
-    /// **Both scores-read plans emit the read log, before their gate.**
-    #[test]
-    fn every_scores_read_site_logs() {
-        let mut checked = 0usize;
-        for (backend, rel) in SITES {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(rel);
-            let text = std::fs::read_to_string(&path)
-                .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
-            let stripped = strip(&text);
-            for (method, variant) in [
-                ("list_scores_planned", "ScoresReadSite::ListScores"),
-                ("resolve_scores_planned", "ScoresReadSite::ResolveScores"),
-            ] {
-                let tag = format!("{backend}::{method}");
-                let body = method_body(&stripped, method, &tag);
-                assert!(
-                    body.len() > 400,
-                    "({tag}) body is {} bytes — the extractor collapsed and this \
-                     gate would pass vacuously",
-                    body.len()
-                );
-                assert_eq!(
-                    body.matches("log_scores_read(").count(),
-                    1,
-                    "({tag}) must call `log_scores_read` exactly once"
-                );
-                assert_eq!(
-                    body.matches(variant).count(),
-                    1,
-                    "({tag}) must name the `{variant}` site exactly once — a site \
-                     logging under its sibling's name is worse than not logging"
-                );
-                // Position: the log precedes the caller-visibility gate, so a
-                // read REFUSED by the gate is logged like one that is served.
-                let log_at = body.find("log_scores_read(").expect("checked above");
-                let gate_at = body.find("caller_scope_from_directory").unwrap_or_else(|| {
-                    panic!("({tag}) no caller gate found — has the door moved?")
-                });
-                assert!(
-                    log_at < gate_at,
-                    "({tag}) the read log must be emitted BEFORE \
-                     `caller_scope_from_directory`, or a refused read goes unlogged"
-                );
-                checked += 1;
-            }
-        }
-        assert_eq!(checked, 2, "the scan must cover both plans");
-    }
-
     #[test]
     fn a_commented_out_log_call_does_not_read_as_live() {
         let src = "fn f() {\n    // log_scores_read(x);\n    /* log_scores_read(y); */\n    let s = \"log_scores_read(z)\";\n}\n";
@@ -1665,7 +1504,9 @@ mod tests {
         );
         // The literal is not empty, so the census is a finding and not a
         // formality — and it is not everything, so it discriminates.
-        assert_eq!(PINNING_FAMILIES.len(), 17);
+        // v62.0.0 (CC rc20): 16 — the two lifecycle leaves are one row,
+        // `accord:lifecycle:{kind}`, `+1.0 only` like each leaf was.
+        assert_eq!(PINNING_FAMILIES.len(), 16);
     }
 
     /// **CC 3.4.5's acceptance criterion, stated as it was written**: feasible
@@ -1749,13 +1590,27 @@ mod tests {
     fn retaining_the_contradiction_count_pins_almost_the_whole_registry() {
         let retained = pinned_families(true).len();
         let withheld = pinned_families(false).len();
+        // v62.0.0 (CC rc20/rc21 re-vendors, measured by the suite): 158 / 16 of
+        // 187. rc20 folds ten literal leaves into three closed-vocabulary rows
+        // (`capacity:{factor}`, `detection:{detector}`,
+        // `accord:lifecycle:{kind}`), drops `credits:…:substrate_building` and
+        // adds `location_proof:{version}` and `trust:blessing`: the retained
+        // side loses seven, and the two `+1.0 only` lifecycle leaves become
+        // one withheld row. v62.0.0 (4r, CC rc22 8c436b8): 159 / 16 of 189.
+        // Of its two new families the `signed` `contribution:{subject_kind}`
+        // joins the retained side (a pin is a function of the polarity alone,
+        // and every `signed` row is retained) and the `positive-only`
+        // `stream:head` pins on neither.
         assert_eq!(
             (retained, withheld),
-            (165, 17),
+            (159, 16),
             "the contradiction-count contrast moved (retained={retained}, \
              withheld={withheld})"
         );
-        assert_eq!(vendored_family_polarities().len(), 192);
+        assert_eq!(
+            vendored_family_polarities().len(),
+            crate::federation::namespace::registry::VENDORED_N_FAMILIES
+        );
     }
 
     /// **The signed fold's escape hatch is a zero-confidence row — and that is

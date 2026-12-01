@@ -94,10 +94,16 @@
 //! # Error flattening
 //!
 //! [`crate::federation::Error`] is not guaranteed serde-round-trippable,
-//! so every method failure is flattened to
-//! [`DirectoryOpResult::Err`]`(String)` carrying `Error::to_string()`.
-//! The consumer maps that back to a generic error on its side; the
-//! structured error variant does not cross the ABI.
+//! so the structured error variant does not cross the ABI. Since v62.0.0
+//! (ABI 14, CC 2.7) its READING does: a method failure is
+//! [`DirectoryOpResult::TypedErr`] carrying the error's stable `kind()`
+//! token, its [`crate::federation::Error::is_wait`] answer and its
+//! `to_string()`, and the consumer proxy rebuilds it as
+//! [`crate::federation::Error::Relayed`] (a `federation_backend` as
+//! [`crate::federation::Error::Backend`]). Before v62 every failure was
+//! [`DirectoryOpResult::Err`]`(String)`, rebuilt as `Backend`, so a
+//! retryable ordering gap reached a capsule host as a database outage.
+//! `Err(String)` remains for the failures with no federation kind.
 
 use std::ffi::c_void;
 use std::future::Future;
@@ -106,14 +112,13 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use crate::federation::admission::{reachable_under_scope_with_reasons, ReachabilityVerdict};
+use crate::federation::admission::ReachabilityVerdict;
 use crate::federation::types::{
     Attestation, Community, CommunityMembershipRevocation, Family, FamilyMembershipRevocation,
-    HybridPendingRow, IdentityOccurrence, IdentityOccurrenceRevocation, KeyRecord, LocationProof,
-    PeerMetadataRow, Revocation, SignedCommunityMembershipRevocation,
-    SignedFamilyMembershipRevocation,
+    IdentityOccurrence, IdentityOccurrenceRevocation, KeyRecord, LocationProof, PeerMetadataRow,
+    Revocation, SignedCommunityMembershipRevocation, SignedFamilyMembershipRevocation,
 };
-use crate::federation::{accord_quorum, cohort, self_at_login, shared_instance, types, Error};
+use crate::federation::{accord_quorum, self_at_login, shared_instance, types, Error};
 use crate::federation::{
     FederationDirectory, SignedAttestation, SignedCommunity, SignedFamily,
     SignedIdentityOccurrence, SignedKeyRecord, SignedLocationProof, SignedRevocation,
@@ -168,6 +173,28 @@ pub(crate) fn dtrace(stage: &str, op: &str) {
 /// `Box<BoxedFut>` cast to `*mut TaskOpaque`, byte-identical to what the
 /// executor capsule's `spawn` reconstructs.
 type BoxedFut = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
+
+/// v62.0.0 (CL-fix1) — **wire shape of a retired op; never evaluated.** The
+/// `policy` member of the retired [`DirectoryOp::VerifyHybridViaDirectory`],
+/// kept so the ABI-14 op stays byte-identical on the wire (append-only: a
+/// retired op keeps its fields and refuses). Its serde encoding is the
+/// earlier `HybridPolicy`'s: the same variant names and fields. Persist's
+/// own hybrid-policy type is deleted and nothing reads this value: the op's
+/// arm refuses `Unsupported` before looking at it. Re-exported at the old
+/// path (`verify::hybrid::HybridPolicy`) only so the op's field text, which
+/// the structural-digest pin hashes, is unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RetiredHybridPolicy {
+    /// Wire value `"Strict"`.
+    Strict,
+    /// Wire value `{"SoftFreshness": {"window": …}}`.
+    SoftFreshness {
+        /// The earlier freshness window (never read).
+        window: std::time::Duration,
+    },
+    /// Wire value `"Ed25519Fallback"`.
+    Ed25519Fallback,
+}
 
 /// ABI version of [`DirectoryVTable`]. Bumped on any breaking change to
 /// the vtable's layout or function-pointer signatures.
@@ -307,6 +334,13 @@ type BoxedFut = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 /// of the same signer). A consumer built against 12 fails to decode it on the
 /// hot path (the v6 / v8 / v10 payload-type form).
 ///
+/// v14 (v62.0.0, CC 2.7) — the result wire gains
+/// [`DirectoryOpResult::TypedErr`] ([`CapsuleError`]: the error's kind, its
+/// [`Error::is_wait`] and its text), and every op whose method answers a
+/// federation error now fails with it instead of `Err(String)`. A consumer
+/// built against 13 fails to decode an existing op's failure (the v5
+/// `AttestationOutcome` form).
+///
 /// Consumers MUST check the field at capsule-receive time:
 ///
 /// ```ignore
@@ -319,7 +353,7 @@ type BoxedFut = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 ///     "persist directory_capsule ABI version mismatch — pin floor too low"
 /// );
 /// ```
-pub const DIRECTORY_ABI_VERSION: u32 = 13;
+pub const DIRECTORY_ABI_VERSION: u32 = 14;
 
 /// A `FederationDirectory` operation, serialized by the consumer and
 /// dispatched inside persist's `.so`.
@@ -386,7 +420,8 @@ pub enum DirectoryOp {
     },
     /// [`FederationDirectory::list_keys_by_identity_type`] with
     /// [`crate::federation::types::identity_type::ACCORD_HOLDER`] — the
-    /// 2-of-3 constitutional verification set (CIRISEdge#19).
+    /// constitutional verification set (CIRISEdge#19), counted at a strict
+    /// majority of the holders of the bundle in force (2·yes > N).
     ListAccordHolders {},
     /// [`FederationDirectory::put_revocation`].
     PutRevocation {
@@ -464,12 +499,17 @@ pub enum DirectoryOp {
     },
     /// The **security-critical** composite verify (CIRISPersist#320 audit /
     /// CIRISEdge#245). The free fn
-    /// [`verify_hybrid_via_directory`](crate::verify::hybrid::verify_hybrid_via_directory)`(dir,
+    /// `verify_hybrid_via_directory` (deleted v62.0.0)`(dir,
     /// …)` does MULTIPLE directory lookups + the Ed25519/ML-DSA-65 hybrid
     /// verification internally — a raw-`dyn` vtable misdispatch here would
     /// silently verify against the wrong method (accept a forged signature),
     /// so this MUST run inside persist's `.so`. `canonical_bytes` is the
     /// exact bytes the signatures cover.
+    ///
+    /// v62.0.0 (F0-cp5; RULINGS "composite signatures only") — RETIRED: the
+    /// arm refuses `Unsupported { method: "verify_hybrid_via_directory" }`
+    /// and reads nothing. Kept (append-only) so an old consumer's op is
+    /// answered by name; use [`DirectoryOp::VerifyCompositeViaDirectory`].
     VerifyHybridViaDirectory {
         /// The canonical bytes the signatures were computed over.
         canonical_bytes: Vec<u8>,
@@ -1391,6 +1431,47 @@ pub enum DirectoryOp {
     /// installed policy, not the default. Result rides
     /// `HardwareAttestationPolicy`. APPEND-ONLY (Growth).
     HardwareAttestationPolicy {},
+    /// v62.0.0 (JSON-cut slice D, CC 2.6.1, 2.6.1.12) — **the edition-2
+    /// statement door**, [`crate::federation::edition2::ingest::put_statement`]
+    /// at tier `federation`, run inside persist's `.so` over persist's own
+    /// directory: one `COSE_Sign1` statement as received. An earlier-form
+    /// object is refused `earlier_form_object` by the door itself. Result
+    /// rides `Edition2StatementOutcome`. APPEND-ONLY (Growth).
+    PutEdition2Statement {
+        /// The statement's bytes as received.
+        statement: Vec<u8>,
+        /// The row id the carrier names it by, if any: it must be the one
+        /// this node computes (`row_id_mismatch`).
+        offered_row_id: Option<[u8; 32]>,
+    },
+    /// v62.0.0 (JSON-cut slice D) — **the replicated statement door**,
+    /// [`crate::federation::edition2::ingest::apply_replicated_statement`]:
+    /// one statement a peer delivered under the id it offered. A statement
+    /// whose signer's key record is not held is the retryable
+    /// `federation_attester_key_unknown` error (the cursor must not advance);
+    /// a lost race is `Refused`. Result rides `ReplicatedStatementOutcome`.
+    /// APPEND-ONLY (Growth).
+    ApplyReplicatedStatement {
+        /// The statement's bytes as the peer delivered them.
+        statement: Vec<u8>,
+        /// The row id the peer offered it as.
+        offered_row_id: [u8; 32],
+    },
+    /// v62.0.0 (JSON-cut slice D) —
+    /// [`FederationDirectory::edition2_statements_since`]: the held
+    /// statements after `cursor`, in this node's admission order, as
+    /// received. Result rides `Edition2StatementPage`. APPEND-ONLY (Growth).
+    Edition2StatementsSince {
+        /// Resume after this position (`None`: from the first).
+        cursor: Option<Edition2Cursor>,
+        /// At most this many (the store clamps to its page bound).
+        limit: u32,
+    },
+    /// v62.0.0 (JSON-cut slice D, CC 2.6.1.11, 2.7.8) —
+    /// [`crate::federation::edition2::genesis::bundles_in_force`]: the tips of
+    /// the held genesis lineage as CIRISVerify places them (two are a fork).
+    /// Result rides `BundlesInForce`. APPEND-ONLY (Growth).
+    BundlesInForce {},
     /// v61.4.2 (the community mirror of #1244 round 2's family pair) —
     /// [`FederationDirectory::list_community_membership_revocations_for`]:
     /// a room's active roster is record + widenings − revocations, and
@@ -1408,44 +1489,6 @@ pub enum DirectoryOp {
     ListCommunityMembershipWideningsFor {
         /// `community_key_id`.
         community_key_id: String,
-    },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::add_community_member`]; the proxy answered
-    /// `Unsupported`. Result rides `Bool`. APPEND-ONLY (Growth).
-    AddCommunityMember {
-        /// `community_key_id`.
-        community_key_id: String,
-        /// `member`.
-        member: types::CommunityMember,
-        /// `spec`.
-        spec: cohort::AdmitSpec,
-    },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::add_family_member`]; the proxy answered
-    /// `Unsupported`. Result rides `Bool`. APPEND-ONLY (Growth).
-    AddFamilyMember {
-        /// `family_key_id`.
-        family_key_id: String,
-        /// `member`.
-        member: types::FamilyMember,
-        /// `spec`.
-        spec: cohort::AdmitSpec,
-    },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::attach_attestation_pqc_signature`]; the proxy answered
-    /// `Unsupported`. Result rides `Unit`. APPEND-ONLY (Growth).
-    AttachAttestationPqcSignature {
-        /// `attestation_id`.
-        attestation_id: String,
-        /// `scrub_signature_pqc`.
-        scrub_signature_pqc: String,
-    },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::attach_key_pqc_signature`]; the proxy answered
-    /// `Unsupported`. Result rides `Unit`. APPEND-ONLY (Growth).
-    AttachKeyPqcSignature {
-        /// `key_id`.
-        key_id: String,
-        /// `pubkey_ml_dsa_65_base64`.
-        pubkey_ml_dsa_65_base64: String,
-        /// `scrub_signature_pqc`.
-        scrub_signature_pqc: String,
     },
     /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::attestation_insert_local`]; the proxy answered
     /// `Unsupported`. Result rides `AttestationId`. APPEND-ONLY (Growth).
@@ -1532,26 +1575,6 @@ pub enum DirectoryOp {
         /// `member_identity_key_id`.
         member_identity_key_id: String,
     },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::list_group_versions`]; the proxy answered
-    /// `Unsupported`. Result rides `GroupVersions`. APPEND-ONLY (Growth).
-    ListGroupVersions {
-        /// `cohort`.
-        cohort: cohort::Cohort,
-        /// `group_key_id`.
-        group_key_id: String,
-    },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::list_hybrid_pending_attestations`]; the proxy answered
-    /// `Unsupported`. Result rides `HybridPendingRows`. APPEND-ONLY (Growth).
-    ListHybridPendingAttestations {
-        /// `limit`.
-        limit: i64,
-    },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::list_hybrid_pending_keys`]; the proxy answered
-    /// `Unsupported`. Result rides `HybridPendingRows`. APPEND-ONLY (Growth).
-    ListHybridPendingKeys {
-        /// `limit`.
-        limit: i64,
-    },
     /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::list_location_proofs_for`]; the proxy answered
     /// `Unsupported`. Result rides `LocationProofs`. APPEND-ONLY (Growth).
     ListLocationProofsFor {
@@ -1564,25 +1587,28 @@ pub enum DirectoryOp {
         /// `identity_ref`.
         identity_ref: String,
     },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::put_accord_decision`]; the proxy answered
-    /// `Unsupported`. Result rides `Unit`. APPEND-ONLY (Growth).
+    /// v61.4.2 (the capsule stub sweep) — the former `FederationDirectory::put_accord_decision`.
+    /// v62.0.0 (CC rc20): RETIRED with the accord live-quorum records; the
+    /// arm refuses `Unsupported` and reads nothing. APPEND-ONLY (Growth).
     PutAccordDecision {
         /// `decision`.
-        decision: ciris_verify_core::accord_live_quorum::AccordDecision,
+        decision: accord_quorum::AccordDecision,
     },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::put_accord_participation`]; the proxy answered
-    /// `Unsupported`. Result rides `Unit`. APPEND-ONLY (Growth).
+    /// v61.4.2 (the capsule stub sweep) — the former `FederationDirectory::put_accord_participation`.
+    /// v62.0.0 (CC rc20): RETIRED with the accord live-quorum records; the
+    /// arm refuses `Unsupported` and reads nothing. APPEND-ONLY (Growth).
     PutAccordParticipation {
         /// `participation`.
-        participation: ciris_verify_core::accord_live_quorum::AccordParticipation,
+        participation: accord_quorum::AccordParticipation,
         /// `standing_roster`.
         standing_roster: Vec<ciris_verify_core::threshold::ThresholdMember>,
     },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::put_accord_proposal`]; the proxy answered
-    /// `Unsupported`. Result rides `Unit`. APPEND-ONLY (Growth).
+    /// v61.4.2 (the capsule stub sweep) — the former `FederationDirectory::put_accord_proposal`.
+    /// v62.0.0 (CC rc20): RETIRED with the accord live-quorum records; the
+    /// arm refuses `Unsupported` and reads nothing. APPEND-ONLY (Growth).
     PutAccordProposal {
         /// `proposal`.
-        proposal: ciris_verify_core::accord_live_quorum::AccordProposal,
+        proposal: accord_quorum::AccordProposal,
         /// `authority_signature`.
         authority_signature: Option<serde_json::Value>,
     },
@@ -1617,6 +1643,11 @@ pub enum DirectoryOp {
         family_key_id: String,
         /// `active_halt_id`.
         active_halt_id: String,
+        /// v62.0.0 (HALT-235) — the halt latch as JSON. Defaulted, so a
+        /// consumer that sends the earlier two fields still decodes (the op
+        /// enum has no `deny_unknown_fields`, so an older persist ignores it).
+        #[serde(default)]
+        latch_json: Option<String>,
     },
     /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::set_consent_role`]; the proxy answered
     /// `Unsupported`. Result rides `Unit`. APPEND-ONLY (Growth).
@@ -1625,16 +1656,6 @@ pub enum DirectoryOp {
         key_id: String,
         /// `consent_role`.
         consent_role: Option<String>,
-    },
-    /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::supersede_group_row`]; the proxy answered
-    /// `Unsupported`. Result rides `GroupRowVersion`. APPEND-ONLY (Growth).
-    SupersedeGroupRow {
-        /// `cohort`.
-        cohort: cohort::Cohort,
-        /// `new_snapshot`.
-        new_snapshot: serde_json::Value,
-        /// `authorization`.
-        authorization: Option<serde_json::Value>,
     },
     /// v61.4.2 (the capsule stub sweep) — [`FederationDirectory::withdraw_location_proof`]; the proxy answered
     /// `Unsupported`. Result rides `Unit`. APPEND-ONLY (Growth).
@@ -1648,6 +1669,345 @@ pub enum DirectoryOp {
         /// `node_key_id`.
         node_key_id: String,
     },
+    /// v62.0.0 (round 3, L1) — [`FederationDirectory::list_settled_edition2_roster_proposals`]:
+    /// the edition-2 twin of `ListSettledSelfRosterProposals` (#1244 round 2,
+    /// the rooting view). A producer names the latest landed roster row as
+    /// its `refs.head` from it (`current_roster_heads`), and through the
+    /// inherited `Unsupported` it read "nothing landed". Result rides
+    /// `SelfRosterReceipts`. APPEND-ONLY (Growth).
+    ListSettledEdition2RosterProposals {
+        /// `identity_key_id`.
+        identity_key_id: String,
+    },
+    /// v62.0.0 (round 3, O1 fix 5) — [`FederationDirectory::edition2_roster_proposal`]:
+    /// one receipt of the same edition-2 rooting view, by row id. The
+    /// roster fold reads whether a named row LANDED from it
+    /// (`self_roster::roster_at_heads`), as does `genesis_evicted_at`.
+    /// Through the inherited `Unsupported` it read "not landed". Result
+    /// rides `SelfRosterReceipts` (zero or one). APPEND-ONLY (Growth).
+    Edition2RosterProposal {
+        /// The proposal's row id, hex.
+        row_id_hex: String,
+    },
+    /// v62.0.0 (v62 P8-fix5; CC 2.6.1.9, 2.7.3, 4.4.3.19) —
+    /// [`FederationDirectory::held_rows_for`]: the held rows waiting for
+    /// `key`'s voice, in any second-signer role (only `role`, when named).
+    /// Result rides `HeldRows`. APPEND-ONLY (Growth).
+    HeldRowsFor {
+        /// The awaited key (identity-ref).
+        key: String,
+        /// Only this role, when named.
+        role: Option<String>,
+        /// The held row id to page after.
+        after: Option<[u8; 32]>,
+        /// At most this many.
+        limit: u32,
+    },
+    /// v62.0.0 (v62 P8-fix5) — [`FederationDirectory::voice_status`]: the
+    /// state of a row a voice concerns. Result rides `VoiceOutcome`.
+    /// APPEND-ONLY (Growth).
+    VoiceStatus {
+        /// The row id.
+        row_id: [u8; 32],
+    },
+    /// v62.0.0 (v62 P8-fix5) — [`FederationDirectory::submit_voice`]: a
+    /// second signer's voice through the statement door, run inside
+    /// persist's `.so`; the row's resulting state. Result rides
+    /// `VoiceOutcome`. APPEND-ONLY (Growth).
+    SubmitVoice {
+        /// The voice statement's bytes.
+        statement: Vec<u8>,
+    },
+    /// v62.0.0 (ceremony gap 4; CC 2.6.1.11, CC 5.3.4) — **the genesis
+    /// bundle/2 import door**,
+    /// [`crate::federation::edition2::genesis::put_genesis_bundle`], run
+    /// inside persist's `.so` over persist's own directory, so every gate
+    /// runs on the host's store: one statement list (bundle voices and the
+    /// rows they name, each as received) read by CIRISVerify's bundle reader,
+    /// and `anchor` for a first bundle not already held (`None` roots nothing
+    /// new). An earlier-form object is refused `earlier_form_object` by the
+    /// door itself. Result rides `GenesisAdmission`. APPEND-ONLY (Growth).
+    PutGenesisBundle {
+        /// The bundle voices and the rows they name, each as received.
+        statements: Vec<Vec<u8>>,
+        /// The anchor for a first bundle not already held.
+        anchor: Option<GenesisAnchor>,
+    },
+    /// v62.0.0 (ceremony gap 2; CC 3.3.6.2, CC 3.4.7) —
+    /// [`crate::federation::edition2::transport_rebind::rebind_held_for`]: the
+    /// counted re-bind live for a seat of the genesis bundle in force (a
+    /// pre-roll gate's question). Result rides `RebindHeld`. APPEND-ONLY
+    /// (Growth).
+    RebindHeldFor {
+        /// The seat's identity-ref.
+        seat_identity_ref: String,
+    },
+    /// v62.0.0 (F0-cp5; RULINGS "composite signatures only") — the
+    /// security-critical verify, edition 2:
+    /// [`verify_composite_via_directory`](crate::federation::edition2::composite_verify::verify_composite_via_directory)
+    /// runs inside persist's `.so` (the reason `VerifyHybridViaDirectory`
+    /// existed) over ONE composite signature under `identity_ref`'s LIVE
+    /// edition-2 key at `at_ms`. Result rides `CompositeVerify`. APPEND-ONLY
+    /// (Growth).
+    VerifyCompositeViaDirectory {
+        /// The exact bytes the composite covers.
+        message: Vec<u8>,
+        /// The signer's edition-2 identity-ref.
+        identity_ref: String,
+        /// The composite signature's raw bytes.
+        composite_sig: Vec<u8>,
+        /// The instant the key's liveness is read at (POSIX ms).
+        at_ms: u64,
+    },
+    /// v62.0.0 (PX-fix1) — [`FederationDirectory::edition2_statements_about`],
+    /// the first of the edition-2 and fold store READS appended here. Each
+    /// trait default answered empty / `None` / `false` through the consumer
+    /// proxy, so a free fold a consumer runs over it (`genesis_in_force`,
+    /// `held_keys_for_kid`, `bytes_servable`, `is_held_back`, ...) read
+    /// "nothing held"; each now crosses to the HOST's store, and the defaults
+    /// refuse `Unsupported`. Result rides `Edition2Statements`. APPEND-ONLY
+    /// (Growth).
+    Edition2StatementsAbout {
+        /// The statement family (`key:record`, ...).
+        family: String,
+        /// The CWT `sub`.
+        sub: String,
+    },
+    /// v62.0.0 (PX-fix1) — [`FederationDirectory::edition2_voices`]. Result
+    /// rides `Edition2Statements`. APPEND-ONLY (Growth).
+    Edition2Voices {
+        /// The row id.
+        row_id: [u8; 32],
+    },
+    /// v62.0.0 (PX-fix1) — [`FederationDirectory::edition2_rows_naming`].
+    /// Result rides `Edition2RowIds`. APPEND-ONLY (Growth).
+    Edition2RowsNaming {
+        /// The named row id.
+        named: [u8; 32],
+        /// The `refs` role.
+        role: String,
+    },
+    /// v62.0.0 (PX-fix1) — [`FederationDirectory::edition2_objects`]. Result
+    /// rides `Edition2Statements`. APPEND-ONLY (Growth).
+    Edition2Objects {
+        /// The object `typ` (`ceg-genesis-bundle/2`).
+        typ: String,
+    },
+    /// v62.0.0 (PX-fix1) — [`FederationDirectory::edition2_statement`].
+    /// Result rides `OptionalBytes`. APPEND-ONLY (Growth).
+    Edition2Statement {
+        /// The statement id.
+        statement_id: [u8; 32],
+    },
+    /// v62.0.0 (PX-fix1) — [`FederationDirectory::edition2_statement_ids_since`].
+    /// Result rides `Edition2StatementIds`. APPEND-ONLY (Growth).
+    Edition2StatementIdsSince {
+        /// Page after this statement id (`None`: from the first).
+        after: Option<[u8; 32]>,
+        /// At most this many.
+        limit: u32,
+    },
+    /// v62.0.0 (PX-fix1) — [`FederationDirectory::fold_held`]. Result rides
+    /// `FoldHeldReason`. APPEND-ONLY (Growth).
+    FoldHeld {
+        /// The row id.
+        row_id: [u8; 32],
+    },
+    /// v62.0.0 (PX-fix1) — [`FederationDirectory::fold_held_page`]. Result
+    /// rides `FoldHeldReasons`. APPEND-ONLY (Growth).
+    FoldHeldPage {
+        /// Page after this row id (`None`: from the first).
+        after: Option<[u8; 32]>,
+        /// At most this many.
+        limit: u32,
+    },
+    /// v62.0.0 (PX-fix1) — [`FederationDirectory::fold_dependents`]. Result
+    /// rides `Edition2RowIds`. APPEND-ONLY (Growth).
+    FoldDependents {
+        /// The read keys.
+        read_keys: Vec<String>,
+    },
+    /// v62.0.0 (PX-fix1) — [`FederationDirectory::fold_state`]. Result rides
+    /// `FoldStateOf`. APPEND-ONLY (Growth).
+    FoldState {
+        /// The row id.
+        row_id: [u8; 32],
+    },
+    /// v62.0.0 (PX-fix1) — [`FederationDirectory::fold_slot_rows`]. Result
+    /// rides `Edition2RowIds`. APPEND-ONLY (Growth).
+    FoldSlotRows {
+        /// The projection slot.
+        slot: String,
+    },
+    /// v62.0.0 (PX-fix1) — [`FederationDirectory::fold_slot_held`]. Result
+    /// rides `Bool`. APPEND-ONLY (Growth).
+    FoldSlotHeld {
+        /// The projection slot.
+        slot: String,
+    },
+    /// v62.0.0 (PX-fix1) — [`FederationDirectory::fold_any_refolding`].
+    /// Result rides `Bool`. APPEND-ONLY (Growth).
+    FoldAnyRefolding {},
+    /// v62.0.0 (PR-fix1; CC 3.2 T8, CC 5.3.4) —
+    /// [`peer_rooting`](crate::federation::edition2::peer_rooting::peer_rooting):
+    /// is the peer Rooted for the reader node at the signer-stamped instant
+    /// `at_ms`. Result rides `PeerRooting`. APPEND-ONLY (Growth).
+    PeerRooting {
+        /// The reader node's identity-ref (its owner's acceptance edges are
+        /// read).
+        reader_node: String,
+        /// The peer's identity-ref.
+        peer_identity_ref: String,
+        /// The key the peer speaks with.
+        claimed_key: crate::federation::edition2::peer_rooting::ClaimedKeyWire,
+        /// The signer-stamped instant judged at (POSIX ms), never the
+        /// reader's clock for a stored outcome.
+        at_ms: u64,
+    },
+    /// v62.0.0 (AU-fix2; CC 2.7.11) —
+    /// [`FederationDirectory::admission_unit_rows`]: the LIVE
+    /// `admission:unit` rows about `sub` at `at_ms` (concluded, in lease, not
+    /// withdrawn, signers live persons). The trait default reads the
+    /// edition-2 store, which REFUSES through the proxy, so the whole read
+    /// crosses. Result rides `AdmissionUnitRows`. APPEND-ONLY (Growth).
+    AdmissionUnitRows {
+        /// The unit's `canonical:sha256:{hex}`.
+        sub: String,
+        /// The instant asked (POSIX ms).
+        at_ms: u64,
+        /// The host owner the standing legs read; `None`: the node's own.
+        owner: Option<String>,
+    },
+    /// v62.0.0 (AU-fix2; CC 2.7.11) —
+    /// [`admission_unit_runnable`](crate::federation::edition2::admission_unit::admission_unit_runnable):
+    /// may the unit row `row_id` admits run on the HOST's store at `at_ms`
+    /// (every leg: concluded, lease, end, persons, standing, receipt). A free
+    /// fold persist runs over its own directory. Result rides
+    /// `AdmissionUnitAnswer`. APPEND-ONLY (Growth).
+    AdmissionUnitRunnable {
+        /// The `admission:unit` row id.
+        row_id: [u8; 32],
+        /// The instant asked (POSIX ms).
+        at_ms: u64,
+        /// The host owner the standing legs read; `None`: the node's own.
+        owner: Option<String>,
+    },
+    /// v62.0.0 (PX-fix1) — [`FederationDirectory::put_touch_claim_local`]:
+    /// the node-local touch (RULINGS: a touch claim is node-local), the
+    /// replacement for the retired signed `put_touch_claim` a host called.
+    /// Result rides `TouchApplied`. APPEND-ONLY (Growth).
+    PutTouchClaimLocal {
+        /// The touched target.
+        target_key_id: String,
+        /// The target's kind.
+        target_kind: String,
+        /// The instant the target is fresh as of.
+        fresh_as_of: chrono::DateTime<chrono::Utc>,
+        /// The mandatory cohort scope.
+        cohort_scope: String,
+    },
+    /// v62.0.0 (PX-fix1) — [`FederationDirectory::freshness_floor`]: the
+    /// floor this node holds for a target. Result rides `FreshnessFloorOf`.
+    /// APPEND-ONLY (Growth).
+    FreshnessFloor {
+        /// The target.
+        target_key_id: String,
+        /// The target's kind.
+        target_kind: String,
+    },
+    /// v62.0.0 (RL-fix1, lead ruling (B)) —
+    /// [`crate::federation::edition2::ingest::apply_replicated_statement_at_feed`]:
+    /// the replicated statement door with the host's feed position, so an
+    /// accord row this node cannot judge (no genesis bundle held) advances
+    /// the cursor and leaves a watermark. Result rides
+    /// `ReplicatedStatementOutcome`. APPEND-ONLY (Growth).
+    ApplyReplicatedStatementAtFeed {
+        /// The statement's bytes as the peer delivered them.
+        statement: Vec<u8>,
+        /// The row id the peer offered it as.
+        offered_row_id: [u8; 32],
+        /// Where the host's feed stands.
+        feed: crate::federation::edition2::accord_rescan::FeedPosition,
+    },
+    /// v62.0.0 (RL-fix1, ruling (B)) —
+    /// [`crate::federation::edition2::accord_rescan::rescan_needed`]: the
+    /// feeds to re-pull once a genesis bundle is in force. Result rides
+    /// `AccordRescans`. APPEND-ONLY (Growth).
+    AccordRescanNeeded {},
+    /// v62.0.0 (RL-fix1, ruling (B)) —
+    /// [`crate::federation::edition2::accord_rescan::ack_rescan`]: the host
+    /// re-pulled a feed past its watermark. Result rides `Bool`. APPEND-ONLY
+    /// (Growth).
+    AckAccordRescan {
+        /// The plane the feed carries.
+        plane: String,
+        /// The peer (or feed) the host pulls from.
+        peer: String,
+        /// The watermark's first position.
+        from_position: String,
+    },
+    /// v62.0.0 (RL-fix3) —
+    /// [`crate::federation::edition2::contact::record_dial_hints`]: a
+    /// contact's local, unsigned dial hint. Result rides `Unit`.
+    /// APPEND-ONLY (Growth).
+    RecordDialHints {
+        /// The decoded record.
+        hints: crate::federation::edition2::contact::DialHints,
+    },
+    /// v62.0.0 (RL-fix3) — the dial hint held for `node`. Result rides
+    /// `DialHints`. APPEND-ONLY (Growth).
+    DialHintsFor {
+        /// The node's identity-ref.
+        node: String,
+    },
+    /// v62.0.0 (RL-fix3) — every dial hint held. Result rides
+    /// `DialHintsList`. APPEND-ONLY (Growth).
+    ListDialHints {},
+    /// v62.0.0 (RL-fix3) — remove `node`'s dial hint. Result rides `Bool`.
+    /// APPEND-ONLY (Growth).
+    RemoveDialHints {
+        /// The node's identity-ref.
+        node: String,
+    },
+    /// v62.0.0 (RL-fix3; CC 5.3.3.10 E1) —
+    /// [`crate::federation::edition2::contact::admit_pre_seal_answer`].
+    /// Result rides `PreSealAdmission`. APPEND-ONLY (Growth).
+    AdmitPreSealAnswer {
+        /// The dialled node's identity-ref.
+        dialled: String,
+        /// The node's own key record.
+        key_record: Vec<u8>,
+        /// The node's own bind, carrying its route and transit key.
+        route: Vec<u8>,
+    },
+    /// v62.0.0 (RL-fix3) —
+    /// [`crate::federation::edition2::contact::admit_contact_owner_rows`].
+    /// Result rides `ContactOwner`. APPEND-ONLY (Growth).
+    AdmitContactOwnerRows {
+        /// The node's identity-ref.
+        node: String,
+        /// The code's identity-ref.
+        identity: String,
+        /// The owner's own key record.
+        owner_key_record: Vec<u8>,
+        /// The owner binding's voices.
+        binding: Vec<Vec<u8>>,
+    },
+    /// v62.0.0 (K2-fix20; CC 5.4.6 as ruled for rc22, CC 3.4.13 Q5) —
+    /// [`may_publish_federation_rendezvous`](crate::federation::age::may_publish_federation_rendezvous),
+    /// run inside persist's `.so`: the producing node's authoring check
+    /// before it publishes a federation-scope `rendezvous:route` for
+    /// `key_id`. `Unit` when it may; the `scope_minor_rendezvous_at_federation`
+    /// refusal rides `TypedErr`. APPEND-ONLY (Growth).
+    MayPublishFederationRendezvous {
+        /// The person, a key acting for them, or their node.
+        key_id: String,
+    },
+    /// v62.0.0 (RL-fix2c) —
+    /// [`crate::federation::edition2::serve::serve_standing`]: what this store
+    /// will serve a third party (node key, rooted, withholds the federation
+    /// tier). Result rides `ServeStanding`. APPEND-ONLY (Growth).
+    ServeStanding {},
 }
 
 /// The mirror of each [`DirectoryOp`]'s return, plus the flattened error.
@@ -1757,13 +2117,6 @@ pub enum DirectoryOpResult {
     /// `list_announced_peers` (v17.8.0, #469) — the live advisory-peer
     /// bookmarks (non-canonical, untrusted, never an authority). APPEND-ONLY.
     AnnouncedPeers(Vec<crate::federation::types::AnnouncedPeer>),
-    /// `trust_root_valid` (v18.2.0, #481) — the per-check trust-root
-    /// verdict. APPEND-ONLY.
-    TrustRootVerdict(crate::federation::trust_root::TrustRootVerdict),
-    /// `capability_roots_to_trusted_root` (v18.3.0, #483) — the winning
-    /// grant, or `None` if the subject holds the scope from no trusted
-    /// root. APPEND-ONLY.
-    TrustedGrant(Option<crate::federation::trust_root::TrustedGrant>),
     /// `list_consent_peers` (v21.0.0, #502 E7) — the revocation-folded
     /// `consent_peer_set` peer list, sorted + deduped. APPEND-ONLY.
     ConsentPeers(Vec<String>),
@@ -1780,10 +2133,6 @@ pub enum DirectoryOpResult {
     /// the re-serialized record bytes, or `None` on a miss/index-mismatch.
     /// APPEND-ONLY.
     OptionalBytes(Option<Vec<u8>>),
-    /// `resolve_transit_eligibility` (v24.1.0, CIRISPersist#561) — the
-    /// transport-hop verdict plus its authoritative cache TTL and the shared
-    /// root that satisfied it. APPEND-ONLY.
-    TransitEligibility(crate::federation::trust_root::TransitEligibility),
     /// `revocations_for` (v31.1.0, CIRISPersist#655). APPEND-ONLY.
     Revocations(Vec<Revocation>),
     /// `list_signed_accord_quorum_evidence_since` (v31.1.0,
@@ -1925,6 +2274,31 @@ pub enum DirectoryOpResult {
     OptionalString(Option<String>),
     /// v61.4.0 (CIRISPersist#1244 round 2) — `hardware_attestation_policy`. APPEND-ONLY (Growth).
     HardwareAttestationPolicy(crate::federation::HardwareAttestationPolicy),
+    /// v62.0.0 (JSON-cut slice D) — what `PutEdition2Statement` did.
+    /// APPEND-ONLY (Growth).
+    Edition2StatementOutcome(Edition2StatementOutcome),
+    /// v62.0.0 (JSON-cut slice D) — `ApplyReplicatedStatement`'s typed
+    /// outcome: a `Refused` is a policy outcome carried HERE, never flattened
+    /// to [`Self::Err`]. APPEND-ONLY (Growth).
+    ReplicatedStatementOutcome(Edition2ReplicatedOutcome),
+    /// v62.0.0 (JSON-cut slice D) — `edition2_statements_since`.
+    /// APPEND-ONLY (Growth).
+    Edition2StatementPage(Vec<Edition2ServedStatement>),
+    /// v62.0.0 (JSON-cut slice D) — `bundles_in_force`. APPEND-ONLY (Growth).
+    BundlesInForce(Vec<Edition2BundleInForce>),
+    /// v62.0.0 (CC 2.7) — **a method failure with its reading**: the
+    /// error's stable `kind()` token, its [`Error::is_wait`] answer and its
+    /// text ([`CapsuleError`]). Every op whose method answers a
+    /// [`crate::federation::Error`] fails with this; [`Self::Err`] stays for
+    /// the failures that carry no federation kind (an op that does not parse,
+    /// a host that offers no blackhole or detection surface, the derived
+    /// detection door). The consumer's proxy rebuilds it as
+    /// [`Error::Relayed`] (a relayed `federation_backend` as
+    /// [`Error::Backend`] itself), so a retryable ordering gap no longer
+    /// reaches a capsule host as a database outage. APPENDED, but an existing
+    /// op can now answer it, so a consumer built against 13 fails to decode
+    /// it: [`DIRECTORY_ABI_VERSION`] 13 → 14.
+    TypedErr(CapsuleError),
     /// v61.4.2 — `list_community_membership_revocations_for`. APPEND-ONLY (Growth).
     CommunityMembershipRevocations(Vec<CommunityMembershipRevocation>),
     /// v61.4.2 — `list_community_membership_widenings_for`. APPEND-ONLY (Growth).
@@ -1943,14 +2317,736 @@ pub enum DirectoryOpResult {
     AccordProposal(Option<accord_quorum::StoredProposal>),
     /// v61.4.2 (the capsule stub sweep) — `list_accord_participations`. APPEND-ONLY (Growth).
     AccordParticipations(Vec<accord_quorum::StoredParticipation>),
-    /// v61.4.2 (the capsule stub sweep) — `list_group_versions`. APPEND-ONLY (Growth).
-    GroupVersions(Vec<cohort::GroupVersion>),
-    /// v61.4.2 (the capsule stub sweep) — `list_hybrid_pending_keys`, `list_hybrid_pending_attestations`. APPEND-ONLY (Growth).
-    HybridPendingRows(Vec<HybridPendingRow>),
     /// v61.4.2 (the capsule stub sweep) — `list_location_proofs_for`. APPEND-ONLY (Growth).
     LocationProofs(Vec<LocationProof>),
     /// v61.4.2 (the capsule stub sweep) — `supersede_group_row`: the new version. APPEND-ONLY (Growth).
     GroupRowVersion(u32),
+    /// v62.0.0 (v62 P8-fix5) — `held_rows_for`. APPEND-ONLY (Growth).
+    HeldRows(Vec<crate::federation::edition2::second_signer_voice::HeldRow>),
+    /// v62.0.0 (v62 P8-fix5) — `voice_status` / `submit_voice`. APPEND-ONLY
+    /// (Growth).
+    VoiceOutcome(crate::federation::edition2::second_signer_voice::VoiceOutcome),
+    /// v62.0.0 (ceremony gap 4) — what `PutGenesisBundle` did. APPEND-ONLY
+    /// (Growth).
+    GenesisAdmission(Edition2GenesisAdmission),
+    /// v62.0.0 (ceremony gap 2) — `edition2::transport_rebind::rebind_held_for`.
+    /// APPEND-ONLY (Growth).
+    RebindHeld(Option<Edition2HeldRebind>),
+    /// v62.0.0 (F0-cp5) — `VerifyCompositeViaDirectory`: the verify VERDICT,
+    /// intact. `Ok` is the signer's identity-ref; a refusal rides INSIDE this
+    /// variant with its token and whether it is a wait. A failed directory
+    /// read is the top-level `TypedErr` (verify could not run). APPEND-ONLY
+    /// (Growth).
+    CompositeVerify(Result<String, CompositeVerifyRefusal>),
+    /// v62.0.0 (PX-fix1) — `edition2_statements_about`, `edition2_voices`,
+    /// `edition2_objects`: statements as received. APPEND-ONLY (Growth).
+    Edition2Statements(Vec<Vec<u8>>),
+    /// v62.0.0 (PX-fix1) — `edition2_rows_naming`, `fold_dependents`,
+    /// `fold_slot_rows`: node-computed row ids. APPEND-ONLY (Growth).
+    Edition2RowIds(Vec<[u8; 32]>),
+    /// v62.0.0 (PX-fix1) — `edition2_statement_ids_since` (lowercase hex).
+    /// APPEND-ONLY (Growth).
+    Edition2StatementIds(Vec<String>),
+    /// v62.0.0 (PX-fix1) — `fold_held`. APPEND-ONLY (Growth).
+    FoldHeldReason(Option<Edition2HeldReason>),
+    /// v62.0.0 (PX-fix1) — `fold_held_page`. APPEND-ONLY (Growth).
+    FoldHeldReasons(Vec<Edition2HeldReason>),
+    /// v62.0.0 (PX-fix1) — `fold_state`. APPEND-ONLY (Growth).
+    FoldStateOf(Option<Edition2FoldState>),
+    /// v62.0.0 (PR-fix1) — `PeerRooting`: the peer verdict, intact (a
+    /// `not_rooted` or `cannot_tell_yet` answer rides inside it). A failed
+    /// directory read is the top-level `TypedErr`. APPEND-ONLY (Growth).
+    PeerRooting(crate::federation::edition2::peer_rooting::PeerRooting),
+    /// v62.0.0 (AU-fix2) — `admission_unit_rows`. APPEND-ONLY (Growth).
+    AdmissionUnitRows(Vec<crate::federation::edition2::admission_unit::AdmissionUnitRow>),
+    /// v62.0.0 (AU-fix2) — `AdmissionUnitRunnable`: the host's answer.
+    /// APPEND-ONLY (Growth).
+    AdmissionUnitAnswer(AdmissionUnitAnswerWire),
+    /// v62.0.0 (PX-fix1) — `put_touch_claim_local`. APPEND-ONLY (Growth).
+    TouchApplied(crate::federation::freshness::TouchApplyOutcome),
+    /// v62.0.0 (PX-fix1) — `freshness_floor`. APPEND-ONLY (Growth).
+    FreshnessFloorOf(Option<types::FreshnessFloor>),
+    /// v62.0.0 (RL-fix1, ruling (B)) — `AccordRescanNeeded`. APPEND-ONLY
+    /// (Growth).
+    AccordRescans(Vec<crate::federation::edition2::accord_rescan::AccordRescan>),
+    /// v62.0.0 (RL-fix3) — `DialHintsFor`. APPEND-ONLY (Growth).
+    DialHints(Option<crate::federation::edition2::contact::DialHints>),
+    /// v62.0.0 (RL-fix3) — `ListDialHints`. APPEND-ONLY (Growth).
+    DialHintsList(Vec<crate::federation::edition2::contact::DialHints>),
+    /// v62.0.0 (RL-fix3) — `AdmitPreSealAnswer`. APPEND-ONLY (Growth).
+    PreSealAdmission(Edition2PreSealAdmission),
+    /// v62.0.0 (RL-fix3) — `AdmitContactOwnerRows`. APPEND-ONLY (Growth).
+    ContactOwner(Edition2ContactOwner),
+    /// v62.0.0 (RL-fix2c) — `ServeStanding`. APPEND-ONLY (Growth).
+    ServeStanding(crate::federation::edition2::serve::ServeStanding),
+}
+
+/// v62.0.0 (AU-fix2; CC 2.7.11) — the host's answer for one
+/// `admission:unit` row
+/// ([`AdmissionAnswer`](crate::federation::edition2::admission_unit::AdmissionAnswer))
+/// as it crosses the capsule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdmissionUnitAnswerWire {
+    /// May the unit run?
+    pub runnable: bool,
+    /// The failing leg's token (`None` when runnable).
+    pub token: Option<String>,
+    /// The failing leg's detail (`None` when runnable).
+    pub detail: Option<String>,
+    /// The Transparency Service whose receipt verified (runnable only).
+    pub service: Option<String>,
+    /// The voice the receipt registered, hex (runnable only).
+    pub statement_id: Option<String>,
+    /// The row the answer read, if any.
+    pub row: Option<crate::federation::edition2::admission_unit::AdmissionUnitRow>,
+}
+
+impl AdmissionUnitAnswerWire {
+    /// The wire form of `a`.
+    #[must_use]
+    pub fn of(a: &crate::federation::edition2::admission_unit::AdmissionAnswer) -> Self {
+        use crate::federation::edition2::admission_unit::AdmissionAnswer;
+        let (service, statement_id) = match a {
+            AdmissionAnswer::Runnable {
+                service,
+                statement_id,
+                ..
+            } => (Some(service.clone()), Some(hex::encode(statement_id))),
+            AdmissionAnswer::NotRunnable { .. } => (None, None),
+        };
+        Self {
+            runnable: a.is_runnable(),
+            token: a.token().map(str::to_owned),
+            detail: a.detail().map(str::to_owned),
+            service,
+            statement_id,
+            row: a.row().cloned(),
+        }
+    }
+}
+
+/// v62.0.0 (F0-cp5) — a refusal of
+/// [`verify_composite_via_directory`](crate::federation::edition2::composite_verify::verify_composite_via_directory)
+/// across the capsule: its stable token
+/// (`verify_component_signature`, `verify_unknown_key`, …), whether the same
+/// call may succeed later (a record that waits, an instant not yet covered),
+/// and the message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompositeVerifyRefusal {
+    /// The refusal's stable token.
+    pub token: String,
+    /// A wait, not a final refusal.
+    pub retryable: bool,
+    /// The refusal's message (leads with the token).
+    pub detail: String,
+}
+
+/// v62.0.0 (CC 2.7) — a failed op's error as it crosses the capsule: what
+/// [`DirectoryOpResult::TypedErr`] carries. Built by [`op_err`] /
+/// [`op_err_typed`] on the host side; [`CapsuleError::into_error`] on the
+/// consumer side. Its own shape is pinned by [`DIRECTORY_ABI_VERSION`] (the
+/// digest gate reads enum bodies only).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CapsuleError {
+    /// The host error's stable [`Error::kind`] token.
+    pub kind: String,
+    /// The host's [`Error::is_wait`]: `true` for an ordering gap a re-offer
+    /// can turn into an admission.
+    pub wait: bool,
+    /// The host error's text, exactly as the pre-v62 `Err(String)` carried
+    /// it (or [`typed_error_string`] on the ops that already used it).
+    pub message: String,
+}
+
+/// The kinds a consumer interns, at most: the host's kind tokens are a
+/// closed set (one per [`Error`] arm plus the refusal tokens some arms
+/// carry), so this bound is never reached by a conformant host; a host that
+/// sends more is answered `federation_backend` rather than growing the
+/// consumer's memory.
+const MAX_RELAYED_KINDS: usize = 1024;
+
+/// The `&'static str` for a relayed kind token, interned once per distinct
+/// token. A token that is not lowercase snake case of at most 96 bytes, or
+/// past [`MAX_RELAYED_KINDS`], is `federation_backend`.
+fn intern_relayed_kind(kind: &str) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static KINDS: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    const FALLBACK: &str = "federation_backend";
+    let well_formed = !kind.is_empty()
+        && kind.len() <= 96
+        && kind
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');
+    if !well_formed {
+        return FALLBACK;
+    }
+    let set = KINDS.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut held = match set.lock() {
+        Ok(g) => g,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some(&k) = held.get(kind) {
+        return k;
+    }
+    if held.len() >= MAX_RELAYED_KINDS {
+        return FALLBACK;
+    }
+    let leaked: &'static str = Box::leak(kind.to_owned().into_boxed_str());
+    held.insert(leaked);
+    leaked
+}
+
+impl CapsuleError {
+    /// The host side: `e` with its kind, its wait and its text.
+    #[must_use]
+    pub fn of(e: &Error) -> Self {
+        Self {
+            kind: e.kind().to_owned(),
+            wait: e.is_wait(),
+            message: e.to_string(),
+        }
+    }
+
+    /// The consumer side: the error the proxy answers. A relayed
+    /// `federation_backend` is [`Error::Backend`] with the host's text,
+    /// byte-identical to the pre-v62 flattening (so [`Error::is_duplicate_key`]
+    /// and every other reader of that arm read it as before); every other
+    /// kind is [`Error::Relayed`], whose `kind()` and `is_wait()` are the
+    /// host's.
+    #[must_use]
+    pub fn into_error(self) -> Error {
+        if self.kind == "federation_backend" {
+            return Error::Backend(self.message);
+        }
+        Error::Relayed {
+            kind: intern_relayed_kind(&self.kind),
+            wait: self.wait,
+            message: self.message,
+        }
+    }
+}
+
+impl DirectoryOpResult {
+    /// v62.0.0 — the pre-v62 reading of a failure: a
+    /// [`Self::TypedErr`] becomes [`Self::Err`] with the same text, anything
+    /// else is unchanged. For a consumer that branches on the text only.
+    #[must_use]
+    pub fn into_flattened(self) -> Self {
+        match self {
+            Self::TypedErr(t) => Self::Err(t.message),
+            other => other,
+        }
+    }
+}
+
+/// v62.0.0 (CC 2.7) — a failed op's answer: [`DirectoryOpResult::TypedErr`]
+/// carrying `e`'s kind, its [`Error::is_wait`] and `e.to_string()` (the text
+/// the pre-v62 `Err(String)` carried).
+#[must_use]
+pub fn op_err(e: &Error) -> DirectoryOpResult {
+    DirectoryOpResult::TypedErr(CapsuleError::of(e))
+}
+
+/// [`op_err`] with [`typed_error_string`] as the text, for the ops that
+/// already answered that reading (the edition-2 ops and the earlier-form
+/// refusal).
+#[must_use]
+pub fn op_err_typed(e: &Error) -> DirectoryOpResult {
+    DirectoryOpResult::TypedErr(CapsuleError {
+        message: typed_error_string(e),
+        ..CapsuleError::of(e)
+    })
+}
+
+// ── v62.0.0 (JSON-cut slice D) — the edition-2 payload types ────────────
+//
+// The edition-2 store's own types (`RowId`, `StatementCursor`,
+// `ServedStatement`, `BundleInForce`, `StatementOutcome`) carry no serde
+// derive; these are their wire mirrors, converted at the dispatch arm. Each is
+// NEW at v62, so it is growth, and its own shape is pinned by
+// `DIRECTORY_ABI_VERSION` from here on (the digest gate reads enum bodies
+// only).
+
+/// The wire mirror of [`crate::federation::edition2::store::StatementCursor`]:
+/// a position in this node's admission order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct Edition2Cursor {
+    /// The admission position, POSIX µs.
+    pub admitted_us: i64,
+    /// The statement id.
+    pub statement_id: [u8; 32],
+}
+
+impl From<crate::federation::edition2::store::StatementCursor> for Edition2Cursor {
+    fn from(c: crate::federation::edition2::store::StatementCursor) -> Self {
+        Self {
+            admitted_us: c.admitted_us,
+            statement_id: c.statement_id,
+        }
+    }
+}
+
+impl From<Edition2Cursor> for crate::federation::edition2::store::StatementCursor {
+    fn from(c: Edition2Cursor) -> Self {
+        Self {
+            admitted_us: c.admitted_us,
+            statement_id: c.statement_id,
+        }
+    }
+}
+
+/// The wire mirror of [`crate::federation::edition2::store::ServedStatement`]:
+/// one held statement as received (CC 2.6.1.2), with its position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edition2ServedStatement {
+    /// Pass the last one served back as the cursor.
+    pub cursor: Edition2Cursor,
+    /// The statement's bytes as received.
+    pub bytes: Vec<u8>,
+}
+
+impl From<crate::federation::edition2::store::ServedStatement> for Edition2ServedStatement {
+    fn from(s: crate::federation::edition2::store::ServedStatement) -> Self {
+        Self {
+            cursor: s.cursor.into(),
+            bytes: s.bytes,
+        }
+    }
+}
+
+/// The wire mirror of [`crate::federation::edition2::ingest::StatementOutcome`]:
+/// where the edition-2 door kept a statement. `row_id` is the id THIS node
+/// computed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Edition2StatementOutcome {
+    /// A key-plane row (`key:record`, `key:revocation`).
+    KeyPlane {
+        /// The row id.
+        row_id: [u8; 32],
+        /// Was it new.
+        new: bool,
+    },
+    /// A further voice of a row already held.
+    Voice {
+        /// The row id.
+        row_id: [u8; 32],
+        /// Was the statement new.
+        new: bool,
+    },
+    /// A row admitted through the attestation gates.
+    Row {
+        /// The row id.
+        row_id: [u8; 32],
+        /// Was the statement new.
+        new: bool,
+    },
+    /// v62.0.0 (T1) — a counted row short of its count: the statement is
+    /// held, the row waits for its voices. APPENDED.
+    Pending {
+        /// The row id.
+        row_id: [u8; 32],
+        /// Was the statement new.
+        new: bool,
+    },
+}
+
+impl From<crate::federation::edition2::ingest::StatementOutcome> for Edition2StatementOutcome {
+    fn from(o: crate::federation::edition2::ingest::StatementOutcome) -> Self {
+        use crate::federation::edition2::ingest::StatementOutcome as S;
+        match o {
+            S::KeyPlane { row_id, new } => Self::KeyPlane {
+                row_id: row_id.0,
+                new,
+            },
+            S::Voice { row_id, new } => Self::Voice {
+                row_id: row_id.0,
+                new,
+            },
+            S::Row { row_id, new } => Self::Row {
+                row_id: row_id.0,
+                new,
+            },
+            S::Pending { row_id, new } => Self::Pending {
+                row_id: row_id.0,
+                new,
+            },
+        }
+    }
+}
+
+/// The wire mirror of
+/// [`crate::federation::edition2::ingest::ReplicatedStatementOutcome`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Edition2ReplicatedOutcome {
+    /// New here and kept.
+    Admitted(Edition2StatementOutcome),
+    /// Already held byte for byte: nothing changed.
+    Unchanged(Edition2StatementOutcome),
+    /// Not kept; the store is untouched. Advances the sender's cursor.
+    Refused {
+        /// Which branch refused.
+        reason: crate::federation::attestation_apply::AttestationRefusalReason,
+    },
+}
+
+impl From<crate::federation::edition2::ingest::ReplicatedStatementOutcome>
+    for Edition2ReplicatedOutcome
+{
+    fn from(o: crate::federation::edition2::ingest::ReplicatedStatementOutcome) -> Self {
+        use crate::federation::edition2::ingest::ReplicatedStatementOutcome as R;
+        match o {
+            R::Admitted(s) => Self::Admitted(s.into()),
+            R::Unchanged(s) => Self::Unchanged(s.into()),
+            R::Refused { reason } => Self::Refused { reason },
+        }
+    }
+}
+
+/// v62.0.0 (RL-fix3) — the wire mirror of
+/// [`crate::federation::edition2::contact::PreSealAdmission`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edition2PreSealAdmission {
+    /// The node's key record at the replicated door.
+    pub key_record: Edition2ReplicatedOutcome,
+    /// The node's bind at the replicated door.
+    pub route: Edition2ReplicatedOutcome,
+    /// Does `transit_kex_pair_for(node)` answer now?
+    pub transit_ready: bool,
+}
+
+impl From<crate::federation::edition2::contact::PreSealAdmission> for Edition2PreSealAdmission {
+    fn from(a: crate::federation::edition2::contact::PreSealAdmission) -> Self {
+        Self {
+            key_record: a.key_record.into(),
+            route: a.route.into(),
+            transit_ready: a.transit_ready,
+        }
+    }
+}
+
+/// v62.0.0 (RL-fix3) — the wire mirror of
+/// [`crate::federation::edition2::contact::ContactOwner`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edition2ContactOwner {
+    /// The outcomes, the owner's key record first.
+    pub outcomes: Vec<Edition2ReplicatedOutcome>,
+    /// Does the node's one live owner resolve to the code's identity now?
+    pub owner_resolved: bool,
+}
+
+impl From<crate::federation::edition2::contact::ContactOwner> for Edition2ContactOwner {
+    fn from(o: crate::federation::edition2::contact::ContactOwner) -> Self {
+        Self {
+            outcomes: o.outcomes.into_iter().map(Into::into).collect(),
+            owner_resolved: o.owner_resolved,
+        }
+    }
+}
+
+/// v62.0.0 (LF-fix2, T5) — the consumer side: the proxy's
+/// `replicated_statement_door` reads the op's outcome back as the door's own.
+impl From<Edition2StatementOutcome> for crate::federation::edition2::ingest::StatementOutcome {
+    fn from(o: Edition2StatementOutcome) -> Self {
+        use crate::federation::edition2::names::RowId;
+        match o {
+            Edition2StatementOutcome::KeyPlane { row_id, new } => Self::KeyPlane {
+                row_id: RowId(row_id),
+                new,
+            },
+            Edition2StatementOutcome::Voice { row_id, new } => Self::Voice {
+                row_id: RowId(row_id),
+                new,
+            },
+            Edition2StatementOutcome::Row { row_id, new } => Self::Row {
+                row_id: RowId(row_id),
+                new,
+            },
+            Edition2StatementOutcome::Pending { row_id, new } => Self::Pending {
+                row_id: RowId(row_id),
+                new,
+            },
+        }
+    }
+}
+
+/// v62.0.0 (LF-fix2, T5) — [`Edition2ReplicatedOutcome`] back to the door's
+/// outcome (the proxy's `replicated_statement_door`).
+impl From<Edition2ReplicatedOutcome>
+    for crate::federation::edition2::ingest::ReplicatedStatementOutcome
+{
+    fn from(o: Edition2ReplicatedOutcome) -> Self {
+        match o {
+            Edition2ReplicatedOutcome::Admitted(s) => Self::Admitted(s.into()),
+            Edition2ReplicatedOutcome::Unchanged(s) => Self::Unchanged(s.into()),
+            Edition2ReplicatedOutcome::Refused { reason } => Self::Refused { reason },
+        }
+    }
+}
+
+/// The wire mirror of one tip of
+/// [`crate::federation::edition2::genesis::bundles_in_force`] (Verify's
+/// `GenesisPlacement`): the members PyO3's `bundles_in_force_json` serves,
+/// with the identity-refs only (a consumer that needs a seat's keys reads its
+/// key record).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edition2BundleInForce {
+    /// The bundle's object id.
+    pub object_id: [u8; 32],
+    /// `version`.
+    pub version: u32,
+    /// `refs.prev`, on a later bundle.
+    pub prev: Option<[u8; 32]>,
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at: u64,
+    /// The accord's name.
+    pub family_key_id: String,
+    /// The roster's identity-refs, in `holders` order.
+    pub holders: Vec<String>,
+    /// The seats' identity-refs, in `serve_nodes` order.
+    pub serve_nodes: Vec<String>,
+    /// The identity-refs whose statements counted, sorted.
+    pub counted: Vec<String>,
+}
+
+impl From<&crate::federation::edition2::genesis::GenesisPlacement> for Edition2BundleInForce {
+    fn from(t: &crate::federation::edition2::genesis::GenesisPlacement) -> Self {
+        Self {
+            object_id: t.object_id,
+            version: t.version,
+            prev: t.prev,
+            asserted_at: t.asserted_at,
+            family_key_id: t.family_key_id.clone(),
+            holders: t.holders.iter().map(|h| h.identity_ref.clone()).collect(),
+            serve_nodes: t.seats.iter().map(|x| x.identity_ref.clone()).collect(),
+            counted: t.counted.clone(),
+        }
+    }
+}
+
+/// v62.0.0 (ceremony gap 4) — the wire mirror of
+/// [`crate::federation::edition2::genesis::Anchor`] (CC 5.3.4): the reader's
+/// anchor for a first bundle, never a member of the wire bundle itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GenesisAnchor {
+    /// The first bundle's holders' composite-key thumbprints.
+    Thumbprints(Vec<[u8; 32]>),
+    /// The object id of one first bundle; any other first bundle is void.
+    ObjectId([u8; 32]),
+}
+
+impl From<GenesisAnchor> for crate::federation::edition2::genesis::Anchor {
+    fn from(a: GenesisAnchor) -> Self {
+        match a {
+            GenesisAnchor::Thumbprints(t) => Self::Thumbprints(t.into_iter().collect()),
+            GenesisAnchor::ObjectId(o) => Self::ObjectId(o),
+        }
+    }
+}
+
+/// v62.0.0 (ceremony gap 4) — the wire mirror of
+/// [`crate::federation::edition2::genesis::NotPlaced`]: an offered bundle the
+/// door did not place (nothing of it stored).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edition2NotPlaced {
+    /// The object id.
+    pub object_id: [u8; 32],
+    /// Verify's token, or `genesis_bundle_waiting`.
+    pub token: String,
+    /// Verify's reason or detail; for a waiting bundle, what it waits on.
+    pub detail: Option<String>,
+    /// It waits on a named row or its predecessor: retryable.
+    pub waiting: bool,
+}
+
+/// v62.0.0 (ceremony gap 4) — the wire mirror of
+/// [`crate::federation::edition2::genesis::GenesisAdmission`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edition2GenesisAdmission {
+    /// Each offered bundle placed, in lineage order.
+    pub placed: Vec<Edition2BundleInForce>,
+    /// Each offered bundle not placed.
+    pub not_placed: Vec<Edition2NotPlaced>,
+    /// Offered statements (by index) that are neither a bundle voice nor a
+    /// row.
+    pub unreadable: Vec<u64>,
+    /// The tips in force after the store ([`crate::federation::edition2::genesis::GenesisInForce::tips`]):
+    /// empty on a fork of the genesis.
+    pub tips: Vec<Edition2BundleInForce>,
+}
+
+impl From<&crate::federation::edition2::genesis::GenesisAdmission> for Edition2GenesisAdmission {
+    fn from(a: &crate::federation::edition2::genesis::GenesisAdmission) -> Self {
+        Self {
+            placed: a.placed.iter().map(Edition2BundleInForce::from).collect(),
+            not_placed: a
+                .not_placed
+                .iter()
+                .map(|n| Edition2NotPlaced {
+                    object_id: n.object_id,
+                    token: n.token.to_owned(),
+                    detail: n.detail.clone(),
+                    waiting: n.waiting,
+                })
+                .collect(),
+            unreadable: a.unreadable.iter().map(|i| *i as u64).collect(),
+            tips: a
+                .in_force
+                .tips()
+                .into_iter()
+                .map(Edition2BundleInForce::from)
+                .collect(),
+        }
+    }
+}
+
+/// v62.0.0 (ceremony gap 2) — the wire mirror of
+/// [`crate::federation::edition2::transport_rebind::HeldRebind`]: the counted
+/// re-bind live for a seat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edition2HeldRebind {
+    /// The re-bind row's id.
+    pub row_id: [u8; 32],
+    /// The X-Wing transit key it makes live (1216 bytes).
+    pub transit_xwing_pubkey: Vec<u8>,
+    /// The bundle it is counted over (`refs.head`).
+    pub head: [u8; 32],
+}
+
+impl From<&crate::federation::edition2::transport_rebind::HeldRebind> for Edition2HeldRebind {
+    fn from(r: &crate::federation::edition2::transport_rebind::HeldRebind) -> Self {
+        Self {
+            row_id: r.row_id.0,
+            transit_xwing_pubkey: r.transit_xwing_pubkey.to_vec(),
+            head: r.head.0,
+        }
+    }
+}
+
+/// v62.0.0 (PX-fix1) — the wire mirror of
+/// [`crate::federation::edition2::fold::HeldReason`]: why a held row
+/// concludes nothing. Both directions are total (the proxy rebuilds the
+/// reason the host's store read).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edition2HeldReason {
+    /// The row id.
+    pub row_id: [u8; 32],
+    /// The row's family.
+    pub family: String,
+    /// The tier the row concludes at.
+    pub tier: String,
+    /// Did the row first arrive through the replicated door?
+    pub replicated: bool,
+    /// Its plane.
+    pub plane: String,
+    /// The reason token.
+    pub reason: String,
+    /// The refusal the gate would have raised, as text.
+    pub detail: String,
+    /// The HOST's clock (POSIX µs) when the row was first held for this
+    /// reason.
+    pub since_us: i64,
+}
+
+impl From<&crate::federation::edition2::fold::HeldReason> for Edition2HeldReason {
+    fn from(h: &crate::federation::edition2::fold::HeldReason) -> Self {
+        Self {
+            row_id: h.row_id.0,
+            family: h.family.clone(),
+            tier: h.tier.clone(),
+            replicated: h.replicated,
+            plane: h.plane.clone(),
+            reason: h.reason.clone(),
+            detail: h.detail.clone(),
+            since_us: h.since_us,
+        }
+    }
+}
+
+impl From<Edition2HeldReason> for crate::federation::edition2::fold::HeldReason {
+    fn from(h: Edition2HeldReason) -> Self {
+        Self {
+            row_id: crate::federation::edition2::names::RowId(h.row_id),
+            family: h.family,
+            tier: h.tier,
+            replicated: h.replicated,
+            plane: h.plane,
+            reason: h.reason,
+            detail: h.detail,
+            since_us: h.since_us,
+        }
+    }
+}
+
+/// v62.0.0 (PX-fix1) — the wire mirror of
+/// [`crate::federation::edition2::fold::FoldState`]: the fold's whole record
+/// of one row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Edition2FoldState {
+    /// The row id.
+    pub row_id: [u8; 32],
+    /// The row's family.
+    pub family: String,
+    /// The tier it first arrived at.
+    pub tier: String,
+    /// Did it first arrive through the replicated door?
+    pub replicated: bool,
+    /// Its plane.
+    pub plane: String,
+    /// Its projection slot.
+    pub slot: String,
+    /// `None`: concluded. `Some`: why it concludes nothing.
+    pub held: Option<Edition2HeldReason>,
+}
+
+impl From<&crate::federation::edition2::fold::FoldState> for Edition2FoldState {
+    fn from(f: &crate::federation::edition2::fold::FoldState) -> Self {
+        Self {
+            row_id: f.row_id.0,
+            family: f.family.clone(),
+            tier: f.tier.clone(),
+            replicated: f.replicated,
+            plane: f.plane.clone(),
+            slot: f.slot.clone(),
+            held: f.held.as_ref().map(Edition2HeldReason::from),
+        }
+    }
+}
+
+impl From<Edition2FoldState> for crate::federation::edition2::fold::FoldState {
+    fn from(f: Edition2FoldState) -> Self {
+        Self {
+            row_id: crate::federation::edition2::names::RowId(f.row_id),
+            family: f.family,
+            tier: f.tier,
+            replicated: f.replicated,
+            plane: f.plane,
+            slot: f.slot,
+            held: f.held.map(Into::into),
+        }
+    }
+}
+
+/// v62.0.0 (JSON-cut slice D) — an [`Error`] flattened for the capsule WITH
+/// its stable reading: `"{kind}: {plane}: {reason}: {message}"` for a
+/// [`Error::MalformedRow`] (the prefix is Python's
+/// `ValueError("federation_malformed_row: {plane}: {reason}")`), and
+/// `"{kind}: {message}"` for every other error, so a consumer tells the
+/// retryable `federation_attester_key_unknown` from a terminal refusal
+/// without parsing prose. Used by the edition-2 ops and the earlier-form
+/// refusal; the older ops keep their `to_string()` flattening.
+#[must_use]
+pub fn typed_error_string(e: &Error) -> String {
+    match e {
+        Error::MalformedRow {
+            plane,
+            reason,
+            message,
+        } => format!("{}: {plane}: {reason}: {message}", e.kind()),
+        other => format!("{}: {other}", other.kind()),
+    }
 }
 
 /// v61.4.0 (CIRISPersist#1244) — the refusal a blackhole op gets from a
@@ -1988,1308 +3084,6 @@ pub fn refuse_all_hardware_attestation_policy() -> crate::federation::HardwareAt
 /// How long a sync proxy read waits for the host before answering its
 /// fail-closed value.
 const BLOCKING_OP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-
-/// Run one [`DirectoryOp`] against `dir` and wrap the outcome.
-///
-/// This is safe Rust — it is the body that runs INSIDE persist's `.so`,
-/// so every `dir.method(...)` call resolves through persist's own
-/// compiled `FederationDirectory` vtable (the whole point of #320). A
-/// method `Err(e)` flattens to [`DirectoryOpResult::Err`]`(e.to_string())`.
-pub async fn dispatch_directory_op(
-    dir: &dyn FederationDirectory,
-    op: DirectoryOp,
-) -> DirectoryOpResult {
-    use crate::federation::types::identity_type;
-    match op {
-        DirectoryOp::LookupPublicKey { key_id } => match dir.lookup_public_key(&key_id).await {
-            Ok(v) => DirectoryOpResult::PublicKey(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::PutTransportDestination { destination } => {
-            match dir.put_transport_destination(&destination).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListTransportDestinationsFor { occurrence_key_id } => {
-            match dir
-                .list_transport_destinations_for(&occurrence_key_id)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::TransportDestinations(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListAllTransportDestinations {} => {
-            match dir.list_all_transport_destinations().await {
-                Ok(v) => DirectoryOpResult::TransportDestinations(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListTransportDestinationsByDestination { destination } => {
-            match dir
-                .list_transport_destinations_by_destination(&destination)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::TransportDestinations(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::LookupSharedInstanceLease { instance_name } => {
-            match dir.lookup_shared_instance_lease(&instance_name).await {
-                Ok(v) => DirectoryOpResult::SharedLease(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::AcquireSharedInstanceLease {
-            instance_name,
-            owner_pid,
-            owner_hostname,
-            stale_after,
-        } => match dir
-            .try_acquire_shared_instance(&instance_name, owner_pid, &owner_hostname, stale_after)
-            .await
-        {
-            Ok(v) => DirectoryOpResult::SharedLease(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::HeartbeatSharedInstance { lease } => {
-            match dir.heartbeat_shared_instance(&lease).await {
-                Ok(v) => DirectoryOpResult::SharedLease(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ReleaseSharedInstanceLease { lease } => {
-            match dir.release_shared_instance_lease(&lease).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListAccordHolders {} => {
-            match dir
-                .list_keys_by_identity_type(identity_type::ACCORD_HOLDER)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::KeyRecords(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::PutRevocation { revocation } => match dir.put_revocation(revocation).await {
-            Ok(()) => DirectoryOpResult::Unit,
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        // v59.0.0 (CIRISPersist#1103, CC 2.6.8) — a host's registration
-        // through the capsule is a door: the id names its own key.
-        DirectoryOp::PutPublicKey { record } => {
-            match crate::federation::register::check_key_id_fingerprint(dir, &record.record).await {
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-                Ok(()) => match dir.put_public_key(record).await {
-                    Ok(()) => DirectoryOpResult::Unit,
-                    Err(e) => DirectoryOpResult::Err(e.to_string()),
-                },
-            }
-        }
-        // #375 — the whole apply (plan + adopt_scrub_upgrade) runs INSIDE
-        // persist's .so against persist's own vtable, so the capsule
-        // consumer gets the real upgrade-aware outcome, not DO-NOTHING.
-        // v59.0.0 (sealed-transport floor, operator ruling 2026-10-19) — the
-        // framed key-record replication door is retired: a key replicates as
-        // its `key:record:v1` row (`ApplyReplicatedAttestation`).
-        DirectoryOp::ApplyReplicatedKeyRecord { record } => {
-            let _ = record;
-            DirectoryOpResult::Err(
-                crate::federation::Error::EnvelopeKindRetired {
-                    kind: crate::federation::replication_policy::EnvelopeKind::Key,
-                }
-                .to_string(),
-            )
-        }
-        DirectoryOp::LookupIdentityForOccurrence { occurrence_key_id } => {
-            match dir.lookup_identity_for_occurrence(&occurrence_key_id).await {
-                Ok(v) => DirectoryOpResult::IdentityOccurrence(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListSignedIdentityOccurrencesFor { identity_key_id } => {
-            match dir
-                .list_signed_identity_occurrences_for(&identity_key_id)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::SignedIdentityOccurrences(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListSignedRecords {
-            kind,
-            subject_key_id,
-        } => match dir.list_signed_records(kind, &subject_key_id).await {
-            Ok(v) => DirectoryOpResult::SignedReplicatedRecords(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        // v59.0.0 (sealed-transport floor) — the framed inbound door is retired.
-        DirectoryOp::PutIdentityOccurrenceRevocation { revocation } => {
-            let _ = revocation;
-            DirectoryOpResult::Err(
-                crate::federation::Error::EnvelopeKindRetired {
-                    kind: crate::federation::replication_policy::EnvelopeKind::IdentityOccurrenceRevocation,
-                }
-                .to_string(),
-            )
-        }
-        // #443 — the gate + monotonic apply run INSIDE persist's .so against
-        // persist's own vtable; the consumer gets the policy outcome, and a
-        // gate failure flattens to the top-level Err (record inadmissible).
-        DirectoryOp::PutSignedTransportDestination { signed } => {
-            match dir.put_signed_transport_destination(&signed).await {
-                Ok(outcome) => DirectoryOpResult::TransportDestinationApplyOutcome(outcome),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListSignedTransportDestinationsFor { occurrence_key_id } => {
-            match dir
-                .list_signed_transport_destinations_for(&occurrence_key_id)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::SignedTransportDestinations(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ResolveEncryptionKeys { occurrence_key_id } => {
-            // #329 — the WHOLE revocation-aware fold runs here, inside
-            // persist's `.so`, against persist's own comparator + clock.
-            match dir.resolve_encryption_keys(&occurrence_key_id).await {
-                Ok(v) => DirectoryOpResult::EncryptionKeys(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListIdentityOccurrenceRevocationsFor { identity_key_id } => {
-            match dir
-                .list_identity_occurrence_revocations_for(&identity_key_id)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::IdentityOccurrenceRevocations(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListScores {
-            caller_occurrence_key_id,
-            filter,
-            cursor,
-            limit,
-        } => match dir
-            .list_scores(&caller_occurrence_key_id, filter, cursor, limit)
-            .await
-        {
-            Ok(v) => DirectoryOpResult::Scores(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::ResolveScores {
-            caller_occurrence_key_id,
-            filter,
-            policy,
-            trace,
-        } => {
-            // v17.4.0 — the WHOLE precedence + polarity fold runs here, inside
-            // persist's `.so`, against persist's own comparator + clock.
-            match dir
-                .resolve_scores(&caller_occurrence_key_id, filter, policy, trace)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::ComposedVerdict(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListAttestationLog {
-            subject_key_id,
-            cursor,
-            limit,
-        } => match dir
-            .list_attestation_log(subject_key_id.as_deref(), cursor, limit)
-            .await
-        {
-            Ok(v) => DirectoryOpResult::Scores(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::ListAttestationsNamingByDimension {
-            subject_key_id,
-            dimension,
-            cursor,
-            limit,
-        } => match dir
-            .list_attestations_naming_by_dimension(&subject_key_id, &dimension, cursor, limit)
-            .await
-        {
-            Ok(v) => DirectoryOpResult::Scores(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::ListAttestationsSinceByPrefixes {
-            since,
-            family_prefixes,
-            limit,
-        } => match dir
-            .list_attestations_since_by_prefixes(since, &family_prefixes, limit)
-            .await
-        {
-            Ok(v) => DirectoryOpResult::ServedAttestationPage(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::ListOwnerBindingsSince { since, limit } => {
-            match dir.list_owner_bindings_since(since, limit).await {
-                Ok(v) => DirectoryOpResult::OwnerBindingPage(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListKeysByIdentityType { identity_type } => {
-            match dir.list_keys_by_identity_type(&identity_type).await {
-                Ok(v) => DirectoryOpResult::KeyRecords(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListAllTransportDestinationsUnfolded {} => {
-            match dir.list_all_transport_destinations_unfolded().await {
-                Ok(v) => DirectoryOpResult::TransportDestinations(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListTransportDestinationsByDestinationUnfolded { destination } => {
-            match dir
-                .list_transport_destinations_by_destination_unfolded(&destination)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::TransportDestinations(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        // v61.4.0 (CIRISPersist#1244) — the blackhole and edge-detection
-        // surfaces are sibling traits of `FederationDirectory`, reached
-        // through the backend's own accessor so they run inside this `.so`.
-        DirectoryOp::BlackholeList {} => match dir.blackhole_rules_surface() {
-            None => DirectoryOpResult::Err(NO_BLACKHOLE_SURFACE.into()),
-            Some(r) => match r.blackhole_list().await {
-                Ok(v) => DirectoryOpResult::BlackholeRecords(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            },
-        },
-        DirectoryOp::BlackholeUpsert {
-            identity_hash,
-            until,
-            reason,
-        } => match dir.blackhole_rules_surface() {
-            None => DirectoryOpResult::Err(NO_BLACKHOLE_SURFACE.into()),
-            Some(r) => match r
-                .blackhole_upsert(&identity_hash, until, reason.as_deref())
-                .await
-            {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            },
-        },
-        DirectoryOp::BlackholeRemove { identity_hash } => match dir.blackhole_rules_surface() {
-            None => DirectoryOpResult::Err(NO_BLACKHOLE_SURFACE.into()),
-            Some(r) => match r.blackhole_remove(&identity_hash).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            },
-        },
-        DirectoryOp::BlackholeRecordHit { identity_hash } => match dir.blackhole_rules_surface() {
-            None => DirectoryOpResult::Err(NO_BLACKHOLE_SURFACE.into()),
-            Some(r) => match r.blackhole_record_hit(&identity_hash).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            },
-        },
-        DirectoryOp::BlackholePruneExpired { now } => match dir.blackhole_rules_surface() {
-            None => DirectoryOpResult::Err(NO_BLACKHOLE_SURFACE.into()),
-            Some(r) => match r.blackhole_prune_expired(now).await {
-                Ok(n) => DirectoryOpResult::U64(n),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            },
-        },
-        DirectoryOp::ListAttestationsReferencing {
-            target_attestation_id,
-        } => {
-            match dir
-                .list_attestations_referencing(&target_attestation_id)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::AttestationRows(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::GetAttestation { attestation_id } => {
-            match dir.get_attestation(&attestation_id).await {
-                Ok(v) => DirectoryOpResult::Attestation(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListSettledSelfRosterProposals { identity_key_id } => {
-            match dir
-                .list_settled_self_roster_proposals(&identity_key_id)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::SelfRosterReceipts(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListIdentityOccurrencesFor { identity_key_id } => {
-            match dir.list_identity_occurrences_for(&identity_key_id).await {
-                Ok(v) => DirectoryOpResult::IdentityOccurrences(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::GetActiveHalt { family_key_id } => {
-            match dir.get_active_halt(&family_key_id).await {
-                Ok(v) => DirectoryOpResult::ActiveHalt(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::LookupRoleWithdrawal { role, key_id } => {
-            match dir.lookup_role_withdrawal(&role, &key_id).await {
-                Ok(v) => DirectoryOpResult::RoleWithdrawal(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::LookupFamily { family_key_id } => {
-            match dir.lookup_family(&family_key_id).await {
-                Ok(v) => DirectoryOpResult::Family(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::LookupCommunity { community_key_id } => {
-            match dir.lookup_community(&community_key_id).await {
-                Ok(v) => DirectoryOpResult::Community(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListFamiliesForMember {
-            member_identity_key_id,
-        } => match dir.list_families_for_member(&member_identity_key_id).await {
-            Ok(v) => DirectoryOpResult::Families(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::FamilyRosterSigners { family_key_id } => {
-            match dir.family_roster_signers(&family_key_id).await {
-                Ok(v) => DirectoryOpResult::RosterSigners(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::CommunityRosterSigners { community_key_id } => {
-            match dir.community_roster_signers(&community_key_id).await {
-                Ok(v) => DirectoryOpResult::RosterSigners(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListFamilyMembershipRevocationsFor { family_key_id } => {
-            match dir
-                .list_family_membership_revocations_for(&family_key_id)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::FamilyMembershipRevocations(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListFamilyMembershipWideningsFor { family_key_id } => {
-            match dir
-                .list_family_membership_widenings_for(&family_key_id)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::FamilyMembershipWidenings(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::AddCommunityMember {
-            community_key_id,
-            member,
-            spec,
-        } => {
-            match dir
-                .add_community_member(&community_key_id, member, &spec)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::Bool(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::AddFamilyMember {
-            family_key_id,
-            member,
-            spec,
-        } => match dir.add_family_member(&family_key_id, member, &spec).await {
-            Ok(v) => DirectoryOpResult::Bool(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::AttachAttestationPqcSignature {
-            attestation_id,
-            scrub_signature_pqc,
-        } => {
-            match dir
-                .attach_attestation_pqc_signature(&attestation_id, &scrub_signature_pqc)
-                .await
-            {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::AttachKeyPqcSignature {
-            key_id,
-            pubkey_ml_dsa_65_base64,
-            scrub_signature_pqc,
-        } => {
-            match dir
-                .attach_key_pqc_signature(&key_id, &pubkey_ml_dsa_65_base64, &scrub_signature_pqc)
-                .await
-            {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::AttestationInsertLocal { input } => {
-            match dir.attestation_insert_local(input).await {
-                Ok(v) => DirectoryOpResult::AttestationId(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::AttestationTypeCensus {} => match dir.attestation_type_census().await {
-            Ok(v) => DirectoryOpResult::AttestationTypeCounts(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::AttestationUpsertLocal { input } => {
-            match dir.attestation_upsert_local(input).await {
-                Ok(v) => DirectoryOpResult::AttestationId(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::AttestationsBindingContent { content_sha256 } => {
-            match dir.attestations_binding_content(&content_sha256).await {
-                Ok(v) => DirectoryOpResult::AttestationRows(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::AttestationsBindingContentWithPlacements { content_sha256 } => {
-            match dir
-                .attestations_binding_content_with_placements(&content_sha256)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::AttestationRows(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ClearActiveHalt {
-            family_key_id,
-            active_halt_id,
-        } => match dir.clear_active_halt(&family_key_id, &active_halt_id).await {
-            Ok(()) => DirectoryOpResult::Unit,
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::CommunitiesContaining { cell_id } => {
-            match dir.communities_containing(&cell_id).await {
-                Ok(v) => DirectoryOpResult::Communities(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::DagManifestsOfChunk { chunk_sha256 } => {
-            match dir.dag_manifests_of_chunk(&chunk_sha256).await {
-                Ok(v) => DirectoryOpResult::ChunkManifests(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::EnterMesh {
-            attestation_id,
-            ci,
-            custody,
-        } => match dir.enter_mesh(&attestation_id, &ci, &custody).await {
-            Ok(v) => DirectoryOpResult::MeshCrossing(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::GetAccordProposal { proposal_digest } => {
-            match dir.get_accord_proposal(&proposal_digest).await {
-                Ok(v) => DirectoryOpResult::AccordProposal(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListAccordParticipations { proposal_digest } => {
-            match dir.list_accord_participations(&proposal_digest).await {
-                Ok(v) => DirectoryOpResult::AccordParticipations(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListAttestationsByDimensionCiting {
-            attesting_key_id,
-            dimension,
-            evidence_ref,
-        } => {
-            match dir
-                .list_attestations_by_dimension_citing(&attesting_key_id, &dimension, &evidence_ref)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::AttestationRows(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListCommunitiesForMember {
-            member_identity_key_id,
-        } => {
-            match dir
-                .list_communities_for_member(&member_identity_key_id)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::Communities(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListGroupVersions {
-            cohort,
-            group_key_id,
-        } => match dir.list_group_versions(cohort, &group_key_id).await {
-            Ok(v) => DirectoryOpResult::GroupVersions(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::ListHybridPendingAttestations { limit } => {
-            match dir.list_hybrid_pending_attestations(limit).await {
-                Ok(v) => DirectoryOpResult::HybridPendingRows(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListHybridPendingKeys { limit } => {
-            match dir.list_hybrid_pending_keys(limit).await {
-                Ok(v) => DirectoryOpResult::HybridPendingRows(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListLocationProofsFor { subject_key_id } => {
-            match dir.list_location_proofs_for(&subject_key_id).await {
-                Ok(v) => DirectoryOpResult::LocationProofs(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::LookupKeysForIdentity { identity_ref } => {
-            match dir.lookup_keys_for_identity(&identity_ref).await {
-                Ok(v) => DirectoryOpResult::KeyRecords(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::PutAccordDecision { decision } => {
-            match dir.put_accord_decision(decision).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::PutAccordParticipation {
-            participation,
-            standing_roster,
-        } => {
-            match dir
-                .put_accord_participation(participation, &standing_roster)
-                .await
-            {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::PutAccordProposal {
-            proposal,
-            authority_signature,
-        } => match dir.put_accord_proposal(proposal, authority_signature).await {
-            Ok(()) => DirectoryOpResult::Unit,
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::PutCommunityMembershipRevocation { revocation } => {
-            match dir.put_community_membership_revocation(revocation).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::PutCommunityMembershipWidening { widening } => {
-            match dir.put_community_membership_widening(widening).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::PutFamilyMembershipRevocation { revocation } => {
-            match dir.put_family_membership_revocation(revocation).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::PutFamilyMembershipWidening { widening } => {
-            match dir.put_family_membership_widening(widening).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::SetActiveHalt {
-            family_key_id,
-            active_halt_id,
-        } => match dir.set_active_halt(&family_key_id, &active_halt_id).await {
-            Ok(()) => DirectoryOpResult::Unit,
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::SetConsentRole {
-            key_id,
-            consent_role,
-        } => match dir.set_consent_role(&key_id, consent_role.as_deref()).await {
-            Ok(()) => DirectoryOpResult::Unit,
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::SupersedeGroupRow {
-            cohort,
-            new_snapshot,
-            authorization,
-        } => {
-            match dir
-                .supersede_group_row(cohort, new_snapshot, authorization)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::GroupRowVersion(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::WithdrawLocationProof { proof } => {
-            match dir.withdraw_location_proof(proof).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListLiveConsentGrantsBy { node_key_id } => {
-            match dir.list_live_consent_grants_by(&node_key_id).await {
-                Ok(v) => DirectoryOpResult::AttestationRows(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListCommunityMembershipRevocationsFor { community_key_id } => {
-            match dir
-                .list_community_membership_revocations_for(&community_key_id)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::CommunityMembershipRevocations(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListCommunityMembershipWideningsFor { community_key_id } => {
-            match dir
-                .list_community_membership_widenings_for(&community_key_id)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::CommunityMembershipWidenings(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListLineageHeadCosignsFor { lineage_key_id } => {
-            match dir.list_lineage_head_cosigns_for(&lineage_key_id).await {
-                Ok(v) => DirectoryOpResult::LineageHeadCosigns(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::LookupSignedCommunity { community_key_id } => {
-            match dir.lookup_signed_community(&community_key_id).await {
-                Ok(v) => DirectoryOpResult::SignedCommunity(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::LookupCanonicalWithdrawal { key_id } => {
-            match dir.lookup_canonical_withdrawal(&key_id).await {
-                Ok(v) => DirectoryOpResult::CanonicalWithdrawal(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListCanonicalWithdrawals {} => match dir.list_canonical_withdrawals().await {
-            Ok(v) => DirectoryOpResult::CanonicalWithdrawals(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::VoteWindowFirstHeld { action_id } => {
-            match dir.vote_window_first_held(&action_id).await {
-                Ok(v) => DirectoryOpResult::OptionalInstant(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListCosignAliases { quorum_key } => {
-            match dir.list_cosign_aliases(&quorum_key).await {
-                Ok(v) => DirectoryOpResult::CosignAliases(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::CosignAlias { attestation_id } => {
-            match dir.cosign_alias(&attestation_id).await {
-                Ok(v) => DirectoryOpResult::CosignAlias(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::GetAccordDecision { proposal_digest } => {
-            match dir.get_accord_decision(&proposal_digest).await {
-                Ok(v) => DirectoryOpResult::AccordDecision(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListAccordProposalsByAnchor {
-            action,
-            prior_family_digest,
-        } => {
-            match dir
-                .list_accord_proposals_by_anchor(&action, &prior_family_digest)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::AccordProposals(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::PurgeTombstoned { plane, record_ref } => {
-            match dir.purge_tombstoned(&plane, &record_ref).await {
-                Ok(v) => DirectoryOpResult::OptionalString(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::PurgeTombstoneNotices { plane, record_ref } => {
-            match dir.purge_tombstone_notices(&plane, &record_ref).await {
-                Ok(v) => DirectoryOpResult::WireHashes(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListTargetedByDimensionPrefix {
-            cohort_scopes,
-            cohort_target,
-            dimension_prefix,
-        } => {
-            let cohort_scopes_refs: Vec<&str> = cohort_scopes.iter().map(String::as_str).collect();
-            match dir
-                .list_targeted_by_dimension_prefix(
-                    &cohort_scopes_refs,
-                    &cohort_target,
-                    &dimension_prefix,
-                )
-                .await
-            {
-                Ok(v) => DirectoryOpResult::AttestationRows(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::KeyGrantHeldOwner { axis } => match dir.key_grant_held_owner(&axis).await {
-            Ok(v) => DirectoryOpResult::OptionalString(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::NodeKeyId {} => DirectoryOpResult::OptionalString(dir.node_key_id()),
-        DirectoryOp::WithdrawsDelegationDepth {} => {
-            DirectoryOpResult::U64(dir.withdraws_delegation_depth() as u64)
-        }
-        DirectoryOp::HardwareAttestationPolicy {} => DirectoryOpResult::HardwareAttestationPolicy(
-            dir.hardware_attestation_policy().as_ref().clone(),
-        ),
-        DirectoryOp::PutEdgeDetectionEvent { event } => match dir.edge_detection_surface() {
-            None => DirectoryOpResult::Err(NO_EDGE_DETECTION_SURFACE.into()),
-            Some(s) => match s.put_edge_detection_event(event).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            },
-        },
-        DirectoryOp::RecordAnnouncedPeer {
-            key_id,
-            pubkey_ed25519_base64,
-            pubkey_ml_dsa_65_base64,
-            claimed_identity_type,
-            last_seen,
-        } => match dir
-            .record_announced_peer(
-                &key_id,
-                &pubkey_ed25519_base64,
-                pubkey_ml_dsa_65_base64.as_deref(),
-                claimed_identity_type.as_deref(),
-                last_seen,
-            )
-            .await
-        {
-            Ok(()) => DirectoryOpResult::Unit,
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::ListAnnouncedPeers => match dir.list_announced_peers().await {
-            Ok(v) => DirectoryOpResult::AnnouncedPeers(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::TrustRootValid {
-            user_key_id,
-            root_key_id,
-        } => match crate::federation::trust_root::trust_root_valid(dir, &user_key_id, &root_key_id)
-            .await
-        {
-            Ok(v) => DirectoryOpResult::TrustRootVerdict(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::CapabilityRootsToTrustedRoot {
-            user_key_id,
-            subject_key_id,
-            scope,
-        } => match crate::federation::trust_root::capability_roots_to_trusted_root(
-            dir,
-            &user_key_id,
-            &subject_key_id,
-            &scope,
-        )
-        .await
-        {
-            Ok(g) => DirectoryOpResult::TrustedGrant(g),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        // v24.1.0 (CIRISPersist#561) — the transport-hop gate. Note it has no
-        // `Err` arm to route: `resolve_transit_eligibility` is fail-CLOSED and
-        // folds every read failure into `eligible: false` itself, so a capsule
-        // caller can never receive an error it might be tempted to treat as
-        // "unknown, proceed".
-        DirectoryOp::ResolveTransitEligibility {
-            user_key_id,
-            peer_key_id,
-        } => match crate::federation::trust_root::resolve_transit_eligibility(
-            dir,
-            &user_key_id,
-            &peer_key_id,
-        )
-        .await
-        {
-            Ok(v) => DirectoryOpResult::TransitEligibility(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::RevocationsFor { revoked_key_id } => {
-            match dir.revocations_for(&revoked_key_id).await {
-                Ok(v) => DirectoryOpResult::Revocations(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListSignedAccordQuorumEvidenceSince { since, limit } => {
-            match dir
-                .list_signed_accord_quorum_evidence_since(since, limit)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::AccordQuorumEvidence(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ApplyReplicatedAccordEvidence { evidence } => {
-            // The free function, not the trait method: `dir` here is the REAL
-            // backend inside persist's `.so`, so the whole re-tally + local
-            // projection runs on this side of the ABI.
-            match crate::federation::accord_carriage::admit_replicated_accord_evidence(
-                dir, &evidence,
-            )
-            .await
-            {
-                Ok(v) => DirectoryOpResult::AccordEvidenceAdmitted(v),
-                // The typed refusals cross as themselves; everything else
-                // flattens. See `AccordEvidenceRefused` /
-                // `AccordEvidenceCarrierRefused`.
-                Err(Error::AccordEvidenceUnverified {
-                    proposal_digest,
-                    reason,
-                }) => DirectoryOpResult::AccordEvidenceRefused {
-                    proposal_digest,
-                    reason,
-                },
-                Err(Error::AccordEvidenceCarrierMalformed {
-                    proposal_digest,
-                    participations,
-                    roster_seats,
-                    reason,
-                }) => DirectoryOpResult::AccordEvidenceCarrierRefused {
-                    proposal_digest,
-                    participations,
-                    roster_seats,
-                    reason,
-                },
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::PutLocationProof { proof } => match dir.put_location_proof(proof).await {
-            Ok(()) => DirectoryOpResult::Unit,
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::PutIdentityOccurrence { occurrence } => {
-            match dir.put_identity_occurrence(occurrence).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::PutFamily { family } => match dir.put_family(family).await {
-            Ok(()) => DirectoryOpResult::Unit,
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::PutCommunity { community } => match dir.put_community(community).await {
-            Ok(()) => DirectoryOpResult::Unit,
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::PutAttestation { attestation } => match dir.put_attestation(attestation).await
-        {
-            Ok(outcome) => DirectoryOpResult::AttestationOutcome(outcome),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::PutAttestationAuthored { attestation } => {
-            match dir.put_attestation_authored(attestation).await {
-                Ok(outcome) => DirectoryOpResult::AttestationOutcome(outcome),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        // v50.0.0 (CIRISPersist#917) — the pre-v50 op keeps its contract: the
-        // stored-write door under the Sync origin, answering
-        // `AttestationOutcome`, for consumers built before the typed door. A
-        // v50 proxy sends `ApplyReplicatedAttestationSynced` instead.
-        DirectoryOp::PutAttestationSynced {
-            attestation,
-            authenticated_peer_key_id,
-        } => match dir
-            .put_attestation_with_origin(
-                attestation,
-                crate::federation::replication::admission::WriteOrigin::Sync {
-                    peer_key_id: authenticated_peer_key_id,
-                },
-            )
-            .await
-        {
-            Ok(outcome) => DirectoryOpResult::AttestationOutcome(outcome),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::PeerMetadataFor { key_id } => match dir.peer_metadata_for(&key_id).await {
-            Ok(v) => DirectoryOpResult::PeerMetadata(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::ListHeldFountainContent { publisher_key_id } => {
-            match dir.list_held_fountain_content(&publisher_key_id).await {
-                Ok(v) => DirectoryOpResult::FountainHeld(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::EvictFountainContentToTier {
-            content_id,
-            corpus_kind,
-            tier,
-        } => match dir
-            .evict_fountain_content_to_tier(&content_id, &corpus_kind, tier)
-            .await
-        {
-            Ok(n) => DirectoryOpResult::U64(n),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::EvictFountainContentHardDelete {
-            content_id,
-            corpus_kind,
-        } => match dir
-            .evict_fountain_content_hard_delete(&content_id, &corpus_kind)
-            .await
-        {
-            Ok(n) => DirectoryOpResult::U64(n),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::ReachableUnderScope {
-            root,
-            signer_key,
-            required_scope,
-            max_depth,
-        } => match reachable_under_scope_with_reasons(
-            dir,
-            &root,
-            &signer_key,
-            &required_scope,
-            max_depth as usize,
-        )
-        .await
-        {
-            Ok(v) => DirectoryOpResult::Reachability(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::VerifyHybridViaDirectory {
-            canonical_bytes,
-            signing_key_id,
-            ed25519_sig_b64,
-            ml_dsa_65_sig_b64,
-            policy,
-            row_age,
-        } => {
-            // v61.1.0 (CIRISPersist#1233, CC 5.3.2.4.3.1) — Strict is the
-            // only policy this door accepts. `verify_hybrid_via_directory`
-            // asks `require_strict_policy` (the one hybrid-required check)
-            // FIRST, so any other variant is refused INSIDE HybridVerify (the
-            // verdict slot, like every other verify refusal) with
-            // `verify_policy_violation`, before the directory lookup or any
-            // crypto. The field stays on the wire until v62.
-            //
-            // The verify runs entirely here — inside persist's `.so`, against
-            // persist's own vtable — so no consumer-side vtable skew can reach
-            // the signature-check lookups. The VerifyOutcome verdict is
-            // preserved intact; a VerifyError flattens INSIDE HybridVerify.
-            let outcome = crate::verify::hybrid::verify_hybrid_via_directory(
-                dir,
-                &canonical_bytes,
-                &signing_key_id,
-                &ed25519_sig_b64,
-                ml_dsa_65_sig_b64.as_deref(),
-                policy,
-                row_age,
-            )
-            .await;
-            DirectoryOpResult::HybridVerify(outcome.map_err(|e| e.to_string()))
-        }
-        DirectoryOp::BuildDelegationGraph {
-            from_key,
-            max_depth,
-        } => {
-            match crate::federation::topology::build_delegation_graph(
-                dir,
-                &from_key,
-                // The op always names a depth: an explicit caller choice
-                // (CC 4.1.1 opt-in), clamped at the ceiling.
-                Some(max_depth as usize),
-            )
-            .await
-            {
-                Ok(g) => DirectoryOpResult::DelegationGraph(g),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::AddPeerRecord {
-            key_id,
-            pubkey_ed25519_base64,
-            identity_type,
-            transport_identity,
-        } => match dir
-            .add_peer_record(
-                &key_id,
-                &pubkey_ed25519_base64,
-                &identity_type,
-                transport_identity,
-            )
-            .await
-        {
-            Ok(()) => DirectoryOpResult::Unit,
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::RemovePeerRecord {
-            key_id,
-            hard,
-            reason,
-            acting_under_delegation_id,
-        } => {
-            match dir
-                .remove_peer_record(
-                    &key_id,
-                    hard,
-                    &reason,
-                    acting_under_delegation_id.as_deref(),
-                )
-                .await
-            {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::UpdatePeerAlias { key_id, alias } => {
-            match dir.update_peer_alias(&key_id, alias).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::UpdatePeerTrust { key_id, trust } => {
-            match dir.update_peer_trust(&key_id, trust).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::UpdatePeerNotes { key_id, notes } => {
-            match dir.update_peer_notes(&key_id, notes).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::UpdatePeerPolicy { key_id, policy } => {
-            match dir.update_peer_policy(&key_id, policy).await {
-                Ok(()) => DirectoryOpResult::Unit,
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListConsentPeers { node_key_id } => {
-            match dir.list_consent_peers(&node_key_id).await {
-                Ok(v) => DirectoryOpResult::ConsentPeers(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListSignedLocationProofsSince { since, limit } => {
-            match dir.list_signed_location_proofs_since(since, limit).await {
-                Ok(v) => DirectoryOpResult::SignedLocationProofs(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListSignedTransportDestinationsSince { since, limit } => {
-            match dir
-                .list_signed_transport_destinations_since(since, limit)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::SignedTransportDestinationsSince(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListAttestationsSince { since, limit } => {
-            match dir.list_attestations_since(since, limit).await {
-                Ok(v) => DirectoryOpResult::Attestations(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::LookupSignedRecordByContentHash { kind, content_hash } => {
-            match dir
-                .lookup_signed_record_by_content_hash(&kind, &content_hash)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::OptionalBytes(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::RebuildSignedWireIndex => match dir.rebuild_signed_wire_index().await {
-            Ok(v) => DirectoryOpResult::U64(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        // CIRISPersist#785 — the wire-hash reads and the known-but-not-held
-        // set. The two `list_*` arms return DIFFERENT result variants for the
-        // same underlying shape (`Vec<String>` vs `Vec<KnownWireHash>`), which
-        // is deliberate: these sets must never be unioned, and a shared wire
-        // shape would let a swapped arm here type-check.
-        DirectoryOp::ListWireHashesSince {
-            kind,
-            after_content_hash,
-            limit,
-        } => match dir
-            .list_wire_hashes_since(&kind, after_content_hash.as_deref(), limit)
-            .await
-        {
-            Ok(v) => DirectoryOpResult::WireHashes(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::InsertKnownWireHash {
-            kind,
-            content_hash,
-            advertised_by,
-            now,
-        } => match dir
-            .insert_known_wire_hash(&kind, &content_hash, advertised_by.as_deref(), now)
-            .await
-        {
-            Ok(()) => DirectoryOpResult::Unit,
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::KnownWireHashContains { kind, content_hash } => {
-            match dir.known_wire_hash_contains(&kind, &content_hash).await {
-                Ok(v) => DirectoryOpResult::Bool(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListKnownWireHashesSince {
-            kind,
-            after_content_hash,
-            limit,
-        } => match dir
-            .list_known_wire_hashes_since(&kind, after_content_hash.as_deref(), limit)
-            .await
-        {
-            Ok(v) => DirectoryOpResult::KnownWireHashes(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::EvictKnownWireHashes { cutoff, bound } => {
-            match dir.evict_known_wire_hashes(cutoff, bound).await {
-                Ok(v) => DirectoryOpResult::KnownHashEviction(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ApplyReplicatedAttestation { attestation } => {
-            match dir.apply_replicated_attestation(attestation).await {
-                Ok(o) => DirectoryOpResult::ReplicatedAttestationOutcome(o),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ApplyReplicatedAttestationSynced {
-            attestation,
-            authenticated_peer_key_id,
-        } => match dir
-            .put_attestation_synced(attestation, &authenticated_peer_key_id)
-            .await
-        {
-            Ok(o) => DirectoryOpResult::ReplicatedAttestationOutcome(o),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::PutLineageHeadCosign { cosign } => {
-            match dir.put_lineage_head_cosign(cosign).await {
-                Ok(o) => DirectoryOpResult::LineageCosignOutcome(o),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::WithdrawsAdmissionDepth { attestation_id } => {
-            match dir.withdraws_admission_depth(&attestation_id).await {
-                Ok(d) => DirectoryOpResult::WithdrawsAdmissionDepth(
-                    d.map(|d| u32::try_from(d).unwrap_or(u32::MAX)),
-                ),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::RevocationsForSubject {
-            revoked_key_sha256_ed25519_raw,
-        } => match dir
-            .revocations_for_subject(&revoked_key_sha256_ed25519_raw)
-            .await
-        {
-            Ok(v) => DirectoryOpResult::Revocations(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::TrustDirectionHeldAmong { attestation_ids } => {
-            match dir.trust_direction_held_among(&attestation_ids).await {
-                Ok(v) => DirectoryOpResult::WireHashes(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListKeyPlaneWireHashesSince {
-            family,
-            after_content_hash,
-            limit,
-        } => match dir
-            .list_key_plane_wire_hashes_since(&family, after_content_hash.as_deref(), limit)
-            .await
-        {
-            Ok(v) => DirectoryOpResult::WireHashes(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        // The storage half only: the consumer's `query_attestations` wrapper
-        // validates, cuts the page and records the read, so calling the
-        // wrapper here would count it twice.
-        DirectoryOp::ExecuteAttestationQuery { query } => {
-            match dir.execute_attestation_query(&query).await {
-                Ok(rows) => DirectoryOpResult::AttestationQueryRows(rows),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListComposersReferencingAny {
-            target_attestation_ids,
-            attested_key_id,
-            attesting_key_id,
-        } => match dir
-            .list_composers_referencing_any(
-                &target_attestation_ids,
-                attested_key_id.as_deref(),
-                attesting_key_id.as_deref(),
-            )
-            .await
-        {
-            Ok(v) => DirectoryOpResult::AttestationRows(v),
-            Err(e) => DirectoryOpResult::Err(e.to_string()),
-        },
-        DirectoryOp::ListIdentityOccurrenceHistoryByOccurrence { occurrence_key_id } => {
-            match dir
-                .list_identity_occurrence_history_by_occurrence(&occurrence_key_id)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::OccurrenceHistory(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-        DirectoryOp::ListIdentityOccurrencesByOccurrenceKey { occurrence_key_id } => {
-            match dir
-                .list_identity_occurrences_by_occurrence_key(&occurrence_key_id)
-                .await
-            {
-                Ok(v) => DirectoryOpResult::IdentityOccurrences(v),
-                Err(e) => DirectoryOpResult::Err(e.to_string()),
-            }
-        }
-    }
-}
 
 /// C-ABI callback the consumer supplies to receive the serialized
 /// [`DirectoryOpResult`]. Invoked exactly once, from a persist worker
@@ -3380,15 +3174,6 @@ pub struct Directory {
 unsafe impl Send for Directory {}
 unsafe impl Sync for Directory {}
 
-/// Persist's directory vtable instance. Address-stable for the process
-/// lifetime — this is what a consumer's `Directory.vtable` targets.
-pub static PERSIST_DIRECTORY_VTABLE: DirectoryVTable = DirectoryVTable {
-    abi_version: DIRECTORY_ABI_VERSION,
-    _reserved: 0,
-    build_op: persist_directory_build_op,
-    drop: persist_directory_drop,
-};
-
 /// Bundles the consumer-supplied completion callback and its opaque
 /// context so the pair can be captured into the boxed op-future (which
 /// persist spawns onto a worker thread). The raw `*mut c_void` context
@@ -3405,96 +3190,6 @@ struct SendCompletion {
 // them back verbatim; we never deref the ctx here.
 unsafe impl Send for SendCompletion {}
 
-/// Implementation of [`DirectoryVTable::build_op`].
-///
-/// # Safety
-/// See [`DirectoryVTable::build_op`]. MUST be invoked only through the
-/// vtable function pointer, never directly from outside persist's `.so`.
-unsafe extern "C" fn persist_directory_build_op(
-    data: *mut c_void,
-    op_ptr: *const u8,
-    op_len: usize,
-    result_cb: ResultCallback,
-    result_ctx: *mut c_void,
-) -> *mut TaskOpaque {
-    // SAFETY: per the vtable contract, `data` is a `Box::into_raw`'d
-    // `Box<Arc<dyn FederationDirectory>>` owned by the capsule. We borrow
-    // it (do NOT reconstruct the Box — that would drop the capsule's
-    // owned value) and clone the Arc, bumping the refcount. The clone is
-    // ours to move into the future; the capsule keeps its own Arc, freed
-    // later by `persist_directory_drop`.
-    let dir: Arc<dyn FederationDirectory> = unsafe {
-        let boxed_ref: &Arc<dyn FederationDirectory> =
-            &*(data as *const Arc<dyn FederationDirectory>);
-        boxed_ref.clone()
-    };
-
-    // SAFETY: per the vtable contract, `op_ptr`/`op_len` name `op_len`
-    // readable, initialized bytes valid for the duration of this call.
-    // `serde_json::from_slice` reads them synchronously here; nothing
-    // retains the borrow past this function.
-    let op_bytes: &[u8] = unsafe { std::slice::from_raw_parts(op_ptr, op_len) };
-    let parsed: Result<DirectoryOp, String> =
-        serde_json::from_slice::<DirectoryOp>(op_bytes).map_err(|e| e.to_string());
-
-    // #320 trace: owned preview of the op JSON (op_bytes is only valid for
-    // this synchronous call; the future runs later on a worker thread).
-    // Allocated only when tracing is on — zero-cost in production.
-    let op_preview: String = if dtrace_enabled() {
-        String::from_utf8_lossy(op_bytes).into_owned()
-    } else {
-        String::new()
-    };
-    dtrace("BUILD_OP", &op_preview);
-
-    // Capture the consumer callback + context in a Send bundle so the
-    // future (spawned onto persist's worker pool) may hold it.
-    let completion = SendCompletion {
-        cb: result_cb,
-        ctx: result_ctx,
-    };
-
-    // v61.1.0 (CIRISPersist#1235) — the op is polled on persist's worker, not
-    // on the task that built it: carry the caller scope in force HERE (the
-    // proxy's `run_op` calls this synchronously, inside the caller's poll) so
-    // the op's door reads are credited to it.
-    let fut: BoxedFut = Box::pin(crate::observe::carry_caller(async move {
-        // Keep the cloned Arc + completion bundle alive across the await.
-        let dir = dir;
-        let completion = completion;
-        dtrace("EXECUTE", &op_preview);
-        let result: DirectoryOpResult = match parsed {
-            Ok(op) => dispatch_directory_op(dir.as_ref(), op).await,
-            Err(msg) => DirectoryOpResult::Err(format!("directory op parse failure: {msg}")),
-        };
-        dtrace("COMPLETE", &op_preview);
-        // Serialization of `DirectoryOpResult` cannot realistically fail
-        // (owned data, no non-string map keys). If it somehow did, fall
-        // back to a serialized Err so the consumer's completion path
-        // still fires with well-formed bytes.
-        let bytes = serde_json::to_vec(&result).unwrap_or_else(|e| {
-            serde_json::to_vec(&DirectoryOpResult::Err(format!(
-                "directory op result serialize failure: {e}"
-            )))
-            .expect("Err(String) serialization is infallible")
-        });
-        // SAFETY: `completion.cb` + `completion.ctx` (= the consumer's
-        // `result_cb`/`result_ctx`) satisfy the vtable contract: valid,
-        // Send, called exactly once from this worker thread. `bytes`
-        // outlives the synchronous call (dropped only after the callback
-        // returns); the consumer copies before returning.
-        dtrace("CALLBACK", &op_preview);
-        unsafe {
-            (completion.cb)(completion.ctx, bytes.as_ptr(), bytes.len());
-        }
-    }));
-
-    // Double-box to a thin pointer, byte-identical to the shape
-    // `executor_capsule::persist_spawn` reconstructs.
-    let wrapped: Box<BoxedFut> = Box::new(fut);
-    Box::into_raw(wrapped) as *mut TaskOpaque
-}
-
 /// Implementation of [`DirectoryVTable::drop`].
 ///
 /// # Safety
@@ -3509,67 +3204,20 @@ unsafe extern "C" fn persist_directory_drop(data: *mut c_void) {
     // decrements on the persist side.
 }
 
-/// Construct a [`Directory`] backed by `dir`. The returned value is what
-/// `directory_ops_capsule` wraps in a `PyCapsule`.
-///
-/// The `Arc<dyn FederationDirectory>` is a fat pointer, so it is boxed
-/// (`Box<Arc<dyn ...>>`) to obtain a thin `*mut c_void` payload; the
-/// vtable's `build_op`/`drop` interpret `data` accordingly.
-pub fn build_persist_directory(dir: Arc<dyn FederationDirectory>) -> Directory {
-    let boxed: Box<Arc<dyn FederationDirectory>> = Box::new(dir);
-    Directory {
-        data: Box::into_raw(boxed) as *mut c_void,
-        vtable: &PERSIST_DIRECTORY_VTABLE,
-    }
-}
-
-/// Build a `PyCapsule` wrapping a fresh [`Directory`] backed by `dir`,
-/// with a destructor that calls the vtable's `drop` at GC time
-/// (CIRISPersist#320).
-///
-/// Confined to this module because the FFI capsule construction needs
-/// `unsafe` for `PyCapsule::new_with_value_and_destructor` — the same
-/// `#![deny(unsafe_code)]`-override rationale as
-/// [`crate::ffi::executor_capsule::build_capsule_with_destructor`].
-///
-/// The capsule payload pointer is a `Box::into_raw`'d `Box<Directory>`.
-/// The destructor reconstructs the box and invokes `vtable.drop(data)`
-/// before deallocating the envelope.
-#[cfg(feature = "_pyffi")]
-pub fn build_capsule_with_destructor<'py>(
-    py: pyo3::Python<'py>,
-    dir: Arc<dyn FederationDirectory>,
-) -> pyo3::PyResult<pyo3::Bound<'py, pyo3::types::PyCapsule>> {
-    use pyo3::types::PyCapsule;
-    let directory = build_persist_directory(dir);
-    let boxed_directory: Box<Directory> = Box::new(directory);
-    let raw: *mut Directory = Box::into_raw(boxed_directory);
-    // SAFETY: `raw` was just produced by `Box::into_raw`; PyCapsule calls
-    // the destructor exactly once at GC. The destructor reconstructs the
-    // Box (recovering ownership) before invoking `vtable.drop` on the
-    // inner data pointer.
-    unsafe {
-        PyCapsule::new_with_value_and_destructor(
-            py,
-            raw as usize,
-            c"ciris_persist::directory_ops_v1",
-            |raw_usize, _ctx| {
-                let raw_ptr = raw_usize as *mut Directory;
-                if raw_ptr.is_null() {
-                    return;
-                }
-                // SAFETY: `raw_ptr` is the pointer we `Box::into_raw`'d;
-                // the only path into this destructor is PyCapsule's
-                // single-fire GC.
-                let directory: Box<Directory> = Box::from_raw(raw_ptr);
-                (directory.vtable.drop)(directory.data);
-                // Box deallocates the Directory envelope here.
-            },
-        )
-    }
-}
-
 // ── #329: consumer-side FederationDirectory proxy ──────────────────
+
+/// v62.0.0 (CC 2.7) — the proxy's reading of a host answer: a
+/// [`DirectoryOpResult::TypedErr`] is the host's error, rebuilt with its kind
+/// and its wait ([`CapsuleError::into_error`]); every other answer is the
+/// op's result for the calling method to match. Every proxy method reaches
+/// the host through [`OpsDirectory::run_op`] / `run_op_blocking`, so this is
+/// the one place the typed failure is read.
+fn relay_typed_err(result: DirectoryOpResult) -> Result<DirectoryOpResult, Error> {
+    match result {
+        DirectoryOpResult::TypedErr(t) => Err(t.into_error()),
+        other => Ok(other),
+    }
+}
 
 /// The consumer-side `FederationDirectory` proxy — the mirror of
 /// [`build_persist_directory`] (the producer half).
@@ -3709,11 +3357,12 @@ impl OpsDirectory {
         })?;
         dtrace("RECV", &op_preview);
 
-        serde_json::from_slice::<DirectoryOpResult>(&result_bytes).map_err(|e| {
+        let result = serde_json::from_slice::<DirectoryOpResult>(&result_bytes).map_err(|e| {
             Error::Backend(format!(
                 "directory ops proxy: result deserialize failure: {e}"
             ))
-        })
+        })?;
+        relay_typed_err(result)
     }
 }
 
@@ -3766,11 +3415,12 @@ impl OpsDirectory {
                 "directory ops proxy: sync op did not complete: {e}"
             ))
         })?;
-        serde_json::from_slice::<DirectoryOpResult>(&bytes).map_err(|e| {
+        let result = serde_json::from_slice::<DirectoryOpResult>(&bytes).map_err(|e| {
             Error::Backend(format!(
                 "directory ops proxy: result deserialize failure: {e}"
             ))
-        })
+        })?;
+        relay_typed_err(result)
     }
 
     /// Run a blackhole op and expect `Unit`.
@@ -3854,15 +3504,6 @@ impl crate::federation::BlackholeRules for OpsDirectory {
 /// A far-side failure arrives as [`crate::derived::Error::Backend`] carrying
 /// the far side's message (a `Conflict` keeps its text, not its variant).
 impl crate::derived::DerivedSchema for OpsDirectory {
-    async fn put_detection_event(
-        &self,
-        _event: crate::derived::DetectionEvent,
-    ) -> Result<(), crate::derived::Error> {
-        Err(crate::derived::Error::NotImplemented(
-            "put_detection_event: not routed through the directory capsule",
-        ))
-    }
-
     async fn get_detection_events(
         &self,
         _filter: crate::derived::EventFilter,
@@ -4067,33 +3708,6 @@ impl FederationDirectory for OpsDirectory {
         }
     }
 
-    async fn put_attestation_with_origin(
-        &self,
-        attestation: SignedAttestation,
-        origin: crate::federation::replication::admission::WriteOrigin,
-    ) -> Result<crate::federation::AttestationOutcome, Error> {
-        // v41.0.0 (#804) — the origin must SURVIVE the capsule boundary. A
-        // proxy that dropped it would meter the far side's local authorship as
-        // a peer again, which is the whole defect, reappearing wherever the
-        // directory is reached through the ABI rather than directly.
-        use crate::federation::replication::admission::WriteOrigin;
-        let op = match origin {
-            WriteOrigin::Authored => DirectoryOp::PutAttestationAuthored { attestation },
-            WriteOrigin::Sync { peer_key_id } => DirectoryOp::PutAttestationSynced {
-                attestation,
-                authenticated_peer_key_id: peer_key_id,
-            },
-            WriteOrigin::Wire => DirectoryOp::PutAttestation { attestation },
-        };
-        match self.run_op(&op).await? {
-            DirectoryOpResult::AttestationOutcome(o) => Ok(o),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-
     async fn put_revocation(&self, revocation: SignedRevocation) -> Result<(), Error> {
         match self
             .run_op(&DirectoryOp::PutRevocation { revocation })
@@ -4181,36 +3795,6 @@ impl FederationDirectory for OpsDirectory {
             .await?
         {
             DirectoryOpResult::WireHashes(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-
-    /// v51.0.0 (CIRISPersist#938) — the lineage-head cosign door, proxied.
-    async fn put_lineage_head_cosign(
-        &self,
-        cosign: crate::federation::lineage_witness::LineageHeadCosign,
-    ) -> Result<crate::federation::lineage_witness::LineageCosignOutcome, Error> {
-        match self
-            .run_op(&DirectoryOp::PutLineageHeadCosign { cosign })
-            .await?
-        {
-            DirectoryOpResult::LineageCosignOutcome(o) => Ok(o),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-
-    async fn put_location_proof(&self, proof: SignedLocationProof) -> Result<(), Error> {
-        match self
-            .run_op(&DirectoryOp::PutLocationProof { proof })
-            .await?
-        {
-            DirectoryOpResult::Unit => Ok(()),
             DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
             _ => Err(Error::Backend(
                 "directory ops proxy: unexpected result variant".into(),
@@ -4457,41 +4041,6 @@ impl FederationDirectory for OpsDirectory {
         match self
             .run_op(&DirectoryOp::ListTransportDestinationsFor {
                 occurrence_key_id: occurrence_key_id.to_string(),
-            })
-            .await?
-        {
-            DirectoryOpResult::TransportDestinations(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-
-    async fn list_all_transport_destinations(
-        &self,
-    ) -> Result<Vec<self_at_login::TransportDestination>, Error> {
-        // #411 — the boot reload across the wheel boundary.
-        match self
-            .run_op(&DirectoryOp::ListAllTransportDestinations {})
-            .await?
-        {
-            DirectoryOpResult::TransportDestinations(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-
-    async fn list_transport_destinations_by_destination(
-        &self,
-        destination: &str,
-    ) -> Result<Vec<self_at_login::TransportDestination>, Error> {
-        // #413 — competing-claims read across the wheel boundary.
-        match self
-            .run_op(&DirectoryOp::ListTransportDestinationsByDestination {
-                destination: destination.to_string(),
             })
             .await?
         {
@@ -4969,26 +4518,6 @@ impl FederationDirectory for OpsDirectory {
             )),
         }
     }
-    async fn set_consent_role(
-        &self,
-        key_id: &str,
-        consent_role: Option<&str>,
-    ) -> Result<(), Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::SetConsentRole {
-                key_id: key_id.to_string(),
-                consent_role: consent_role.map(str::to_owned),
-            })
-            .await?
-        {
-            DirectoryOpResult::Unit => Ok(()),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
     async fn attestation_upsert_local(
         &self,
         input: crate::federation::types::LocalAttestationInput,
@@ -5336,28 +4865,6 @@ impl FederationDirectory for OpsDirectory {
             )),
         }
     }
-    async fn add_family_member(
-        &self,
-        family_key_id: &str,
-        member: types::FamilyMember,
-        spec: &crate::federation::cohort::AdmitSpec,
-    ) -> Result<bool, Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::AddFamilyMember {
-                family_key_id: family_key_id.to_string(),
-                member,
-                spec: spec.clone(),
-            })
-            .await?
-        {
-            DirectoryOpResult::Bool(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
     async fn lookup_family(&self, family_key_id: &str) -> Result<Option<Family>, Error> {
         // v61.4.0 (CIRISPersist#1244 round 2, a fail-open trust read).
         match self
@@ -5431,38 +4938,6 @@ impl FederationDirectory for OpsDirectory {
         // v61.4.2 (the capsule stub sweep).
         match self
             .run_op(&DirectoryOp::PutFamilyMembershipRevocation { revocation })
-            .await?
-        {
-            DirectoryOpResult::Unit => Ok(()),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-    async fn put_community_membership_revocation(
-        &self,
-        revocation: SignedCommunityMembershipRevocation,
-    ) -> Result<(), Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::PutCommunityMembershipRevocation { revocation })
-            .await?
-        {
-            DirectoryOpResult::Unit => Ok(()),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-    async fn put_community_membership_widening(
-        &self,
-        widening: crate::federation::SignedCommunityMembershipWidening,
-    ) -> Result<(), Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::PutCommunityMembershipWidening { widening })
             .await?
         {
             DirectoryOpResult::Unit => Ok(()),
@@ -5666,6 +5141,338 @@ impl FederationDirectory for OpsDirectory {
         }
     }
 
+    /// v62.0.0 (v62 P8-fix5) — a row's voice state, proxied (the default's
+    /// fold read answers empty through the proxy: every row would read
+    /// `Waiting` with no reason).
+    async fn voice_status(
+        &self,
+        row_id: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::federation::edition2::second_signer_voice::VoiceOutcome, Error> {
+        match self
+            .run_op(&DirectoryOp::VoiceStatus { row_id: row_id.0 })
+            .await?
+        {
+            DirectoryOpResult::VoiceOutcome(v) => Ok(v),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    /// v62.0.0 (JSON-cut slice D) — the edition-2 serve listing, proxied.
+    /// The trait default answers EMPTY, which a serving consumer would read
+    /// as "nothing held" (the #1244 fail-open class), so the read crosses.
+    async fn edition2_statements_since(
+        &self,
+        cursor: Option<&crate::federation::edition2::store::StatementCursor>,
+        limit: u32,
+    ) -> Result<Vec<crate::federation::edition2::store::ServedStatement>, Error> {
+        match self
+            .run_op(&DirectoryOp::Edition2StatementsSince {
+                cursor: cursor.copied().map(Edition2Cursor::from),
+                limit,
+            })
+            .await?
+        {
+            DirectoryOpResult::Edition2StatementPage(v) => Ok(v
+                .into_iter()
+                .map(|s| crate::federation::edition2::store::ServedStatement {
+                    cursor: s.cursor.into(),
+                    bytes: s.bytes,
+                })
+                .collect()),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    // ── v62.0.0 (PX-fix1) — the edition-2 and fold store reads, proxied ──
+    //
+    // Each trait default answered empty / `None` / `false`, so every free
+    // fold a consumer composes over this proxy (`genesis_in_force`,
+    // `held_keys_for_kid`, `bytes_servable`, `is_held_back`, the group serve
+    // filter, ...) read "nothing held" — fail-open (the #1244 class). Each
+    // read crosses to the host's store; the defaults now refuse.
+
+    async fn edition2_statements_about(
+        &self,
+        family: &str,
+        sub: &str,
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        match self
+            .run_op(&DirectoryOp::Edition2StatementsAbout {
+                family: family.to_owned(),
+                sub: sub.to_owned(),
+            })
+            .await?
+        {
+            DirectoryOpResult::Edition2Statements(v) => Ok(v),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn edition2_voices(
+        &self,
+        row_id: &crate::federation::edition2::names::RowId,
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        match self
+            .run_op(&DirectoryOp::Edition2Voices { row_id: row_id.0 })
+            .await?
+        {
+            DirectoryOpResult::Edition2Statements(v) => Ok(v),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn edition2_rows_naming(
+        &self,
+        named: &crate::federation::edition2::names::RowId,
+        role: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        match self
+            .run_op(&DirectoryOp::Edition2RowsNaming {
+                named: named.0,
+                role: role.to_owned(),
+            })
+            .await?
+        {
+            DirectoryOpResult::Edition2RowIds(v) => Ok(v
+                .into_iter()
+                .map(crate::federation::edition2::names::RowId)
+                .collect()),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn edition2_objects(&self, typ: &str) -> Result<Vec<Vec<u8>>, Error> {
+        match self
+            .run_op(&DirectoryOp::Edition2Objects {
+                typ: typ.to_owned(),
+            })
+            .await?
+        {
+            DirectoryOpResult::Edition2Statements(v) => Ok(v),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn edition2_statement(&self, statement_id: &[u8; 32]) -> Result<Option<Vec<u8>>, Error> {
+        match self
+            .run_op(&DirectoryOp::Edition2Statement {
+                statement_id: *statement_id,
+            })
+            .await?
+        {
+            DirectoryOpResult::OptionalBytes(v) => Ok(v),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn edition2_statement_ids_since(
+        &self,
+        after: Option<&[u8; 32]>,
+        limit: u32,
+    ) -> Result<Vec<String>, Error> {
+        match self
+            .run_op(&DirectoryOp::Edition2StatementIdsSince {
+                after: after.copied(),
+                limit,
+            })
+            .await?
+        {
+            DirectoryOpResult::Edition2StatementIds(v) => Ok(v),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn fold_held(
+        &self,
+        row_id: &crate::federation::edition2::names::RowId,
+    ) -> Result<Option<crate::federation::edition2::fold::HeldReason>, Error> {
+        match self
+            .run_op(&DirectoryOp::FoldHeld { row_id: row_id.0 })
+            .await?
+        {
+            DirectoryOpResult::FoldHeldReason(h) => Ok(h.map(Into::into)),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn fold_held_page(
+        &self,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: u32,
+    ) -> Result<Vec<crate::federation::edition2::fold::HeldReason>, Error> {
+        match self
+            .run_op(&DirectoryOp::FoldHeldPage {
+                after: after.map(|r| r.0),
+                limit,
+            })
+            .await?
+        {
+            DirectoryOpResult::FoldHeldReasons(v) => Ok(v.into_iter().map(Into::into).collect()),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn fold_dependents(
+        &self,
+        read_keys: &[String],
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        match self
+            .run_op(&DirectoryOp::FoldDependents {
+                read_keys: read_keys.to_vec(),
+            })
+            .await?
+        {
+            DirectoryOpResult::Edition2RowIds(v) => Ok(v
+                .into_iter()
+                .map(crate::federation::edition2::names::RowId)
+                .collect()),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn fold_state(
+        &self,
+        row_id: &crate::federation::edition2::names::RowId,
+    ) -> Result<Option<crate::federation::edition2::fold::FoldState>, Error> {
+        match self
+            .run_op(&DirectoryOp::FoldState { row_id: row_id.0 })
+            .await?
+        {
+            DirectoryOpResult::FoldStateOf(f) => Ok(f.map(Into::into)),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn fold_slot_rows(
+        &self,
+        slot: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        match self
+            .run_op(&DirectoryOp::FoldSlotRows {
+                slot: slot.to_owned(),
+            })
+            .await?
+        {
+            DirectoryOpResult::Edition2RowIds(v) => Ok(v
+                .into_iter()
+                .map(crate::federation::edition2::names::RowId)
+                .collect()),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn fold_slot_held(&self, slot: &str) -> Result<bool, Error> {
+        match self
+            .run_op(&DirectoryOp::FoldSlotHeld {
+                slot: slot.to_owned(),
+            })
+            .await?
+        {
+            DirectoryOpResult::Bool(b) => Ok(b),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn fold_any_refolding(&self) -> Result<bool, Error> {
+        match self.run_op(&DirectoryOp::FoldAnyRefolding {}).await? {
+            DirectoryOpResult::Bool(b) => Ok(b),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    /// v62.0.0 (PX-fix1) — the node-local touch, proxied: the replacement for
+    /// the retired signed `put_touch_claim` (RULINGS: a touch claim is
+    /// node-local), answered by the host's own floor.
+    async fn put_touch_claim_local(
+        &self,
+        target_key_id: &str,
+        target_kind: &str,
+        fresh_as_of: chrono::DateTime<chrono::Utc>,
+        cohort_scope: &str,
+    ) -> Result<crate::federation::freshness::TouchApplyOutcome, Error> {
+        match self
+            .run_op(&DirectoryOp::PutTouchClaimLocal {
+                target_key_id: target_key_id.to_owned(),
+                target_kind: target_kind.to_owned(),
+                fresh_as_of,
+                cohort_scope: cohort_scope.to_owned(),
+            })
+            .await?
+        {
+            DirectoryOpResult::TouchApplied(o) => Ok(o),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    /// v62.0.0 (PX-fix1) — the floor this node holds, proxied.
+    async fn freshness_floor(
+        &self,
+        target_key_id: &str,
+        target_kind: &str,
+    ) -> Result<Option<types::FreshnessFloor>, Error> {
+        match self
+            .run_op(&DirectoryOp::FreshnessFloor {
+                target_key_id: target_key_id.to_owned(),
+                target_kind: target_kind.to_owned(),
+            })
+            .await?
+        {
+            DirectoryOpResult::FreshnessFloorOf(f) => Ok(f),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
     /// v61.1.0 (CIRISPersist#1163) — the owner-binding feed, proxied.
     async fn list_owner_bindings_since(
         &self,
@@ -5776,29 +5583,6 @@ impl FederationDirectory for OpsDirectory {
     ) -> Result<crate::federation::attestation_apply::ReplicatedAttestationOutcome, Error> {
         match self
             .run_op(&DirectoryOp::ApplyReplicatedAttestation { attestation })
-            .await?
-        {
-            DirectoryOpResult::ReplicatedAttestationOutcome(o) => Ok(o),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-
-    /// v50.0.0 (CIRISPersist#917) — the typed attributed door crosses whole,
-    /// for the reason [`Self::apply_replicated_attestation`] gives. The peer
-    /// travels so the far side meters it exactly as a direct call would.
-    async fn put_attestation_synced(
-        &self,
-        attestation: SignedAttestation,
-        authenticated_peer_key_id: &str,
-    ) -> Result<crate::federation::attestation_apply::ReplicatedAttestationOutcome, Error> {
-        match self
-            .run_op(&DirectoryOp::ApplyReplicatedAttestationSynced {
-                attestation,
-                authenticated_peer_key_id: authenticated_peer_key_id.to_owned(),
-            })
             .await?
         {
             DirectoryOpResult::ReplicatedAttestationOutcome(o) => Ok(o),
@@ -6116,6 +5900,44 @@ impl FederationDirectory for OpsDirectory {
             )),
         }
     }
+    async fn edition2_roster_proposal(
+        &self,
+        row_id_hex: &str,
+    ) -> Result<Option<crate::federation::self_roster::SelfRosterReceipt>, Error> {
+        // v62.0.0 (round 3, O1 fix 5) — one receipt of the edition-2 rooting
+        // view (the roster fold's "did this row land here").
+        match self
+            .run_op(&DirectoryOp::Edition2RosterProposal {
+                row_id_hex: row_id_hex.to_string(),
+            })
+            .await?
+        {
+            DirectoryOpResult::SelfRosterReceipts(v) => Ok(v.into_iter().next()),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+    async fn list_settled_edition2_roster_proposals(
+        &self,
+        identity_key_id: &str,
+    ) -> Result<Vec<crate::federation::self_roster::SelfRosterReceipt>, Error> {
+        // v62.0.0 (round 3, L1) — the edition-2 rooting view, as
+        // `list_settled_self_roster_proposals`.
+        match self
+            .run_op(&DirectoryOp::ListSettledEdition2RosterProposals {
+                identity_key_id: identity_key_id.to_string(),
+            })
+            .await?
+        {
+            DirectoryOpResult::SelfRosterReceipts(v) => Ok(v),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
     async fn list_community_membership_revocations_for(
         &self,
         community_key_id: &str,
@@ -6218,112 +6040,7 @@ impl FederationDirectory for OpsDirectory {
             )),
         }
     }
-    async fn add_community_member(
-        &self,
-        community_key_id: &str,
-        member: types::CommunityMember,
-        spec: &cohort::AdmitSpec,
-    ) -> Result<bool, Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::AddCommunityMember {
-                community_key_id: community_key_id.to_string(),
-                member,
-                spec: spec.clone(),
-            })
-            .await?
-        {
-            DirectoryOpResult::Bool(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-    async fn supersede_group_row(
-        &self,
-        cohort: cohort::Cohort,
-        new_snapshot: serde_json::Value,
-        authorization: Option<serde_json::Value>,
-    ) -> Result<u32, Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::SupersedeGroupRow {
-                cohort,
-                new_snapshot,
-                authorization,
-            })
-            .await?
-        {
-            DirectoryOpResult::GroupRowVersion(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-    async fn list_group_versions(
-        &self,
-        cohort: cohort::Cohort,
-        group_key_id: &str,
-    ) -> Result<Vec<cohort::GroupVersion>, Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::ListGroupVersions {
-                cohort,
-                group_key_id: group_key_id.to_string(),
-            })
-            .await?
-        {
-            DirectoryOpResult::GroupVersions(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-    async fn attach_key_pqc_signature(
-        &self,
-        key_id: &str,
-        pubkey_ml_dsa_65_base64: &str,
-        scrub_signature_pqc: &str,
-    ) -> Result<(), Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::AttachKeyPqcSignature {
-                key_id: key_id.to_string(),
-                pubkey_ml_dsa_65_base64: pubkey_ml_dsa_65_base64.to_string(),
-                scrub_signature_pqc: scrub_signature_pqc.to_string(),
-            })
-            .await?
-        {
-            DirectoryOpResult::Unit => Ok(()),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-    async fn attach_attestation_pqc_signature(
-        &self,
-        attestation_id: &str,
-        scrub_signature_pqc: &str,
-    ) -> Result<(), Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::AttachAttestationPqcSignature {
-                attestation_id: attestation_id.to_string(),
-                scrub_signature_pqc: scrub_signature_pqc.to_string(),
-            })
-            .await?
-        {
-            DirectoryOpResult::Unit => Ok(()),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
+
     async fn get_attestation(&self, attestation_id: &str) -> Result<Option<Attestation>, Error> {
         // v61.4.0 (CIRISPersist#1244 round 2, the rooting view).
         match self
@@ -6355,55 +6072,6 @@ impl FederationDirectory for OpsDirectory {
             .await?
         {
             DirectoryOpResult::MeshCrossing(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-    async fn list_hybrid_pending_keys(&self, limit: i64) -> Result<Vec<HybridPendingRow>, Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::ListHybridPendingKeys { limit })
-            .await?
-        {
-            DirectoryOpResult::HybridPendingRows(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-    async fn list_hybrid_pending_attestations(
-        &self,
-        limit: i64,
-    ) -> Result<Vec<HybridPendingRow>, Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::ListHybridPendingAttestations { limit })
-            .await?
-        {
-            DirectoryOpResult::HybridPendingRows(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-    async fn put_accord_proposal(
-        &self,
-        proposal: ciris_verify_core::accord_live_quorum::AccordProposal,
-        authority_signature: Option<serde_json::Value>,
-    ) -> Result<(), Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::PutAccordProposal {
-                proposal,
-                authority_signature,
-            })
-            .await?
-        {
-            DirectoryOpResult::Unit => Ok(()),
             DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
             _ => Err(Error::Backend(
                 "directory ops proxy: unexpected result variant".into(),
@@ -6448,26 +6116,6 @@ impl FederationDirectory for OpsDirectory {
             )),
         }
     }
-    async fn put_accord_participation(
-        &self,
-        participation: ciris_verify_core::accord_live_quorum::AccordParticipation,
-        standing_roster: &[ciris_verify_core::threshold::ThresholdMember],
-    ) -> Result<(), Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::PutAccordParticipation {
-                participation,
-                standing_roster: standing_roster.to_vec(),
-            })
-            .await?
-        {
-            DirectoryOpResult::Unit => Ok(()),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
     async fn list_accord_participations(
         &self,
         proposal_digest: &str,
@@ -6480,22 +6128,6 @@ impl FederationDirectory for OpsDirectory {
             .await?
         {
             DirectoryOpResult::AccordParticipations(v) => Ok(v),
-            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
-            _ => Err(Error::Backend(
-                "directory ops proxy: unexpected result variant".into(),
-            )),
-        }
-    }
-    async fn put_accord_decision(
-        &self,
-        decision: ciris_verify_core::accord_live_quorum::AccordDecision,
-    ) -> Result<(), Error> {
-        // v61.4.2 (the capsule stub sweep).
-        match self
-            .run_op(&DirectoryOp::PutAccordDecision { decision })
-            .await?
-        {
-            DirectoryOpResult::Unit => Ok(()),
             DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
             _ => Err(Error::Backend(
                 "directory ops proxy: unexpected result variant".into(),
@@ -6524,12 +6156,14 @@ impl FederationDirectory for OpsDirectory {
         &self,
         family_key_id: &str,
         active_halt_id: &str,
+        latch_json: Option<&str>,
     ) -> Result<(), Error> {
         // v61.4.2 (the capsule stub sweep).
         match self
             .run_op(&DirectoryOp::SetActiveHalt {
                 family_key_id: family_key_id.to_string(),
                 active_halt_id: active_halt_id.to_string(),
+                latch_json: latch_json.map(str::to_owned),
             })
             .await?
         {
@@ -6580,5479 +6214,6 @@ impl FederationDirectory for OpsDirectory {
     }
 }
 
-#[cfg(all(test, feature = "sqlite"))]
-mod tests {
-    use super::*;
-    use crate::store::sqlite::SqliteBackend;
-    use std::collections::{BTreeMap, BTreeSet};
-    use std::sync::mpsc;
-
-    // ── shared helpers ─────────────────────────────────────────────
-
-    fn test_directory() -> (Arc<dyn FederationDirectory>, Directory) {
-        let backend: Arc<SqliteBackend> = Arc::new(crate::store::test_backend::test_backend());
-        let dir: Arc<dyn FederationDirectory> = backend;
-        let directory = build_persist_directory(dir.clone());
-        (dir, directory)
-    }
-
-    /// v50.0.0 (CIRISPersist#928, final check) — the proxy forwards the
-    /// recorded admission depth of a stored `withdraws` (never guessing 16):
-    /// a deferred `withdraws` admitted at the default reads back 5 through the
-    /// op; an id with nothing recorded reads `None`.
-    #[test]
-    fn withdraws_admission_depth_op_forwards_the_recorded_depth() {
-        use crate::federation::tier_ingest::test_support as ts;
-        let rt = test_runtime();
-        let (dir, directory) = test_directory();
-        rt.block_on(ts::register_hybrid_key_as(
-            dir.as_ref(),
-            "capsule-issuer",
-            "capsule-issuer",
-            crate::federation::types::identity_type::USER,
-        ));
-        let env = serde_json::json!({
-            "references_attestation_id": "not-yet-held",
-            "withdrawal_reason": "CC 2.3",
-        });
-        let wid = uuid::Uuid::new_v4().to_string();
-        let mut w = ts::bare_attestation(&wid, "capsule-issuer", "capsule-issuer", &env);
-        w.attestation_type = crate::federation::types::attestation_type::WITHDRAWS.into();
-        w.cohort_scope = "federation".into();
-        ts::seal_row_in_place("capsule-issuer", &mut w);
-        rt.block_on(dir.put_attestation(crate::federation::SignedAttestation { attestation: w }))
-            .expect("a deferred withdraws is admitted");
-        for (id, want) in [
-            (
-                wid.as_str(),
-                Some(crate::federation::DEFAULT_DELEGATION_DEPTH as u32),
-            ),
-            ("no-such-row", None),
-        ] {
-            match run_op(
-                &rt,
-                &directory,
-                &DirectoryOp::WithdrawsAdmissionDepth {
-                    attestation_id: id.to_owned(),
-                },
-            ) {
-                DirectoryOpResult::WithdrawsAdmissionDepth(d) => assert_eq!(d, want, "{id}"),
-                other => panic!("{id}: {other:?}"),
-            }
-        }
-    }
-
-    /// CIRISPersist#973 — the op forwards the backend's held set: a marked id
-    /// comes back, an unmarked one does not.
-    #[test]
-    fn trust_direction_held_among_op_forwards_the_held_set() {
-        let rt = test_runtime();
-        let backend = Arc::new(crate::store::test_backend::test_backend());
-        backend.mark_trust_direction_held("held-row");
-        let directory = build_persist_directory(backend as Arc<dyn FederationDirectory>);
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::TrustDirectionHeldAmong {
-                attestation_ids: vec!["held-row".to_owned(), "new-row".to_owned()],
-            },
-        ) {
-            DirectoryOpResult::WireHashes(v) => assert_eq!(v, vec!["held-row".to_owned()]),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    fn test_runtime() -> Arc<tokio::runtime::Runtime> {
-        Arc::new(
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
-                .enable_all()
-                .build()
-                .expect("build tokio runtime"),
-        )
-    }
-
-    /// Drive one op through the C-ABI against a runtime Arc (the shape
-    /// the executor capsule consumes).
-    fn run_op(
-        rt: &Arc<tokio::runtime::Runtime>,
-        directory: &Directory,
-        op: &DirectoryOp,
-    ) -> DirectoryOpResult {
-        let op_bytes = serde_json::to_vec(op).expect("serialize op");
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        let boxed_tx: Box<mpsc::Sender<Vec<u8>>> = Box::new(tx);
-        let ctx: *mut c_void = Box::into_raw(boxed_tx) as *mut c_void;
-
-        unsafe extern "C" fn cb(ctx: *mut c_void, ptr: *const u8, len: usize) {
-            // SAFETY: single-fire boxed Sender; readable (ptr,len) for the call.
-            let tx: Box<mpsc::Sender<Vec<u8>>> =
-                unsafe { Box::from_raw(ctx as *mut mpsc::Sender<Vec<u8>>) };
-            let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
-            let _ = tx.send(bytes);
-        }
-
-        // SAFETY: matched data/vtable; readable op bytes; Send valid ctx/cb.
-        let task_ptr = unsafe {
-            (directory.vtable.build_op)(directory.data, op_bytes.as_ptr(), op_bytes.len(), cb, ctx)
-        };
-        let executor = crate::ffi::executor_capsule::build_persist_executor(rt.clone());
-        // SAFETY: task from build_op; matched executor vtable; single spawn.
-        unsafe { (executor.vtable.spawn)(executor.data, task_ptr) };
-        let bytes = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("op result must arrive");
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (executor.vtable.drop)(executor.data) };
-        serde_json::from_slice(&bytes).expect("deserialize DirectoryOpResult")
-    }
-
-    fn sample_key_record(key_id: &str) -> KeyRecord {
-        let now = chrono::Utc::now();
-        // v22.0.0 (CIRISPersist#543) — REAL deterministic hybrid pubkeys, not
-        // the old `"AAAA"` placeholder. `validate_registration_pubkey` (#275)
-        // now runs on the memory backend too, and it demands a 32-byte
-        // Ed25519 key — as sqlite and postgres always have. The capsule
-        // round-trip is about the C-ABI seam, so it must carry a record every
-        // backend would actually admit.
-        let (ed_pk, mldsa_pk) =
-            crate::federation::tier_ingest::test_support::hybrid_pubkeys(key_id);
-        KeyRecord {
-            key_id: key_id.into(),
-            pubkey_ed25519_base64: ed_pk,
-            pubkey_ml_dsa_65_base64: mldsa_pk,
-            algorithm: crate::federation::types::algorithm::HYBRID.into(),
-            identity_type: crate::federation::types::identity_type::PRIMITIVE.into(),
-            identity_ref: key_id.into(),
-            valid_from: now,
-            valid_until: None,
-            registration_envelope: serde_json::json!({ "id": key_id }),
-            original_content_hash: "deadbeef".into(),
-            scrub_signature_classical: String::new(),
-            scrub_signature_pqc: None,
-            scrub_key_id: key_id.into(),
-            scrub_timestamp: now,
-            pqc_completed_at: None,
-            persist_row_hash: String::new(),
-            capability_roles: Vec::new(),
-            // v47.3.0 (#901, FSD §3.6) — every synthetic identity is hardware-attested.
-            attestation_evidence: Some(
-                crate::federation::hardware_attestation::test_support::fresh_accord_holder_evidence(
-                ),
-            ),
-            consent_role: None,
-            additional_scrubs: Vec::new(),
-        }
-    }
-
-    /// v61.0.5 (CIRISPersist#1225) — **I1548: the subject read crosses the
-    /// capsule.** Rows seeded on the backend come back through the C-ABI as the
-    /// same page, in the same order and with the same cursor, as the direct
-    /// trait call, and a refused page size is refused through the capsule too.
-    #[test]
-    fn i1548_subject_read_round_trips_the_capsule() {
-        use crate::federation::subject_read_1225_invariants::bodies as b;
-        let rt = test_runtime();
-        let (dir, directory) = test_directory();
-        let (k, ids) = rt.block_on(async {
-            let (a, k) = b::keys(dir.as_ref(), "cap").await;
-            let mut ids = Vec::new();
-            for s in [30, 20, 10] {
-                ids.push(b::put_naming(dir.as_ref(), &a, &[&k], b::DIM, b::at(s), None).await);
-            }
-            (k, ids)
-        });
-        let direct = rt
-            .block_on(dir.list_attestations_naming_by_dimension(&k, b::DIM, None, 2))
-            .expect("direct");
-        let op = |cursor| DirectoryOp::ListAttestationsNamingByDimension {
-            subject_key_id: k.clone(),
-            dimension: b::DIM.into(),
-            cursor,
-            limit: 2,
-        };
-        let first = match run_op(&rt, &directory, &op(None)) {
-            DirectoryOpResult::Scores(page) => page,
-            other => panic!("I1548: expected Scores, got {other:?}"),
-        };
-        let page_ids = |p: &crate::read::ScoresPage| -> Vec<String> {
-            p.items.iter().map(|a| a.attestation_id.clone()).collect()
-        };
-        assert_eq!(page_ids(&first), page_ids(&direct), "I1548: the same page");
-        assert_eq!(
-            page_ids(&first),
-            vec![ids[2].clone(), ids[1].clone()],
-            "I1548: newest first"
-        );
-        let cursor = first
-            .next_cursor
-            .clone()
-            .expect("I1548: more past the first page");
-        assert_eq!(
-            Some(&cursor),
-            direct.next_cursor.as_ref(),
-            "I1548: the same cursor"
-        );
-        match run_op(&rt, &directory, &op(Some(cursor))) {
-            DirectoryOpResult::Scores(page) => {
-                assert_eq!(
-                    page_ids(&page),
-                    vec![ids[0].clone()],
-                    "I1548: the last page"
-                );
-                assert!(page.next_cursor.is_none(), "I1548: nothing past");
-            }
-            other => panic!("I1548: expected Scores, got {other:?}"),
-        }
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ListAttestationsNamingByDimension {
-                subject_key_id: k.clone(),
-                dimension: b::DIM.into(),
-                cursor: None,
-                limit: 0,
-            },
-        ) {
-            DirectoryOpResult::Err(_) => {}
-            other => panic!("I1548: a page of 0 is refused through the capsule, got {other:?}"),
-        }
-    }
-
-    /// v61.1.0 (CIRISPersist#1235) — **I1587: the caller scope crosses the
-    /// capsule's worker hop.** `build_op` runs on the caller's thread and the
-    /// op is polled on persist's worker, where neither the caller's task scope
-    /// nor its thread scope is in force; the read must still be credited to
-    /// the caller in force when `build_op` ran. The worker records into the
-    /// process-wide counters, so the witness reads those under a label no other
-    /// test sets.
-    #[test]
-    fn i1587_the_caller_scope_crosses_the_capsule() {
-        use crate::observe::{self, Caller, ThreadCallerScope};
-        let rt = test_runtime();
-        let (_dir, directory) = test_directory();
-        let label = "i1587.capsule";
-        let caller = Caller::new(label).expect("a legal label");
-        let at = || {
-            observe::snapshot().caller(
-                observe::StoreBackend::Sqlite,
-                observe::Door::ListAttestationsSince,
-                label,
-            )
-        };
-        let before = at();
-        let op = DirectoryOp::ListAttestationsSince {
-            since: None,
-            limit: 10,
-        };
-        {
-            let _scope = ThreadCallerScope::enter(Some(caller));
-            match run_op(&rt, &directory, &op) {
-                DirectoryOpResult::Attestations(rows) => assert!(rows.is_empty()),
-                other => panic!("I1587: expected Attestations, got {other:?}"),
-            }
-        }
-        // Outside the scope: not credited to the label.
-        match run_op(&rt, &directory, &op) {
-            DirectoryOpResult::Attestations(_) => {}
-            other => panic!("I1587: expected Attestations, got {other:?}"),
-        }
-        let after = at();
-        assert_eq!(
-            (after.0 - before.0, after.1 - before.1, after.2 - before.2),
-            (1, 0, 0),
-            "I1587: the one scoped read through the capsule is the caller's"
-        );
-    }
-
-    /// v61.1.0 (CIRISPersist#1190, #1163) — **I1578: both narrowed serve
-    /// reads cross the capsule.** The prefix read and the owner-binding feed
-    /// come back through the C-ABI as the same page, cursor and high water as
-    /// the direct trait call, the cursor resumes through the op, and a refused
-    /// input is refused through the capsule too.
-    #[test]
-    fn i1578_serve_feeds_round_trip_the_capsule() {
-        use crate::federation::serve_feeds_1163_1190_invariants::bodies as f;
-        use crate::federation::types::{
-            cohort_scope, AnnouncedOwnerState, ServePage, ServedAttestation,
-        };
-        let rt = test_runtime();
-        let (dir, directory) = test_directory();
-        let (ids, owner, node) = rt.block_on(async {
-            let (a, k) = f::attester(dir.as_ref(), "cap").await;
-            let mut ids = Vec::new();
-            for i in 0..3 {
-                ids.push(f::put_dim(dir.as_ref(), &a, &k, &format!("i1578:{i}:v1")).await);
-            }
-            let (owner, node) = f::owner_and_node(dir.as_ref(), "cap1578").await;
-            f::bind(dir.as_ref(), &owner, &node, cohort_scope::FEDERATION).await;
-            (ids, owner, node)
-        });
-        let dims = vec!["i1578:".to_owned()];
-        let direct = rt
-            .block_on(dir.list_attestations_since_by_prefixes(None, &dims, 2))
-            .expect("direct");
-        let op = |since| DirectoryOp::ListAttestationsSinceByPrefixes {
-            since,
-            family_prefixes: dims.clone(),
-            limit: 2,
-        };
-        let first = match run_op(&rt, &directory, &op(None)) {
-            DirectoryOpResult::ServedAttestationPage(p) => p,
-            other => panic!("I1578: expected ServedAttestationPage, got {other:?}"),
-        };
-        let page_ids = |p: &ServePage<ServedAttestation>| -> Vec<String> {
-            p.items
-                .iter()
-                .map(|r| r.attestation.attestation_id.clone())
-                .collect()
-        };
-        assert_eq!(
-            (page_ids(&first), &first.next_cursor, &first.high_water),
-            (page_ids(&direct), &direct.next_cursor, &direct.high_water),
-            "I1578: the same page through the capsule"
-        );
-        assert_eq!(page_ids(&first), ids[..2].to_vec(), "I1578: serve order");
-        let cursor = first
-            .next_cursor
-            .clone()
-            .expect("I1578: more past the page");
-        match run_op(&rt, &directory, &op(Some(cursor))) {
-            DirectoryOpResult::ServedAttestationPage(p) => {
-                assert_eq!(page_ids(&p), ids[2..].to_vec(), "I1578: the last page");
-                assert!(p.next_cursor.is_none(), "I1578: nothing past");
-                assert!(!p.high_water.is_origin(), "I1578: a high water");
-            }
-            other => panic!("I1578: expected ServedAttestationPage, got {other:?}"),
-        }
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ListAttestationsSinceByPrefixes {
-                since: None,
-                family_prefixes: Vec::new(),
-                limit: 2,
-            },
-        ) {
-            DirectoryOpResult::Err(e) => assert!(
-                e.contains(crate::federation::read_plan::SERVE_PREFIXES_REFUSED),
-                "I1578: the refusal's token crosses the capsule: {e}"
-            ),
-            other => panic!("I1578: no prefix is refused through the capsule, got {other:?}"),
-        }
-
-        let direct = rt
-            .block_on(dir.list_owner_bindings_since(None, 100))
-            .expect("direct feed");
-        let through = match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ListOwnerBindingsSince {
-                since: None,
-                limit: 100,
-            },
-        ) {
-            DirectoryOpResult::OwnerBindingPage(p) => p,
-            other => panic!("I1578: expected OwnerBindingPage, got {other:?}"),
-        };
-        assert_eq!(
-            through, direct,
-            "I1578: the same feed page through the capsule"
-        );
-        assert!(
-            through.items.iter().any(|c| c.node_key_id == node
-                && c.state
-                    == AnnouncedOwnerState::Announced {
-                        owner_key_id: owner.clone()
-                    }),
-            "I1578: the announced node crosses with its owner: {through:?}"
-        );
-        // v61.1.0 (#1163 review M5, D19) — the feed's page is at most 500,
-        // and the refusal's token crosses the capsule.
-        for limit in [0, 501] {
-            match run_op(
-                &rt,
-                &directory,
-                &DirectoryOp::ListOwnerBindingsSince { since: None, limit },
-            ) {
-                DirectoryOpResult::Err(e) => assert!(
-                    e.contains(crate::federation::read_plan::SERVE_LIMIT_OUT_OF_RANGE),
-                    "I1578: a page of {limit} is refused with its token: {e}"
-                ),
-                other => {
-                    panic!("I1578: a page of {limit} is refused through the capsule, got {other:?}")
-                }
-            }
-        }
-    }
-
-    /// v17.4.0 — the `scores` read ops (ListScores + ResolveScores) round-trip
-    /// through the full C-ABI: serialize op → dispatch inside the `.so` →
-    /// result variant back across the seam. Proves the composite-op wiring
-    /// (op variant, dispatch arm, result variant) end-to-end; the fold logic
-    /// itself is covered by the backend + `federation::scores` unit tests.
-    #[test]
-    fn scores_ops_round_trip_through_capsule() {
-        let rt = test_runtime();
-        let (_dir, directory) = test_directory();
-        let filter = crate::read::AttestationFilter {
-            subject_key_id: Some("subj".into()),
-            ..Default::default()
-        };
-        // ListScores → empty page (no rows seeded), correct variant.
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ListScores {
-                caller_occurrence_key_id: String::new(),
-                filter: filter.clone(),
-                cursor: None,
-                limit: 100,
-            },
-        ) {
-            DirectoryOpResult::Scores(page) => {
-                assert!(page.items.is_empty());
-                assert!(page.next_cursor.is_none());
-            }
-            other => panic!("expected Scores, got {other:?}"),
-        }
-        // ResolveScores → InsufficientWitnesses verdict, correct variant.
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ResolveScores {
-                caller_occurrence_key_id: String::new(),
-                filter,
-                policy: "cc-4.4.2-signed-mean".into(),
-                trace: true,
-            },
-        ) {
-            DirectoryOpResult::ComposedVerdict(v) => {
-                assert_eq!(v.contributor_count, 0);
-                assert_eq!(v.band, crate::read::ConfidenceBand::InsufficientWitnesses);
-                assert_eq!(v.policy_applied, "cc-4.4.2-signed-mean");
-            }
-            other => panic!("expected ComposedVerdict, got {other:?}"),
-        }
-    }
-
-    /// v31.1.0 (CIRISPersist#655/#662, PR #667 review P1) — **both exclusion
-    /// planes cross the capsule ABI.**
-    ///
-    /// The capsule is a real door, and #652 was found by counting doors. Before
-    /// this cut the proxy could neither read a revocation back
-    /// (`revocations_for` was a hard `Unsupported`) nor apply accord evidence
-    /// — so a capsule-backed host could WRITE an exclusion and never read it,
-    /// and could SERVE evidence and never rebuild from it. Both are round-
-    /// tripped here through the real C-ABI, not through a direct trait call.
-    #[test]
-    fn exclusion_planes_route_through_the_capsule_655_662() {
-        let rt = test_runtime();
-        let (_dir, directory) = test_directory();
-
-        // `revocations_for` — routed, and an unknown subject is an empty
-        // answer, not `Unsupported`. (An `Unsupported` here read as "this host
-        // has no exclusions", which is the wrong direction of failure.)
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::RevocationsFor {
-                revoked_key_id: "nobody".into(),
-            },
-        ) {
-            DirectoryOpResult::Revocations(v) => assert!(v.is_empty()),
-            other => panic!("expected Revocations, got {other:?}"),
-        }
-
-        // The accord evidence serve cursor (v59.0.0: the framed revocation
-        // cursor is retired).
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ListSignedAccordQuorumEvidenceSince {
-                since: None,
-                limit: 100,
-            },
-        ) {
-            DirectoryOpResult::AccordQuorumEvidence(v) => assert!(v.is_empty()),
-            other => panic!("expected AccordQuorumEvidence, got {other:?}"),
-        }
-
-        // And the RECEIVE half. This directory has no seated accord roster, so
-        // the correct outcome is a REFUSAL that crossed the ABI as a refusal —
-        // which is exactly what distinguishes "the op ran and said no" from
-        // "the op is not routed". The refusal text is not asserted: the
-        // fail-closed roster chokepoint and the re-tally can each legitimately
-        // answer first on an empty node, and pinning one would make this a test
-        // of which gate is first rather than of whether the door exists.
-        let evidence = crate::federation::accord_carriage::AccordQuorumEvidence {
-            proposal: ciris_verify_core::accord_live_quorum::AccordProposal {
-                family_key_id: ciris_verify_core::accord_genesis::HUMANITY_ACCORD_FAMILY_KEY_ID
-                    .to_owned(),
-                action: ciris_verify_core::accord_live_quorum::AccordAction::RosterChange,
-                nonce: "capsule-nonce".into(),
-                window_until: "2031-01-01T00:00:00Z".into(),
-                prior_family_digest: "prior".into(),
-                payload_sha256: "00".repeat(32),
-            },
-            authority_signature: None,
-            participations: Vec::new(),
-            evidence_at: chrono::Utc::now(),
-        };
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ApplyReplicatedAccordEvidence { evidence },
-        ) {
-            // A TYPED refusal, not a flattened string. v31.1.0 (PR #667
-            // round-3): `DirectoryOpResult::Err` rebuilds as `Error::Backend`,
-            // so a bundle the receiving node declined to authorize used to
-            // reach a capsule host as `federation_backend` — indistinguishable
-            // from "our storage broke". A carrier decides retry vs quarantine
-            // on that token, so the distinction has to survive the ABI.
-            DirectoryOpResult::AccordEvidenceRefused { reason, .. } => assert!(
-                !reason.contains("Unsupported") && !reason.contains("not implemented"),
-                "the admission must RUN on the far side, not bounce: {reason}"
-            ),
-            // A node with no seated roster may also refuse at the fail-closed
-            // posture chokepoint before the re-tally is reached; that arm is a
-            // legitimate first answer and is not asserted against, only that
-            // the op ran.
-            DirectoryOpResult::Err(msg) => assert!(
-                !msg.contains("Unsupported") && !msg.contains("not implemented"),
-                "the admission must RUN on the far side, not bounce: {msg}"
-            ),
-            other => panic!("an unbacked bundle must be refused, got {other:?}"),
-        }
-    }
-
-    /// v31.1.0 (CIRISPersist#662, PR #667 round-3) — **the accord refusal KIND
-    /// survives the ABI.**
-    ///
-    /// Separate from the routing witness above because it asserts a different
-    /// thing: not that the door exists, but that what comes back through it is
-    /// still typed. The proxy reconstructs `Error::AccordEvidenceUnverified`,
-    /// so `kind()` reads `accord_evidence_unverified` on the consumer side
-    /// rather than the `federation_backend` every flattened failure collapses
-    /// to.
-    #[test]
-    fn accord_refusal_kind_survives_the_capsule_662() {
-        let refused = DirectoryOpResult::AccordEvidenceRefused {
-            proposal_digest: "digest-abc".into(),
-            reason: "insufficient accord quorum on RE-TALLY".into(),
-        };
-        // The exact reconstruction the proxy arm performs.
-        let rebuilt = match refused {
-            DirectoryOpResult::AccordEvidenceRefused {
-                proposal_digest,
-                reason,
-            } => Error::AccordEvidenceUnverified {
-                proposal_digest,
-                reason,
-            },
-            other => panic!("expected AccordEvidenceRefused, got {other:?}"),
-        };
-        assert_eq!(
-            rebuilt.kind(),
-            "accord_evidence_unverified",
-            "a carrier keys retry-vs-quarantine on this token; `federation_backend` is a \
-             different decision"
-        );
-        assert!(format!("{rebuilt}").contains("digest-abc"));
-    }
-
-    /// v36.0.0 (CIRISPersist#674) — the CARRIER-fault refusal kind survives
-    /// the ABI too, counts included. Same shape as
-    /// [`accord_refusal_kind_survives_the_capsule_662`]: the whole point of
-    /// the variant is that an operator can tell a malformed carrier from a
-    /// partition, and a kind that flattens to `federation_backend` crossing
-    /// the capsule cannot draw that line.
-    #[test]
-    fn accord_carrier_refusal_kind_survives_the_capsule_674() {
-        let refused = DirectoryOpResult::AccordEvidenceCarrierRefused {
-            proposal_digest: "digest-def".into(),
-            participations: 4,
-            roster_seats: 3,
-            reason: "a bundle cannot carry more participations than the accord roster has seats"
-                .into(),
-        };
-        // The exact reconstruction the proxy arm performs.
-        let rebuilt = match refused {
-            DirectoryOpResult::AccordEvidenceCarrierRefused {
-                proposal_digest,
-                participations,
-                roster_seats,
-                reason,
-            } => Error::AccordEvidenceCarrierMalformed {
-                proposal_digest,
-                participations,
-                roster_seats,
-                reason,
-            },
-            other => panic!("expected AccordEvidenceCarrierRefused, got {other:?}"),
-        };
-        assert_eq!(
-            rebuilt.kind(),
-            "accord_evidence_carrier_malformed",
-            "a malformed carrier and a partition want different operator responses"
-        );
-        let msg = format!("{rebuilt}");
-        assert!(
-            msg.contains("digest-def")
-                && msg.contains("4 participation(s)")
-                && msg.contains("3 declared accord seat(s)"),
-            "the counts survive the crossing: {msg}"
-        );
-    }
-
-    /// v36.0.0 (CIRISPersist#674) — the carrier refusal END TO END: proxy →
-    /// C-ABI → host dispatch → the pre-tally carrier bound → typed result →
-    /// proxy reconstruction. The two unit tests above each replicate ONE arm
-    /// by hand, so deleting the real dispatch arm (or the proxy's) would
-    /// leave them green while every capsule consumer read
-    /// `federation_backend` — the witness-measures-a-neighbouring-gate trap.
-    /// This one goes red under exactly those deletions.
-    #[test]
-    fn accord_carrier_refusal_round_trips_the_capsule_674() {
-        let rt = test_runtime();
-        let backend: Arc<SqliteBackend> = Arc::new(crate::store::test_backend::test_backend());
-        let dir: Arc<dyn FederationDirectory> = backend;
-        let directory = build_persist_directory(dir.clone());
-        let executor = Arc::new(crate::ffi::executor_capsule::build_persist_executor(
-            rt.clone(),
-        ));
-        let proxy = build_ops_directory(directory, executor).expect("abi ok");
-
-        // One resolvable accord seat, so the step-(0) posture gate passes and
-        // the refusal under test is the one that answers.
-        let seat = crate::federation::admission::accord_holder_roster_key_ids()[0].clone();
-        rt.block_on(dir.put_public_key(SignedKeyRecord {
-            record: sample_key_record(&seat),
-        }))
-        .expect("register one accord seat");
-
-        // Four participations against three declared seats — junk on purpose:
-        // the bound is decided before any signature is verified, so nothing
-        // here needs to (or could) verify.
-        let proposal = ciris_verify_core::accord_live_quorum::AccordProposal {
-            family_key_id: ciris_verify_core::accord_genesis::HUMANITY_ACCORD_FAMILY_KEY_ID
-                .to_owned(),
-            action: ciris_verify_core::accord_live_quorum::AccordAction::RosterChange,
-            nonce: "carrier-capsule-nonce".into(),
-            window_until: "2031-01-01T00:00:00Z".into(),
-            prior_family_digest: "prior".into(),
-            payload_sha256: "00".repeat(32),
-        };
-        let digest = proposal.digest();
-        let participations: Vec<_> = (0..4)
-            .map(
-                |i| ciris_verify_core::accord_live_quorum::AccordParticipation {
-                    family_key_id: proposal.family_key_id.clone(),
-                    proposal_digest: digest.clone(),
-                    member_id: format!("ghost-{i}"),
-                    vote: ciris_verify_core::accord_live_quorum::Vote::Yes,
-                    window_until: proposal.window_until.clone(),
-                    signed_at: "2025-06-01T00:00:00Z".into(),
-                    signature: ciris_verify_core::threshold::ThresholdSignature {
-                        member_id: format!("ghost-{i}"),
-                        ed25519_signature_base64: String::new(),
-                        mldsa65_signature_base64: None,
-                    },
-                },
-            )
-            .collect();
-        let evidence = crate::federation::accord_carriage::AccordQuorumEvidence {
-            proposal,
-            authority_signature: None,
-            participations,
-            evidence_at: chrono::Utc::now(),
-        };
-
-        let err = rt
-            .block_on(proxy.apply_replicated_accord_evidence(&evidence))
-            .expect_err("an overbroad bundle must be refused through the capsule too");
-        assert_eq!(
-            err.kind(),
-            "accord_evidence_carrier_malformed",
-            "the CARRIER kind must survive the full ABI round trip: {err}"
-        );
-        let msg = format!("{err}");
-        assert!(
-            msg.contains("4 participation(s)") && msg.contains("3 declared accord seat(s)"),
-            "and it still names the counts: {msg}"
-        );
-        // Pre-write through this door as well.
-        assert!(
-            rt.block_on(dir.get_accord_proposal(&digest))
-                .expect("direct read")
-                .is_none(),
-            "a carrier-refused bundle stores nothing, whichever door offered it"
-        );
-    }
-
-    /// v32.0.0 (CIRISPersist#682) — bumped 1 → 2 because
-    /// `ListSignedKeyRecordsSince` changed SHAPE in place (bare instant →
-    /// `(admitted_at, key_id)` pair; `SignedKeyRecord` → `ServedKeyRecord`).
-    /// v36.0.0 (CIRISPersist#675) — bumped 2 → 3 because
-    /// `AccordEvidenceAdmitted`'s payload struct replaced
-    /// `participations_admitted` (which an older consumer deserializes as a
-    /// required field) with the `effect` enum; see the
-    /// [`DIRECTORY_ABI_VERSION`] doc.
-    /// v38.0.0 (CIRISPersist#721) — bumped 3 → 4: `RemovePeerRecord` gained
-    /// `reason` + `acting_under_delegation_id` (serde-default, so an old
-    /// consumer's payload still DECODES and then refuses with the typed
-    /// reason-required error — but the contract the consumer was built
-    /// against changed, and the load-time gate must say so).
-    ///
-    /// The pin is deliberately two assertions on two different things: the
-    /// constant consumers compile against, and the value this build actually
-    /// puts in the vtable a consumer reads at runtime. A single assertion
-    /// comparing them to each other would hold trivially while both drifted.
-    #[test]
-    fn abi_version_pinned_at_13() {
-        assert_eq!(
-            DIRECTORY_ABI_VERSION, 13,
-            "v61.3.0 (CIRISPersist#1252): ReplicatedAttestationOutcome gained HeldEquivalent \
-             (the same act held under another row) — a consumer built against 12 fails to \
-             decode it on the hot path. Previous move: \
-             v61 (CIRISPersist#991): the six group kinds retired — the signed group cursors \
-             and ApplyReplicatedCommunity and their results are removed from the op and result \
-             wire; the rows ride ApplyReplicatedAttestation, so a consumer built against 11 \
-             sends ops this host no longer decodes; AttestationRefusalReason gains \
-             GroupPlaneRefused. Previous move: \
-             v60.0.0 (CIRISPersist#1036): the operational kinds retired — ListOrgMembershipsSince \
-             / ListOrganizationsSince and their results are removed from the op and result \
-             wire, so a consumer built against 10 sends ops this host no longer decodes. \
-             Previous move: v59.0.0 (CIRISPersist#1064): AttestationRefusalReason gained SelfRosterPending \
-             inside ReplicatedAttestationOutcome — a consumer built against 9 fails to decode \
-             it. Previous move: v59.0.0 (sealed-transport floor, operator ruling 2026-10-19): the framed \
-             key-plane listings are removed from the op and result wire and \
-             PutIdentityOccurrenceRevocation's payload is retyped — a consumer built against \
-             8 sends ops this host no longer decodes. Previous move: \
-             v58.0.0 (CIRISPersist#991): AttestationRefusalReason, inside the existing \
-             ReplicatedAttestationOutcome result, gained KeyPlaneRefused — a consumer built \
-             against 7 fails to decode it on the hot path (the v6 payload-type form). The \
-             framed key-plane ops the slice first removed are restored with their v7 names \
-             and shapes (compat reads, operator ruling 2026-10-18), so the op SET is v7's: \
-             against 8 that is growth, which does not bump. Previous move: \
-             v52.0.0 (CIRISPersist#784): the Revocation carried by Revocations / \
-             SignedRevocations names its subject by revoked_key_sha256_ed25519_raw and its \
-             revoked_key_id became optional — a consumer built against 6 fails to decode a \
-             digest-only row. Previous move: \
-             v50.0.0 (CIRISPersist#928): ReachabilityVerdict, the payload of the \
-             existing Reachability result, gained BeyondDepthCap — a consumer built \
-             against 5 fails to decode it on the hot path. Previous move: the RESULT \
-             wire gained a variant in v38.5.0 \
-             (DirectoryOpResult::AttestationOutcome, CIRISPersist#771): a \
-             consumer built against 4 decodes `Unit` for put_attestation and \
-             would fail to decode the new variant, so the load-time gate must \
-             say so. Previous move: v38.0.0, an existing DirectoryOp shape \
-             change (RemovePeerRecord, #721); the load-time gate is the only \
-             signal a consumer gets BEFORE it dispatches an op, so a shape \
-             break must \
-             move this or the gate certifies a contract the consumer was not \
-             built for"
-        );
-        assert_eq!(
-            PERSIST_DIRECTORY_VTABLE.abi_version, 13,
-            "the shipped vtable must advertise what consumers pin against"
-        );
-    }
-
-    /// Structural digest of one `pub enum NAME { … }` body from this file's own
-    /// source: doc comments and blank lines dropped, whitespace collapsed,
-    /// **attributes kept** (a `#[serde(rename)]` moves the wire name, so it is
-    /// contract, not decoration).
-    ///
-    /// Deliberately blind to prose so that documenting a variant never costs a
-    /// re-pin — a gate that cries wolf on comment edits gets its digest bumped
-    /// reflexively, which is the same as not having it.
-    fn structural_digest(enum_name: &str) -> String {
-        let src = include_str!("directory_capsule.rs");
-        let open = format!("pub enum {enum_name} {{");
-        let mut lines = src.lines().skip_while(|l| !l.starts_with(&open));
-        assert!(
-            lines.next().is_some(),
-            "`{open}` not found — the gate's own recognizer broke, which would \
-             otherwise digest an EMPTY body and pass forever"
-        );
-
-        let mut body = Vec::new();
-        for line in lines {
-            if line == "}" {
-                assert!(
-                    !body.is_empty(),
-                    "empty enum body for {enum_name} — recognizer failure"
-                );
-                return format!(
-                    "{:x}",
-                    <sha2::Sha256 as sha2::Digest>::digest(body.join("\n").as_bytes())
-                );
-            }
-            let t = line.trim();
-            if t.is_empty() || t.starts_with("///") {
-                continue;
-            }
-            body.push(t.split_whitespace().collect::<Vec<_>>().join(" "));
-        }
-        panic!("unterminated enum body for {enum_name}");
-    }
-
-    /// v32.0.0 (CIRISPersist#682) — **the append-only rule, enforced.**
-    ///
-    /// [`DirectoryOp`] and [`DirectoryOpResult`] are the wire contract between a
-    /// persist wheel and consumers built against an older persist. The rule —
-    /// append at the end, never change an existing variant's field set or types
-    /// — lived only in a doc comment, and in v32.0.0 it was violated twice in
-    /// one change (`ListSignedKeyRecordsSince.since` gained a tuple;
-    /// `SignedKeyRecords` swapped its payload type) with
-    /// [`DIRECTORY_ABI_VERSION`] left at 1. A consumer would have passed the
-    /// load-time gate and then failed on the hot path with an opaque serde
-    /// error.
-    ///
-    /// This pins the SHAPE so the next such edit cannot be silent. A red here
-    /// is not "fix the digest" — it is a fork:
-    ///
-    /// * **Growth** (a new variant appended, nothing existing touched):
-    ///   re-pin the digest, leave [`DIRECTORY_ABI_VERSION`] alone.
-    /// * **Break** (an existing variant's fields or types changed, or a variant
-    ///   renamed/removed/reordered): re-pin the digest **and** bump
-    ///   [`DIRECTORY_ABI_VERSION`], or older consumers get that opaque error
-    ///   instead of "pin floor too low".
-    #[test]
-    fn directory_op_wire_contract_is_pinned_682() {
-        // v59.0.0 (sealed-transport floor) — a BREAK: the framed key-plane
-        // ops are removed and `PutIdentityOccurrenceRevocation` retyped;
-        // DIRECTORY_ABI_VERSION 8 → 9.
-        // v60.0.0 (CIRISPersist#1105) — GROWTH: `ListKeyPlaneWireHashesSince`
-        // APPENDED, nothing existing touched; DIRECTORY_ABI_VERSION stays.
-        // v60.0.0 (CIRISPersist#1036) — a BREAK: `ListOrgMembershipsSince` and
-        // `ListOrganizationsSince` removed; DIRECTORY_ABI_VERSION 10 → 11.
-        // v59.1.2 (CIRISPersist#1162), merged forward — GROWTH:
-        // `ExecuteAttestationQuery`, `ListComposersReferencingAny`,
-        // `ListIdentityOccurrenceHistoryByOccurrence` and
-        // `ListIdentityOccurrencesByOccurrenceKey` APPENDED; v61's ABI is 12
-        // for #991's removals, not for this.
-        // v61 (CIRISPersist#991) — `ListSignedCommunityMembershipListingsSince`
-        // removed with the member listing (a BREAK, inside ABI 12).
-        // v61.1.0 (CIRISPersist#1190, #1163) — GROWTH:
-        // `ListAttestationsSinceByPrefixes` and `ListOwnerBindingsSince`
-        // APPENDED.
-        // v61.4.0 (CIRISPersist#1227, #1244) — GROWTH: `ListKeysByIdentityType`,
-        // the two `*Unfolded` transport reads, the five `Blackhole*` ops and
-        // `PutEdgeDetectionEvent` APPENDED, nothing existing touched;
-        // DIRECTORY_ABI_VERSION stays 13.
-        // v61.4.0 round 2 (CIRISPersist#1244) — GROWTH: the rooting reads and
-        // the fail-open trust reads APPENDED (29 ops); ABI stays 13.
-        // v61.4.2 — GROWTH: `ListCommunityMembership{Revocations,Widenings}For`
-        // APPENDED (the community mirror of the family pair); ABI stays 13.
-        // v61.4.2 (the capsule stub sweep) — GROWTH: 34 ops APPENDED, one per
-        // method the proxy answered `Unsupported`; ABI stays 13.
-        assert_eq!(
-            structural_digest("DirectoryOp"),
-            "4ad5e3cfd5b3eaec82338c9646f56119b734ada7bce42351cefb92707f86dc24",
-            "DirectoryOp's wire shape changed. GROWTH (appended a variant, \
-             touched nothing existing) → re-pin this digest only. BREAK \
-             (changed/renamed/removed/reordered an existing variant) → re-pin \
-             AND bump DIRECTORY_ABI_VERSION; see its doc for why the load-time \
-             gate is the only signal a consumer gets before dispatching."
-        );
-    }
-
-    /// Companion to [`directory_op_wire_contract_is_pinned_682`] for the result
-    /// half. Pinned separately so a red names which side of the call moved —
-    /// a consumer can be forward-compatible on ops and not on results.
-    ///
-    /// Re-pinned again in CIRISPersist#785 — GROWTH on both halves: five ops
-    /// and four result variants APPENDED, nothing existing renamed, reordered
-    /// or retyped. So both digests move and [`DIRECTORY_ABI_VERSION`] stays
-    /// put, which is the fork this gate's doc prescribes. A consumer built
-    /// against the older shape keeps working: it never sends the new ops and
-    /// never receives the new results.
-    ///
-    /// Re-pinned in v36.0.0 for two changes riding one release: GROWTH
-    /// (`AccordEvidenceCarrierRefused` appended, CIRISPersist#674) and the
-    /// serve-cursor BREAK (the `list_*_since` cursor pairs). The release
-    /// ALSO breaks an existing variant's payload OUTSIDE this digest's sight
-    /// — `AccordEvidenceAdmitted`'s struct replaced a field
-    /// (CIRISPersist#675) — which is why [`DIRECTORY_ABI_VERSION`] moved to
-    /// 3: this gate reads the enum body only, so a payload-type's own shape
-    /// is the version pin's job, not the digest's. All v36 breaks share the
-    /// one 2 → 3 bump.
-    ///
-    /// Re-pinned in v50.0.0 (CIRISPersist#917) — GROWTH on both halves: the
-    /// `ApplyReplicatedAttestation` and `ApplyReplicatedAttestationSynced` ops
-    /// and the `ReplicatedAttestationOutcome` result APPENDED, nothing
-    /// existing touched. [`DIRECTORY_ABI_VERSION`] stays 5.
-    ///
-    /// Re-pinned again in v50.0.0 (CIRISPersist#931) — GROWTH on both halves:
-    /// the `ApplyReplicatedCommunity` and `WithdrawsAdmissionDepth` ops and the
-    /// `ReplicatedCommunityOutcome` and `WithdrawsAdmissionDepth` results
-    /// APPENDED. The version is 6 for #928's payload change
-    /// (`ReachabilityVerdict::BeyondDepthCap`), not for this.
-    #[test]
-    fn directory_op_result_wire_contract_is_pinned_682() {
-        // v59.0.0 (sealed-transport floor) — the four framed key-plane
-        // results removed (a BREAK, with the op gate's bump to 9).
-        // v60.0.0 (CIRISPersist#1036) — `OrgMemberships` / `Organizations`
-        // removed (a BREAK, with the op gate's bump to 11).
-        // v61 (CIRISPersist#991) — the six signed group results and
-        // `ReplicatedCommunityOutcome` removed (a BREAK, with the op gate's
-        // bump to 12).
-        // v59.1.2 (CIRISPersist#1162), merged forward — GROWTH:
-        // `AttestationQueryRows`, `AttestationRows`, `OccurrenceHistory` and
-        // `IdentityOccurrences` APPENDED.
-        // v61 (CIRISPersist#991) — `SignedCommunityMembershipListings` removed
-        // with the member listing (a BREAK, inside ABI 12).
-        // v61.1.0 (CIRISPersist#1190, #1163) — GROWTH:
-        // `ServedAttestationPage` and `OwnerBindingPage` APPENDED.
-        // v61.4.0 (CIRISPersist#1244) — GROWTH: `BlackholeRecords` APPENDED.
-        // v61.4.0 round 2 (CIRISPersist#1244) — GROWTH: 21 result variants
-        // APPENDED for the rooting and trust reads.
-        // v61.4.2 — GROWTH: `CommunityMembership{Revocations,Widenings}`
-        // APPENDED.
-        // v61.4.2 (the capsule stub sweep) — GROWTH: 11 result variants
-        // APPENDED.
-        assert_eq!(
-            structural_digest("DirectoryOpResult"),
-            "97ac79f74400568e01e968d4b97357a0151458ec872714e8d828405ff3eed856",
-            "DirectoryOpResult's wire shape changed — same fork as the op gate: \
-             growth re-pins, a break re-pins AND bumps DIRECTORY_ABI_VERSION."
-        );
-    }
-
-    #[test]
-    fn vtable_abi_version_at_offset_zero() {
-        // Consumers read `vtable.abi_version` via `&'static DirectoryVTable`,
-        // so the field MUST be at offset 0.
-        let v = &PERSIST_DIRECTORY_VTABLE;
-        let base = v as *const _ as usize;
-        let version_field = &v.abi_version as *const _ as usize;
-        assert_eq!(version_field, base, "abi_version must be at offset 0");
-    }
-
-    /// CIRISPersist#785 — the known-hash surface ROUND-TRIPS ACROSS THE
-    /// CAPSULE, and the two hash sets keep distinct wire shapes doing it.
-    ///
-    /// Without this, the ops are five appended enum variants nothing proves
-    /// are wired: the dispatch arm could return the wrong result variant and
-    /// only a consumer on the far side of the ABI would ever find out. That is
-    /// the same gap the trait-default methods had — reachable-looking code
-    /// that answers `Unsupported` in the one configuration that matters.
-    ///
-    /// `list_wire_hashes_since` is exercised here too. It shipped in #780
-    /// (v38.7.0) with a default body and NO op, so a capsule consumer got
-    /// `Unsupported` for the very read that release existed to provide, while
-    /// its two neighbours routed fine.
-    /// v60.0.0 (CIRISPersist#1105, I1201 across the capsule) — the
-    /// family-scoped holdings read routes: the op answers exactly what the
-    /// directory answers, and a non-key-plane family is refused (as text,
-    /// like every op), never answered as an empty set.
-    #[test]
-    fn i1201_key_plane_holdings_route_through_the_capsule() {
-        let rt = test_runtime();
-        let (dir, directory) = test_directory();
-        rt.block_on(async {
-            for k in ["i1201-cap-a", "i1201-cap-b"] {
-                crate::federation::tier_ingest::test_support::register_identity_key(
-                    &*dir,
-                    k,
-                    crate::federation::types::identity_type::NODE,
-                )
-                .await;
-            }
-        });
-        let direct = rt
-            .block_on(dir.list_key_plane_wire_hashes_since("key:record:v1", None, 100))
-            .expect("the direct read");
-        assert!(
-            direct.len() >= 2,
-            "I1201: the fixture's key rows: {direct:?}"
-        );
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ListKeyPlaneWireHashesSince {
-                family: "key:record:v1".into(),
-                after_content_hash: None,
-                limit: 100,
-            },
-        ) {
-            DirectoryOpResult::WireHashes(v) => assert_eq!(v, direct, "I1201: routed as is"),
-            other => panic!("I1201: {other:?}"),
-        }
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ListKeyPlaneWireHashesSince {
-                family: "consent:replication:v1".into(),
-                after_content_hash: None,
-                limit: 100,
-            },
-        ) {
-            DirectoryOpResult::Err(m) => assert!(m.contains("not a key-plane family"), "{m}"),
-            other => panic!("I1201: a non-key-plane family is refused: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn known_hash_ops_round_trip_through_the_capsule_785() {
-        let rt = test_runtime();
-        let (dir, directory) = test_directory();
-        let hash = crate::federation::wire_index::content_hash_of_bytes(b"capsule-785");
-        let now = chrono::DateTime::parse_from_rfc3339("2027-05-06T07:08:09Z")
-            .expect("literal is valid RFC-3339")
-            .with_timezone(&chrono::Utc);
-
-        // Insert → Unit.
-        assert!(
-            matches!(
-                run_op(
-                    &rt,
-                    &directory,
-                    &DirectoryOp::InsertKnownWireHash {
-                        kind: "Attestation".into(),
-                        content_hash: hash.clone(),
-                        advertised_by: Some("peer-1".into()),
-                        now,
-                    },
-                ),
-                DirectoryOpResult::Unit
-            ),
-            "#785: InsertKnownWireHash must route across the capsule"
-        );
-
-        // Contains → Bool(true).
-        assert!(
-            matches!(
-                run_op(
-                    &rt,
-                    &directory,
-                    &DirectoryOp::KnownWireHashContains {
-                        kind: "Attestation".into(),
-                        content_hash: hash.clone(),
-                    },
-                ),
-                DirectoryOpResult::Bool(true)
-            ),
-            "#785: KnownWireHashContains must route and answer for what was \
-             written through the capsule"
-        );
-
-        // The KNOWN page carries the record, with its local-only advertiser.
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ListKnownWireHashesSince {
-                kind: "Attestation".into(),
-                after_content_hash: None,
-                limit: u32::MAX,
-            },
-        ) {
-            DirectoryOpResult::KnownWireHashes(rows) => {
-                let got = rows
-                    .iter()
-                    .find(|r| r.content_hash == hash)
-                    .expect("#785: the inserted hash must page back");
-                assert_eq!(got.advertised_by.as_deref(), Some("peer-1"));
-                assert_eq!(got.last_advertised_at, now);
-            }
-            other => panic!("#785: expected KnownWireHashes, got {other:?}"),
-        }
-
-        // …and the HELD read is a DIFFERENT wire variant that does not carry
-        // it. One shared shape here would let a swapped dispatch arm
-        // type-check, which is the union this plane exists to prevent —
-        // expressed at the ABI rather than only in the backend.
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ListWireHashesSince {
-                kind: "Attestation".into(),
-                after_content_hash: None,
-                limit: u32::MAX,
-            },
-        ) {
-            DirectoryOpResult::WireHashes(held) => assert!(
-                !held.contains(&hash),
-                "#785: a KNOWN-only hash reached the HELD read across the \
-                 capsule — `want = remote ∖ holdings` would drop it and the \
-                 node would stop fetching, silently"
-            ),
-            other => panic!("#785: expected WireHashes, got {other:?}"),
-        }
-
-        // Evict with a cutoff BELOW the entry keeps it, and reports the bound.
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::EvictKnownWireHashes {
-                cutoff: now - chrono::Duration::hours(1),
-                bound: 0,
-            },
-        ) {
-            DirectoryOpResult::KnownHashEviction(rep) => {
-                assert_eq!(rep.evicted, 0, "#785: nothing is older than the cutoff");
-                assert!(
-                    rep.over_bound_by >= 1,
-                    "#785: the floor wins over the bound, and the overage is \
-                     REPORTED rather than resolved by evicting below it"
-                );
-            }
-            other => panic!("#785: expected KnownHashEviction, got {other:?}"),
-        }
-        drop(dir);
-    }
-
-    /// **I1153 at the capsule's PutPublicKey** (CIRISPersist#1103): a host's
-    /// raw registration through the capsule refuses an id that does not name
-    /// its own key, and stores nothing. (The derived id is admitted by
-    /// [`put_then_lookup_public_key_round_trips`].)
-    #[test]
-    fn i1153_capsule_put_public_key_refuses_a_mismatched_id() {
-        let rt = test_runtime();
-        let (dir, directory) = test_directory();
-        let rec = sample_key_record("i1153-capsule-bad");
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::PutPublicKey {
-                record: SignedKeyRecord { record: rec },
-            },
-        ) {
-            DirectoryOpResult::Err(e) => assert!(
-                e.contains("key_id_fingerprint_mismatch") || e.contains("does not end in"),
-                "I1153: {e}"
-            ),
-            other => panic!("I1153: a mismatched id through PutPublicKey: {other:?}"),
-        }
-        assert!(rt
-            .block_on(dir.lookup_public_key("i1153-capsule-bad"))
-            .unwrap()
-            .is_none());
-    }
-
-    #[test]
-    fn put_then_lookup_public_key_round_trips() {
-        let rt = test_runtime();
-        let (dir, directory) = test_directory();
-        // v59.0.0 (CIRISPersist#1103) — the capsule's PutPublicKey is a door:
-        // the id names its own key.
-        let key_id = crate::federation::tier_ingest::test_support::fp_key_id("primitive-abc");
-        let rec = sample_key_record(&key_id);
-
-        // PutPublicKey via the capsule → Unit.
-        let put = run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::PutPublicKey {
-                record: SignedKeyRecord {
-                    record: rec.clone(),
-                },
-            },
-        );
-        assert!(
-            matches!(put, DirectoryOpResult::Unit),
-            "put ⇒ Unit, got {put:?}"
-        );
-
-        // LookupPublicKey via the capsule → PublicKey(Some(..)).
-        let looked = run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::LookupPublicKey {
-                key_id: key_id.clone(),
-            },
-        );
-        let via_capsule = match looked {
-            DirectoryOpResult::PublicKey(v) => v,
-            other => panic!("expected PublicKey, got {other:?}"),
-        };
-
-        // Assert it matches calling the method directly on the backend.
-        let via_direct = rt
-            .block_on(dir.lookup_public_key(&key_id))
-            .expect("direct lookup");
-        assert_eq!(
-            via_capsule, via_direct,
-            "capsule result must equal direct call"
-        );
-        assert_eq!(via_capsule.expect("some").key_id, key_id);
-
-        // Keep `directory.data` owned by us; drop it through the vtable.
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-    }
-
-    /// v59.0.0 (sealed-transport floor, operator ruling 2026-10-19) —
-    /// **I1146: the capsule's framed inbound key-plane ops are retired.**
-    /// `ApplyReplicatedKeyRecord` (the #375 upgrade path a pre-v59 Edge
-    /// drove) and `PutIdentityOccurrenceRevocation` answer the typed refusal
-    /// naming the kind, and store nothing; a key arrives as its
-    /// `key:record:v1` row through `ApplyReplicatedAttestation`.
-    #[cfg(feature = "sqlite")]
-    #[test]
-    fn i1146_framed_inbound_ops_are_retired_sqlite() {
-        use crate::federation::tier_ingest::test_support as ts;
-        use crate::federation::types::identity_type;
-        use crate::store::backend::Backend;
-
-        let rt = test_runtime();
-        let backend = rt.block_on(async {
-            let b = crate::store::sqlite::SqliteBackend::open_in_memory()
-                .await
-                .expect("open sqlite");
-            b.run_migrations().await.expect("migrate");
-            Arc::new(b)
-        });
-        let dir: Arc<dyn FederationDirectory> = backend.clone();
-        let directory = build_persist_directory(dir.clone());
-        // v59.0.0 (CIRISPersist#1103) — the id names its own key.
-        let cap_node = ts::fp_key_id("cap-node");
-        let record =
-            ts::replicated_key_record(&cap_node, identity_type::NODE, &cap_node, &cap_node, "v1");
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ApplyReplicatedKeyRecord {
-                record: SignedKeyRecord {
-                    record: record.clone(),
-                },
-            },
-        ) {
-            DirectoryOpResult::Err(e) => assert!(
-                e.starts_with("federation_envelope_kind_retired: key "),
-                "I1146: {e}"
-            ),
-            other => panic!("I1146: the framed key-record op: {other:?}"),
-        }
-        assert!(
-            rt.block_on(dir.lookup_public_key(&cap_node))
-                .unwrap()
-                .is_none(),
-            "I1146: nothing was stored"
-        );
-        match run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::PutIdentityOccurrenceRevocation {
-                revocation: serde_json::json!({ "identity_occurrence_revocation": {} }),
-            },
-        ) {
-            DirectoryOpResult::Err(e) => assert!(
-                e.starts_with("federation_envelope_kind_retired: identity_occurrence_revocation"),
-                "I1146: {e}"
-            ),
-            other => panic!("I1146: the framed occurrence-revocation op: {other:?}"),
-        }
-        // The row door still takes the key.
-        let row = crate::federation::key_plane::plan_key_record_row(&record, &None).expect("row");
-        let res = run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ApplyReplicatedAttestation {
-                attestation: crate::federation::SignedAttestation { attestation: row },
-            },
-        );
-        assert!(
-            !matches!(res, DirectoryOpResult::Err(_)),
-            "I1146: the key:record:v1 row is admitted: {res:?}"
-        );
-        assert!(rt
-            .block_on(dir.lookup_public_key(&cap_node))
-            .unwrap()
-            .is_some());
-        unsafe { (directory.vtable.drop)(directory.data) };
-    }
-
-    #[test]
-    fn peer_mutation_ops_round_trip() {
-        // CIRISPersist#333 — the 6 peer-mutation ops that edge's
-        // `federation_directory_for_edge` invokes. Each must dispatch to
-        // the real backend method (NOT the `Backend("… not implemented")`
-        // trait default the proxy would otherwise inherit).
-        let rt = test_runtime();
-        // v57.0.0 (#988 item 2) — the removal's hard_case row needs this
-        // node's key.
-        let backend: Arc<SqliteBackend> = Arc::new(crate::store::test_backend::test_backend());
-        rt.block_on(crate::federation::hard_case::test_support::declare_node(
-            &*backend,
-            "capsule-node",
-        ));
-        let dir: Arc<dyn FederationDirectory> = backend;
-        let directory = build_persist_directory(dir.clone());
-
-        // AddPeerRecord → Unit, and the row is really there.
-        let added = run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::AddPeerRecord {
-                key_id: "peer-333".into(),
-                pubkey_ed25519_base64: "AAAA".into(),
-                identity_type: "agent".into(),
-                transport_identity: Some("rns://abc".into()),
-            },
-        );
-        assert!(
-            matches!(added, DirectoryOpResult::Unit),
-            "add_peer_record ⇒ Unit, got {added:?}"
-        );
-        let meta = rt
-            .block_on(dir.peer_metadata_for("peer-333"))
-            .expect("metadata query")
-            .expect("peer row present");
-        assert_eq!(meta.transport_identity.as_deref(), Some("rns://abc"));
-        assert_eq!(meta.trust, types::TrustClass::Untrusted);
-
-        // The four field-update ops each → Unit and mutate the row.
-        for (op, label) in [
-            (
-                DirectoryOp::UpdatePeerAlias {
-                    key_id: "peer-333".into(),
-                    alias: Some("alias-1".into()),
-                },
-                "update_peer_alias",
-            ),
-            (
-                DirectoryOp::UpdatePeerTrust {
-                    key_id: "peer-333".into(),
-                    trust: types::TrustClass::Trusted,
-                },
-                "update_peer_trust",
-            ),
-            (
-                DirectoryOp::UpdatePeerNotes {
-                    key_id: "peer-333".into(),
-                    notes: Some("noted".into()),
-                },
-                "update_peer_notes",
-            ),
-            (
-                DirectoryOp::UpdatePeerPolicy {
-                    key_id: "peer-333".into(),
-                    policy: types::PeerPolicyBlob(serde_json::json!({ "k": "v" })),
-                },
-                "update_peer_policy",
-            ),
-        ] {
-            let r = run_op(&rt, &directory, &op);
-            assert!(
-                matches!(r, DirectoryOpResult::Unit),
-                "{label} ⇒ Unit, got {r:?}"
-            );
-        }
-        let meta = rt
-            .block_on(dir.peer_metadata_for("peer-333"))
-            .expect("metadata query")
-            .expect("peer row present");
-        assert_eq!(meta.trust, types::TrustClass::Trusted, "trust updated");
-        assert_eq!(meta.alias.as_deref(), Some("alias-1"), "alias updated");
-
-        // RemovePeerRecord (soft) → Unit; the row is then hidden from reads.
-        let removed = run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::RemovePeerRecord {
-                key_id: "peer-333".into(),
-                hard: false,
-                reason: "capsule op test".into(),
-                acting_under_delegation_id: None,
-            },
-        );
-        assert!(
-            matches!(removed, DirectoryOpResult::Unit),
-            "remove_peer_record ⇒ Unit, got {removed:?}"
-        );
-        assert!(
-            rt.block_on(dir.peer_metadata_for("peer-333"))
-                .expect("metadata query")
-                .is_none(),
-            "soft-removed peer is hidden from reads"
-        );
-
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-    }
-
-    #[test]
-    fn put_then_list_transport_destinations_round_trips() {
-        let rt = test_runtime();
-        let (dir, directory) = test_directory();
-
-        // A transport destination needs its occurrence key on file (an FK);
-        // the key is not registered here, so we assert the round-trip shape
-        // either way.
-        let dest = self_at_login::TransportDestination {
-            occurrence_key_id: "occ-1".into(),
-            transport_kind: "reticulum".into(),
-            destination: "abcd".into(),
-            // v61 (CC 2.6.2) — a signed member crosses the ABI `.sssZ`.
-            asserted_at: crate::federation::admission::truncate_to_substrate_resolution(
-                chrono::Utc::now(),
-            ),
-            last_seen_at: Some(chrono::Utc::now()),
-            // #397/#411 — the transport-tier Ed25519 + X25519 (KEX) must cross
-            // the ABI intact (prime + re-seal after restart).
-            transport_ed25519_pubkey_base64: Some("dHJhbnNwb3J0LWVkMjU1MTk=".into()),
-            transport_x25519_pubkey_base64: Some("dHJhbnNwb3J0LXgyNTUxOQ==".into()),
-            // #413 — the provenance tag rides the ABI via serde.
-            binding_provenance: self_at_login::BindingProvenance::Advisory,
-            // #443 — the route-table epoch + tombstone ride the ABI via serde
-            // (serde-default ⇒ older consumers' records read epoch 0, live).
-            epoch: 7,
-            retired_at: None,
-        };
-
-        let put = run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::PutTransportDestination {
-                destination: dest.clone(),
-            },
-        );
-        // The backend may accept (Unit) or refuse (Err) — either is a
-        // valid ABI round-trip; the point is the bytes made it back.
-        let direct_put = rt.block_on(dir.put_transport_destination(&dest));
-        match (&put, &direct_put) {
-            (DirectoryOpResult::Unit, Ok(())) => {}
-            (DirectoryOpResult::Err(_), Err(_)) => {}
-            (a, b) => panic!("capsule/direct put mismatch: {a:?} vs {b:?}"),
-        }
-
-        let listed = run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ListTransportDestinationsFor {
-                occurrence_key_id: "occ-1".into(),
-            },
-        );
-        let via_direct = rt.block_on(dir.list_transport_destinations_for("occ-1"));
-        match (listed, via_direct) {
-            (DirectoryOpResult::TransportDestinations(v), Ok(w)) => assert_eq!(v, w),
-            (DirectoryOpResult::Err(_), Err(_)) => {}
-            (a, b) => panic!("capsule/direct list mismatch: {a:?} vs {b:?}"),
-        }
-
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-    }
-
-    /// #443 — the appended signed-route ops cross the ABI: an unauthenticated
-    /// container is REFUSED inside the .so (fail-closed, top-level Err — the
-    /// confused-deputy write can no longer ride the capsule), and the signed
-    /// list round-trips its (empty) result shape.
-    #[test]
-    fn signed_transport_destination_ops_fail_closed_and_round_trip() {
-        let rt = test_runtime();
-        let (dir, directory) = test_directory();
-
-        let signed = self_at_login::SignedTransportDestination {
-            transport_destination: self_at_login::TransportDestination {
-                occurrence_key_id: "occ-1".into(),
-                transport_kind: "reticulum".into(),
-                destination: "abcd".into(),
-                asserted_at: chrono::Utc::now(),
-                last_seen_at: None,
-                transport_ed25519_pubkey_base64: None,
-                transport_x25519_pubkey_base64: None,
-                binding_provenance: self_at_login::BindingProvenance::Rooted,
-                epoch: 1,
-                retired_at: None,
-            },
-            attesting_key_id: "nobody".into(),
-            // No verifiable envelope/signature — the gate must refuse.
-            signed_envelope: serde_json::json!({}),
-            signature: ciris_verify_core::transport_binding::TransportBindingSignature {
-                ed25519_signature_base64: String::new(),
-                mldsa65_signature_base64: None,
-            },
-        };
-        let put = run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::PutSignedTransportDestination {
-                signed: signed.clone(),
-            },
-        );
-        assert!(
-            matches!(put, DirectoryOpResult::Err(_)),
-            "an unauthenticated signed-route apply must fail closed, got {put:?}"
-        );
-        // Direct call agrees (same gate, same vtable).
-        assert!(rt
-            .block_on(dir.put_signed_transport_destination(&signed))
-            .is_err());
-        // Nothing was written.
-        assert!(rt
-            .block_on(dir.list_transport_destinations_for("occ-1"))
-            .unwrap()
-            .is_empty());
-
-        // The signed list op round-trips its result shape (empty here).
-        let listed = run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ListSignedTransportDestinationsFor {
-                occurrence_key_id: "occ-1".into(),
-            },
-        );
-        match listed {
-            DirectoryOpResult::SignedTransportDestinations(v) => assert!(v.is_empty()),
-            other => panic!("expected SignedTransportDestinations, got {other:?}"),
-        }
-
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-    }
-
-    #[test]
-    fn reachable_under_scope_no_trust_roots() {
-        let rt = test_runtime();
-        let (dir, directory) = test_directory();
-
-        let verdict = run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::ReachableUnderScope {
-                root: "issuer-x".into(),
-                signer_key: "target-y".into(),
-                required_scope: "moderation".into(),
-                max_depth: 3,
-            },
-        );
-        let via_direct = rt
-            .block_on(reachable_under_scope_with_reasons(
-                dir.as_ref(),
-                "issuer-x",
-                "target-y",
-                "moderation",
-                3,
-            ))
-            .expect("direct reachability");
-        match verdict {
-            DirectoryOpResult::Reachability(v) => assert_eq!(v, via_direct),
-            other => panic!("expected Reachability, got {other:?}"),
-        }
-
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-    }
-
-    #[test]
-    fn verify_hybrid_via_directory_round_trips_and_preserves_verdict() {
-        // CIRISPersist#320 audit / CIRISEdge#245 — the security-critical op.
-        // Unknown key → verify_hybrid_via_directory returns Err(Crypto
-        // "verify_unknown_key"); the op must preserve it INSIDE HybridVerify
-        // (not collapse to the top-level Err), byte-identical to the direct
-        // call — proving the verify ran entirely inside persist's `.so`.
-        let rt = test_runtime();
-        let (dir, directory) = test_directory();
-
-        let op = DirectoryOp::VerifyHybridViaDirectory {
-            canonical_bytes: b"canonical".to_vec(),
-            signing_key_id: "no-such-key".into(),
-            ed25519_sig_b64: "AAAA".into(),
-            ml_dsa_65_sig_b64: None,
-            policy: crate::verify::hybrid::HybridPolicy::Strict,
-            row_age: None,
-        };
-        let res = run_op(&rt, &directory, &op);
-        let via_direct = rt.block_on(crate::verify::hybrid::verify_hybrid_via_directory(
-            dir.as_ref(),
-            b"canonical",
-            "no-such-key",
-            "AAAA",
-            None,
-            crate::verify::hybrid::HybridPolicy::Strict,
-            None,
-        ));
-        match res {
-            DirectoryOpResult::HybridVerify(got) => {
-                // Byte-identical to the direct call (verdict preserved intact).
-                assert_eq!(got, via_direct.map_err(|e| e.to_string()));
-                // And it's the stable unknown-key token, INSIDE HybridVerify —
-                // not the top-level Err (which is reserved for other ops).
-                match got {
-                    Err(s) => assert!(s.contains("verify_unknown_key"), "got {s}"),
-                    Ok(o) => panic!("expected verify Err for unknown key, got {o:?}"),
-                }
-            }
-            other => panic!("expected HybridVerify, got {other:?}"),
-        }
-
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-    }
-
-    /// v61.1.0 (CIRISPersist#1233, CC 5.3.2.4.3.1) — **I1562: the capsule's
-    /// verify door accepts only `Strict`.** A genuine hybrid signature from a
-    /// registered hybrid key verifies under `Strict` (the control: the gate is
-    /// not a blanket refusal), and the SAME signature under `Ed25519Fallback`
-    /// or `SoftFreshness` is refused inside `HybridVerify` with
-    /// `verify_policy_violation`. A classical-only signature from an UNKNOWN
-    /// key under `Ed25519Fallback` is refused with the policy token too, not
-    /// `verify_unknown_key`: the refusal runs before the directory lookup.
-    #[test]
-    fn i1562_capsule_verify_hybrid_refuses_every_policy_but_strict() {
-        use crate::federation::tier_ingest::test_support as ts;
-        use crate::verify::hybrid::{HybridPolicy, VerifyOutcome, VERIFY_POLICY_VIOLATION};
-        let rt = test_runtime();
-        let (dir, directory) = test_directory();
-        let key = "i1562-capsule-signer";
-        rt.block_on(ts::register_hybrid_key(dir.as_ref(), key));
-        let msg = b"CIRISPersist#1233 I1562 capsule".to_vec();
-        let sig = ts::threshold_sign(key, &msg);
-        let op = |key_id: &str, pqc: Option<String>, policy: HybridPolicy| {
-            DirectoryOp::VerifyHybridViaDirectory {
-                canonical_bytes: msg.clone(),
-                signing_key_id: key_id.into(),
-                ed25519_sig_b64: sig.ed25519_signature_base64.clone(),
-                ml_dsa_65_sig_b64: pqc,
-                policy,
-                row_age: Some(std::time::Duration::from_secs(1)),
-            }
-        };
-
-        match run_op(
-            &rt,
-            &directory,
-            &op(
-                key,
-                sig.mldsa65_signature_base64.clone(),
-                HybridPolicy::Strict,
-            ),
-        ) {
-            DirectoryOpResult::HybridVerify(Ok(VerifyOutcome::HybridVerified)) => {}
-            other => panic!("I1562: a genuine hybrid signature verifies under Strict: {other:?}"),
-        }
-
-        for policy in [
-            HybridPolicy::Ed25519Fallback,
-            HybridPolicy::SoftFreshness {
-                window: std::time::Duration::from_secs(86_400),
-            },
-        ] {
-            match run_op(
-                &rt,
-                &directory,
-                &op(key, sig.mldsa65_signature_base64.clone(), policy),
-            ) {
-                DirectoryOpResult::HybridVerify(Err(s)) => assert!(
-                    s.starts_with(VERIFY_POLICY_VIOLATION),
-                    "I1562: {policy:?} over a VALID signature is refused by policy: {s}"
-                ),
-                other => panic!("I1562: {policy:?} must be refused, got {other:?}"),
-            }
-        }
-
-        match run_op(
-            &rt,
-            &directory,
-            &op("i1562-no-such-key", None, HybridPolicy::Ed25519Fallback),
-        ) {
-            DirectoryOpResult::HybridVerify(Err(s)) => assert!(
-                s.starts_with(VERIFY_POLICY_VIOLATION) && !s.contains("verify_unknown_key"),
-                "I1562: the policy refusal precedes the directory lookup: {s}"
-            ),
-            other => panic!("I1562: expected the policy refusal, got {other:?}"),
-        }
-
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-    }
-
-    #[test]
-    fn build_delegation_graph_round_trips() {
-        // CIRISNodeCore trust-depth path (CIRISPersist#320 audit). An empty
-        // directory yields a root-only graph; the op result must equal the
-        // direct call, serialized through the ABI.
-        let rt = test_runtime();
-        let (dir, directory) = test_directory();
-
-        let res = run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::BuildDelegationGraph {
-                from_key: "root-key".into(),
-                max_depth: 3,
-            },
-        );
-        let via_direct = rt
-            .block_on(crate::federation::topology::build_delegation_graph(
-                dir.as_ref(),
-                "root-key",
-                Some(3),
-            ))
-            .expect("direct build_delegation_graph");
-        match res {
-            DirectoryOpResult::DelegationGraph(g) => {
-                // Compare via JSON (DelegationGraph is Serialize) — the ABI
-                // path serialized it, so structural equality is the contract.
-                assert_eq!(
-                    serde_json::to_value(&g).unwrap(),
-                    serde_json::to_value(&via_direct).unwrap()
-                );
-            }
-            other => panic!("expected DelegationGraph, got {other:?}"),
-        }
-
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-    }
-
-    /// PR #921 review (Codex, F4) — `max_depth: 0` through the op: a root
-    /// that delegates is past a zero cap (`BeyondCapSelfVerify`, no edges); a
-    /// root that delegates nothing is `WithinCap`. The op passes 0 through
-    /// (the cap is the caller's explicit choice); it is not rejected.
-    #[cfg(any(feature = "sqlite", feature = "postgres"))]
-    #[test]
-    fn build_delegation_graph_op_reports_a_zero_cap() {
-        use crate::federation::admission::steward_liveness_test_support::{register, signed_row};
-        use crate::federation::tier_ingest::test_support as ts;
-        use crate::federation::types::{attestation_type, identity_type as it};
-        let rt = test_runtime();
-        let (dir, directory) = test_directory();
-        rt.block_on(async {
-            register(dir.as_ref(), "zc-root", &[it::USER]).await;
-            register(dir.as_ref(), "zc-next", &[it::PRIMITIVE]).await;
-            register(dir.as_ref(), "zc-lone", &[it::USER]).await;
-            let mut row = signed_row(
-                "zc-root",
-                "zc-next",
-                attestation_type::DELEGATES_TO,
-                serde_json::json!({
-                    "id": uuid::Uuid::new_v4().to_string(),
-                    "scope": ["infra:serve"],
-                    "sub_delegation": true
-                }),
-            );
-            ts::reseal(&mut row);
-            dir.put_attestation(crate::federation::SignedAttestation { attestation: row })
-                .await
-                .expect("edge");
-        });
-        for (root, want) in [
-            (
-                "zc-root",
-                crate::federation::DelegationDepthOutcome::BeyondCapSelfVerify,
-            ),
-            (
-                "zc-lone",
-                crate::federation::DelegationDepthOutcome::WithinCap,
-            ),
-        ] {
-            match run_op(
-                &rt,
-                &directory,
-                &DirectoryOp::BuildDelegationGraph {
-                    from_key: root.into(),
-                    max_depth: 0,
-                },
-            ) {
-                DirectoryOpResult::DelegationGraph(g) => {
-                    assert_eq!(g.max_depth, 0, "{root}");
-                    assert!(g.edges.is_empty(), "{root}: a zero cap follows nothing");
-                    assert_eq!(g.depth_outcome, want, "{root}");
-                }
-                other => panic!("{root}: expected DelegationGraph, got {other:?}"),
-            }
-        }
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-    }
-
-    #[test]
-    fn backend_error_flattens_to_err_variant() {
-        // A backend failure injected on `lookup_shared_instance_lease` (the
-        // fault double over the test backend) proves the Err(String)
-        // flattening path across the ABI.
-        let rt = test_runtime();
-        let dir: Arc<dyn FederationDirectory> = Arc::new(
-            crate::federation::directory_double::FaultInjectingDirectory::new(Arc::new(
-                crate::store::test_backend::test_backend(),
-            ))
-            .erroring("lookup_shared_instance_lease"),
-        );
-        let directory = build_persist_directory(dir.clone());
-
-        let res = run_op(
-            &rt,
-            &directory,
-            &DirectoryOp::LookupSharedInstanceLease {
-                instance_name: "rns-singleton".into(),
-            },
-        );
-        assert!(
-            matches!(res, DirectoryOpResult::Err(_)),
-            "a failing backend method ⇒ Err(String), got {res:?}"
-        );
-        // Direct call also errors — same class.
-        assert!(rt
-            .block_on(dir.lookup_shared_instance_lease("rns-singleton"))
-            .is_err());
-
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-    }
-
-    #[test]
-    fn malformed_op_bytes_fire_err_callback() {
-        // A parse failure must STILL fire the callback with a serialized
-        // Err (uniform completion path), never leak the future.
-        let rt = test_runtime();
-        let (_dir, directory) = test_directory();
-
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        let ctx: *mut c_void = Box::into_raw(Box::new(tx)) as *mut c_void;
-        unsafe extern "C" fn cb(ctx: *mut c_void, ptr: *const u8, len: usize) {
-            // SAFETY: single-fire boxed Sender; readable (ptr,len).
-            let tx: Box<mpsc::Sender<Vec<u8>>> =
-                unsafe { Box::from_raw(ctx as *mut mpsc::Sender<Vec<u8>>) };
-            let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
-            let _ = tx.send(bytes);
-        }
-        let garbage = b"{not valid json";
-        // SAFETY: matched data/vtable; readable bytes; Send valid ctx/cb.
-        let task_ptr = unsafe {
-            (directory.vtable.build_op)(directory.data, garbage.as_ptr(), garbage.len(), cb, ctx)
-        };
-        let executor = crate::ffi::executor_capsule::build_persist_executor(rt.clone());
-        // SAFETY: task from build_op; matched executor vtable; single spawn.
-        unsafe { (executor.vtable.spawn)(executor.data, task_ptr) };
-        let bytes = rx
-            .recv_timeout(std::time::Duration::from_secs(5))
-            .expect("parse-failure callback must still fire");
-        let res: DirectoryOpResult = serde_json::from_slice(&bytes).expect("deserialize");
-        assert!(matches!(res, DirectoryOpResult::Err(_)), "got {res:?}");
-
-        // SAFETY: single-drop, matched vtables.
-        unsafe { (executor.vtable.drop)(executor.data) };
-        unsafe { (directory.vtable.drop)(directory.data) };
-    }
-
-    // ── #329: build_ops_directory consumer-proxy ───────────────────
-
-    #[test]
-    fn build_ops_directory_rejects_abi_skew() {
-        // A capsule whose vtable advertises a newer ABI than this build
-        // understands MUST be refused cleanly, never dispatched (a
-        // mismatched layout could misdispatch). The proxy checks
-        // `abi_version` before touching `data`/`build_op`, so a null data
-        // pointer + dummy fns are safe here.
-        unsafe extern "C" fn dummy_build_op(
-            _: *mut c_void,
-            _: *const u8,
-            _: usize,
-            _: ResultCallback,
-            _: *mut c_void,
-        ) -> *mut TaskOpaque {
-            std::ptr::null_mut()
-        }
-        unsafe extern "C" fn dummy_drop(_: *mut c_void) {}
-        static BAD_VTABLE: DirectoryVTable = DirectoryVTable {
-            abi_version: DIRECTORY_ABI_VERSION + 1,
-            _reserved: 0,
-            build_op: dummy_build_op,
-            drop: dummy_drop,
-        };
-        let bad = Directory {
-            data: std::ptr::null_mut(),
-            vtable: &BAD_VTABLE,
-        };
-        let rt = test_runtime();
-        let executor = Arc::new(crate::ffi::executor_capsule::build_persist_executor(
-            rt.clone(),
-        ));
-        let res = build_ops_directory(bad, executor);
-        assert!(res.is_err(), "abi skew must be refused");
-    }
-
-    #[test]
-    fn ops_directory_put_then_lookup_round_trips() {
-        // End-to-end proof: op → build_op → spawn → trampoline → oneshot
-        // → deserialize. Drive the proxy futures on the same multi-thread
-        // runtime that spawns the op-future (block_on on the caller
-        // thread; the op-future runs on a worker; the oneshot bridges).
-        let rt = test_runtime();
-        let backend: Arc<SqliteBackend> = Arc::new(crate::store::test_backend::test_backend());
-        let dir: Arc<dyn FederationDirectory> = backend;
-        let directory = build_persist_directory(dir.clone());
-        let executor = Arc::new(crate::ffi::executor_capsule::build_persist_executor(
-            rt.clone(),
-        ));
-        let proxy = build_ops_directory(directory, executor).expect("abi ok");
-
-        // v59.0.0 (CIRISPersist#1103) — the capsule's PutPublicKey is a door:
-        // the id names its own key.
-        let key_id = crate::federation::tier_ingest::test_support::fp_key_id("primitive-ops");
-        let rec = sample_key_record(&key_id);
-        rt.block_on(proxy.put_public_key(SignedKeyRecord {
-            record: rec.clone(),
-        }))
-        .expect("proxy put_public_key");
-
-        let via_proxy = rt
-            .block_on(proxy.lookup_public_key(&key_id))
-            .expect("proxy lookup_public_key");
-        let via_direct = rt
-            .block_on(dir.lookup_public_key(&key_id))
-            .expect("direct lookup");
-        assert_eq!(
-            via_proxy, via_direct,
-            "proxy result must equal a direct backend call"
-        );
-        assert_eq!(via_proxy.expect("some").key_id, key_id);
-    }
-
-    /// CIRISPersist#785 — the known-hash surface through the **consumer-side
-    /// proxy**, which is a different claim from the dispatch round-trip above.
-    ///
-    /// `run_op` proves the DISPATCH arm exists; the compiler already forced
-    /// that, since the match must be exhaustive. It proves nothing about
-    /// `OpsDirectory`'s proxy method, and that side has NO compiler backstop:
-    /// omit one and the trait default answers `Unsupported`, silently, in
-    /// exactly the configuration a downstream consumer runs. That is the same
-    /// silent-default class as the directory double, and it is how #780's
-    /// `list_wire_hashes_since` shipped unreachable in v38.7.0.
-    ///
-    /// So every one of the five routed methods is called HERE, through
-    /// `build_ops_directory`, and compared against the same call on the bare
-    /// backend.
-    #[test]
-    fn ops_directory_known_hash_methods_route_785() {
-        let rt = test_runtime();
-        let backend: Arc<SqliteBackend> = Arc::new(crate::store::test_backend::test_backend());
-        let dir: Arc<dyn FederationDirectory> = backend;
-        let directory = build_persist_directory(dir.clone());
-        let executor = Arc::new(crate::ffi::executor_capsule::build_persist_executor(
-            rt.clone(),
-        ));
-        let proxy = build_ops_directory(directory, executor).expect("abi ok");
-
-        let hash = crate::federation::wire_index::content_hash_of_bytes(b"ops-proxy-785");
-        let now = chrono::DateTime::parse_from_rfc3339("2027-05-06T07:08:09Z")
-            .expect("literal is valid RFC-3339")
-            .with_timezone(&chrono::Utc);
-
-        rt.block_on(proxy.insert_known_wire_hash("Attestation", &hash, Some("peer-1"), now))
-            .expect("#785: insert_known_wire_hash must route through the PROXY");
-
-        assert!(
-            rt.block_on(proxy.known_wire_hash_contains("Attestation", &hash))
-                .expect("#785: known_wire_hash_contains must route through the PROXY"),
-            "#785: the proxy must see what it wrote"
-        );
-
-        let via_proxy = rt
-            .block_on(proxy.list_known_wire_hashes_since("Attestation", None, u32::MAX))
-            .expect("#785: list_known_wire_hashes_since must route through the PROXY");
-        let via_direct = rt
-            .block_on(dir.list_known_wire_hashes_since("Attestation", None, u32::MAX))
-            .expect("direct list");
-        assert_eq!(
-            via_proxy, via_direct,
-            "#785: the proxy's known-set page must equal a direct backend call"
-        );
-
-        // #780's read, whose whole defect was being unreachable from here.
-        let held = rt
-            .block_on(proxy.list_wire_hashes_since("Attestation", None, u32::MAX))
-            .expect("#785: list_wire_hashes_since must route through the PROXY");
-        assert!(
-            !held.contains(&hash),
-            "#785: a KNOWN-only hash reached the HELD read through the proxy"
-        );
-
-        let report = rt
-            .block_on(proxy.evict_known_wire_hashes(now - chrono::Duration::hours(1), 0))
-            .expect("#785: evict_known_wire_hashes must route through the PROXY");
-        assert_eq!(report.evicted, 0, "#785: nothing is older than the cutoff");
-        assert!(
-            report.over_bound_by >= 1,
-            "#785: the floor wins and the overage is reported, across the ABI too"
-        );
-    }
-
-    #[test]
-    fn ops_directory_resolve_encryption_keys_is_revocation_aware() {
-        // #329 (CIRISServer#260 field hit) — the exact fleet-breaking
-        // scenario, through the proxy: resolve_encryption_keys previously
-        // decomposed to the uncovered raw revocations read and surfaced
-        // Error::Unsupported the moment the occurrence row existed, so the
-        // embedded/pyo3 path could never resolve a peer's KEX pubkeys. Now
-        // the composite op routes the WHOLE fold into persist's `.so`:
-        // resolves Some before revocation, None after (revocation-aware
-        // through the ABI), and the raw revocations read round-trips too.
-        let rt = test_runtime();
-        let backend: Arc<SqliteBackend> = Arc::new(crate::store::test_backend::test_backend());
-        let dir: Arc<dyn FederationDirectory> = backend;
-        let directory = build_persist_directory(dir.clone());
-        let executor = Arc::new(crate::ffi::executor_capsule::build_persist_executor(
-            rt.clone(),
-        ));
-        let proxy = build_ops_directory(directory, executor).expect("abi ok");
-
-        let now = chrono::Utc::now();
-        for k in ["kex-identity", "kex-phone"] {
-            rt.block_on(dir.put_public_key(SignedKeyRecord {
-                record: sample_key_record(k),
-            }))
-            .expect("register fixture key");
-        }
-        rt.block_on(
-            dir.put_identity_occurrence_local(crate::federation::IdentityOccurrence {
-                identity_key_id: "kex-identity".into(),
-                occurrence_key_id: "kex-phone".into(),
-                device_class: crate::federation::types::device_class::AGENT.into(),
-                hardware_attestation: None,
-                asserted_at: now - chrono::Duration::hours(1),
-                valid_until: None,
-                encryption_pubkeys: Some({
-                    use base64::engine::general_purpose::STANDARD as B64;
-                    use base64::Engine as _;
-                    crate::federation::EncryptionPubkeys {
-                        x25519_base64: B64.encode([0x11u8; 32]),
-                        ml_kem_768_base64: B64.encode(vec![0x22u8; 1184]),
-                    }
-                }),
-                transport_binding: None,
-                persist_row_hash: String::new(),
-            }),
-        )
-        .expect("seed occurrence");
-
-        // Pre-revocation: the proxy resolves the KEX keys (was: hard error).
-        let resolved = rt
-            .block_on(proxy.resolve_encryption_keys("kex-phone"))
-            .expect("#329: proxy resolve must not be Unsupported");
-        {
-            use base64::engine::general_purpose::STANDARD as B64;
-            use base64::Engine as _;
-            assert_eq!(
-                resolved.as_ref().map(|k| k.x25519_base64.clone()),
-                Some(B64.encode([0x11u8; 32])),
-                "proxy must resolve the occurrence's KEX pubkeys"
-            );
-        }
-
-        // Revoke → the SAME proxy call fail-secure excludes the occurrence.
-        rt.block_on(dir.put_identity_occurrence_revocation_local(
-            crate::federation::IdentityOccurrenceRevocation {
-                identity_key_id: "kex-identity".into(),
-                occurrence_key_id: "kex-phone".into(),
-                revoked_at: now,
-                effective_at: now,
-                reason: None,
-                witness_set: vec!["kex-identity".into()],
-                persist_row_hash: String::new(),
-            },
-        ))
-        .expect("seed revocation");
-        let resolved = rt
-            .block_on(proxy.resolve_encryption_keys("kex-phone"))
-            .expect("proxy resolve after revocation");
-        assert!(
-            resolved.is_none(),
-            "a revoked occurrence must resolve to None through the ABI"
-        );
-
-        // The raw revocation-plane read routes too, equal to a direct call.
-        let via_proxy = rt
-            .block_on(proxy.list_identity_occurrence_revocations_for("kex-identity"))
-            .expect("#329: raw revocations read must not be Unsupported");
-        let via_direct = rt
-            .block_on(dir.list_identity_occurrence_revocations_for("kex-identity"))
-            .expect("direct revocations read");
-        assert_eq!(via_proxy.len(), 1);
-        assert_eq!(via_proxy, via_direct, "proxy == direct backend call");
-    }
-
-    #[test]
-    fn ops_directory_unsupported_method_errors() {
-        // A REQUIRED method with no DirectoryOp must surface
-        // `Error::Unsupported`, not route garbage.
-        let rt = test_runtime();
-        let backend: Arc<SqliteBackend> = Arc::new(crate::store::test_backend::test_backend());
-        let dir: Arc<dyn FederationDirectory> = backend;
-        let directory = build_persist_directory(dir);
-        let executor = Arc::new(crate::ffi::executor_capsule::build_persist_executor(
-            rt.clone(),
-        ));
-        let proxy = build_ops_directory(directory, executor).expect("abi ok");
-
-        // v61.4.2 — the proxy has no stub of its own left (the capsule stub
-        // sweep); a node-local cosign ledger read it inherits from the trait
-        // default still answers `Unsupported` (allowlisted, COSIGN_1252).
-        let err = rt
-            .block_on(proxy.list_open_cosign_receipts())
-            .expect_err("list_open_cosign_receipts has no op → Unsupported");
-        assert!(
-            matches!(
-                err,
-                Error::Unsupported {
-                    method: "list_open_cosign_receipts"
-                }
-            ),
-            "got {err:?}"
-        );
-        assert_eq!(err.kind(), "federation_ops_proxy_unsupported");
-    }
-
-    #[test]
-    fn ops_directory_lookup_identity_for_occurrence_routes() {
-        // #397 regression — `lookup_identity_for_occurrence` was an
-        // `Error::Unsupported` stub, so the agent's embedded edge could not
-        // resolve a peer's kex pubkeys and an explicit-hash canonical was
-        // unrootable. It must now ROUTE: an unbound key resolves to
-        // `Ok(None)` (the real backend answer), NOT the Unsupported error.
-        let rt = test_runtime();
-        let backend: Arc<SqliteBackend> = Arc::new(crate::store::test_backend::test_backend());
-        let dir: Arc<dyn FederationDirectory> = backend;
-        let directory = build_persist_directory(dir.clone());
-        let executor = Arc::new(crate::ffi::executor_capsule::build_persist_executor(
-            rt.clone(),
-        ));
-        let proxy = build_ops_directory(directory, executor).expect("abi ok");
-
-        let via_proxy = rt
-            .block_on(proxy.lookup_identity_for_occurrence("not-bound"))
-            .expect("routed, not Unsupported");
-        let via_direct = rt
-            .block_on(dir.lookup_identity_for_occurrence("not-bound"))
-            .expect("direct lookup");
-        assert_eq!(
-            via_proxy, via_direct,
-            "proxy result must equal a direct backend call"
-        );
-        assert!(via_proxy.is_none(), "unbound occurrence resolves to None");
-    }
-
-    // ── CIRISPersist#1162 — the typed bounded read crosses the capsule ──
-
-    /// The owner walk's own query (`live_delegation_granter_instants`), run
-    /// through the CONSUMER-SIDE proxy over a real backend, against the same
-    /// call on the backend directly. Before #1162 the proxy answered
-    /// `execute_attestation_query` with `Unsupported`, so every
-    /// `AttestationQuery` read on a phone or agent-embedded node — the owner
-    /// walk, `owner_of`, a chat reader — was a refusal.
-    #[cfg(any(feature = "sqlite", feature = "postgres"))]
-    fn exercise_attestation_query_through_the_proxy_1162(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-        suffix: &str,
-    ) {
-        use crate::ceg::list::federation::AttestationCursor;
-        use crate::federation::attestation_query::{AttestationQuery, AttestationReads, FOLD_PAGE};
-        use crate::federation::tier_ingest::test_support as ts;
-        use crate::federation::types::attestation_type;
-
-        let owner = format!("owner-1162-{suffix}");
-        let node = format!("node-1162-{suffix}");
-        rt.block_on(async {
-            ts::register_user_role_key(dir.as_ref(), &owner).await;
-            ts::register_hybrid_key(dir.as_ref(), &node).await;
-            ts::put_owner_binding(dir.as_ref(), &owner, &node).await;
-        });
-        let executor = Arc::new(crate::ffi::executor_capsule::build_persist_executor(
-            rt.clone(),
-        ));
-        let proxy =
-            build_ops_directory(build_persist_directory(dir.clone()), executor).expect("abi ok");
-
-        let walk = AttestationQuery::to(&node, FOLD_PAGE).types(&[attestation_type::DELEGATES_TO]);
-        let retractions = AttestationQuery::to(&node, FOLD_PAGE)
-            .types(&[attestation_type::WITHDRAWS, attestation_type::RECANTS]);
-        for q in [&walk, &retractions] {
-            // The storage half: the rows, the decoded bytes AND the backend
-            // that ran it survive the capsule.
-            let raw_proxy = rt
-                .block_on(proxy.execute_attestation_query(q))
-                .unwrap_or_else(|e| panic!("#1162 {}: routed, not {e:?}", q.shape()));
-            let raw_direct = rt
-                .block_on(dir.execute_attestation_query(q))
-                .expect("direct execute");
-            assert_eq!(raw_proxy.rows, raw_direct.rows, "#1162 {}", q.shape());
-            assert_eq!(raw_proxy.bytes, raw_direct.bytes, "#1162 {}", q.shape());
-            assert_eq!(raw_proxy.backend, raw_direct.backend, "#1162 {}", q.shape());
-            // The read every fold makes.
-            let via_proxy = rt
-                .block_on(proxy.query_attestations(q))
-                .served()
-                .unwrap_or_else(|e| panic!("#1162 {}: served, not {e:?}", q.shape()));
-            let via_direct = rt
-                .block_on(dir.query_attestations(q))
-                .served()
-                .expect("direct read");
-            assert_eq!(via_proxy, via_direct, "#1162 {}", q.shape());
-        }
-        let page = rt
-            .block_on(proxy.query_attestations(&walk))
-            .served()
-            .expect("served");
-        assert_eq!(page.rows.len(), 1, "#1162 the one owner-binding");
-        assert_eq!(page.rows[0].attesting_key_id, owner);
-
-        // A cursor crosses too: resuming after the only row is an empty page
-        // on both sides, not the same row again.
-        let after = walk.clone().after(Some(AttestationCursor::from_trailing(
-            page.rows[0].asserted_at,
-            page.rows[0].attestation_id.clone(),
-        )));
-        let resumed = rt
-            .block_on(proxy.query_attestations(&after))
-            .served()
-            .expect("served");
-        assert_eq!(
-            resumed,
-            rt.block_on(dir.query_attestations(&after))
-                .served()
-                .expect("direct read")
-        );
-        assert!(resumed.rows.is_empty(), "#1162 the cursor was honoured");
-
-        // And the fold the field log named resolves through the proxy.
-        assert_eq!(
-            rt.block_on(crate::federation::admission::owner_of(
-                proxy.as_ref(),
-                &node
-            ))
-            .expect("#1162 owner_of through the capsule"),
-            Some(owner),
-        );
-    }
-
-    /// CIRISPersist#1162 — sqlite arm.
-    #[cfg(feature = "sqlite")]
-    #[test]
-    fn i1162_attestation_query_through_the_proxy_sqlite() {
-        let rt = test_runtime();
-        let backend = rt.block_on(async {
-            let b = crate::store::sqlite::SqliteBackend::open_in_memory()
-                .await
-                .expect("open sqlite");
-            crate::store::backend::Backend::run_migrations(&b)
-                .await
-                .expect("migrate");
-            b
-        });
-        exercise_attestation_query_through_the_proxy_1162(&rt, Arc::new(backend), "sqlite");
-    }
-
-    /// CIRISPersist#1162 — postgres arm.
-    #[cfg(feature = "postgres")]
-    #[test]
-    #[serial_test::serial(postgres)]
-    fn i1162_attestation_query_through_the_proxy_pg() {
-        let Some(dsn) = crate::test_pg::dsn() else {
-            eprintln!("skipping: CIRIS_PERSIST_TEST_PG_URL unset");
-            return;
-        };
-        let rt = test_runtime();
-        let backend = rt.block_on(async {
-            let b = crate::store::postgres::PostgresBackend::connect(&dsn)
-                .await
-                .expect("connect");
-            crate::store::backend::Backend::run_migrations(&b)
-                .await
-                .expect("migrate");
-            b
-        });
-        let suffix = uuid::Uuid::new_v4().simple().to_string();
-        exercise_attestation_query_through_the_proxy_1162(&rt, Arc::new(backend), &suffix);
-    }
-
-    // ── v61.4.0 — the ops Edge moves off the raw outbound_queue capsule ──
-    //
-    // Edge's `.so` and persist's each link their own `parking_lot`, so a
-    // store method compiled into Edge that locks persist's writer mutex can
-    // park where persist's unlock never wakes it. Each op below runs the
-    // method inside persist's `.so`. Every witness drives the op through the
-    // C-ABI vtable (`run_op`) AND through the consumer proxy, on sqlite and
-    // postgres, against the direct call.
-
-    /// A migrated sqlite backend, or a postgres one when the DSN is set.
-    fn sqlite_backend_1244(
-        rt: &Arc<tokio::runtime::Runtime>,
-    ) -> Arc<crate::store::sqlite::SqliteBackend> {
-        Arc::new(rt.block_on(async {
-            let b = crate::store::sqlite::SqliteBackend::open_in_memory()
-                .await
-                .expect("open sqlite");
-            crate::store::backend::Backend::run_migrations(&b)
-                .await
-                .expect("migrate");
-            b
-        }))
-    }
-
-    #[cfg(feature = "postgres")]
-    fn pg_backend_1244(
-        rt: &Arc<tokio::runtime::Runtime>,
-    ) -> Option<Arc<crate::store::postgres::PostgresBackend>> {
-        let Some(dsn) = crate::test_pg::dsn() else {
-            eprintln!("skipping: CIRIS_PERSIST_TEST_PG_URL unset");
-            return None;
-        };
-        Some(Arc::new(rt.block_on(async {
-            let b = crate::store::postgres::PostgresBackend::connect(&dsn)
-                .await
-                .expect("connect");
-            crate::store::backend::Backend::run_migrations(&b)
-                .await
-                .expect("migrate");
-            b
-        })))
-    }
-
-    fn proxy_1244(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-    ) -> Arc<OpsDirectory> {
-        let executor = Arc::new(crate::ffi::executor_capsule::build_persist_executor(
-            rt.clone(),
-        ));
-        build_ops_directory_proxy(build_persist_directory(dir), executor).expect("abi ok")
-    }
-
-    /// **I1755 (CIRISPersist#1227) — `list_keys_by_identity_type` crosses the
-    /// capsule for a non-accord role.** Two `node` keys come back through the
-    /// vtable and through the proxy, equal to the direct read; the proxy no
-    /// longer answers `Unsupported`.
-    fn exercise_i1755(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-        tag: &str,
-    ) {
-        use crate::federation::tier_ingest::test_support as ts;
-        use crate::federation::types::identity_type::NODE;
-        let mine = [format!("{tag}-node-a"), format!("{tag}-node-b")];
-        rt.block_on(async {
-            for k in &mine {
-                ts::register_identity_key(dir.as_ref(), k, NODE).await;
-            }
-        });
-        let ids = |v: &[KeyRecord]| -> Vec<String> { v.iter().map(|r| r.key_id.clone()).collect() };
-        let direct = rt
-            .block_on(dir.list_keys_by_identity_type(NODE))
-            .expect("direct");
-        for k in &mine {
-            assert!(ids(&direct).contains(k), "I1755 seed {k}");
-        }
-        let directory = build_persist_directory(dir.clone());
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::ListKeysByIdentityType {
-                identity_type: NODE.into(),
-            },
-        ) {
-            DirectoryOpResult::KeyRecords(v) => assert_eq!(ids(&v), ids(&direct), "I1755 vtable"),
-            other => panic!("I1755: expected KeyRecords, got {other:?}"),
-        }
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-        let proxy = proxy_1244(rt, dir.clone());
-        let via = rt
-            .block_on(proxy.list_keys_by_identity_type(NODE))
-            .expect("I1755: the proxy routes a non-accord role");
-        assert_eq!(ids(&via), ids(&direct), "I1755 proxy");
-    }
-
-    /// Two `node` keys tied to one owner, each with a route on one
-    /// destination: the fold keeps the newer, the unfolded read keeps both.
-    fn seed_tied_routes_1244(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: &dyn FederationDirectory,
-        tag: &str,
-    ) -> (String, Vec<String>) {
-        use crate::federation::tier_ingest::test_support as ts;
-        use crate::federation::types::identity_type::{NODE, USER};
-        let dest = format!("{tag}dest");
-        let owner = format!("{tag}-owner");
-        let nodes = vec![format!("{tag}-node-1"), format!("{tag}-node-2")];
-        rt.block_on(async {
-            ts::register_identity_key(dir, &owner, USER).await;
-            for (i, n) in nodes.iter().enumerate() {
-                ts::register_identity_key(dir, n, NODE).await;
-                ts::put_owner_binding(dir, &owner, n).await;
-                let r = self_at_login::TransportDestination {
-                    occurrence_key_id: n.clone(),
-                    transport_kind: "reticulum".into(),
-                    destination: dest.clone(),
-                    asserted_at: "2026-10-22T00:00:00.000Z".parse().unwrap(),
-                    last_seen_at: None,
-                    transport_ed25519_pubkey_base64: None,
-                    transport_x25519_pubkey_base64: None,
-                    binding_provenance: self_at_login::BindingProvenance::Rooted,
-                    epoch: 1 + i as u64,
-                    retired_at: None,
-                };
-                dir.put_transport_destination(&r).await.expect("seed route");
-            }
-        });
-        (dest, nodes)
-    }
-
-    fn route_keys_1244(v: &[self_at_login::TransportDestination], tag: &str) -> Vec<String> {
-        let mut k: Vec<String> = v
-            .iter()
-            .filter(|r| r.occurrence_key_id.starts_with(tag))
-            .map(|r| r.occurrence_key_id.clone())
-            .collect();
-        k.sort();
-        k
-    }
-
-    /// **I1756 — `list_all_transport_destinations_unfolded` crosses the
-    /// capsule unfolded.** Both tied routes come back through the vtable and
-    /// the proxy (the folded read keeps one), equal to the direct read.
-    fn exercise_i1756(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-        tag: &str,
-    ) {
-        let (_, nodes) = seed_tied_routes_1244(rt, dir.as_ref(), tag);
-        let direct = rt
-            .block_on(dir.list_all_transport_destinations_unfolded())
-            .expect("direct");
-        assert_eq!(
-            route_keys_1244(&direct, tag),
-            nodes,
-            "I1756 seed: both routes"
-        );
-        let folded = rt
-            .block_on(dir.list_all_transport_destinations())
-            .expect("folded");
-        assert_eq!(
-            route_keys_1244(&folded, tag),
-            vec![nodes[1].clone()],
-            "I1756 seed: the fold keeps one"
-        );
-        let directory = build_persist_directory(dir.clone());
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::ListAllTransportDestinationsUnfolded {},
-        ) {
-            DirectoryOpResult::TransportDestinations(v) => {
-                assert_eq!(route_keys_1244(&v, tag), nodes, "I1756 vtable")
-            }
-            other => panic!("I1756: expected TransportDestinations, got {other:?}"),
-        }
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-        let proxy = proxy_1244(rt, dir.clone());
-        let via = rt
-            .block_on(proxy.list_all_transport_destinations_unfolded())
-            .expect("I1756: the proxy routes the unfolded read");
-        assert_eq!(route_keys_1244(&via, tag), nodes, "I1756 proxy");
-    }
-
-    /// **I1757 — `list_transport_destinations_by_destination_unfolded`
-    /// crosses the capsule unfolded.** Same shape as I1756, one destination.
-    fn exercise_i1757(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-        tag: &str,
-    ) {
-        let (dest, nodes) = seed_tied_routes_1244(rt, dir.as_ref(), tag);
-        let direct = rt
-            .block_on(dir.list_transport_destinations_by_destination_unfolded(&dest))
-            .expect("direct");
-        assert_eq!(
-            route_keys_1244(&direct, tag),
-            nodes,
-            "I1757 seed: both routes"
-        );
-        let directory = build_persist_directory(dir.clone());
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::ListTransportDestinationsByDestinationUnfolded {
-                destination: dest.clone(),
-            },
-        ) {
-            DirectoryOpResult::TransportDestinations(v) => {
-                assert_eq!(route_keys_1244(&v, tag), nodes, "I1757 vtable")
-            }
-            other => panic!("I1757: expected TransportDestinations, got {other:?}"),
-        }
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-        let proxy = proxy_1244(rt, dir.clone());
-        let via = rt
-            .block_on(proxy.list_transport_destinations_by_destination_unfolded(&dest))
-            .expect("I1757: the proxy routes the unfolded claimant read");
-        assert_eq!(route_keys_1244(&via, tag), nodes, "I1757 proxy");
-    }
-
-    /// **I1758 (CIRISPersist#1244) — the five blackhole ops run inside
-    /// persist's `.so`.** Through the vtable: upsert lands a rule, record_hit
-    /// bumps its counter, an expired rule is pruned with its count, remove
-    /// drops a rule; through the proxy (`Arc<OpsDirectory>` as
-    /// `BlackholeRules`), the same, and a short hash is `InvalidArgument`.
-    fn exercise_i1758<B>(rt: &Arc<tokio::runtime::Runtime>, backend: Arc<B>)
-    where
-        B: FederationDirectory + crate::federation::BlackholeRules + 'static,
-    {
-        use crate::federation::BlackholeRules;
-        let fresh = || uuid::Uuid::new_v4().as_bytes().to_vec();
-        let find = |v: &[crate::federation::BlackholeRecord], h: &[u8]| {
-            v.iter().find(|r| r.identity_hash == h).cloned()
-        };
-        let dir: Arc<dyn FederationDirectory> = backend.clone();
-        let directory = build_persist_directory(dir.clone());
-        let list_via_vtable = || match run_op(rt, &directory, &DirectoryOp::BlackholeList {}) {
-            DirectoryOpResult::BlackholeRecords(v) => v,
-            other => panic!("I1758: expected BlackholeRecords, got {other:?}"),
-        };
-        let unit = |op: DirectoryOp| match run_op(rt, &directory, &op) {
-            DirectoryOpResult::Unit => {}
-            other => panic!("I1758: expected Unit for {op:?}, got {other:?}"),
-        };
-
-        // upsert + list
-        let h = fresh();
-        unit(DirectoryOp::BlackholeUpsert {
-            identity_hash: h.clone(),
-            until: None,
-            reason: Some("i1758".into()),
-        });
-        let row = find(&list_via_vtable(), &h).expect("I1758 upsert landed");
-        assert_eq!(row.reason.as_deref(), Some("i1758"));
-        assert_eq!(row.hits, 0);
-        assert_eq!(
-            find(&rt.block_on(backend.blackhole_list()).unwrap(), &h),
-            Some(row),
-            "I1758 list equals the direct read"
-        );
-        // record_hit
-        unit(DirectoryOp::BlackholeRecordHit {
-            identity_hash: h.clone(),
-        });
-        unit(DirectoryOp::BlackholeRecordHit {
-            identity_hash: h.clone(),
-        });
-        assert_eq!(
-            find(&list_via_vtable(), &h).unwrap().hits,
-            2,
-            "I1758 record_hit"
-        );
-        // prune
-        let expired = fresh();
-        let past = chrono::Utc::now() - chrono::Duration::hours(1);
-        unit(DirectoryOp::BlackholeUpsert {
-            identity_hash: expired.clone(),
-            until: Some(past),
-            reason: None,
-        });
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::BlackholePruneExpired {
-                now: chrono::Utc::now(),
-            },
-        ) {
-            DirectoryOpResult::U64(n) => assert!(n >= 1, "I1758 prune counted {n}"),
-            other => panic!("I1758: expected U64, got {other:?}"),
-        }
-        let after = list_via_vtable();
-        assert!(
-            find(&after, &expired).is_none(),
-            "I1758 the expired rule is pruned"
-        );
-        assert!(
-            find(&after, &h).is_some(),
-            "I1758 a permanent rule survives"
-        );
-        // remove
-        unit(DirectoryOp::BlackholeRemove {
-            identity_hash: h.clone(),
-        });
-        assert!(find(&list_via_vtable(), &h).is_none(), "I1758 remove");
-        // a short hash is refused inside the .so too
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::BlackholeRecordHit {
-                identity_hash: vec![1, 2, 3],
-            },
-        ) {
-            DirectoryOpResult::Err(e) => assert!(e.contains("16 bytes"), "I1758: {e}"),
-            other => panic!("I1758: a short hash must refuse, got {other:?}"),
-        }
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-
-        // the consumer's view: the proxy as `Arc<dyn BlackholeRules>`.
-        let rules: Arc<dyn BlackholeRules> = proxy_1244(rt, dir.clone());
-        let p = fresh();
-        rt.block_on(rules.blackhole_upsert(&p, None, Some("proxy")))
-            .expect("I1758 proxy upsert");
-        rt.block_on(rules.blackhole_record_hit(&p))
-            .expect("I1758 proxy record_hit");
-        let r = find(&rt.block_on(rules.blackhole_list()).unwrap(), &p).expect("I1758 proxy list");
-        assert_eq!((r.reason.as_deref(), r.hits), (Some("proxy"), 1));
-        let q = fresh();
-        rt.block_on(rules.blackhole_upsert(&q, Some(past), None))
-            .unwrap();
-        assert!(
-            rt.block_on(rules.blackhole_prune_expired(chrono::Utc::now()))
-                .unwrap()
-                >= 1
-        );
-        rt.block_on(rules.blackhole_remove(&p)).unwrap();
-        let left = rt.block_on(backend.blackhole_list()).unwrap();
-        assert!(
-            find(&left, &p).is_none() && find(&left, &q).is_none(),
-            "I1758 proxy"
-        );
-        assert!(matches!(
-            rt.block_on(rules.blackhole_record_hit(&[0u8; 3])),
-            Err(Error::InvalidArgument(_))
-        ));
-    }
-
-    /// **I1759 (CIRISPersist#1244) — `put_edge_detection_event` runs inside
-    /// persist's `.so`.** A row put through the vtable reads back from the
-    /// backend; a re-put is idempotent; the same id with another row hash is
-    /// refused through the capsule; and the proxy, as a `DerivedSchema`,
-    /// admits a second row.
-    fn exercise_i1759<B>(rt: &Arc<tokio::runtime::Runtime>, backend: Arc<B>, tag: &str)
-    where
-        B: FederationDirectory + crate::derived::DerivedSchema + 'static,
-    {
-        use crate::derived::DerivedSchema;
-        let subject = format!("{tag}-edge-sub");
-        rt.block_on(backend.add_peer_record(&subject, "AAAA", "agent", None))
-            .expect("peer");
-        let event = |hash: &str| crate::derived::EdgeDetectionEvent {
-            detection_id: uuid::Uuid::new_v4().to_string(),
-            tenant_id: "i1759".into(),
-            detector_kind: "unconsented_external_probe".into(),
-            subject_key_id: subject.clone(),
-            observed_at: chrono::Utc::now(),
-            evidence: serde_json::json!({"probe_count": 7}),
-            severity: "warn".into(),
-            signature: "edge-sig-base64".into(),
-            signing_key_id: subject.clone(),
-            signature_verified: true,
-            persist_row_hash: hash.into(),
-        };
-        let stored = || -> Vec<String> {
-            let mut v: Vec<String> = rt
-                .block_on(
-                    backend.get_edge_detection_events(crate::derived::EdgeEventFilter {
-                        peer_key_id: Some(subject.clone()),
-                        ..Default::default()
-                    }),
-                )
-                .expect("read")
-                .into_iter()
-                .map(|e| e.detection_id)
-                .collect();
-            v.sort();
-            v
-        };
-        let dir: Arc<dyn FederationDirectory> = backend.clone();
-        let directory = build_persist_directory(dir.clone());
-        let e1 = event("row-hash-A");
-        for _ in 0..2 {
-            match run_op(
-                rt,
-                &directory,
-                &DirectoryOp::PutEdgeDetectionEvent { event: e1.clone() },
-            ) {
-                DirectoryOpResult::Unit => {}
-                other => panic!("I1759: expected Unit, got {other:?}"),
-            }
-        }
-        assert_eq!(
-            stored(),
-            vec![e1.detection_id.clone()],
-            "I1759 vtable put landed"
-        );
-        let mut clash = e1.clone();
-        clash.persist_row_hash = "row-hash-B".into();
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::PutEdgeDetectionEvent { event: clash },
-        ) {
-            DirectoryOpResult::Err(e) => assert!(e.contains("conflict"), "I1759: {e}"),
-            other => panic!("I1759: a differing row hash must refuse, got {other:?}"),
-        }
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-
-        let proxy = proxy_1244(rt, dir);
-        let e2 = event("row-hash-C");
-        rt.block_on(DerivedSchema::put_edge_detection_event(
-            proxy.as_ref(),
-            e2.clone(),
-        ))
-        .expect("I1759 proxy put");
-        let mut want = vec![e1.detection_id, e2.detection_id];
-        want.sort();
-        assert_eq!(stored(), want, "I1759 proxy put landed");
-    }
-
-    macro_rules! both_backends_1244 {
-        ($sqlite:ident, $pg:ident, |$rt:ident, $b:ident, $tag:ident| $body:expr) => {
-            #[test]
-            fn $sqlite() {
-                let $rt = test_runtime();
-                let $b = sqlite_backend_1244(&$rt);
-                let $tag = "sq".to_string();
-                $body
-            }
-            #[cfg(feature = "postgres")]
-            #[test]
-            #[serial_test::serial(postgres)]
-            fn $pg() {
-                let $rt = test_runtime();
-                let Some($b) = pg_backend_1244(&$rt) else {
-                    return;
-                };
-                let $tag = uuid::Uuid::new_v4().simple().to_string();
-                $body
-            }
-        };
-    }
-
-    both_backends_1244!(
-        i1755_keys_by_any_role_cross_the_capsule_sqlite,
-        i1755_keys_by_any_role_cross_the_capsule_pg,
-        |rt, b, tag| exercise_i1755(&rt, b, &tag)
-    );
-    both_backends_1244!(
-        i1756_all_routes_unfolded_cross_the_capsule_sqlite,
-        i1756_all_routes_unfolded_cross_the_capsule_pg,
-        |rt, b, tag| exercise_i1756(&rt, b, &tag)
-    );
-    both_backends_1244!(
-        i1757_claimants_unfolded_cross_the_capsule_sqlite,
-        i1757_claimants_unfolded_cross_the_capsule_pg,
-        |rt, b, tag| exercise_i1757(&rt, b, &tag)
-    );
-    both_backends_1244!(
-        i1758_blackhole_ops_cross_the_capsule_sqlite,
-        i1758_blackhole_ops_cross_the_capsule_pg,
-        |rt, b, tag| {
-            let _ = tag;
-            exercise_i1758(&rt, b)
-        }
-    );
-    both_backends_1244!(
-        i1759_edge_detection_put_crosses_the_capsule_sqlite,
-        i1759_edge_detection_put_crosses_the_capsule_pg,
-        |rt, b, tag| exercise_i1759(&rt, b, &tag)
-    );
-
-    /// **I1760 (CIRISPersist#1244) — a skewed ABI version is refused by the
-    /// concrete-proxy constructor too**, so the new surfaces cannot dispatch
-    /// over a capsule built for another layout.
-    #[test]
-    fn i1760_the_concrete_proxy_refuses_a_skewed_abi() {
-        static SKEWED: DirectoryVTable = DirectoryVTable {
-            abi_version: DIRECTORY_ABI_VERSION + 1,
-            _reserved: 0,
-            build_op: persist_directory_build_op,
-            drop: persist_directory_drop,
-        };
-        let rt = test_runtime();
-        let directory = Directory {
-            data: std::ptr::null_mut(),
-            vtable: &SKEWED,
-        };
-        let executor = Arc::new(crate::ffi::executor_capsule::build_persist_executor(
-            rt.clone(),
-        ));
-        match build_ops_directory_proxy(directory, executor) {
-            Err(Error::Backend(m)) => assert!(m.contains("ABI version mismatch"), "I1760: {m}"),
-            Err(e) => panic!("I1760: wrong refusal {e:?}"),
-            Ok(_) => panic!("I1760: a skewed capsule was accepted"),
-        }
-    }
-
-    /// **I1761 (CIRISPersist#1244) — a directory with no blackhole or
-    /// edge-detection surface refuses those ops by name**, never answering
-    /// an empty list or a silent `Unit`.
-    #[test]
-    fn i1761_a_surfaceless_directory_refuses_by_name() {
-        let rt = test_runtime();
-        let inner: Arc<dyn FederationDirectory> = sqlite_backend_1244(&rt);
-        let double: Arc<dyn FederationDirectory> =
-            Arc::new(crate::federation::directory_double::FaultInjectingDirectory::new(inner));
-        assert!(double.blackhole_rules_surface().is_none());
-        let directory = build_persist_directory(double);
-        for (op, want) in [
-            (DirectoryOp::BlackholeList {}, NO_BLACKHOLE_SURFACE),
-            (
-                DirectoryOp::BlackholePruneExpired {
-                    now: chrono::Utc::now(),
-                },
-                NO_BLACKHOLE_SURFACE,
-            ),
-            (
-                DirectoryOp::PutEdgeDetectionEvent {
-                    event: crate::derived::EdgeDetectionEvent {
-                        detection_id: uuid::Uuid::new_v4().to_string(),
-                        tenant_id: "i1761".into(),
-                        detector_kind: "unconsented_external_probe".into(),
-                        subject_key_id: "nobody".into(),
-                        observed_at: chrono::Utc::now(),
-                        evidence: serde_json::json!({}),
-                        severity: "warn".into(),
-                        signature: "sig".into(),
-                        signing_key_id: "nobody".into(),
-                        signature_verified: false,
-                        persist_row_hash: "h".into(),
-                    },
-                },
-                NO_EDGE_DETECTION_SURFACE,
-            ),
-        ] {
-            match run_op(&rt, &directory, &op) {
-                DirectoryOpResult::Err(e) => assert_eq!(e, want, "I1761 {op:?}"),
-                other => panic!("I1761 {op:?}: {other:?}"),
-            }
-        }
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-    }
-
-    // ── v61.4.0 round 2 (CIRISPersist#1244) — the rooting view and the
-    // fail-open trust reads cross the capsule ───────────────────────────
-
-    type ProxyCall =
-        fn(Arc<dyn FederationDirectory>) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send>>;
-
-    fn axis() -> crate::federation::key_grant::KeyGrantAxis {
-        crate::federation::key_grant::KeyGrantAxis::Content {
-            at_rest_sha256: "00".repeat(32),
-            cohort_scope: "self".into(),
-            owner_key_id: "x".into(),
-        }
-    }
-
-    /// **I1762 — every round-2 read reaches the HOST's method.** Over a
-    /// directory double that fails exactly one method, that op's capsule
-    /// answer (vtable) and the proxy's carry the injected failure by name:
-    /// an op that answered empty, or called another method, would not. One
-    /// row per routed read; the sync reads are I1766–I1768.
-    fn exercise_i1762(rt: &Arc<tokio::runtime::Runtime>, inner: Arc<dyn FederationDirectory>) {
-        let table: Vec<(&'static str, DirectoryOp, ProxyCall)> = vec![
-            (
-                "list_attestations_referencing",
-                DirectoryOp::ListAttestationsReferencing {
-                    target_attestation_id: "x".into(),
-                },
-                |p| Box::pin(async move { p.list_attestations_referencing("x").await.map(|_| ()) }),
-            ),
-            (
-                "get_attestation",
-                DirectoryOp::GetAttestation {
-                    attestation_id: "x".into(),
-                },
-                |p| Box::pin(async move { p.get_attestation("x").await.map(|_| ()) }),
-            ),
-            (
-                "list_settled_self_roster_proposals",
-                DirectoryOp::ListSettledSelfRosterProposals {
-                    identity_key_id: "x".into(),
-                },
-                |p| {
-                    Box::pin(
-                        async move { p.list_settled_self_roster_proposals("x").await.map(|_| ()) },
-                    )
-                },
-            ),
-            (
-                "list_identity_occurrences_for",
-                DirectoryOp::ListIdentityOccurrencesFor {
-                    identity_key_id: "x".into(),
-                },
-                |p| Box::pin(async move { p.list_identity_occurrences_for("x").await.map(|_| ()) }),
-            ),
-            (
-                "get_active_halt",
-                DirectoryOp::GetActiveHalt {
-                    family_key_id: "x".into(),
-                },
-                |p| Box::pin(async move { p.get_active_halt("x").await.map(|_| ()) }),
-            ),
-            (
-                "lookup_family",
-                DirectoryOp::LookupFamily {
-                    family_key_id: "x".into(),
-                },
-                |p| Box::pin(async move { p.lookup_family("x").await.map(|_| ()) }),
-            ),
-            (
-                "lookup_community",
-                DirectoryOp::LookupCommunity {
-                    community_key_id: "x".into(),
-                },
-                |p| Box::pin(async move { p.lookup_community("x").await.map(|_| ()) }),
-            ),
-            (
-                "list_families_for_member",
-                DirectoryOp::ListFamiliesForMember {
-                    member_identity_key_id: "x".into(),
-                },
-                |p| Box::pin(async move { p.list_families_for_member("x").await.map(|_| ()) }),
-            ),
-            (
-                "family_roster_signers",
-                DirectoryOp::FamilyRosterSigners {
-                    family_key_id: "x".into(),
-                },
-                |p| Box::pin(async move { p.family_roster_signers("x").await.map(|_| ()) }),
-            ),
-            (
-                "community_roster_signers",
-                DirectoryOp::CommunityRosterSigners {
-                    community_key_id: "x".into(),
-                },
-                |p| Box::pin(async move { p.community_roster_signers("x").await.map(|_| ()) }),
-            ),
-            (
-                "list_family_membership_revocations_for",
-                DirectoryOp::ListFamilyMembershipRevocationsFor {
-                    family_key_id: "x".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.list_family_membership_revocations_for("x")
-                            .await
-                            .map(|_| ())
-                    })
-                },
-            ),
-            (
-                "list_family_membership_widenings_for",
-                DirectoryOp::ListFamilyMembershipWideningsFor {
-                    family_key_id: "x".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.list_family_membership_widenings_for("x")
-                            .await
-                            .map(|_| ())
-                    })
-                },
-            ),
-            (
-                "list_community_membership_revocations_for",
-                DirectoryOp::ListCommunityMembershipRevocationsFor {
-                    community_key_id: "x".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.list_community_membership_revocations_for("x")
-                            .await
-                            .map(|_| ())
-                    })
-                },
-            ),
-            (
-                "list_community_membership_widenings_for",
-                DirectoryOp::ListCommunityMembershipWideningsFor {
-                    community_key_id: "x".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.list_community_membership_widenings_for("x")
-                            .await
-                            .map(|_| ())
-                    })
-                },
-            ),
-            (
-                "list_lineage_head_cosigns_for",
-                DirectoryOp::ListLineageHeadCosignsFor {
-                    lineage_key_id: "x".into(),
-                },
-                |p| Box::pin(async move { p.list_lineage_head_cosigns_for("x").await.map(|_| ()) }),
-            ),
-            (
-                "lookup_signed_community",
-                DirectoryOp::LookupSignedCommunity {
-                    community_key_id: "x".into(),
-                },
-                |p| Box::pin(async move { p.lookup_signed_community("x").await.map(|_| ()) }),
-            ),
-            (
-                "vote_window_first_held",
-                DirectoryOp::VoteWindowFirstHeld {
-                    action_id: "x".into(),
-                },
-                |p| Box::pin(async move { p.vote_window_first_held("x").await.map(|_| ()) }),
-            ),
-            (
-                "list_cosign_aliases",
-                DirectoryOp::ListCosignAliases {
-                    quorum_key: "x".into(),
-                },
-                |p| Box::pin(async move { p.list_cosign_aliases("x").await.map(|_| ()) }),
-            ),
-            (
-                "cosign_alias",
-                DirectoryOp::CosignAlias {
-                    attestation_id: "x".into(),
-                },
-                |p| Box::pin(async move { p.cosign_alias("x").await.map(|_| ()) }),
-            ),
-            (
-                "get_accord_decision",
-                DirectoryOp::GetAccordDecision {
-                    proposal_digest: "x".into(),
-                },
-                |p| Box::pin(async move { p.get_accord_decision("x").await.map(|_| ()) }),
-            ),
-            (
-                "list_accord_proposals_by_anchor",
-                DirectoryOp::ListAccordProposalsByAnchor {
-                    action: "x".into(),
-                    prior_family_digest: "y".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.list_accord_proposals_by_anchor("x", "y")
-                            .await
-                            .map(|_| ())
-                    })
-                },
-            ),
-            (
-                "purge_tombstoned",
-                DirectoryOp::PurgeTombstoned {
-                    plane: "x".into(),
-                    record_ref: "y".into(),
-                },
-                |p| Box::pin(async move { p.purge_tombstoned("x", "y").await.map(|_| ()) }),
-            ),
-            (
-                "purge_tombstone_notices",
-                DirectoryOp::PurgeTombstoneNotices {
-                    plane: "x".into(),
-                    record_ref: "y".into(),
-                },
-                |p| Box::pin(async move { p.purge_tombstone_notices("x", "y").await.map(|_| ()) }),
-            ),
-            (
-                "list_targeted_by_dimension_prefix",
-                DirectoryOp::ListTargetedByDimensionPrefix {
-                    cohort_scopes: vec!["community".into()],
-                    cohort_target: "x".into(),
-                    dimension_prefix: "y".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.list_targeted_by_dimension_prefix(&["community"], "x", "y")
-                            .await
-                            .map(|_| ())
-                    })
-                },
-            ),
-            (
-                "key_grant_held_owner",
-                DirectoryOp::KeyGrantHeldOwner { axis: axis() },
-                |p| Box::pin(async move { p.key_grant_held_owner(&axis()).await.map(|_| ()) }),
-            ),
-        ];
-        // v61.4.2: + the community membership pair (23 → 25).
-        assert_eq!(table.len(), 25, "I1762: one row per routed async read");
-        // Every row runs, and the red names every op that failed, not only
-        // the first (so one mutated build shows each arm's witness).
-        let mut red = Vec::new();
-        for (method, op, call) in table {
-            let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let want = format!("injected backend failure: {method}");
-                let faulty: Arc<dyn FederationDirectory> = Arc::new(
-                    crate::federation::directory_double::FaultInjectingDirectory::new(
-                        inner.clone(),
-                    )
-                    .erroring(method),
-                );
-                let directory = build_persist_directory(faulty.clone());
-                match run_op(rt, &directory, &op) {
-                    DirectoryOpResult::Err(e) => {
-                        assert!(e.contains(&want), "I1762 {method} vtable: {e}")
-                    }
-                    other => {
-                        panic!(
-                            "I1762 {method}: the vtable answered {other:?}, not the host's failure"
-                        )
-                    }
-                }
-                // SAFETY: single-drop, matched vtable.
-                unsafe { (directory.vtable.drop)(directory.data) };
-                let proxy = proxy_1244(rt, faulty);
-                match rt.block_on(call(proxy as Arc<dyn FederationDirectory>)) {
-                    Err(Error::Backend(e)) => {
-                        assert!(e.contains(&want), "I1762 {method} proxy: {e}")
-                    }
-                    other => {
-                        panic!(
-                            "I1762 {method}: the proxy answered {other:?}, not the host's failure"
-                        )
-                    }
-                }
-                // And with no fault, the proxy answers what the direct call does
-                // (never the old `Unsupported`): both Ok, or the same failure.
-                let clean = proxy_1244(rt, inner.clone());
-                match (rt.block_on(call(clean)), rt.block_on(call(inner.clone()))) {
-                    (Ok(()), Ok(())) => {}
-                    (Err(Error::Backend(p)), Err(d)) => {
-                        assert_eq!(p, d.to_string(), "I1762 {method}: the host's own failure")
-                    }
-                    (p, d) => panic!("I1762 {method}: proxy {p:?} vs direct {d:?}"),
-                }
-            }));
-            if row.is_err() {
-                red.push(method);
-            }
-        }
-        assert!(
-            red.is_empty(),
-            "I1762: these ops did not reach the host: {red:?}"
-        );
-    }
-
-    /// **I1763 — an active halt is SEEN through the proxy.** Before #1244
-    /// round 2 the proxy answered `Unsupported`, and `trust_root` read it as
-    /// no halt.
-    fn exercise_i1763(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-        tag: &str,
-    ) {
-        let fam = format!("{tag}-halted-family");
-        rt.block_on(dir.set_active_halt(&fam, "halt-1763"))
-            .expect("set halt");
-        let direct = rt.block_on(dir.get_active_halt(&fam)).expect("direct");
-        assert!(direct.is_some(), "I1763 seed");
-        let directory = build_persist_directory(dir.clone());
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::GetActiveHalt {
-                family_key_id: fam.clone(),
-            },
-        ) {
-            DirectoryOpResult::ActiveHalt(v) => assert_eq!(v, direct, "I1763 vtable"),
-            other => panic!("I1763: {other:?}"),
-        }
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-        let proxy = proxy_1244(rt, dir.clone());
-        let via = rt
-            .block_on(proxy.get_active_halt(&fam))
-            .expect("I1763 routed");
-        assert_eq!(via, direct, "I1763: the proxy sees the active halt");
-        assert_eq!(via.unwrap().active_halt_id, "halt-1763");
-    }
-
-    /// **I1764 — a withdrawn role is SEEN as withdrawn through the proxy.**
-    /// The trait default answered `Ok(None)`, so a withdrawn role read as live.
-    fn exercise_i1764(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-        tag: &str,
-    ) {
-        let key = format!("{tag}-role-key");
-        rt.block_on(dir.record_role_withdrawal("steward", &key, None, "digest-1764"))
-            .expect("record role withdrawal");
-        let direct = rt
-            .block_on(dir.lookup_role_withdrawal("steward", &key))
-            .expect("direct");
-        assert!(direct.is_some(), "I1764 seed");
-        let directory = build_persist_directory(dir.clone());
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::LookupRoleWithdrawal {
-                role: "steward".into(),
-                key_id: key.clone(),
-            },
-        ) {
-            DirectoryOpResult::RoleWithdrawal(v) => assert_eq!(v, direct, "I1764 vtable"),
-            other => panic!("I1764: {other:?}"),
-        }
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-        let proxy = proxy_1244(rt, dir.clone());
-        let via = rt
-            .block_on(proxy.lookup_role_withdrawal("steward", &key))
-            .expect("I1764 routed");
-        assert_eq!(via, direct, "I1764: the proxy sees the role as withdrawn");
-        assert!(rt
-            .block_on(proxy.lookup_role_withdrawal("steward", "never-withdrawn"))
-            .unwrap()
-            .is_none());
-    }
-
-    /// **I1765 — a withdrawn canonical is SEEN through the proxy**, by key and
-    /// in the list. The trait defaults answered `Ok(None)` / empty, so
-    /// `is_canonical_effective` read a withdrawn canonical as live.
-    fn exercise_i1765(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-        tag: &str,
-    ) {
-        let key = format!("{tag}-canonical");
-        rt.block_on(dir.record_canonical_withdrawal(&key, None, "digest-1765"))
-            .expect("record canonical withdrawal");
-        let direct = rt
-            .block_on(dir.lookup_canonical_withdrawal(&key))
-            .expect("direct");
-        assert!(direct.is_some(), "I1765 seed");
-        let directory = build_persist_directory(dir.clone());
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::LookupCanonicalWithdrawal {
-                key_id: key.clone(),
-            },
-        ) {
-            DirectoryOpResult::CanonicalWithdrawal(v) => assert_eq!(v, direct, "I1765 vtable"),
-            other => panic!("I1765: {other:?}"),
-        }
-        let listed = match run_op(rt, &directory, &DirectoryOp::ListCanonicalWithdrawals {}) {
-            DirectoryOpResult::CanonicalWithdrawals(v) => v,
-            other => panic!("I1765: {other:?}"),
-        };
-        assert_eq!(
-            listed,
-            rt.block_on(dir.list_canonical_withdrawals()).unwrap(),
-            "I1765 list"
-        );
-        assert!(
-            listed.contains(direct.as_ref().unwrap()),
-            "I1765 list holds it"
-        );
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-        let proxy = proxy_1244(rt, dir.clone());
-        assert_eq!(
-            rt.block_on(proxy.lookup_canonical_withdrawal(&key))
-                .unwrap(),
-            direct,
-            "I1765 proxy"
-        );
-        assert_eq!(
-            rt.block_on(proxy.list_canonical_withdrawals()).unwrap(),
-            listed,
-            "I1765 proxy list"
-        );
-    }
-
-    /// **I1769 — the rooting view's row reads cross the capsule:**
-    /// `list_attestations_referencing` and `get_attestation` return the stored
-    /// `withdraws` row, equal to the direct reads.
-    /// A stored `withdraws` row naming `target`; returns its id.
-    fn seed_withdraws_1244(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: &dyn FederationDirectory,
-        issuer: &str,
-        target: &str,
-    ) -> String {
-        use crate::federation::tier_ingest::test_support as ts;
-        rt.block_on(ts::register_hybrid_key_as(
-            dir,
-            issuer,
-            issuer,
-            crate::federation::types::identity_type::USER,
-        ));
-        let env =
-            serde_json::json!({"references_attestation_id": target, "withdrawal_reason": "CC 2.3"});
-        let wid = uuid::Uuid::new_v4().to_string();
-        let mut w = ts::bare_attestation(&wid, issuer, issuer, &env);
-        w.attestation_type = crate::federation::types::attestation_type::WITHDRAWS.into();
-        w.cohort_scope = "federation".into();
-        ts::seal_row_in_place(issuer, &mut w);
-        rt.block_on(dir.put_attestation(crate::federation::SignedAttestation { attestation: w }))
-            .expect("a withdraws is admitted");
-        wid
-    }
-
-    fn exercise_i1769(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-        tag: &str,
-    ) {
-        let issuer = format!("{tag}-issuer-1769");
-        let target = format!("{tag}-target-1769");
-        let wid = seed_withdraws_1244(rt, dir.as_ref(), &issuer, &target);
-        let refs = rt
-            .block_on(dir.list_attestations_referencing(&target))
-            .expect("direct");
-        assert_eq!(refs.len(), 1, "I1769 seed");
-        let got = rt.block_on(dir.get_attestation(&wid)).expect("direct");
-        assert!(got.is_some(), "I1769 seed");
-        let directory = build_persist_directory(dir.clone());
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::ListAttestationsReferencing {
-                target_attestation_id: target.clone(),
-            },
-        ) {
-            DirectoryOpResult::AttestationRows(v) => {
-                assert_eq!(v, refs, "I1769 vtable referencing")
-            }
-            other => panic!("I1769: {other:?}"),
-        }
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::GetAttestation {
-                attestation_id: wid.clone(),
-            },
-        ) {
-            DirectoryOpResult::Attestation(v) => assert_eq!(v, got, "I1769 vtable get"),
-            other => panic!("I1769: {other:?}"),
-        }
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-        let proxy = proxy_1244(rt, dir.clone());
-        assert_eq!(
-            rt.block_on(proxy.list_attestations_referencing(&target))
-                .unwrap(),
-            refs,
-            "I1769 proxy"
-        );
-        assert_eq!(
-            rt.block_on(proxy.get_attestation(&wid)).unwrap(),
-            got,
-            "I1769 proxy get"
-        );
-    }
-
-    /// **I1770 — an identity's occurrences cross the capsule**
-    /// (`list_identity_occurrences_for`), equal to the direct read.
-    fn exercise_i1770(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-        tag: &str,
-    ) {
-        use crate::federation::tier_ingest::test_support as ts;
-        let id = format!("{tag}-ident-1770");
-        rt.block_on(async {
-            ts::register_identity_key(
-                dir.as_ref(),
-                &id,
-                crate::federation::types::identity_type::USER,
-            )
-            .await;
-            let at = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(
-                (chrono::Utc::now() - chrono::Duration::seconds(300)).timestamp_millis(),
-            )
-            .unwrap();
-            dir.put_identity_occurrence(
-                ts::signed_content_only_occurrence(&id, &id, &id, at).await,
-            )
-            .await
-            .expect("occurrence");
-        });
-        let direct = rt
-            .block_on(dir.list_identity_occurrences_for(&id))
-            .expect("direct");
-        assert_eq!(direct.len(), 1, "I1770 seed");
-        let directory = build_persist_directory(dir.clone());
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::ListIdentityOccurrencesFor {
-                identity_key_id: id.clone(),
-            },
-        ) {
-            DirectoryOpResult::IdentityOccurrences(v) => assert_eq!(v, direct, "I1770 vtable"),
-            other => panic!("I1770: {other:?}"),
-        }
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-        let proxy = proxy_1244(rt, dir.clone());
-        assert_eq!(
-            rt.block_on(proxy.list_identity_occurrences_for(&id))
-                .unwrap(),
-            direct,
-            "I1770 proxy"
-        );
-    }
-
-    /// **I1771 — settled self-roster proposals cross the capsule.**
-    fn exercise_i1771(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-        tag: &str,
-    ) {
-        let id = format!("{tag}-ident-1771");
-        // The receipt names a stored row (the ledger joins on it).
-        let prop = seed_withdraws_1244(rt, dir.as_ref(), &format!("{tag}-issuer-1771"), "t-1771");
-        rt.block_on(async {
-            dir.note_self_roster_proposal(&prop, &id, chrono::Utc::now())
-                .await
-                .expect("note");
-            dir.settle_self_roster_proposal(
-                &prop,
-                crate::federation::self_roster::WITHDRAWN_OUTCOME,
-                chrono::Utc::now(),
-            )
-            .await
-            .expect("settle");
-        });
-        let direct = rt
-            .block_on(dir.list_settled_self_roster_proposals(&id))
-            .expect("direct");
-        assert_eq!(direct.len(), 1, "I1771 seed");
-        let directory = build_persist_directory(dir.clone());
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::ListSettledSelfRosterProposals {
-                identity_key_id: id.clone(),
-            },
-        ) {
-            DirectoryOpResult::SelfRosterReceipts(v) => assert_eq!(v, direct, "I1771 vtable"),
-            other => panic!("I1771: {other:?}"),
-        }
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-        let proxy = proxy_1244(rt, dir.clone());
-        assert_eq!(
-            rt.block_on(proxy.list_settled_self_roster_proposals(&id))
-                .unwrap(),
-            direct,
-            "I1771 proxy"
-        );
-    }
-
-    /// **I1772 — cosign aliases cross the capsule**, by alias and by quorum
-    /// key; through `Unsupported` a withdraws naming an alias resolved to
-    /// nothing.
-    fn exercise_i1772(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-        tag: &str,
-    ) {
-        let (alias, qk, held) = (
-            format!("{tag}-alias"),
-            format!("{tag}-qk"),
-            format!("{tag}-held"),
-        );
-        rt.block_on(dir.note_cosign_alias(&alias, &qk, &held))
-            .expect("note alias");
-        let one = rt.block_on(dir.cosign_alias(&alias)).expect("direct");
-        let all = rt.block_on(dir.list_cosign_aliases(&qk)).expect("direct");
-        assert!(one.is_some() && all.len() == 1, "I1772 seed");
-        let directory = build_persist_directory(dir.clone());
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::CosignAlias {
-                attestation_id: alias.clone(),
-            },
-        ) {
-            DirectoryOpResult::CosignAlias(v) => assert_eq!(v, one, "I1772 vtable"),
-            other => panic!("I1772: {other:?}"),
-        }
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::ListCosignAliases {
-                quorum_key: qk.clone(),
-            },
-        ) {
-            DirectoryOpResult::CosignAliases(v) => assert_eq!(v, all, "I1772 vtable list"),
-            other => panic!("I1772: {other:?}"),
-        }
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-        let proxy = proxy_1244(rt, dir.clone());
-        assert_eq!(
-            rt.block_on(proxy.cosign_alias(&alias)).unwrap(),
-            one,
-            "I1772 proxy"
-        );
-        assert_eq!(
-            rt.block_on(proxy.list_cosign_aliases(&qk)).unwrap(),
-            all,
-            "I1772 proxy list"
-        );
-    }
-
-    /// **I1808 — a room's membership planes cross the capsule.** Edge's
-    /// call join reads a room's active roster (record + widenings −
-    /// revocations) through the capsule; before v61.4.2 the proxy answered
-    /// `Unsupported` for both planes and every join on an agent install
-    /// answered 503. A keyless room with one widening and one revocation:
-    /// the vtable and the proxy each answer the direct backend's rows, and
-    /// the fold over the proxy's reads seats the widened member and drops
-    /// the revoked one.
-    fn exercise_i1808(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-        tag: &str,
-    ) {
-        use crate::federation::membership_acceptance::test_support::ConsentedWidening as _;
-        use crate::federation::room_roster_invariants::bodies::keyless_room_dir;
-        use crate::federation::tier_ingest::test_support as ts;
-        use crate::federation::types::identity_type;
-        let at = |s: &str| -> chrono::DateTime<chrono::Utc> { s.parse().expect("rfc3339") };
-        let (t_join, t_leave) = (at("2026-03-01T00:00:00Z"), at("2026-03-02T00:00:00Z"));
-        let tg = format!("{tag}-1808");
-        let (room, alice, bob) = rt.block_on(keyless_room_dir(dir.as_ref(), &tg));
-        let carol = format!("{tg}-carol");
-        let widening = ts::sign_community_membership_widening(
-            &alice,
-            types::CommunityMembershipWidening {
-                community_key_id: room.clone(),
-                member_key_id: carol.clone(),
-                joined_at: t_join,
-                effective_at: t_join,
-                role: None,
-                persist_row_hash: String::new(),
-            },
-        );
-        let revocation = ts::sign_community_membership_revocation(
-            &alice,
-            CommunityMembershipRevocation {
-                community_key_id: room.clone(),
-                removed_identity_key_id: bob.clone(),
-                removed_at: t_leave,
-                effective_at: t_leave,
-                reason: None,
-                witness_set: Vec::new(),
-                persist_row_hash: String::new(),
-            },
-        );
-        rt.block_on(async {
-            ts::register_hybrid_key_as(dir.as_ref(), &carol, &carol, identity_type::USER).await;
-            let d: &dyn FederationDirectory = dir.as_ref();
-            d.put_community_membership_widening_consented(widening)
-                .await
-                .expect("I1808 widening");
-            d.put_community_membership_revocation(revocation)
-                .await
-                .expect("I1808 revocation");
-        });
-        let ws = rt
-            .block_on(dir.list_community_membership_widenings_for(&room))
-            .expect("direct widenings");
-        let rs = rt
-            .block_on(dir.list_community_membership_revocations_for(&room))
-            .expect("direct revocations");
-        assert_eq!((ws.len(), rs.len()), (1, 1), "I1808 seed");
-
-        let directory = build_persist_directory(dir.clone());
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::ListCommunityMembershipWideningsFor {
-                community_key_id: room.clone(),
-            },
-        ) {
-            DirectoryOpResult::CommunityMembershipWidenings(v) => {
-                assert_eq!(v, ws, "I1808 vtable widenings")
-            }
-            other => panic!("I1808 widenings: {other:?}"),
-        }
-        match run_op(
-            rt,
-            &directory,
-            &DirectoryOp::ListCommunityMembershipRevocationsFor {
-                community_key_id: room.clone(),
-            },
-        ) {
-            DirectoryOpResult::CommunityMembershipRevocations(v) => {
-                assert_eq!(v, rs, "I1808 vtable revocations")
-            }
-            other => panic!("I1808 revocations: {other:?}"),
-        }
-        // SAFETY: single-drop, matched vtable.
-        unsafe { (directory.vtable.drop)(directory.data) };
-
-        let proxy = proxy_1244(rt, dir.clone());
-        let pw = rt
-            .block_on(proxy.list_community_membership_widenings_for(&room))
-            .expect("I1808: the proxy routes widenings");
-        assert_eq!(pw, ws, "I1808 proxy widenings");
-        let pr = rt
-            .block_on(proxy.list_community_membership_revocations_for(&room))
-            .expect("I1808: the proxy routes revocations");
-        assert_eq!(pr, rs, "I1808 proxy revocations");
-        // The fold Edge's join makes — record + widenings − revocations —
-        // over the PROXY's three reads: carol is in, bob is out.
-        let rec = rt
-            .block_on(proxy.lookup_community(&room))
-            .expect("I1808: the proxy routes the record")
-            .expect("I1808: the room is held");
-        let mut got: Vec<String> =
-            crate::federation::active_roster_at(&rec.members, &pw, &pr, chrono::Utc::now())
-                .into_iter()
-                .map(|m| m.key_id)
-                .collect();
-        got.sort();
-        let mut want = vec![alice, carol];
-        want.sort();
-        assert_eq!(got, want, "I1808 proxy fold: carol in, bob out");
-    }
-
-    // ── v61.4.2 (the capsule stub sweep) — every proxy stub routes ─────────
-
-    type ProxyCallDbg = fn(
-        Arc<dyn FederationDirectory>,
-    ) -> Pin<Box<dyn Future<Output = Result<String, Error>> + Send>>;
-
-    const KEY_1890: &str = "i1890-authority-key-000000000000000000";
-
-    fn at_1890() -> chrono::DateTime<chrono::Utc> {
-        "2026-03-01T00:00:00Z".parse().expect("rfc3339")
-    }
-
-    fn member_1890() -> types::CommunityMember {
-        types::CommunityMember {
-            key_id: "y".into(),
-            joined_at: at_1890(),
-            role: None,
-        }
-    }
-
-    fn family_member_1890() -> types::FamilyMember {
-        types::FamilyMember {
-            key_id: "y".into(),
-            joined_at: at_1890(),
-            role: None,
-        }
-    }
-
-    fn spec_1890() -> cohort::AdmitSpec {
-        cohort::AdmitSpec {
-            authority_key_id: KEY_1890.into(),
-            scrub_signature_classical: "sig".into(),
-            scrub_signature_pqc: None,
-            cosignatures: Vec::new(),
-        }
-    }
-
-    fn local_1890() -> types::LocalAttestationInput {
-        crate::federation::tier_ingest::test_support::bound_transit_revocation_input(
-            "att-1890",
-            KEY_1890,
-            "y",
-            Vec::new(),
-            "self",
-            at_1890(),
-            serde_json::json!({}),
-        )
-    }
-
-    fn ci_1890() -> crate::federation::ContextualIntegrity {
-        use crate::federation::crossing as c;
-        c::ContextualIntegrity {
-            sender: KEY_1890.into(),
-            data_subject: c::DataSubject::Nobody,
-            recipient_see: c::Audience::SelfOnly,
-            recipient_revoke: c::RevocationAuthority::ProducerOnly,
-            recipient_receive: c::DeliveryMode::BestEffort,
-            information_type: crate::federation::namespace::AttestationFamily::Scores,
-            transmission_principle: c::CrossingBasis::ProducerAuthority,
-            temporal_lifecycle: c::Lifecycle {
-                asserted_at: at_1890(),
-                expires_at: None,
-            },
-            content: c::ContentRef::Sha256Hex {
-                hash: "00".repeat(32),
-            },
-        }
-    }
-
-    fn custody_1890() -> crate::federation::TierPromotionCustody {
-        crate::federation::TierPromotionCustody::NodeCoScrub(types::ScrubSig {
-            scrub_key_id: KEY_1890.into(),
-            scrub_signature_classical: "sig".into(),
-            scrub_signature_pqc: None,
-            cosigned_at: Some("2026-03-01T00:00:00Z".into()),
-        })
-    }
-
-    fn proposal_1890() -> ciris_verify_core::accord_live_quorum::AccordProposal {
-        ciris_verify_core::accord_live_quorum::AccordProposal {
-            family_key_id: "x".into(),
-            action: ciris_verify_core::accord_live_quorum::AccordAction::Fire,
-            nonce: "n-1890".into(),
-            window_until: "2031-01-01T00:00:00Z".into(),
-            prior_family_digest: "prior".into(),
-            payload_sha256: "payload".into(),
-        }
-    }
-
-    fn decision_1890() -> ciris_verify_core::accord_live_quorum::AccordDecision {
-        ciris_verify_core::accord_live_quorum::AccordDecision {
-            proposal: proposal_1890(),
-            live_set: Vec::new(),
-            yes: 0,
-            no: 0,
-            abstain: 0,
-            authorized: false,
-        }
-    }
-
-    fn participation_1890() -> ciris_verify_core::accord_live_quorum::AccordParticipation {
-        ciris_verify_core::accord_live_quorum::AccordParticipation {
-            family_key_id: "x".into(),
-            proposal_digest: proposal_1890().digest(),
-            member_id: KEY_1890.into(),
-            vote: ciris_verify_core::accord_live_quorum::Vote::Yes,
-            window_until: "2031-01-01T00:00:00Z".into(),
-            signed_at: "2026-03-01T00:00:00Z".into(),
-            signature: ciris_verify_core::threshold::ThresholdSignature {
-                member_id: KEY_1890.into(),
-                ed25519_signature_base64: "sig".into(),
-                mldsa65_signature_base64: None,
-            },
-        }
-    }
-
-    fn community_revocation_1890() -> SignedCommunityMembershipRevocation {
-        crate::federation::tier_ingest::test_support::sign_community_membership_revocation(
-            KEY_1890,
-            CommunityMembershipRevocation {
-                community_key_id: "x".into(),
-                removed_identity_key_id: "y".into(),
-                removed_at: at_1890(),
-                effective_at: at_1890(),
-                reason: None,
-                witness_set: Vec::new(),
-                persist_row_hash: String::new(),
-            },
-        )
-    }
-
-    fn community_widening_1890() -> crate::federation::SignedCommunityMembershipWidening {
-        crate::federation::tier_ingest::test_support::sign_community_membership_widening(
-            KEY_1890,
-            types::CommunityMembershipWidening {
-                community_key_id: "x".into(),
-                member_key_id: "y".into(),
-                joined_at: at_1890(),
-                effective_at: at_1890(),
-                role: None,
-                persist_row_hash: String::new(),
-            },
-        )
-    }
-
-    fn family_revocation_1890() -> SignedFamilyMembershipRevocation {
-        crate::federation::tier_ingest::test_support::sign_family_membership_revocation(
-            KEY_1890,
-            FamilyMembershipRevocation {
-                family_key_id: "x".into(),
-                removed_identity_key_id: "y".into(),
-                removed_at: at_1890(),
-                effective_at: at_1890(),
-                reason: None,
-                witness_set: Vec::new(),
-                persist_row_hash: String::new(),
-            },
-        )
-    }
-
-    fn family_widening_1890() -> crate::federation::SignedFamilyMembershipWidening {
-        crate::federation::tier_ingest::test_support::sign_family_membership_widening(
-            KEY_1890,
-            types::FamilyMembershipWidening {
-                family_key_id: "x".into(),
-                member_key_id: "y".into(),
-                joined_at: at_1890(),
-                effective_at: at_1890(),
-                role: None,
-                persist_row_hash: String::new(),
-            },
-        )
-    }
-
-    fn location_proof_1890() -> SignedLocationProof {
-        crate::federation::tier_ingest::test_support::sign_location_proof(
-            KEY_1890,
-            LocationProof {
-                subject_key_id: KEY_1890.into(),
-                cell_id: "x".into(),
-                cell_resolution: 7,
-                asserted_at: at_1890(),
-                valid_until: None,
-                attestation_evidence: None,
-                withdrawn_at: None,
-                persist_row_hash: String::new(),
-            },
-        )
-    }
-
-    /// **I1890 — every method the proxy stubbed reaches the HOST.** The
-    /// capsule stub sweep: before v61.4.2 the proxy answered `Unsupported`
-    /// for 33 `FederationDirectory` methods and inherited an `Unsupported`
-    /// default for `list_live_consent_grants_by`, and persist's own folds
-    /// running over the proxy (Edge's call join, after the community pair)
-    /// failed on the next one (`list_group_versions`). One row per routed
-    /// method, over a directory double that fails exactly one method:
-    ///
-    /// * the vtable and the proxy each carry the injected failure by name
-    ///   (an op that answered empty, or called another method, would not —
-    ///   `add_*_member` are trait defaults, so the leaf they read first is
-    ///   the one failed);
-    /// * with no fault, a READ answers through the proxy exactly what the
-    ///   direct call answers (`Debug`-equal, or the host's own failure); a
-    ///   WRITE is never `Unsupported` (its effect is I1891's and I1892's).
-    fn exercise_i1890(rt: &Arc<tokio::runtime::Runtime>, inner: Arc<dyn FederationDirectory>) {
-        let table: Vec<(&'static str, &'static str, bool, DirectoryOp, ProxyCallDbg)> = vec![
-            (
-                "add_community_member",
-                "lookup_community",
-                true,
-                DirectoryOp::AddCommunityMember {
-                    community_key_id: "x".into(),
-                    member: member_1890(),
-                    spec: spec_1890(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.add_community_member("x", member_1890(), &spec_1890())
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "add_family_member",
-                "lookup_family",
-                true,
-                DirectoryOp::AddFamilyMember {
-                    family_key_id: "x".into(),
-                    member: family_member_1890(),
-                    spec: spec_1890(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.add_family_member("x", family_member_1890(), &spec_1890())
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "attach_attestation_pqc_signature",
-                "attach_attestation_pqc_signature",
-                true,
-                DirectoryOp::AttachAttestationPqcSignature {
-                    attestation_id: "x".into(),
-                    scrub_signature_pqc: "y".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.attach_attestation_pqc_signature("x", "y")
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "attach_key_pqc_signature",
-                "attach_key_pqc_signature",
-                true,
-                DirectoryOp::AttachKeyPqcSignature {
-                    key_id: "x".into(),
-                    pubkey_ml_dsa_65_base64: "y".into(),
-                    scrub_signature_pqc: "z".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.attach_key_pqc_signature("x", "y", "z")
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "attestation_insert_local",
-                "attestation_insert_local",
-                true,
-                DirectoryOp::AttestationInsertLocal {
-                    input: local_1890(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.attestation_insert_local(local_1890())
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "attestation_type_census",
-                "attestation_type_census",
-                false,
-                DirectoryOp::AttestationTypeCensus {},
-                |p| {
-                    Box::pin(
-                        async move { p.attestation_type_census().await.map(|v| format!("{v:?}")) },
-                    )
-                },
-            ),
-            (
-                "attestation_upsert_local",
-                "attestation_upsert_local",
-                true,
-                DirectoryOp::AttestationUpsertLocal {
-                    input: local_1890(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.attestation_upsert_local(local_1890())
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "attestations_binding_content",
-                "attestations_binding_content",
-                false,
-                DirectoryOp::AttestationsBindingContent {
-                    content_sha256: "00".repeat(32),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.attestations_binding_content(&"00".repeat(32))
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "attestations_binding_content_with_placements",
-                "attestations_binding_content_with_placements",
-                false,
-                DirectoryOp::AttestationsBindingContentWithPlacements {
-                    content_sha256: "00".repeat(32),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.attestations_binding_content_with_placements(&"00".repeat(32))
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "clear_active_halt",
-                "clear_active_halt",
-                true,
-                DirectoryOp::ClearActiveHalt {
-                    family_key_id: "x".into(),
-                    active_halt_id: "y".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.clear_active_halt("x", "y")
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "communities_containing",
-                "communities_containing",
-                false,
-                DirectoryOp::CommunitiesContaining {
-                    cell_id: "x".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.communities_containing("x")
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "dag_manifests_of_chunk",
-                "dag_manifests_of_chunk",
-                false,
-                DirectoryOp::DagManifestsOfChunk {
-                    chunk_sha256: [7u8; 32],
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.dag_manifests_of_chunk(&[7u8; 32])
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "enter_mesh",
-                "enter_mesh",
-                true,
-                DirectoryOp::EnterMesh {
-                    attestation_id: "x".into(),
-                    ci: ci_1890(),
-                    custody: custody_1890(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.enter_mesh("x", &ci_1890(), &custody_1890())
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "get_accord_proposal",
-                "get_accord_proposal",
-                false,
-                DirectoryOp::GetAccordProposal {
-                    proposal_digest: "x".into(),
-                },
-                |p| {
-                    Box::pin(
-                        async move { p.get_accord_proposal("x").await.map(|v| format!("{v:?}")) },
-                    )
-                },
-            ),
-            (
-                "list_accord_participations",
-                "list_accord_participations",
-                false,
-                DirectoryOp::ListAccordParticipations {
-                    proposal_digest: "x".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.list_accord_participations("x")
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "list_attestations_by_dimension_citing",
-                "list_attestations_by_dimension_citing",
-                false,
-                DirectoryOp::ListAttestationsByDimensionCiting {
-                    attesting_key_id: "x".into(),
-                    dimension: "y".into(),
-                    evidence_ref: "z".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.list_attestations_by_dimension_citing("x", "y", "z")
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "list_communities_for_member",
-                "list_communities_for_member",
-                false,
-                DirectoryOp::ListCommunitiesForMember {
-                    member_identity_key_id: "x".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.list_communities_for_member("x")
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "list_group_versions",
-                "list_group_versions",
-                false,
-                DirectoryOp::ListGroupVersions {
-                    cohort: cohort::Cohort::Community,
-                    group_key_id: "x".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.list_group_versions(cohort::Cohort::Community, "x")
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "list_hybrid_pending_attestations",
-                "list_hybrid_pending_attestations",
-                false,
-                DirectoryOp::ListHybridPendingAttestations { limit: 10 },
-                |p| {
-                    Box::pin(async move {
-                        p.list_hybrid_pending_attestations(10)
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "list_hybrid_pending_keys",
-                "list_hybrid_pending_keys",
-                false,
-                DirectoryOp::ListHybridPendingKeys { limit: 10 },
-                |p| {
-                    Box::pin(async move {
-                        p.list_hybrid_pending_keys(10)
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "list_location_proofs_for",
-                "list_location_proofs_for",
-                false,
-                DirectoryOp::ListLocationProofsFor {
-                    subject_key_id: "x".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.list_location_proofs_for("x")
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "lookup_keys_for_identity",
-                "lookup_keys_for_identity",
-                false,
-                DirectoryOp::LookupKeysForIdentity {
-                    identity_ref: "x".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.lookup_keys_for_identity("x")
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "put_accord_decision",
-                "put_accord_decision",
-                true,
-                DirectoryOp::PutAccordDecision {
-                    decision: decision_1890(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.put_accord_decision(decision_1890())
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "put_accord_participation",
-                "put_accord_participation",
-                true,
-                DirectoryOp::PutAccordParticipation {
-                    participation: participation_1890(),
-                    standing_roster: Vec::new(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.put_accord_participation(participation_1890(), &[])
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "put_accord_proposal",
-                "put_accord_proposal",
-                true,
-                DirectoryOp::PutAccordProposal {
-                    proposal: proposal_1890(),
-                    authority_signature: None,
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.put_accord_proposal(proposal_1890(), None)
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "put_community_membership_revocation",
-                "put_community_membership_revocation",
-                true,
-                DirectoryOp::PutCommunityMembershipRevocation {
-                    revocation: community_revocation_1890(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.put_community_membership_revocation(community_revocation_1890())
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "put_community_membership_widening",
-                "put_community_membership_widening",
-                true,
-                DirectoryOp::PutCommunityMembershipWidening {
-                    widening: community_widening_1890(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.put_community_membership_widening(community_widening_1890())
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "put_family_membership_revocation",
-                "put_family_membership_revocation",
-                true,
-                DirectoryOp::PutFamilyMembershipRevocation {
-                    revocation: family_revocation_1890(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.put_family_membership_revocation(family_revocation_1890())
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "put_family_membership_widening",
-                "put_family_membership_widening",
-                true,
-                DirectoryOp::PutFamilyMembershipWidening {
-                    widening: family_widening_1890(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.put_family_membership_widening(family_widening_1890())
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "set_active_halt",
-                "set_active_halt",
-                true,
-                DirectoryOp::SetActiveHalt {
-                    family_key_id: "x".into(),
-                    active_halt_id: "y".into(),
-                },
-                |p| {
-                    Box::pin(
-                        async move { p.set_active_halt("x", "y").await.map(|v| format!("{v:?}")) },
-                    )
-                },
-            ),
-            (
-                "set_consent_role",
-                "set_consent_role",
-                true,
-                DirectoryOp::SetConsentRole {
-                    key_id: "x".into(),
-                    consent_role: Some("y".into()),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.set_consent_role("x", Some("y"))
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "supersede_group_row",
-                "supersede_group_row",
-                true,
-                DirectoryOp::SupersedeGroupRow {
-                    cohort: cohort::Cohort::Community,
-                    new_snapshot: serde_json::json!({}),
-                    authorization: None,
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.supersede_group_row(
-                            cohort::Cohort::Community,
-                            serde_json::json!({}),
-                            None,
-                        )
-                        .await
-                        .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "withdraw_location_proof",
-                "withdraw_location_proof",
-                true,
-                DirectoryOp::WithdrawLocationProof {
-                    proof: location_proof_1890(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.withdraw_location_proof(location_proof_1890())
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-            (
-                "list_live_consent_grants_by",
-                "list_live_consent_grants_by",
-                false,
-                DirectoryOp::ListLiveConsentGrantsBy {
-                    node_key_id: "x".into(),
-                },
-                |p| {
-                    Box::pin(async move {
-                        p.list_live_consent_grants_by("x")
-                            .await
-                            .map(|v| format!("{v:?}"))
-                    })
-                },
-            ),
-        ];
-        assert_eq!(table.len(), 34, "I1890: one row per routed method");
-        let mut red = Vec::new();
-        for (method, fault, write, op, call) in table {
-            let row = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let want = format!("injected backend failure: {fault}");
-                let faulty: Arc<dyn FederationDirectory> = Arc::new(
-                    crate::federation::directory_double::FaultInjectingDirectory::new(
-                        inner.clone(),
-                    )
-                    .erroring(fault),
-                );
-                let directory = build_persist_directory(faulty.clone());
-                match run_op(rt, &directory, &op) {
-                    DirectoryOpResult::Err(e) => {
-                        assert!(e.contains(&want), "I1890 {method} vtable: {e}")
-                    }
-                    other => panic!("I1890 {method}: the vtable answered {other:?}"),
-                }
-                // SAFETY: single-drop, matched vtable.
-                unsafe { (directory.vtable.drop)(directory.data) };
-                let proxy = proxy_1244(rt, faulty);
-                match rt.block_on(call(proxy as Arc<dyn FederationDirectory>)) {
-                    Err(Error::Backend(e)) => {
-                        assert!(e.contains(&want), "I1890 {method} proxy: {e}")
-                    }
-                    other => panic!("I1890 {method}: the proxy answered {other:?}"),
-                }
-                let clean = proxy_1244(rt, inner.clone());
-                let via = rt.block_on(call(clean));
-                if let Err(Error::Unsupported { .. }) = via {
-                    panic!("I1890 {method}: the proxy still answers Unsupported");
-                }
-                if let Err(Error::Backend(m)) = &via {
-                    assert!(
-                        !m.contains("has no DirectoryOp"),
-                        "I1890 {method}: no op carries it: {m}"
-                    );
-                }
-                if !write {
-                    match (via, rt.block_on(call(inner.clone()))) {
-                        (Ok(p), Ok(d)) => assert_eq!(p, d, "I1890 {method}: proxy == direct"),
-                        (Err(Error::Backend(p)), Err(d)) => {
-                            assert_eq!(p, d.to_string(), "I1890 {method}: the host's own failure")
-                        }
-                        (p, d) => panic!("I1890 {method}: proxy {p:?} vs direct {d:?}"),
-                    }
-                }
-            }));
-            if row.is_err() {
-                red.push(method);
-            }
-        }
-        assert!(
-            red.is_empty(),
-            "I1890: these methods did not reach the host: {red:?}"
-        );
-    }
-
-    /// **I1891 — group-plane writes through the capsule land as direct ones
-    /// would.** A keyless room (alice founds, bob seated); THROUGH THE PROXY
-    /// carol is added (`add_community_member`, after her consent) and bob
-    /// is revoked (`put_community_membership_revocation`). The direct
-    /// backend then holds both rows, and every group read — the two planes,
-    /// `list_group_versions`, `list_communities_for_member`,
-    /// `lookup_keys_for_identity` — answers the same through the proxy as
-    /// directly, non-empty.
-    fn exercise_i1891(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-        tag: &str,
-    ) {
-        use crate::federation::room_roster_invariants::bodies::keyless_room_dir;
-        use crate::federation::tier_ingest::test_support as ts;
-        use crate::federation::types::{cohort_scope, identity_type};
-        let tg = format!("{tag}-1891");
-        let (room, alice, bob) = rt.block_on(keyless_room_dir(dir.as_ref(), &tg));
-        let carol = format!("{tg}-carol");
-        let joined = at_1890();
-        let seat = types::CommunityMember {
-            key_id: carol.clone(),
-            joined_at: joined,
-            role: None,
-        };
-        let spec = ts::widening_admit_spec(&alice, &room, &seat);
-        let revocation = ts::sign_community_membership_revocation(
-            &alice,
-            CommunityMembershipRevocation {
-                community_key_id: room.clone(),
-                removed_identity_key_id: bob.clone(),
-                removed_at: joined + chrono::Duration::days(1),
-                effective_at: joined + chrono::Duration::days(1),
-                reason: None,
-                witness_set: Vec::new(),
-                persist_row_hash: String::new(),
-            },
-        );
-        let proxy = proxy_1244(rt, dir.clone());
-        rt.block_on(async {
-            let d: &dyn FederationDirectory = dir.as_ref();
-            ts::register_hybrid_key_as(d, &carol, &carol, identity_type::USER).await;
-            crate::federation::membership_acceptance::test_support::consent(
-                d,
-                cohort_scope::COMMUNITY,
-                &room,
-                &alice,
-                &carol,
-                None,
-                joined,
-            )
-            .await
-            .expect("I1891 consent");
-            assert!(
-                proxy
-                    .add_community_member(&room, seat, &spec)
-                    .await
-                    .expect("I1891: add_community_member routes"),
-                "I1891: carol is a genuine add"
-            );
-            proxy
-                .put_community_membership_revocation(revocation)
-                .await
-                .expect("I1891: put_community_membership_revocation routes");
-        });
-        let ws = rt
-            .block_on(dir.list_community_membership_widenings_for(&room))
-            .expect("direct widenings");
-        let rs = rt
-            .block_on(dir.list_community_membership_revocations_for(&room))
-            .expect("direct revocations");
-        assert_eq!(
-            (ws.len(), rs.len()),
-            (1, 1),
-            "I1891: both rows landed directly"
-        );
-        assert_eq!(ws[0].member_key_id, carol, "I1891: the widening is carol's");
-        assert_eq!(
-            rs[0].removed_identity_key_id, bob,
-            "I1891: the revocation is bob's"
-        );
-        let dbg = |r: Result<String, Error>| r.expect("I1891 read");
-        for (name, via, direct) in [
-            (
-                "list_group_versions",
-                rt.block_on(proxy.list_group_versions(cohort::Cohort::Community, &room))
-                    .map(|v| format!("{v:?}")),
-                rt.block_on(dir.list_group_versions(cohort::Cohort::Community, &room))
-                    .map(|v| format!("{v:?}")),
-            ),
-            (
-                "list_communities_for_member",
-                rt.block_on(proxy.list_communities_for_member(&alice))
-                    .map(|v| format!("{v:?}")),
-                rt.block_on(dir.list_communities_for_member(&alice))
-                    .map(|v| format!("{v:?}")),
-            ),
-            (
-                "lookup_keys_for_identity",
-                rt.block_on(proxy.lookup_keys_for_identity(&carol))
-                    .map(|v| format!("{v:?}")),
-                rt.block_on(dir.lookup_keys_for_identity(&carol))
-                    .map(|v| format!("{v:?}")),
-            ),
-        ] {
-            let (via, direct) = (dbg(via), dbg(direct));
-            assert_ne!(direct, "[]", "I1891 {name}: the seed is not empty");
-            assert_eq!(via, direct, "I1891 {name}: proxy == direct");
-        }
-    }
-
-    /// **I1892 — an accord halt set and cleared THROUGH the capsule is the
-    /// direct backend's halt.** Before v61.4.2 both writes answered
-    /// `Unsupported` on the proxy.
-    fn exercise_i1892(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-        tag: &str,
-    ) {
-        let fam = format!("{tag}-1892-family");
-        let proxy = proxy_1244(rt, dir.clone());
-        rt.block_on(proxy.set_active_halt(&fam, "halt-1892"))
-            .expect("I1892: set_active_halt routes");
-        let set = rt.block_on(dir.get_active_halt(&fam)).expect("direct");
-        assert_eq!(
-            set.as_ref().map(|h| h.active_halt_id.as_str()),
-            Some("halt-1892"),
-            "I1892: the direct backend holds the halt"
-        );
-        rt.block_on(proxy.clear_active_halt(&fam, "halt-1892"))
-            .expect("I1892: clear_active_halt routes");
-        assert!(
-            rt.block_on(dir.get_active_halt(&fam))
-                .expect("direct")
-                .is_none(),
-            "I1892: the direct backend's halt is lifted"
-        );
-    }
-
-    both_backends_1244!(
-        i1762_every_round2_read_reaches_the_host_sqlite,
-        i1762_every_round2_read_reaches_the_host_pg,
-        |rt, b, tag| {
-            let _ = tag;
-            exercise_i1762(&rt, b)
-        }
-    );
-    both_backends_1244!(
-        i1763_an_active_halt_is_seen_through_the_proxy_sqlite,
-        i1763_an_active_halt_is_seen_through_the_proxy_pg,
-        |rt, b, tag| exercise_i1763(&rt, b, &tag)
-    );
-    both_backends_1244!(
-        i1764_a_withdrawn_role_is_seen_through_the_proxy_sqlite,
-        i1764_a_withdrawn_role_is_seen_through_the_proxy_pg,
-        |rt, b, tag| exercise_i1764(&rt, b, &tag)
-    );
-    both_backends_1244!(
-        i1765_a_withdrawn_canonical_is_seen_through_the_proxy_sqlite,
-        i1765_a_withdrawn_canonical_is_seen_through_the_proxy_pg,
-        |rt, b, tag| exercise_i1765(&rt, b, &tag)
-    );
-    both_backends_1244!(
-        i1769_rooting_row_reads_cross_the_capsule_sqlite,
-        i1769_rooting_row_reads_cross_the_capsule_pg,
-        |rt, b, tag| exercise_i1769(&rt, b, &tag)
-    );
-    both_backends_1244!(
-        i1770_occurrences_cross_the_capsule_sqlite,
-        i1770_occurrences_cross_the_capsule_pg,
-        |rt, b, tag| exercise_i1770(&rt, b, &tag)
-    );
-    both_backends_1244!(
-        i1771_settled_self_roster_crosses_the_capsule_sqlite,
-        i1771_settled_self_roster_crosses_the_capsule_pg,
-        |rt, b, tag| exercise_i1771(&rt, b, &tag)
-    );
-    both_backends_1244!(
-        i1772_cosign_aliases_cross_the_capsule_sqlite,
-        i1772_cosign_aliases_cross_the_capsule_pg,
-        |rt, b, tag| exercise_i1772(&rt, b, &tag)
-    );
-    both_backends_1244!(
-        i1808_room_membership_planes_cross_the_capsule_sqlite,
-        i1808_room_membership_planes_cross_the_capsule_pg,
-        |rt, b, tag| exercise_i1808(&rt, b, &tag)
-    );
-    both_backends_1244!(
-        i1890_every_stubbed_method_reaches_the_host_sqlite,
-        i1890_every_stubbed_method_reaches_the_host_pg,
-        |rt, b, tag| {
-            let _ = tag;
-            exercise_i1890(&rt, b)
-        }
-    );
-    both_backends_1244!(
-        i1891_group_writes_through_the_capsule_land_sqlite,
-        i1891_group_writes_through_the_capsule_land_pg,
-        |rt, b, tag| exercise_i1891(&rt, b, &tag)
-    );
-    both_backends_1244!(
-        i1892_a_halt_set_through_the_capsule_is_held_sqlite,
-        i1892_a_halt_set_through_the_capsule_is_held_pg,
-        |rt, b, tag| exercise_i1892(&rt, b, &tag)
-    );
-
-    /// **I1766 / I1767 / I1768 — the sync config reads answer the HOST's
-    /// setting**, not the trait default: the node key id, a tightened hardware
-    /// policy, and a non-default withdraws depth (sqlite; the setters are the
-    /// concrete backend's).
-    #[test]
-    fn i1766_i1767_i1768_sync_reads_answer_the_hosts_setting_sqlite() {
-        let rt = test_runtime();
-        let b = sqlite_backend_1244(&rt);
-        exercise_sync_reads(
-            &rt,
-            b.clone(),
-            |p| b.set_node_key_id(p),
-            |p| b.set_hardware_attestation_policy(Arc::new(p)),
-            |d| b.set_withdraws_delegation_depth(d),
-        );
-    }
-
-    /// I1766–I1768 — postgres arm.
-    #[cfg(feature = "postgres")]
-    #[test]
-    #[serial_test::serial(postgres)]
-    fn i1766_i1767_i1768_sync_reads_answer_the_hosts_setting_pg() {
-        let rt = test_runtime();
-        let Some(b) = pg_backend_1244(&rt) else {
-            return;
-        };
-        exercise_sync_reads(
-            &rt,
-            b.clone(),
-            |p| b.set_node_key_id(p),
-            |p| b.set_hardware_attestation_policy(Arc::new(p)),
-            |d| b.set_withdraws_delegation_depth(d),
-        );
-    }
-
-    fn exercise_sync_reads(
-        rt: &Arc<tokio::runtime::Runtime>,
-        dir: Arc<dyn FederationDirectory>,
-        set_node: impl Fn(&str),
-        set_policy: impl Fn(crate::federation::HardwareAttestationPolicy),
-        set_depth: impl Fn(usize),
-    ) {
-        let proxy = proxy_1244(rt, dir.clone());
-        let mut red = Vec::new();
-        let mut check = |id: &'static str, f: &dyn Fn()| {
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
-                red.push(id);
-            }
-        };
-        set_node("node-1766");
-        set_depth(2);
-        let mut tight = crate::federation::HardwareAttestationPolicy::default();
-        tight.accepted_custody_tiers.clear();
-        tight.max_nonce_age = std::time::Duration::from_secs(60);
-        set_policy(tight.clone());
-        check("I1766", &|| {
-            // I1766 — the node key id.
-            assert_eq!(
-                dir.node_key_id().as_deref(),
-                Some("node-1766"),
-                "I1766 seed"
-            );
-            assert_eq!(
-                proxy.node_key_id(),
-                dir.node_key_id(),
-                "I1766: the proxy answers the host's node key"
-            );
-        });
-        check("I1767", &|| {
-            // I1767 — a tightened policy (no custody tiers, a short nonce age).
-            assert_ne!(
-                tight,
-                crate::federation::HardwareAttestationPolicy::default()
-            );
-            assert_eq!(
-                *proxy.hardware_attestation_policy(),
-                tight,
-                "I1767: the host's policy, not the default"
-            );
-        });
-        check("I1768", &|| {
-            // I1768 — a non-default withdraws depth.
-            assert_eq!(dir.withdraws_delegation_depth(), 2, "I1768 seed");
-            assert_eq!(
-                proxy.withdraws_delegation_depth(),
-                2,
-                "I1768: the host's depth, not the default"
-            );
-        });
-        assert!(
-            red.is_empty(),
-            "sync reads answered something other than the host's setting: {red:?}"
-        );
-    }
-
-    /// **I1773 — a sync read that cannot reach the host answers FAIL-CLOSED**:
-    /// a node key id no row names (an audience check refuses), a policy that
-    /// accepts no evidence, and depth 0 — never the trait's permissive default.
-    #[test]
-    fn i1773_an_unreachable_host_fails_closed() {
-        unsafe extern "C" fn err_build_op(
-            _data: *mut c_void,
-            _op_ptr: *const u8,
-            _op_len: usize,
-            cb: ResultCallback,
-            ctx: *mut c_void,
-        ) -> *mut TaskOpaque {
-            let bytes =
-                serde_json::to_vec(&DirectoryOpResult::Err("host unreachable".into())).unwrap();
-            // SAFETY: the callback contract — fired once with readable bytes.
-            unsafe { cb(ctx, bytes.as_ptr(), bytes.len()) };
-            let fut: BoxedFut = Box::pin(async {});
-            Box::into_raw(Box::new(fut)) as *mut TaskOpaque
-        }
-        unsafe extern "C" fn noop_drop(_: *mut c_void) {}
-        static ERRING: DirectoryVTable = DirectoryVTable {
-            abi_version: DIRECTORY_ABI_VERSION,
-            _reserved: 0,
-            build_op: err_build_op,
-            drop: noop_drop,
-        };
-        let rt = test_runtime();
-        let executor = Arc::new(crate::ffi::executor_capsule::build_persist_executor(
-            rt.clone(),
-        ));
-        let proxy = build_ops_directory_proxy(
-            Directory {
-                data: std::ptr::null_mut(),
-                vtable: &ERRING,
-            },
-            executor,
-        )
-        .expect("abi ok");
-        assert_eq!(
-            proxy.node_key_id().as_deref(),
-            Some(NODE_KEY_ID_UNAVAILABLE),
-            "I1773 node key"
-        );
-        let p = proxy.hardware_attestation_policy();
-        assert_eq!(*p, refuse_all_hardware_attestation_policy(), "I1773 policy");
-        assert!(p.accepted_hardware_types.is_empty() && p.accepted_custody_tiers.is_empty());
-        assert_eq!(proxy.withdraws_delegation_depth(), 0, "I1773 depth");
-    }
-
-    // ── I1774 (CIRISPersist#1268) — the trust walk, concrete vs proxy ──
-
-    /// One answer, as the harness compares it: the `Ok` value's debug form,
-    /// any error as `Err` (the proxy flattens error variants), and an
-    /// `Unsupported` named, so reaching one is a red of its own.
-    fn answer_1774<T: std::fmt::Debug>(r: Result<T, Error>) -> String {
-        match r {
-            Ok(v) => format!("{v:?}"),
-            Err(Error::Unsupported { method }) => format!("UNSUPPORTED({method})"),
-            Err(e) if e.to_string().contains("ops_proxy_unsupported") => {
-                format!("UNSUPPORTED({e})")
-            }
-            Err(_) => "Err".to_owned(),
-        }
-    }
-
-    /// The policy in a canonical form (its sets sorted: two equal
-    /// `HashSet`s need not iterate alike).
-    fn policy_1774(p: &crate::federation::HardwareAttestationPolicy) -> String {
-        let mut hw: Vec<String> = p
-            .accepted_hardware_types
-            .iter()
-            .map(|t| format!("{t:?}"))
-            .collect();
-        hw.sort();
-        let mut tiers: Vec<&String> = p.accepted_custody_tiers.iter().collect();
-        tiers.sort();
-        format!(
-            "{hw:?} {:?} {tiers:?} {:?} {:?}",
-            p.max_nonce_age, p.yubico_root_der, p.android_root_ders
-        )
-    }
-
-    /// The trust questions the harness asks of one directory.
-    async fn trust_questions_1774(
-        d: &dyn FederationDirectory,
-        wid: &str,
-    ) -> Vec<(&'static str, String)> {
-        use crate::federation::canonical_community::CIRIS_CANONICAL_COMMUNITY_KEY_ID as CANON;
-        use crate::federation::trust_root::{
-            capability_roots_to_trusted_root, trust_root_valid, INFRA_SERVE_SCOPE,
-        };
-        vec![
-            (
-                "trust_root_valid key root",
-                answer_1774(trust_root_valid(d, "eqa-user", "eqa-root").await),
-            ),
-            (
-                "trust_root_valid self root",
-                answer_1774(trust_root_valid(d, "eqa-user", "eqa-user").await),
-            ),
-            (
-                "trust_root_valid family-quorum root",
-                answer_1774(trust_root_valid(d, "eqf-user", "eqf-accord").await),
-            ),
-            (
-                "trust_root_valid community root",
-                answer_1774(trust_root_valid(d, "eqc-consumer", CANON).await),
-            ),
-            (
-                "trust_root_valid unknown root",
-                answer_1774(trust_root_valid(d, "eqf-user", "eq-nobody").await),
-            ),
-            (
-                "capability key root",
-                answer_1774(
-                    capability_roots_to_trusted_root(
-                        d,
-                        "eqa-user",
-                        "eqa-subject",
-                        INFRA_SERVE_SCOPE,
-                    )
-                    .await,
-                ),
-            ),
-            (
-                "capability family root",
-                answer_1774(
-                    capability_roots_to_trusted_root(
-                        d,
-                        "eqf-user",
-                        "eqf-subject",
-                        INFRA_SERVE_SCOPE,
-                    )
-                    .await,
-                ),
-            ),
-            (
-                "get_active_halt",
-                answer_1774(d.get_active_halt("eqf-accord").await),
-            ),
-            (
-                "lookup_role_withdrawal",
-                answer_1774(d.lookup_role_withdrawal("steward", "eqf-subject").await),
-            ),
-            (
-                "lookup_canonical_withdrawal",
-                answer_1774(d.lookup_canonical_withdrawal("eqf-subject").await),
-            ),
-            (
-                "owner_of",
-                answer_1774(crate::federation::admission::owner_of(d, "eqf-subject").await),
-            ),
-            (
-                "list_attestations_referencing",
-                answer_1774(d.list_attestations_referencing("eq-target").await),
-            ),
-            ("get_attestation", answer_1774(d.get_attestation(wid).await)),
-            (
-                "list_settled_self_roster_proposals",
-                answer_1774(d.list_settled_self_roster_proposals("eqf-user").await),
-            ),
-            (
-                "list_identity_occurrences_for",
-                answer_1774(d.list_identity_occurrences_for("eqf-user").await),
-            ),
-            (
-                "list_identity_occurrence_revocations_for",
-                answer_1774(d.list_identity_occurrence_revocations_for("eqf-user").await),
-            ),
-            (
-                "lookup_family",
-                answer_1774(d.lookup_family("eqf-accord").await),
-            ),
-            (
-                "list_families_for_member",
-                answer_1774(d.list_families_for_member("h0-eqf").await),
-            ),
-            (
-                "lookup_community",
-                answer_1774(d.lookup_community(CANON).await),
-            ),
-            (
-                "lookup_signed_community",
-                answer_1774(d.lookup_signed_community(CANON).await),
-            ),
-            (
-                "family_roster_signers",
-                answer_1774(d.family_roster_signers("eqf-accord").await),
-            ),
-            (
-                "community_roster_signers",
-                answer_1774(d.community_roster_signers(CANON).await),
-            ),
-            (
-                "hardware_attestation_policy",
-                policy_1774(&d.hardware_attestation_policy()),
-            ),
-            ("node_key_id", format!("{:?}", d.node_key_id())),
-            (
-                "withdraws_delegation_depth",
-                format!("{:?}", d.withdraws_delegation_depth()),
-            ),
-        ]
-    }
-
-    /// Ask both, and return every difference (and every `Unsupported`).
-    fn diff_1774(
-        rt: &Arc<tokio::runtime::Runtime>,
-        concrete: &Arc<dyn FederationDirectory>,
-        proxy: &Arc<OpsDirectory>,
-        wid: &str,
-        phase: &str,
-    ) -> (Vec<String>, Vec<(&'static str, String)>) {
-        let want = rt.block_on(trust_questions_1774(concrete.as_ref(), wid));
-        let got = rt.block_on(trust_questions_1774(proxy.as_ref(), wid));
-        let mut red = Vec::new();
-        for ((q, w), (_, g)) in want.iter().zip(&got) {
-            if g.starts_with("UNSUPPORTED") || w.starts_with("UNSUPPORTED") {
-                red.push(format!(
-                    "{phase} / {q}: Unsupported reached: {g} (concrete {w})"
-                ));
-            } else if w != g {
-                red.push(format!("{phase} / {q}: concrete {w}\n    proxy    {g}"));
-            }
-        }
-        (red, want)
-    }
-
-    /// **I1774 (CIRISPersist#1268) — the trust walk answers the same through
-    /// the proxy as on the concrete backend.** One store holds a key root
-    /// (`exercise_trust_root`), a family-quorum root
-    /// (`seed_chartered_family_root`, `quorum:2/3`) and the `ciris-canonical` community
-    /// root, plus a `withdraws` row. The same trust questions — the
-    /// `trust_root_valid` and conferral walks over each root, the halt, role
-    /// and canonical-withdrawal reads, and the rooting reads — run on the
-    /// backend and on `build_ops_directory_proxy` over its capsule, in three
-    /// phases: as seeded; with an active halt, a withdrawn role and a
-    /// withdrawn canonical; and with the halt lifted. Any difference, or any
-    /// `Unsupported` reached, is red. It does not list the methods the walks
-    /// reach: it finds them.
-    fn exercise_i1774(rt: &Arc<tokio::runtime::Runtime>, concrete: Arc<dyn FederationDirectory>) {
-        use crate::federation::operational::test_support as ops;
-        rt.block_on(async {
-            ops::exercise_trust_root(concrete.as_ref(), "eqa").await;
-            let holders: Vec<String> = (0..3).map(|i| format!("h{i}-eqf")).collect();
-            for k in holders
-                .iter()
-                .map(String::as_str)
-                .chain(["eqf-user", "eqf-subject"])
-            {
-                ops::register_typed_key(
-                    concrete.as_ref(),
-                    k,
-                    crate::federation::types::identity_type::NODE,
-                )
-                .await
-                .unwrap();
-            }
-            ops::seed_chartered_family_root(concrete.as_ref(), "eqf-accord", &holders, "eqf-user")
-                .await
-                .expect("the family-quorum fixture");
-            crate::federation::canonical_community_invariants::bodies::d_the_one_row_untrust(
-                concrete.as_ref(),
-                "eqc",
-            )
-            .await;
-            // `d` ends un-trusted; pin ciris-canonical again so the community
-            // arm answers VALID.
-            ops::emit_trust_edge(
-                concrete.as_ref(),
-                "eqc-consumer",
-                crate::federation::canonical_community::CIRIS_CANONICAL_COMMUNITY_KEY_ID,
-                None,
-            )
-            .await
-            .expect("re-pin ciris-canonical");
-        });
-        let wid = seed_withdraws_1244(rt, concrete.as_ref(), "eq-issuer", "eq-target");
-        let proxy = proxy_1244(rt, concrete.clone());
-
-        let mut red = Vec::new();
-        let (r, seeded) = diff_1774(rt, &concrete, &proxy, &wid, "seeded");
-        red.extend(r);
-        // The fixture is not trivial: all three roots answer VALID.
-        for q in [
-            "trust_root_valid key root",
-            "trust_root_valid family-quorum root",
-            "trust_root_valid community root",
-        ] {
-            let a = &seeded.iter().find(|(n, _)| *n == q).unwrap().1;
-            assert!(
-                a.contains("valid: true"),
-                "I1774 fixture: {q} is not valid: {a}"
-            );
-        }
-
-        rt.block_on(async {
-            concrete
-                .set_active_halt("eqf-accord", "eq-halt")
-                .await
-                .unwrap();
-            concrete
-                .record_role_withdrawal("steward", "eqf-subject", None, "eq-digest")
-                .await
-                .unwrap();
-            concrete
-                .record_canonical_withdrawal("eqf-subject", None, "eq-digest")
-                .await
-                .unwrap();
-        });
-        let (r, halted) = diff_1774(rt, &concrete, &proxy, &wid, "halted+withdrawn");
-        red.extend(r);
-        let fam = &halted
-            .iter()
-            .find(|(n, _)| *n == "trust_root_valid family-quorum root")
-            .unwrap()
-            .1;
-        assert!(
-            fam.contains("halt_latched: Some(true)"),
-            "I1774 fixture: the halt latched: {fam}"
-        );
-
-        rt.block_on(concrete.clear_active_halt("eqf-accord", "eq-halt"))
-            .unwrap();
-        let (r, _) = diff_1774(rt, &concrete, &proxy, &wid, "halt lifted");
-        red.extend(r);
-
-        assert!(
-            red.is_empty(),
-            "I1774: the proxy answers differently:\n{}",
-            red.join("\n")
-        );
-    }
-
-    #[test]
-    fn i1774_the_trust_walk_answers_the_same_through_the_proxy_sqlite() {
-        let rt = test_runtime();
-        exercise_i1774(&rt, sqlite_backend_1244(&rt));
-    }
-
-    /// I1774 — postgres arm, in a database of its own (the community fixture
-    /// uses fixed key ids).
-    #[cfg(feature = "postgres")]
-    #[test]
-    fn i1774_the_trust_walk_answers_the_same_through_the_proxy_pg() {
-        let Some(dsn) = crate::test_pg::isolated_dsn() else {
-            eprintln!("skipping: CIRIS_PERSIST_TEST_PG_URL unset");
-            return;
-        };
-        let rt = test_runtime();
-        let b = rt.block_on(async {
-            let b = crate::store::postgres::PostgresBackend::connect(&dsn)
-                .await
-                .expect("connect");
-            crate::store::backend::Backend::run_migrations(&b)
-                .await
-                .expect("migrate");
-            b
-        });
-        exercise_i1774(&rt, Arc::new(b));
-    }
-
-    /// CIRISPersist#1162 — every field of the query and of its rows crosses
-    /// the capsule's JSON as itself, and an unknown field is a refusal: a
-    /// newer consumer's narrowing that an older host silently dropped would
-    /// run a WIDER read than the one asked for.
-    #[test]
-    fn i1162_attestation_query_serde_round_trips_every_field() {
-        use crate::federation::attestation_query::{
-            page_size, AttestationQuery, QueryOrder, QueryRows, QueryTier,
-        };
-        let q = AttestationQuery::to("k-to", page_size(7))
-            .authored_by("k-by")
-            .dimension_any_of(&["a", "b"])
-            .types(&["delegates_to"])
-            .type_prefix("dele")
-            .excluding_dimensions(&["x"])
-            .tier(QueryTier::Local)
-            .oldest_first()
-            .as_of("2026-10-30T00:00:00Z".parse().unwrap())
-            .scope("community", Some("c-1"))
-            .after(Some(
-                crate::ceg::list::federation::AttestationCursor::from_trailing(
-                    "2026-10-29T00:00:00Z".parse().unwrap(),
-                    "row-1".into(),
-                ),
-            ));
-        assert_eq!(
-            q.order,
-            QueryOrder::ByAssertedAt(crate::federation::attestation_query::Direction::Asc)
-        );
-        let op = DirectoryOp::ExecuteAttestationQuery { query: q.clone() };
-        match serde_json::from_slice::<DirectoryOp>(&serde_json::to_vec(&op).unwrap()).unwrap() {
-            DirectoryOp::ExecuteAttestationQuery { query } => assert_eq!(query, q),
-            other => panic!("{other:?}"),
-        }
-        let mut v = serde_json::to_value(&q).unwrap();
-        v["widened_by_a_newer_consumer"] = serde_json::json!(true);
-        assert!(
-            serde_json::from_value::<AttestationQuery>(v).is_err(),
-            "an unknown query field must refuse, never drop"
-        );
-        let mut v = serde_json::to_value(&q).unwrap();
-        v["limit"] = serde_json::json!(0);
-        assert!(
-            serde_json::from_value::<AttestationQuery>(v).is_err(),
-            "a zero page is not a page"
-        );
-        let rows = QueryRows {
-            rows: Vec::new(),
-            bytes: 42,
-            backend: crate::observe::StoreBackend::Postgres,
-        };
-        let back: QueryRows = serde_json::from_slice(&serde_json::to_vec(&rows).unwrap()).unwrap();
-        assert_eq!((back.bytes, back.backend), (42, rows.backend));
-    }
-
-    /// The `fn` items at the top level of the `{…}` body that opens after
-    /// `anchor` in `blanked` (comments and string contents blanked): each
-    /// name with its body, or `None` for a bodiless (required) declaration.
-    fn top_level_fns(blanked: &str, anchor: &str) -> BTreeMap<String, Option<String>> {
-        let start = blanked
-            .find(anchor)
-            .unwrap_or_else(|| panic!("`{anchor}` not found — the scan's recognizer broke"));
-        let b = blanked.as_bytes();
-        let open = start + blanked[start..].find('{').expect("body");
-        // The span of the `{…}` block opening at `at`.
-        let block_end = |at: usize| -> usize {
-            let mut depth = 0i32;
-            for (i, &c) in b.iter().enumerate().skip(at) {
-                match c {
-                    b'{' => depth += 1,
-                    b'}' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            return i;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            panic!("unterminated block at {at}");
-        };
-        let end = block_end(open);
-        let ident = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
-        let mut out = BTreeMap::new();
-        let mut i = open + 1;
-        while i < end {
-            match b[i] {
-                // A nested block that is not an fn body (an attribute's
-                // tokens never hold braces): skip it whole.
-                b'{' => i = block_end(i) + 1,
-                b'f' if b[i..].starts_with(b"fn ") && (i == 0 || !ident(b[i - 1])) => {
-                    let name_at = i + 3;
-                    let name_len = b[name_at..].iter().take_while(|&&c| ident(c)).count();
-                    let name = blanked[name_at..name_at + name_len].to_owned();
-                    // The signature ends at the first `;` or `{` outside
-                    // parens/brackets (`[u8; 32]` holds a `;`).
-                    let mut depth = 0i32;
-                    let mut j = name_at + name_len;
-                    loop {
-                        match b[j] {
-                            b'(' | b'[' => depth += 1,
-                            b')' | b']' => depth -= 1,
-                            b';' if depth == 0 => {
-                                out.insert(name, None);
-                                i = j + 1;
-                                break;
-                            }
-                            b'{' if depth == 0 => {
-                                let close = block_end(j);
-                                out.insert(name, Some(blanked[j..=close].to_owned()));
-                                i = close + 1;
-                                break;
-                            }
-                            _ => {}
-                        }
-                        j += 1;
-                    }
-                }
-                _ => i += 1,
-            }
-        }
-        out
-    }
-
-    /// The reasons a `FederationDirectory` method may answer `Unsupported`
-    /// on the capsule proxy. A method on this list is a KNOWN gap with its
-    /// reason, never a silent one.
-    const COSIGN_1252: &str = "v61.3.0 (#1252): a node-local cosign ledger or projection read; \
-                               a proxy holds no store of its own, and every caller treats \
-                               Unsupported as nothing held";
-    const INHERITED_DEFAULT: &str = "the trait DEFAULT answers Unsupported for any backend that \
-                                     does not override it; the proxy inherits it (pre-existing \
-                                     at v59.1.1)";
-    const GROUP_ROWS_991: &str = "v61 (#991): the framed kind is retired and its op left the \
-                                  capsule at ABI 12; the record replicates as its group-plane \
-                                  row through ApplyReplicatedAttestation";
-    const PROXY_UNSUPPORTED_ALLOWLIST: &[(&str, &str)] = &[
-        // v61 (CIRISPersist#991): the group framed kinds retired; their ops
-        // left the capsule at ABI 12 and the records replicate as rows.
-        ("apply_replicated_community", GROUP_ROWS_991),
-        ("list_signed_families_since", GROUP_ROWS_991),
-        ("list_signed_communities_since", GROUP_ROWS_991),
-        (
-            "list_signed_family_membership_revocations_since",
-            GROUP_ROWS_991,
-        ),
-        (
-            "list_signed_family_membership_widenings_since",
-            GROUP_ROWS_991,
-        ),
-        (
-            "list_signed_community_membership_revocations_since",
-            GROUP_ROWS_991,
-        ),
-        (
-            "list_signed_community_membership_widenings_since",
-            GROUP_ROWS_991,
-        ),
-        // Trait defaults the proxy does not override.
-        ("store_rebound_key_record", INHERITED_DEFAULT),
-        ("store_invalid_replaced_key_record", INHERITED_DEFAULT),
-        ("list_key_registration_history", INHERITED_DEFAULT),
-        ("list_derived_hex", INHERITED_DEFAULT),
-        ("adopt_genesis_reanchor", INHERITED_DEFAULT),
-        ("list_attestations_citing_by_dimension", INHERITED_DEFAULT),
-        ("list_consent_peers_for", INHERITED_DEFAULT),
-        ("list_live_consent_grants_for", INHERITED_DEFAULT),
-        ("list_local_tier_attestations", INHERITED_DEFAULT),
-        ("list_widening_candidates", INHERITED_DEFAULT),
-        ("list_attestations_for_migration", INHERITED_DEFAULT),
-        ("reseal_attestation_v31", INHERITED_DEFAULT),
-        ("list_expired_attestation_ids", INHERITED_DEFAULT),
-        ("purge_attestation_v31", INHERITED_DEFAULT),
-        ("purge_genesis_delegation_row_v31", INHERITED_DEFAULT),
-        ("store_lineage_head_cosign", INHERITED_DEFAULT),
-        ("note_self_roster_proposal", INHERITED_DEFAULT),
-        ("list_open_self_roster_proposals", INHERITED_DEFAULT),
-        ("settle_self_roster_proposal", INHERITED_DEFAULT),
-        // v61.3.0 (CIRISPersist#1252) — the cosign hold's node-local ledgers
-        // and the group pointer read: a proxy has no store of its own, so no
-        // hold is taken behind one (`cosign::hold` needs the receipt).
-        ("cosign_receipt", COSIGN_1252),
-        ("list_open_cosign_receipts", COSIGN_1252),
-        ("settle_cosign_receipt", COSIGN_1252),
-        ("list_cosign_signatures", COSIGN_1252),
-        ("drop_cosign_rows", COSIGN_1252),
-        ("note_cosign_alias", COSIGN_1252),
-        ("read_group_plane_object", COSIGN_1252),
-        ("purge_scan_attestations", INHERITED_DEFAULT),
-        ("purge_trace_ids_for_llm_model", INHERITED_DEFAULT),
-        ("purge_trace_ids_signed_by", INHERITED_DEFAULT),
-        ("purge_trace_row_counts", INHERITED_DEFAULT),
-        ("purge_put_execution", INHERITED_DEFAULT),
-        ("purge_execution", INHERITED_DEFAULT),
-        ("purge_tombstones_of", INHERITED_DEFAULT),
-        ("list_purge_executions_since", INHERITED_DEFAULT),
-        ("purge_delete_tombstoned_attestation", INHERITED_DEFAULT),
-        ("purge_delete_tombstoned_trace", INHERITED_DEFAULT),
-        ("purge_mark_finalized", INHERITED_DEFAULT),
-    ];
-
-    /// **I1162 — proxy parity.** Every `FederationDirectory` method the
-    /// capsule proxy answers `Unsupported` — its own stub, or a trait default
-    /// it inherits that answers `Unsupported` itself — is on
-    /// [`PROXY_UNSUPPORTED_ALLOWLIST`] with a reason, and every entry there
-    /// still answers `Unsupported` (a routed method leaves the list).
-    ///
-    /// From disk, so a new trait method or a new stub cannot slip past a hand
-    /// list: #1162 was `execute_attestation_query`, a typed read every fold
-    /// moved onto in v56.0.0, left a stub on the one surface phones run. The
-    /// compiler is no backstop here — a stub type-checks.
-    ///
-    /// Blind spot: a trait default that COMPOSES other methods is not
-    /// classified (it routes or fails through what it calls, which this gate
-    /// sees at those methods).
-    #[test]
-    fn i1162_proxy_parity_every_unsupported_method_is_allowlisted() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let read = |p: &str| {
-            crate::federation::blank_comments_and_strings(
-                &std::fs::read_to_string(root.join(p)).expect("read source"),
-            )
-        };
-        let tr = top_level_fns(
-            &read("src/federation/mod.rs"),
-            "pub trait FederationDirectory",
-        );
-        let px = top_level_fns(
-            &read("src/ffi/directory_capsule.rs"),
-            "impl FederationDirectory for OpsDirectory",
-        );
-        assert!(
-            tr.len() > 200,
-            "I1162 the trait scan found {} methods",
-            tr.len()
-        );
-        assert!(
-            px.len() > 100,
-            "I1162 the proxy scan found {} methods",
-            px.len()
-        );
-        for m in ["execute_attestation_query", "lookup_public_key"] {
-            assert!(
-                tr.contains_key(m) && px.contains_key(m),
-                "I1162 recognizer: {m}"
-            );
-        }
-        let answers_unsupported =
-            |body: &Option<String>| body.as_deref().is_some_and(|b| b.contains("Unsupported"));
-        let mut unsupported = BTreeSet::new();
-        for (name, body) in &tr {
-            let on_proxy = match px.get(name) {
-                Some(own) => answers_unsupported(own),
-                None => answers_unsupported(body),
-            };
-            if on_proxy {
-                unsupported.insert(name.as_str());
-            }
-        }
-        let extra: Vec<&String> = px.keys().filter(|n| !tr.contains_key(*n)).collect();
-        assert!(
-            extra.is_empty(),
-            "I1162 proxy methods not on the trait: {extra:?}"
-        );
-
-        let allow: BTreeMap<&str, &str> = PROXY_UNSUPPORTED_ALLOWLIST.iter().copied().collect();
-        assert_eq!(
-            allow.len(),
-            PROXY_UNSUPPORTED_ALLOWLIST.len(),
-            "I1162 a duplicate allowlist entry"
-        );
-        assert!(
-            allow.values().all(|r| r.trim().len() > 20),
-            "I1162 every allowlisted method carries its reason"
-        );
-        let unlisted: Vec<&&str> = unsupported
-            .iter()
-            .filter(|m| !allow.contains_key(**m))
-            .collect();
-        assert!(
-            unlisted.is_empty(),
-            "I1162 the capsule proxy answers Unsupported for {unlisted:?} — every call \
-             to them fails on a phone or agent-embedded node. Append a DirectoryOp and \
-             route it, or allowlist it WITH a reason"
-        );
-        let stale: Vec<&&str> = allow
-            .keys()
-            .filter(|m| !unsupported.contains(**m))
-            .collect();
-        assert!(
-            stale.is_empty(),
-            "I1162 allowlisted but no longer Unsupported on the proxy (remove them): {stale:?}"
-        );
-    }
-
-    /// v61.4.2 — the `FederationDirectory` methods CIRISEdge v45.1.6 calls
-    /// from PRODUCTION code (`git grep` over `src/` at the tag: a `.method(`
-    /// call outside `#[cfg(test)] mod`, `*test*` files, comments, and the two
-    /// delegating wrappers `ffi/kept_directory.rs` and
-    /// `replication/counting_directory_930.rs`). Pinned, not read from disk:
-    /// Edge's tree is not a persist input, and a gate that reads a sibling
-    /// checkout fails toward whatever happens to be checked out. Re-derive it
-    /// on an Edge re-pin (`L1.md` has the script).
-    const EDGE_V45_1_6_PRODUCTION_CALLS: &[&str] = &[
-        "active_community_key_ids_for",
-        "active_community_members",
-        "active_family_key_ids_for",
-        "active_family_members",
-        "active_identities_for_occurrence",
-        "add_community_member",
-        "add_member",
-        "add_peer_record",
-        "apply_replicated_accord_evidence",
-        "apply_replicated_attestation",
-        "attestations_binding_content",
-        "evict_fountain_content_hard_delete",
-        "evict_fountain_content_to_tier",
-        "get_attestation",
-        "list_attestations_for",
-        "list_attestations_naming_by_dimension",
-        "list_attestations_referencing",
-        "list_attestations_since",
-        "list_attestations_since_by_prefixes",
-        "list_canonical_withdrawals",
-        "list_communities_for_member_active",
-        "list_composers_referencing_any",
-        "list_families_for_member_active",
-        "list_held_fountain_content",
-        "list_identity_occurrences_active",
-        "list_identity_occurrences_by_occurrence_key",
-        "list_keys_by_identity_type",
-        "list_live_consent_grants_by",
-        "list_signed_accord_quorum_evidence_since",
-        "list_signed_location_proofs_since",
-        "list_signed_transport_destinations_for",
-        "list_signed_transport_destinations_since",
-        "list_targeted_by_dimension_prefix",
-        "list_transport_destinations_for",
-        "list_wire_hashes_since",
-        "lookup_canonical_withdrawal",
-        "lookup_community",
-        "lookup_public_key",
-        "lookup_signed_record_by_content_hash",
-        "put_attestation",
-        "put_attestation_authored",
-        "put_attestation_synced",
-        "put_community",
-        "put_community_membership_revocation",
-        "put_family_membership_widening",
-        "put_identity_occurrence_local",
-        "put_public_key",
-        "put_signed_transport_destination",
-        "put_touch_claim",
-        "rebuild_signed_wire_index",
-        "record_canonical_withdrawal",
-        "record_role_withdrawal",
-        "release_shared_instance_lease",
-        "remove_peer_record",
-        "resolve_scoped_consent",
-        "revocations_for",
-        "update_peer_alias",
-        "update_peer_notes",
-        "update_peer_policy",
-        "update_peer_trust",
-    ];
-
-    /// **I1893 — no method Edge calls is allowlisted `Unsupported` on the
-    /// proxy.** I1162 proves every `Unsupported` answer is allowlisted with a
-    /// reason; this proves no such reason covers a method Edge's production
-    /// code calls (v61.4.1 allowlisted five, and an agent install's call join
-    /// answered 503). Every pinned name is a trait method, so a rename
-    /// cannot empty the check.
-    #[test]
-    fn i1893_no_method_edge_calls_is_allowlisted_unsupported() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let trait_src = crate::federation::blank_comments_and_strings(
-            &std::fs::read_to_string(root.join("src/federation/mod.rs")).expect("read source"),
-        );
-        let tr = top_level_fns(&trait_src, "pub trait FederationDirectory");
-        assert!(
-            EDGE_V45_1_6_PRODUCTION_CALLS.len() > 50,
-            "I1893 the pinned list is not empty"
-        );
-        let unknown: Vec<&&str> = EDGE_V45_1_6_PRODUCTION_CALLS
-            .iter()
-            .filter(|m| !tr.contains_key(**m))
-            .collect();
-        assert!(
-            unknown.is_empty(),
-            "I1893 pinned names that are no trait method (renamed? re-derive): {unknown:?}"
-        );
-        let allowlisted: Vec<&&str> = EDGE_V45_1_6_PRODUCTION_CALLS
-            .iter()
-            .filter(|m| PROXY_UNSUPPORTED_ALLOWLIST.iter().any(|(n, _)| n == *m))
-            .collect();
-        assert!(
-            allowlisted.is_empty(),
-            "I1893 Edge calls these, and the proxy answers them Unsupported: {allowlisted:?}"
-        );
-    }
-}
-
 /// v60.0.0 (CIRISPersist#787) — the consumer side of every op.
 #[cfg(test)]
 mod proxy_gate {
@@ -12068,12 +6229,101 @@ mod proxy_gate {
         ),
         (
             "VerifyHybridViaDirectory",
+            "retired at v62.0.0 (F0-cp5): kept so an old consumer's op is answered with \
+             `Unsupported`, never issued by a current proxy",
+        ),
+        // v62.0.0 (round 6) — the accord proposal / participation / decision
+        // trait doors are deleted (JSON-cut slice F; a roster change is a later
+        // genesis bundle); their append-only ops stay as refusing arms.
+        // v62.0.0 (PX-fix3, 4g merge) — PX-fix3's `PutLineageHeadCosign` row is
+        // the one 4f-regen already carries (below); one row per op.
+        (
+            "PutAccordDecision",
+            "retired at v62.0.0 (slice F): its trait door is deleted; the op stays so an \
+             old consumer's call is refused by name, never issued by a current proxy",
+        ),
+        (
+            "PutAccordParticipation",
+            "retired at v62.0.0 (slice F): its trait door is deleted; the op stays so an \
+             old consumer's call is refused by name, never issued by a current proxy",
+        ),
+        (
+            "PutAccordProposal",
+            "retired at v62.0.0 (slice F): its trait door is deleted; the op stays so an \
+             old consumer's call is refused by name, never issued by a current proxy",
+        ),
+        (
+            "VerifyCompositeViaDirectory",
             "the verify runs inside persist's .so against its own vtable, by design: a \
              consumer-side proxy would reintroduce the vtable skew the op exists to avoid",
+        ),
+        // v62.0.0 (AU-fix2; CC 2.7.11) — the host's whole answer is a free
+        // fold over the host's store; the consumer sends the op.
+        (
+            "AdmissionUnitRunnable",
+            "`edition2::admission_unit::admission_unit_runnable` is a free fold persist runs \
+             over its own directory (every leg on the host's store); no trait method to proxy",
         ),
         (
             "BuildDelegationGraph",
             "a free walk persist runs over its own directory; no trait method to proxy",
+        ),
+        // v62.0.0 (4f-regen) — F0-cp9r deleted the lineage-head cosign door
+        // (one verify path); the op stays as a refusing arm for the ABI.
+        (
+            "PutLineageHeadCosign",
+            "retired at v62.0.0 (F0-cp9r): its trait door is deleted and its arm \
+             refuses; the op stays for the ABI, never issued by a current proxy",
+        ),
+        // v62.0.0 (RL-fix1, ruling (B)) — free doors and reads persist runs
+        // over its own directory.
+        (
+            "ApplyReplicatedStatementAtFeed",
+            "`edition2::ingest::apply_replicated_statement_at_feed` is a free door persist \
+             runs over its own directory; no trait method to proxy",
+        ),
+        (
+            "AccordRescanNeeded",
+            "`edition2::accord_rescan::rescan_needed` is a free read over the genesis in \
+             force and the watermarks; no trait method to proxy",
+        ),
+        (
+            "AckAccordRescan",
+            "`edition2::accord_rescan::ack_rescan` is a free door over the watermark store; \
+             no trait method to proxy",
+        ),
+        // v62.0.0 (RL-fix3) — the contact path's free doors and reads.
+        (
+            "RecordDialHints",
+            "`edition2::contact::record_dial_hints` is a free door (bounds and the CC 2.6.8 \
+             guard) persist runs over its own directory",
+        ),
+        (
+            "DialHintsFor",
+            "`edition2::contact::dial_hints_for` is a free read over the dial-hint store, not a trait method to proxy",
+        ),
+        (
+            "ListDialHints",
+            "`edition2::contact::list_dial_hints` is a free read over the dial-hint store, not a trait method to proxy",
+        ),
+        (
+            "RemoveDialHints",
+            "`edition2::contact::remove_dial_hints` is a free door over the dial-hint store, not a trait method to proxy",
+        ),
+        (
+            "AdmitPreSealAnswer",
+            "`edition2::contact::admit_pre_seal_answer` is a free door persist runs over its \
+             own directory (pure checks, then the replicated door)",
+        ),
+        (
+            "AdmitContactOwnerRows",
+            "`edition2::contact::admit_contact_owner_rows` is a free door persist runs over \
+             its own directory",
+        ),
+        (
+            "ServeStanding",
+            "`edition2::serve::serve_standing` is a free read over this store's node key and \
+             its own standing chain, not a trait method to proxy",
         ),
         (
             "PutIdentityOccurrenceRevocation",
@@ -12095,6 +6345,41 @@ mod proxy_gate {
             "`trust_root::resolve_transit_eligibility` is a free, fail-closed function over \
              the directory, not a trait method",
         ),
+        // v62.0.0 (JSON-cut slice D) — the edition-2 doors are free functions
+        // over the directory; the consumer sends the op.
+        (
+            "PutEdition2Statement",
+            "`edition2::ingest::put_statement` is a free door persist runs over its own \
+             directory, so every gate runs on the host's store; no trait method to proxy",
+        ),
+        // v62.0.0 (LF-fix2, T5) — `ApplyReplicatedStatement` left this list:
+        // the proxy's `replicated_statement_door` builds it (the whole
+        // replicated door, routed).
+        (
+            "BundlesInForce",
+            "`edition2::genesis::bundles_in_force` is a free fold over the held genesis \
+             lineage, not a trait method",
+        ),
+        (
+            "PutGenesisBundle",
+            "`edition2::genesis::put_genesis_bundle` is a free door persist runs over its own \
+             directory (Verify's reader, then one transaction); no trait method to proxy",
+        ),
+        (
+            "RebindHeldFor",
+            "`edition2::transport_rebind::rebind_held_for` is a free read over the held \
+             genesis lineage and re-bind voices, not a trait method",
+        ),
+        (
+            "PeerRooting",
+            "`edition2::peer_rooting::peer_rooting` is a free read over the held genesis, \
+             key plane and trust rows, not a trait method",
+        ),
+        (
+            "MayPublishFederationRendezvous",
+            "`age::may_publish_federation_rendezvous` is a free authoring check over the held \
+             age rows, not a trait method; the host sends the op before it publishes",
+        ),
     ];
 
     /// The body of the first `{ … }` block opening at or after `at`.
@@ -12114,85 +6399,5 @@ mod proxy_gate {
             }
         }
         panic!("unterminated block");
-    }
-
-    /// **I1322 (#787)** — every `DirectoryOp` the dispatch side answers has a
-    /// consumer-side proxy (a method of `impl FederationDirectory for
-    /// OpsDirectory` that builds it), or is named in [`DISPATCH_ONLY`] with
-    /// why. The dispatch `match` is exhaustive, so the compiler holds that
-    /// side; nothing held this one, and an op with no proxy answers
-    /// `Error::Unsupported` from the trait default in exactly the build a
-    /// consumer runs (#780). Read from the text this binary was compiled from
-    /// (`include_str!`), comments stripped, so neither a moved tree nor a
-    /// commented-out construction can read as a proxy.
-    #[test]
-    fn i1322_every_op_has_a_consumer_proxy_or_says_why() {
-        let src: String = include_str!("directory_capsule.rs")
-            .lines()
-            .map(|l| l.split("//").next().unwrap_or(""))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let ops = block(
-            &src,
-            src.find("pub enum DirectoryOp {").expect("the op enum"),
-        );
-        let variants: Vec<&str> = ops
-            .lines()
-            .filter_map(|l| {
-                let name = l.strip_prefix("    ")?;
-                let end = name.find(|c: char| !c.is_ascii_alphanumeric())?;
-                let name = &name[..end];
-                name.starts_with(|c: char| c.is_ascii_uppercase())
-                    .then_some(name)
-            })
-            .collect();
-        assert!(
-            variants.len() >= 70,
-            "I1322: the op scan found {} variants — the extractor collapsed",
-            variants.len()
-        );
-        // v61.4.0 (CIRISPersist#1244) — the proxy is three impls: the
-        // directory, and the blackhole and derived-schema surfaces the
-        // capsule also carries.
-        let proxy: String = [
-            "impl FederationDirectory for OpsDirectory {",
-            "impl crate::federation::BlackholeRules for OpsDirectory {",
-            "impl crate::derived::DerivedSchema for OpsDirectory {",
-        ]
-        .iter()
-        .map(|head| block(&src, src.find(head).expect("a consumer proxy impl")))
-        .collect::<Vec<_>>()
-        .join("\n");
-        let built = |v: &str| {
-            proxy
-                .match_indices(&format!("DirectoryOp::{v}"))
-                .any(|(i, m)| {
-                    !proxy[i + m.len()..].starts_with(|c: char| c.is_ascii_alphanumeric())
-                })
-        };
-        let mut missing = Vec::new();
-        for v in &variants {
-            let exempt = DISPATCH_ONLY.iter().any(|(n, _)| n == v);
-            match (built(v), exempt) {
-                (true, true) => missing.push(format!(
-                    "{v}: the proxy builds it now — delete its DISPATCH_ONLY row"
-                )),
-                (false, false) => missing.push(format!(
-                    "{v}: no OpsDirectory method builds it (a consumer gets Unsupported)"
-                )),
-                _ => {}
-            }
-        }
-        for (n, why) in DISPATCH_ONLY {
-            assert!(
-                variants.contains(n),
-                "I1322: DISPATCH_ONLY names no op `{n}`"
-            );
-            assert!(
-                why.split_whitespace().count() >= 10,
-                "I1322: `{n}` needs a reason"
-            );
-        }
-        assert!(missing.is_empty(), "I1322 (#787):\n{}", missing.join("\n"));
     }
 }

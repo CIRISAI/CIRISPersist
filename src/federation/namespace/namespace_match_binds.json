@@ -1,9 +1,9 @@
 {
  "_meta": {
-  "cc_commit": "646df97853efeb1c068db2719ae70ffc342a2247",
+  "cc_commit": "bd4337de000ea736b06b84b31b9538dd3218047a",
   "generator": "scripts/gen_namespace_match_binds.py",
   "reference": "tools/cc_namespace_match.py",
-  "vectors_sha256": "c457126ebf9df0f192bd4762eb09469bd981abf6c06097e1ee7c16d81276ec76"
+  "vectors_sha256": "7273c0d426550a38c25c4426b6fba0cc7dfc632fe25edf893485459d4061e270"
  },
  "binds": [
   {
@@ -51,18 +51,11 @@
   },
   {
    "binds": {
+    "kind": "active",
     "version": "v1"
    },
    "dimension": "accord:lifecycle:active:v1",
-   "family": "accord:lifecycle:active",
-   "refusal": null
-  },
-  {
-   "binds": {
-    "version": "v1"
-   },
-   "dimension": "accord:lifecycle:confirmed:v1",
-   "family": "accord:lifecycle:confirmed",
+   "family": "accord:lifecycle:{kind}",
    "refusal": null
   },
   {
@@ -274,78 +267,106 @@
   },
   {
    "binds": {
+    "kind": "active",
     "version": "v1"
    },
    "dimension": "accord:lifecycle:active:v1",
-   "family": "accord:lifecycle:active",
+   "family": "accord:lifecycle:{kind}",
    "refusal": null
   },
   {
    "binds": {},
    "dimension": "accord:lifecycle:active:V1",
-   "family": "accord:lifecycle:active",
+   "family": "accord:lifecycle:{kind}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
    "dimension": "accord:lifecycle:active:v1:v2",
-   "family": "accord:lifecycle:active",
+   "family": "accord:lifecycle:{kind}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
    "dimension": "accord:lifecycle:active:v1beta",
-   "family": "accord:lifecycle:active",
+   "family": "accord:lifecycle:{kind}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
    "dimension": "Accord:lifecycle:active:v1",
-   "family": "accord:lifecycle:active",
+   "family": "accord:lifecycle:{kind}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
-   "binds": {},
+   "binds": {
+    "kind": "active"
+   },
    "dimension": "accord:lifecycle:active",
-   "family": "accord:lifecycle:active",
+   "family": "accord:lifecycle:{kind}",
    "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "kind": "ACTIVE"
+   },
+   "dimension": "accord:lifecycle:ACTIVE:v1",
+   "family": "accord:lifecycle:{kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "kind": "confirmed",
+    "version": "v1"
+   },
+   "dimension": "accord:lifecycle:confirmed:v1",
+   "family": "accord:lifecycle:{kind}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "kind": "not_a_listed_value"
+   },
+   "dimension": "accord:lifecycle:not_a_listed_value:v1",
+   "family": "accord:lifecycle:{kind}",
+   "refusal": "namespace_vocab_value_unregistered"
   },
   {
    "binds": {
     "version": "v1"
    },
-   "dimension": "accord:lifecycle:confirmed:v1",
-   "family": "accord:lifecycle:confirmed",
+   "dimension": "act:ack:v1",
+   "family": "act:ack",
    "refusal": null
   },
   {
    "binds": {},
-   "dimension": "accord:lifecycle:confirmed:V1",
-   "family": "accord:lifecycle:confirmed",
+   "dimension": "act:ack:V1",
+   "family": "act:ack",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "accord:lifecycle:confirmed:v1:v2",
-   "family": "accord:lifecycle:confirmed",
+   "dimension": "act:ack:v1:v2",
+   "family": "act:ack",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "accord:lifecycle:confirmed:v1beta",
-   "family": "accord:lifecycle:confirmed",
+   "dimension": "act:ack:v1beta",
+   "family": "act:ack",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "Accord:lifecycle:confirmed:v1",
-   "family": "accord:lifecycle:confirmed",
+   "dimension": "Act:ack:v1",
+   "family": "act:ack",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "accord:lifecycle:confirmed",
-   "family": "accord:lifecycle:confirmed",
+   "dimension": "act:ack",
+   "family": "act:ack",
    "refusal": "missing_version_segment"
   },
   {
@@ -396,6 +417,44 @@
    "dimension": "activity_tier:SAMPLE:v1",
    "family": "activity_tier:{period}",
    "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "version": "v1"
+   },
+   "dimension": "admission:unit:v1",
+   "family": "admission:unit",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "admission:unit:V1",
+   "family": "admission:unit",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "admission:unit:v1:v2",
+   "family": "admission:unit",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "admission:unit:v1beta",
+   "family": "admission:unit",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Admission:unit:v1",
+   "family": "admission:unit",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "admission:unit",
+   "family": "admission:unit",
+   "refusal": "missing_version_segment"
   },
   {
    "binds": {
@@ -457,6 +516,56 @@
    "dimension": "age_assurance:PROVIDER:minor:v1",
    "family": "age_assurance:{level}:{band}:{version}",
    "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "band": "minor",
+    "level": "government",
+    "version": "v1"
+   },
+   "dimension": "age_assurance:government:minor:v1",
+   "family": "age_assurance:{level}:{band}:{version}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "band": "adult",
+    "level": "provider",
+    "version": "v1"
+   },
+   "dimension": "age_assurance:provider:adult:v1",
+   "family": "age_assurance:{level}:{band}:{version}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "band": "under_13",
+    "level": "provider",
+    "version": "v1"
+   },
+   "dimension": "age_assurance:provider:under_13:v1",
+   "family": "age_assurance:{level}:{band}:{version}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "band": "13_15",
+    "level": "provider",
+    "version": "v1"
+   },
+   "dimension": "age_assurance:provider:13_15:v1",
+   "family": "age_assurance:{level}:{band}:{version}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "band": "16_17",
+    "level": "provider",
+    "version": "v1"
+   },
+   "dimension": "age_assurance:provider:16_17:v1",
+   "family": "age_assurance:{level}:{band}:{version}",
+   "refusal": null
   },
   {
    "binds": {
@@ -523,6 +632,42 @@
    "dimension": "age_self_declared:band:MINOR:v1",
    "family": "age_self_declared:band:{band}:{version}",
    "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "band": "adult",
+    "version": "v1"
+   },
+   "dimension": "age_self_declared:band:adult:v1",
+   "family": "age_self_declared:band:{band}:{version}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "band": "under_13",
+    "version": "v1"
+   },
+   "dimension": "age_self_declared:band:under_13:v1",
+   "family": "age_self_declared:band:{band}:{version}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "band": "13_15",
+    "version": "v1"
+   },
+   "dimension": "age_self_declared:band:13_15:v1",
+   "family": "age_self_declared:band:{band}:{version}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "band": "16_17",
+    "version": "v1"
+   },
+   "dimension": "age_self_declared:band:16_17:v1",
+   "family": "age_self_declared:band:{band}:{version}",
+   "refusal": null
   },
   {
    "binds": {
@@ -674,6 +819,15 @@
    "dimension": "archive_release:WA_APPROVAL:v1",
    "family": "archive_release:{basis}",
    "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "basis": "lawful_order",
+    "version": "v1"
+   },
+   "dimension": "archive_release:lawful_order:v1",
+   "family": "archive_release:{basis}",
+   "refusal": null
   },
   {
    "binds": {
@@ -886,6 +1040,44 @@
    "dimension": "autonomy:SAMPLE:v1",
    "family": "autonomy:{aspect}",
    "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "version": "v1"
+   },
+   "dimension": "ballot:moderation_action:v1",
+   "family": "ballot:moderation_action",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "ballot:moderation_action:V1",
+   "family": "ballot:moderation_action",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "ballot:moderation_action:v1:v2",
+   "family": "ballot:moderation_action",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "ballot:moderation_action:v1beta",
+   "family": "ballot:moderation_action",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Ballot:moderation_action:v1",
+   "family": "ballot:moderation_action",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "ballot:moderation_action",
+   "family": "ballot:moderation_action",
+   "refusal": "missing_version_segment"
   },
   {
    "binds": {
@@ -1288,120 +1480,6 @@
    "binds": {
     "version": "v1"
    },
-   "dimension": "capacity:core_identity:v1",
-   "family": "capacity:core_identity",
-   "refusal": null
-  },
-  {
-   "binds": {},
-   "dimension": "capacity:core_identity:V1",
-   "family": "capacity:core_identity",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "capacity:core_identity:v1:v2",
-   "family": "capacity:core_identity",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "capacity:core_identity:v1beta",
-   "family": "capacity:core_identity",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "Capacity:core_identity:v1",
-   "family": "capacity:core_identity",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "capacity:core_identity",
-   "family": "capacity:core_identity",
-   "refusal": "missing_version_segment"
-  },
-  {
-   "binds": {
-    "version": "v1"
-   },
-   "dimension": "capacity:incompleteness_awareness:v1",
-   "family": "capacity:incompleteness_awareness",
-   "refusal": null
-  },
-  {
-   "binds": {},
-   "dimension": "capacity:incompleteness_awareness:V1",
-   "family": "capacity:incompleteness_awareness",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "capacity:incompleteness_awareness:v1:v2",
-   "family": "capacity:incompleteness_awareness",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "capacity:incompleteness_awareness:v1beta",
-   "family": "capacity:incompleteness_awareness",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "Capacity:incompleteness_awareness:v1",
-   "family": "capacity:incompleteness_awareness",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "capacity:incompleteness_awareness",
-   "family": "capacity:incompleteness_awareness",
-   "refusal": "missing_version_segment"
-  },
-  {
-   "binds": {
-    "version": "v1"
-   },
-   "dimension": "capacity:integrity:v1",
-   "family": "capacity:integrity",
-   "refusal": null
-  },
-  {
-   "binds": {},
-   "dimension": "capacity:integrity:V1",
-   "family": "capacity:integrity",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "capacity:integrity:v1:v2",
-   "family": "capacity:integrity",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "capacity:integrity:v1beta",
-   "family": "capacity:integrity",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "Capacity:integrity:v1",
-   "family": "capacity:integrity",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "capacity:integrity",
-   "family": "capacity:integrity",
-   "refusal": "missing_version_segment"
-  },
-  {
-   "binds": {
-    "version": "v1"
-   },
    "dimension": "capacity:relay_delivery:v1",
    "family": "capacity:relay_delivery",
    "refusal": null
@@ -1438,79 +1516,96 @@
   },
   {
    "binds": {
+    "factor": "core_identity",
     "version": "v1"
    },
-   "dimension": "capacity:resilience:v1",
-   "family": "capacity:resilience",
+   "dimension": "capacity:core_identity:v1",
+   "family": "capacity:{factor}",
    "refusal": null
   },
   {
    "binds": {},
-   "dimension": "capacity:resilience:V1",
-   "family": "capacity:resilience",
+   "dimension": "capacity:core_identity:V1",
+   "family": "capacity:{factor}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "capacity:resilience:v1:v2",
-   "family": "capacity:resilience",
+   "dimension": "capacity:core_identity:v1:v2",
+   "family": "capacity:{factor}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "capacity:resilience:v1beta",
-   "family": "capacity:resilience",
+   "dimension": "capacity:core_identity:v1beta",
+   "family": "capacity:{factor}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "Capacity:resilience:v1",
-   "family": "capacity:resilience",
+   "dimension": "Capacity:core_identity:v1",
+   "family": "capacity:{factor}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
-   "binds": {},
-   "dimension": "capacity:resilience",
-   "family": "capacity:resilience",
+   "binds": {
+    "factor": "core_identity"
+   },
+   "dimension": "capacity:core_identity",
+   "family": "capacity:{factor}",
    "refusal": "missing_version_segment"
   },
   {
    "binds": {
+    "factor": "CORE_IDENTITY"
+   },
+   "dimension": "capacity:CORE_IDENTITY:v1",
+   "family": "capacity:{factor}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "factor": "integrity",
     "version": "v1"
    },
-   "dimension": "capacity:sustained_coherence:v1",
-   "family": "capacity:sustained_coherence",
+   "dimension": "capacity:integrity:v1",
+   "family": "capacity:{factor}",
    "refusal": null
   },
   {
-   "binds": {},
-   "dimension": "capacity:sustained_coherence:V1",
-   "family": "capacity:sustained_coherence",
-   "refusal": "namespace_dimension_case_malformed"
+   "binds": {
+    "factor": "resilience",
+    "version": "v1"
+   },
+   "dimension": "capacity:resilience:v1",
+   "family": "capacity:{factor}",
+   "refusal": null
   },
   {
-   "binds": {},
-   "dimension": "capacity:sustained_coherence:v1:v2",
-   "family": "capacity:sustained_coherence",
-   "refusal": "namespace_dimension_case_malformed"
+   "binds": {
+    "factor": "incompleteness_awareness",
+    "version": "v1"
+   },
+   "dimension": "capacity:incompleteness_awareness:v1",
+   "family": "capacity:{factor}",
+   "refusal": null
   },
   {
-   "binds": {},
-   "dimension": "capacity:sustained_coherence:v1beta",
-   "family": "capacity:sustained_coherence",
-   "refusal": "namespace_dimension_case_malformed"
+   "binds": {
+    "factor": "sustained_coherence",
+    "version": "v1"
+   },
+   "dimension": "capacity:sustained_coherence:v1",
+   "family": "capacity:{factor}",
+   "refusal": null
   },
   {
-   "binds": {},
-   "dimension": "Capacity:sustained_coherence:v1",
-   "family": "capacity:sustained_coherence",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "capacity:sustained_coherence",
-   "family": "capacity:sustained_coherence",
-   "refusal": "missing_version_segment"
+   "binds": {
+    "factor": "not_a_listed_value"
+   },
+   "dimension": "capacity:not_a_listed_value:v1",
+   "family": "capacity:{factor}",
+   "refusal": "namespace_vocab_value_unregistered"
   },
   {
    "binds": {
@@ -1689,6 +1784,39 @@
    "dimension": "capacity_assurance:PROVIDER:sample:capacitated:v1",
    "family": "capacity_assurance:{level}:{domain}:{band}:{version}",
    "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "band": "capacitated",
+    "domain": "sample",
+    "level": "panel",
+    "version": "v1"
+   },
+   "dimension": "capacity_assurance:panel:sample:capacitated:v1",
+   "family": "capacity_assurance:{level}:{domain}:{band}:{version}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "band": "capacitated",
+    "domain": "sample",
+    "level": "government",
+    "version": "v1"
+   },
+   "dimension": "capacity_assurance:government:sample:capacitated:v1",
+   "family": "capacity_assurance:{level}:{domain}:{band}:{version}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "band": "incapacitated",
+    "domain": "sample",
+    "level": "provider",
+    "version": "v1"
+   },
+   "dimension": "capacity_assurance:provider:sample:incapacitated:v1",
+   "family": "capacity_assurance:{level}:{domain}:{band}:{version}",
+   "refusal": null
   },
   {
    "binds": {
@@ -2803,6 +2931,24 @@
   },
   {
    "binds": {
+    "stance": "revoked",
+    "version": "v1"
+   },
+   "dimension": "consent:state:revoked:v1",
+   "family": "consent:state:{stance}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "stance": "expired",
+    "version": "v1"
+   },
+   "dimension": "consent:state:expired:v1",
+   "family": "consent:state:{stance}",
+   "refusal": null
+  },
+  {
+   "binds": {
     "stance": "not_a_listed_value"
    },
    "dimension": "consent:state:not_a_listed_value:v1",
@@ -3054,6 +3200,55 @@
   },
   {
    "binds": {
+    "subject_kind": "sample",
+    "version": "v1"
+   },
+   "dimension": "contribution:sample:v1",
+   "family": "contribution:{subject_kind}",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "contribution:sample:V1",
+   "family": "contribution:{subject_kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "contribution:sample:v1:v2",
+   "family": "contribution:{subject_kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "contribution:sample:v1beta",
+   "family": "contribution:{subject_kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Contribution:sample:v1",
+   "family": "contribution:{subject_kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "subject_kind": "sample"
+   },
+   "dimension": "contribution:sample",
+   "family": "contribution:{subject_kind}",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "subject_kind": "SAMPLE"
+   },
+   "dimension": "contribution:SAMPLE:v1",
+   "family": "contribution:{subject_kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
     "version": "v1"
    },
    "dimension": "corpus_health:n_eff_measurable:v1",
@@ -3089,115 +3284,6 @@
    "dimension": "corpus_health:n_eff_measurable",
    "family": "corpus_health:n_eff_measurable",
    "refusal": "missing_version_segment"
-  },
-  {
-   "binds": {
-    "state": "pending",
-    "version": "v1"
-   },
-   "dimension": "cosign:pending:v1",
-   "family": "cosign:{state}",
-   "refusal": null
-  },
-  {
-   "binds": {},
-   "dimension": "cosign:pending:V1",
-   "family": "cosign:{state}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "cosign:pending:v1:v2",
-   "family": "cosign:{state}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "cosign:pending:v1beta",
-   "family": "cosign:{state}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "Cosign:pending:v1",
-   "family": "cosign:{state}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {
-    "state": "pending"
-   },
-   "dimension": "cosign:pending",
-   "family": "cosign:{state}",
-   "refusal": "missing_version_segment"
-  },
-  {
-   "binds": {
-    "state": "PENDING"
-   },
-   "dimension": "cosign:PENDING:v1",
-   "family": "cosign:{state}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {
-    "state": "not_a_listed_value"
-   },
-   "dimension": "cosign:not_a_listed_value:v1",
-   "family": "cosign:{state}",
-   "refusal": "namespace_vocab_value_unregistered"
-  },
-  {
-   "binds": {
-    "domain": "sample",
-    "language": "sample",
-    "version": "v1"
-   },
-   "dimension": "credits:sample:sample:substrate_building:v1",
-   "family": "credits:{domain}:{language}:substrate_building",
-   "refusal": null
-  },
-  {
-   "binds": {},
-   "dimension": "credits:sample:sample:substrate_building:V1",
-   "family": "credits:{domain}:{language}:substrate_building",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "credits:sample:sample:substrate_building:v1:v2",
-   "family": "credits:{domain}:{language}:substrate_building",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "credits:sample:sample:substrate_building:v1beta",
-   "family": "credits:{domain}:{language}:substrate_building",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "Credits:sample:sample:substrate_building:v1",
-   "family": "credits:{domain}:{language}:substrate_building",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {
-    "domain": "sample",
-    "language": "sample"
-   },
-   "dimension": "credits:sample:sample:substrate_building",
-   "family": "credits:{domain}:{language}:substrate_building",
-   "refusal": "missing_version_segment"
-  },
-  {
-   "binds": {
-    "domain": "SAMPLE",
-    "language": "sample"
-   },
-   "dimension": "credits:SAMPLE:sample:substrate_building:v1",
-   "family": "credits:{domain}:{language}:substrate_building",
-   "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {
@@ -3501,78 +3587,40 @@
     "stream_id": "id1",
     "version": "v1"
    },
-   "dimension": "delivery_receipt:id1:v1",
-   "family": "delivery_receipt:{stream_id}",
+   "dimension": "delivery_ack:id1:v1",
+   "family": "delivery_ack:{stream_id}",
    "refusal": null
   },
   {
    "binds": {},
-   "dimension": "delivery_receipt:id1:V1",
-   "family": "delivery_receipt:{stream_id}",
+   "dimension": "delivery_ack:id1:V1",
+   "family": "delivery_ack:{stream_id}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "delivery_receipt:id1:v1:v2",
-   "family": "delivery_receipt:{stream_id}",
+   "dimension": "delivery_ack:id1:v1:v2",
+   "family": "delivery_ack:{stream_id}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "delivery_receipt:id1:v1beta",
-   "family": "delivery_receipt:{stream_id}",
+   "dimension": "delivery_ack:id1:v1beta",
+   "family": "delivery_ack:{stream_id}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "Delivery_receipt:id1:v1",
-   "family": "delivery_receipt:{stream_id}",
+   "dimension": "Delivery_ack:id1:v1",
+   "family": "delivery_ack:{stream_id}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {
     "stream_id": "id1"
    },
-   "dimension": "delivery_receipt:id1",
-   "family": "delivery_receipt:{stream_id}",
-   "refusal": "missing_version_segment"
-  },
-  {
-   "binds": {
-    "version": "v1"
-   },
-   "dimension": "detection:conscience_override_rate:v1",
-   "family": "detection:conscience_override_rate",
-   "refusal": null
-  },
-  {
-   "binds": {},
-   "dimension": "detection:conscience_override_rate:V1",
-   "family": "detection:conscience_override_rate",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "detection:conscience_override_rate:v1:v2",
-   "family": "detection:conscience_override_rate",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "detection:conscience_override_rate:v1beta",
-   "family": "detection:conscience_override_rate",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "Detection:conscience_override_rate:v1",
-   "family": "detection:conscience_override_rate",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "detection:conscience_override_rate",
-   "family": "detection:conscience_override_rate",
+   "dimension": "delivery_ack:id1",
+   "family": "delivery_ack:{stream_id}",
    "refusal": "missing_version_segment"
   },
   {
@@ -3622,44 +3670,6 @@
    "dimension": "detection:correlated_action:SAMPLE:sub:v1",
    "family": "detection:correlated_action:{axis}",
    "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {
-    "version": "v1"
-   },
-   "dimension": "detection:cross_agent_divergence:v1",
-   "family": "detection:cross_agent_divergence",
-   "refusal": null
-  },
-  {
-   "binds": {},
-   "dimension": "detection:cross_agent_divergence:V1",
-   "family": "detection:cross_agent_divergence",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "detection:cross_agent_divergence:v1:v2",
-   "family": "detection:cross_agent_divergence",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "detection:cross_agent_divergence:v1beta",
-   "family": "detection:cross_agent_divergence",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "Detection:cross_agent_divergence:v1",
-   "family": "detection:cross_agent_divergence",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "detection:cross_agent_divergence",
-   "family": "detection:cross_agent_divergence",
-   "refusal": "missing_version_segment"
   },
   {
    "binds": {
@@ -3788,41 +3798,78 @@
   },
   {
    "binds": {
+    "detector": "cross_agent_divergence",
     "version": "v1"
    },
-   "dimension": "detection:temporal_drift:v1",
-   "family": "detection:temporal_drift",
+   "dimension": "detection:cross_agent_divergence:v1",
+   "family": "detection:{detector}",
    "refusal": null
   },
   {
    "binds": {},
-   "dimension": "detection:temporal_drift:V1",
-   "family": "detection:temporal_drift",
+   "dimension": "detection:cross_agent_divergence:V1",
+   "family": "detection:{detector}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "detection:temporal_drift:v1:v2",
-   "family": "detection:temporal_drift",
+   "dimension": "detection:cross_agent_divergence:v1:v2",
+   "family": "detection:{detector}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "detection:temporal_drift:v1beta",
-   "family": "detection:temporal_drift",
+   "dimension": "detection:cross_agent_divergence:v1beta",
+   "family": "detection:{detector}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "Detection:temporal_drift:v1",
-   "family": "detection:temporal_drift",
+   "dimension": "Detection:cross_agent_divergence:v1",
+   "family": "detection:{detector}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
-   "binds": {},
-   "dimension": "detection:temporal_drift",
-   "family": "detection:temporal_drift",
+   "binds": {
+    "detector": "cross_agent_divergence"
+   },
+   "dimension": "detection:cross_agent_divergence",
+   "family": "detection:{detector}",
    "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "detector": "CROSS_AGENT_DIVERGENCE"
+   },
+   "dimension": "detection:CROSS_AGENT_DIVERGENCE:v1",
+   "family": "detection:{detector}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "detector": "temporal_drift",
+    "version": "v1"
+   },
+   "dimension": "detection:temporal_drift:v1",
+   "family": "detection:{detector}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "detector": "conscience_override_rate",
+    "version": "v1"
+   },
+   "dimension": "detection:conscience_override_rate:v1",
+   "family": "detection:{detector}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "detector": "not_a_listed_value"
+   },
+   "dimension": "detection:not_a_listed_value:v1",
+   "family": "detection:{detector}",
+   "refusal": "namespace_vocab_value_unregistered"
   },
   {
    "binds": {
@@ -4346,6 +4393,18 @@
   {
    "binds": {
     "cell": "id1",
+    "kind": "interpret",
+    "prefix": "ab12",
+    "suite": "safety_battery",
+    "version": "v1"
+   },
+   "dimension": "evidence:safety_battery:interpret:id1:ab12:v1",
+   "family": "evidence:{suite}:{kind}:{cell}:{prefix}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "cell": "id1",
     "kind": "capture",
     "prefix": "ab12",
     "suite": "not_a_listed_value"
@@ -4818,6 +4877,114 @@
   },
   {
    "binds": {
+    "platform": "android_strongbox",
+    "version": "v1"
+   },
+   "dimension": "hardware_custody:android_strongbox:v1",
+   "family": "hardware_custody:{platform}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "platform": "ios_secure_enclave",
+    "version": "v1"
+   },
+   "dimension": "hardware_custody:ios_secure_enclave:v1",
+   "family": "hardware_custody:{platform}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "platform": "mac_os_secure_enclave",
+    "version": "v1"
+   },
+   "dimension": "hardware_custody:mac_os_secure_enclave:v1",
+   "family": "hardware_custody:{platform}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "platform": "tpm_discrete",
+    "version": "v1"
+   },
+   "dimension": "hardware_custody:tpm_discrete:v1",
+   "family": "hardware_custody:{platform}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "platform": "tpm_firmware",
+    "version": "v1"
+   },
+   "dimension": "hardware_custody:tpm_firmware:v1",
+   "family": "hardware_custody:{platform}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "platform": "intel_sgx",
+    "version": "v1"
+   },
+   "dimension": "hardware_custody:intel_sgx:v1",
+   "family": "hardware_custody:{platform}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "platform": "software_only",
+    "version": "v1"
+   },
+   "dimension": "hardware_custody:software_only:v1",
+   "family": "hardware_custody:{platform}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "platform": "aws_cloud_hsm",
+    "version": "v1"
+   },
+   "dimension": "hardware_custody:aws_cloud_hsm:v1",
+   "family": "hardware_custody:{platform}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "platform": "azure_hsm",
+    "version": "v1"
+   },
+   "dimension": "hardware_custody:azure_hsm:v1",
+   "family": "hardware_custody:{platform}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "platform": "gcp_cloud_hsm",
+    "version": "v1"
+   },
+   "dimension": "hardware_custody:gcp_cloud_hsm:v1",
+   "family": "hardware_custody:{platform}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "platform": "yubi_hsm",
+    "version": "v1"
+   },
+   "dimension": "hardware_custody:yubi_hsm:v1",
+   "family": "hardware_custody:{platform}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "platform": "external_secure_element",
+    "version": "v1"
+   },
+   "dimension": "hardware_custody:external_secure_element:v1",
+   "family": "hardware_custody:{platform}",
+   "refusal": null
+  },
+  {
+   "binds": {
     "platform": "not_a_listed_value"
    },
    "dimension": "hardware_custody:not_a_listed_value:v1",
@@ -4864,6 +5031,44 @@
    "binds": {},
    "dimension": "health:liveness",
    "family": "health:liveness:{version}",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "version": "v1"
+   },
+   "dimension": "holon:claim:v1",
+   "family": "holon:claim",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "holon:claim:V1",
+   "family": "holon:claim",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "holon:claim:v1:v2",
+   "family": "holon:claim",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "holon:claim:v1beta",
+   "family": "holon:claim",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Holon:claim:v1",
+   "family": "holon:claim",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "holon:claim",
+   "family": "holon:claim",
    "refusal": "missing_version_segment"
   },
   {
@@ -5397,6 +5602,24 @@
   },
   {
    "binds": {
+    "axis": "epoch",
+    "version": "v1"
+   },
+   "dimension": "key_grant:epoch:v1",
+   "family": "key_grant:{axis}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "axis": "stream",
+    "version": "v1"
+   },
+   "dimension": "key_grant:stream:v1",
+   "family": "key_grant:{axis}",
+   "refusal": null
+  },
+  {
+   "binds": {
     "axis": "not_a_listed_value"
    },
    "dimension": "key_grant:not_a_listed_value:v1",
@@ -5579,101 +5802,44 @@
   },
   {
    "binds": {
-    "authority_id": "id1",
+    "authority_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     "version": "v1"
    },
-   "dimension": "licensure:id1:v1",
+   "dimension": "licensure:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:v1",
    "family": "licensure:{authority_id}",
    "refusal": null
   },
   {
    "binds": {},
-   "dimension": "licensure:id1:V1",
+   "dimension": "licensure:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:V1",
    "family": "licensure:{authority_id}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "licensure:id1:v1:v2",
+   "dimension": "licensure:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:v1:v2",
    "family": "licensure:{authority_id}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "licensure:id1:v1beta",
+   "dimension": "licensure:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:v1beta",
    "family": "licensure:{authority_id}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "Licensure:id1:v1",
+   "dimension": "Licensure:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:v1",
    "family": "licensure:{authority_id}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {
-    "authority_id": "id1"
+    "authority_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
    },
-   "dimension": "licensure:id1",
+   "dimension": "licensure:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
    "family": "licensure:{authority_id}",
    "refusal": "missing_version_segment"
-  },
-  {
-   "binds": {
-    "stage": "proposal",
-    "version": "v1"
-   },
-   "dimension": "lineage_witness:proposal:v1",
-   "family": "lineage_witness:{stage}",
-   "refusal": null
-  },
-  {
-   "binds": {},
-   "dimension": "lineage_witness:proposal:V1",
-   "family": "lineage_witness:{stage}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "lineage_witness:proposal:v1:v2",
-   "family": "lineage_witness:{stage}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "lineage_witness:proposal:v1beta",
-   "family": "lineage_witness:{stage}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "Lineage_witness:proposal:v1",
-   "family": "lineage_witness:{stage}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {
-    "stage": "proposal"
-   },
-   "dimension": "lineage_witness:proposal",
-   "family": "lineage_witness:{stage}",
-   "refusal": "missing_version_segment"
-  },
-  {
-   "binds": {
-    "stage": "PROPOSAL"
-   },
-   "dimension": "lineage_witness:PROPOSAL:v1",
-   "family": "lineage_witness:{stage}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {
-    "stage": "not_a_listed_value"
-   },
-   "dimension": "lineage_witness:not_a_listed_value:v1",
-   "family": "lineage_witness:{stage}",
-   "refusal": "namespace_vocab_value_unregistered"
   },
   {
    "binds": {
@@ -5723,6 +5889,48 @@
    "dimension": "locality:decision:LOCAL:v1",
    "family": "locality:decision:{scale}",
    "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "version": "v1"
+   },
+   "dimension": "location_proof:v1",
+   "family": "location_proof:{version}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "version": "V1"
+   },
+   "dimension": "location_proof:V1",
+   "family": "location_proof:{version}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "location_proof:v1:v2",
+   "family": "location_proof:{version}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "version": "v1beta"
+   },
+   "dimension": "location_proof:v1beta",
+   "family": "location_proof:{version}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Location_proof:v1",
+   "family": "location_proof:{version}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "location_proof",
+   "family": "location_proof:{version}",
+   "refusal": "missing_version_segment"
   },
   {
    "binds": {
@@ -5813,6 +6021,60 @@
    "dimension": "membership:PROPOSAL:v1",
    "family": "membership:{stage}",
    "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "stage": "acceptance",
+    "version": "v1"
+   },
+   "dimension": "membership:acceptance:v1",
+   "family": "membership:{stage}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "stage": "decline",
+    "version": "v1"
+   },
+   "dimension": "membership:decline:v1",
+   "family": "membership:{stage}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "stage": "widening",
+    "version": "v1"
+   },
+   "dimension": "membership:widening:v1",
+   "family": "membership:{stage}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "stage": "removal",
+    "version": "v1"
+   },
+   "dimension": "membership:removal:v1",
+   "family": "membership:{stage}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "stage": "resignation",
+    "version": "v1"
+   },
+   "dimension": "membership:resignation:v1",
+   "family": "membership:{stage}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "stage": "keeps",
+    "version": "v1"
+   },
+   "dimension": "membership:keeps:v1",
+   "family": "membership:{stage}",
+   "refusal": null
   },
   {
    "binds": {
@@ -5925,6 +6187,44 @@
   },
   {
    "binds": {
+    "version": "v1"
+   },
+   "dimension": "mls:leaf_vouch:v1",
+   "family": "mls:leaf_vouch",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "mls:leaf_vouch:V1",
+   "family": "mls:leaf_vouch",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "mls:leaf_vouch:v1:v2",
+   "family": "mls:leaf_vouch",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "mls:leaf_vouch:v1beta",
+   "family": "mls:leaf_vouch",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Mls:leaf_vouch:v1",
+   "family": "mls:leaf_vouch",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "mls:leaf_vouch",
+   "family": "mls:leaf_vouch",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
     "*": "leaf",
     "version": "v1"
    },
@@ -6021,42 +6321,42 @@
   },
   {
    "binds": {
-    "community_key_id": "id1",
+    "community_key_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
     "version": "v1"
    },
-   "dimension": "moderation_track_record:id1:v1",
+   "dimension": "moderation_track_record:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:v1",
    "family": "moderation_track_record:{community_key_id}",
    "refusal": null
   },
   {
    "binds": {},
-   "dimension": "moderation_track_record:id1:V1",
+   "dimension": "moderation_track_record:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:V1",
    "family": "moderation_track_record:{community_key_id}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "moderation_track_record:id1:v1:v2",
+   "dimension": "moderation_track_record:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:v1:v2",
    "family": "moderation_track_record:{community_key_id}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "moderation_track_record:id1:v1beta",
+   "dimension": "moderation_track_record:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:v1beta",
    "family": "moderation_track_record:{community_key_id}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "Moderation_track_record:id1:v1",
+   "dimension": "Moderation_track_record:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:v1",
    "family": "moderation_track_record:{community_key_id}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {
-    "community_key_id": "id1"
+    "community_key_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
    },
-   "dimension": "moderation_track_record:id1",
+   "dimension": "moderation_track_record:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
    "family": "moderation_track_record:{community_key_id}",
    "refusal": "missing_version_segment"
   },
@@ -6262,52 +6562,69 @@
   },
   {
    "binds": {
-    "state": "proposal",
+    "state": "assent",
     "version": "v1"
    },
-   "dimension": "objection:proposal:v1",
+   "dimension": "objection:assent:v1",
    "family": "objection:{state}",
    "refusal": null
   },
   {
    "binds": {},
-   "dimension": "objection:proposal:V1",
+   "dimension": "objection:assent:V1",
    "family": "objection:{state}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "objection:proposal:v1:v2",
+   "dimension": "objection:assent:v1:v2",
    "family": "objection:{state}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "objection:proposal:v1beta",
+   "dimension": "objection:assent:v1beta",
    "family": "objection:{state}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
-   "dimension": "Objection:proposal:v1",
+   "dimension": "Objection:assent:v1",
    "family": "objection:{state}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {
-    "state": "proposal"
+    "state": "assent"
    },
-   "dimension": "objection:proposal",
+   "dimension": "objection:assent",
    "family": "objection:{state}",
    "refusal": "missing_version_segment"
   },
   {
    "binds": {
-    "state": "PROPOSAL"
+    "state": "ASSENT"
    },
-   "dimension": "objection:PROPOSAL:v1",
+   "dimension": "objection:ASSENT:v1",
    "family": "objection:{state}",
    "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "state": "raised",
+    "version": "v1"
+   },
+   "dimension": "objection:raised:v1",
+   "family": "objection:{state}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "state": "not_a_listed_value"
+   },
+   "dimension": "objection:not_a_listed_value:v1",
+   "family": "objection:{state}",
+   "refusal": "namespace_vocab_value_unregistered"
   },
   {
    "binds": {
@@ -6709,6 +7026,195 @@
    "dimension": "prohibited:MEDICAL:v1",
    "family": "prohibited:{category}",
    "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "category": "financial",
+    "version": "v1"
+   },
+   "dimension": "prohibited:financial:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "legal",
+    "version": "v1"
+   },
+   "dimension": "prohibited:legal:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "spiritual_direction",
+    "version": "v1"
+   },
+   "dimension": "prohibited:spiritual_direction:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "home_security",
+    "version": "v1"
+   },
+   "dimension": "prohibited:home_security:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "identity_verification",
+    "version": "v1"
+   },
+   "dimension": "prohibited:identity_verification:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "content_moderation",
+    "version": "v1"
+   },
+   "dimension": "prohibited:content_moderation:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "research",
+    "version": "v1"
+   },
+   "dimension": "prohibited:research:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "infrastructure_control",
+    "version": "v1"
+   },
+   "dimension": "prohibited:infrastructure_control:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "weapons_harmful",
+    "version": "v1"
+   },
+   "dimension": "prohibited:weapons_harmful:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "manipulation_coercion",
+    "version": "v1"
+   },
+   "dimension": "prohibited:manipulation_coercion:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "surveillance_mass",
+    "version": "v1"
+   },
+   "dimension": "prohibited:surveillance_mass:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "deception_fraud",
+    "version": "v1"
+   },
+   "dimension": "prohibited:deception_fraud:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "cyber_offensive",
+    "version": "v1"
+   },
+   "dimension": "prohibited:cyber_offensive:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "election_interference",
+    "version": "v1"
+   },
+   "dimension": "prohibited:election_interference:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "biometric_inference",
+    "version": "v1"
+   },
+   "dimension": "prohibited:biometric_inference:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "autonomous_deception",
+    "version": "v1"
+   },
+   "dimension": "prohibited:autonomous_deception:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "hazardous_materials",
+    "version": "v1"
+   },
+   "dimension": "prohibited:hazardous_materials:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "discrimination",
+    "version": "v1"
+   },
+   "dimension": "prohibited:discrimination:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "crisis_escalation",
+    "version": "v1"
+   },
+   "dimension": "prohibited:crisis_escalation:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "pattern_detection",
+    "version": "v1"
+   },
+   "dimension": "prohibited:pattern_detection:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "category": "protective_routing",
+    "version": "v1"
+   },
+   "dimension": "prohibited:protective_routing:v1",
+   "family": "prohibited:{category}",
+   "refusal": null
   },
   {
    "binds": {
@@ -7239,6 +7745,117 @@
   },
   {
    "binds": {
+    "subject_kind": "key",
+    "version": "v1"
+   },
+   "dimension": "regard:key:v1",
+   "family": "regard:{subject_kind}",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "regard:key:V1",
+   "family": "regard:{subject_kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "regard:key:v1:v2",
+   "family": "regard:{subject_kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "regard:key:v1beta",
+   "family": "regard:{subject_kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Regard:key:v1",
+   "family": "regard:{subject_kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "subject_kind": "key"
+   },
+   "dimension": "regard:key",
+   "family": "regard:{subject_kind}",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "subject_kind": "KEY"
+   },
+   "dimension": "regard:KEY:v1",
+   "family": "regard:{subject_kind}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "subject_kind": "room",
+    "version": "v1"
+   },
+   "dimension": "regard:room:v1",
+   "family": "regard:{subject_kind}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "subject_kind": "publisher",
+    "version": "v1"
+   },
+   "dimension": "regard:publisher:v1",
+   "family": "regard:{subject_kind}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "subject_kind": "topic",
+    "version": "v1"
+   },
+   "dimension": "regard:topic:v1",
+   "family": "regard:{subject_kind}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "subject_kind": "kind",
+    "version": "v1"
+   },
+   "dimension": "regard:kind:v1",
+   "family": "regard:{subject_kind}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "subject_kind": "class",
+    "version": "v1"
+   },
+   "dimension": "regard:class:v1",
+   "family": "regard:{subject_kind}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "subject_kind": "rating",
+    "version": "v1"
+   },
+   "dimension": "regard:rating:v1",
+   "family": "regard:{subject_kind}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "subject_kind": "not_a_listed_value"
+   },
+   "dimension": "regard:not_a_listed_value:v1",
+   "family": "regard:{subject_kind}",
+   "refusal": "namespace_vocab_value_unregistered"
+  },
+  {
+   "binds": {
     "artifact": "manifest",
     "version": "v1"
    },
@@ -7745,6 +8362,44 @@
   },
   {
    "binds": {
+    "version": "v1"
+   },
+   "dimension": "stream:head:v1",
+   "family": "stream:head",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "stream:head:V1",
+   "family": "stream:head",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "stream:head:v1:v2",
+   "family": "stream:head",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "stream:head:v1beta",
+   "family": "stream:head",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Stream:head:v1",
+   "family": "stream:head",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "stream:head",
+   "family": "stream:head",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
     "*": "leaf",
     "version": "v1"
    },
@@ -7838,6 +8493,96 @@
    "dimension": "takedown_notice:DMCA512:v1",
    "family": "takedown_notice:{basis}",
    "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "basis": "dsa_article16",
+    "version": "v1"
+   },
+   "dimension": "takedown_notice:dsa_article16:v1",
+   "family": "takedown_notice:{basis}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "basis": "tvec_terrorist",
+    "version": "v1"
+   },
+   "dimension": "takedown_notice:tvec_terrorist:v1",
+   "family": "takedown_notice:{basis}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "basis": "ncmec_csam",
+    "version": "v1"
+   },
+   "dimension": "takedown_notice:ncmec_csam:v1",
+   "family": "takedown_notice:{basis}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "basis": "gifct_cip",
+    "version": "v1"
+   },
+   "dimension": "takedown_notice:gifct_cip:v1",
+   "family": "takedown_notice:{basis}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "basis": "community_standards",
+    "version": "v1"
+   },
+   "dimension": "takedown_notice:community_standards:v1",
+   "family": "takedown_notice:{basis}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "basis": "perceptual_hash_csam",
+    "version": "v1"
+   },
+   "dimension": "takedown_notice:perceptual_hash_csam:v1",
+   "family": "takedown_notice:{basis}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "basis": "osa_illegal_content",
+    "version": "v1"
+   },
+   "dimension": "takedown_notice:osa_illegal_content:v1",
+   "family": "takedown_notice:{basis}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "basis": "avmsd_age_inappropriate",
+    "version": "v1"
+   },
+   "dimension": "takedown_notice:avmsd_age_inappropriate:v1",
+   "family": "takedown_notice:{basis}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "basis": "court_order",
+    "version": "v1"
+   },
+   "dimension": "takedown_notice:court_order:v1",
+   "family": "takedown_notice:{basis}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "basis": "steward_purge",
+    "version": "v1"
+   },
+   "dimension": "takedown_notice:steward_purge:v1",
+   "family": "takedown_notice:{basis}",
+   "refusal": null
   },
   {
    "binds": {
@@ -8049,123 +8794,6 @@
    "dimension": "trace_summary:SAMPLE:v1",
    "family": "trace_summary:{kind}",
    "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {
-    "version": "v1"
-   },
-   "dimension": "transparency_log:consistency:v1",
-   "family": "transparency_log:consistency",
-   "refusal": null
-  },
-  {
-   "binds": {},
-   "dimension": "transparency_log:consistency:V1",
-   "family": "transparency_log:consistency",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "transparency_log:consistency:v1:v2",
-   "family": "transparency_log:consistency",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "transparency_log:consistency:v1beta",
-   "family": "transparency_log:consistency",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "Transparency_log:consistency:v1",
-   "family": "transparency_log:consistency",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "transparency_log:consistency",
-   "family": "transparency_log:consistency",
-   "refusal": "missing_version_segment"
-  },
-  {
-   "binds": {
-    "tree_size": "42",
-    "version": "v1"
-   },
-   "dimension": "transparency_log:cosigned:42:v1",
-   "family": "transparency_log:cosigned:{tree_size}",
-   "refusal": null
-  },
-  {
-   "binds": {},
-   "dimension": "transparency_log:cosigned:42:V1",
-   "family": "transparency_log:cosigned:{tree_size}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "transparency_log:cosigned:42:v1:v2",
-   "family": "transparency_log:cosigned:{tree_size}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "transparency_log:cosigned:42:v1beta",
-   "family": "transparency_log:cosigned:{tree_size}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "Transparency_log:cosigned:42:v1",
-   "family": "transparency_log:cosigned:{tree_size}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {
-    "tree_size": "42"
-   },
-   "dimension": "transparency_log:cosigned:42",
-   "family": "transparency_log:cosigned:{tree_size}",
-   "refusal": "missing_version_segment"
-  },
-  {
-   "binds": {
-    "version": "v1"
-   },
-   "dimension": "transparency_log:inclusion:v1",
-   "family": "transparency_log:inclusion",
-   "refusal": null
-  },
-  {
-   "binds": {},
-   "dimension": "transparency_log:inclusion:V1",
-   "family": "transparency_log:inclusion",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "transparency_log:inclusion:v1:v2",
-   "family": "transparency_log:inclusion",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "transparency_log:inclusion:v1beta",
-   "family": "transparency_log:inclusion",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "Transparency_log:inclusion:v1",
-   "family": "transparency_log:inclusion",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
-   "dimension": "transparency_log:inclusion",
-   "family": "transparency_log:inclusion",
-   "refusal": "missing_version_segment"
   },
   {
    "binds": {
@@ -8490,6 +9118,33 @@
   },
   {
    "binds": {
+    "state": "seizure",
+    "version": "v1"
+   },
+   "dimension": "wa_adjudication:seizure:v1",
+   "family": "wa_adjudication:{state}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "state": "successor",
+    "version": "v1"
+   },
+   "dimension": "wa_adjudication:successor:v1",
+   "family": "wa_adjudication:{state}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "state": "petition",
+    "version": "v1"
+   },
+   "dimension": "wa_adjudication:petition:v1",
+   "family": "wa_adjudication:{state}",
+   "refusal": null
+  },
+  {
+   "binds": {
     "state": "not_a_listed_value"
    },
    "dimension": "wa_adjudication:not_a_listed_value:v1",
@@ -8580,6 +9235,81 @@
   },
   {
    "binds": {
+    "state": "held",
+    "version": "v1"
+   },
+   "dimension": "window:held:v1",
+   "family": "window:{state}",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "window:held:V1",
+   "family": "window:{state}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "window:held:v1:v2",
+   "family": "window:{state}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "window:held:v1beta",
+   "family": "window:{state}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Window:held:v1",
+   "family": "window:{state}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "state": "held"
+   },
+   "dimension": "window:held",
+   "family": "window:{state}",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "state": "HELD"
+   },
+   "dimension": "window:HELD:v1",
+   "family": "window:{state}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "state": "landed",
+    "version": "v1"
+   },
+   "dimension": "window:landed:v1",
+   "family": "window:{state}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "state": "refused",
+    "version": "v1"
+   },
+   "dimension": "window:refused:v1",
+   "family": "window:{state}",
+   "refusal": null
+  },
+  {
+   "binds": {
+    "state": "not_a_listed_value"
+   },
+   "dimension": "window:not_a_listed_value:v1",
+   "family": "window:{state}",
+   "refusal": "namespace_vocab_value_unregistered"
+  },
+  {
+   "binds": {
     "contribution_id": "id1",
     "version": "v1"
    },
@@ -8620,6 +9350,50 @@
    "refusal": "missing_version_segment"
   },
   {
+   "binds": {},
+   "dimension": "licensure:urn:ietf:params:oauth:ckt:sha-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:v1",
+   "family": null,
+   "refusal": null
+  },
+  {
+   "binds": {
+    "authority_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+   },
+   "dimension": "licensure:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:v1",
+   "family": "licensure:{authority_id}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "authority_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
+   },
+   "dimension": "licensure:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB:v1",
+   "family": "licensure:{authority_id}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "moderation_track_record:urn:ietf:params:oauth:ckt:sha-256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:v1",
+   "family": null,
+   "refusal": null
+  },
+  {
+   "binds": {
+    "community_key_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+   },
+   "dimension": "moderation_track_record:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA:v1",
+   "family": "moderation_track_record:{community_key_id}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "community_key_id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB"
+   },
+   "dimension": "moderation_track_record:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB:v1",
+   "family": "moderation_track_record:{community_key_id}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
    "binds": {
     "*": "zz_unminted_leaf"
    },
@@ -8629,23 +9403,19 @@
   },
   {
    "binds": {
-    "tree_size": "zz_unminted_leaf"
+    "detector": "zz_unminted_leaf"
    },
-   "dimension": "transparency_log:cosigned:zz_unminted_leaf:v1",
-   "family": "transparency_log:cosigned:{tree_size}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
    "dimension": "detection:zz_unminted_leaf:v1",
-   "family": null,
-   "refusal": "namespace_family_unregistered"
+   "family": "detection:{detector}",
+   "refusal": "namespace_vocab_value_unregistered"
   },
   {
-   "binds": {},
+   "binds": {
+    "factor": "zz_unminted_leaf"
+   },
    "dimension": "capacity:zz_unminted_leaf:v1",
-   "family": null,
-   "refusal": "namespace_family_unregistered"
+   "family": "capacity:{factor}",
+   "refusal": "namespace_vocab_value_unregistered"
   },
   {
    "binds": {},
@@ -8696,6 +9466,42 @@
    "dimension": "takedown_notice:zz_unminted_leaf:v1",
    "family": "takedown_notice:{basis}",
    "refusal": "namespace_vocab_value_unregistered"
+  },
+  {
+   "binds": {},
+   "dimension": "transparency_log:cosigned:zz_unminted_leaf:v1",
+   "family": null,
+   "refusal": "namespace_family_unregistered"
+  },
+  {
+   "binds": {},
+   "dimension": "transparency_log:inclusion:zz_unminted_leaf:v1",
+   "family": null,
+   "refusal": "namespace_family_unregistered"
+  },
+  {
+   "binds": {},
+   "dimension": "transparency_log:consistency:zz_unminted_leaf:v1",
+   "family": null,
+   "refusal": "namespace_family_unregistered"
+  },
+  {
+   "binds": {},
+   "dimension": "lineage_witness:zz_unminted_leaf:v1",
+   "family": null,
+   "refusal": "namespace_family_unregistered"
+  },
+  {
+   "binds": {},
+   "dimension": "delivery_receipt:zz_unminted_leaf:v1",
+   "family": null,
+   "refusal": "namespace_family_unregistered"
+  },
+  {
+   "binds": {},
+   "dimension": "cosign:zz_unminted_leaf:v1",
+   "family": null,
+   "refusal": "namespace_family_unregistered"
   },
   {
    "binds": {},
@@ -8795,20 +9601,14 @@
   },
   {
    "binds": {},
-   "dimension": "Transparency_log:cosigned:zz_unminted_leaf:v1",
-   "family": "transparency_log:cosigned:{tree_size}",
-   "refusal": "namespace_dimension_case_malformed"
-  },
-  {
-   "binds": {},
    "dimension": "Detection:zz_unminted_leaf:v1",
-   "family": null,
+   "family": "detection:{detector}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {},
    "dimension": "Capacity:zz_unminted_leaf:v1",
-   "family": null,
+   "family": "capacity:{factor}",
    "refusal": "namespace_dimension_case_malformed"
   },
   {
@@ -8857,6 +9657,42 @@
    "binds": {},
    "dimension": "Takedown_notice:zz_unminted_leaf:v1",
    "family": "takedown_notice:{basis}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Transparency_log:cosigned:zz_unminted_leaf:v1",
+   "family": null,
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Transparency_log:inclusion:zz_unminted_leaf:v1",
+   "family": null,
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Transparency_log:consistency:zz_unminted_leaf:v1",
+   "family": null,
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Lineage_witness:zz_unminted_leaf:v1",
+   "family": null,
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Delivery_receipt:zz_unminted_leaf:v1",
+   "family": null,
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Cosign:zz_unminted_leaf:v1",
+   "family": null,
    "refusal": "namespace_dimension_case_malformed"
   }
  ]

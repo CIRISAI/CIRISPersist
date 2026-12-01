@@ -1,27 +1,49 @@
 //! **The CC manifests persist vendors beside the namespace registry, pinned
-//! at the CIRISConstitution `v1.0-rc18` tag.**
+//! at the CIRISConstitution tag `v1.0-rc22-pre3` (commit `6c879e32`;
+//! [`VENDORED_CC_TAG`](super::registry::VENDORED_CC_TAG)).**
+//!
+//! v62.0.0 (4r): re-copied at rc22 commit `8c436b8b` (then untagged). Of these
+//! five only `csd4_chain.json` moved from rc21 (108 refusal tokens: the six
+//! `fedcode_*` and `code_node_key_mismatch` added); the rest and the six
+//! traces are byte-identical. `WIRE_VOCABULARY.md` moved in its header line
+//! only (`1.0-rc21` → `1.0-rc22`), so its file pin moves and
+//! [`crate::wire_vocabulary::WIRE_VOCABULARY_HASH`] does not. v62.0.0
+//! (CC-tag): the tag's commit `0774639b` carries every one of these files
+//! byte-identical to `8c436b8b`. v62.0.0 (PIN-fix1): at `v1.0-rc22-pre2`
+//! (`bab36531`) only `csd4_chain.json` moves, in `_meta.pins.claims_sha256`
+//! (the claims table carries the SCITT charter rename). v62.0.0 (PIN-pre3):
+//! at `v1.0-rc22-pre3` (`6c879e32`) every one of these files and the six
+//! traces is byte-identical to `bab36531`. The rc21 history follows.
 //!
 //! [`registry`](super::registry) carries the namespace registry and its match
 //! vectors; this module carries the other five CC `manifests/` files persist
-//! reads, copied byte for byte with `git show v1.0-rc18:manifests/<file>` at
-//! [`VENDORED_CC_COMMIT`](super::registry::VENDORED_CC_COMMIT) (`646df978`):
+//! reads, copied byte for byte with `git show v1.0-rc21:manifests/<file>` at
+//! [`VENDORED_CC_COMMIT`](super::registry::VENDORED_CC_COMMIT) (`b016df47`; v62.0.0 CC-pin,
+//! from the rc21 wire cut `e6fd7c60`, which came from rc20 `d4bd2a6b`, which
+//! came from rc18 `646df978`). At the release tag three of these five moved:
+//! `governance_policy.json` and its vectors (the `moderator_election` FLOOR
+//! became "2 voices, or the roster's size if smaller", `floor_rule.kind`
+//! `voices_or_roster`; a `ranked` row persist reads as not two-path) and
+//! `csd4_chain.json` (614 claims, 101 text tokens, the CIRISServer v0.5.245
+//! catalogue). `WIRE_VOCABULARY.md` did not move:
 //!
 //! | file | CC | read by |
 //! |---|---|---|
 //! | `governance_policy.json` | 4.5.13, the two-path policy table | [`crate::federation::governance_policy`] at runtime ([`GOVERNANCE_POLICY_JSON`]) |
-//! | `governance_policy_vectors.json` | 4.5.13, 732 decision vectors | the `two_path` replay (test) |
+//! | `governance_policy_vectors.json` | 4.5.13, 819 decision vectors (rc20) | the `two_path` replay (test) |
 //! | `csd4_chain.json` | the CSD/4 chain as data | `scripts/csd4_coverage.py` (report) |
 //! | `topology_vocabulary.json` | the CSD/4 atom vocabulary | `scripts/csd4_coverage.py`, the chain's own vocabulary pin |
-//! | `signed_object_vectors.json` | 2.6.1.7, the 13 signed-object vectors | the signed-object replay (test) |
+//! | `signed_object_vectors.json` | 2.6.1.8 at rc20 (2.6.1.7 at rc18; the earlier form's register row is 8.11.9), the 13 signed-object vectors | the signed-object replay (test) |
+//! | `family_model.json` | 3.1, the family model (189 rows; v62.0.0 FS-step1) | [`super::family_table`] at runtime ([`FAMILY_MODEL_JSON`](super::family_table::FAMILY_MODEL_JSON)) |
 //!
-//! Only the policy table is compiled in: the other four have no runtime
-//! reader, so they live here as data with their pins and are read from disk
-//! by the report script and the witnesses.
+//! The policy table and the family model are compiled in: the other four
+//! have no runtime reader, so they live here as data with their pins and are
+//! read from disk by the report script and the witnesses.
 //!
-//! JSON carries no comments, so this doc is the five files' header. Do not
-//! hand-edit them: re-copy from the tag CC names, move each pin below and
-//! [`VENDORED_CC_COMMIT`](super::registry::VENDORED_CC_COMMIT) in the same
-//! commit, and run `scripts/check_vendored_cc.sh <tag>`.
+//! JSON carries no comments, so this doc is the six files' header. Do not
+//! hand-edit them: re-copy from the commit (or tag) CC names, move each pin
+//! below and [`VENDORED_CC_COMMIT`](super::registry::VENDORED_CC_COMMIT) in
+//! the same commit, and run `scripts/check_vendored_cc.sh`.
 //!
 //! The six `formal/self_roster` traces the two-path replay runs stay test
 //! fixtures (`tests/fixtures/self_roster/`): they are model output, not
@@ -33,32 +55,32 @@ pub(crate) const GOVERNANCE_POLICY_JSON: &str = include_str!("governance_policy.
 
 /// SHA-256 of the vendored `governance_policy.json` FILE bytes.
 pub const VENDORED_GOVERNANCE_POLICY_FILE_SHA256: &str =
-    "c224471f93a18f0f5fc21636cd0222eab1ed4c5a318c6c4670210fde3c894adf";
+    "8014d6cb55e025911e72f9586eb67615e7efcd4216fc138f3e770514812ac29b";
 
 /// The table's own `_meta.policy_sha256` (CC's hash over the rows; the
 /// vectors carry the same value, so a vector set is tied to its table).
 pub const VENDORED_GOVERNANCE_POLICY_SHA256: &str =
-    "40920bcb494ab7e0984a650ba5251075210bc74403a6bc48bac83500e5fa9c41";
+    "85750784201150059aef28f3db8224deaf8f447f58c8adcce660759de12de99a";
 
 /// SHA-256 of the vendored `governance_policy_vectors.json` FILE bytes.
 pub const VENDORED_GOVERNANCE_POLICY_VECTORS_FILE_SHA256: &str =
-    "7d1dcdde6273f920416374846feee25b5d1e4757ea4b1464e48db9a0282ebff5";
+    "bde82c7b08790ff7f5002027c6d83aefdf1968011e1076c0dfc77d919b472d9e";
 
 /// SHA-256 of the vendored `csd4_chain.json` FILE bytes.
 pub const VENDORED_CSD4_CHAIN_FILE_SHA256: &str =
-    "5fb59208616d616583aa39bf376cf42125703fddcf37bea2f90fa32f04c1b463";
+    "6237cc97f2eb5e496a70f8935e1c7e7973c0f24130e404e6485fc28d94981644";
 
 /// SHA-256 of the vendored `topology_vocabulary.json` FILE bytes. The chain's
 /// `_meta.pins.vocabulary_sha256` and CIRISServer's catalogue pin
 /// (`tests/fixtures/csd4/topology_vocabulary.pin`) name the same value.
 pub const VENDORED_TOPOLOGY_VOCABULARY_FILE_SHA256: &str =
-    "c37f6f9651579932835ff700a2ec376a0c5c928545c3ed476362ec4bd4ac0769";
+    "bfe9d48524a103eb0d91a30fd8335fe499831957c0306808d2b5a484b54c3a7a";
 
 /// SHA-256 of the vendored `signed_object_vectors.json` FILE bytes (CC 2.6.1.7:
 /// the 13 signed-object vectors the replay runs through the attestation door,
 /// CIRISPersist#1098).
 pub const VENDORED_SIGNED_OBJECT_VECTORS_FILE_SHA256: &str =
-    "89122268a39b7267a2381221fdd5accb7ce45b1d8358af2ed6cf96f5e163994b";
+    "2e2cc9d937a0417a072a4390326b710acf568246196aecdc91a72df7b367dab0";
 
 /// SHA-256 of CC's `manifests/WIRE_VOCABULARY.md` FILE bytes at the tag.
 /// Persist does not vendor the file: it pins the document's hash as
@@ -67,9 +89,16 @@ pub const VENDORED_SIGNED_OBJECT_VECTORS_FILE_SHA256: &str =
 /// stays where it is. This is the tag's file hash, so a re-vendor sees the
 /// document move; I1302 checks it against the CC checkout.
 pub const VENDORED_WIRE_VOCABULARY_FILE_SHA256: &str =
-    "72d7f38bf2cfb31dd04098737011b51f606b7a4719142b4f52bdc1661c39d175";
+    "342e954ac695cc1901a7b065180ffb3c381f398456ac5c5da7e7f16adeecc6bd";
 
-/// The five files, `(file under src/federation/namespace/, pinned sha256)`,
+/// v62.0.0 (FS-step1) — SHA-256 of the vendored `family_model.json` FILE
+/// bytes (CC `v1.0-rc22-pre3`, the family model: 189 rows, with pre3's
+/// `shape` and `descends_on_withdrawal`), compiled in by
+/// [`super::family_table`].
+pub const VENDORED_FAMILY_MODEL_FILE_SHA256: &str =
+    "3e28e0d2a81b1f355c1f704240f72234ec37b8b0744f52e32472f3cff678c1f2";
+
+/// The six files, `(file under src/federation/namespace/, pinned sha256)`,
 /// in the order `scripts/check_vendored_cc.sh` compares them.
 pub const VENDORED_CC_MANIFEST_FILES: &[(&str, &str)] = &[
     (
@@ -89,6 +118,7 @@ pub const VENDORED_CC_MANIFEST_FILES: &[(&str, &str)] = &[
         "signed_object_vectors.json",
         VENDORED_SIGNED_OBJECT_VECTORS_FILE_SHA256,
     ),
+    ("family_model.json", VENDORED_FAMILY_MODEL_FILE_SHA256),
 ];
 
 /// The six CC `formal/self_roster/traces/*.json` files the two-path replay
@@ -96,27 +126,27 @@ pub const VENDORED_CC_MANIFEST_FILES: &[(&str, &str)] = &[
 pub const SELF_ROSTER_TRACE_FILE_SHA256: &[(&str, &str)] = &[
     (
         "combined1_stolen.json",
-        "4c01328021fbca54bf14fe67d02d48ee33bb8c6756df83463fa06054113e28d4",
+        "7f9ea03c6e4866b2aa3b9d0333e8f29af09b8ac342bfdba8ad037811628639bd",
     ),
     (
         "combined2_stolen.json",
-        "edb2181bdc36dcbddd59436c9815566cedef29e607e0ea621db97f4e44a788ec",
+        "e5d26b2ed981fd5fa7090382f33a11bb9692a66f904a6d8c0b1b0b303fa6ffdc",
     ),
     (
         "combined3_lost.json",
-        "e0ca6f5dfd3e5d1e63787f77f9c9446569b37823625ce83162d212ce3bef1c0c",
+        "abe4d64deffa3b3bb7761e2ae9604fda9dc09ca2e36b8a7f54a11605c7369467",
     ),
     (
         "combined3_stolen.json",
-        "1ca56beebf06179805406765a5dda807ec37840ae2a718ae6ed63b92dec3d624",
+        "42fb6d8c2cd9da86e337726f4f34e7c521976b645aaaca7e57fbe336c10ce442",
     ),
     (
         "combined4_mixed.json",
-        "417f8baadd44a457d88c89f6b8ccd621797d742e2fa172823b242a660eba16a3",
+        "c1a1daf0d177f0d7c30573a964f33869a1acba97b7f1484e538219cd73ac0690",
     ),
     (
         "unilateral3_stolen.json",
-        "7220d91e1592d5b5e077160a61e34bf9a2b782a2289c7e378646f59f4d87f89d",
+        "610d401f5f49b270962fdb539a7857f5ff8d72193cffe95a6671a185adcf8abf",
     ),
 ];
 
@@ -125,8 +155,8 @@ mod tests {
     //! **I1300–I1302, I1308** — every vendored CC byte is the pinned byte,
     //! the pin is the tag's, and the refusal tokens at the pin.
     use super::super::registry::{
-        VENDORED_CC_COMMIT, VENDORED_CC_VERSION, VENDORED_REGISTRY_FILE_SHA256,
-        VENDORED_VECTORS_FILE_SHA256,
+        CcTag, VENDORED_CC_COMMIT, VENDORED_CC_TAG, VENDORED_CC_VERSION,
+        VENDORED_REGISTRY_FILE_SHA256, VENDORED_VECTORS_FILE_SHA256,
     };
     use super::*;
     use sha2::{Digest, Sha256};
@@ -173,7 +203,7 @@ mod tests {
     }
 
     /// **I1300** — the vendored bytes are the pinned bytes: every CC file
-    /// persist vendors (the registry, its vectors, the five manifests here and
+    /// persist vendors (the registry, its vectors, the six manifests here and
     /// the six self-roster traces) hashes to its constant, and the compiled-in
     /// policy table is the file on disk.
     #[test]
@@ -181,8 +211,8 @@ mod tests {
         let all = every_pinned_file();
         assert_eq!(
             all.len(),
-            13,
-            "two registry files, five manifests, six traces"
+            14,
+            "two registry files, six manifests, six traces"
         );
         for (_, local, pin) in &all {
             let bytes = std::fs::read(local).unwrap_or_else(|e| panic!("{local:?}: {e}"));
@@ -340,12 +370,19 @@ mod tests {
         out.status.success().then_some(out.stdout)
     }
 
-    /// **I1302** — the pins are the tag's bytes: when a CIRISConstitution
-    /// checkout carrying `v<VENDORED_CC_VERSION>` is present, the tag names
-    /// [`VENDORED_CC_COMMIT`] and every pinned file equals `git show
-    /// <tag>:<path>` byte for byte. Without the checkout (or the tag) it skips,
-    /// saying so: CI has no CC checkout, and `scripts/check_vendored_cc.sh`
-    /// is the networked ship gate for the same property.
+    /// **I1302** — the pins are the vendored cut's bytes: when a
+    /// CIRISConstitution checkout is present, every pinned file equals `git
+    /// show <rev>:<path>` byte for byte, where `<rev>` is
+    /// [`VENDORED_CC_TAG`]'s tag once recorded (which must name
+    /// [`VENDORED_CC_COMMIT`]) and the commit while the tag is pending.
+    ///
+    /// v62.0.0 (4r) — the pending form is a real check, not a skip: a checkout
+    /// that lacks the commit FAILS ("fetch it"), and **I2431** reds the moment
+    /// any tag names the commit, so the tag CC cuts is recorded in
+    /// [`VENDORED_CC_TAG`] rather than silently ignored. Without a checkout at
+    /// all it skips, saying so (CI has none); I2430 is the check that always
+    /// runs, and `scripts/check_vendored_cc.sh` + `scripts/release_ship.sh`
+    /// fail the release closed while the tag is pending.
     #[test]
     fn i1302_the_pins_are_the_tags_bytes_when_cc_is_present() {
         let Some(repo) = cc_repo() else {
@@ -354,43 +391,100 @@ mod tests {
             );
             return;
         };
-        let tag = format!("v{VENDORED_CC_VERSION}");
-        let Some(commit) = git(&repo, &["rev-parse", &format!("{tag}^{{commit}}")]) else {
-            eprintln!("I1302: {repo:?} carries no tag {tag} — SKIPPED (fetch the tags to run it)");
-            return;
-        };
+        let rev = VENDORED_CC_TAG.rev();
+        let commit =
+            git(&repo, &["rev-parse", &format!("{rev}^{{commit}}")]).unwrap_or_else(|| {
+                panic!(
+                    "I1302: {repo:?} carries no {rev} ({VENDORED_CC_TAG:?}): fetch it; a \
+                     checkout that cannot show the vendored cut fails, it does not skip"
+                )
+            });
         assert_eq!(
             String::from_utf8_lossy(&commit).trim(),
             VENDORED_CC_COMMIT,
-            "{tag} is not the commit VENDORED_CC_COMMIT names"
+            "{rev} is not the commit VENDORED_CC_COMMIT names"
         );
+        // I2431 — the pending latch: a tag CC cut at the commit is recorded.
+        if VENDORED_CC_TAG == CcTag::Pending {
+            let tags = git(&repo, &["tag", "--points-at", VENDORED_CC_COMMIT])
+                .expect("git tag --points-at runs");
+            let tags = String::from_utf8_lossy(&tags);
+            assert!(
+                tags.trim().is_empty(),
+                "I2431: CC tag(s) {:?} now name the vendored commit {VENDORED_CC_COMMIT}: \
+                 record it (`VENDORED_CC_TAG = CcTag::Recorded(\"<tag>\")`), so the tag \
+                 checks and the release read the tag",
+                tags.split_whitespace().collect::<Vec<_>>()
+            );
+        }
         for (cc_path, local, pin) in every_pinned_file() {
-            let upstream = git(&repo, &["show", &format!("{tag}:{cc_path}")])
-                .unwrap_or_else(|| panic!("{tag} carries no {cc_path}"));
+            let upstream = git(&repo, &["show", &format!("{rev}:{cc_path}")])
+                .unwrap_or_else(|| panic!("{rev} carries no {cc_path}"));
             assert_eq!(
                 hex_sha256(&upstream),
                 pin,
-                "{cc_path} at {tag} is not the pinned byte string"
+                "{cc_path} at {rev} is not the pinned byte string"
             );
             assert_eq!(
                 upstream,
                 std::fs::read(&local).unwrap(),
-                "{local:?} is not {tag}:{cc_path}"
+                "{local:?} is not {rev}:{cc_path}"
             );
         }
         let wire = git(
             &repo,
-            &["show", &format!("{tag}:manifests/WIRE_VOCABULARY.md")],
+            &["show", &format!("{rev}:manifests/WIRE_VOCABULARY.md")],
         )
-        .unwrap_or_else(|| panic!("{tag} carries no manifests/WIRE_VOCABULARY.md"));
+        .unwrap_or_else(|| panic!("{rev} carries no manifests/WIRE_VOCABULARY.md"));
         assert_eq!(
             hex_sha256(&wire),
             VENDORED_WIRE_VOCABULARY_FILE_SHA256,
-            "manifests/WIRE_VOCABULARY.md at {tag} is not the pinned byte string"
+            "manifests/WIRE_VOCABULARY.md at {rev} is not the pinned byte string"
         );
         eprintln!(
-            "I1302: 13 files equal {tag} ({VENDORED_CC_COMMIT}), and WIRE_VOCABULARY.md \
-             hashes to its pin: RAN"
+            "I1302: 14 files equal {rev} ({VENDORED_CC_COMMIT}, {VENDORED_CC_TAG:?}), and \
+             WIRE_VOCABULARY.md hashes to its pin: RAN"
+        );
+    }
+
+    /// **I2430** (v62.0.0 4r) — the pending state's own shape, checked with no
+    /// CC checkout, so it runs in CI: the vendored cut is named by a full
+    /// lowercase commit id, the registry's `_meta.cc_version` is
+    /// [`VENDORED_CC_VERSION`], and a recorded tag is a non-empty spelling.
+    /// The release half (`scripts/release_ship.sh` exit 17 while pending) is
+    /// the script's, witnessed by its self-test.
+    #[test]
+    fn i2430_the_cc_pin_is_a_full_commit_and_the_tag_state_is_well_formed() {
+        assert_eq!(VENDORED_CC_COMMIT.len(), 40, "a full commit id");
+        assert!(
+            VENDORED_CC_COMMIT
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+            "VENDORED_CC_COMMIT is lowercase hex"
+        );
+        let registry: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(namespace_dir().join("namespace_registry.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(registry["_meta"]["cc_version"], VENDORED_CC_VERSION);
+        match VENDORED_CC_TAG {
+            CcTag::Pending => assert_eq!(VENDORED_CC_TAG.rev(), VENDORED_CC_COMMIT),
+            CcTag::Recorded(tag) => {
+                assert!(!tag.trim().is_empty(), "a recorded tag has a spelling");
+                assert_eq!(VENDORED_CC_TAG.rev(), tag);
+            }
+        }
+        // The two scripts read the const's line by its text; hold its shape.
+        let text = std::fs::read_to_string(namespace_dir().join("registry.rs")).unwrap();
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("pub const VENDORED_CC_TAG: CcTag = "))
+            .expect("VENDORED_CC_TAG is one line the scripts can read");
+        assert!(
+            line == "pub const VENDORED_CC_TAG: CcTag = CcTag::Pending;"
+                || (line.starts_with("pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded(\"")
+                    && line.ends_with("\");")),
+            "the scripts cannot read {line:?}"
         );
     }
 }

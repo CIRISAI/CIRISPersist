@@ -44,14 +44,15 @@ from .ciris_persist import (
     SUPPORTED_SCHEMA_VERSIONS,
     ScoringFactorStream,
     Transient,
+    Waiting,
     __version__,
     accord_threshold_for,
     dimension_rejection_is_retryable,
+    earlier_form_doors_shut,
     engine_teardown_wait,
     engine_teardowns_in_flight,
     key_grant_refusal_is_retryable,
     namespace_manifest_version,
-    persist_field_conformance,
     reset_engine,
     set_caller_scope,
     transform_algebra_hash,
@@ -74,6 +75,9 @@ __all__ = [
     "PoolExhausted",
     "SUPPORTED_SCHEMA_VERSIONS",
     "Transient",
+    # v62.0.0 (CC 2.7) — a federation refusal that says WAIT (a ValueError
+    # subclass; `kind` and `retryable` attributes).
+    "Waiting",
     "__version__",
     # v1.10.1 (CIRISPersist#88) — handle-free process-singleton reset.
     "reset_engine",
@@ -96,7 +100,6 @@ __all__ = [
     "ReconsiderDosGuard",
     "ScoringFactorStream",
     "namespace_manifest_version",
-    "persist_field_conformance",
     "transform_algebra_hash",
     # v60.1.0 (CIRISPersist#1117, #1064) — the accord strict-majority rule and
     # persist's own retryability answers, on the package, not only the native
@@ -104,6 +107,8 @@ __all__ = [
     "accord_threshold_for",
     "dimension_rejection_is_retryable",
     "key_grant_refusal_is_retryable",
+    # v62.0.0 (JSON-cut slice D) — the earlier-form switch, read-only.
+    "earlier_form_doors_shut",
     # v61.1.0 (CIRISPersist#1235) — read attribution: the caller label this
     # thread's reads are credited to, and its context manager.
     "set_caller_scope",

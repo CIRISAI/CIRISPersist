@@ -18,7 +18,12 @@
 //!   silently on SQL and overwrite on memory);
 //! - a proof naming a prior version this node does not hold: refused as
 //!   STALE ([`Error::Conflict`]; retryable — the intermediate version may not
-//!   have arrived);
+//!   have arrived) — v62.0.0 (kernel pass 2, I2811): only when the version's
+//!   own `prev_head_digest` names the held head (or none). A version naming
+//!   another version, whose proof names that same version, is a TIP (CC
+//!   2.7.8): it passes the same checks against THIS node's head and is held
+//!   beside it ([`ReplicatedCommunityOutcome::HeldAsTip`]); the head does
+//!   not move;
 //! - otherwise the change envelope must describe the offered record and
 //!   [`FederationDirectory::verify_membership_quorum`] must admit it against
 //!   THIS node's prior roster under the group's own protocol. Then the record
@@ -26,8 +31,8 @@
 //!   re-derives from the receiving node's verified state; the proof carries
 //!   no authority of its own.
 
-use super::cohort::Cohort;
-use super::types::{GroupSupersedeProof, SignedCommunity, SignedFamily};
+use super::edition2::fold::{self, reason, Dep};
+use super::types::{GroupSupersedeProof, SignedFamily};
 use super::{Error, FederationDirectory};
 
 /// v50.0.0 (CIRISPersist#925/#931, review) — which door a community record
@@ -61,6 +66,10 @@ pub enum ReplicatedCommunityOutcome {
         /// Why.
         reason: ReplicatedCommunityRefusal,
     },
+    /// v62.0.0 (kernel pass 2, I2811; CC 2.7.8) — the version names another
+    /// version than the held head: held as a tip beside it
+    /// (`federation_group_tips`); the head did not move. APPENDED.
+    HeldAsTip,
 }
 
 /// v50.0.0 (CIRISPersist#931) — why a replicated community record was refused.
@@ -98,6 +107,9 @@ pub(crate) enum CommunityWrite {
     Unchanged,
     /// The held row was replaced by the offered version.
     Superseded,
+    /// v62.0.0 (kernel pass 2) — the offered version was held as a tip; the
+    /// held row was not replaced.
+    HeldAsTip,
 }
 
 /// v50.0.0 (#931; PR #921 review F3) — the store step's result as a typed
@@ -111,6 +123,7 @@ pub(crate) fn replicated_community_outcome(
         Ok(CommunityWrite::Inserted) => Ok(ReplicatedCommunityOutcome::Inserted),
         Ok(CommunityWrite::Unchanged) => Ok(ReplicatedCommunityOutcome::Unchanged),
         Ok(CommunityWrite::Superseded) => Ok(ReplicatedCommunityOutcome::Superseded),
+        Ok(CommunityWrite::HeldAsTip) => Ok(ReplicatedCommunityOutcome::HeldAsTip),
         Err(Error::Conflict(_)) => Ok(ReplicatedCommunityOutcome::Refused {
             reason: ReplicatedCommunityRefusal::ConflictingRecord,
         }),
@@ -148,7 +161,6 @@ pub(crate) enum OccupiedRoute {
 
 /// The shape both group kinds share for the decision.
 struct Offer<'a> {
-    cohort: Cohort,
     kind: &'static str,
     group_key_id: &'a str,
     offered_hash: String,
@@ -157,14 +169,13 @@ struct Offer<'a> {
     /// A family's `consensus_protocol_entrenched`; `None` for a community.
     entrenched: Option<bool>,
     proof: Option<&'a GroupSupersedeProof>,
+    /// v62.0.0 (kernel pass 2) — the version's own signed `prev_head_digest`:
+    /// the version it succeeds, which its proof must name.
+    prev_head_digest: &'a str,
     /// v52.0.0 (#956) — when the amendment's only change removes one member
     /// from the held family record: that member and the held record. Its
     /// signature alone authorizes it.
     self_leave: Option<(&'a str, &'a super::types::Family)>,
-    /// v53.0.0 (CC 4.2.6) — the amendment is an accord holder's recovery,
-    /// verified on its own proof ([`verify_accord_recovery`](super::accord_recovery::verify_accord_recovery)):
-    /// the recovery key's signature over the statement, no quorum, one seat.
-    recovery: bool,
 }
 
 /// What this node holds under the offered id.
@@ -173,76 +184,15 @@ struct Stored {
     entrenched: bool,
 }
 
-/// v49.0.0 (#910.5) — the occupied-id decision for a replicated
-/// [`SignedFamily`]. Call AFTER the record's own authority scrub has verified.
-pub(crate) async fn route_occupied_family<F>(
-    dir: &F,
-    family: &SignedFamily,
-) -> Result<OccupiedRoute, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let f = &family.family;
-    let Some(held) = dir.lookup_family(&f.family_key_id).await? else {
-        // v52.0.0 (#955, Q1) — a founding record admits only its signers.
-        check_family_founding(dir, family).await?;
-        return Ok(OccupiedRoute::Insert);
-    };
-    let offered_hash = super::types::compute_persist_row_hash(f)?;
-    // v52.0.0 (#956) — a differing record under a dissolved id is refused;
-    // a dissolution changes nothing but `dissolved_at` and is the one the
-    // quorum signed. (An identical re-offer stays a no-op below.)
-    if held.persist_row_hash != offered_hash {
-        super::family_dissolution::refuse_if_dissolved(&held)?;
-        super::family_dissolution::check_dissolve_is_terminal_only(&held, f)?;
-        if let Some(proof) = family.supersede_proof.as_ref() {
-            super::family_dissolution::check_dissolution_matches_envelope(
-                f,
-                &proof.change_envelope,
-            )?;
-        }
+/// v62.0.0 (kernel pass 2, I2811) — what a supersede that returned `Ok` did,
+/// read from the head the group holds after it: the offered version is the
+/// head (`Superseded`), or it was held as a tip beside it (`HeldAsTip`).
+fn written_as(head_after: Option<&str>, offered_hash: &str) -> CommunityWrite {
+    if head_after == Some(offered_hash) {
+        CommunityWrite::Superseded
+    } else {
+        CommunityWrite::HeldAsTip
     }
-    let offer = Offer {
-        cohort: Cohort::Family,
-        kind: "family",
-        group_key_id: &f.family_key_id,
-        offered_hash,
-        member_key_ids: f.members.iter().map(|m| m.key_id.as_str()).collect(),
-        consensus_protocol: &f.consensus_protocol,
-        entrenched: Some(f.consensus_protocol_entrenched),
-        proof: family.supersede_proof.as_ref(),
-        self_leave: super::family_dissolution::self_leave_member(&held, f).map(|l| (l, &held)),
-        recovery: super::accord_recovery::verify_accord_recovery(dir, family)
-            .await?
-            .is_some()
-            // v53.0.0 (CC 4.2.6) — a roster change is verified whole on its
-            // own proof too: decisions, standing majority, consent.
-            || super::accord_roster::verify_accord_roster_change(dir, family)
-                .await?
-                .is_some(),
-    };
-    let stored = Stored {
-        persist_row_hash: held.persist_row_hash.clone(),
-        entrenched: held.consensus_protocol_entrenched,
-    };
-    if !admit_amendment(dir, &offer, &stored).await? {
-        return Ok(OccupiedRoute::Settled(CommunityWrite::Unchanged));
-    }
-    super::admission::check_family_consensus_protocol_form(&f.consensus_protocol)?;
-    super::admission::validate_family_members(dir, f).await?;
-    // v53.0.0 (CC 3.2 T6, consequence (i)) — a family version carries no
-    // signed instant, so it is judged at admission.
-    super::roster_head::check_version_covers_fold(
-        dir,
-        super::roster_head::LineageRecord::Family(f),
-        chrono::Utc::now(),
-    )
-    .await?;
-    let snapshot = serde_json::to_value(family)
-        .map_err(|e| Error::Backend(format!("family amendment snapshot serialize: {e}")))?;
-    dir.supersede_group_row(Cohort::Family, snapshot, Some(authorization(&offer)))
-        .await?;
-    Ok(OccupiedRoute::Settled(CommunityWrite::Superseded))
 }
 
 /// v57.0.0 (CIRISPersist#934 step 2) — what an occupied community id gets,
@@ -257,123 +207,6 @@ pub(crate) enum OccupiedCommunity {
     /// A trust-root row (offered or held): applied by its CHAIN, version by
     /// version, through the shared supersede door.
     TrustRootChain,
-    /// An amendment this node's own state authorizes: applied as a supersede
-    /// under `cohort`, its history row carrying `authorization`.
-    Supersede {
-        /// The cohort the held record declares (#1034).
-        cohort: Cohort,
-        /// The history row's `change_authorization`.
-        authorization: serde_json::Value,
-    },
-}
-
-/// v49.0.0 (#910.5) — the occupied-id DECISION for a [`SignedCommunity`].
-/// Call AFTER the record's own authority scrub and the community admission
-/// checks have passed. v57.0.0 (#934 step 2): reads only, so the shared plan
-/// ends in it; [`apply_occupied_community`] writes what it decided.
-pub(crate) async fn plan_occupied_community<F>(
-    dir: &F,
-    community: &SignedCommunity,
-) -> Result<OccupiedCommunity, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let c = &community.community;
-    let Some(stored) = dir.lookup_community(&c.community_key_id).await? else {
-        // v52.0.0 (#955, Q1) — a founding record admits only its signers.
-        check_community_founding(dir, community).await?;
-        return Ok(OccupiedCommunity::Insert);
-    };
-    // v50.0.0 (CIRISPersist#926 re-check, HIGH-A) — a trust-root row is
-    // applied by its CHAIN, not by the one-hop proof below: version by version
-    // from the one this node holds (or, over a squat that never passed the
-    // door, from the accord birth). The door already judged the whole chain.
-    let offered_hash = super::types::compute_persist_row_hash(c)?;
-    if super::canonical_community::is_trust_root_grade(c)
-        || super::canonical_community::is_trust_root_grade(&stored)
-    {
-        return Ok(OccupiedCommunity::TrustRootChain);
-    }
-    // v54.0.0 (CIRISPersist#1034) — the version names the cohort the held
-    // record declares, and its history row is recorded under it (an
-    // affiliation's prior versions are `affiliations`, as the local supersede
-    // door records them).
-    let cohort = super::affiliation_config::declared_cohort(c)?;
-    super::affiliation_config::check_record_is(&stored, cohort)?;
-    let offer = Offer {
-        cohort,
-        kind: "community",
-        group_key_id: &c.community_key_id,
-        offered_hash,
-        member_key_ids: c.members.iter().map(|m| m.key_id.as_str()).collect(),
-        consensus_protocol: &c.consensus_protocol,
-        entrenched: None,
-        proof: community.supersede_proof.as_ref(),
-        self_leave: None,
-        recovery: false,
-    };
-    let stored = Stored {
-        persist_row_hash: stored.persist_row_hash,
-        entrenched: false,
-    };
-    if !admit_amendment(dir, &offer, &stored).await? {
-        return Ok(OccupiedCommunity::Unchanged);
-    }
-    Ok(OccupiedCommunity::Supersede {
-        cohort,
-        authorization: authorization(&offer),
-    })
-}
-
-/// v57.0.0 (CIRISPersist#934 step 2) — write what [`plan_occupied_community`]
-/// decided, through the shared supersede door. A supersede that lost its race
-/// to the same record is `Unchanged` (PR #921 review F3); a trust-root chain
-/// that found the id empty after all inserts, behind the founding check.
-pub(crate) async fn apply_occupied_community<F>(
-    dir: &F,
-    community: &SignedCommunity,
-    occupied: OccupiedCommunity,
-) -> Result<OccupiedRoute, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let c = &community.community;
-    match occupied {
-        OccupiedCommunity::Insert => Ok(OccupiedRoute::Insert),
-        OccupiedCommunity::Unchanged => Ok(OccupiedRoute::Settled(CommunityWrite::Unchanged)),
-        OccupiedCommunity::TrustRootChain => {
-            let offered_hash = super::types::compute_persist_row_hash(c)?;
-            let applied =
-                super::canonical_community::apply_trust_root_chain_counted(dir, community).await;
-            match lost_race(dir, &c.community_key_id, &offered_hash, applied).await? {
-                None => {
-                    check_community_founding(dir, community).await?;
-                    Ok(OccupiedRoute::Insert)
-                }
-                Some(0) => Ok(OccupiedRoute::Settled(CommunityWrite::Unchanged)),
-                Some(_) => Ok(OccupiedRoute::Settled(CommunityWrite::Superseded)),
-            }
-        }
-        OccupiedCommunity::Supersede {
-            cohort,
-            authorization,
-        } => {
-            let offered_hash = super::types::compute_persist_row_hash(c)?;
-            let snapshot = serde_json::to_value(community).map_err(|e| {
-                Error::Backend(format!("community amendment snapshot serialize: {e}"))
-            })?;
-            let written = dir
-                .supersede_group_row(cohort, snapshot, Some(authorization))
-                .await
-                .map(|_| Some(1));
-            Ok(
-                match lost_race(dir, &c.community_key_id, &offered_hash, written).await? {
-                    Some(0) => OccupiedRoute::Settled(CommunityWrite::Unchanged),
-                    _ => OccupiedRoute::Settled(CommunityWrite::Superseded),
-                },
-            )
-        }
-    }
 }
 
 /// v52.0.0 (CIRISPersist#955, Q1) — a founding family admits only the members
@@ -407,28 +240,6 @@ where
     .await
 }
 
-/// v52.0.0 (CIRISPersist#955, Q1) — the community twin of
-/// [`check_family_founding`].
-async fn check_community_founding<F>(dir: &F, community: &SignedCommunity) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let signers: Vec<&str> = std::iter::once(community.authority_key_id.as_str())
-        .chain(
-            community
-                .cosignatures
-                .iter()
-                .map(|c| c.authority_key_id.as_str()),
-        )
-        .collect();
-    super::membership_acceptance::check_community_founding_signers(
-        dir,
-        &community.community,
-        &signers,
-    )
-    .await
-}
-
 /// PR #921 review (Codex F3) — a supersede that lost its race. The
 /// supersede checks the prior version its proof names UNDER the backend's
 /// write serialization; a concurrent apply of the same record that got there
@@ -447,92 +258,19 @@ where
     F: FederationDirectory + ?Sized,
 {
     match written {
-        Err(Error::Conflict(m)) => match dir.lookup_community(community_key_id).await? {
-            Some(held) if held.persist_row_hash == offered_hash => Ok(Some(0)),
-            _ => Err(Error::Conflict(m)),
-        },
+        Err(Error::Conflict(m)) => {
+            // v62.0.0 (wave GC5; CC 2.7.3) — the race is decided by the row
+            // held after it: another row. A differing winner holds this
+            // version (`group_occupied_by_another_version`), concluding
+            // nothing; it re-folds when the group's head moves.
+            fold::reads(Dep::key(community_key_id));
+            match dir.lookup_community(community_key_id).await? {
+                Some(held) if held.persist_row_hash == offered_hash => Ok(Some(0)),
+                _ => Err(fold::hold(reason::GROUP_OCCUPIED, Error::Conflict(m))),
+            }
+        }
         other => other,
     }
-}
-
-/// `Ok(false)` — identical content, nothing to do. `Ok(true)` — an amendment
-/// this node's own state authorizes; the caller applies it. `Err` — refused.
-async fn admit_amendment<F>(dir: &F, offer: &Offer<'_>, stored: &Stored) -> Result<bool, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    if stored.persist_row_hash == offer.offered_hash {
-        return Ok(false);
-    }
-    let Some(proof) = offer.proof else {
-        return Err(group_reput_refusal(
-            offer.kind,
-            offer.group_key_id,
-            &stored.persist_row_hash,
-            &offer.offered_hash,
-        ));
-    };
-    check_proof_names_prior(
-        offer.kind,
-        offer.group_key_id,
-        proof,
-        &stored.persist_row_hash,
-    )?;
-    // v53.0.0 (CC 4.2.6) — a recovery's proof is not a membership change
-    // envelope and carries no quorum: it was verified whole (statement bound
-    // to this prior and this version, one seat, the recovery key's stored
-    // material and signature, not spent) before this offer was built.
-    if offer.recovery {
-        return Ok(true);
-    }
-    if let Some(offered_entrenched) = offer.entrenched {
-        check_family_entrenchment(
-            stored.entrenched,
-            offered_entrenched,
-            &proof.change_envelope,
-        )?;
-    }
-    super::assert_change_envelope_matches(
-        offer.group_key_id,
-        &offer.member_key_ids,
-        offer.consensus_protocol,
-        &proof.change_envelope,
-    )?;
-    // v52.0.0 (#955, Q2) — an amendment never adds; joining is proposal →
-    // acceptance → widening, which carries the signed instant expiry needs.
-    super::membership_acceptance::check_supersede_adds_no_member(
-        offer.group_key_id,
-        &offer.member_key_ids.iter().copied().collect::<Vec<_>>(),
-        &super::membership_acceptance::supersede_allowed_members(
-            dir,
-            offer.cohort,
-            offer.group_key_id,
-        )
-        .await?,
-    )?;
-    match offer.self_leave {
-        // v52.0.0 (#956) — leaving needs no quorum: the leaver's signature.
-        Some((leaver, held)) => {
-            super::family_dissolution::verify_self_leave_signature(
-                dir,
-                held,
-                &proof.change_envelope,
-                &proof.quorum_signatures,
-                leaver,
-            )
-            .await?;
-        }
-        None => {
-            dir.verify_membership_quorum(
-                offer.cohort,
-                offer.group_key_id,
-                &proof.change_envelope,
-                &proof.quorum_signatures,
-            )
-            .await?;
-        }
-    }
-    Ok(true)
 }
 
 /// The history row's `change_authorization` — the same shape the local
@@ -584,49 +322,37 @@ pub(crate) fn check_proof_names_prior(
     ))
 }
 
-/// v53.0.0 (CC 3.2 T6, operator ruling B-1 on CIRISConstitution#136) — **a
-/// version names the head it succeeds.** The record at a version IS the
-/// lineage head, and its signed `prev_head_digest` must be the
-/// `persist_row_hash` of the version this node holds: a version that names
-/// another predecessor (or none) is not the successor of this head. Run inside
-/// each backend's supersede transaction, against the row it replaces, so the
-/// check and the write see the same head. The one exception is an accord birth
-/// the trust-root door stores over a squat or a stalled chain: its
-/// `authorization` names the replaced row, and a birth names no predecessor.
-/// An insert under an unoccupied id is
-/// not judged: a node that never held the earlier versions takes the served
-/// version as it finds it, as it always has (a served family carries no
-/// chain), so a non-empty value there is not evidence of anything.
-pub(crate) fn check_prev_head_names_held(
+/// v62.0.0 (kernel pass 2, I2811) — **the proof rides on the version it
+/// proves.** A `supersede_proof` names the prior its quorum replaced; the
+/// version's own signed `prev_head_digest` names the version it succeeds.
+/// When the version names the held head (or none), the proof must name the
+/// held head ([`check_proof_names_prior`]: a STALE proof otherwise,
+/// retryable). When it names another version, it is a tip, and the proof
+/// must name that same version: a proof naming a third is a contradiction
+/// inside one row, refused for its shape before the kernel (CIRISKernel
+/// `DIFFERENCES.md` row 8).
+pub(crate) fn check_proof_names_versions_prior(
     kind: &str,
     group_key_id: &str,
+    proof: &GroupSupersedeProof,
     offered_prev_head_digest: &str,
     stored_persist_row_hash: &str,
-    authorization: Option<&serde_json::Value>,
 ) -> Result<(), Error> {
-    if offered_prev_head_digest == stored_persist_row_hash {
-        return Ok(());
+    if offered_prev_head_digest.is_empty() || offered_prev_head_digest == stored_persist_row_hash {
+        // v62.0.0 (wave GC5; CC 2.7.3) — STALE reads the held head: the
+        // version waits for the intermediate one (held, re-folded). The
+        // contradiction below is inside the row itself: a door refusal.
+        return check_proof_names_prior(kind, group_key_id, proof, stored_persist_row_hash)
+            .map_err(|e| fold::hold(reason::STALE_SUPERSEDE_PROOF, e));
     }
-    // An accord BIRTH that the trust-root door stores over a squat or a
-    // stalled chain does not succeed the row it replaces: it is a new
-    // lineage's first version (empty prev), recorded as a replacement of
-    // exactly the held row.
-    let replaces_held = authorization.is_some_and(|a| {
-        [
-            super::canonical_community::BIRTH_REPLACES_UNROOTED,
-            super::canonical_community::REBIRTH_REPLACES_STALLED,
-        ]
-        .iter()
-        .any(|label| a.get(*label).and_then(|v| v.as_str()) == Some(stored_persist_row_hash))
-    });
-    if offered_prev_head_digest.is_empty() && replaces_held {
+    if proof.prior_persist_row_hash == offered_prev_head_digest {
         return Ok(());
     }
     Err(Error::Conflict(format!(
-        "{kind} {group_key_id}: lineage_prev_head_mismatch — the version names \
-         prev_head_digest {named:?}, but this node holds head {stored_persist_row_hash}; \
-         a version must name the head it succeeds (CC 3.2 T6)",
-        named = offered_prev_head_digest
+        "{kind} {group_key_id}: supersede_proof_contradicts_prev_head — the proof replaces \
+         persist_row_hash {named:?}, but the version it rides on names prev_head_digest \
+         {offered_prev_head_digest:?}; a proof and its version name one prior (CC 2.7.8)",
+        named = proof.prior_persist_row_hash
     )))
 }
 
@@ -650,10 +376,16 @@ pub(crate) fn check_family_entrenchment(
     change_envelope: &serde_json::Value,
 ) -> Result<(), Error> {
     if stored_entrenched && !offered_entrenched {
-        return Err(Error::InvalidArgument(
-            "supersede: an entrenched family refuses an amendment that lifts \
-             consensus_protocol_entrenched"
-                .to_string(),
+        // v62.0.0 (wave GC5; CC 2.7.3) — the stored head's entrenchment is
+        // another row's: held (`family_entrenched`). The envelope-vs-row
+        // clause below reads only the offered bytes: a door refusal.
+        return Err(fold::hold(
+            reason::FAMILY_ENTRENCHED,
+            Error::InvalidArgument(
+                "supersede: an entrenched family refuses an amendment that lifts \
+                 consensus_protocol_entrenched"
+                    .to_string(),
+            ),
         ));
     }
     let envelope_entrenched = change_envelope.get("consensus_protocol_entrenched")
@@ -665,173 +397,6 @@ pub(crate) fn check_family_entrenchment(
         )));
     }
     Ok(())
-}
-
-/// #249 Cut G2 / v31.0.0 (#651) — the gated family supersede every local door
-/// shares: the protocol form, the authorship gate, then the SIGNED wrapper
-/// (with whatever `supersede_proof` the caller verified) as the snapshot.
-/// Superseding is not a lesser act than creating — it replaces what creation
-/// established — so it is gated identically, and before any write.
-pub(crate) async fn supersede_family_signed<F>(
-    dir: &F,
-    new: SignedFamily,
-    authorization: Option<serde_json::Value>,
-) -> Result<u32, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    super::admission::check_family_consensus_protocol_form(&new.family.consensus_protocol)?;
-    super::verify_family_admission(dir, &new).await?;
-    // v52.0.0 (#956) — a dissolved family admits no change, on either door.
-    super::family_dissolution::refuse_if_held_family_dissolved(dir, &new.family.family_key_id)
-        .await?;
-    // v52.0.0 (#955, Q2) — an amendment never adds a member. v53.0.0 (CC
-    // 4.2.6): the one exception is an accord holder's recovery, whose new key
-    // takes the holder's own seat and signed the version that seats it.
-    let mut allowed = super::membership_acceptance::supersede_allowed_members(
-        dir,
-        Cohort::Family,
-        &new.family.family_key_id,
-    )
-    .await?;
-    if let Some(recovered) = super::accord_recovery::verify_accord_recovery(dir, &new).await? {
-        allowed.insert(recovered);
-    }
-    // v53.0.0 (CC 4.2.6) — an accord roster change seats the holders the
-    // decisions added, each of whom signed the version (consent, #955 Q1).
-    if let Some(added) = super::accord_roster::verify_accord_roster_change(dir, &new).await? {
-        allowed.extend(added);
-    }
-    super::membership_acceptance::check_supersede_adds_no_member(
-        &new.family.family_key_id,
-        &new.family
-            .members
-            .iter()
-            .map(|m| m.key_id.as_str())
-            .collect::<Vec<_>>(),
-        &allowed,
-    )?;
-    // v53.0.0 (CC 3.2 T6, consequence (i)) — a version of a witnessed lineage
-    // reflects the roster planes; a family version carries no signed instant,
-    // so it is judged at admission.
-    super::roster_head::check_version_covers_fold(
-        dir,
-        super::roster_head::LineageRecord::Family(&new.family),
-        chrono::Utc::now(),
-    )
-    .await?;
-    // The snapshot is the SIGNED WRAPPER, not the bare record: the record and
-    // the signature that authorizes it travel together, because the way they
-    // go stale is by being able to move apart (#651).
-    let snapshot = serde_json::to_value(&new)
-        .map_err(|e| Error::Backend(format!("supersede_family snapshot serialize: {e}")))?;
-    dir.supersede_group_row(Cohort::Family, snapshot, authorization)
-        .await
-}
-
-/// The community / affiliations twin of [`supersede_family_signed`]; `cohort`
-/// picks the history discriminator (CC 4.4.3.2.8 / #308 — both share the
-/// `federation_communities` row). `generic_quorum_skipped` is true when the
-/// caller skipped the folded-roster quorum because a trust root's chain held
-/// (the founders' link stands in for it); if the chain no longer holds here,
-/// the supersede is refused, never written unquorate.
-pub(crate) async fn supersede_community_signed<F>(
-    dir: &F,
-    cohort: Cohort,
-    new: SignedCommunity,
-    authorization: Option<serde_json::Value>,
-    generic_quorum_skipped: bool,
-) -> Result<u32, Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    super::check_consensus_protocol_form(&new.community.consensus_protocol)?;
-    // v54.0.0 (CIRISPersist#1034, CC 4.4.3.2.8) — the held record is the
-    // cohort this door addresses, the new version declares the same cohort,
-    // and an affiliation's config validates against the new roster.
-    super::affiliation_config::check_group_cohort(dir, cohort, &new.community.community_key_id)
-        .await?;
-    super::affiliation_config::check_record_is(&new.community, cohort)?;
-    super::affiliation_config::check_community_record(&new.community)?;
-    super::verify_community_admission(dir, &new).await?;
-    // v61 S2 (CIRISPersist#1123) — a room stored under founder_only admits
-    // one new version, its escape.
-    super::admission::check_founder_only_escape(dir, &new, chrono::Utc::now()).await?;
-    // v52.0.0 (#955, Q2) — an amendment never adds a member. The one
-    // exception is a trust-root founders' amendment (#926 HIGH-3: its founder
-    // seats move ONLY through the record): a founder it seats signed that very
-    // version, and signing the record is consent (Q1) — no proposal, so no
-    // expiry to judge.
-    let mut allowed = super::membership_acceptance::supersede_allowed_members(
-        dir,
-        cohort,
-        &new.community.community_key_id,
-    )
-    .await?;
-    if super::canonical_community::is_trust_root_grade(&new.community) {
-        for signer in std::iter::once(new.authority_key_id.as_str())
-            .chain(new.cosignatures.iter().map(|c| c.authority_key_id.as_str()))
-        {
-            allowed.insert(signer.to_owned());
-            allowed.insert(super::admission::admission_identity_for_writer(dir, signer).await?);
-        }
-    }
-    super::membership_acceptance::check_supersede_adds_no_member(
-        &new.community.community_key_id,
-        &new.community
-            .members
-            .iter()
-            .map(|m| m.key_id.as_str())
-            .collect::<Vec<_>>(),
-        &allowed,
-    )?;
-    // v50.0.0 (CIRISPersist#925/#927, CC 3.2) — the supersede is gated as the
-    // record it replaces was: an infrastructure record stays quorum:M/N with
-    // no node-bearing founder.
-    super::admission::check_infrastructure_community_conformance(
-        dir.as_dyn_directory(),
-        &new.community,
-        chrono::Utc::now(),
-    )
-    .await?;
-    // v50.0.0 (CIRISPersist#926) — a trust-root row amends only as a verified
-    // founders' link of the held version, and is stored carrying its chain.
-    let new =
-        super::canonical_community::prepare_trust_root_supersede(dir, new, generic_quorum_skipped)
-            .await?;
-    // v53.0.0 (CC 3.2 T6, consequence (i)) — judged at the version's own
-    // signer-stamped instant (a trust-root link's `amended_at`).
-    super::roster_head::check_version_covers_fold(
-        dir,
-        super::roster_head::LineageRecord::Community(&new.community),
-        super::canonical_community::head_instant(&new),
-    )
-    .await?;
-    let snapshot = serde_json::to_value(&new).map_err(|e| {
-        Error::Backend(format!(
-            "supersede_{} snapshot serialize: {e}",
-            cohort.as_str()
-        ))
-    })?;
-    dir.supersede_group_row(cohort, snapshot, authorization)
-        .await
-}
-
-/// The group id a `supersede_group_row` snapshot (a signed wrapper) names —
-/// read before the backend consumes the snapshot, for the stale message and
-/// the re-index after commit. Empty for a snapshot that does not decode; the
-/// backend's own decode refuses that one.
-pub(crate) fn snapshot_group_key_id(cohort: Cohort, snapshot: &serde_json::Value) -> String {
-    let (record, key) = match cohort {
-        Cohort::Family => ("family", "family_key_id"),
-        _ => ("community", "community_key_id"),
-    };
-    snapshot
-        .get(record)
-        .and_then(|r| r.get(key))
-        .and_then(|v| v.as_str())
-        .unwrap_or_default()
-        .to_owned()
 }
 
 #[cfg(test)]

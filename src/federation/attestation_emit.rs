@@ -2,8 +2,11 @@
 //! ATTESTATION-emit recipe, lifted out of [`crate::Engine`] so it has exactly
 //! ONE implementation.
 //!
-//! (Not to be confused with [`super::emit`], which is the trust-grant /
-//! audit-entry emit API.)
+//! v62.0.0 (VA-pair-signing): the recipe below is history. A row is ONE
+//! edition-2 statement under the signer's composite key ([`produce_row`],
+//! [`emit_statement`]); the earlier hybrid-sign → `assemble_and_put` path is
+//! deleted, and [`assemble`] builds the earlier row SHAPE, unsigned, for the
+//! fixtures that restate it as a statement.
 //!
 //! `canonicalize → hash → hybrid-sign → assemble the 20-field
 //! [`Attestation`] → put_attestation` was previously reachable only through an
@@ -21,9 +24,9 @@
 //! engine's own derived identity — stays on the Engine, layered on top of the
 //! [`EmittedAttestation`] this module returns.
 
-use super::{Attestation, EmitAttestationInput, Error, FederationDirectory, SignedAttestation};
+use super::{Attestation, EmitAttestationInput, Error, FederationDirectory};
 
-/// What [`assemble_and_put`] produced, plus the two facts the Engine's
+/// What an emit produced, plus the two facts the Engine's
 /// post-emit consent chokepoint needs (so it never re-reads the row it just
 /// wrote).
 #[derive(Debug, Clone)]
@@ -35,6 +38,15 @@ pub struct EmittedAttestation {
     /// Was the emitted envelope's dimension the `consent:replication:v1`
     /// grant dimension? Drives the #509 promote-on-consent sweep.
     pub is_grant_dimension: bool,
+    /// v62.0.0 (VD-step2) — **what became of the row**, read back from the
+    /// one row-state verdict after the door answered
+    /// ([`second_signer_voice::row_status`](super::edition2::second_signer_voice::row_status)):
+    /// `Seated` = LANDED; `Waiting` with a reason = HELD (kept, concluding
+    /// nothing); `Waiting` with an empty reason = a voice kept, awaiting
+    /// others. An `Ok` is never "landed" by itself (VD-step1, finding: every
+    /// caller read `Ok(row id)` as landed). A row assembled and NOT put
+    /// ([`assemble`]'s path) is `Waiting`, empty reason.
+    pub outcome: super::edition2::second_signer_voice::VoiceOutcome,
 }
 
 /// Canonicalize an attestation envelope through the CEG produce gate (§0.9
@@ -138,39 +150,6 @@ pub fn stamp_and_canonicalize(
     canonicalize(&input.attestation_envelope.to_value())
 }
 
-/// Assemble the 20-field [`Attestation`] from an already-derived `key_id`
-/// (the attester/scrub — the #247 derived federation key_id, NEVER a caller
-/// alias), the `canonical` bytes, the computed hybrid `sig`, and `input`;
-/// then [`put_attestation`](FederationDirectory::put_attestation).
-///
-/// Both admission gates the emit chokepoint owns run here, so every emit path
-/// enforces them identically:
-///
-/// - [`validate_subject_key_ids`](super::validate_subject_key_ids)
-///   (CIRISPersist#293 / CC 2.6.3) — a non-canonical (uppercase / empty)
-///   subject id is refused before the row is assembled.
-/// - [`check_cohort_scope`](super::admission::check_cohort_scope)
-///   (CIRISPersist#527) — the recipient axis is VALIDATED, never defaulted.
-///   An empty scope must not be laundered into a federation-wide broadcast.
-pub async fn assemble_and_put<D>(
-    dir: &D,
-    key_id: String,
-    canonical: &[u8],
-    sig: ciris_crypto::HybridSignature,
-    input: EmitAttestationInput,
-) -> Result<EmittedAttestation, Error>
-where
-    D: FederationDirectory + Sync + ?Sized,
-{
-    let (row, emitted) = assemble(key_id, canonical, sig, input)?;
-    // v41.0.0 (#804) — the emit recipe publishes a row this node authored and
-    // signed a few lines above; charging it as a peer write metered the node
-    // against a budget written to stop strangers flooding it.
-    dir.put_attestation_authored(SignedAttestation { attestation: row })
-        .await?;
-    Ok(emitted)
-}
-
 /// v30.0.0 (CIRISPersist#601 item 3 / CIRISPersist#596 item 3) — **the recipe
 /// WITHOUT the put.**
 ///
@@ -201,10 +180,9 @@ where
 pub fn assemble(
     key_id: String,
     canonical: &[u8],
-    sig: ciris_crypto::HybridSignature,
     input: EmitAttestationInput,
 ) -> Result<(Attestation, EmittedAttestation), Error> {
-    let (row, emitted) = assemble_any_row_type(key_id, canonical, sig, input)?;
+    let (row, emitted) = assemble_any_row_type(key_id, canonical, input)?;
     // v53.0.0 (CIRISPersist#975, CC 2.4) — the closed row-type slot at the
     // mint, for the same reason: a row assembled and put later fails where it
     // was built. Uncounted; the put door counts what it admits.
@@ -212,25 +190,11 @@ pub fn assemble(
     Ok((row, emitted))
 }
 
-/// [`assemble`] without the row-type slot: for a witness that must put a
-/// validly signed row of a refused type (a retired carrier) at a door.
-#[cfg(all(test, any(feature = "postgres", feature = "sqlite")))]
-pub(crate) fn assemble_for_door_witness(
-    key_id: String,
-    canonical: &[u8],
-    sig: ciris_crypto::HybridSignature,
-    input: EmitAttestationInput,
-) -> Result<(Attestation, EmittedAttestation), Error> {
-    assemble_any_row_type(key_id, canonical, sig, input)
-}
-
 fn assemble_any_row_type(
     key_id: String,
     canonical: &[u8],
-    sig: ciris_crypto::HybridSignature,
     input: EmitAttestationInput,
 ) -> Result<(Attestation, EmittedAttestation), Error> {
-    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
     use sha2::{Digest, Sha256};
 
     super::validate_subject_key_ids(&input.subject_key_ids)?;
@@ -343,11 +307,15 @@ fn assemble_any_row_type(
         expires_at,
         attestation_envelope: envelope_value,
         original_content_hash,
-        scrub_signature_classical: B64.encode(&sig.classical.signature),
-        scrub_signature_pqc: Some(B64.encode(&sig.pqc.signature)),
+        // v62.0.0 (VA-pair-signing) — UNSIGNED: no separate Ed25519 +
+        // ML-DSA-65 pair is minted. The row is the earlier form's SHAPE only;
+        // its authority, when it is offered, is the edition-2 statement a
+        // fixture signs from it (`fixture_switch::try_put_row`).
+        scrub_signature_classical: String::new(),
+        scrub_signature_pqc: None,
         scrub_key_id: key_id.clone(),
         scrub_timestamp: signed_at.unwrap_or(now),
-        pqc_completed_at: Some(signed_at.unwrap_or(now)),
+        pqc_completed_at: None,
         persist_row_hash: String::new(),
         subject_key_ids: input.subject_key_ids,
         withdraws_admission_rule: None,
@@ -370,39 +338,36 @@ fn assemble_any_row_type(
         attesting_key_id: key_id,
         is_grant_dimension: super::admission::envelope_dimension(&row.attestation_envelope)
             == Some(super::consent_grammar::GRANT_DIMENSION),
+        // Assembled, not put: nothing has landed.
+        outcome: super::edition2::second_signer_voice::VoiceOutcome::Waiting {
+            row_id: row.attestation_id.clone(),
+            reason: String::new(),
+            detail: String::new(),
+        },
     };
     Ok((row, emitted))
 }
 
-/// The whole recipe over an explicit
-/// [`LocalSigner`](crate::signing::LocalSigner) and a bare directory:
-/// canonicalize → hybrid-sign → [`assemble_and_put`].
-///
-/// `attesting_key_id` / `scrub_key_id` are derived from the signer itself
-/// ([`LocalSigner::derived_key_id`](crate::signing::LocalSigner::derived_key_id)),
-/// never from a caller alias — the #247 floor.
-///
-/// [`crate::Engine::emit_attestation`] is exactly this plus the Engine-only
-/// promote-on-consent chokepoint.
-pub async fn emit_with_local_signer<D>(
-    dir: &D,
-    signer: &crate::signing::LocalSigner,
-    mut input: EmitAttestationInput,
-) -> Result<EmittedAttestation, Error>
-where
-    D: FederationDirectory + Sync + ?Sized,
-{
-    let key_id = signer.derived_key_id();
-    // v31.0.0 (CIRISPersist#598/#643) — stamp BEFORE signing (see
-    // [`stamp_and_canonicalize`]); `assemble` then reads the instants back out
-    // and `check_row_column_binding` re-checks the typed-column mirror at the
-    // door.
-    let canonical = stamp_and_canonicalize(&mut input, &key_id, chrono::Utc::now())?;
-    let sig = signer.sign_hybrid(&canonical).await.map_err(|e| {
-        Error::Backend(format!(
-            "emit_attestation sign_hybrid: {e} — a conformant federation-tier emit requires a \
-             hybrid (Ed25519 + ML-DSA-65) signer (CC 5.3.2.4.3.1)"
-        ))
-    })?;
-    assemble_and_put(dir, key_id, &canonical, sig, input).await
+// ─── v62.0.0 (JSON-cut slice B) — the edition-2 emit ───────────────────────
+
+/// v62.0.0 (JSON-cut slice B) — **one produced row, before it is admitted**:
+/// the statement this node signed and the facts its producer reports.
+#[derive(Debug, Clone)]
+pub struct ProducedRow {
+    /// The `COSE_Sign1` statement, as signed (CC 2.6.1).
+    pub statement: Vec<u8>,
+    /// Its family (header -70002).
+    pub family: String,
+    /// Its row type (header -70001).
+    pub row_type: String,
+    /// Its CWT `sub`.
+    pub sub: String,
+    /// Its payload: a further voice signs the same one (CC 2.6.1.9).
+    pub payload: ciris_verify_core::cde::Value,
+    /// The signer's identity-ref (`iss`).
+    pub iss: String,
+    /// The payload's `asserted_at` (POSIX ms).
+    pub asserted_at_ms: u64,
+    /// Was the row's dimension the `consent:replication:v1` grant dimension?
+    pub is_grant_dimension: bool,
 }

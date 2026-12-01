@@ -82,92 +82,89 @@ pub const ROLE_TERM_CEILING_SECONDS: i64 = ROLE_TERM_CEILING_DAYS as i64 * 86_40
 /// carries no countersign from a key outside that seat.
 pub const AFFILIATION_COUNTERSIGN_MISSING: &str = "affiliation_countersign_missing";
 
-/// v61 S2 (CIRISPersist#1143; CC rc14 4.4.3.2.8,
-/// `CLM-affiliation-one-voice-countersign`) — **one voice does not act
-/// against a member alone.** Where an affiliation has ONE deciding seat (its
-/// active founders, or its active members where it names no founder), an act
-/// against a member — here, a `membership:removal` — is admitted only when a
-/// key OUTSIDE the seat also signed it: a designated official
-/// ([`AffiliationConfig::designated_officials`]) who is not the seat. A body
-/// of two or more seats decides under its own protocol, which already
-/// carries the second voice. Not an affiliation: no rule.
-///
-/// The review-holder of an overseeing body (CC's second outside key) has no
-/// typed "overseeing body" in the config yet, and the "stands as a
-/// reconsideration proposal" path has no held state: both are follow-ups;
-/// this refuses instead.
-///
-/// v61.1.0 (D15; CIRISPersist#1198, CC 4.5.13) — "outside the seat" is asked
-/// of PERSONS ([`key_person`](super::key_person)), as every room vote now
-/// is: an official key that is a device of the seat's own person is not
-/// outside it, and a countersign counts only when its signer speaks for a
-/// person who holds no seat. The seat holder's second device naming itself an
-/// official is still one voice. Judged as the keys stood at `at`.
+/// v62.0.0 (SL-fix3c; CC 4.4.3.12) — the voice role a designated official
+/// fills on a counted act against a member in a one-seat affiliation
+/// (`edition2::second_signer_voice::held_rows_for`'s `role`): its
+/// countersign. Not a family's second-signer role: the families name none.
+pub const AFFILIATION_COUNTERSIGN_ROLE: &str = "affiliation_countersign";
+
+/// v62.0.0 (SL-fix3a) — **an act against a member** that CC 4.4.3.12's
+/// one-seat floor reaches at the edition-2 door, by the input that names the
+/// room it is taken in. `membership:removal` is decided by the roster door
+/// (`check_community_roster_authority_verdict`), not here.
+#[derive(Debug, Clone, Copy)]
+pub enum FloorAct<'a> {
+    /// A `quarantine:{state}` marker or a `slashing:{outcome}` verdict: the
+    /// room is the row's `community_id`.
+    Slash {
+        /// The row's `community_id`.
+        community_id: &'a str,
+    },
+    /// A `takedown_notice:{basis}`: the room is a community the content's
+    /// HELD binding rows place it in (never a community or scope the notice
+    /// itself names: a signer-chosen input must not decide how many seats the
+    /// signer needs), and the act is against a member only when the actor is
+    /// not a signed subject of the content (an author's own takedown is its
+    /// own act, as a resignation is).
+    Takedown {
+        /// The notice's `content_sha256` (64 hex).
+        content_sha256: &'a str,
+    },
+}
+
+/// v62.0.0 (SL-fix3d; CC 4.4.3.12 as ruled 11-21) — **the voices of a
+/// countersigned act that still stand**: `voices` less every designated
+/// official of `room` that has withdrawn its own countersign of `row` (a
+/// held `withdraws` it authored naming the row). The act is a decision only
+/// while both voices stand, so the countersign gates count these. The
+/// withdrawal touches the row it names (`refs.target`), so the act re-folds
+/// when it lands and un-concludes forward; what was done under it stands.
 ///
 /// # Errors
-///
-/// [`Error::RosterAuthorityUnauthorized`] with [`AFFILIATION_COUNTERSIGN_MISSING`];
-/// a malformed declared cohort or config; directory reads.
-pub async fn check_one_voice_countersign<F>(
+/// Directory reads.
+pub async fn standing_voices<F>(
     dir: &F,
-    community: &Community,
-    primary: &str,
-    signers: &BTreeSet<String>,
-    at: chrono::DateTime<chrono::Utc>,
-) -> Result<(), Error>
+    room: &Community,
+    row: &super::Attestation,
+    voices: BTreeSet<String>,
+) -> Result<BTreeSet<String>, Error>
 where
     F: FederationDirectory + ?Sized,
 {
-    if declared_cohort(community)? != Cohort::Affiliations {
-        return Ok(());
+    let officials = designated_official_keys(room)?;
+    if officials.is_empty() || row.attestation_id.is_empty() {
+        return Ok(voices);
     }
-    let roster = Box::pin(super::authorized_community_roster_at(dir, community, at)).await?;
-    let founders: BTreeSet<String> = roster
-        .iter()
-        .filter(|m| m.role.as_deref() == Some(super::admission::MEMBER_ROLE_FOUNDER))
-        .map(|m| m.key_id.clone())
+    if let Some(dep) = super::edition2::fold::Dep::row_hex(&row.attestation_id) {
+        super::edition2::fold::reads(dep);
+    }
+    let withdrawn: BTreeSet<String> = dir
+        .list_composers_referencing_any(std::slice::from_ref(&row.attestation_id), None, None)
+        .await?
+        .into_iter()
+        .filter(|w| w.attestation_type == super::types::attestation_type::WITHDRAWS)
+        .map(|w| w.attesting_key_id)
+        .filter(|k| officials.contains(k))
         .collect();
-    let seats: BTreeSet<String> = if founders.is_empty() {
-        roster.into_iter().map(|m| m.key_id).collect()
-    } else {
-        founders
-    };
-    if seats.len() != 1 {
-        return Ok(());
-    }
-    let officials: BTreeSet<String> = affiliation_config_of(community)?
+    Ok(voices
+        .into_iter()
+        .filter(|v| !withdrawn.contains(v))
+        .collect())
+}
+
+/// v62.0.0 (SL-fix3c) — the designated officials of `community` (the keys
+/// that may countersign an act against a member in a one-seat affiliation,
+/// CC 4.4.3.12). Empty for a record with no affiliation config.
+///
+/// # Errors
+/// A malformed config record.
+pub fn designated_official_keys(community: &Community) -> Result<BTreeSet<String>, Error> {
+    Ok(affiliation_config_of(community)?
         .and_then(|c| c.designated_officials)
         .unwrap_or_default()
         .into_iter()
         .map(|o| o.key_id)
-        .collect();
-    let selves = super::key_person::KeySelves::read(
-        dir,
-        seats
-            .iter()
-            .chain(&officials)
-            .chain(signers)
-            .cloned()
-            .collect(),
-    )
-    .await?;
-    let persons = selves.at(at);
-    let seat_persons: BTreeSet<&str> = seats.iter().map(|k| persons.seat_person(k)).collect();
-    // One check, on the signer's voice: an official countersigns only when it
-    // speaks for a person who is not the seat's. `voice(k)` is `Some` only
-    // where it equals `seat_person(k)`, so a seat key, or another device of
-    // the seat's person, is refused here; no second filter on the officials.
-    if signers.iter().any(|s| {
-        officials.contains(s) && persons.voice(s).is_some_and(|p| !seat_persons.contains(p))
-    }) {
-        return Ok(());
-    }
-    Err(Error::RosterAuthorityUnauthorized {
-        group_key_id: community.community_key_id.clone(),
-        offered_authority_key_id: primary.to_owned(),
-        rule: AFFILIATION_COUNTERSIGN_MISSING,
-        shortfall: None,
-    })
+        .collect())
 }
 
 /// The refusal rules of [`Error::AffiliationConfigInvalid`]. Stable tokens;
@@ -644,24 +641,11 @@ impl AffiliationConfig {
 /// # Errors
 /// [`Error::AffiliationConfigInvalid`] (`cohort_unknown`) for any other value:
 /// malformed is a refusal, never absence.
-pub fn declared_cohort(c: &Community) -> Result<Cohort, Error> {
-    let Some(v) = c
-        .policy_blob
-        .as_ref()
-        .and_then(serde_json::Value::as_object)
-        .and_then(|o| o.get(POLICY_COHORT_FIELD))
-    else {
-        return Ok(Cohort::Community);
-    };
-    match v.as_str() {
-        Some("community") => Ok(Cohort::Community),
-        Some("affiliations") => Ok(Cohort::Affiliations),
-        _ => Err(invalid(
-            &c.community_key_id,
-            rule::COHORT_UNKNOWN,
-            format!("policy_blob.{POLICY_COHORT_FIELD} = {v}; expected \"community\" or \"affiliations\""),
-        )),
-    }
+pub fn declared_cohort(_c: &Community) -> Result<Cohort, Error> {
+    // v62: re-sourced on ask::* (was deleted code)
+    Err(crate::federation::Error::Unsupported {
+        method: "declared_cohort",
+    })
 }
 
 /// The record's typed config, if it carries one (no validation).
@@ -682,23 +666,6 @@ pub fn affiliation_config_of(c: &Community) -> Result<Option<AffiliationConfig>,
         .map_err(|e| invalid(&c.community_key_id, rule::CONFIG_MALFORMED, e.to_string()))
 }
 
-/// The resolved config of an affiliation record (`None` for a community).
-/// An affiliation that declares no config resolves to the no-op default.
-///
-/// # Errors
-/// As [`check_community_record`].
-pub fn resolved_affiliation_config(
-    c: &Community,
-) -> Result<Option<ResolvedAffiliationConfig>, Error> {
-    check_community_record(c)?;
-    if declared_cohort(c)? != Cohort::Affiliations {
-        return Ok(None);
-    }
-    Ok(Some(
-        affiliation_config_of(c)?.unwrap_or_default().resolve(),
-    ))
-}
-
 /// v54.0.0 (CIRISPersist#1034) — **the record-shape gate**, at founding (every
 /// backend's community door) and on supersession: the declared cohort parses,
 /// a config rides only on an affiliation, and an affiliation's config
@@ -710,12 +677,6 @@ pub fn check_community_record(c: &Community) -> Result<(), Error> {
     let cohort = declared_cohort(c)?;
     let config = affiliation_config_of(c)?;
     match (cohort, config) {
-        (Cohort::Affiliations, config) => {
-            let roster: BTreeSet<&str> = c.members.iter().map(|m| m.key_id.as_str()).collect();
-            config
-                .unwrap_or_default()
-                .validate(&c.community_key_id, &roster)
-        }
         (_, Some(_)) => Err(invalid(
             &c.community_key_id,
             rule::CONFIG_ON_COMMUNITY,
@@ -729,58 +690,19 @@ pub fn check_community_record(c: &Community) -> Result<(), Error> {
     }
 }
 
-/// v60.0.0 (CIRISPersist#1048, CC 4.4.3.2.8 C) — the longest term, in
-/// seconds, an edge in `c`'s hierarchy may carry: the charter's `role_term ×
-/// 86400` when `c` is an affiliation that declares one, else `None` (only the
-/// constitutional [`ROLE_TERM_CEILING_SECONDS`] binds). Never above the
-/// ceiling: a record past it is refused at its door
-/// ([`rule::ROLE_TERM_OUT_OF_RANGE`]), and the `min` keeps a record admitted
-/// before that door from widening it.
+/// v62.0.0 (wave GC5; CC 2.7.3) — a HELD record's cohort that is not the one
+/// the row addresses is a fold condition: [`Error::AffiliationCohortMismatch`]
+/// is marked held ([`affiliation_cohort_mismatch`]); any other refusal (a
+/// held record whose cohort does not parse) passes through unmarked.
 ///
-/// # Errors
-/// As [`check_community_record`]: a record whose cohort or config does not
-/// parse is a refusal, never "no bound".
-pub fn role_term_seconds(c: &Community) -> Result<Option<i64>, Error> {
-    if declared_cohort(c)? != Cohort::Affiliations {
-        return Ok(None);
-    }
-    Ok(affiliation_config_of(c)?
-        .and_then(|cfg| cfg.role_term)
-        .map(|t| (i64::from(t) * 86_400).min(ROLE_TERM_CEILING_SECONDS)))
-}
-
-/// Refuse when `c` declares a cohort other than `addressed`.
-///
-/// # Errors
-/// [`Error::AffiliationCohortMismatch`]; [`declared_cohort`]'s refusal.
-pub fn check_record_is(c: &Community, addressed: Cohort) -> Result<(), Error> {
-    let declared = declared_cohort(c)?;
-    if declared == addressed {
-        return Ok(());
-    }
-    Err(Error::AffiliationCohortMismatch {
-        group_key_id: c.community_key_id.clone(),
-        declared: declared.as_str(),
-        addressed: addressed.as_str(),
-    })
-}
-
-/// v54.0.0 (CIRISPersist#1034) — **a door that addresses a held
-/// community-plane record under `cohort` must find it declared so.** A no-op
-/// for `family` / `self`, and for a record this node does not hold (each door
-/// answers absence its own way).
-///
-/// # Errors
-/// [`Error::AffiliationCohortMismatch`].
-pub async fn check_group_cohort<F>(dir: &F, cohort: Cohort, group_key_id: &str) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    if !matches!(cohort, Cohort::Community | Cohort::Affiliations) {
-        return Ok(());
-    }
-    match dir.lookup_community(group_key_id).await? {
-        Some(held) => check_record_is(&held, cohort),
-        None => Ok(()),
+/// [`affiliation_cohort_mismatch`]: super::edition2::fold::reason::AFFILIATION_COHORT_MISMATCH
+pub(crate) fn hold_cohort_mismatch(e: Error) -> Error {
+    if matches!(e, Error::AffiliationCohortMismatch { .. }) {
+        super::edition2::fold::hold(
+            super::edition2::fold::reason::AFFILIATION_COHORT_MISMATCH,
+            e,
+        )
+    } else {
+        e
     }
 }

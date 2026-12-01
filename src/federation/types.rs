@@ -200,7 +200,7 @@ pub mod identity_type {
     /// **anchor-scrub-signed** — `scrub_key_id != key_id` AND
     /// `scrub_key_id`'s Ed25519 pubkey ∈ the pinned HUMANITY_ACCORD anchor
     /// ([`ciris_verify_core::accord_genesis::accord_holder_bootstrap_anchor`],
-    /// the SAME terminus [`super::super::rooting::root_binding`] and
+    /// the SAME terminus `root_binding` (deleted v62.0.0) and
     /// [`super::super::register::verify_key_registration`] /
     /// `adopt_scrub_upgrade` verify). A **self-signed** record
     /// (`scrub_key_id == key_id`) carrying `canonical`, or one scrubbed by a
@@ -215,6 +215,17 @@ pub mod identity_type {
     /// op: an accord holder scrub-signs the node with the `canonical` role.
     /// The admission gate is
     /// [`super::super::admission::check_canonical_role_admission`].
+    ///
+    /// **v62.0.0 (CC rc20 3.4.7.1 / 4.2.1 / 8.11.27, CIRISPersist#1274) — not
+    /// an identity type.** "A conferral is not a label. A canonical key's
+    /// `identity_type` is {`node`}; its canonical standing is the accord's
+    /// counted conferral." This token survives as the EARLIER FORM's name for
+    /// that conferral (CC 8.11.27: the envelope `"canonical,node"` "names that
+    /// conferral and is no identity type"). Standing is read from the conferral
+    /// itself ([`super::super::admission::is_canonical`]); a `canonical` left
+    /// in a stored `identity_type` whose co-scrub does not verify is inert. A
+    /// new canonical is signed as {`node`} with `roles: ["infra:serve"]` and the
+    /// accord's co-scrub (the ceremony re-signs; persist reads both forms).
     pub const CANONICAL: &str = "canonical";
     /// v17.0.0 (CIRISPersist#440, CC 3.4.9) — the **CIRISRegistry
     /// co-steward** of the co-stewarded `licensure:{authority_id}`
@@ -280,10 +291,14 @@ pub mod identity_type {
     /// costs nothing. [`STEWARD`], [`PARTNER`] and [`WISE_AUTHORITY`] ARE
     /// present: each is read as authority (steward-binding, partner licensure,
     /// WA adjudication) somewhere in the write path.
-    pub const AUTHORITY_CONFERRING_IDENTITY_TYPES: [&str; 11] = [
+    ///
+    /// v62.0.0 (CC rc20 3.4.7.1, CIRISPersist#1274) — [`SUBSTRATE_PERSIST`]
+    /// left this set: "`substrate_persist` is a key type that confers no
+    /// authority. A store asserts it under its own key, and no ceremony or
+    /// co-scrub confers it." It is in [`SELF_REPORT_IDENTITY_TYPES`] instead.
+    pub const AUTHORITY_CONFERRING_IDENTITY_TYPES: [&str; 10] = [
         ACCORD_HOLDER,
         CANONICAL,
-        SUBSTRATE_PERSIST,
         WITNESS,
         TRUSTED_PUBLISHER,
         LENSCORE_DETECTOR,
@@ -300,6 +315,29 @@ pub mod identity_type {
         REGISTRY,
         VERIFY,
     ];
+
+    /// v62.0.0 (CC rc20 3.4.7.1 / 3.1.3, CIRISPersist#1274) — the key types
+    /// that **confer no authority** yet still name who may file a family: the
+    /// substrate's self-report. CC 3.1.3: "`system:*` is one family, reserved to
+    /// the substrate component"; CC 3.4.7.1: "`substrate_persist` is a key type
+    /// that confers no authority. A store asserts it under its own key … Nothing
+    /// is admitted on its strength, and the records a store signs mark and
+    /// never cause." A reserved-prefix rule may key on a member of this set
+    /// (the self-report families of
+    /// [`SUBSTRATE_SELF_REPORT_PREFIXES`](crate::federation::admission::SUBSTRATE_SELF_REPORT_PREFIXES)),
+    /// and the row must describe its own signer
+    /// ([`check_substrate_self_report_attester`](crate::federation::admission::check_substrate_self_report_attester)).
+    /// Disjoint from [`AUTHORITY_CONFERRING_IDENTITY_TYPES`]; no
+    /// [`ConferralMode`] names a member.
+    ///
+    /// Until v62 one reader admitted on this type's strength:
+    /// [`is_authorized_infrastructure_community`](crate::federation::admission::is_authorized_infrastructure_community)
+    /// granted the infrastructure carve-out to a community whose own key
+    /// claimed `substrate_persist`, which any key could self-claim (v61.4.1
+    /// never gated it at registration). v62.0.0 replaced that reader with a
+    /// conformant record rooted in this node's trust set (I1871, I1881–I1885);
+    /// no reader admits on this type any more.
+    pub const SELF_REPORT_IDENTITY_TYPES: [&str; 1] = [SUBSTRATE_PERSIST];
 
     /// v22.0.0 (CIRISPersist#543 finding 3) — HOW each member of
     /// [`AUTHORITY_CONFERRING_IDENTITY_TYPES`] is conferred. Naming the
@@ -339,7 +377,7 @@ pub mod identity_type {
         ///
         /// This is the plane the portable trust root already uses for
         /// operational capability. A minted root is five objects: three accord
-        /// holders, a `canonical` blessed by their 2-of-3 co-scrub, a
+        /// holders, a `canonical` blessed by their strict-majority co-scrub, a
         /// self-referential charter `delegates_to(root → root, [infra:*])`, a
         /// grant `delegates_to(root → canonical, [infra:serve])`, and the user's
         /// own `delegates_to(user → root)` trust edge. Note the split: **root
@@ -378,14 +416,14 @@ pub mod identity_type {
             // The gate was briefly `AccordCoScrubbed`. That was wrong: the
             // co-scrub roster resolves to the accord holders, whose private
             // halves live in the #268 hardware ceremony, so registering a
-            // routine detector would have required 2-of-3 named humans with
+            // routine detector would have required a strict majority of named humans with
             // hardware tokens. A gate that fails closed on every legitimate
             // operator is not a gate, it is an outage — and it would have made
             // the root LESS portable, since every minted root would owe the
             // ceremony for each operational role it wants to stand up.
             //
             // The portable trust root already shows the right split: root
-            // IDENTITY (`canonical`) is conferred by the accord's 2-of-3
+            // IDENTITY (`canonical`) is conferred by the accord's strict-majority
             // co-scrub, while operational CAPABILITY (`infra:serve`,
             // `infra:attest`, `infra:store`, `infra:transport`) flows by
             // `delegates_to` from the root. These two roles are capabilities.
@@ -393,19 +431,12 @@ pub mod identity_type {
             // root the asking node itself trusts.
             TRUSTED_PUBLISHER | LENSCORE_DETECTOR => ConferralMode::DelegatedFromTrustRoot,
 
-            // SELF-DESCRIPTIVE. `substrate_persist` is a node's identity FOR
-            // ITSELF — the families it unlocks (`system:`, `audit_chain:`,
-            // `corpus_health:`, `identity_continuity:`, `federation_directory:`)
-            // are the node's own operational telemetry about its own substrate,
-            // and nothing consumes them as authority over a third party. A
-            // Sybil calling itself "the substrate" gains standing over nobody:
-            // its `system:` rows describe its own node, which it is free to
-            // describe. Requiring an accord co-scrub here would also be
-            // unsatisfiable by construction — a node registers this identity at
-            // its OWN bootstrap, before any accord family exists to co-scrub it.
-            // (If a `system:*` row ever becomes an input to a decision ABOUT
-            // ANOTHER PARTY, this must move to AccordCoScrubbed.)
-            SUBSTRATE_PERSIST => ConferralMode::DerivedFromVerifiedState,
+            // v62.0.0 (CC rc20 3.4.7.1) — `substrate_persist` declares NO
+            // mode: it "is a key type that confers no authority", so it is not
+            // a member of the set this table is exhaustive over. Until v61.4.1
+            // it was `DerivedFromVerifiedState` (self-descriptive, never gated
+            // at registration); its families are the store's self-report, see
+            // `SELF_REPORT_IDENTITY_TYPES`.
 
             // Conferred by graph edges persist already verifies at each USE:
             // steward-binding, licensure quorum, WA adjudication, and the
@@ -462,7 +493,7 @@ pub mod identity_type {
             // caught exactly that.
             //
             // Unlike `trusted_publisher` / `lenscore_detector` — which were
-            // moved OFF AccordCoScrubbed because requiring 2-of-3 hardware
+            // moved OFF AccordCoScrubbed because requiring a strict majority of hardware
             // humans to stand up a routine detector is an outage, not a gate —
             // the co-stewards are two named services, not a routine operational
             // role, and a self-asserted one gains standing over THIRD PARTIES:
@@ -747,18 +778,19 @@ pub mod owner_binding {
     /// single-owner admission gate + [`super::super::admission::owner_of`] on
     /// this exact string. Versioned (`:v1`) per the dimension gate.
     pub const DIMENSION: &str = "ownership:responsible_party:node:v1";
-    /// The owner-binding `delegation_purpose` (producer-side marker; the
-    /// substrate gate keys on [`DIMENSION`], this documents the pair).
-    pub const PURPOSE: &str = "responsible_for";
-    /// v13.3.0 (CIRISPersist#378) — the **CC 2.4.1.2 canonical** owner-binding
-    /// marker carried as `registration/attestation_envelope.delegation_purpose`.
-    /// The substrate recognizes an owner-binding by EITHER this
-    /// `delegation_purpose` value OR the internal [`DIMENSION`] (the
-    /// `steward_bind` path sets the dimension; a raw `emit_attestation_self`
-    /// `delegates_to` — the only expressible owner-binding path per CC 2.4.1.2,
-    /// and what CIRISConformance probes — carries only this). Keying on the
-    /// dimension ALONE let the raw-emit path bypass the single-owner gate.
-    pub const CC_DELEGATION_PURPOSE: &str = "owner_binding";
+    /// The owner-binding `delegation_purpose`: the **CC 2.4.1.2 canonical**
+    /// marker, `owner_binding`. The substrate recognizes an owner-binding by
+    /// EITHER this value OR the internal [`DIMENSION`] (a raw
+    /// `emit_attestation_self` `delegates_to` carries only this; keying on the
+    /// dimension ALONE let the raw-emit path bypass the owner fold, v13.3.0).
+    ///
+    /// v62.0.0 (BIND-1; CC rc22 462260c rule `owner-binding`:
+    /// "delegation_purpose = \"owner_binding\" always") — ONE spelling. The
+    /// producer's earlier `responsible_for` (and the second constant
+    /// `CC_DELEGATION_PURPOSE` that carried `owner_binding` beside it) are
+    /// gone: a clean break, no alias. A row a peer signed with
+    /// `responsible_for` is still read as a binding by its [`DIMENSION`].
+    pub const PURPOSE: &str = "owner_binding";
 }
 
 /// v9.0.0 (CIRISPersist#236, CC 4.4.3.4.3 / CC 3.4.7.3) — the reserved
@@ -959,6 +991,18 @@ pub mod delegation_scope {
     /// never spells the token.
     pub const INFRA_RELAY: &str = "infra:relay";
 
+    /// v62.0.0 (F0-cp5b; the lead's ruling) — `infra:pipeline_writer`: write
+    /// a `PipelineEnvelope` through `POST /api/v1/pipeline/ingest`. A
+    /// CAPABILITY conferred by a live `self:delegates_to` from THIS node's
+    /// owner to the edge's node key, read by `server::pipeline` through
+    /// `trust_root::owner_granted_scope` (as P6's `secrets:*`). It replaces
+    /// the earlier form's `cirislens_pipeline_writer` / `cirislens_secrets_writer`
+    /// role tags, strings the key record carried about itself (CC 3.4.7: no
+    /// key declares itself into a duty). On the INFRA axis: an edge is a node
+    /// key, and CC 4.4.3.4.3 lets a node key carry only `infra:*`. One scope,
+    /// one meaning: `secrets:writer` does not cover it.
+    pub const INFRA_PIPELINE_WRITER: &str = "infra:pipeline_writer";
+
     /// `agency:act_on_behalf` — take action attributable to a principal.
     pub const AGENCY_ACT_ON_BEHALF: &str = "agency:act_on_behalf";
     /// `agency:message_io` — send/receive messages as a principal.
@@ -1031,72 +1075,41 @@ pub mod delegation_scope {
     /// the duty walk matches it under the same policy.
     pub const SCOPE_SLASH: &str = crate::federation::admission::DELEGATION_SCOPE_SLASH;
 
-    /// v30.11.0 (CIRISPersist#636) — `owner_binding_recovery`, aliasing
-    /// [`crate::federation::ownership_reclaim::DELEGATION_SCOPE_OWNER_BINDING_RECOVERY`]
-    /// by value: CC 3.2's recovery-delegation token, the standing to file the
-    /// gated `withdraws` on a key's behalf when its owner is gone.
+    /// v62.0.0 (P6; RULINGS "Planes": the secrets API is LOCAL) —
+    /// `secrets:reader`: call the secrets API's read routes (list, retrieve,
+    /// filter config read, stats, access logs).
     ///
-    /// A member of [`ALL`] but deliberately NOT of [`MODERATION`] — see
-    /// [`RECOVERY`]. Minted in `ownership_reclaim`, it was the second scope
-    /// the classification gate could not see.
-    pub const SCOPE_OWNER_BINDING_RECOVERY: &str =
-        crate::federation::ownership_reclaim::DELEGATION_SCOPE_OWNER_BINDING_RECOVERY;
+    /// A CAPABILITY conferred by a `self:delegates_to` row from the node's
+    /// owner to the caller's key, read by the `server::secrets` door
+    /// (feature `secrets-server`) through `trust_root::owner_granted_scope`
+    /// (the serve tier's owner-grant predicate). It replaces the earlier form's `cirislens_secrets_reader`
+    /// role tag, a string the key record carried about itself (CC 3.4.7: no
+    /// key declares itself into a duty).
+    ///
+    /// **No tier covers another.** `secrets:admin` is not a parent of
+    /// `secrets:writer` under `admission::scope_covers` (siblings, not a
+    /// `:`-narrowing), and the door asks for each route's own token: an owner
+    /// granting all three names all three.
+    pub const SECRETS_READER: &str = "secrets:reader";
+    /// v62.0.0 (P6) — `secrets:writer`: call the secrets API's mutating
+    /// routes (store, try_claim, encrypt, decrypt, recall, forget, filter
+    /// config write, reencrypt_all). See [`SECRETS_READER`].
+    pub const SECRETS_WRITER: &str = "secrets:writer";
+    /// v62.0.0 (P6) — `secrets:admin`: rotate the secrets master key. See
+    /// [`SECRETS_READER`].
+    pub const SECRETS_ADMIN: &str = "secrets:admin";
 
-    /// v30.7.0 (CIRISPersist#625) — **every value a `scope` entry may hold, and
-    /// nothing else.** For operator pickers: no free-form entry, so the list a
-    /// human chooses from must come from here.
+    /// v62.0.0 (P6) — the secrets axis: capabilities on THIS node's LOCAL
+    /// secrets plane, conferred by its owner. Its own axis: not [`INFRA`]
+    /// (what a key does AS infrastructure for the mesh), not [`AGENCY`] (what
+    /// a key does on a principal's behalf), not [`MODERATION`] (acts about
+    /// another party), not [`RECOVERY`]. Tier order: reader, writer, admin.
     ///
-    /// CURATED, not globbed, and this module is exactly why. It holds THREE
-    /// vocabularies:
-    ///
-    ///  1. the capability scopes below (`infra:*` + `agency:*`),
-    ///  2. the moderation scopes re-exported from `admission` (`SCOPE_*`),
-    ///  3. **two PREFIX constants that are not values at all** — `INFRA_PREFIX`
-    ///     (`"infra:"`) and `AGENCY_PREFIX` (`"agency:"`).
-    ///
-    /// A client enumerating this module mechanically would offer a human
-    /// **"infra:"** as a selectable scope. `LEGACY_AGENCY_KINDS` is likewise a
-    /// set, not a member. Only this repo knows which is which, which is the
-    /// whole reason the set is curated here rather than derived downstream.
-    ///
-    /// Kept honest by [`tests::every_delegation_scope_const_is_classified`]: a
-    /// newly minted scope that is not placed in this list — or explicitly named
-    /// as a non-member — fails the build. Four scopes were minted in v30.2.0 –
-    /// v30.4.0 alone, so "remember to update the list" is not a plan.
-    pub const ALL: &[&str] = &[
-        // infra:* — what a node may do as infrastructure.
-        INFRA_SERVE,
-        INFRA_STORE,
-        INFRA_TRANSPORT,
-        INFRA_ATTEST,
-        INFRA_NETWORK_PRESENCE,
-        INFRA_HOLD_COMMUNITY_MEMBERSHIP,
-        INFRA_HOLD_FAMILY_MEMBERSHIP,
-        INFRA_ATTEST_ASSURANCE,
-        INFRA_DETECT,
-        INFRA_RECORD_HARD_CASE,
-        INFRA_PUBLISH_RATING,
-        INFRA_CLASSIFY_CONTENT,
-        // agency:* — what an agent may do on someone's behalf.
-        AGENCY_ACT_ON_BEHALF,
-        AGENCY_MESSAGE_IO,
-        AGENCY_REASON,
-        AGENCY_DECIDE,
-        // moderation / admin ladder, re-exported from `admission`.
-        SCOPE_CONSENT_REVOCATION,
-        SCOPE_MODERATE,
-        SCOPE_TAKEDOWN,
-        SCOPE_REVIEW,
-        SCOPE_SLASH,
-        // issuance axis (v42.0.0, CIRISPersist#814 part 4).
-        SCOPE_LICENSE,
-        SCOPE_GRANT,
-        // recovery / succession standing, re-exported from `ownership_reclaim`.
-        SCOPE_OWNER_BINDING_RECOVERY,
-        // v60.1.0 (CIRISPersist#1119) — APPENDED, never inserted: a consumer
-        // mirrors this list by position.
-        INFRA_RELAY,
-    ];
+    /// CC 4.4.3.4.3 note: a key whose record holds `node` may carry only
+    /// `infra:*` (`admission::check_node_agency_admission`), so these scopes
+    /// cannot be delegated to a `node` key. A secrets caller is an agent or a
+    /// user key.
+    pub const SECRETS: &[&str] = &[SECRETS_READER, SECRETS_WRITER, SECRETS_ADMIN];
 
     /// v30.7.0 (CIRISPersist#625) — the `infra:*` axis: what a key may do as
     /// INFRASTRUCTURE.
@@ -1121,6 +1134,8 @@ pub mod delegation_scope {
         INFRA_CLASSIFY_CONTENT,
         // v60.1.0 (CIRISPersist#1119) — appended.
         INFRA_RELAY,
+        // v62.0.0 (F0-cp5b) — appended.
+        INFRA_PIPELINE_WRITER,
     ];
 
     /// v30.7.0 (CIRISPersist#625) — the `agency:*` axis: what a key may do ON
@@ -1175,18 +1190,6 @@ pub mod delegation_scope {
     /// [`INFRA_CLASSIFY_CONTENT`] for the three-part axis test.
     pub const MODERATION: &[&str] = crate::federation::admission::DELEGATED_DUTY_SCOPES;
 
-    /// v30.11.0 (CIRISPersist#636) — the recovery / succession axis: standing
-    /// to act on a key's OWN behalf when its holder cannot, rather than
-    /// authority ABOUT another party ([`MODERATION`]) or capability of the
-    /// holder ([`INFRA`] / [`AGENCY`]).
-    ///
-    /// Its own axis rather than a fifth moderation rung on purpose: a picker
-    /// offering `owner_binding_recovery` beside `slash` would present
-    /// succession standing as a moderation action, and they answer different
-    /// questions — "who speaks for this key now" versus "what may be done
-    /// about this party".
-    pub const RECOVERY: &[&str] = &[SCOPE_OWNER_BINDING_RECOVERY];
-
     /// The constants in this module that are deliberately **NOT** members of
     /// [`ALL`], with the reason. Read by
     /// [`tests::every_delegation_scope_const_is_classified`] so that "not a
@@ -1217,6 +1220,10 @@ pub mod delegation_scope {
         ),
         (
             "types::RECOVERY",
+            "an axis subset of ALL, not a single value",
+        ),
+        (
+            "types::SECRETS",
             "an axis subset of ALL, not a single value",
         ),
         // ── newly VISIBLE once the scan went crate-wide (#636) ──
@@ -1485,7 +1492,7 @@ pub struct KeyRecord {
     /// pre-#383 shape and cannot perturb `compute_persist_row_hash` (which
     /// excludes it — see there). The `canonical` role is conferred only on a
     /// record whose scrub set has **≥2 distinct anchor holders with valid
-    /// signatures** (`check_canonical_role_admission`), the 2-of-3 add gate.
+    /// signatures** (`check_canonical_role_admission`), the strict-majority add gate (2·yes > N).
     /// `root_binding` still roots via **any one** scrub. Wire-identical to
     /// `ciris_verify_core::federation_self_record::KeyRecord::additional_scrubs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1685,6 +1692,10 @@ pub struct Attestation {
     /// v3.7.0 (CIRISPersist#146, CEG 0.6 §3.2.3). Per-rule audit
     /// metadata: which admission rule admitted this withdraws.
     ///
+    /// `Some(0)` — v62.0.0 (KR-fix18.stamp, CC 2.4.1.1 rule 0) — a COUNT undid a
+    ///             counted row: the group's / the root's counted withdrawal
+    ///             (`admission::COUNT_UNDOES_COUNTED_RULE`). Appended; 1 to 5
+    ///             keep their meanings.
     /// `Some(1)` — producer self-revocation (`issuer.key_id == T.attesting_key_id`).
     /// `Some(2)` — subject self-revocation (`issuer.key_id ∈ T.subject_key_ids`, CEG 0.6 NEW).
     /// `Some(3)` — `delegates_to` proxy chain with `consent_revocation` scope (CEG 0.6 NEW).
@@ -1745,7 +1756,7 @@ pub struct Attestation {
     /// outcomes: the serve-node KEY RECORD carried `scrub A1 +
     /// additional_scrubs [B1]` and proved 2-of-n, while the `genesis-charter`
     /// ATTESTATION that makes A1 a trust root carried one `scrub_key_id` and
-    /// proved 1-of-n. The 2-of-3 that authorized it was real, checked at
+    /// proved 1-of-n. The strict majority that authorized it was real, checked at
     /// `verify_bundle`, and then unrecoverable — a peer receiving the charter by
     /// replication could only ever answer *"A1 asserted it"*. With this field a
     /// replicated row proves its own m-of-n, which is what the family trust root
@@ -2872,45 +2883,6 @@ pub mod consensus_protocol {
     pub fn founders_hold_authority(s: &str) -> bool {
         matches!(s, FOUNDER_ONLY | OPEN_SELF_ADMIT)
     }
-
-    /// True iff `s` parses into one of the canonical-kinds shapes:
-    /// the three bare forms (`founder_only`, `unanimous`, `majority`), the
-    /// open form [`OPEN_SELF_ADMIT`] (exactly that string),
-    /// one of the three prefixed forms with a non-empty tail
-    /// (`quorum:{m}/{n}` where m, n parse as integers; `weighted:rubric`;
-    /// `custom:id`), or the v24.3.0 objection form
-    /// (`reverse_quorum:{m}/{n}:{window_secs}`). Returns false for empty
-    /// strings, unprefixed names not in the bare set, and `quorum:` strings
-    /// whose tail is not `{int}/{int}`.
-    pub fn is_canonical_form(s: &str) -> bool {
-        if matches!(s, FOUNDER_ONLY | UNANIMOUS | MAJORITY | OPEN_SELF_ADMIT) {
-            return true;
-        }
-        if s.starts_with(REVERSE_QUORUM_PREFIX) {
-            // One parse door: the shape gate and the fold read the SAME
-            // parser, so a string this function admits is a string
-            // `reverse_quorum` can actually evaluate (rule #9 — one
-            // predicate, one implementation).
-            return crate::federation::reverse_quorum::ReverseQuorumPolicy::parse(s).is_some();
-        }
-        if let Some(tail) = s.strip_prefix(QUORUM_PREFIX) {
-            // tail must be `{m}/{n}` with both as non-negative ints,
-            // m <= n, n > 0 (a 0-of-0 quorum is meaningless).
-            if let Some((m_s, n_s)) = tail.split_once('/') {
-                if let (Ok(m), Ok(n)) = (m_s.parse::<u32>(), n_s.parse::<u32>()) {
-                    return n > 0 && m <= n;
-                }
-            }
-            return false;
-        }
-        if let Some(tail) = s.strip_prefix(WEIGHTED_PREFIX) {
-            return !tail.is_empty();
-        }
-        if let Some(tail) = s.strip_prefix(CUSTOM_PREFIX) {
-            return !tail.is_empty();
-        }
-        false
-    }
 }
 
 /// `federation_identity_occurrences` row — the §5.6.8.8 wire-format
@@ -3099,7 +3071,7 @@ pub struct SignedIdentityOccurrence {
     pub signed_envelope: serde_json::Value,
     /// The detached hybrid signature over `JCS(signed_envelope)` (Ed25519 over
     /// the bytes; ML-DSA-65 over `bytes ‖ ed25519_sig`).
-    pub signature: ciris_verify_core::transport_binding::TransportBindingSignature,
+    pub signature: crate::federation::types::RetiredPairSignature,
 }
 
 /// v52.0.0 (CIRISPersist#930) — **one admitted occurrence assertion**, as the
@@ -3268,6 +3240,41 @@ pub struct SignedFamily {
     pub cosignatures: Vec<RosterCosignature>,
 }
 
+/// v62.0.0 (BH-fix3; RULINGS "composite signatures only") — **the earlier
+/// separate-pair signature, as a WIRE-ONLY stand-in**: an Ed25519 signature
+/// and an ML-DSA-65 signature (over `msg ‖ ed25519_sig`), both base64. It is
+/// serde-identical to the Verify type it replaces
+/// (`transport_binding::TransportBindingSignature`), so the earlier-form
+/// JSON objects that still name a signature column (the signed occurrence,
+/// transport destination and touch claim, the occurrence-revocation carrier)
+/// keep their wire shape. Nothing verifies it: every door that receives one
+/// refuses the earlier form by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetiredPairSignature {
+    /// The Ed25519 half, base64 standard.
+    pub ed25519_signature_base64: String,
+    /// The ML-DSA-65 half, base64 standard; absent while hybrid-pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mldsa65_signature_base64: Option<String>,
+}
+
+/// v62.0.0 (BH-fix3) — [`RetiredPairSignature`] naming the member that made
+/// it: the wire-only stand-in for Verify's `threshold::ThresholdSignature`,
+/// serde-identical, in the earlier quorum lists (`GroupSupersedeProof::
+/// quorum_signatures`, a steward purge notice's `cosignatures`, the
+/// `supersede_*_with_quorum` host verbs). Nothing counts it: an edition-2
+/// quorum is its vouched voices.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RetiredMemberPairSignature {
+    /// The member that produced it.
+    pub member_id: String,
+    /// The Ed25519 half, base64 standard.
+    pub ed25519_signature_base64: String,
+    /// The ML-DSA-65 half, base64 standard; absent while hybrid-pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mldsa65_signature_base64: Option<String>,
+}
+
 /// v49.0.0 (CIRISPersist#910.5, `FSD/ROOM_ROSTER_AUTHORITY.md` §10 item 5) —
 /// what a peer needs to apply a group amendment it did not witness: the
 /// version it replaces, the membership-change envelope the prior roster
@@ -3289,7 +3296,7 @@ pub struct GroupSupersedeProof {
     /// the prior roster co-signed.
     pub change_envelope: serde_json::Value,
     /// The prior roster's hybrid signatures over `change_envelope`'s JCS bytes.
-    pub quorum_signatures: Vec<ciris_verify_core::threshold::ThresholdSignature>,
+    pub quorum_signatures: Vec<crate::federation::types::RetiredMemberPairSignature>,
 }
 
 /// One member of a [`Community`] — an IDENTITY key plus when they
@@ -3719,7 +3726,8 @@ impl LocationProof {
 /// This type's own documentation used to record, as deliberate scope, that
 /// `authority_key_id` was *"typically the subject itself … but not enforced to
 /// be"*. It is enforced now. `verify_location_proof_admission` refuses any
-/// authority outside `{subject} ∪ {live delegates of subject}` with
+/// authority other than the subject itself (v62.0.0, CC 4.5.9.1: no delegation
+/// mints one; earlier `{subject} ∪ {live delegates of subject}`) with
 /// [`crate::federation::Error::LocationAuthorityUnauthorized`] — see that gate
 /// for the epistemic justification and for why the four sibling
 /// `authority_key_id` fields on this page deliberately do NOT change.
@@ -3749,31 +3757,6 @@ pub struct SignedLocationProof {
     pub scrub_signature_pqc: Option<String>,
 }
 
-/// One hybrid-pending federation row — minimum fields the sweep
-/// needs to recompute the cold-path bound-signature input. Returned
-/// by [`super::FederationDirectory::list_hybrid_pending_keys`] /
-/// `_attestations` / `_revocations` (CIRISPersist#11, v0.3.2).
-///
-/// `id` is the row's primary key (`key_id` for `federation_keys`,
-/// `attestation_id` / `revocation_id` for the others). `envelope` is
-/// the JSONB column the original Ed25519 signature was computed over
-/// — canonical bytes are recomputed via
-/// `PythonJsonDumpsCanonicalizer::canonicalize_value` to feed the
-/// bound-signature input. `classical_sig_b64` is the base64-encoded
-/// Ed25519 signature that PQC will sign over alongside the canonical
-/// bytes per the bound-signature contract.
-///
-/// v61.4.2 — serde: the rows cross the directory capsule
-/// (`DirectoryOpResult::HybridPendingRows`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HybridPendingRow {
-    /// Primary key of the hybrid-pending row.
-    pub id: String,
-    /// JSONB envelope the row's classical signature was computed over.
-    pub envelope: serde_json::Value,
-    /// Base64-encoded Ed25519 signature stored on the row.
-    pub classical_sig_b64: String,
-}
 /// v44.7.0 (CIRISPersist#864, V148) — one replaced registration claim of a
 /// key: the bytes `rebind_key_record` superseded, kept so a rebind is
 /// visibly a rebind and the replaced claim stays auditable. Folds and
@@ -4588,7 +4571,7 @@ pub struct SignedTouchClaim {
     /// over the bytes; ML-DSA-65 over `bytes ‖ ed25519_sig`) — the same
     /// container type [`crate::federation::self_at_login::SignedTransportDestination`] and the
     /// occurrence/revocation planes use.
-    pub signature: ciris_verify_core::transport_binding::TransportBindingSignature,
+    pub signature: crate::federation::types::RetiredPairSignature,
     /// MANDATORY privacy row — see the struct-level docs. One of
     /// [`cohort_scope::SELF`] / [`cohort_scope::FAMILY`] /
     /// [`cohort_scope::COMMUNITY`] / [`cohort_scope::AFFILIATIONS`] /
@@ -4603,7 +4586,7 @@ impl SignedTouchClaim {
     /// / `target_kind` / `fresh_as_of` (RFC-3339) / `signer_form` /
     /// `attesting_key_id` / `cohort_scope`. A producer (or this crate's
     /// `#[cfg(test)]` fixtures — see
-    /// [`crate::federation::freshness::test_support`]) builds this,
+    /// `freshness::test_support`, deleted in v62.0.0 BH-fix3) builds this,
     /// JCS-canonicalizes it, signs it, and puts the resulting value into
     /// [`Self::signed_envelope`] verbatim. Mirrors [`Family::signing_envelope`]:
     /// the admission gate never rebuilds the envelope from the typed
@@ -4620,6 +4603,40 @@ impl SignedTouchClaim {
             "cohort_scope": self.cohort_scope,
         })
     }
+}
+
+/// v62.0.0 (v62 P5b) — the `freshness_floor.signer_form` token a node-local
+/// touch is stored under. The table keeps the earlier form's NOT NULL signed
+/// columns (V300 reproduces edition 1's DDL byte for byte, I1950), so a
+/// node-local row marks itself here, with an empty `signature` and an
+/// empty-object `signed_envelope`: it carries no signature and claims none.
+/// Never a [`SignerForm`] token, so the earlier form's read
+/// (`lookup_freshness_floor`) skips such a row by it.
+pub const NODE_LOCAL_TOUCH_FORM: &str = "node_local";
+
+/// v62.0.0 (v62 P5b; RULINGS "a touch claim is node-local";
+/// CC_FAMILYMAP_ANSWER: a NODE-LOCAL fold, CC 2.4.1 "node-local derived
+/// state") — **a freshness floor as this node holds it**: the fields the
+/// floor's fold reads, whichever write set them (the node-local
+/// [`crate::federation::FederationDirectory::put_touch_claim_local`] or the
+/// earlier-form signed `put_touch_claim`). Read with
+/// [`crate::federation::FederationDirectory::freshness_floor`].
+///
+/// It carries no signer and no signature: the node is the only author of a
+/// node-local floor, and the floor never crosses the mesh. The privacy note
+/// on [`SignedTouchClaim`] holds unchanged: `cohort_scope` is mandatory, and
+/// a consumer exposing a floor to a peer applies the same cohort/consent
+/// gating as for any other cohort-scoped read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FreshnessFloor {
+    /// What is being kept alive (see [`SignedTouchClaim::target_key_id`]).
+    pub target_key_id: String,
+    /// The kind of thing `target_key_id` names (open vocabulary).
+    pub target_kind: String,
+    /// The lower bound: "alive no earlier than this instant". Monotonic max.
+    pub fresh_as_of: DateTime<Utc>,
+    /// The mandatory privacy row (one of the closed `cohort_scope` values).
+    pub cohort_scope: String,
 }
 
 // ─── Trust hierarchy (v1.3.0, CIRISPersist#46 + #47) ───────────────
@@ -5284,2019 +5301,6 @@ mod monotonic_admission_tests {
             v["a"], v["b"],
             "the allocated step must survive the microsecond floor, or two rows share a position"
         );
-    }
-}
-
-/// v37.0.0 (CIRISPersist#734) — **the `persist_row_hash` canonicalizer is
-/// pinned to V1Python, and the pin has a witness that can actually fail.**
-///
-/// [`compute_persist_row_hash`] uses
-/// [`PythonJsonDumpsCanonicalizer`](crate::verify::canonical::PythonJsonDumpsCanonicalizer)
-/// over a stored-row corpus. Routing it through
-/// [`ceg_produce_canonicalize`](crate::verify::canonical::ceg_produce_canonicalize)
-/// — the obvious tidy-up, and exactly the kind of consistency sweep this cut has
-/// been running — recomputes a different hash for every stored row carrying
-/// non-ASCII text or a non-ES float token, which makes the write paths that
-/// compare stored-vs-recomputed start refusing rows that were fine yesterday.
-///
-/// Mirrors `verify::canonical::v1_pinned_preserves_the_stored_audit_corpus_rule`
-/// and `ffi::pyo3::canonicalizer_parity_735`, including their anti-vacuity
-/// discipline: on an all-ASCII corpus the parity assertion below passes against
-/// the FLIPPED code, so the corpus is itself pinned as divergent.
-#[cfg(test)]
-mod persist_row_hash_v1_pin_tests {
-    use super::*;
-    use crate::verify::canonical::{ceg_produce_canonicalize, Canonicalizer};
-    use crate::verify::PythonJsonDumpsCanonicalizer;
-    use sha2::{Digest, Sha256};
-
-    /// Rows on which the two canonicalization rules DISAGREE, in the two ways
-    /// they can: raw UTF-8 vs `\uXXXX` escapes, and wire float tokens vs
-    /// ECMAScript number serialization.
-    ///
-    /// These are not synthetic. `family_name`, `reason` and `policy_blob` all
-    /// reach `persist_row_hash` and nothing on any write path enforces ASCII,
-    /// so a multilingual mesh stores these rows as a matter of course.
-    fn divergent_corpus() -> Vec<serde_json::Value> {
-        vec![
-            serde_json::json!({
-                "family_key_id": "fam-1",
-                "family_name": "家族",
-                "consensus_protocol": "quorum:2/3",
-            }),
-            serde_json::json!({
-                "community_key_id": "comm-1",
-                "policy_blob": {"note": "h\u{00e9}llo ⚠️", "tier": "commons"},
-            }),
-            serde_json::json!({
-                "family_key_id": "fam-2",
-                "reason": "révocation — clé compromise",
-            }),
-            // Non-ES float tokens: `1e-05` and the long decimal are preserved
-            // verbatim by serde_json's arbitrary_precision parse and
-            // re-serialized per ECMAScript rules by JCS. Unicode is not the
-            // only axis on which the two rules diverge.
-            serde_json::from_str::<serde_json::Value>(
-                r#"{"cost_usd":0.0031992000000000006,"score":1e-05,"key_id":"k1"}"#,
-            )
-            .expect("wire float fixture parses"),
-        ]
-    }
-
-    /// **The anti-vacuity pin.** The parity test below asserts that
-    /// [`compute_persist_row_hash`] equals the V1 rule; on an all-ASCII corpus
-    /// that holds under the FLIPPED code too, and the witness proves nothing —
-    /// *a check that cannot fail is a report*. This test asserts the corpus
-    /// really does exercise the divergence, so a later "simplification" of these
-    /// fixtures to ASCII reds HERE rather than silently disarming the pin.
-    #[test]
-    fn the_row_hash_corpus_actually_diverges() {
-        for row in divergent_corpus() {
-            let v1 = PythonJsonDumpsCanonicalizer
-                .canonicalize_value(&row)
-                .expect("v1 canonicalize");
-            let jcs = ceg_produce_canonicalize(&row).expect("jcs canonicalize");
-            assert_ne!(
-                v1, jcs,
-                "fixture must exercise the V1/JCS divergence — an all-agreeing \
-                 corpus makes the pin below vacuous: {row}"
-            );
-        }
-    }
-
-    /// **The pin.** `compute_persist_row_hash` IS the V1Python rule byte-for-
-    /// byte, and is NOT the produce-gate rule. Routing it through
-    /// `ceg_produce_canonicalize` reds this test — by design.
-    ///
-    /// The expected value is built by spelling the rule out literally rather
-    /// than by calling the function under test. In a witness that is correct:
-    /// re-deriving the bound from the code it checks is how a witness ends up
-    /// asserting only that a function equals itself.
-    #[test]
-    fn persist_row_hash_is_pinned_to_the_v1_canonicalizer() {
-        for row in divergent_corpus() {
-            let got = compute_persist_row_hash(&row).expect("hash");
-
-            // The projection, spelled out: drop the two excluded columns, then
-            // truncate instants. These fixtures carry neither excluded column
-            // nor any instant, so the projected value IS the row — asserted,
-            // not assumed, so a fixture that grew one does not slip past.
-            assert!(
-                row.get("persist_row_hash").is_none() && row.get("consent_role").is_none(),
-                "fixture must carry neither excluded column, or the literal \
-                 expectation below stops matching the rule: {row}"
-            );
-
-            let v1_bytes = PythonJsonDumpsCanonicalizer
-                .canonicalize_value(&row)
-                .expect("v1 canonicalize");
-            assert_eq!(
-                got,
-                hex::encode(Sha256::digest(&v1_bytes)),
-                "compute_persist_row_hash MUST be SHA-256 over V1Python bytes. \
-                 Every stored `persist_row_hash` column was computed with this \
-                 rule; changing it makes those rows recompute to a different \
-                 hash, so the write paths that compare stored-vs-recomputed \
-                 start refusing rows that were fine yesterday. Row: {row}"
-            );
-
-            let jcs_bytes = ceg_produce_canonicalize(&row).expect("jcs canonicalize");
-            assert_ne!(
-                got,
-                hex::encode(Sha256::digest(&jcs_bytes)),
-                "routing compute_persist_row_hash through the produce gate would \
-                 take every stored persist_row_hash dark on this row: {row}"
-            );
-        }
-    }
-
-    /// The pin is about the RULE, not about one corpus: a real typed row with
-    /// non-ASCII in a field that genuinely reaches this hash must land on the
-    /// V1 value too.
-    ///
-    /// `Family::family_name` is the field — free text, non-unique, and nothing
-    /// on the write path constrains its character set.
-    #[test]
-    fn a_real_typed_row_with_non_ascii_hashes_under_v1() {
-        let fam = Family {
-            prev_head_digest: String::new(),
-            charter_digest: String::new(),
-            family_key_id: "fam-nonascii".to_owned(),
-            family_name: "家族 ⚠️ Ünïcode".to_owned(),
-            members: Vec::new(),
-            founded_at: "2026-01-01T00:00:00Z".parse().expect("rfc3339"),
-            consensus_protocol: "quorum:2/3".to_owned(),
-            consensus_protocol_entrenched: false,
-            // Deliberately non-empty: the projection must DROP it, so a rule
-            // that started hashing it would change the answer.
-            dissolved_at: None,
-            persist_row_hash: "ff".repeat(32),
-        };
-        let got = compute_persist_row_hash(&fam).expect("hash");
-
-        let mut projected = serde_json::to_value(&fam).expect("serializes");
-        projected
-            .as_object_mut()
-            .expect("object")
-            .remove("persist_row_hash");
-        let v1_bytes = PythonJsonDumpsCanonicalizer
-            .canonicalize_value(&projected)
-            .expect("v1 canonicalize");
-        assert_eq!(
-            got,
-            hex::encode(Sha256::digest(&v1_bytes)),
-            "a real Family row with non-ASCII `family_name` must hash under V1"
-        );
-        assert_ne!(
-            got,
-            hex::encode(Sha256::digest(
-                ceg_produce_canonicalize(&projected).expect("jcs canonicalize")
-            )),
-            "and must NOT match the produce-gate rule — if these two agree the \
-             fixture has lost its non-ASCII content and the pin is vacuous"
-        );
-    }
-}
-
-/// v37.0.0 (CIRISPersist#734) — **the five synthesized signing preimages are
-/// PINNED, so widening one is a reviewed act rather than a silent mesh-wide
-/// signature invalidation.**
-///
-/// # The gap this closes
-///
-/// [`Family`], [`Community`], [`FamilyMembershipRevocation`],
-/// [`CommunityMembershipRevocation`] and [`LocationProof`] each expose a
-/// `signing_envelope()` that is *the whole struct, serialized, minus
-/// `persist_row_hash`*. Those bytes are JCS-canonicalized, hybrid-Strict
-/// signed, STORED, and **re-verified by a peer on replication** — see
-/// `store::sqlite::tests::superseded_family_crosses_to_a_peer_sqlite_651`.
-///
-/// None of the five carries `deny_unknown_fields` or any other shape gate, and
-/// the projection is subtractive: a field added to one of these structs enters
-/// the signing preimage AUTOMATICALLY. So a single future cut adding one
-/// serializing field silently invalidates every stored signature on that plane,
-/// mesh-wide, with no test failing anywhere. That is a forced re-genesis
-/// arriving as a surprise after real agents depend on the mesh — the operator's
-/// constraint on this genesis is *"just make sure this is the last time."*
-///
-/// The class has already fired once: `genesis/mod.rs` records a seed signed
-/// before CIRISPersist#643's `RowMirror` change being refused at every
-/// `put_attestation` afterwards.
-///
-/// # What is pinned, and how
-///
-/// For each type a FULLY-POPULATED instance is built — every `Option` is
-/// `Some`, every `Vec` non-empty, every `bool` flipped off its default — and
-/// its key set is asserted equal to a hand-written literal list, **in both
-/// directions**. Full population is load-bearing: these types use `Option` +
-/// `skip_serializing_if`, so a field left `None` VANISHES from the JSON and a
-/// gate built on a sparse instance would pass while blind to it. That is
-/// exactly how CIRISPersist#683 escaped the `KeyRecord` guard in
-/// `genesis::bundle` — `additional_scrubs` was absent from the sampled record.
-///
-/// Both directions matters, and is where this improves on the gate it mirrors
-/// (`genesis::bundle::authorization_digest_tests`, which tests `difference`
-/// only): an ADDED field and a REMOVED field each move the preimage, and only
-/// set-equality catches both.
-///
-/// The nested roster element types [`FamilyMember`] / [`CommunityMember`] are
-/// pinned too. They serialize INSIDE the parent's `members` array, so widening
-/// one moves the parent's bytes without touching the parent's own field list —
-/// a hole a parent-only gate would not see.
-///
-/// # Two shapes, because one is blind to CIRISPersist#727
-///
-/// #727 asks for a gate because `skip_serializing_if` collapses
-/// absent-from-the-wire and present-but-default. The obvious remedy — REMOVING
-/// `skip_serializing_if` so defaults serialize explicitly — moves the JCS bytes
-/// on all five of these planes and invalidates every stored signature.
-///
-/// **A fully-populated fixture cannot see that change at all.** Every field is
-/// `Some`, so it serializes either way and the key set is identical before and
-/// after. So each type is pinned in BOTH shapes: fully-populated (which catches
-/// a field being added, renamed or dropped) and MINIMAL — every `Option` `None`,
-/// every `Vec` empty — which is the only shape where a `skip_serializing_if`
-/// change is observable. The minimal shape is also what most real rows look
-/// like on the wire, so it is the one most stored signatures were computed over.
-///
-/// Note what the two shapes say together: [`Family`] carries no
-/// `skip_serializing_if` field at all, so its two pinned lists are identical and
-/// that identity is itself the claim. The other four differ, and the difference
-/// IS the set of fields whose presence is optional on the wire.
-///
-/// # What this gate does NOT literally exercise, and why that is still covered
-///
-/// v37.0.0. **No mutation here is literally "add a struct field and watch it
-/// red."** A pure field addition is not expressible as a zero-churn mutation:
-/// Rust requires every struct literal to name the new field, and [`Family`]
-/// alone has ~25 construction sites spread across modules. So the mutation
-/// suite reaches the ADD direction three other ways — renaming a field on the
-/// struct (a key appears AND one disappears), renaming a field on a nested
-/// type, and making `signing_envelope` invent a key at the projection.
-///
-/// That is sufficient **by construction**, not by hope: the assertion is
-/// set-equality over the SERIALIZED KEY SET, which cannot see where a novel key
-/// came from. A struct field, a nested type's field, and a projection-level
-/// insertion all arrive as one extra entry in the same set. Any of the three
-/// redding proves the fourth would.
-///
-/// This limit is written down because the alternative is how the defects this
-/// release exists to close were born. `ifac_size` was documented as required
-/// and enforced nowhere. CIRISPersist#727 was a serde default meeting an
-/// `unwrap_or("")` reader. The CEG 0.1 ladder flag named its own flip condition
-/// only in prose, and sat open five CEG versions past it. **And the first draft
-/// of THIS gate carried a doc claim that it would catch #727's remedy — which
-/// it would not have, caught only because someone tried to write the mutation
-/// for it.** A gate whose limits are recorded is worth more than one that reads
-/// as total; the next person to touch these five planes needs to know which
-/// shapes are pinned and which are inferred.
-#[cfg(test)]
-mod signing_preimage_pin_tests {
-    use super::*;
-    use std::collections::BTreeSet;
-
-    /// Set-equality against a hand-written literal, with a message that names
-    /// the REMEDY rather than only the diff.
-    ///
-    /// `expected` is never derived from the type under test — not from
-    /// `to_value`, not from another list here. A list computed from the code it
-    /// checks asserts nothing about that code.
-    fn assert_preimage_fields(what: &str, value: &serde_json::Value, expected: &[&str]) {
-        let got: BTreeSet<&str> = value
-            .as_object()
-            .unwrap_or_else(|| panic!("{what}: the signing preimage must be a JSON object"))
-            .keys()
-            .map(String::as_str)
-            .collect();
-        let want: BTreeSet<&str> = expected.iter().copied().collect();
-        assert_eq!(
-            want.len(),
-            expected.len(),
-            "{what}: the pinned list has a duplicate entry"
-        );
-        let added: Vec<&&str> = got.difference(&want).collect();
-        let removed: Vec<&&str> = want.difference(&got).collect();
-        assert!(
-            added.is_empty() && removed.is_empty(),
-            "{what}: the SIGNING PREIMAGE changed shape — added {added:?}, removed \
-             {removed:?}.\n\
-             \n\
-             These bytes are JCS-canonicalized, hybrid-Strict signed, stored, and \
-             re-verified by peers on replication. Changing this set invalidates EVERY \
-             stored signature on this plane, mesh-wide, and forces a re-genesis.\n\
-             \n\
-             THE SAFE WAY to add a field here is `Option<T>` + \
-             `#[serde(default, skip_serializing_if = \"Option::is_none\")]` (or \
-             `Vec` + `skip_serializing_if = \"Vec::is_empty\"`). An absent field \
-             serializes to nothing, so bytes signed before the change still verify \
-             byte-for-byte after it.\n\
-             \n\
-             Anything else — a bare field, a `#[serde(default)]` without \
-             `skip_serializing_if`, a rename, a REMOVAL, or dropping an existing \
-             `skip_serializing_if` (see CIRISPersist#727) — moves the preimage and \
-             requires re-signing every stored row on this plane before it can \
-             federate again. If that is genuinely intended, update this pinned list \
-             in the same commit and say why in the CHANGELOG."
-        );
-    }
-
-    fn t(s: &str) -> DateTime<Utc> {
-        s.parse().expect("rfc3339 literal")
-    }
-
-    /// A fully-populated [`FamilyMember`]: `role` is `Some`, not `None`.
-    fn full_family_member() -> FamilyMember {
-        FamilyMember {
-            key_id: "member-key".to_owned(),
-            joined_at: t("2026-01-02T03:04:05Z"),
-            role: Some("founder".to_owned()),
-        }
-    }
-
-    fn full_community_member() -> CommunityMember {
-        CommunityMember {
-            key_id: "member-key".to_owned(),
-            joined_at: t("2026-01-02T03:04:05Z"),
-            role: Some("founder".to_owned()),
-        }
-    }
-
-    /// Every field of [`Family`] set to a non-default, non-empty value —
-    /// including `consensus_protocol_entrenched`, which carries
-    /// `#[serde(default)]` with NO `skip_serializing_if` and therefore always
-    /// serializes (it is flipped to `true` anyway so a future
-    /// `skip_serializing_if` on it would red this gate).
-    fn full_family() -> Family {
-        Family {
-            prev_head_digest: String::new(),
-            charter_digest: String::new(),
-            family_key_id: "fam-key".to_owned(),
-            family_name: "Acme Household".to_owned(),
-            members: vec![full_family_member()],
-            founded_at: t("2026-01-01T00:00:00Z"),
-            consensus_protocol: "quorum:2/3".to_owned(),
-            consensus_protocol_entrenched: true,
-            dissolved_at: None,
-            persist_row_hash: "aa".repeat(32),
-        }
-    }
-
-    fn full_community() -> Community {
-        Community {
-            prev_head_digest: String::new(),
-            charter_digest: String::new(),
-            community_key_id: "comm-key".to_owned(),
-            community_name: "Acme Co-op".to_owned(),
-            members: vec![full_community_member()],
-            founded_at: t("2026-01-01T00:00:00Z"),
-            consensus_protocol: "majority".to_owned(),
-            policy_blob: Some(serde_json::json!({ "cohort_scope": "community" })),
-            persist_row_hash: "bb".repeat(32),
-        }
-    }
-
-    fn full_family_membership_revocation() -> FamilyMembershipRevocation {
-        FamilyMembershipRevocation {
-            family_key_id: "fam-key".to_owned(),
-            removed_identity_key_id: "removed-key".to_owned(),
-            removed_at: t("2026-02-01T00:00:00Z"),
-            effective_at: t("2026-02-02T00:00:00Z"),
-            reason: Some("ceremony annotation".to_owned()),
-            witness_set: vec!["witness-a".to_owned(), "witness-b".to_owned()],
-            persist_row_hash: "cc".repeat(32),
-        }
-    }
-
-    fn full_community_membership_revocation() -> CommunityMembershipRevocation {
-        CommunityMembershipRevocation {
-            community_key_id: "comm-key".to_owned(),
-            removed_identity_key_id: "removed-key".to_owned(),
-            removed_at: t("2026-02-01T00:00:00Z"),
-            effective_at: t("2026-02-02T00:00:00Z"),
-            reason: Some("ceremony annotation".to_owned()),
-            witness_set: vec!["witness-a".to_owned(), "witness-b".to_owned()],
-            persist_row_hash: "dd".repeat(32),
-        }
-    }
-
-    fn full_location_proof() -> LocationProof {
-        LocationProof {
-            subject_key_id: "subject-key".to_owned(),
-            // A real canonical res-7 cell; the shape gate is elsewhere, but a
-            // plausible value keeps this fixture usable as documentation.
-            cell_id: "872830828ffffff".to_owned(),
-            cell_resolution: 7,
-            asserted_at: t("2026-03-01T00:00:00Z"),
-            valid_until: Some(t("2026-04-01T00:00:00Z")),
-            attestation_evidence: Some(vec![0xDE, 0xAD, 0xBE, 0xEF]),
-            withdrawn_at: Some(t("2026-03-15T00:00:00Z")),
-            persist_row_hash: "ee".repeat(32),
-        }
-    }
-
-    // ── The pinned lists. HAND-WRITTEN. Never derived. ──────────────────
-    //
-    // Each is the field set of a FULLY-POPULATED instance as of v37.0.0,
-    // transcribed from the struct definition by hand. `signing_envelope()`
-    // subtracts exactly `persist_row_hash` from these and nothing else, which
-    // the tests below assert separately — so a projection that started
-    // stripping a second field reds here too, not only a struct that grew.
-
-    const FAMILY_FIELDS: &[&str] = &[
-        "family_key_id",
-        "family_name",
-        "members",
-        "founded_at",
-        "consensus_protocol",
-        "consensus_protocol_entrenched",
-        "persist_row_hash",
-    ];
-    const FAMILY_MEMBER_FIELDS: &[&str] = &["key_id", "joined_at", "role"];
-    const COMMUNITY_FIELDS: &[&str] = &[
-        "community_key_id",
-        "community_name",
-        "members",
-        "founded_at",
-        "consensus_protocol",
-        "policy_blob",
-        "persist_row_hash",
-    ];
-    const COMMUNITY_MEMBER_FIELDS: &[&str] = &["key_id", "joined_at", "role"];
-    const FAMILY_MEMBERSHIP_REVOCATION_FIELDS: &[&str] = &[
-        "family_key_id",
-        "removed_identity_key_id",
-        "removed_at",
-        "effective_at",
-        "reason",
-        "witness_set",
-        "persist_row_hash",
-    ];
-    const COMMUNITY_MEMBERSHIP_REVOCATION_FIELDS: &[&str] = &[
-        "community_key_id",
-        "removed_identity_key_id",
-        "removed_at",
-        "effective_at",
-        "reason",
-        "witness_set",
-        "persist_row_hash",
-    ];
-    const LOCATION_PROOF_FIELDS: &[&str] = &[
-        "subject_key_id",
-        "cell_id",
-        "cell_resolution",
-        "asserted_at",
-        "valid_until",
-        "attestation_evidence",
-        "withdrawn_at",
-        "persist_row_hash",
-    ];
-
-    // ── MINIMAL fixtures + their pinned lists ───────────────────────────
-    //
-    // Every `Option` `None`, every `Vec` empty. This is the shape a
-    // `skip_serializing_if` change is visible in, and the shape most stored
-    // rows actually take on the wire. A gate built only on the full shape is
-    // blind to CIRISPersist#727's remedy — see the module doc.
-
-    fn minimal_family() -> Family {
-        Family {
-            prev_head_digest: String::new(),
-            charter_digest: String::new(),
-            family_key_id: "fam-key".to_owned(),
-            family_name: "Acme Household".to_owned(),
-            members: Vec::new(),
-            founded_at: t("2026-01-01T00:00:00Z"),
-            consensus_protocol: "quorum:2/3".to_owned(),
-            consensus_protocol_entrenched: false,
-            dissolved_at: None,
-            persist_row_hash: "aa".repeat(32),
-        }
-    }
-
-    fn minimal_community() -> Community {
-        Community {
-            prev_head_digest: String::new(),
-            charter_digest: String::new(),
-            community_key_id: "comm-key".to_owned(),
-            community_name: "Acme Co-op".to_owned(),
-            members: Vec::new(),
-            founded_at: t("2026-01-01T00:00:00Z"),
-            consensus_protocol: "majority".to_owned(),
-            policy_blob: None,
-            persist_row_hash: "bb".repeat(32),
-        }
-    }
-
-    fn minimal_family_membership_revocation() -> FamilyMembershipRevocation {
-        FamilyMembershipRevocation {
-            family_key_id: "fam-key".to_owned(),
-            removed_identity_key_id: "removed-key".to_owned(),
-            removed_at: t("2026-02-01T00:00:00Z"),
-            effective_at: t("2026-02-02T00:00:00Z"),
-            reason: None,
-            witness_set: Vec::new(),
-            persist_row_hash: "cc".repeat(32),
-        }
-    }
-
-    fn minimal_community_membership_revocation() -> CommunityMembershipRevocation {
-        CommunityMembershipRevocation {
-            community_key_id: "comm-key".to_owned(),
-            removed_identity_key_id: "removed-key".to_owned(),
-            removed_at: t("2026-02-01T00:00:00Z"),
-            effective_at: t("2026-02-02T00:00:00Z"),
-            reason: None,
-            witness_set: Vec::new(),
-            persist_row_hash: "dd".repeat(32),
-        }
-    }
-
-    fn minimal_location_proof() -> LocationProof {
-        LocationProof {
-            subject_key_id: "subject-key".to_owned(),
-            cell_id: "872830828ffffff".to_owned(),
-            cell_resolution: 7,
-            asserted_at: t("2026-03-01T00:00:00Z"),
-            valid_until: None,
-            attestation_evidence: None,
-            withdrawn_at: None,
-            persist_row_hash: "ee".repeat(32),
-        }
-    }
-
-    fn minimal_family_member() -> FamilyMember {
-        FamilyMember {
-            key_id: "member-key".to_owned(),
-            joined_at: t("2026-01-02T03:04:05Z"),
-            role: None,
-        }
-    }
-
-    fn minimal_community_member() -> CommunityMember {
-        CommunityMember {
-            key_id: "member-key".to_owned(),
-            joined_at: t("2026-01-02T03:04:05Z"),
-            role: None,
-        }
-    }
-
-    /// `Family` carries NO `skip_serializing_if` field, so its minimal shape is
-    /// its full shape. Spelled out rather than aliased to [`FAMILY_FIELDS`]:
-    /// the identity is the claim, and deriving one list from the other would
-    /// make it unfalsifiable.
-    const FAMILY_FIELDS_MINIMAL: &[&str] = &[
-        "family_key_id",
-        "family_name",
-        "members",
-        "founded_at",
-        "consensus_protocol",
-        "consensus_protocol_entrenched",
-        "persist_row_hash",
-    ];
-    /// `role` is absent — `skip_serializing_if = "Option::is_none"`.
-    const FAMILY_MEMBER_FIELDS_MINIMAL: &[&str] = &["key_id", "joined_at"];
-    /// `policy_blob` is absent.
-    const COMMUNITY_FIELDS_MINIMAL: &[&str] = &[
-        "community_key_id",
-        "community_name",
-        "members",
-        "founded_at",
-        "consensus_protocol",
-        "persist_row_hash",
-    ];
-    const COMMUNITY_MEMBER_FIELDS_MINIMAL: &[&str] = &["key_id", "joined_at"];
-    /// `reason` and `witness_set` are absent.
-    const FAMILY_MEMBERSHIP_REVOCATION_FIELDS_MINIMAL: &[&str] = &[
-        "family_key_id",
-        "removed_identity_key_id",
-        "removed_at",
-        "effective_at",
-        "persist_row_hash",
-    ];
-    const COMMUNITY_MEMBERSHIP_REVOCATION_FIELDS_MINIMAL: &[&str] = &[
-        "community_key_id",
-        "removed_identity_key_id",
-        "removed_at",
-        "effective_at",
-        "persist_row_hash",
-    ];
-    /// `valid_until`, `attestation_evidence` and `withdrawn_at` are absent.
-    const LOCATION_PROOF_FIELDS_MINIMAL: &[&str] = &[
-        "subject_key_id",
-        "cell_id",
-        "cell_resolution",
-        "asserted_at",
-        "persist_row_hash",
-    ];
-
-    /// **The MINIMAL wire shape is pinned on all five planes plus both nested
-    /// member types** — the shape a `skip_serializing_if` change is visible in.
-    ///
-    /// Dropping `skip_serializing_if` from any optional field here (the obvious
-    /// CIRISPersist#727 remedy) makes that field serialize as `null` on rows
-    /// that do not carry it, which moves the JCS bytes for every such stored
-    /// row. The fully-populated pins cannot see it — every field is `Some`
-    /// there, so the key set does not move. This test is the only thing in the
-    /// module that can.
-    #[test]
-    fn minimal_wire_shape_is_pinned() {
-        let cases: Vec<(&str, serde_json::Value, &[&str])> = vec![
-            (
-                "Family (minimal)",
-                minimal_family().signing_envelope(),
-                FAMILY_FIELDS_MINIMAL,
-            ),
-            (
-                "Community (minimal)",
-                minimal_community().signing_envelope(),
-                COMMUNITY_FIELDS_MINIMAL,
-            ),
-            (
-                "FamilyMembershipRevocation (minimal)",
-                minimal_family_membership_revocation().signing_envelope(),
-                FAMILY_MEMBERSHIP_REVOCATION_FIELDS_MINIMAL,
-            ),
-            (
-                "CommunityMembershipRevocation (minimal)",
-                minimal_community_membership_revocation().signing_envelope(),
-                COMMUNITY_MEMBERSHIP_REVOCATION_FIELDS_MINIMAL,
-            ),
-            (
-                "LocationProof (minimal)",
-                minimal_location_proof().signing_envelope(),
-                LOCATION_PROOF_FIELDS_MINIMAL,
-            ),
-            (
-                "FamilyMember (minimal)",
-                serde_json::to_value(minimal_family_member()).expect("serializes"),
-                FAMILY_MEMBER_FIELDS_MINIMAL,
-            ),
-            (
-                "CommunityMember (minimal)",
-                serde_json::to_value(minimal_community_member()).expect("serializes"),
-                COMMUNITY_MEMBER_FIELDS_MINIMAL,
-            ),
-        ];
-        for (what, value, fields) in cases {
-            // The five parent planes are checked through `signing_envelope`, so
-            // `persist_row_hash` is already gone; the nested members have no
-            // envelope of their own and are serialized directly.
-            let expected: Vec<&str> = if fields.contains(&STRIPPED) {
-                without_row_hash(fields)
-            } else {
-                fields.to_vec()
-            };
-            assert_preimage_fields(what, &value, &expected);
-        }
-    }
-
-    /// The minimal shape must be a STRICT SUBSET of the full shape, and the
-    /// difference must be exactly the optional fields.
-    ///
-    /// Without this, the two pinned lists could drift into describing two
-    /// unrelated types and both tests would still pass. It also names, in one
-    /// place, every field whose presence on the wire is optional — the set
-    /// CIRISPersist#727 is about.
-    #[test]
-    fn the_optional_wire_fields_are_exactly_these() {
-        /// One plane's two pinned lists plus the optional-field set that must
-        /// be exactly their difference. A named struct rather than a 4-tuple:
-        /// three of the four members are `&[&str]` and positional confusion
-        /// between them would silently weaken the assertion.
-        struct Plane {
-            what: &'static str,
-            full: &'static [&'static str],
-            minimal: &'static [&'static str],
-            optional: &'static [&'static str],
-        }
-        let plane = |what, full, minimal, optional| Plane {
-            what,
-            full,
-            minimal,
-            optional,
-        };
-        let cases: Vec<Plane> = vec![
-            plane("Family", FAMILY_FIELDS, FAMILY_FIELDS_MINIMAL, &[]),
-            plane(
-                "Community",
-                COMMUNITY_FIELDS,
-                COMMUNITY_FIELDS_MINIMAL,
-                &["policy_blob"],
-            ),
-            plane(
-                "FamilyMembershipRevocation",
-                FAMILY_MEMBERSHIP_REVOCATION_FIELDS,
-                FAMILY_MEMBERSHIP_REVOCATION_FIELDS_MINIMAL,
-                &["reason", "witness_set"],
-            ),
-            plane(
-                "CommunityMembershipRevocation",
-                COMMUNITY_MEMBERSHIP_REVOCATION_FIELDS,
-                COMMUNITY_MEMBERSHIP_REVOCATION_FIELDS_MINIMAL,
-                &["reason", "witness_set"],
-            ),
-            plane(
-                "LocationProof",
-                LOCATION_PROOF_FIELDS,
-                LOCATION_PROOF_FIELDS_MINIMAL,
-                &["valid_until", "attestation_evidence", "withdrawn_at"],
-            ),
-            plane(
-                "FamilyMember",
-                FAMILY_MEMBER_FIELDS,
-                FAMILY_MEMBER_FIELDS_MINIMAL,
-                &["role"],
-            ),
-            plane(
-                "CommunityMember",
-                COMMUNITY_MEMBER_FIELDS,
-                COMMUNITY_MEMBER_FIELDS_MINIMAL,
-                &["role"],
-            ),
-        ];
-        for c in cases {
-            let f: BTreeSet<&str> = c.full.iter().copied().collect();
-            let m: BTreeSet<&str> = c.minimal.iter().copied().collect();
-            let what = c.what;
-            assert!(
-                m.is_subset(&f),
-                "{what}: the minimal pin is not a subset of the full pin — the two \
-                 lists have drifted apart and are describing different types"
-            );
-            let diff: BTreeSet<&str> = f.difference(&m).copied().collect();
-            let want: BTreeSet<&str> = c.optional.iter().copied().collect();
-            assert_eq!(
-                diff, want,
-                "{what}: the OPTIONAL wire fields changed. A field becoming optional \
-                 (or stopping being optional) moves the JCS bytes for every stored \
-                 row that does not carry it — see CIRISPersist#727."
-            );
-        }
-    }
-
-    /// The stripped field, spelled once. Every `signing_envelope()` removes
-    /// exactly this and nothing else.
-    const STRIPPED: &str = "persist_row_hash";
-
-    /// `expected` minus [`STRIPPED`] — what `signing_envelope()` must yield.
-    /// This is a projection of the PINNED list, never of the type, so it stays
-    /// a hand-written claim.
-    fn without_row_hash<'a>(expected: &[&'a str]) -> Vec<&'a str> {
-        let out: Vec<&str> = expected
-            .iter()
-            .copied()
-            .filter(|f| *f != STRIPPED)
-            .collect();
-        assert_eq!(
-            out.len() + 1,
-            expected.len(),
-            "the pinned list must contain {STRIPPED} exactly once"
-        );
-        out
-    }
-
-    /// Assert both halves for one type: the struct's own serialized shape, and
-    /// the signing preimage the peers actually verify.
-    fn pin(what: &str, full: serde_json::Value, envelope: serde_json::Value, fields: &[&str]) {
-        assert_preimage_fields(&format!("{what} (serialized record)"), &full, fields);
-        assert_preimage_fields(
-            &format!("{what} (signing_envelope — THE bytes peers verify)"),
-            &envelope,
-            &without_row_hash(fields),
-        );
-    }
-
-    #[test]
-    fn family_signing_preimage_is_pinned() {
-        let f = full_family();
-        pin(
-            "Family",
-            serde_json::to_value(&f).expect("serializes"),
-            f.signing_envelope(),
-            FAMILY_FIELDS,
-        );
-    }
-
-    /// [`FamilyMember`] serializes INSIDE `Family::members`, so widening it
-    /// moves `Family`'s signed bytes while leaving `Family`'s own field list
-    /// untouched. Pinned separately, and read out of the parent's array rather
-    /// than serialized standalone — so this measures what actually lands in the
-    /// preimage.
-    #[test]
-    fn family_member_signing_preimage_is_pinned() {
-        let f = full_family();
-        let members = f.signing_envelope()["members"].clone();
-        let first = members
-            .as_array()
-            .and_then(|a| a.first().cloned())
-            .expect("the fixture family carries a member");
-        assert_preimage_fields(
-            "FamilyMember (inside Family::members)",
-            &first,
-            FAMILY_MEMBER_FIELDS,
-        );
-    }
-
-    #[test]
-    fn community_signing_preimage_is_pinned() {
-        let c = full_community();
-        pin(
-            "Community",
-            serde_json::to_value(&c).expect("serializes"),
-            c.signing_envelope(),
-            COMMUNITY_FIELDS,
-        );
-    }
-
-    #[test]
-    fn community_member_signing_preimage_is_pinned() {
-        let c = full_community();
-        let members = c.signing_envelope()["members"].clone();
-        let first = members
-            .as_array()
-            .and_then(|a| a.first().cloned())
-            .expect("the fixture community carries a member");
-        assert_preimage_fields(
-            "CommunityMember (inside Community::members)",
-            &first,
-            COMMUNITY_MEMBER_FIELDS,
-        );
-    }
-
-    #[test]
-    fn family_membership_revocation_signing_preimage_is_pinned() {
-        let r = full_family_membership_revocation();
-        pin(
-            "FamilyMembershipRevocation",
-            serde_json::to_value(&r).expect("serializes"),
-            r.signing_envelope(),
-            FAMILY_MEMBERSHIP_REVOCATION_FIELDS,
-        );
-    }
-
-    #[test]
-    fn community_membership_revocation_signing_preimage_is_pinned() {
-        let r = full_community_membership_revocation();
-        pin(
-            "CommunityMembershipRevocation",
-            serde_json::to_value(&r).expect("serializes"),
-            r.signing_envelope(),
-            COMMUNITY_MEMBERSHIP_REVOCATION_FIELDS,
-        );
-    }
-
-    #[test]
-    fn location_proof_signing_preimage_is_pinned() {
-        let p = full_location_proof();
-        pin(
-            "LocationProof",
-            serde_json::to_value(&p).expect("serializes"),
-            p.signing_envelope(),
-            LOCATION_PROOF_FIELDS,
-        );
-    }
-
-    /// **The fixtures are genuinely FULLY POPULATED** — the property every pin
-    /// above depends on, asserted rather than assumed.
-    ///
-    /// Each of these types has `Option` / `Vec` fields carrying
-    /// `skip_serializing_if`. A fixture that left one empty would drop that key
-    /// from the JSON, the pinned list would be written WITHOUT it, and the gate
-    /// would then be blind to exactly the field it was built to watch — the
-    /// CIRISPersist#683 failure, verbatim.
-    ///
-    /// The check is structural: for each type, the serialized key COUNT must
-    /// equal the pinned list length, and no value may be JSON `null` (serde
-    /// emits `null` for a `Some`-less `Option` that lacks
-    /// `skip_serializing_if`, which is the other way a field can be present but
-    /// vacuous).
-    #[test]
-    fn every_pin_fixture_is_fully_populated() {
-        let cases: Vec<(&str, serde_json::Value, usize)> = vec![
-            (
-                "Family",
-                serde_json::to_value(full_family()).expect("serializes"),
-                FAMILY_FIELDS.len(),
-            ),
-            (
-                "Community",
-                serde_json::to_value(full_community()).expect("serializes"),
-                COMMUNITY_FIELDS.len(),
-            ),
-            (
-                "FamilyMembershipRevocation",
-                serde_json::to_value(full_family_membership_revocation()).expect("serializes"),
-                FAMILY_MEMBERSHIP_REVOCATION_FIELDS.len(),
-            ),
-            (
-                "CommunityMembershipRevocation",
-                serde_json::to_value(full_community_membership_revocation()).expect("serializes"),
-                COMMUNITY_MEMBERSHIP_REVOCATION_FIELDS.len(),
-            ),
-            (
-                "LocationProof",
-                serde_json::to_value(full_location_proof()).expect("serializes"),
-                LOCATION_PROOF_FIELDS.len(),
-            ),
-            (
-                "FamilyMember",
-                serde_json::to_value(full_family_member()).expect("serializes"),
-                FAMILY_MEMBER_FIELDS.len(),
-            ),
-            (
-                "CommunityMember",
-                serde_json::to_value(full_community_member()).expect("serializes"),
-                COMMUNITY_MEMBER_FIELDS.len(),
-            ),
-        ];
-        for (what, value, want) in cases {
-            let obj = value.as_object().expect("object");
-            assert_eq!(
-                obj.len(),
-                want,
-                "{what}: the pin fixture is not fully populated — it serialized \
-                 {} keys against a pinned list of {want}. A `skip_serializing_if` \
-                 field left empty is INVISIBLE to this gate.",
-                obj.len()
-            );
-            for (k, v) in obj {
-                assert!(
-                    !v.is_null(),
-                    "{what}.{k} serialized as null — populate it with a real value, \
-                     or the gate watches a field it cannot see change"
-                );
-                if let Some(s) = v.as_str() {
-                    assert!(!s.is_empty(), "{what}.{k} is an empty string");
-                }
-                if let Some(a) = v.as_array() {
-                    assert!(!a.is_empty(), "{what}.{k} is an empty array");
-                }
-            }
-        }
-    }
-
-    /// The subtraction is exactly one field, on all five planes.
-    ///
-    /// `signing_envelope()` is `to_value(self)` minus `persist_row_hash`. If a
-    /// future edit made one of them strip a SECOND field, every peer would keep
-    /// verifying happily against its own matching implementation while the
-    /// stored `persist_row_hash`-bearing row and the signed bytes diverged —
-    /// the "verified once, then never" shape.
-    #[test]
-    fn signing_envelope_strips_exactly_the_row_hash() {
-        let cases: Vec<(&str, serde_json::Value, serde_json::Value)> = vec![
-            (
-                "Family",
-                serde_json::to_value(full_family()).expect("serializes"),
-                full_family().signing_envelope(),
-            ),
-            (
-                "Community",
-                serde_json::to_value(full_community()).expect("serializes"),
-                full_community().signing_envelope(),
-            ),
-            (
-                "FamilyMembershipRevocation",
-                serde_json::to_value(full_family_membership_revocation()).expect("serializes"),
-                full_family_membership_revocation().signing_envelope(),
-            ),
-            (
-                "CommunityMembershipRevocation",
-                serde_json::to_value(full_community_membership_revocation()).expect("serializes"),
-                full_community_membership_revocation().signing_envelope(),
-            ),
-            (
-                "LocationProof",
-                serde_json::to_value(full_location_proof()).expect("serializes"),
-                full_location_proof().signing_envelope(),
-            ),
-        ];
-        for (what, full, envelope) in cases {
-            let full_keys: BTreeSet<&str> = full
-                .as_object()
-                .expect("object")
-                .keys()
-                .map(String::as_str)
-                .collect();
-            let env_keys: BTreeSet<&str> = envelope
-                .as_object()
-                .expect("object")
-                .keys()
-                .map(String::as_str)
-                .collect();
-            let dropped: Vec<&&str> = full_keys.difference(&env_keys).collect();
-            assert_eq!(
-                dropped,
-                vec![&STRIPPED],
-                "{what}::signing_envelope must drop exactly [{STRIPPED}], dropped \
-                 {dropped:?}"
-            );
-            assert!(
-                env_keys.difference(&full_keys).next().is_none(),
-                "{what}::signing_envelope INVENTED a field the record does not carry"
-            );
-            // The surviving values must be untouched, not merely present.
-            for k in &env_keys {
-                assert_eq!(
-                    envelope.get(*k),
-                    full.get(*k),
-                    "{what}::signing_envelope altered the value of {k}"
-                );
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// v31.0.0 (CIRISPersist#646) — `persist_row_hash` does not depend on a
-    /// precision no participant can reproduce.
-    ///
-    /// The row identity has to be a function of the RECORD, not of who stored
-    /// it, because the write paths compare a freshly computed hash against the
-    /// stored column to decide "same row or different row" and REFUSE on a
-    /// mismatch (`put_public_key` → `Error::Conflict`, `put_goal` likewise,
-    /// `adopt_scrub_upgrade` → downgrade/replace refused,
-    /// `plan_replicated_key_apply` → falls through to a supersede that refuses
-    /// a same-version re-apply). Postgres holds microseconds and sqlite/memory
-    /// hold nanoseconds, so before this cut the same record hashed two ways
-    /// depending on which backend had touched it, and a byte-identical
-    /// re-apply could be refused as "different content".
-    #[test]
-    fn persist_row_hash_is_microsecond_stable_646() {
-        use chrono::Timelike as _;
-        let with_ns: chrono::DateTime<Utc> = "2026-06-01T00:00:00.123456789Z".parse().unwrap();
-        let truncated = with_ns.with_nanosecond(123_456_000).unwrap();
-        // The fixture must really differ below a microsecond, or this cannot fail.
-        assert_ne!(
-            with_ns.nanosecond() % 1_000,
-            0,
-            "the nanosecond fixture must carry a sub-microsecond tail"
-        );
-        assert_ne!(
-            with_ns, truncated,
-            "the two fixtures must be distinct instants"
-        );
-
-        let row = |t: chrono::DateTime<Utc>| KeyRecord {
-            key_id: "k1".into(),
-            pubkey_ed25519_base64: "AAAA".into(),
-            pubkey_ml_dsa_65_base64: None,
-            algorithm: "hybrid".into(),
-            identity_type: "node".into(),
-            identity_ref: "k1".into(),
-            valid_from: t,
-            valid_until: None,
-            registration_envelope: serde_json::json!({ "id": "k1" }),
-            original_content_hash: "de".into(),
-            scrub_signature_classical: "c2ln".into(),
-            scrub_signature_pqc: None,
-            scrub_key_id: "k1".into(),
-            scrub_timestamp: t,
-            pqc_completed_at: Some(t),
-            persist_row_hash: String::new(),
-            capability_roles: Vec::new(),
-            attestation_evidence: None,
-            consent_role: None,
-            additional_scrubs: Vec::new(),
-        };
-        assert_eq!(
-            compute_persist_row_hash(&row(with_ns)).unwrap(),
-            compute_persist_row_hash(&row(truncated)).unwrap(),
-            "a nanosecond tail no backend can round-trip must not change the row identity"
-        );
-    }
-
-    /// The truncation is a MICROSECOND floor, not a blanket timestamp erasure:
-    /// two instants that differ AT microsecond resolution must still hash
-    /// differently, or the identity would stop distinguishing real versions.
-    #[test]
-    fn persist_row_hash_still_separates_distinct_microseconds_646() {
-        let a: chrono::DateTime<Utc> = "2026-06-01T00:00:00.123456Z".parse().unwrap();
-        let b: chrono::DateTime<Utc> = "2026-06-01T00:00:00.123457Z".parse().unwrap();
-        let row = |t: chrono::DateTime<Utc>| serde_json::json!({ "asserted_at": t.to_rfc3339() });
-        assert_ne!(
-            compute_persist_row_hash(&row(a)).unwrap(),
-            compute_persist_row_hash(&row(b)).unwrap(),
-            "one microsecond apart is a real difference and must survive"
-        );
-    }
-
-    /// The `parse_from_rfc3339` guard is what makes the rewrite safe over an
-    /// arbitrary JSON string. A base64 signature, a hex digest, a version
-    /// string — none may be touched however many dots and digits they carry.
-    #[test]
-    fn instant_truncation_never_touches_a_non_timestamp_646() {
-        for s in [
-            "1.2345678901234567890",
-            "sha256.1234567890abcdef",
-            "v1.2.3456789012",
-            "not-a-time.9999999",
-            "2026-13-45T99:99:99.1234567Z",
-        ] {
-            assert!(
-                super::truncate_rfc3339_to_microseconds(s).is_none(),
-                "must not rewrite non-instant {s:?}"
-            );
-        }
-        // …and it DOES rewrite a real one, or the guard would be vacuous.
-        assert_eq!(
-            super::truncate_rfc3339_to_microseconds("2026-06-01T00:00:00.123456789Z").as_deref(),
-            Some("2026-06-01T00:00:00.123456Z"),
-        );
-        // A microsecond-or-coarser instant is already at the floor: left alone.
-        assert!(super::truncate_rfc3339_to_microseconds("2026-06-01T00:00:00.123456Z").is_none());
-        assert!(super::truncate_rfc3339_to_microseconds("2026-06-01T00:00:00Z").is_none());
-        // The offset suffix survives the splice.
-        assert_eq!(
-            super::truncate_rfc3339_to_microseconds("2026-06-01T00:00:00.123456789+02:00")
-                .as_deref(),
-            Some("2026-06-01T00:00:00.123456+02:00"),
-        );
-    }
-
-    /// v52.0.1 (CIRISPersist#964) — a truncated fraction prints the way
-    /// chrono prints a MICROSECOND instant (postgres's read-back), so a
-    /// nanosecond instant and its microsecond read-back hash the same.
-    #[test]
-    fn a_truncated_instant_matches_its_microsecond_read_back_964() {
-        for (ns, read_back) in [
-            ("2026-06-01T00:00:00.123000789Z", "2026-06-01T00:00:00.123Z"),
-            ("2026-06-01T00:00:00.000000789Z", "2026-06-01T00:00:00Z"),
-            ("2026-06-01T00:00:00.120000500Z", "2026-06-01T00:00:00.120Z"),
-            (
-                "2026-06-01T00:00:00.000123789Z",
-                "2026-06-01T00:00:00.000123Z",
-            ),
-            (
-                "2026-06-01T00:00:00.123000789+02:00",
-                "2026-06-01T00:00:00.123+02:00",
-            ),
-        ] {
-            assert_eq!(
-                super::truncate_rfc3339_to_microseconds(ns).as_deref(),
-                Some(read_back),
-                "{ns}"
-            );
-            // the read-back form is already canonical
-            assert!(super::truncate_rfc3339_to_microseconds(read_back).is_none());
-            // and it is what chrono prints for the microsecond value
-            let t: chrono::DateTime<chrono::FixedOffset> = ns.parse().unwrap();
-            let us = chrono::DateTime::from_timestamp_micros(t.timestamp_micros())
-                .unwrap()
-                .with_timezone(t.offset());
-            assert_eq!(
-                us.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, read_back.ends_with('Z')),
-                read_back
-            );
-        }
-    }
-
-    /// v23.0.0 (CIRISPersist#551 item 6) — the Rust field is
-    /// `capability_roles`; the WIRE name is still `roles`.
-    ///
-    /// This is the guard on the rename, not a restatement of it. The field
-    /// rides inside `registration_envelope`s that were signed with the key
-    /// spelled `roles` and inside rows whose `persist_row_hash` was computed
-    /// over that spelling. Emitting `capability_roles` would desync every
-    /// stored row from the signature over it — #541's
-    /// preserve-set≢verified-set class, at the scale of every deployment.
-    /// So: both directions are asserted (a v22 row still parses; a v23 row
-    /// still emits the v22 bytes), and the row hash is asserted UNCHANGED,
-    /// which is the property that actually protects the signatures.
-    #[test]
-    fn capability_roles_keeps_the_frozen_wire_name_551() {
-        let json = serde_json::json!({
-            "key_id": "k1",
-            "pubkey_ed25519_base64": "AAAA",
-            "algorithm": "hybrid",
-            "identity_ref": "k1",
-            "identity_type": "node",
-            "valid_from": "2026-05-01T00:00:00Z",
-            "registration_envelope": {"id": "k1"},
-            "original_content_hash": "de",
-            "scrub_signature_classical": "c2ln",
-            "scrub_key_id": "k1",
-            "scrub_timestamp": "2026-05-01T00:00:00Z",
-            "persist_row_hash": "",
-            "roles": ["cirislens_secrets_reader"],
-        });
-        // A pre-v23 row deserializes into the renamed field.
-        let rec: KeyRecord = serde_json::from_value(json.clone()).expect("v22 wire parses");
-        assert_eq!(rec.capability_roles, vec!["cirislens_secrets_reader"]);
-
-        // …and re-serializes to the SAME key. `capability_roles` must not
-        // appear on the wire anywhere.
-        let out = serde_json::to_value(&rec).expect("serialize");
-        assert_eq!(
-            out.get("roles").and_then(|v| v.as_array()).map(Vec::len),
-            Some(1),
-            "the wire name `roles` is frozen: {out}"
-        );
-        assert!(
-            out.get("capability_roles").is_none(),
-            "the Rust name must never reach the wire: {out}"
-        );
-
-        // The signature-bearing property: the row hash is computed over the
-        // frozen spelling, so it is unchanged by the rename.
-        let hashed = compute_persist_row_hash(&rec).expect("row hash");
-        let from_wire: serde_json::Value = serde_json::from_value(json).expect("value");
-        assert_eq!(
-            hashed,
-            compute_persist_row_hash(&from_wire).expect("row hash of raw wire"),
-            "persist_row_hash must be identical whether computed from the typed row or the \
-             raw v22 wire bytes — this is what keeps stored rows bound to their signatures"
-        );
-    }
-
-    /// v21.3.0 (CIRISPersist#512) — `project_route` normalizes the projected
-    /// row's `destination` to the column's ONE canonical encoding (lowercase
-    /// hex of the raw dest hash — the #393 item-2 gate's probe dialect),
-    /// while the binding itself keeps base64. Malformed base64 is a
-    /// fail-closed error, never an empty/garbage destination row.
-    #[test]
-    fn project_route_normalizes_destination_to_hex_512() {
-        use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
-        let raw = [0xA5u8; 16];
-        let tb = OccurrenceTransportBinding {
-            reticulum_x25519_pubkey_base64: B64.encode([0x01u8; 32]),
-            reticulum_ed25519_pubkey_base64: B64.encode([0x02u8; 32]),
-            destination_hash_base64: B64.encode(raw),
-            app_name: "ciris.federation".into(),
-            aspects: vec!["announce".into()],
-        };
-        let route = tb
-            .project_route("occ-1", "2026-07-26T00:00:00Z".parse().unwrap())
-            .expect("valid base64 must project");
-        assert_eq!(
-            route.destination,
-            hex::encode(raw),
-            "canonical hex, the gate's dialect"
-        );
-        // The binding's own envelope field stays base64 (its verify gate
-        // wants base64 there) — only the projected row normalizes.
-        assert_eq!(tb.destination_hash_base64, B64.encode(raw));
-    }
-
-    /// The fail-closed half: a binding whose `destination_hash_base64` is
-    /// not valid base64 must refuse to project (an unnormalizable
-    /// destination row would silently never match any probe).
-    #[test]
-    fn project_route_rejects_malformed_base64_512() {
-        let tb = OccurrenceTransportBinding {
-            reticulum_x25519_pubkey_base64: "AAAA".into(),
-            reticulum_ed25519_pubkey_base64: "AAAA".into(),
-            destination_hash_base64: "!!not-base64!!".into(),
-            app_name: "ciris.federation".into(),
-            aspects: vec![],
-        };
-        let err = tb
-            .project_route("occ-1", "2026-07-26T00:00:00Z".parse().unwrap())
-            .expect_err("malformed base64 must fail closed");
-        assert!(
-            err.to_string().contains("destination_hash_base64"),
-            "error names the offending field: {err}"
-        );
-    }
-
-    /// v13.1.0 (CIRISPersist#381) — `KeyRecord::transport_hints` reads the
-    /// accord-attested hints from the signed envelope: present → typed list,
-    /// absent → `[]`, malformed → `[]` (read-side convenience, not a gate).
-    #[test]
-    fn key_record_transport_hints_read_from_envelope() {
-        let mut r = KeyRecord {
-            key_id: "n1".into(),
-            pubkey_ed25519_base64: "AAAA".into(),
-            pubkey_ml_dsa_65_base64: None,
-            algorithm: algorithm::HYBRID.into(),
-            identity_type: identity_type::NODE.into(),
-            identity_ref: "n1".into(),
-            valid_from: "2026-07-05T00:00:00Z".parse().unwrap(),
-            valid_until: None,
-            registration_envelope: serde_json::json!({
-                "key_id": "n1",
-                "transport_hints": [
-                    { "kind": "ip", "destination": "108.61.242.236:4242" },
-                    { "kind": "reticulum", "destination": "deadbeef" }
-                ]
-            }),
-            original_content_hash: "h".into(),
-            scrub_signature_classical: "s".into(),
-            scrub_signature_pqc: None,
-            scrub_key_id: "A1".into(),
-            scrub_timestamp: "2026-07-05T00:00:00Z".parse().unwrap(),
-            pqc_completed_at: None,
-            persist_row_hash: String::new(),
-            capability_roles: Vec::new(),
-            attestation_evidence: None,
-            consent_role: None,
-            additional_scrubs: Vec::new(),
-        };
-        let hints = r.transport_hints();
-        assert_eq!(hints.len(), 2);
-        assert_eq!(hints[0].kind, "ip");
-        assert_eq!(hints[0].destination, "108.61.242.236:4242");
-        assert_eq!(hints[1].kind, "reticulum");
-
-        // Absent → empty (optional field; ordinary/pre-#381 records).
-        r.registration_envelope = serde_json::json!({ "key_id": "n1" });
-        assert!(r.transport_hints().is_empty());
-
-        // Malformed → empty (not an error on the read path).
-        r.registration_envelope = serde_json::json!({ "transport_hints": "not-a-list" });
-        assert!(r.transport_hints().is_empty());
-
-        // v17.0.0 (#441) — `claims_role` evaluates BOTH role surfaces: the
-        // identity_type set (scalar or comma-joined) and the roles vector.
-        r.identity_type = "node".into();
-        r.capability_roles = Vec::new();
-        assert!(r.claims_role("node"));
-        assert!(!r.claims_role("canonical"));
-        r.identity_type = "canonical,node".into();
-        assert!(r.claims_role("canonical"), "comma-set membership claims");
-        r.identity_type = "node".into();
-        r.capability_roles = vec!["agent".into(), "canonical".into()];
-        assert!(r.claims_role("canonical"), "roles-vector membership claims");
-        assert!(r.claims_role("agent"));
-        assert!(!r.claims_role("registry"));
-    }
-
-    /// v13.2.0 (CIRISPersist#383) — the additive `additional_scrubs` field is
-    /// **byte-invisible when empty**: it `skip_serializing_if = "Vec::is_empty"`
-    /// so an ordinary / single-scrub record serializes WITHOUT the key and its
-    /// `persist_row_hash` is byte-identical to the pre-#383 shape. A real 2-scrub
-    /// set is included → its own distinct hash. Also exercises the
-    /// `scrubs()` / `distinct_scrub_count()` helpers + ScrubSig serde round-trip.
-    #[test]
-    fn additional_scrubs_empty_is_hash_stable_nonempty_changes_hash() {
-        let base = KeyRecord {
-            key_id: "canon-1".into(),
-            pubkey_ed25519_base64: "AAAA".into(),
-            pubkey_ml_dsa_65_base64: None,
-            algorithm: algorithm::HYBRID.into(),
-            identity_type: "canonical,node".into(),
-            identity_ref: "canon-1".into(),
-            valid_from: "2026-07-05T00:00:00Z".parse().unwrap(),
-            valid_until: None,
-            registration_envelope: serde_json::json!({ "key_id": "canon-1" }),
-            original_content_hash: "h".into(),
-            scrub_signature_classical: "sig1".into(),
-            scrub_signature_pqc: Some("pqc1".into()),
-            scrub_key_id: "A1".into(),
-            scrub_timestamp: "2026-07-05T00:00:00Z".parse().unwrap(),
-            pqc_completed_at: None,
-            persist_row_hash: String::new(),
-            capability_roles: Vec::new(),
-            attestation_evidence: None,
-            consent_role: None,
-            additional_scrubs: Vec::new(),
-        };
-
-        // Empty set → the field serializes away entirely (byte-invisible).
-        let json = serde_json::to_value(&base).unwrap();
-        assert!(
-            json.get("additional_scrubs").is_none(),
-            "empty additional_scrubs must NOT appear on the wire"
-        );
-
-        // scrubs()/distinct_scrub_count() over the base (single-scrub) record.
-        assert_eq!(base.scrubs().len(), 1);
-        assert_eq!(base.distinct_scrub_count(), 1);
-
-        // The hash of an empty-additional_scrubs record equals the hash of a
-        // genuinely pre-#383 value — one whose JSON never carried the key.
-        // `compute_persist_row_hash` is generic over Serialize, so we feed it a
-        // `serde_json::Value` with the key removed; because skip_serializing_if
-        // dropped it from the real record too, the two hashes match.
-        let h_empty = compute_persist_row_hash(&base).unwrap();
-        let mut pre383 = serde_json::to_value(&base).unwrap();
-        assert!(
-            pre383
-                .as_object_mut()
-                .unwrap()
-                .remove("additional_scrubs")
-                .is_none(),
-            "the empty field was already absent from the serialized form"
-        );
-        assert_eq!(
-            h_empty,
-            compute_persist_row_hash(&pre383).unwrap(),
-            "empty additional_scrubs → persist_row_hash byte-identical to pre-#383"
-        );
-
-        // A real 2-scrub record: scrub #2 rides additional_scrubs. The set is
-        // now non-empty → included in the hash → a DISTINCT value.
-        let mut two = base.clone();
-        two.additional_scrubs = vec![ScrubSig {
-            cosigned_at: None,
-            scrub_key_id: "B1".into(),
-            scrub_signature_classical: "sig2".into(),
-            scrub_signature_pqc: Some("pqc2".into()),
-        }];
-        let json2 = serde_json::to_value(&two).unwrap();
-        assert!(
-            json2.get("additional_scrubs").is_some(),
-            "a non-empty scrub set MUST appear on the wire"
-        );
-        assert_eq!(two.scrubs().len(), 2, "scrub #1 + one additional");
-        assert_eq!(two.distinct_scrub_count(), 2, "A1 + B1 distinct");
-        assert_ne!(
-            compute_persist_row_hash(&two).unwrap(),
-            h_empty,
-            "a real 2-scrub set must change the persist_row_hash"
-        );
-
-        // ScrubSig + additional_scrubs serde round-trip.
-        let round: KeyRecord = serde_json::from_str(&serde_json::to_string(&two).unwrap()).unwrap();
-        assert_eq!(round.additional_scrubs, two.additional_scrubs);
-    }
-
-    /// v13.0.0 (CIRISPersist#368) — the FFI wire contract for the
-    /// witness-targets-subject age surface: `EmitAttestationInput` JSON
-    /// (the exact `PyEngine::emit_attestation` / `emit_attestation_self`
-    /// input) carries the optional `attested_key_id` naming the SUBJECT,
-    /// and omitting it round-trips to `None` (the self-attestation
-    /// default).
-    #[test]
-    fn emit_attestation_input_json_carries_attested_key_id_subject() {
-        let with_subject: EmitAttestationInput = serde_json::from_str(
-            r#"{
-                "attestation_type": "age_assurance:government:adult:v1",
-                "attested_key_id": "subject-key-1",
-                "attestation_envelope": { "id": "wire-1" }
-            }"#,
-        )
-        .expect("decode");
-        assert_eq!(
-            with_subject.attested_key_id.as_deref(),
-            Some("subject-key-1")
-        );
-        assert_eq!(
-            with_subject.attestation_type,
-            "age_assurance:government:adult:v1"
-        );
-        // Round-trips (the field serializes back out when set).
-        let json = serde_json::to_value(&with_subject).unwrap();
-        assert_eq!(json["attested_key_id"], "subject-key-1");
-
-        // Omitted ⇒ None ⇒ the emit path self-binds to the emitter (and the
-        // `age_assurance:` admission gate then rejects the self-emission).
-        let without: EmitAttestationInput = serde_json::from_str(
-            r#"{
-                "attestation_type": "age_assurance:provider:adult:v1",
-                "attestation_envelope": { "id": "wire-2" }
-            }"#,
-        )
-        .expect("decode");
-        assert!(without.attested_key_id.is_none());
-    }
-
-    /// #249 Cut C — the producer-side moderate-scope tokens MUST equal the
-    /// admission duty-walk's scope constants, or an emitted edge would not
-    /// be admissible by `is_named_moderator` / `check_moderation_admission`.
-    #[test]
-    fn moderate_scope_tokens_match_the_admission_duty_walk() {
-        assert_eq!(delegation_scope::SCOPE_MODERATE, "moderate");
-        assert_eq!(delegation_scope::SCOPE_TAKEDOWN, "takedown");
-        assert_eq!(delegation_scope::SCOPE_REVIEW, "review");
-        // Aliased BY VALUE to the admission constants the walk matches.
-        assert_eq!(
-            delegation_scope::SCOPE_MODERATE,
-            crate::federation::admission::DELEGATION_SCOPE_MODERATE
-        );
-        assert_eq!(
-            delegation_scope::SCOPE_TAKEDOWN,
-            crate::federation::admission::DELEGATION_SCOPE_TAKEDOWN
-        );
-        assert_eq!(
-            delegation_scope::SCOPE_REVIEW,
-            crate::federation::admission::DELEGATION_SCOPE_REVIEW
-        );
-        // #570 ask 2 — the removal duty joins the same alias discipline.
-        assert_eq!(delegation_scope::SCOPE_SLASH, "slash");
-        assert_eq!(
-            delegation_scope::SCOPE_SLASH,
-            crate::federation::admission::DELEGATION_SCOPE_SLASH
-        );
-        // …and is DISTINCT from all four emit duties — an authority to write
-        // a note must never be readable as an authority to take something
-        // away (the axis-fusion class: one name, two questions).
-        for emit in [
-            delegation_scope::SCOPE_MODERATE,
-            delegation_scope::SCOPE_TAKEDOWN,
-            delegation_scope::SCOPE_REVIEW,
-            crate::federation::admission::DELEGATION_SCOPE_CONSENT_REVOCATION,
-        ] {
-            assert_ne!(delegation_scope::SCOPE_SLASH, emit);
-        }
-    }
-
-    fn fixture_key_record() -> KeyRecord {
-        KeyRecord {
-            key_id: "persist-steward".into(),
-            // Test fixture only — 32 zero bytes for Ed25519 placeholder.
-            pubkey_ed25519_base64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
-            // Hybrid-complete fixture — both pubkeys + both sigs +
-            // pqc_completed_at populated.
-            pubkey_ml_dsa_65_base64: Some("AA".repeat(100)),
-            algorithm: algorithm::HYBRID.into(),
-            identity_type: identity_type::STEWARD.into(),
-            identity_ref: "persist".into(),
-            valid_from: DateTime::parse_from_rfc3339("2026-05-01T00:00:00Z")
-                .unwrap()
-                .into(),
-            valid_until: None,
-            registration_envelope: serde_json::json!({"role": "persist-steward"}),
-            original_content_hash: "deadbeef".into(),
-            scrub_signature_classical: "c2lnbmF0dXJlX2NsYXNzaWNhbA==".into(),
-            scrub_signature_pqc: Some("c2lnbmF0dXJlX3BxYw==".into()),
-            scrub_key_id: "persist-steward".into(),
-            scrub_timestamp: DateTime::parse_from_rfc3339("2026-05-01T00:00:00Z")
-                .unwrap()
-                .into(),
-            pqc_completed_at: Some(
-                DateTime::parse_from_rfc3339("2026-05-01T00:00:01Z")
-                    .unwrap()
-                    .into(),
-            ),
-            persist_row_hash: String::new(),
-            capability_roles: Vec::new(),
-            attestation_evidence: None,
-            consent_role: None,
-            additional_scrubs: Vec::new(),
-        }
-    }
-
-    /// Hybrid-pending shape — Ed25519-only, PQC fields None. The
-    /// soft-PQC write window per §"Trust contract" in
-    /// FEDERATION_DIRECTORY.md.
-    fn fixture_hybrid_pending() -> KeyRecord {
-        KeyRecord {
-            pubkey_ml_dsa_65_base64: None,
-            scrub_signature_pqc: None,
-            pqc_completed_at: None,
-            ..fixture_key_record()
-        }
-    }
-
-    #[test]
-    fn pqc_complete_vs_pending() {
-        assert!(fixture_key_record().is_pqc_complete());
-        assert!(!fixture_key_record().is_pqc_pending());
-        assert!(!fixture_hybrid_pending().is_pqc_complete());
-        assert!(fixture_hybrid_pending().is_pqc_pending());
-    }
-
-    #[test]
-    fn persist_row_hash_is_deterministic() {
-        let row = fixture_key_record();
-        let h1 = compute_persist_row_hash(&row).unwrap();
-        let h2 = compute_persist_row_hash(&row).unwrap();
-        assert_eq!(h1, h2, "hash must be deterministic across calls");
-        assert_eq!(h1.len(), 64, "hex sha256 is 64 chars");
-    }
-
-    #[test]
-    fn persist_row_hash_excludes_self() {
-        // Two rows differing ONLY in their persist_row_hash field
-        // should hash to the same value (the field excludes itself).
-        let mut row1 = fixture_key_record();
-        let mut row2 = fixture_key_record();
-        row1.persist_row_hash = "before".into();
-        row2.persist_row_hash = "after".into();
-        assert_eq!(
-            compute_persist_row_hash(&row1).unwrap(),
-            compute_persist_row_hash(&row2).unwrap()
-        );
-    }
-
-    #[test]
-    fn persist_row_hash_changes_with_content() {
-        let row1 = fixture_key_record();
-        let mut row2 = fixture_key_record();
-        row2.identity_ref = "different".into();
-        assert_ne!(
-            compute_persist_row_hash(&row1).unwrap(),
-            compute_persist_row_hash(&row2).unwrap()
-        );
-    }
-
-    #[test]
-    fn key_record_serde_round_trip() {
-        let row = fixture_key_record();
-        let json = serde_json::to_string(&row).unwrap();
-        let deser: KeyRecord = serde_json::from_str(&json).unwrap();
-        assert_eq!(row, deser);
-    }
-
-    /// v30.7.0 (CIRISPersist#625) — **the axis subsets PARTITION the union.**
-    ///
-    /// `ALL` and the three subsets serve different consumers and neither may
-    /// re-derive the other: the validator needs the union, because `scope` is one
-    /// wire field and any member is a legal value in it; a picker is always
-    /// contextual, because the ACT determines the axis. Shipping only `ALL` makes
-    /// every consumer partition it by prefix-matching and hardcoding the
-    /// moderation four — and the next moderation scope is then missing from
-    /// screens whose authors never knew a list existed. Shipping only the subsets
-    /// makes the validator union them and drift the other way.
-    ///
-    /// So both are exported, and this asserts they cannot disagree: every member
-    /// of `ALL` is in exactly one subset, and every subset member is in `ALL`.
-    /// Without it, "the subsets partition the union" is a comment.
-    #[test]
-    fn delegation_scope_axes_partition_all() {
-        use super::delegation_scope as ds;
-        use std::collections::HashSet;
-
-        let all: HashSet<&str> = ds::ALL.iter().copied().collect();
-        assert_eq!(
-            all.len(),
-            ds::ALL.len(),
-            "delegation_scope::ALL has duplicates"
-        );
-
-        let mut union: HashSet<&str> = HashSet::new();
-        // v30.11.0 (CIRISPersist#636) — RECOVERY is the fourth axis this test's
-        // own failure message invited ("or say why a fourth axis exists"), and
-        // it is why the invitation was written that way. `owner_binding_recovery`
-        // is CC 3.2 succession standing: it answers "who speaks for this key
-        // now", where MODERATION answers "what may be done about this party".
-        // Folding it into MODERATION would tell an operator picker that
-        // succession is a moderation action.
-        for (name, set) in [
-            ("INFRA", ds::INFRA),
-            ("AGENCY", ds::AGENCY),
-            ("MODERATION", ds::MODERATION),
-            ("RECOVERY", ds::RECOVERY),
-        ] {
-            for v in set {
-                assert!(
-                    all.contains(v),
-                    "{name} lists {v:?}, which is not in ALL — the union is not a union"
-                );
-                assert!(
-                    union.insert(*v),
-                    "{v:?} appears in more than one axis subset; the axes are meant to be disjoint \
-                     (CC 4.4.3.4.3 makes infra/agency a real boundary, not a naming convention)"
-                );
-            }
-        }
-
-        let missing: Vec<&&str> = ds::ALL.iter().filter(|v| !union.contains(*v)).collect();
-        assert!(
-            missing.is_empty(),
-            "scope(s) in ALL belong to no axis subset: {missing:?}. Every scope has an axis — add \
-             it to INFRA, AGENCY, MODERATION or RECOVERY, or say why a FIFTH axis exists."
-        );
-
-        // Non-vacuity: an empty or tiny set would satisfy everything above.
-        assert!(
-            ds::INFRA.len() >= 10
-                && ds::AGENCY.len() >= 4
-                && ds::MODERATION.len() >= 5
-                && !ds::RECOVERY.is_empty()
-        );
-    }
-
-    /// v60.1.0 (CIRISPersist#1119) — `infra:relay` is APPENDED to `ALL` and to
-    /// `INFRA`, never inserted: a consumer mirrors the lists by position, and an
-    /// insertion moves every later member under it while every name-keyed test
-    /// stays green. The count pins say "something changed"; the last-member
-    /// pins say the new token is last.
-    #[test]
-    fn infra_relay_is_appended_and_pinned_by_position() {
-        use super::delegation_scope as ds;
-        assert_eq!(ds::INFRA_RELAY, "infra:relay");
-        assert_eq!(ds::ALL.len(), 25);
-        assert_eq!(
-            ds::ALL[24],
-            ds::INFRA_RELAY,
-            "appended to ALL, never inserted"
-        );
-        assert_eq!(ds::ALL[23], ds::SCOPE_OWNER_BINDING_RECOVERY);
-        assert_eq!(ds::INFRA.len(), 13);
-        assert_eq!(
-            ds::INFRA[12],
-            ds::INFRA_RELAY,
-            "appended to INFRA, never inserted"
-        );
-        assert_eq!(ds::INFRA[11], ds::INFRA_CLASSIFY_CONTENT);
-        assert!(ds::INFRA_RELAY.starts_with(ds::INFRA_PREFIX));
-    }
-
-    /// v30.7.0 (CIRISPersist#625) — **every `delegation_scope` constant is either
-    /// a member of `ALL` or a named non-member.**
-    ///
-    /// The picker requirement is no free-form entry, so `ALL` must be complete.
-    /// Completeness by memory is not a plan: FOUR scopes were minted in
-    /// v30.2.0–v30.4.0 alone (`infra:attest_assurance`, `infra:detect`,
-    /// `infra:record_hard_case`, `infra:publish_rating`). A fifth that nobody
-    /// adds to `ALL` is silently missing from every operator screen — a
-    /// carried-but-unoffered gap, invisible from downstream.
-    /// v36.0.0 (CIRISPersist#686) — **the other three declared `ALL` exports
-    /// get an exhaustiveness gate too.**
-    ///
-    /// `attestation_type::ALL`, `identity_type::ALL` and `cohort_scope::ALL`
-    /// were declared exports (v30.7.0/#625 — "CIRISServer's operator
-    /// pickers") with ZERO in-crate consumers and NO gate: only
-    /// `delegation_scope::ALL` had one. The #686 sweep counted the zero
-    /// consumers and proposed deletion; the sharper hazard is the inverse —
-    /// a newly minted token that silently reaches no picker — so the class
-    /// decision is to GATE all three rather than delete a declared export.
-    ///
-    /// The scan is MODULE-scoped, unlike the delegation-scope gate's
-    /// whole-crate walk, and that difference is the contract, not a
-    /// shortcut: each of these three vocabularies is CLOSED and defined
-    /// entirely inside its own module (`attestation_type` is CC 1.7's "1+4
-    /// lockdown", closed by constitutional rule), whereas delegation scopes
-    /// are minted crate-wide. The open vocabularies that share the
-    /// `attestation_type` COLUMN (`age_assurance:*`, `capacity_assurance:*`)
-    /// are prefix families, not consts, and are outside `ALL`'s documented
-    /// claim. Set-over-members consts (`AUTHORITY_CONFERRING_IDENTITY_TYPES`
-    /// and friends) are `&[&str]`/`[&str; N]`-typed and therefore invisible
-    /// to the `&str`-const scan by construction.
-    #[test]
-    fn every_closed_vocabulary_const_is_in_its_all_686() {
-        let src = include_str!("types.rs");
-        let module_consts = |module_open: &str| -> std::collections::BTreeSet<String> {
-            let body = src.split(module_open).nth(1).unwrap_or_else(|| {
-                panic!("`{module_open}` not found — the gate's recognizer broke")
-            });
-            // The module body ends at the first line that is exactly `}`.
-            let body = body
-                .split("\n}\n")
-                .next()
-                .expect("unterminated module body");
-            let mut out = std::collections::BTreeSet::new();
-            for line in body.lines() {
-                let t = line.trim();
-                if let Some(rest) = t.strip_prefix("pub const ") {
-                    if let Some((name, tail)) = rest.split_once(':') {
-                        // `&str` consts only — set-over-members consts are
-                        // slices/arrays and deliberately out of scope.
-                        if tail.trim_start().starts_with("&str") && name != "ALL" {
-                            if let Some(v) = tail.split('"').nth(1) {
-                                out.insert(v.to_owned());
-                            }
-                        }
-                    }
-                }
-            }
-            assert!(
-                !out.is_empty(),
-                "no consts found under `{module_open}` — the scan is broken and proves nothing"
-            );
-            out
-        };
-        let cases: [(&str, &[&str]); 3] = [
-            ("pub mod attestation_type {", attestation_type::ALL),
-            ("pub mod identity_type {", identity_type::ALL),
-            ("pub mod cohort_scope {", cohort_scope::ALL),
-        ];
-        for (module_open, all) in cases {
-            let declared = module_consts(module_open);
-            let listed: std::collections::BTreeSet<String> =
-                all.iter().map(|s| (*s).to_owned()).collect();
-            let missing: Vec<_> = declared.difference(&listed).collect();
-            assert!(
-                missing.is_empty(),
-                "{module_open} declares token(s) absent from its `ALL` export: {missing:?}. \
-                 `ALL` is what CIRISServer's operator pickers enumerate (v30.7.0/#625) — a \
-                 token missing here silently reaches no picker. Add it to `ALL`, or move it \
-                 out of the closed vocabulary with a recorded reason."
-            );
-            let phantom: Vec<_> = listed.difference(&declared).collect();
-            assert!(
-                phantom.is_empty(),
-                "{module_open}'s `ALL` lists token(s) no module const declares: {phantom:?}"
-            );
-        }
-    }
-
-    ///
-    /// Non-members are NAMED with a reason rather than merely absent, so
-    /// "not a scope value" is a recorded decision. The two prefixes are the
-    /// live example: `INFRA_PREFIX` is `"infra:"`, and a mechanical glob would
-    /// put it on a human's dropdown.
-    #[test]
-    fn every_delegation_scope_const_is_classified() {
-        use super::delegation_scope as ds;
-
-        // ── SCAN THE WHOLE CRATE, NOT ONE MODULE ──────────────────────────
-        // v30.11.0 (CIRISPersist#636). The previous version did
-        // `include_str!("types.rs").split("pub mod delegation_scope {")` — it
-        // scanned the module that HOLDS the inventory, not the places scopes
-        // are MINTED. `consent_revocation` lives in `admission`,
-        // `owner_binding_recovery` in `ownership_reclaim`; neither was aliased
-        // here, so both were invisible to the gate whose entire job was to
-        // notice them, and `ALL` sat four-fifths complete while claiming
-        // "every value a scope entry may hold". A downstream consumer read the
-        // constants directly and shipped three of five.
-        //
-        // Same defect class as CIRISPersist#607, where the conferral gate
-        // scanned the rules TABLE and could not see an inline branch or a read
-        // door. **A gate whose scan domain is narrower than the vocabulary it
-        // certifies reports on the part it can reach.** The fix is not another
-        // entry; it is widening the domain to the whole crate.
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files = Vec::new();
-        let mut stack = vec![root];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).expect("read src/").flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "rs") {
-                    files.push(path);
-                }
-            }
-        }
-        assert!(
-            files.len() >= 40,
-            "walked only {} .rs files — the scan is broken, so this gate proves nothing",
-            files.len()
-        );
-
-        // A constant is a CANDIDATE scope if its name says scope, or its value
-        // carries a scope prefix. Both, because neither alone is sufficient:
-        // `DELEGATION_SCOPE_SLASH` has no prefix in its value, and a const
-        // named for its role could still hold `"infra:serve"`.
-        let mut candidates: Vec<(String, String, String)> = Vec::new(); // (module, name, value)
-        for path in &files {
-            let text = std::fs::read_to_string(path).expect("read source");
-            let module = path.file_stem().unwrap().to_string_lossy().to_string();
-            for line in text.lines() {
-                let t = line.trim();
-                let Some(rest) = t.strip_prefix("pub const ") else {
-                    continue;
-                };
-                let Some((name, tail)) = rest.split_once(':') else {
-                    continue;
-                };
-                let name = name.trim();
-                let Some((ty, val)) = tail.split_once('=') else {
-                    continue;
-                };
-                // Only SINGLE-VALUED, STRING-LITERAL consts are classified:
-                //   * `[&str; N]` / `&[&str]` is a SET, not a value
-                //     (`SELF_AT_LOGIN_DELEGATION_SCOPE`, `LEGACY_AGENCY_KINDS`).
-                //     A set's members are consts in their own right and are
-                //     reached on their own lines.
-                //   * `= crate::…::OTHER` is an ALIAS. Its value is whatever the
-                //     target holds, and this walk visits the target's
-                //     definition — demanding the alias resolve here would
-                //     re-introduce the name→value match arm this rewrite exists
-                //     to delete.
-                // Both skips are safe only BECAUSE the walk is exhaustive over
-                // the crate: a scope reachable through an alias or a set still
-                // has exactly one literal definition, and that is scanned.
-                let ty = ty.trim();
-                if ty != "&str" && ty != "&'static str" {
-                    continue;
-                }
-                let val = val.trim().trim_end_matches(';').trim();
-                let Some(literal) = val.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
-                    continue;
-                };
-                let name_says_scope = name.contains("SCOPE");
-                let value_says_scope =
-                    literal.starts_with("infra:") || literal.starts_with("agency:");
-                if name_says_scope || value_says_scope {
-                    candidates.push((module.clone(), name.to_owned(), literal.to_owned()));
-                }
-            }
-        }
-        assert!(
-            candidates.len() >= 25,
-            "found only {} candidate scope consts crate-wide — scan is broken",
-            candidates.len()
-        );
-
-        // Classification is by VALUE against ALL, never by a name→value match
-        // arm. The old gate carried one, which was a THIRD hand-maintained list
-        // in a gate built to abolish hand-maintained lists; adding a scope meant
-        // editing three places and forgetting one was the whole failure mode.
-        let non_member: Vec<&str> = ds::NON_MEMBERS.iter().map(|(n, _)| *n).collect();
-        let mut unclassified = Vec::new();
-        for (module, name, value) in &candidates {
-            if non_member.contains(&format!("{module}::{name}").as_str()) {
-                continue;
-            }
-            if ds::ALL.contains(&value.as_str()) {
-                continue;
-            }
-            unclassified.push(format!("{module}::{name} = {value:?}"));
-        }
-        assert!(
-            unclassified.is_empty(),
-            "scope-valued constant(s) in neither ALL nor NON_MEMBERS: {unclassified:#?}\n\
-             A scope missing from ALL is silently absent from every operator picker \
-             (CIRISPersist#625) and from any consumer reading the inventory (#636). Add it to \
-             delegation_scope::ALL, or name it in NON_MEMBERS with the reason it is not a \
-             selectable value (a field name, a prefix, a set, a different vocabulary)."
-        );
-
-        // ALL itself must hold no duplicates and no prefixes.
-        let mut seen = std::collections::HashSet::new();
-        for v in ds::ALL {
-            assert!(seen.insert(*v), "delegation_scope::ALL lists {v:?} twice");
-            assert!(
-                *v != ds::INFRA_PREFIX && *v != ds::AGENCY_PREFIX,
-                "delegation_scope::ALL contains the bare prefix {v:?} — not a selectable value"
-            );
-        }
-
-        // Every axis must be a subset of ALL, or a picker built from an axis
-        // offers a token the inventory does not admit.
-        for (axis_name, axis) in [
-            ("INFRA", ds::INFRA),
-            ("AGENCY", ds::AGENCY),
-            ("MODERATION", ds::MODERATION),
-            ("RECOVERY", ds::RECOVERY),
-        ] {
-            for v in axis {
-                assert!(
-                    ds::ALL.contains(v),
-                    "delegation_scope::{axis_name} holds {v:?}, absent from ALL"
-                );
-            }
-        }
-
-        // #637 — every `DELEGATION_SCOPE_*` const crate-wide is either IN the
-        // ladder or NAMED as a deliberate exclusion. This is the membership
-        // question the loose constants could not answer: CIRISServer imported
-        // the constants correctly and still shipped three of five, because
-        // there was nothing to import for MEMBERSHIP.
-        const LADDER_EXCLUSIONS: &[(&str, &str)] = &[(
-            "DELEGATION_SCOPE_OWNER_BINDING_RECOVERY",
-            "CC 3.2 succession standing — a different plane and a different walk; \
-             see delegation_scope::RECOVERY",
-        )];
-        let mut unplaced = Vec::new();
-        for (module, name, value) in &candidates {
-            if !name.starts_with("DELEGATION_SCOPE_") {
-                continue;
-            }
-            if LADDER_EXCLUSIONS.iter().any(|(n, _)| *n == name.as_str()) {
-                continue;
-            }
-            if !crate::federation::admission::DELEGATED_DUTY_SCOPES.contains(&value.as_str()) {
-                unplaced.push(format!("{module}::{name} = {value:?}"));
-            }
-        }
-        assert!(
-            unplaced.is_empty(),
-            "DELEGATION_SCOPE_* const(s) in neither DELEGATED_DUTY_SCOPES nor the recorded \
-             exclusions: {unplaced:#?}\n\
-             A consumer importing the ladder would silently not know about these (#637)."
-        );
-
-        // The re-export must BE the array, not a copy of it. Compared by
-        // pointer as well as value: two arrays with equal contents today are
-        // still two things to keep equal tomorrow.
-        assert!(
-            std::ptr::eq(
-                ds::MODERATION as *const [&str],
-                crate::federation::admission::DELEGATED_DUTY_SCOPES as *const [&str]
-            ),
-            "delegation_scope::MODERATION is a COPY of admission::DELEGATED_DUTY_SCOPES, not the \
-             same array — one vocabulary, one definition (#637)"
-        );
-
-        // The ladder is SEVEN rungs. Pinned by count AND by membership so that
-        // dropping one and adding another cannot pass.
-        //
-        // v42.0.0 (CIRISPersist#814 part 4) — five became seven when the
-        // ISSUANCE axis landed (`license`, `grant`). The count is deliberately
-        // a hand-written literal rather than `DELEGATED_DUTY_SCOPES.len()`: a
-        // count derived from the array under test cannot fail when the array is
-        // what changed, and this assertion exists precisely to make a consumer
-        // notice that the vocabulary GREW (#637 — a duty-conferral card shipped
-        // able to confer three of five because nothing announced the growth).
-        assert_eq!(
-            ds::MODERATION.len(),
-            7,
-            "the delegated-duty ladder is seven rungs (consent_revocation, moderate, \
-             takedown, review, slash, license, grant); MODERATION has {}",
-            ds::MODERATION.len()
-        );
-        for expected in [
-            crate::federation::admission::DELEGATION_SCOPE_CONSENT_REVOCATION,
-            crate::federation::admission::DELEGATION_SCOPE_MODERATE,
-            crate::federation::admission::DELEGATION_SCOPE_TAKEDOWN,
-            crate::federation::admission::DELEGATION_SCOPE_REVIEW,
-            crate::federation::admission::DELEGATION_SCOPE_SLASH,
-            crate::federation::admission::DELEGATION_SCOPE_LICENSE,
-            crate::federation::admission::DELEGATION_SCOPE_GRANT,
-        ] {
-            assert!(
-                ds::MODERATION.contains(&expected),
-                "moderation ladder is missing {expected:?}"
-            );
-        }
     }
 }
 

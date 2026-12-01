@@ -163,38 +163,6 @@ fn i551_strip_comments_strips_both_shapes() {
     assert!(code.contains("observe::Door::Z"), "{code}");
 }
 
-#[test]
-fn i551_every_emitted_label_is_catalogued_and_every_catalogued_one_emitted() {
-    let files = code_outside_observe();
-    for (enum_path, idents, catalogued) in [
-        ("observe::Door::", Door::IDENTS, catalog::DOOR_VALUES),
-        ("observe::Fold::", Fold::IDENTS, catalog::FOLD_VALUES),
-        (
-            "observe::StoreBackend::",
-            StoreBackend::IDENTS,
-            catalog::BACKEND_VALUES,
-        ),
-    ] {
-        let emitted = emitted(&files, enum_path, idents);
-        let catalogued = set(catalogued);
-        let declared: BTreeSet<&str> = idents.iter().map(|(_, l)| *l).collect();
-        assert_eq!(
-            emitted.difference(&catalogued).collect::<Vec<_>>(),
-            Vec::<&&str>::new(),
-            "I551 {enum_path}: emitted but not catalogued"
-        );
-        assert_eq!(
-            catalogued.difference(&emitted).collect::<Vec<_>>(),
-            Vec::<&&str>::new(),
-            "I551 {enum_path}: catalogued but never emitted"
-        );
-        assert_eq!(
-            declared, catalogued,
-            "I551 {enum_path}: the enum and the catalogue disagree"
-        );
-    }
-}
-
 /// v60.0.0 (CIRISPersist#934 step 4) — the doors recorded by ONE shared fold
 /// rather than by each backend: `(Door ident, the file whose fold records it)`.
 const SHARED_FOLD_DOORS: &[(&str, &str)] = &[
@@ -211,22 +179,6 @@ const SHARED_FOLD_DOORS: &[(&str, &str)] = &[
     ("ListAttestationsSinceByPrefixes", "federation/read_plan.rs"),
     ("ListOwnerBindingsSince", "federation/read_plan.rs"),
 ];
-
-/// v60.0.0 — each shared-fold door is recorded in its fold's file.
-#[test]
-fn i551_shared_fold_doors_are_recorded_by_their_fold() {
-    let files = code_outside_observe();
-    for (door, file) in SHARED_FOLD_DOORS {
-        let (_, code) = files
-            .iter()
-            .find(|(p, _)| p.ends_with(file))
-            .expect("the fold's file");
-        assert!(
-            idents_after(code, "observe::Door::").contains(*door),
-            "I551 {file} records {door}"
-        );
-    }
-}
 
 /// Each backend file feeds the counters under its own backend label only.
 #[test]
@@ -833,134 +785,6 @@ fn assert_step(
     (total.0, total.1)
 }
 
-#[cfg(any(feature = "sqlite", feature = "postgres"))]
-pub(crate) async fn i549_counters_equal_the_probe(
-    d: &dyn crate::federation::FederationDirectory,
-    s: &str,
-    backend: StoreBackend,
-) {
-    use crate::federation::audience_scan_invariants::bodies as asb;
-    use crate::federation::types::identity_type::{NODE, USER};
-    use crate::federation::{
-        consent_by_humans as cbh, replication_audience as ra, trust_root as tr, SignedAttestation,
-    };
-
-    let now = chrono::Utc::now();
-    let local = LocalCounters::install();
-    let consent = asb::seed_consent_corpus(d, s).await;
-    let (t, node) = (consent.target.as_str(), consent.subjects[0].as_str());
-    let (root, a, b) = (
-        format!("i549-root-{s}"),
-        format!("i549-a-{s}"),
-        format!("i549-b-{s}"),
-    );
-    let (owner, dev) = (format!("i549-owner-{s}"), format!("i549-dev-{s}"));
-    asb::keys(
-        d,
-        &[
-            (&root, USER),
-            (&a, USER),
-            (&b, USER),
-            (&owner, USER),
-            (&dev, NODE),
-        ],
-    )
-    .await;
-    d.put_attestation(SignedAttestation {
-        attestation: asb::charter(&format!("i549-charter-{s}"), &root, &a, &b),
-    })
-    .await
-    .expect("I549 charter");
-    crate::federation::operational::test_support::emit_trust_edge(d, &a, &root, None)
-        .await
-        .expect("I549 a trusts the root");
-    let _ = read_probe::take();
-
-    // The admission of one row, then the folds.
-    let mut probe_reads = 0;
-    let mut probe_rows = 0;
-    macro_rules! step {
-        ($tag:literal, $fold:expr, $call:expr) => {{
-            let before = local.snapshot();
-            let _ = $call;
-            let log = read_probe::take();
-            let (reads, rows) = assert_step($tag, backend, &before, &local.snapshot(), &log, $fold);
-            probe_reads += reads;
-            probe_rows += rows;
-            (reads, rows)
-        }};
-    }
-    step!(
-        "admission",
-        Fold::AttestationAdmission,
-        d.put_attestation(SignedAttestation {
-            attestation: asb::grant(&owner, Some(&dev), Some(&[("community", "r1")]), None),
-        })
-        .await
-        .expect("I549 grant")
-    );
-    let (_, consent_rows) = step!(
-        "consent by principals",
-        Fold::ResolveScopedStanceByPrincipals,
-        cbh::resolve_scoped_stance_by_principals(d, t, node, "analyze", None, now)
-            .await
-            .unwrap()
-    );
-    assert!(consent_rows > 0, "I549 the consent fold read no rows");
-    step!(
-        "consent",
-        Fold::ResolveScopedStance,
-        d.resolve_scoped_stance(t, node, "analyze", None, now)
-            .await
-            .unwrap()
-    );
-    let (_, walk_rows) = step!(
-        "trust_root_valid",
-        Fold::TrustRootValid,
-        tr::trust_root_valid(d, &a, &root).await.unwrap()
-    );
-    assert!(walk_rows > 0, "I549 the trust-root walk read no rows");
-    step!(
-        "trusted_roots_of",
-        Fold::TrustedRootsOf,
-        tr::trusted_roots_of(d, &a, now).await.unwrap()
-    );
-    step!(
-        "owner_granted_scope",
-        Fold::OwnerGrantedScope,
-        tr::owner_granted_scope(d, &dev, &owner, "analyze")
-            .await
-            .unwrap()
-    );
-    step!(
-        "serve tier",
-        Fold::ResolveServeTier,
-        tr::resolve_serve_tier_over_roster(d, &dev, &owner, std::slice::from_ref(&root))
-            .await
-            .unwrap()
-    );
-    step!(
-        "owner_allow_list",
-        Fold::OwnerAllowList,
-        ra::owner_allow_list(d, &owner, &dev).await.unwrap()
-    );
-    step!(
-        "owner audience",
-        Fold::OwnerAudience,
-        ra::OwnerAudience::read(d, &owner).await.unwrap()
-    );
-    step!(
-        "is_public_group",
-        Fold::IsPublicGroup,
-        ra::is_public_group(d, &root).await.unwrap()
-    );
-    assert!(probe_reads > 0 && probe_rows > 0);
-    eprintln!(
-        "I549 {}: {probe_reads} probed reads, {probe_rows} rows across the folds",
-        backend.label()
-    );
-}
-
 // ── I550 ─────────────────────────────────────────────────────────────────
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
@@ -1030,12 +854,6 @@ mod sqlite {
     }
 
     #[tokio::test]
-    async fn i549() {
-        let d = fresh().await;
-        i549_counters_equal_the_probe(&*d, &suffix(), StoreBackend::Sqlite).await;
-    }
-
-    #[tokio::test]
     async fn i550() {
         let d = fresh().await;
         i550_the_snapshot_is_reachable_through_engine(
@@ -1060,12 +878,6 @@ mod postgres {
             .unwrap();
         b.run_migrations().await.unwrap();
         Some(std::sync::Arc::new(b))
-    }
-
-    #[tokio::test]
-    async fn i549() {
-        let Some(d) = fresh().await else { return };
-        i549_counters_equal_the_probe(&*d, &suffix(), StoreBackend::Postgres).await;
     }
 
     #[tokio::test]

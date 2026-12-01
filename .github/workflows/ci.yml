@@ -1200,6 +1200,39 @@ jobs:
   # Per-ABI matrix Android builds (#99). Each runner builds
   # both the plain .so and the PyO3 Chaquopy abi3 .so for one ABI.
   # Downstream android-package job collects artifacts into tarballs.
+  # v62.0.0 (slice D, readiness P12; CIRISServer FSD/WASM_NODE.md §4.1) — the
+  # NODE build: persist's node feature set (`sqlite,host-abi`) for
+  # wasm32-unknown-unknown. scripts/wasm_node_gate.sh fails on a host-only or
+  # JS-shaped crate/feature in the node graph, on a probe module that does not
+  # link, and on any import outside `ciris:node/*`; `--with-cfg-gate` adds the
+  # from-disk target-cfg gate (I1796 / I1852). The C parts (ring's AEAD, the
+  # SQLite amalgamation) build with the runner's clang (wasm32 backend), else
+  # zig cc.
+  wasm-node-gate:
+    name: wasm node gate (wasm32-unknown-unknown, ciris:node imports only)
+    needs: tree
+    if: ${{ !cancelled() && needs.tree.outputs.skip != 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: dtolnay/rust-toolchain@1.97.0
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: ./.github/actions/ciriscache
+        with:
+          plat: wasm32-node
+      - name: C compiler for wasm32 (zig when clang lacks the backend)
+        run: |
+          if ! clang --print-targets 2>/dev/null | grep -q wasm32; then
+            python3 -m pip install --user ziglang==0.13.0
+            mkdir -p "$HOME/.local/bin"
+            printf '#!/bin/sh\nexec python3 -m ziglang "$@"\n' > "$HOME/.local/bin/zig"
+            chmod +x "$HOME/.local/bin/zig"
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          fi
+      - name: wasm node gate
+        run: scripts/wasm_node_gate.sh --with-cfg-gate
+
   android-ndk:
     name: android ${{ matrix.abi }}
     needs: tree
@@ -1693,6 +1726,39 @@ jobs:
           set -euo pipefail
           python3 scripts/evidence_pointers_test.py
           python3 scripts/evidence_pointers.py check
+      # v62.0.0 (JSON-cut slice F; CC 2.6.1.12) — no write door admits an
+      # object of the earlier form: every trait / PyO3 / capsule / HTTP write
+      # door that takes a signed object reaches the one shared refusal, is the
+      # edition-2 entry, is retired, or carries a written exemption
+      # (scripts/earlier_form_doors.tsv). From disk, no cargo; its witnesses
+      # (fixture trees, each negative named) run first.
+      - name: earlier-form doors are shut or exempt (from disk)
+        run: |
+          set -euo pipefail
+          python3 scripts/earlier_form_doors.py --self-test
+          python3 scripts/earlier_form_doors.py check
+      # v62.0.0 (TR-fix1; CC 4.2.6) — the holders' strict majority has ONE
+      # spelling (admission::accord_threshold); a second `x / 2 + 1` in
+      # production code is red. v62.0.0 (SM-fix1) — and no fixed count stands
+      # in for it: a `"quorum:M/N"` literal or a threshold over a fixed roster
+      # size is red too. From disk, no cargo; its witnesses first.
+      - name: one spelling of the holders' strict majority, no fixed count (from disk)
+        run: |
+          set -euo pipefail
+          python3 scripts/one_threshold.py --self-test
+          python3 scripts/one_threshold.py check
+          python3 scripts/one_consent.py --self-test
+          python3 scripts/one_consent.py check
+      # v62.0.0 (SD-fix2; CLEAN-standing.md §6) — the standing questions
+      # (roster, founders, duty holders, bundle holders, walks, protocol
+      # parse, count shapes) have a closed, shrinking set of readers, and a
+      # room-duty act's walk reads its edges at the act's instant. From disk,
+      # no cargo; its witnesses first.
+      - name: one reader per standing question, a shrinking ratchet (from disk)
+        run: |
+          set -euo pipefail
+          python3 scripts/one_standing.py --self-test
+          python3 scripts/one_standing.py check
       # #934 — the size counter behind evidence/size.tsv (fixtures, no
       # cargo). The size DELTA itself is a report (ci-hygiene.yml, reports.yml);
       # this step only proves the instrument counts what it claims to.
@@ -1812,7 +1878,7 @@ jobs:
     steps:
       - run: apt-get update -qq && apt-get install -y -qq --no-install-recommends python3 git ca-certificates >/dev/null
       - uses: actions/checkout@v6
-      - name: witness (pre-3.42 refusal, repair, post-repair success)
+      - name: witness (the baseline applies on pre-3.42 SQLite; no subsec; defaulted insert)
         run: bash scripts/sqlite_portability_witness.sh
 
   # Build the abi3-py311 wheel via maturin. Per
@@ -2768,8 +2834,13 @@ jobs:
           sha = const("VENDORED_REGISTRY_SHA256")
           if not re.fullmatch(r"[0-9a-f]{64}", sha):
               sys.exit("VENDORED_REGISTRY_SHA256 is not 64 hex: %r" % sha)
+          # v62.0.0 (4r): the tag is the RECORDED one; a pending tag fails here
+          # too (release_ship.sh refuses it first, exit 17).
+          m = re.search(r'^pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded\("([^"]+)"\);$', src, re.M)
+          if not m:
+              sys.exit("registry.rs: VENDORED_CC_TAG records no CIRISConstitution tag (CcTag::Pending?)")
           print(json.dumps({
-              "cc_tag": "v" + const("VENDORED_CC_VERSION"),
+              "cc_tag": m.group(1),
               "registry_sha256": sha,
               "crate_version": sys.argv[1],
               "merge_sha": sys.argv[2],

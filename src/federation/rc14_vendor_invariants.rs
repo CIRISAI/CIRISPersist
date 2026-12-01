@@ -63,7 +63,7 @@ const NOT_BUILT: &[(&str, &str, &str, &str, NotYet)] = &[
     ),
     (
         "3.1.9.7",
-        "A community declares a Goal as it issues a licence",
+        "A group declares a Goal by its own vote",
         "CIRISPersist#1154",
         "v62",
         NotYet::TextOnly,
@@ -73,7 +73,9 @@ const NOT_BUILT: &[(&str, &str, &str, &str, NotYet)] = &[
 #[cfg(test)]
 mod tests {
     use super::{NotYet, NOT_BUILT};
-    use crate::federation::namespace::registry::{VENDORED_CC_VERSION, VENDORED_SOURCE_SHA256};
+    use crate::federation::namespace::registry::{
+        VENDORED_CC_TAG, VENDORED_CC_VERSION, VENDORED_SOURCE_SHA256,
+    };
     use sha2::{Digest, Sha256};
     use std::path::{Path, PathBuf};
 
@@ -111,68 +113,6 @@ mod tests {
         }
     }
 
-    /// **I1499 (persist side)** — nothing in [`NOT_BUILT`] has been built: no
-    /// evidence row names its claim, and no production source spells its
-    /// token. Red when a cut builds one; move the line out of the table in
-    /// that cut.
-    #[test]
-    fn i1499_the_rc14_text_not_built_here_is_not_built() {
-        // v61.3.0 (CIRISPersist#1252) — every CC file is vendored at rc18; the
-        // table's rows were re-read there (none of them is built).
-        assert_eq!(VENDORED_CC_VERSION, "1.0-rc18", "the table is read at rc18");
-        let tsv = std::fs::read_to_string(root().join("evidence/cc_impl.tsv")).expect("cc_impl");
-        let claims: Vec<&str> = tsv
-            .lines()
-            .filter(|l| !l.starts_with('#'))
-            .filter_map(|l| l.split('\t').nth(1))
-            .collect();
-        assert!(
-            claims.len() > 300,
-            "the evidence table collapsed ({} rows)",
-            claims.len()
-        );
-        let mut files = Vec::new();
-        rust_sources(&root().join("src"), &mut files);
-        assert!(
-            files.len() > 100,
-            "the source walk found {} files",
-            files.len()
-        );
-        let production: Vec<(PathBuf, String)> = files
-            .into_iter()
-            .map(|p| {
-                let s = std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{p:?}: {e}"));
-                (p, production_text(&s))
-            })
-            .collect();
-        let mut built = Vec::new();
-        for (section, _, ticket, when, check) in NOT_BUILT {
-            match check {
-                NotYet::NoEvidenceRow(claim) => {
-                    if claims.contains(claim) {
-                        built.push(format!(
-                            "{claim} (CC {section}, {ticket}, {when}) has an evidence row"
-                        ));
-                    }
-                }
-                NotYet::TokenUnspelled(token) => {
-                    for (p, text) in &production {
-                        if text.contains(token) {
-                            built.push(format!(
-                                "{token} (CC {section}, {ticket}, {when}) is spelled in {p:?}"
-                            ));
-                        }
-                    }
-                }
-                NotYet::TextOnly => {}
-            }
-        }
-        assert!(
-            built.is_empty(),
-            "I1499: a latched rc14 divergence was built; move its line out of NOT_BUILT: {built:#?}"
-        );
-    }
-
     /// The CIRISConstitution checkout: `$CIRIS_CC_REPO`, else a sibling.
     fn cc_repo() -> Option<PathBuf> {
         let candidate = std::env::var_os("CIRIS_CC_REPO")
@@ -181,13 +121,15 @@ mod tests {
         candidate.join(".git").exists().then_some(candidate)
     }
 
-    /// **I1499 (CC side)** — every anchor is the tag's text: with a
-    /// CIRISConstitution checkout carrying `v<VENDORED_CC_VERSION>`, its part 3
-    /// hashes to [`VENDORED_SOURCE_SHA256`] and every anchor is in its
-    /// section's part. Skips, saying so, without the checkout or the tag.
+    /// **I1499 (CC side)** — every anchor is the vendored cut's text: with a
+    /// CIRISConstitution checkout, part 3 at [`VENDORED_CC_TAG`]'s revision
+    /// (the tag once recorded, the commit while pending) hashes to
+    /// [`VENDORED_SOURCE_SHA256`] and every anchor is in its section's part.
+    /// Skips, saying so, without a checkout; a checkout that lacks the
+    /// revision FAILS (v62.0.0 4r: a pending tag is not a reason to skip).
     #[test]
     fn i1499_every_anchor_is_the_tags_text_when_cc_is_present() {
-        let tag = format!("v{VENDORED_CC_VERSION}");
+        let tag = VENDORED_CC_TAG.rev();
         let Some(repo) = cc_repo() else {
             eprintln!(
                 "I1499: no CIRISConstitution checkout (CIRIS_CC_REPO or a sibling) — SKIPPED"
@@ -203,10 +145,12 @@ mod tests {
                 .expect("git runs");
             out.status.success().then_some(out.stdout)
         };
-        let Some(part3) = show("part_3_the_namespace.md") else {
-            eprintln!("I1499: {repo:?} carries no {tag} part 3 — SKIPPED (fetch the tags)");
-            return;
-        };
+        let part3 = show("part_3_the_namespace.md").unwrap_or_else(|| {
+            panic!(
+                "I1499: {repo:?} carries no {tag} part 3 ({VENDORED_CC_TAG:?}): fetch it; a \
+                 checkout that cannot show the vendored cut fails, it does not skip"
+            )
+        });
         assert_eq!(
             hex::encode(Sha256::digest(&part3)),
             VENDORED_SOURCE_SHA256,

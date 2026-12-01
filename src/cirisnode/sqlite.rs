@@ -24,8 +24,8 @@ use uuid::Uuid;
 use super::federation_announcement::{DeliveryAttestation, TransportMedium};
 use super::service::{LegacyLedgerRow, NodeCoreService};
 use super::types::{
-    CreditsLedgerEntry, CreditsUpdate, ExpertiseLedgerEntry, ExpertiseUpdate, PromotionAttestation,
-    RoutableContributor, TargetRowKind, VoteWeight,
+    CreditsLedgerEntry, CreditsUpdate, ExpertiseLedgerEntry, ExpertiseUpdate, RoutableContributor,
+    TargetRowKind, VoteWeight,
 };
 use super::Error;
 
@@ -101,39 +101,6 @@ impl SqliteNodeCoreBackend {
 }
 
 impl NodeCoreService for SqliteNodeCoreBackend {
-    async fn put_promotion_attestation(&self, att: PromotionAttestation) -> Result<(), Error> {
-        super::verify::verify_envelope_signed(&att, &att.signature, &att.attested_by)?;
-        let attestation_id = parse_id(&att.attestation_id)?.to_string();
-        super::rows::check_promotion_targets(&self.directory(), att.target_kind, &att.target_ids)
-            .await?;
-        let target_ids_json = serde_json::to_string(&att.target_ids)
-            .map_err(|e| Error::Internal(format!("target_ids serialize: {e}")))?;
-        let aggregate_evidence = serde_json::to_string(&att.aggregate_evidence)
-            .map_err(|e| Error::Internal(format!("aggregate_evidence serialize: {e}")))?;
-        let guard = self.conn.lock();
-        guard
-            .execute(
-                "INSERT INTO cirisnode_promotion_attestations (\
-                    attestation_id, target_kind, target_ids, attested_by, \
-                    aggregate_evidence, attested_at, signature, signing_key_id, \
-                    signature_verified, persist_row_hash\
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9)",
-                params![
-                    attestation_id,
-                    target_kind_str(att.target_kind),
-                    target_ids_json,
-                    att.attested_by,
-                    aggregate_evidence,
-                    fmt_datetime(att.attested_at),
-                    att.signature.ed25519,
-                    att.attested_by,
-                    att.signature.ed25519,
-                ],
-            )
-            .map_err(|e| map_sqlite_error(e, "put_promotion_attestation"))?;
-        Ok(())
-    }
-
     async fn routable_contributors(
         &self,
         domain: &str,
@@ -143,21 +110,20 @@ impl NodeCoreService for SqliteNodeCoreBackend {
         let mut stmt = guard
             .prepare(
                 "SELECT contributor_id, expertise FROM cirisnode_expertise_ledger \
-                 WHERE domain = ?1 AND language = ?2 \
-                   AND expertise > 0 AND is_active = 1 \
-                 ORDER BY expertise DESC",
+                 WHERE domain = ?1 AND language = ?2 AND is_active = 1",
             )
             .map_err(|e| map_sqlite_error(e, "routable_contributors prepare"))?;
         let rows = stmt
             .query_map(params![domain, language], |row| {
-                Ok(RoutableContributor {
-                    contributor_id: row.get::<_, String>(0)?,
-                    expertise: row.get::<_, f64>(1)?,
-                })
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
             })
             .map_err(|e| map_sqlite_error(e, "routable_contributors query"))?;
-        let out: Result<Vec<_>, _> = rows.collect();
-        out.map_err(|e| map_sqlite_error(e, "routable_contributors collect"))
+        let rows: Vec<(String, String)> = rows
+            .collect::<Result<_, _>>()
+            .map_err(|e| map_sqlite_error(e, "routable_contributors collect"))?;
+        // v62.0.0 (P1-fix8) — `TEXT` cannot order a decimal: the above-zero
+        // filter and the ranking are the exact rule both backends share.
+        super::service::rank_routable(rows)
     }
 
     async fn read_vote_weight(
@@ -169,46 +135,33 @@ impl NodeCoreService for SqliteNodeCoreBackend {
     ) -> Result<Option<VoteWeight>, Error> {
         let (credits, expertise_row) = {
             let guard = self.conn.lock();
-            let credits: Option<f64> = guard
+            let credits: Option<String> = guard
                 .query_row(
                     "SELECT balance FROM cirisnode_credits_ledger \
                      WHERE contributor_id = ?1 AND domain = ?2 \
                        AND language = ?3 AND subject = ?4",
                     params![contributor_id, domain, language, subject],
-                    |row| row.get::<_, f64>(0),
+                    |row| row.get::<_, String>(0),
                 )
                 .optional()
                 .map_err(|e| map_sqlite_error(e, "read_vote_weight credits"))?;
-            let expertise_row: Option<(f64, bool)> = guard
+            let expertise_row: Option<(String, bool)> = guard
                 .query_row(
                     "SELECT expertise, is_active FROM cirisnode_expertise_ledger \
                      WHERE contributor_id = ?1 AND domain = ?2 AND language = ?3",
                     params![contributor_id, domain, language],
-                    |row| Ok((row.get::<_, f64>(0)?, row.get::<_, bool>(1)?)),
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?)),
                 )
                 .optional()
                 .map_err(|e| map_sqlite_error(e, "read_vote_weight expertise"))?;
             (credits, expertise_row)
         };
-        let credits = credits.unwrap_or(0.0);
-        let (expertise, is_active) = expertise_row.unwrap_or((0.0, false));
-        if credits == 0.0 && expertise == 0.0 && !is_active {
-            return Ok(None);
-        }
-        // SCHEMA.md §5.2: expertise_multiplier = 1 + 4*expertise ([1, 5]);
-        // active_tier_multiplier = 1.5 if active else 0.5.
-        let expertise_multiplier = 1.0 + 4.0 * expertise;
-        let active_tier_multiplier = if is_active { 1.5 } else { 0.5 };
-        Ok(Some(VoteWeight {
-            contributor_id: contributor_id.to_owned(),
-            domain: domain.to_owned(),
-            language: language.to_owned(),
-            subject: subject.to_owned(),
+        // v62.0.0 (P1-fix8) — SCHEMA.md §5.2, exactly (the shared rule).
+        super::service::vote_weight_of(
+            (contributor_id, domain, language, subject),
             credits,
-            expertise_multiplier,
-            active_tier_multiplier,
-            weight: credits * expertise_multiplier * active_tier_multiplier,
-        }))
+            expertise_row,
+        )
     }
 
     async fn get_credits_ledger(
@@ -234,7 +187,7 @@ impl NodeCoreService for SqliteNodeCoreBackend {
                             row.get::<_, String>(1)?,
                             row.get::<_, String>(2)?,
                             row.get::<_, String>(3)?,
-                            row.get::<_, f64>(4)?,
+                            row.get::<_, String>(4)?,
                             row.get::<_, Option<String>>(5)?,
                             row.get::<_, String>(6)?,
                             row.get::<_, String>(7)?,
@@ -251,7 +204,8 @@ impl NodeCoreService for SqliteNodeCoreBackend {
                 domain: d,
                 language: l,
                 subject: s,
-                balance,
+                // v62.0.0 (P1-fix8) — the exact decimal, canonical text.
+                balance: super::service::stored_decimal("balance", &balance)?.canonical(),
                 last_update_contribution: src,
                 last_updated_at: parse_datetime(&upd)?,
                 created_at: parse_datetime(&created)?,
@@ -281,7 +235,7 @@ impl NodeCoreService for SqliteNodeCoreBackend {
                             row.get::<_, String>(0)?,
                             row.get::<_, String>(1)?,
                             row.get::<_, String>(2)?,
-                            row.get::<_, f64>(3)?,
+                            row.get::<_, String>(3)?,
                             row.get::<_, bool>(4)?,
                             row.get::<_, String>(5)?,
                             row.get::<_, Option<String>>(6)?,
@@ -298,7 +252,7 @@ impl NodeCoreService for SqliteNodeCoreBackend {
                 contributor_id: c,
                 domain: d,
                 language: l,
-                expertise,
+                expertise: super::service::stored_decimal("expertise", &expertise)?.canonical(),
                 is_active,
                 last_updated_at: parse_datetime(&upd)?,
                 last_update_contribution: src,
@@ -363,67 +317,6 @@ impl NodeCoreService for SqliteNodeCoreBackend {
 
     // ── Federation delivery attestations (v2.1, CIRISPersist#101) ──
 
-    async fn put_delivery_attestation(
-        &self,
-        attestation: DeliveryAttestation,
-    ) -> Result<(), Error> {
-        let canonical_hash = attestation.canonical_hash_bytes()?;
-        let sig_classical = attestation.signature_classical_bytes()?;
-        let pqc_bytes = attestation.signature_pqc_bytes()?;
-        let directory = self.directory();
-        super::rows::check_announcement_held(&directory, &attestation.announcement_id).await?;
-        let canonical = attestation
-            .canonical_bytes()
-            .map_err(|e| Error::Signature(format!("canonical_bytes: {e}")))?;
-        crate::verify::verify_hybrid_via_directory(
-            &directory,
-            &canonical,
-            &attestation.peer_key_id,
-            &attestation.signature_classical_base64,
-            attestation.signature_pqc_base64.as_deref(),
-            // v37.0.0 — Strict, in lockstep with the postgres twin: a policy
-            // that differed between backends would make the accepted set
-            // depend on which backend the node was compiled with.
-            crate::verify::hybrid::HybridPolicy::Strict,
-            None,
-        )
-        .await
-        .map_err(|e| Error::Signature(format!("delivery_attestation verify: {e}")))?;
-        let persist_row_hash = crate::federation::types::compute_persist_row_hash(&attestation)
-            .map_err(|e| Error::Internal(format!("persist_row_hash: {e}")))?;
-        let guard = self.conn.lock();
-        // `INSERT OR IGNORE` collapses the (announcement_id, peer_key_id) PK
-        // conflict to a no-op — the idempotent replay path per FSD §3.2.1.
-        guard
-            .execute(
-                "INSERT OR IGNORE INTO cirisnode_federation_delivery_attestations (\
-                    announcement_id, announcement_canonical_hash, peer_key_id, \
-                    peer_pubkey_ed25519_base64, received_at, transport_id, \
-                    signature_classical, signature_pqc, signature_verified, persist_row_hash\
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9)",
-                params![
-                    attestation.announcement_id,
-                    canonical_hash.as_slice(),
-                    attestation.peer_key_id,
-                    attestation.peer_pubkey_ed25519_base64,
-                    fmt_datetime(attestation.received_at),
-                    attestation.transport_id.as_str(),
-                    sig_classical.as_slice(),
-                    pqc_bytes,
-                    persist_row_hash,
-                ],
-            )
-            .map_err(|e| {
-                if let rusqlite::Error::SqliteFailure(err, _) = &e {
-                    if matches!(err.code, rusqlite::ErrorCode::ConstraintViolation) {
-                        return Error::InvalidArgument(format!("put_delivery_attestation: {e}"));
-                    }
-                }
-                Error::Backend(format!("put_delivery_attestation: {e}"))
-            })?;
-        Ok(())
-    }
-
     async fn list_delivery_attestations(
         &self,
         announcement_id: &str,
@@ -433,8 +326,7 @@ impl NodeCoreService for SqliteNodeCoreBackend {
             let mut stmt = guard
                 .prepare(
                     "SELECT announcement_id, announcement_canonical_hash, peer_key_id, \
-                            peer_pubkey_ed25519_base64, received_at, transport_id, \
-                            signature_classical, signature_pqc \
+                            received_at, transport_id, signature_composite \
                      FROM cirisnode_federation_delivery_attestations \
                      WHERE announcement_id = ?1 \
                      ORDER BY received_at DESC",
@@ -448,9 +340,7 @@ impl NodeCoreService for SqliteNodeCoreBackend {
                         row.get::<_, String>(2)?,
                         row.get::<_, String>(3)?,
                         row.get::<_, String>(4)?,
-                        row.get::<_, String>(5)?,
-                        row.get::<_, Vec<u8>>(6)?,
-                        row.get::<_, Option<Vec<u8>>>(7)?,
+                        row.get::<_, Vec<u8>>(5)?,
                     ))
                 })
                 .map_err(|e| map_sqlite_error(e, "list_delivery_attestations query"))?;
@@ -458,7 +348,7 @@ impl NodeCoreService for SqliteNodeCoreBackend {
             out.map_err(|e| map_sqlite_error(e, "list_delivery_attestations collect"))?
         };
         let mut out = Vec::with_capacity(rows.len());
-        for (id, hash, peer, pubkey, received_at, transport, sig_c, sig_p) in rows {
+        for (id, hash, peer, received_at, transport, sig) in rows {
             let canonical_hash: [u8; 32] = <[u8; 32]>::try_from(hash.as_slice())
                 .map_err(|_| Error::Backend("stored canonical_hash not 32 bytes".to_string()))?;
             let transport_id = TransportMedium::from_wire_str(&transport).ok_or_else(|| {
@@ -469,14 +359,11 @@ impl NodeCoreService for SqliteNodeCoreBackend {
                 announcement_canonical_hash_base64:
                     super::federation_announcement::encode_canonical_hash_base64(&canonical_hash),
                 peer_key_id: peer,
-                peer_pubkey_ed25519_base64: pubkey,
                 received_at: parse_datetime(&received_at)?,
                 transport_id,
-                signature_classical_base64: super::federation_announcement::encode_signature_base64(
-                    &sig_c,
+                signature_composite_base64: super::federation_announcement::encode_signature_base64(
+                    &sig,
                 ),
-                signature_pqc_base64: sig_p
-                    .map(|b| super::federation_announcement::encode_signature_base64(&b)),
             });
         }
         Ok(out)

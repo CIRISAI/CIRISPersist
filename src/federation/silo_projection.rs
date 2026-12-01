@@ -152,26 +152,3 @@ impl ProjectionRebuild {
         None
     }
 }
-
-/// **The gate** (CLM-silo-projection-rebuildable): the projection rebuilt
-/// from the rows is byte-equal to the live table, or a refusal naming the
-/// first row that differs.
-// The no-backend builds hold only the memory backend, whose caller is the
-// test witness; the live predicate is `Engine::check_silo_projection`.
-#[cfg_attr(not(any(feature = "sqlite", feature = "postgres")), allow(dead_code))]
-pub(crate) async fn check_projection_rebuild<D>(
-    dir: &D,
-    projection: SiloProjection,
-) -> Result<ProjectionRebuild, super::Error>
-where
-    D: super::attestation_admit::AttestationStore,
-{
-    let rebuild = dir.projection_rebuild(projection).await?;
-    if let Some(diff) = rebuild.divergence() {
-        return Err(super::Error::Backend(format!(
-            "{} is not its from-rows rebuild (CLM-silo-projection-rebuildable): {diff}",
-            projection.as_str()
-        )));
-    }
-    Ok(rebuild)
-}

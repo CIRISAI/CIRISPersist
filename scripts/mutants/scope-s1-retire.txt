@@ -29,6 +29,3 @@
 tests: test(/i1150|i1487|i1492|i1620|replication_policy::tests/)
 
 src/federation/replication_policy.rs refuse_retired_framed
-src/federation/group_plane.rs check_cosigned_withdraws
-src/store/sqlite.rs insert_known_wire_hash
-src/store/postgres.rs insert_known_wire_hash

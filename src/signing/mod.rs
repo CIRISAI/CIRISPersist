@@ -9,9 +9,10 @@
 //! without going through Python.
 //!
 //! [`LocalSigner`] lifts the construction + sign primitives to a
-//! Rust-public struct. PyO3 `Engine.local_sign` /
-//! `local_pqc_sign` are now thin wrappers — one implementation,
-//! both surfaces (CIRISPersist#7 single-source-of-truth pattern).
+//! Rust-public struct. v62.0.0 (F0-cp8): the host surface signs only a
+//! composite (PyO3 `Engine.sign_composite(domain, message)` over
+//! [`LocalSigner::sign_composite`]); the lone-half verbs `local_sign` /
+//! `local_pqc_sign` are removed from it.
 //!
 //! # Construction
 //!
@@ -30,12 +31,10 @@
 //! // Hot-path Ed25519 sign.
 //! let sig: [u8; 64] = signer.sign_ed25519(canonical_bytes)?;
 //!
-//! // Cold-path ML-DSA-65 sign (3309 bytes; FIPS 204 final).
-//! let pqc_sig: Vec<u8> = signer.sign_ml_dsa_65(canonical_bytes).await?;
-//!
-//! // Hybrid (Ed25519 + ML-DSA-65 over canonical || classical_sig)
-//! // matching CIRISVerify's HybridSignature spec.
-//! let hybrid = signer.sign_hybrid(canonical_bytes).await?;
+//! // The composite (ML-DSA-65-Ed25519, CC 2.6.1.7): the one signature a
+//! // peer verifies. v62.0.0 (VA-pair-signing): the lone ML-DSA-65 signer and
+//! // the separate-pair `sign_hybrid` are deleted.
+//! let composite: Vec<u8> = signer.sign_composite(canonical_bytes).await?;
 //! ```
 //!
 //! # Both-or-neither PQC config
@@ -44,8 +43,7 @@
 //! without the other returns
 //! [`LocalSignerError::PqcConfigInconsistent`]. When neither is
 //! configured, the signer is Ed25519-only —
-//! [`LocalSigner::sign_ml_dsa_65`] and
-//! [`LocalSigner::sign_hybrid`] return
+//! [`LocalSigner::sign_composite`] returns
 //! [`LocalSignerError::PqcNotConfigured`].
 //!
 //! # Seed-management discipline
@@ -62,10 +60,6 @@ use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine as _;
-use ciris_crypto::{
-    ClassicalAlgorithm, HybridSignature, PqcAlgorithm, SignatureMode, TaggedClassicalSignature,
-    TaggedPqcSignature, CRYPTO_KIND_CIRIS_V1,
-};
 use ciris_keyring::{HardwareSigner, MlDsa65SoftwareSigner, PqcSigner};
 use ed25519_dalek::{Signer as _, SigningKey};
 
@@ -129,7 +123,7 @@ pub enum LocalSignerError {
         detail: String,
     },
 
-    /// `sign_ml_dsa_65` or `sign_hybrid` called when the signer
+    /// `sign_composite` called when the signer
     /// was constructed without PQC config.
     #[error("PQC local not configured (set pqc_key_id + pqc_key_path)")]
     PqcNotConfigured,
@@ -146,7 +140,7 @@ pub enum LocalSignerError {
     /// the structural case where the synchronous
     /// [`LocalSigner::sign_ed25519`] hot-path is called on a hardware
     /// classical signer (whose `sign` is async): use
-    /// [`LocalSigner::sign_hybrid`] instead.
+    /// [`LocalSigner::sign_composite`] instead.
     #[error("classical (Ed25519) sign: {0}")]
     ClassicalSign(String),
     /// v19.2.0 (CIRISPersist#493) — self-enc derivation requires the raw
@@ -155,6 +149,18 @@ pub enum LocalSignerError {
     /// enc keys from its own keystore identity instead.
     #[error("self-enc derivation requires a software (plaintext-seed) identity; this signer is hardware-custodied")]
     SelfEncRequiresSoftwareSeed,
+    /// v62.0.0 (slice D, CIRISVerify 23 composite cut) — a CC 2.6.1.7
+    /// composite ML-DSA-65-Ed25519 signature was asked for, and this signer's
+    /// ML-DSA half cannot produce it: that half signs under the FIPS 204
+    /// context `COMPSIG-MLDSA65-Ed25519-SHA512`, and the `PqcSigner` answered
+    /// `PqcSigner::sign_with_context` with the keyring's NotSupported default.
+    /// Persist never loads an ML-DSA seed to work around it (key custody
+    /// stays in the keyring).
+    #[error(
+        "composite_signing_unavailable: the ML-DSA-65 half of a CC 2.6.1.7 composite signs under \
+         a FIPS 204 context, and this signer's PqcSigner has no context-sign"
+    )]
+    CompositeUnavailable,
 }
 
 /// v7.1.0 (CIRISPersist#224) — the classical (Ed25519) half of a
@@ -178,8 +184,7 @@ pub enum LocalSignerError {
 /// Both variants cache the 32-byte Ed25519 public key at construction
 /// (the `HardwareSigner::public_key` read is async; capturing it once
 /// keeps [`LocalSigner::public_key_b64`] a synchronous accessor — its
-/// existing contract, exercised on hot paths across `federation::emit`
-/// / `federation::read`).
+/// existing contract).
 enum ClassicalSigner {
     /// Plaintext in-process Ed25519 key (the software-identity path —
     /// [`LocalSigner::from_config`] / [`LocalSigner::from_parts`]).
@@ -232,6 +237,30 @@ impl ClassicalSigner {
     }
 }
 
+/// The ML-DSA-65 half of a seed-file identity: the keyring's file-backed
+/// signer, which needs the keyring's `fs` tier (persist's `host` feature). A
+/// node build has no file-backed keyring: its keys live in the host's seal,
+/// so a seed-file PQC config is refused there rather than read by persist.
+#[cfg(feature = "host")]
+fn load_mldsa_seed_file(
+    path: &std::path::Path,
+    alias: &str,
+) -> Result<MlDsa65SoftwareSigner, ciris_keyring::KeyringError> {
+    MlDsa65SoftwareSigner::from_seed_file(path, alias)
+}
+
+#[cfg(not(feature = "host"))]
+fn load_mldsa_seed_file(
+    _path: &std::path::Path,
+    _alias: &str,
+) -> Result<MlDsa65SoftwareSigner, ciris_keyring::KeyringError> {
+    Err(ciris_keyring::KeyringError::NotSupported {
+        operation: "a seed-file ML-DSA-65 identity needs the keyring's file tier (persist feature \
+                    `host`); a node's keys are in the host seal"
+            .into(),
+    })
+}
+
 /// Local identity signer — Rust-public surface for federation
 /// peers (CIRISLensCore, CIRISEdge, registry, partner sites)
 /// that need to sign as the deployment's local identity.
@@ -244,6 +273,9 @@ pub struct LocalSigner {
     key_id: String,
     pqc_signer: Option<Arc<dyn PqcSigner>>,
     pqc_key_id: Option<String>,
+    /// v62.0.0 — the composite identity-ref, once read
+    /// ([`Self::federation_id`]); the signer's keys are fixed for its life.
+    identity_ref: std::sync::OnceLock<String>,
 }
 
 impl std::fmt::Debug for LocalSigner {
@@ -305,12 +337,11 @@ impl LocalSigner {
         let (pqc_key_id_out, pqc_signer) = match (&cfg.pqc_key_id, &cfg.pqc_key_path) {
             (Some(id), Some(path)) => {
                 let path_str = path.to_string_lossy().into_owned();
-                let signer = MlDsa65SoftwareSigner::from_seed_file(path, id).map_err(|e| {
-                    LocalSignerError::PqcSeedLoad {
+                let signer =
+                    load_mldsa_seed_file(path, id).map_err(|e| LocalSignerError::PqcSeedLoad {
                         path: path_str.clone(),
                         detail: format!("{e}"),
-                    }
-                })?;
+                    })?;
                 tracing::info!(
                     local_pqc_key_id = id.as_str(),
                     seed_path = path_str.as_str(),
@@ -334,6 +365,7 @@ impl LocalSigner {
             key_id: cfg.key_id.clone(),
             pqc_signer,
             pqc_key_id: pqc_key_id_out,
+            identity_ref: std::sync::OnceLock::new(),
         })
     }
 
@@ -352,6 +384,7 @@ impl LocalSigner {
             key_id,
             pqc_signer,
             pqc_key_id,
+            identity_ref: std::sync::OnceLock::new(),
         }
     }
 
@@ -395,100 +428,75 @@ impl LocalSigner {
             key_id,
             pqc_signer,
             pqc_key_id,
+            identity_ref: std::sync::OnceLock::new(),
         })
     }
 
     /// Ed25519 sign canonical bytes. Returns the 64-byte signature.
-    /// Hot-path; no async. Mirrors PyO3 `engine.local_sign(message)`.
+    /// Hot-path; no async. Rust-internal (v62.0.0: no host verb exposes a
+    /// lone Ed25519 half).
     ///
     /// v7.1.0 (CIRISPersist#224): this synchronous accessor signs only
     /// for the plaintext classical half. A hardware-custodied classical
     /// ([`ClassicalSigner::Hardware`]) signs through the async
     /// [`HardwareSigner`] trait, so it returns
     /// [`LocalSignerError::ClassicalSign`] here — use
-    /// [`Self::sign_hybrid`] (the deliverable path for a hardware-hybrid
-    /// signer). The software-identity callers that use this hot path
-    /// (`federation::emit` trust grants, the secrets client) always hold
-    /// a plaintext signer.
+    /// [`Self::sign_composite`] (the deliverable path for a hardware-hybrid
+    /// signer). The software-identity caller that uses this hot path (the
+    /// secrets client) always holds a plaintext signer.
     pub fn sign_ed25519(&self, message: &[u8]) -> Result<[u8; 64], LocalSignerError> {
         match &self.classical {
             ClassicalSigner::Plaintext(sk) => Ok(sk.sign(message).to_bytes()),
             ClassicalSigner::Hardware { .. } => Err(LocalSignerError::ClassicalSign(
                 "synchronous sign_ed25519 is unavailable for a hardware-custodied classical key \
-                 (its HardwareSigner::sign is async); use sign_hybrid"
+                 (its HardwareSigner::sign is async); use sign_composite"
                     .to_string(),
             )),
         }
     }
 
-    /// ML-DSA-65 sign canonical bytes. Returns the 3309-byte
-    /// signature (FIPS 204 final). Async because the underlying
-    /// `PqcSigner` trait is async — HW post-quantum signers may
-    /// require async I/O when they land.
+    /// v62.0.0 (slice D) — the CC 2.6.1.7 composite ML-DSA-65-Ed25519
+    /// signature over `message` (3373 bytes, `mldsaSig || ed25519Sig`): what
+    /// CIRISVerify 23's forward transparency heads, witness cosignatures and
+    /// §19 substrate objects carry.
     ///
-    /// Returns [`LocalSignerError::PqcNotConfigured`] if the signer
-    /// was constructed without PQC config.
-    pub async fn sign_ml_dsa_65(&self, message: &[u8]) -> Result<Vec<u8>, LocalSignerError> {
-        let signer = self
+    /// Composed from Verify's public pieces, no seed read: `M' =
+    /// composite::message_representative(message)`; the ML-DSA half by the
+    /// keyring's FIPS 204 context-sign (`PqcSigner::sign_with_context(LABEL,
+    /// M')`); the Ed25519 half over `M'` by the classical signer (a hardware
+    /// key signs in its hardware); `composite::assemble_composite` checks both
+    /// halves under the composite key before returning the bytes.
+    ///
+    /// # Errors
+    /// [`LocalSignerError::PqcNotConfigured`] without a PQC half;
+    /// [`LocalSignerError::CompositeUnavailable`] when the PQC signer has no
+    /// context-sign (the keyring's default); [`LocalSignerError::PqcSign`] /
+    /// [`LocalSignerError::ClassicalSign`] when a half fails.
+    pub async fn sign_composite(&self, message: &[u8]) -> Result<Vec<u8>, LocalSignerError> {
+        use ciris_crypto::composite::{
+            assemble_composite, message_representative, CompositePublicKey, LABEL,
+        };
+        let pqc = self
             .pqc_signer
             .as_ref()
             .ok_or(LocalSignerError::PqcNotConfigured)?;
-        signer
-            .sign(message)
-            .await
-            .map_err(|e| LocalSignerError::PqcSign(format!("{e}")))
-    }
-
-    /// Hybrid sign canonical bytes — Ed25519 over `message`, then
-    /// ML-DSA-65 over `(message || classical_sig)` (the bound
-    /// signature pattern that prevents stripping attacks). Returns
-    /// the canonical [`HybridSignature`] shape persist already uses
-    /// for federation rows.
-    ///
-    /// Lens-core detection events are federation evidence and want
-    /// hybrid sigs at v0.1.0 to match the posture edge envelopes
-    /// ship with. This is the convenience composition of
-    /// `sign_ed25519` + `sign_ml_dsa_65` + bound-payload assembly.
-    ///
-    /// Returns [`LocalSignerError::PqcNotConfigured`] if the signer
-    /// was constructed without PQC config.
-    pub async fn sign_hybrid(&self, message: &[u8]) -> Result<HybridSignature, LocalSignerError> {
-        let signer = self
-            .pqc_signer
-            .as_ref()
-            .ok_or(LocalSignerError::PqcNotConfigured)?;
-
-        // v7.1.0 (#224): the Ed25519 half dispatches on the classical
-        // signer — plaintext signs in-process, hardware signs through
-        // the sealed HardwareSigner (custody preserved, never unsealed).
-        let classical_sig = self.classical.sign(message).await?;
-        let mut bound = Vec::with_capacity(message.len() + classical_sig.len());
-        bound.extend_from_slice(message);
-        bound.extend_from_slice(&classical_sig);
-
-        let pqc_sig = signer
-            .sign(&bound)
-            .await
-            .map_err(|e| LocalSignerError::PqcSign(format!("{e}")))?;
-        let pqc_pk = signer
+        let representative = message_representative(message);
+        let mldsa_sig = match pqc.sign_with_context(LABEL, &representative).await {
+            Ok(sig) => sig,
+            Err(ciris_keyring::KeyringError::NotSupported { .. }) => {
+                return Err(LocalSignerError::CompositeUnavailable)
+            }
+            Err(e) => return Err(LocalSignerError::PqcSign(format!("{e}"))),
+        };
+        let ed_sig = self.classical.sign(&representative).await?;
+        let mldsa_pk = pqc
             .public_key()
             .await
             .map_err(|e| LocalSignerError::PqcSign(format!("{e}")))?;
-
-        Ok(HybridSignature {
-            crypto_kind: CRYPTO_KIND_CIRIS_V1,
-            classical: TaggedClassicalSignature {
-                algorithm: ClassicalAlgorithm::Ed25519,
-                signature: classical_sig.to_vec(),
-                public_key: self.classical.public_key_bytes().to_vec(),
-            },
-            pqc: TaggedPqcSignature {
-                algorithm: PqcAlgorithm::MlDsa65,
-                signature: pqc_sig,
-                public_key: pqc_pk,
-            },
-            mode: SignatureMode::HybridRequired,
-        })
+        let public = CompositePublicKey::from_halves(&mldsa_pk, &self.classical.public_key_bytes())
+            .map_err(|e| LocalSignerError::PqcSign(format!("composite public key: {e}")))?;
+        assemble_composite(&public, message, &mldsa_sig, &ed_sig)
+            .map_err(|e| LocalSignerError::PqcSign(format!("composite assemble: {e}")))
     }
 
     /// v19.2.0 (CIRISPersist#493) — THIS node's content-tier
@@ -497,7 +505,7 @@ impl LocalSigner {
     /// `ciris_crypto::self_enc` (HKDF-SHA256, the same derivation the
     /// KEM-open/decrypt side re-runs on the same seed) — so
     /// `published enc pubkey ⟷ decrypt privkey` holds BY CONSTRUCTION,
-    /// exactly as `local_derived_key_id` + `sign_hybrid` already
+    /// exactly as `local_derived_key_id` + `sign_composite` already
     /// guarantee for the signing identity. Public halves only; the
     /// private halves are derived, dropped, and zeroized here — the raw
     /// seed never crosses the API (CIRISServer#313: the reverse-path KEX
@@ -583,6 +591,37 @@ impl LocalSigner {
     /// (CIRISPersist#247).
     pub fn derived_key_id(&self) -> String {
         ciris_verify_core::fedcode::derive_key_id(&self.key_id, &self.ed25519_public_key_bytes())
+    }
+
+    /// v62.0.0 (JSON-cut slice B) — **the id this signer states rows under**:
+    /// with its ML-DSA-65 half, its composite key's identity-ref (the `iss`
+    /// of every edition-2 statement it signs, RFC 9679); without one, the
+    /// earlier [`Self::derived_key_id`]. Every "is this signer that identity"
+    /// comparison asks this, so a composite signer is recognised by the id
+    /// its statements carry.
+    pub async fn federation_id(&self) -> String {
+        if let Some(iref) = self.identity_ref.get() {
+            return iref.clone();
+        }
+        if self.pqc_signer.is_some() {
+            if let Ok((_, iref)) = crate::federation::edition2::produce::signer_identity(self).await
+            {
+                return self.identity_ref.get_or_init(|| iref).clone();
+            }
+        }
+        self.derived_key_id()
+    }
+
+    /// [`Self::federation_id`] without awaiting: the identity-ref once
+    /// [`Self::federation_id`] has read it (every Engine constructor does, at
+    /// boot), else the earlier [`Self::derived_key_id`]. For a synchronous
+    /// preflight ([`check_announcing_signer`](crate::federation::blobs::check_announcing_signer)).
+    #[must_use]
+    pub fn federation_id_now(&self) -> String {
+        self.identity_ref
+            .get()
+            .cloned()
+            .unwrap_or_else(|| self.derived_key_id())
     }
 
     /// Local ML-DSA-65 public key, base64 standard alphabet
@@ -807,62 +846,69 @@ pub async fn federation_key_id_of(
     ))
 }
 
-/// CIRISPersist#851 (`BLOB_REPLICATION.md` §20.3) — a [`LocalSigner`] as
-/// verify-core's [`SelfSigner`](ciris_verify_core::self_at_login::SelfSigner),
-/// so the node can produce the occurrence-plane envelopes
-/// (`produce_signed_identity_occurrence`) with the same bound hybrid form
-/// (`sign_bound`: Ed25519 over the bytes, ML-DSA-65 over bytes ‖ ed25519_sig)
-/// the gates verify. Borrows the signer; caches only the derived key id.
-pub struct LocalSelfSigner<'a> {
-    signer: &'a LocalSigner,
-    key_id: String,
+/// v62.0.0 (E6-fix4) — **a stream's writer, and its ONE writer id.**
+///
+/// The chunk-DAG doors record a stream's owner at its first append
+/// (`put_blob_chunk_scoped`, `register_stream_epoch_dek`) and check it at the
+/// seal (`seal_stream_scoped`, I41). The append door used to name the writer
+/// by [`federation_key_id_of`] over a `HardwareSigner` (the earlier derived
+/// id), while the seal door named it by [`LocalSigner::federation_id`] (the
+/// composite key's identity-ref). So one composite signer had two ids and its
+/// own seal was refused "belongs to another writer".
+///
+/// The rule (CC 2.6.1.1, edition 2: an identity IS its key's identity-ref,
+/// the `kid` / `iss` of every statement it signs): a writer that holds a
+/// [`LocalSigner`] is named by [`LocalSigner::federation_id`], at every door.
+/// Only a writer with no LocalSigner (a classical-only hardware signer, which
+/// cannot seal or announce: §20.5 hybrid-only) keeps the derived id.
+#[derive(Clone, Copy)]
+pub enum Writer<'a> {
+    /// A LocalSigner: named by its identity-ref (its derived id when it has
+    /// no PQC half, the same value [`federation_key_id_of`] gives).
+    Local(&'a LocalSigner),
+    /// A hardware signer with no LocalSigner behind it.
+    Hardware(&'a (dyn HardwareSigner + 'a)),
 }
 
-impl<'a> LocalSelfSigner<'a> {
-    /// Borrow `signer` as a [`SelfSigner`](ciris_verify_core::self_at_login::SelfSigner).
-    pub fn new(signer: &'a LocalSigner) -> Self {
-        Self {
-            signer,
-            key_id: signer.derived_key_id(),
+impl<'a> Writer<'a> {
+    /// The writer an engine appends and seals as: its LocalSigner when it
+    /// holds one, else its composed hardware signer. The same choice the
+    /// seal door's `announcing_signer` makes.
+    #[must_use]
+    pub fn of(local: Option<&'a LocalSigner>, hardware: &'a (dyn HardwareSigner + 'a)) -> Self {
+        match local {
+            Some(l) => Self::Local(l),
+            None => Self::Hardware(hardware),
+        }
+    }
+
+    /// **The writer id**: the one derivation every chunk-DAG door uses.
+    ///
+    /// # Errors
+    /// [`federation_key_id_of`]'s, for a hardware writer.
+    pub async fn key_id(&self) -> Result<String, crate::engine::SignError> {
+        match self {
+            Self::Local(l) => Ok(l.federation_id().await),
+            Self::Hardware(h) => federation_key_id_of(*h).await,
         }
     }
 }
 
-fn integrity(e: impl std::fmt::Display) -> ciris_verify_core::VerifyError {
-    ciris_verify_core::VerifyError::IntegrityError {
-        message: e.to_string(),
+impl<'a> From<&'a LocalSigner> for Writer<'a> {
+    fn from(l: &'a LocalSigner) -> Self {
+        Self::Local(l)
     }
 }
 
-#[async_trait::async_trait]
-impl ciris_verify_core::self_at_login::SelfSigner for LocalSelfSigner<'_> {
-    fn key_id(&self) -> &str {
-        &self.key_id
+impl<'a> From<&'a LocalSignerHardwareAdapter> for Writer<'a> {
+    fn from(a: &'a LocalSignerHardwareAdapter) -> Self {
+        Self::Local(&a.inner)
     }
+}
 
-    async fn ed25519_public_key(&self) -> Result<Vec<u8>, ciris_verify_core::VerifyError> {
-        Ok(self.signer.ed25519_public_key_bytes().to_vec())
-    }
-
-    async fn mldsa65_public_key(&self) -> Result<Vec<u8>, ciris_verify_core::VerifyError> {
-        let b64 = self
-            .signer
-            .pqc_public_key_b64()
-            .await
-            .map_err(integrity)?
-            .ok_or_else(|| integrity("LocalSelfSigner: no ML-DSA-65 key configured"))?;
-        B64.decode(b64).map_err(integrity)
-    }
-
-    async fn sign_bound(
-        &self,
-        bytes: &[u8],
-    ) -> Result<(String, String), ciris_verify_core::VerifyError> {
-        let sig = self.signer.sign_hybrid(bytes).await.map_err(integrity)?;
-        Ok((
-            B64.encode(&sig.classical.signature),
-            B64.encode(&sig.pqc.signature),
-        ))
+impl<'a, 'b: 'a> From<&'a (dyn HardwareSigner + 'b)> for Writer<'a> {
+    fn from(h: &'a (dyn HardwareSigner + 'b)) -> Self {
+        Self::Hardware(h)
     }
 }
 
@@ -932,8 +978,11 @@ mod tests {
         assert!(matches!(err, LocalSignerError::PqcConfigInconsistent));
     }
 
+    /// v62.0.0 (VA-pair-signing) — the lone ML-DSA-65 signer is deleted;
+    /// without PQC config the composite signer is the one that answers
+    /// `PqcNotConfigured`.
     #[test]
-    fn sign_ml_dsa_65_without_pqc_config_returns_typed_error() {
+    fn sign_composite_without_pqc_config_returns_typed_error() {
         let f = write_seed(&[0x42u8; 32]);
         let signer = LocalSigner::from_config(&LocalSignerConfig {
             key_id: "test".into(),
@@ -944,7 +993,7 @@ mod tests {
         .expect("load");
         let rt = tokio::runtime::Runtime::new().unwrap();
         let err = rt
-            .block_on(async { signer.sign_ml_dsa_65(b"hello").await })
+            .block_on(async { signer.sign_composite(b"hello").await })
             .unwrap_err();
         assert!(matches!(err, LocalSignerError::PqcNotConfigured));
     }
@@ -1058,91 +1107,5 @@ mod tests {
         // Wire-shape admissibility (the occurrence-publish gate).
         crate::federation::admission::check_encryption_pubkeys(Some(&keys))
             .expect("published shape admissible by check_encryption_pubkeys");
-    }
-
-    /// v17.7.0 (CIRISPersist#470) — DIFFERENTIAL AUTHORITY-EQUIVALENCE test:
-    /// the producing authority ([`LocalSigner::sign_hybrid`], which
-    /// `Engine.sign_hybrid` and the PyO3 `Engine.local_sign_hybrid` verb both
-    /// delegate to) round-trips through the INDEPENDENT checking authority
-    /// (`crate::verify::hybrid::verify_hybrid` under `HybridPolicy::Strict`).
-    ///
-    /// This is the guard the crypto-DRY assessment showed was missing at every
-    /// hand-composed hybrid site: it pins the bound rule
-    /// `pqc = Sign_PQC(message ‖ ed25519_sig)` from BOTH sides, so neither the
-    /// signer nor the verifier can drift without this failing. (The KMP signer
-    /// bug — ML-DSA over the raw body instead of the bound input — would fail
-    /// exactly here.) Also asserts the exact drift shape: a PQC signature over
-    /// the RAW message must be REJECTED by Strict.
-    #[tokio::test]
-    async fn sign_hybrid_round_trips_verify_hybrid_strict() {
-        use crate::verify::hybrid::{verify_hybrid, HybridPolicy};
-        use base64::engine::general_purpose::STANDARD as B64;
-        use base64::Engine as _;
-        use ciris_keyring::MlDsa65SoftwareSigner;
-        use ed25519_dalek::SigningKey;
-
-        // Deterministic hybrid identity — same recipe as engine.rs's
-        // promote-path `pqc_signer` fixture.
-        let signing_key = SigningKey::from_bytes(&[0x21u8; 32]);
-        let pqc = MlDsa65SoftwareSigner::from_seed_bytes(&[0x21u8 ^ 0x55; 32], "dry-470-pqc")
-            .expect("pqc seed");
-        let pqc_arc: std::sync::Arc<dyn ciris_keyring::PqcSigner> = std::sync::Arc::new(pqc);
-        let signer = LocalSigner::from_parts(
-            signing_key,
-            "dry-470".to_owned(),
-            Some(pqc_arc),
-            Some("dry-470-pqc".to_owned()),
-        );
-
-        let message = b"CIRISPersist#470 differential authority-equivalence";
-
-        // Produce through the single signing authority.
-        let sig = signer.sign_hybrid(message).await.expect("sign_hybrid");
-
-        // Verify through the independent checking authority, Strict (both
-        // halves REQUIRED — the federation binding-gate policy).
-        let ed_pub_b64 = B64.encode(signer.ed25519_public_key_bytes());
-        let pqc_pub_b64 = signer
-            .pqc_public_key_b64()
-            .await
-            .expect("pqc pubkey")
-            .expect("pqc configured");
-        let ed_sig_b64 = B64.encode(&sig.classical.signature);
-        let pqc_sig_b64 = B64.encode(&sig.pqc.signature);
-
-        verify_hybrid(
-            message,
-            &ed_sig_b64,
-            Some(&pqc_sig_b64),
-            &ed_pub_b64,
-            Some(&pqc_pub_b64),
-            HybridPolicy::Strict,
-            None,
-        )
-        .expect("sign_hybrid output MUST verify under Strict — the bound rule is single-sourced");
-
-        // Drift shape: a PQC signature over the RAW message (the KMP bug — the
-        // exact hand-composition mistake the #470 verb exists to prevent) must
-        // be REJECTED. Re-sign the raw message with the same PQC key and swap
-        // it in; Strict must fail.
-        let raw_pqc = signer
-            .sign_ml_dsa_65(message)
-            .await
-            .expect("raw pqc sign (deliberately wrong preimage)");
-        let raw_pqc_b64 = B64.encode(&raw_pqc);
-        assert!(
-            verify_hybrid(
-                message,
-                &ed_sig_b64,
-                Some(&raw_pqc_b64),
-                &ed_pub_b64,
-                Some(&pqc_pub_b64),
-                HybridPolicy::Strict,
-                None,
-            )
-            .is_err(),
-            "a PQC signature over the raw message (unbound) must FAIL Strict — \
-             if this passes, the bound rule has silently weakened"
-        );
     }
 }

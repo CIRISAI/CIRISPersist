@@ -262,7 +262,6 @@ jobs:
               failed_benches="${failed_benches} ${bench}"
             fi
           }
-          run_bench ingest_pipeline
           run_bench canonicalize
           run_bench sign
           run_bench dedup_key
@@ -270,7 +269,8 @@ jobs:
           run_bench sequence_contention
           run_bench engine_cold_start
           run_bench read_engine_analytics
-          run_bench scores_read
+          # v62.0.0 (FSD §6.4, P10) — the 1000-row attestation page, before/after.
+          run_bench attestation_read
           run_bench secrets_crypto
           run_bench occurrence_registry
           run_bench storage_floor

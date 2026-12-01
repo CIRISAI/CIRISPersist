@@ -22,7 +22,7 @@
 //! # Canonical signing bytes (§10.5.4 — V3 lock)
 //!
 //! Domain-separated + length-prefixed, matching the
-//! [`SignedTreeHead::signing_bytes`] discipline (u32 **little-endian**
+//! [`SignedTreeHead::signing_bytes`](ciris_verify_core::transparency::SignedTreeHead::signing_bytes) discipline (u32 **little-endian**
 //! length prefix; multi-byte integers little-endian). The byte layout
 //! is the cross-impl interop surface — producer, substrate, and
 //! consumer MUST agree byte-for-byte, so it lives in the single
@@ -40,12 +40,10 @@
 //! # Crypto routing (MISSION §1.4)
 //!
 //! The subscriber signature is verified via
-//! [`crate::verify::verify_hybrid_via_directory`] against the **pinned**
+//! `crate::verify::verify_hybrid_via_directory` (deleted v62.0.0) against the **pinned**
 //! `federation_keys` key (never keys embedded in the signature) — the
 //! same discipline C1b's `verify_stream_sth_signature` uses. No rolled
 //! crypto.
-
-use ciris_verify_core::transparency::SignedTreeHead;
 
 /// Domain-separation tag for the receipt signing bytes (§10.5.4).
 const RECEIPT_SIGNING_DOMAIN: &[u8] = b"ciris-delivery-receipt/v1";
@@ -53,10 +51,8 @@ const RECEIPT_SIGNING_DOMAIN: &[u8] = b"ciris-delivery-receipt/v1";
 /// A subscriber's signed delivery acknowledgement for one chunk.
 ///
 /// `Serialize`/`Deserialize` is the FFI boundary shape (PyO3
-/// `put_delivery_receipt` takes the receipt as a JSON string).
-/// `chunk_root` serializes as a 32-element byte array; `signature`
-/// reuses the `ciris_crypto::HybridSignature` serde shape shared with
-/// [`SignedTreeHead`].
+/// `list_delivery_receipts_for` serves it as JSON). `chunk_root` serializes
+/// as a 32-element byte array; `composite_signature` as standard base64.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DeliveryReceipt {
     /// The stream this receipt is for (`log_id`-equivalent `stream:<id>`
@@ -71,9 +67,14 @@ pub struct DeliveryReceipt {
     pub k: u64,
     /// The committed STH root the subscriber saw at `tree_size >= k`.
     pub chunk_root: [u8; 32],
-    /// Subscriber's hybrid Ed25519 + ML-DSA-65 signature over
-    /// [`receipt_signing_bytes`].
-    pub signature: ciris_crypto::HybridSignature,
+    /// v62.0.0 (VA-pair-carriers) — the subscriber's ONE composite
+    /// signature (ML-DSA-65-Ed25519, CC 2.6.1.7, 3373 bytes): its
+    /// `delivery_receipt:{stream_id}` statement's signature, verified by the
+    /// edition-2 door. It replaces the earlier `signature`, a
+    /// `ciris_crypto::HybridSignature` holding the two halves and the two
+    /// public keys.
+    #[serde(with = "crate::federation::serde_bytes_b64")]
+    pub composite_signature: Vec<u8>,
 }
 
 /// v52.0.0 (CIRISPersist#953) — a receipt as the store HOLDS it: the signed
@@ -135,7 +136,7 @@ pub fn try_receipt_signing_bytes(
 
 /// Build the canonical signing bytes for a receipt (§10.5.4 — the sole
 /// place this cross-impl encoding lives). Matches
-/// [`SignedTreeHead::signing_bytes`]: a `u32` little-endian length
+/// [`SignedTreeHead::signing_bytes`](ciris_verify_core::transparency::SignedTreeHead::signing_bytes): a `u32` little-endian length
 /// prefix on each variable field, little-endian multi-byte integers.
 ///
 /// A field longer than `u32::MAX` bytes has no canonical bytes (CC
@@ -177,63 +178,30 @@ pub fn receipt_signing_bytes_of(receipt: &DeliveryReceipt) -> Vec<u8> {
     )
 }
 
-/// Extract the base64 (ed25519, ml_dsa_65) signature parts from a
-/// [`SignedTreeHead`]-style `HybridSignature` for the directory verify
-/// path — mirrors `crate::federation::stream_sth::signature_b64_parts`.
-/// Re-exported here so the receipt path shares the exact extraction.
-pub use crate::federation::stream_sth::signature_b64_parts as hybrid_signature_b64_parts;
-
-/// Verify a receipt's subscriber signature against the pinned
-/// `federation_keys` key (Strict). Necessary, NOT sufficient — the
-/// caller MUST additionally JOIN `chunk_root` against a published STH
-/// (§10.5.4 step 2). Mirrors C1b's `verify_stream_sth_signature`.
-pub async fn verify_receipt_signature<F>(
-    directory: &F,
-    receipt: &DeliveryReceipt,
-) -> Result<(), crate::federation::BlobError>
-where
-    F: crate::federation::FederationDirectory,
-{
-    // Reuse the STH signature-extraction shape by wrapping the receipt
-    // sig in the same HybridSignature → (ed25519_b64, ml_dsa_b64) split.
-    let sth_like = SignedTreeHead {
-        log_id: String::new(),
-        tree_size: 0,
-        root_hash: [0u8; 32],
-        timestamp: chrono::DateTime::<chrono::Utc>::from_timestamp(0, 0)
-            .expect("epoch is a valid timestamp"),
-        signature: receipt.signature.clone(),
-        witness_signatures: Vec::new(),
-    };
-    let (ed25519_sig_b64, ml_dsa_65_sig_b64) = hybrid_signature_b64_parts(&sth_like);
-    // #1132: an over-long field is refused here, never signed over a
-    // clamped prefix.
-    let signing_bytes = try_receipt_signing_bytes(
-        &receipt.subscriber_key_id,
-        &receipt.stream_id,
-        receipt.epoch,
-        &receipt.chunk_root,
-        receipt.k,
-    )?;
-    crate::verify::verify_hybrid_via_directory(
-        directory,
-        &signing_bytes,
-        &receipt.subscriber_key_id,
-        &ed25519_sig_b64,
-        ml_dsa_65_sig_b64.as_deref(),
-        crate::verify::HybridPolicy::Strict,
-        None,
-    )
-    .await
-    .map(|_| ())
-    .map_err(|e| {
-        crate::federation::BlobError::InvalidArgument(format!(
-            "put_delivery_receipt: subscriber signature verification failed for \
-             key_id={}: {e}",
-            receipt.subscriber_key_id
-        ))
-    })
+/// v62.0.0 (VA-pair-carriers) — a stored receipt's `signature_blob`: the
+/// composite signature's raw bytes, held as they arrived. A blob of any
+/// other length is refused (it is not a composite; the earlier layout held a
+/// `HybridSignature`'s JSON, which no v62 store holds).
+///
+/// # Errors
+/// [`BlobError::Backend`](crate::federation::BlobError::Backend) for a blob
+/// that is not a composite signature.
+pub fn stored_receipt_composite(bytes: Vec<u8>) -> Result<Vec<u8>, crate::federation::BlobError> {
+    if bytes.len() != ciris_crypto::composite::SIGNATURE_LEN {
+        return Err(crate::federation::BlobError::Backend(format!(
+            "stored receipt signature is {} bytes, not a {}-byte composite",
+            bytes.len(),
+            ciris_crypto::composite::SIGNATURE_LEN
+        )));
+    }
+    Ok(bytes)
 }
+
+// v62.0.0 (F0-cp5; RULINGS "composite signatures only") — the earlier
+// receipt's bound-hybrid verify (`verify_receipt_signature`, Ed25519 +
+// ML-DSA-65 by `subscriber_key_id` through `verify_hybrid_via_directory`) is
+// DELETED with the earlier receipt door's admission: a receipt is a
+// `delivery_receipt:{stream_id}` statement, verified by the edition-2 door.
 
 /// A receipt field one byte longer than a `u32` length prefix can carry
 /// (CIRISPersist#1132). Zero-filled, so the 4 GiB allocation maps the zero
@@ -373,20 +341,7 @@ mod tests {
             epoch: 9,
             k: 42,
             chunk_root: [0x5Au8; 32],
-            signature: ciris_crypto::HybridSignature {
-                crypto_kind: ciris_crypto::CRYPTO_KIND_CIRIS_V1,
-                classical: ciris_crypto::TaggedClassicalSignature {
-                    algorithm: ciris_crypto::ClassicalAlgorithm::Ed25519,
-                    signature: vec![1u8; 64],
-                    public_key: vec![2u8; 32],
-                },
-                pqc: ciris_crypto::TaggedPqcSignature {
-                    algorithm: ciris_crypto::PqcAlgorithm::MlDsa65,
-                    signature: vec![3u8; 3309],
-                    public_key: vec![4u8; 1952],
-                },
-                mode: ciris_crypto::SignatureMode::HybridRequired,
-            },
+            composite_signature: vec![7u8; ciris_crypto::composite::SIGNATURE_LEN],
         };
         let json = serde_json::to_string(&receipt).unwrap();
         let back: DeliveryReceipt = serde_json::from_str(&json).unwrap();
@@ -395,13 +350,18 @@ mod tests {
         assert_eq!(back.epoch, receipt.epoch);
         assert_eq!(back.k, receipt.k);
         assert_eq!(back.chunk_root, receipt.chunk_root);
+        assert_eq!(back.composite_signature, receipt.composite_signature);
+        // v62.0.0 (VA-pair-carriers, I2126) — the wire carries the composite
+        // as ONE base64 member, and no member of the earlier pair layout.
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(
-            back.signature.classical.signature,
-            receipt.signature.classical.signature
+            v["composite_signature"].as_str().map(str::len),
+            Some(4 * ciris_crypto::composite::SIGNATURE_LEN.div_ceil(3)),
+            "I2126: one base64 member"
         );
-        assert_eq!(
-            back.signature.pqc.signature,
-            receipt.signature.pqc.signature
+        assert!(
+            v.get("signature").is_none(),
+            "I2126: no earlier pair member"
         );
         // The canonical signing bytes survive the round-trip identically.
         assert_eq!(

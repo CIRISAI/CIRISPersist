@@ -60,48 +60,22 @@
 use super::super::{Error, FederationDirectory};
 use serde::{Deserialize, Serialize};
 
-/// v31.0.0 (CIRISPersist#648) — WHICH leg of the constitutional seed a fault is
-/// about. Three legs, in the order [`seed_family_and_canonical`](super::seed_family_and_canonical)
-/// establishes them, because a later leg cannot be judged before an earlier one
-/// holds.
+/// v31.0.0 (CIRISPersist#648) — WHICH leg of the constitutional root a fault
+/// is about. v62.0.0: the root is the `ceg-genesis-bundle/2` in force, so two
+/// legs, in the order they are judged: its holders (the roster, with the
+/// charter that is its threshold), then its seats. The bundle/1 legs
+/// `family`, `delegation` and `community` are gone: the bundle carries its
+/// charter, and nothing else is seeded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GenesisLeg {
-    /// The A1/B1/C1 accord-holder rooting-anchor `federation_keys` rows — the
-    /// ROSTER every accord m-of-n is tallied against.
+    /// The accord's roster: the holders of the genesis bundle in force (CC
+    /// 2.6.1.11), each at its placed key, with the bundle's charter.
     Anchor,
-    /// The keyless `humanity-accord` `federation_families` row — the
-    /// THRESHOLD (`quorum:2/3`, entrenched) those tallies are measured by.
-    Family,
-    /// The baked 2-of-3 canonical serve node(s). Reported, but deliberately
-    /// **not** required by [`require_constitutional_root`]: the ceremony
-    /// installs the canonical THROUGH the accord-conferral gate, so demanding
-    /// it as a precondition of that gate would make the ceremony unable to
-    /// establish the very leg it is establishing.
+    /// The canonical serve nodes: the seats (`serve_nodes`) of the bundle in
+    /// force (ruling C). Reported, but deliberately **not** required by
+    /// [`require_constitutional_root`].
     Canonical,
-    /// v31.0.0 (CIRISPersist#648) — the baked DELEGATION PLANE: the
-    /// `genesis-charter` / `genesis-grant:…` / `genesis-lifecycle`
-    /// `federation_attestations` rows. The roster says WHO, the family says HOW
-    /// MANY, the canonical says WHERE — and this leg is the only one that says
-    /// WHAT THE ROOT ACTUALLY CONFERS.
-    ///
-    /// Reported for the same reason `Canonical` is, and excluded from
-    /// [`require_constitutional_root`] for the same reason it is: the ceremony
-    /// installs these rows THROUGH the conferral gates, so demanding them as a
-    /// precondition of those gates would stop the ceremony establishing the
-    /// very leg it exists to establish.
-    Delegation,
-    /// CIRISPersist#973 — the baked `ciris-canonical` COMMUNITY birth record:
-    /// the roster the root's lineage starts from. Seeded after the delegation
-    /// plane through the signed `put_community` door, and only once a ceremony
-    /// has baked the asset ([`super::canonical_community_asset`]); until then
-    /// this leg is not evaluated at all.
-    ///
-    /// Reported, and excluded from [`require_constitutional_root`] for the
-    /// reason `Canonical` and `Delegation` are. Its fault is only ever
-    /// `Absent` or `Unreadable`: a birth the door refuses is a node awaiting
-    /// its ceremony, never a tampered root, so this leg can never stop a boot.
-    Community,
 }
 
 impl GenesisLeg {
@@ -110,79 +84,18 @@ impl GenesisLeg {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Anchor => "anchor",
-            Self::Family => "family",
             Self::Canonical => "canonical",
-            Self::Delegation => "delegation",
-            Self::Community => "community",
         }
     }
 
-    /// Every leg, in establishment order — the closed set.
-    pub const ALL: &'static [Self] = &[
-        Self::Anchor,
-        Self::Family,
-        Self::Canonical,
-        Self::Delegation,
-        Self::Community,
-    ];
+    /// Every leg, in judging order — the closed set.
+    pub const ALL: &'static [Self] = &[Self::Anchor, Self::Canonical];
 }
 
 impl std::fmt::Display for GenesisLeg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
-}
-
-/// CIRISPersist#973 — **why a leg is `Absent`**, typed, so a host never has to
-/// read the `detail` sentence to tell a node awaiting its ceremony from a node
-/// that holds a root and did not adopt this binary's newer one.
-///
-/// Serialized inside [`GenesisPosture::PreGenesis`] as `reason`, tagged by
-/// `kind`: `{"kind":"not_seeded"}` or
-/// `{"kind":"bake_not_adopted","why":{…},"held_root_in_force":true}`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum AbsentReason {
-    /// The leg is simply not installed: a node before its ceremony, a row
-    /// under a pre-ceremony envelope, a directory that cannot hold it. Also
-    /// what a posture serialized before this field existed reads as.
-    #[default]
-    NotSeeded,
-    /// This binary carries a root (the compiled-in bake) that the node did
-    /// NOT adopt.
-    BakeNotAdopted {
-        /// Why it was not adopted.
-        why: BakeNotAdoptedReason,
-        /// **Is an older root still in force on this leg?** True when the row
-        /// the node holds is a verified accord-holder statement — the previous
-        /// ceremony's row, still standing. False when nothing verified is held
-        /// (the bake was refused on a node with no row, or the predecessor was
-        /// already removed).
-        held_root_in_force: bool,
-    },
-}
-
-/// CIRISPersist#973 — the cause inside [`AbsentReason::BakeNotAdopted`].
-/// Serialized tagged by `cause`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "cause", rename_all = "snake_case")]
-pub enum BakeNotAdoptedReason {
-    /// The boot seed offered the bake and a door refused it. `refusal` is the
-    /// refusing error's stable token
-    /// ([`Error::kind`](crate::federation::Error::kind)). Reported by the BOOT
-    /// SEED, which is the only place that sees the refusal.
-    Refused {
-        /// The door's stable refusal token.
-        refusal: String,
-    },
-    /// The held row is a verified holder statement OLDER than the bake, and
-    /// the bake is not installed. What the READ path
-    /// ([`genesis_posture`]) reports: it cannot see why the seed did not
-    /// install it (refused at the door, or not yet run), only that it has not.
-    StoredOlder,
-    /// The held row is a verified holder statement of the SAME vintage as the
-    /// bake with different content: a tie, which neither side wins.
-    EqualVintage,
 }
 
 /// v31.0.0 (CIRISPersist#648) — a constitutional-seed fault, classified by
@@ -201,8 +114,6 @@ pub enum GenesisFault {
         leg: GenesisLeg,
         /// The specific finding, for an operator.
         detail: String,
-        /// CIRISPersist#973 — the typed cause. Read this, not `detail`.
-        reason: AbsentReason,
     },
     /// **Installed and WRONG.** A pinned holder `key_id` present with a
     /// different pubkey (anchor squatting), a family whose entrenchment or
@@ -267,41 +178,11 @@ impl GenesisFault {
         }
     }
 
-    /// Build an [`Self::Absent`] for a leg that is simply not installed
-    /// ([`AbsentReason::NotSeeded`]).
+    /// Build an [`Self::Absent`]: a leg that is simply not installed.
     pub(crate) fn absent(leg: GenesisLeg, detail: impl Into<String>) -> Self {
         Self::Absent {
             leg,
             detail: detail.into(),
-            reason: AbsentReason::NotSeeded,
-        }
-    }
-
-    /// CIRISPersist#973 — build an [`Self::Absent`] for a compiled-in bake the
-    /// node did not adopt ([`AbsentReason::BakeNotAdopted`]).
-    pub(crate) fn bake_not_adopted(
-        leg: GenesisLeg,
-        detail: impl Into<String>,
-        why: BakeNotAdoptedReason,
-        held_root_in_force: bool,
-    ) -> Self {
-        Self::Absent {
-            leg,
-            detail: detail.into(),
-            reason: AbsentReason::BakeNotAdopted {
-                why,
-                held_root_in_force,
-            },
-        }
-    }
-
-    /// CIRISPersist#973 — the typed cause of an [`Self::Absent`]; `None` on
-    /// the other classes.
-    #[must_use]
-    pub const fn absent_reason(&self) -> Option<&AbsentReason> {
-        match self {
-            Self::Absent { reason, .. } => Some(reason),
-            Self::Divergent { .. } | Self::Unreadable { .. } => None,
         }
     }
 
@@ -377,7 +258,7 @@ pub enum GenesisPosture {
     /// Both the SEED and the READ path now compare the stored row to the baked
     /// artifact WHOLE. The seed restores the compiled-in bytes when only the
     /// unsigned material around a byte-identical signed envelope has been
-    /// altered; [`verify_delegation_plane_seeded`](super::verify_delegation_plane_seeded)
+    /// altered; `verify_delegation_plane_seeded` (deleted, v62.0.0)
     /// — which is what every LIVE query answers from, since
     /// [`genesis_posture`](super::posture::genesis_posture) never calls the
     /// seed — reports divergence when it has not been. Asking only on the seed
@@ -413,13 +294,6 @@ pub enum GenesisPosture {
         leg: GenesisLeg,
         /// The specific finding.
         detail: String,
-        /// CIRISPersist#973 — the typed cause. `not_seeded` for a node awaiting
-        /// its ceremony; `bake_not_adopted` when this binary's root was not
-        /// adopted, with `held_root_in_force` saying whether an older root
-        /// still stands. Absent in a posture serialized before this field
-        /// existed, which reads as `not_seeded`.
-        #[serde(default)]
-        reason: AbsentReason,
     },
     /// **TAMPERED** — a constitutional row is present and wrong. Never produced
     /// by a booted Engine (boot refuses on this arm); reachable from
@@ -442,15 +316,7 @@ pub enum GenesisPosture {
 impl From<GenesisFault> for GenesisPosture {
     fn from(f: GenesisFault) -> Self {
         match f {
-            GenesisFault::Absent {
-                leg,
-                detail,
-                reason,
-            } => Self::PreGenesis {
-                leg,
-                detail,
-                reason,
-            },
+            GenesisFault::Absent { leg, detail } => Self::PreGenesis { leg, detail },
             GenesisFault::Divergent { leg, detail } => Self::Divergent { leg, detail },
             GenesisFault::Unreadable { leg, detail } => Self::Unreadable { leg, detail },
         }
@@ -481,33 +347,6 @@ impl GenesisPosture {
         matches!(self, Self::Entrenched)
     }
 
-    /// CIRISPersist#973 — the typed cause of a [`Self::PreGenesis`]; `None`
-    /// on every other arm.
-    #[must_use]
-    pub const fn absent_reason(&self) -> Option<&AbsentReason> {
-        match self {
-            Self::PreGenesis { reason, .. } => Some(reason),
-            Self::Entrenched | Self::Divergent { .. } | Self::Unreadable { .. } => None,
-        }
-    }
-
-    /// CIRISPersist#973 — **does an older root still stand while this
-    /// binary's was not adopted?** The one question a host asks before
-    /// telling an operator "no trust root configured".
-    #[must_use]
-    pub const fn held_root_in_force(&self) -> bool {
-        matches!(
-            self,
-            Self::PreGenesis {
-                reason: AbsentReason::BakeNotAdopted {
-                    held_root_in_force: true,
-                    ..
-                },
-                ..
-            }
-        )
-    }
-
     /// Which leg, when there is a fault.
     #[must_use]
     pub const fn leg(&self) -> Option<GenesisLeg> {
@@ -529,23 +368,6 @@ impl GenesisPosture {
     pub fn banner(&self) -> Option<String> {
         match self {
             Self::Entrenched => None,
-            // CIRISPersist#973 — an older root is still in force and this
-            // binary's was not adopted: saying "holds no trust root" here
-            // would send an operator to re-import a root the node has.
-            Self::PreGenesis {
-                leg,
-                detail,
-                reason:
-                    AbsentReason::BakeNotAdopted {
-                        held_root_in_force: true,
-                        ..
-                    },
-            } => Some(format!(
-                "ROOT NOT ADOPTED: this node still holds its previous constitutional \
-                 trust root, and the newer root this binary carries was not adopted \
-                 ({leg} leg: {detail}). The previous root stays in force; adoption is \
-                 retried at the next boot."
-            )),
             Self::PreGenesis { leg, detail, .. } => Some(format!(
                 "PRE-GENESIS: this node holds no constitutional trust root \
                  ({leg} leg: {detail}). It can host a genesis ceremony; until one \
@@ -566,83 +388,116 @@ impl GenesisPosture {
     }
 }
 
+/// v62.0.0 (slice C1) — the genesis in force, read for the posture: Verify's
+/// reader over the held `ceg-genesis-bundle/2` voices and the rows they name
+/// (`edition2::genesis::genesis_in_force`). Every leg below is read from it.
+async fn bundle_in_force<D>(
+    dir: &D,
+) -> Result<crate::federation::edition2::genesis::GenesisInForce, GenesisFault>
+where
+    D: FederationDirectory + ?Sized,
+{
+    crate::federation::edition2::genesis::genesis_in_force(dir)
+        .await
+        .map_err(|e| GenesisFault::unreadable(GenesisLeg::Anchor, e.to_string()))
+}
+
+/// The roster leg of a genesis in force: a holder every tip seats.
+fn roster_leg(
+    g: &crate::federation::edition2::genesis::GenesisInForce,
+) -> Result<(), GenesisFault> {
+    if g.held == 0 {
+        return Err(GenesisFault::absent(
+            GenesisLeg::Anchor,
+            "no `ceg-genesis-bundle/2` is held: a node before its genesis (CC 2.6.1.11)",
+        ));
+    }
+    // The door stores only bundles Verify reads Valid, and the reader is
+    // pure: a held bundle that no longer reads Valid was altered under the
+    // node (a voice or a named row changed or removed).
+    if g.held > g.valid.len() {
+        return Err(GenesisFault::divergent(
+            GenesisLeg::Anchor,
+            format!(
+                "{} of the {} held genesis bundles no longer read Valid: a voice or a named                  row was altered or removed",
+                g.held - g.valid.len(),
+                g.held
+            ),
+        ));
+    }
+    if g.common.is_none() {
+        return Err(GenesisFault::absent(
+            GenesisLeg::Anchor,
+            "a fork of the genesis (two Valid first bundles): a reader roots on neither              (CC 2.6.1.11)",
+        ));
+    }
+    if crate::federation::edition2::trust_root_group::holders_in_force(g).is_empty() {
+        return Err(GenesisFault::absent(
+            GenesisLeg::Anchor,
+            "the tips of the genesis in force share no holder under one key (CC 2.6.1.11)",
+        ));
+    }
+    Ok(())
+}
+
 /// v31.0.0 (CIRISPersist#648) — the SEAT legs: the roster and the threshold.
 ///
-/// The reporting predicate. [`genesis_posture`] extends it with
-/// [`GenesisLeg::Canonical`]; [`require_constitutional_root`] narrows it to
-/// [`accord_roster_seated`] alone. All three walk the same legs in the same
-/// order, differing only in how far they get to before answering.
+/// v62.0.0 (slice C1): both are the genesis bundle in force. Its holders are
+/// the roster and its charter the threshold, so this is
+/// [`accord_roster_seated`].
 pub async fn constitutional_seat<D>(dir: &D) -> Result<(), GenesisFault>
 where
     D: FederationDirectory + ?Sized,
 {
-    accord_roster_seated(dir).await?;
-    super::verify_family_seeded(dir).await
+    accord_roster_seated(dir).await
 }
 
 /// v31.0.0 (CIRISPersist#648) — **the leg a conferral gate actually rests on**:
-/// the baked A1/B1/C1 accord-holder rows, live and non-divergent.
+/// the accord's roster, live and non-divergent.
 ///
-/// The REPORTING form, used by [`constitutional_seat`] and [`genesis_posture`].
-/// The gate form is [`require_seated_accord_roster`], which asks the same
-/// question of whichever roster the calling gate is tallying against — see
-/// there for why the two differ.
+/// v62.0.0 (slice C1): the holders of the `ceg-genesis-bundle/2` in force
+/// (Verify's placement, common to every tip). `Absent` with no bundle held,
+/// on a fork of the genesis, or with no holder common to the tips;
+/// `Divergent` when a held bundle no longer reads Valid; `Unreadable` when
+/// the store cannot be read.
 pub async fn accord_roster_seated<D>(dir: &D) -> Result<(), GenesisFault>
 where
     D: FederationDirectory + ?Sized,
 {
-    super::verify_anchor_seeded(dir).await
+    roster_leg(&bundle_in_force(dir).await?)
 }
 
 /// v31.0.0 (CIRISPersist#648) — **the read-time posture**, re-derived from the
 /// directory on every call rather than remembered from boot.
 ///
 /// Recomputed rather than cached because the transition this issue exists for
-/// happens WHILE the process runs: an operator boots 31.0.0 pre-genesis, runs
-/// the ceremony against it, and the node is rooted without a restart. A posture
-/// captured at construction would report `pre_genesis` forever and the banner
-/// would outlive the condition it warns about.
+/// happens WHILE the process runs: an operator boots pre-genesis, the genesis
+/// bundle arrives at the import door, and the node is rooted without a
+/// restart.
 ///
-/// Mirrors [`seed_family_and_canonical`](super::seed_family_and_canonical)'s
-/// leg order and its test-anchor skip, so the posture cannot disagree with what
-/// the seeder actually attempted.
+/// v62.0.0 (slice C1): read from the `ceg-genesis-bundle/2` in force alone.
+/// The roster leg ([`accord_roster_seated`]), then the canonical leg: a seat
+/// (`serve_nodes`) every tip lists alike (ruling C). The bundle carries the
+/// charter, so there is no separate family, delegation or community leg.
 pub async fn genesis_posture<D>(dir: &D) -> GenesisPosture
 where
     D: FederationDirectory + ?Sized,
 {
-    if let Err(f) = constitutional_seat(dir).await {
+    let g = match bundle_in_force(dir).await {
+        Ok(g) => g,
+        Err(f) => return f.into(),
+    };
+    if let Err(f) = roster_leg(&g) {
         return f.into();
     }
-    // #449 — under a live test-anchor override the baked 2-of-3 canonical is
-    // not seedable by construction (its A1/B1 scrubs cannot verify against the
-    // swapped SW roster), so the seeder skips it and the posture must skip it
-    // too. Dead code on a prod build.
-    // #973 — with a software ceremony installed the seeder runs every leg
-    // against it, so the posture evaluates every leg too.
-    if super::test_anchor_override_active() && !super::test_ceremony_installed() {
-        return GenesisPosture::Entrenched;
+    if g.seats().is_empty() {
+        return GenesisFault::absent(
+            GenesisLeg::Canonical,
+            "the genesis in force seats no serve node every tip lists alike (ruling C)",
+        )
+        .into();
     }
-    if let Err(f) = super::verify_canonical_seeded(dir).await {
-        return f.into();
-    }
-    // v31.0.0 (CIRISPersist#648) — the FOURTH leg, and the one 31.0.0 actually
-    // fails. The three legs above are ALL the key plane, which the stale baked
-    // seed still installs cleanly; only the delegation plane is refused by the
-    // #643 mirror and #598 instant gates. Without this check a 31.0.0 node
-    // reports `entrenched`, renders no banner, and a server enables agent mode
-    // — on a root whose conferral rows can never be installed. A posture that
-    // cannot see the plane conferring everything is not reporting on a trust
-    // root; it is reporting on a key list.
-    if let Err(f) = super::verify_delegation_plane_seeded(dir).await {
-        return f.into();
-    }
-    // #973 — the FIFTH leg, evaluated only when a ceremony has baked the
-    // community asset. With no asset compiled in this is `Ok` without a read,
-    // so the posture is exactly what it was before the leg existed.
-    match super::verify_canonical_community_seeded(dir).await {
-        Ok(()) => GenesisPosture::Entrenched,
-        Err(f) => f.into(),
-    }
+    GenesisPosture::Entrenched
 }
 
 /// v31.0.0 (CIRISPersist#648) — **the enumerated fail-closed set.**
@@ -661,13 +516,16 @@ where
 /// | `infra_attest_role_admission` | `check_infra_attest_role_admission[_over_roster]` | `infra:attest`, the build-manifest signing authority |
 /// | `accord_role_admission` | `check_accord_role_admission_over_roster` | the role-generic conferral behind co-steward roles and the accord-co-scrubbed privileged identity types |
 /// | `canonical_withdraw_authority` | `verify_canonical_withdraw_authority` / `..._supersede_authority` | the destructive canonical ops |
-/// | `family_charter_admission` | `check_family_charter_admission` | a `trust:charter:v1` naming a constitutional family as its subject |
+///
+/// v62.0.0 (RL-fix7) — `family_charter_admission` is no longer listed: a
+/// `trust:charter:v1` naming the accord is refused by its bytes
+/// (`malformed_row::ACCORD_CHARTER_IS_THE_BUNDLE`), the same with or without
+/// a root, so it resolves nothing to the constitutional root.
 pub const ROOT_REQUIRING_GATES: &[&str] = &[
     CANONICAL_ROLE_ADMISSION,
     INFRA_ATTEST_ROLE_ADMISSION,
     ACCORD_ROLE_ADMISSION,
     CANONICAL_WITHDRAW_AUTHORITY,
-    FAMILY_CHARTER_ADMISSION,
 ];
 
 /// `operation` token — see [`ROOT_REQUIRING_GATES`].
@@ -678,8 +536,6 @@ pub const INFRA_ATTEST_ROLE_ADMISSION: &str = "infra_attest_role_admission";
 pub const ACCORD_ROLE_ADMISSION: &str = "accord_role_admission";
 /// `operation` token — see [`ROOT_REQUIRING_GATES`].
 pub const CANONICAL_WITHDRAW_AUTHORITY: &str = "canonical_withdraw_authority";
-/// `operation` token — see [`ROOT_REQUIRING_GATES`].
-pub const FAMILY_CHARTER_ADMISSION: &str = "family_charter_admission";
 
 /// v31.0.0 (CIRISPersist#648) — **the anti-fail-open chokepoint.**
 ///
@@ -741,15 +597,35 @@ where
         fault_kind,
         detail,
     };
+    // v62.0.0 (RL-fix6; CC 5.3.4, CC 2.7.3) — an empty roster is no longer a
+    // COMPILED one (C5-fix1 deleted it): it is the holders of the bundle in
+    // force, and empty means no bundle is in force yet — a rootless node,
+    // a supported state. That is a wait on the import door, never a
+    // discard: held with the same token, reading "the bundle in force"
+    // (the only key a placement can touch for holders this node has never
+    // seen). Outside a fold attempt it is the refusal it was.
     if roster_key_ids.is_empty() {
-        return Err(refuse(
-            "absent",
-            "the accord-holder roster is empty before any lookup — there is no authority set \
-             for this decision to be tallied against"
-                .to_owned(),
+        crate::federation::edition2::genesis::reads_bundle_in_force();
+        return Err(crate::federation::edition2::fold::hold(
+            crate::federation::edition2::fold::reason::gc8::NO_CONSTITUTIONAL_ROOT_YET,
+            refuse(
+                "absent",
+                "the accord-holder roster is empty before any lookup — there is no authority \
+                 set for this decision to be tallied against"
+                    .to_owned(),
+            ),
         ));
     }
+    // v62.0.0 (wave GC8; CC 2.7.3) — "no root yet" is a wait on the
+    // ceremony: the holders' key records (and the genesis bundle that seats
+    // them) are other rows. An absent root is a fold condition, held with
+    // `federation_no_constitutional_root_yet` and re-folded when a holder's
+    // record or a bundle lands. A directory that cannot answer (below)
+    // stays a refusal: it is not a row.
+    // A bundle seating a holder touches `key:<holder>` (G0 v3 §2), so the
+    // holders' keys are the whole read set (no `family:` key, G0 v4).
     for kid in roster_key_ids {
+        crate::federation::edition2::fold::reads(crate::federation::edition2::fold::Dep::key(kid));
         match dir.lookup_public_key(kid).await {
             Ok(Some(_)) => return Ok(()),
             Ok(None) => {}
@@ -763,12 +639,15 @@ where
             }
         }
     }
-    Err(refuse(
-        "absent",
-        format!(
-            "not one of the {} declared accord-holder seat(s) resolves in this node's \
-             directory, so there is no roster to tally a quorum against",
-            roster_key_ids.len()
+    Err(crate::federation::edition2::fold::hold(
+        crate::federation::edition2::fold::reason::gc8::NO_CONSTITUTIONAL_ROOT_YET,
+        refuse(
+            "absent",
+            format!(
+                "not one of the {} declared accord-holder seat(s) resolves in this node's \
+                 directory, so there is no roster to tally a quorum against",
+                roster_key_ids.len()
+            ),
         ),
     ))
 }
@@ -777,227 +656,56 @@ where
 /// the wrapper the non-`_over_roster` gates use, mirroring how
 /// [`check_canonical_role_admission`](crate::federation::admission::check_canonical_role_admission)
 /// wraps its own `_over_roster` core.
+///
+/// v62.0.0 (slice C1): the roster is first the holders of the
+/// `ceg-genesis-bundle/2` in force ([`accord_roster_seated`]). A store that
+/// cannot be read refuses `unreadable`; a divergent one refuses `divergent`.
 pub async fn require_constitutional_root<D>(dir: &D, operation: &'static str) -> Result<(), Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    require_seated_accord_roster(
-        dir,
-        operation,
-        &crate::federation::admission::accord_holder_roster_key_ids(),
-    )
-    .await
-}
-
-/// v31.0.0 (CIRISPersist#648) — **the anti-fail-open witness, on every
-/// backend.**
-///
-/// The most important assertion in this cut and the one most likely to be got
-/// wrong, so it is a shared harness rather than a per-backend copy: memory,
-/// sqlite and postgres run the SAME body against a directory with no accord
-/// roster, and every gate in [`ROOT_REQUIRING_GATES`] must refuse with the
-/// typed `federation_no_constitutional_root_yet`.
-///
-/// Why all three rather than one: *memory tolerates what postgres rejects* is a
-/// named trap in this substrate (non-hex columns, absent FKs, TEXT ids), and it
-/// has recurred often enough that a single-backend security witness is not
-/// evidence. The specific hazard here is that a backend's `lookup_public_key`
-/// could answer differently for an absent row and turn the chokepoint into a
-/// no-op on one backend only.
-///
-/// The enumeration is checked for completeness at the end: every token in
-/// [`ROOT_REQUIRING_GATES`] must be produced by some refusal below, and no
-/// refusal may carry a token outside the list. A gate added to the constant
-/// without a witness reds here; a listed gate that stops calling the chokepoint
-/// reds here too.
-#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
-pub(crate) async fn exercise_seedless_gate_refusals(dir: &dyn FederationDirectory, tag: &str) {
-    use crate::federation::admission;
-    use crate::federation::types::{
-        attestation_tier, attestation_type, cohort_scope, identity_type,
-    };
-    use std::collections::BTreeSet;
-
-    // Precondition: the directory really has no roster. Handed a seeded backend
-    // the whole witness would be vacuous, so say so rather than pass.
-    assert!(
-        accord_roster_seated(dir).await.is_err(),
-        "[{tag}] the seedless witness needs a directory with NO accord roster"
-    );
-
-    let rogue = format!("rogue-{tag}");
-    let claiming = |role: &str| {
-        crate::federation::tier_ingest::test_support::replicated_key_record(
-            &rogue, role, &rogue, &rogue, "n1",
-        )
-    };
-
-    let mut seen: BTreeSet<&'static str> = BTreeSet::new();
-    let mut record = |e: Error, what: &str| {
-        assert_eq!(
-            e.kind(),
-            "federation_no_constitutional_root_yet",
-            "[{tag}] {what} must refuse with the TYPED pre-genesis error, got {e:?}"
-        );
-        match e {
-            Error::NoConstitutionalRootYet { operation, .. } => {
-                seen.insert(operation);
-            }
-            other => panic!("[{tag}] {what}: {other:?}"),
+    // v62.0.0 (wave GC8) — the bundle in force is other rows: a divergent
+    // reading is a fold condition (held, re-folded when a bundle lands); an
+    // unreadable store stays a refusal. A bundle's re-fold touches its
+    // holders' keys: those are the read set.
+    // v62.0.0 (C5-fix1): the roster is the ingested genesis's holders; the
+    // baked earlier roster is deleted.
+    let roster = crate::federation::admission::accord_holder_roster(dir)
+        .await
+        .map_err(|e| Error::NoConstitutionalRootYet {
+            operation,
+            leg: GenesisLeg::Anchor,
+            fault_kind: "unreadable",
+            detail: format!("reading the genesis in force: {e}"),
+        })?;
+    for kid in &roster {
+        crate::federation::edition2::fold::reads(crate::federation::edition2::fold::Dep::key(kid));
+    }
+    match accord_roster_seated(dir).await {
+        Ok(()) => return Ok(()),
+        Err(f @ GenesisFault::Divergent { .. }) => {
+            return Err(crate::federation::edition2::fold::hold(
+                crate::federation::edition2::fold::reason::gc8::NO_CONSTITUTIONAL_ROOT_YET,
+                Error::NoConstitutionalRootYet {
+                    operation,
+                    leg: f.leg(),
+                    fault_kind: f.as_str(),
+                    detail: f.detail().to_owned(),
+                },
+            ));
         }
-    };
-
-    // 1. canonical_role_admission — the founding-server role.
-    record(
-        admission::check_canonical_role_admission(dir, &claiming(identity_type::CANONICAL))
-            .await
-            .expect_err("a `canonical` claim on a rootless node must REFUSE"),
-        "check_canonical_role_admission",
-    );
-
-    // 2. infra_attest_role_admission — the build-manifest signing authority.
-    record(
-        admission::check_infra_attest_role_admission(
-            dir,
-            &claiming(crate::federation::types::roles::INFRA_ATTEST),
-        )
-        .await
-        .expect_err("an `infra:attest` claim on a rootless node must REFUSE"),
-        "check_infra_attest_role_admission",
-    );
-
-    // 3. accord_role_admission — the role-generic conferral gate.
-    record(
-        admission::check_co_steward_role_admission(dir, &claiming(identity_type::REGISTRY))
-            .await
-            .expect_err("a co-steward claim on a rootless node must REFUSE"),
-        "check_co_steward_role_admission",
-    );
-
-    // 4. canonical_withdraw_authority — a DESTRUCTIVE constitutional op.
-    record(
-        admission::verify_canonical_withdraw_authority(dir, "some-canonical", "digest")
-            .await
-            .expect_err("a canonical withdraw on a rootless node must REFUSE"),
-        "verify_canonical_withdraw_authority",
-    );
-
-    // 5. family_charter_admission — the #632 inversion in miniature. With no
-    //    family row the quorum check used to be SKIPPED entirely, so an
-    //    unauthorized charter for the constitutional family was admitted with
-    //    no quorum and no pre-rotation commitment at all.
-    let ts: chrono::DateTime<chrono::Utc> = "2026-05-01T00:00:00Z".parse().unwrap();
-    let charter = crate::federation::Attestation {
-        attestation_id: format!("rogue-charter-{tag}"),
-        attesting_key_id: rogue.clone(),
-        attested_key_id: "humanity-accord".to_owned(),
-        attestation_type: attestation_type::DELEGATES_TO.to_owned(),
-        weight: None,
-        asserted_at: ts,
-        expires_at: None,
-        attestation_envelope: serde_json::json!({
-            "id": format!("rogue-charter-{tag}"),
-            "dimension": crate::federation::trust_root::TRUST_CHARTER_DIMENSION,
-            "scope": ["infra:serve", "infra:attest"],
-        }),
-        original_content_hash: String::new(),
-        scrub_signature_classical: String::new(),
-        scrub_signature_pqc: None,
-        scrub_key_id: rogue.clone(),
-        scrub_timestamp: ts,
-        pqc_completed_at: None,
-        persist_row_hash: String::new(),
-        subject_key_ids: Vec::new(),
-        withdraws_admission_rule: None,
-        cohort_scope: cohort_scope::FEDERATION.to_owned(),
-        tier: attestation_tier::FEDERATION.to_owned(),
-        promoted_at: None,
-        additional_scrubs: Vec::new(),
-    };
-    record(
-        crate::federation::trust_root::check_family_charter_admission(dir, &charter)
-            .await
-            .expect_err("an unquorumed constitutional charter must REFUSE, not be skipped"),
-        "check_family_charter_admission",
-    );
-
-    // The enumeration IS the contract.
-    let listed: BTreeSet<&str> = ROOT_REQUIRING_GATES.iter().copied().collect();
-    let witnessed: BTreeSet<&str> = seen.iter().copied().collect();
-    assert_eq!(
-        listed, witnessed,
-        "[{tag}] ROOT_REQUIRING_GATES must name exactly the gates this witness proves refuse"
-    );
-
-    // ── the read side: fail-closed BY VALUE, which is the other half of
-    //    "never a silent pass". No root ⇒ no grant, not no-rule-to-apply.
-    assert!(
-        crate::federation::trust_root::capability_roots_to_trusted_root(
-            dir,
-            "some-user",
-            "some-key",
-            "infra:serve",
-        )
-        .await
-        .expect("walk")
-        .is_none(),
-        "[{tag}] no root ⇒ NO capability, never an unconditional grant"
-    );
-    assert!(
-        !admission::has_accord_conferred_role(dir, &rogue, identity_type::REGISTRY)
-            .await
-            .expect("read"),
-        "[{tag}] no roster ⇒ the effective-role read is FALSE"
-    );
-    let verdict =
-        crate::federation::trust_root::trust_root_valid(dir, "some-user", "humanity-accord")
-            .await
-            .expect("walk");
-    assert!(
-        !verdict.valid,
-        "[{tag}] no charter ⇒ the constitutional root is NOT valid"
-    );
-
-    // ── and the constitutional family id cannot be claimed at the peer door,
-    //    which is the hole that opening the seedless boot would otherwise have
-    //    created: sole seat + `founder_only` ⇒ a 1-of-1 charter threshold.
-    let squat = crate::federation::SignedFamily {
-        family: crate::federation::types::Family {
-            prev_head_digest: String::new(),
-            charter_digest: String::new(),
-            family_key_id: "humanity-accord".to_owned(),
-            family_name: "MINE".to_owned(),
-            members: vec![crate::federation::types::FamilyMember {
-                key_id: rogue.clone(),
-                joined_at: ts,
-                role: Some("founder".to_owned()),
-            }],
-            founded_at: ts,
-            consensus_protocol: "founder_only".to_owned(),
-            consensus_protocol_entrenched: false,
-            dissolved_at: None,
-            persist_row_hash: String::new(),
-        },
-        authority_key_id: rogue.clone(),
-        scrub_signature_classical: "AA==".to_owned(),
-        scrub_signature_pqc: None,
-        supersede_proof: None,
-        cosignatures: Vec::new(),
-    };
-    let err = dir
-        .put_family(squat)
-        .await
-        .expect_err("the constitutional family id must not be claimable by a peer");
-    assert_eq!(
-        err.kind(),
-        "federation_constitutional_family_reserved",
-        "[{tag}] and the refusal names the reservation"
-    );
-    assert!(
-        dir.lookup_family("humanity-accord")
-            .await
-            .expect("lookup")
-            .is_none(),
-        "[{tag}] a refused squat writes NOTHING"
-    );
+        Err(f @ GenesisFault::Unreadable { .. }) => {
+            return Err(Error::NoConstitutionalRootYet {
+                operation,
+                leg: f.leg(),
+                fault_kind: f.as_str(),
+                detail: f.detail().to_owned(),
+            });
+        }
+        Err(GenesisFault::Absent { .. }) => {}
+    }
+    // v62.0.0 (C5-fix1): the earlier-form fallback roster is deleted; the
+    // roster read above is the genesis's own, so an absent genesis refuses
+    // `absent` here (an empty roster) — fail closed.
+    require_seated_accord_roster(dir, operation, &roster).await
 }

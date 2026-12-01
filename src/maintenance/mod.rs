@@ -55,8 +55,8 @@ pub use types::{
     RetentionPolicy, RetentionPolicyRow, RetentionReport, VacuumReport,
 };
 pub use vocabulary::{
-    run_vocabulary_tightening, TighteningAction, TighteningFamily, TighteningOutcome,
-    TighteningSkip, VocabularyTightening, VocabularyTighteningReport,
+    TighteningAction, TighteningFamily, TighteningOutcome, TighteningSkip, VocabularyTightening,
+    VocabularyTighteningReport,
 };
 
 /// Maintenance-layer errors. Surface kinds map onto the PyO3 typed

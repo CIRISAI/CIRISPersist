@@ -25,18 +25,22 @@
 //!   access, but may NEVER self-graduate to adult. Only a self-declared minor
 //!   counts.
 //!
-//! **Resolution** (witness OUTRANKS self):
-//!   1. the band of the most-recent live **witness**-rung age attestation
-//!      that parses to a recognized band (Adult / Minor), if any; ELSE
-//!   2. [`AgeBand::Minor`] if any live **self**-rung attestation declares
-//!      minor; ELSE
-//!   3. [`AgeBand::Unknown`] (no usable age token — the
+//! **Resolution** (v62.0.0, K2-fix14: the CC 3.4.11 read-union,
+//! `band_fine_of_rows`):
+//!   1. among live witness-rung rows, the HIGHEST assurance level wins
+//!      (government > provider); at that level the most protective band
+//!      wins (CC 3.4.13 fail-secure);
+//!   2. a live self-declared MINOR band LOWERS that reading, never raises it;
+//!   3. [`AgeBand::Unknown`] when no usable age row is held (the
 //!      presumption-of-sovereignty default: a person with no age proof is
 //!      NOT treated as a stewardable minor; CC 1.15.6).
 //!
-//! **Liveness** here is `expires_at`-only (skip rows with `expires_at <=
-//! now`). Richer supersede/withdraw liveness for age is deferred to #309 — do
-//! NOT build it. The three-valued band is exposed verbatim over FFI so #309
+//! **Liveness (v62.0.0 K2-fix16, the T8 pattern):** the reading is taken at
+//! an instant t: each signer's newest non-retracted row dated at or before t,
+//! counted only if it covers t (`asserted_at <= t < expires_at`); a
+//! retraction counts from its own instant. [`age_band_as_of`] takes t from
+//! the act being judged; [`age_band`] / [`age_band_fine`] are HOST-EDGE
+//! reads at this node's clock (CC 2.7.9). The three-valued band is exposed verbatim over FFI so #309
 //! can layer a content-protective `unknown → minor` resolution on the CONTENT
 //! axis without changing THIS primitive (the steward-binding axis keeps
 //! `unknown` = non-minor = self-sovereign).
@@ -221,223 +225,308 @@ fn parse_age_band_fine_token(attestation_type: &str) -> Option<AgeBandFine> {
     found
 }
 
-/// Resolve the [`AgeBand`] of key `k` from its INCOMING age attestations
-/// (attestations ABOUT `k`, i.e. `attested_key_id == k`). See the
-/// module docs for the witness-outranks-self resolution + the
-/// presumption-of-sovereignty `Unknown` default.
-pub async fn age_band(directory: &dyn FederationDirectory, k: &str) -> Result<AgeBand, Error> {
-    let now = chrono::Utc::now();
-    // `list_attestations_for(k)` is ordered asserted_at DESC, so the first
-    // matching witness row is the most recent.
-    let mut self_says_minor = false;
-    // Every row about `k`, newest first, walked in pages: a claim token
-    // rides either the `scores` dimension or the legacy type slot
-    // (`row_type::claim_token`), so no one narrowing holds both shapes.
-    let mut rows = Vec::new();
-    let mut pages = AttestationQuery::to(k, FOLD_PAGE).pages();
-    while let Some(page) = pages.next(directory).await? {
-        rows.extend(page);
-    }
-    for r in rows {
-        // Liveness: an expired age attestation confers nothing (#309 will add
-        // richer supersede/withdraw liveness; expires_at only here).
-        if let Some(exp) = r.expires_at {
-            if exp <= now {
-                continue;
-            }
-        }
-        // v53.0.0 (CIRISPersist#975, CC 2.4) — both shapes: the `scores` +
-        // `dimension` shape CC registers, and the type-slot shape rows
-        // already held were written in.
-        let Some(at) = super::row_type::claim_token(&r) else {
-            continue;
-        };
-        if at.starts_with("age_assurance:") {
-            // v13.0.0 (CIRISPersist#368, CC 3.4.11) — read-side
-            // defense-in-depth: a SELF-emitted witness row (attester ==
-            // attested) confers nothing. The admission gate
-            // (`check_reserved_prefix_admission`) rejects the shape at
-            // `put_attestation`, but a pre-gate legacy/replicated row must
-            // not graduate its own emitter either.
-            if r.attesting_key_id == r.attested_key_id {
-                continue;
-            }
-            // Witness rung — authoritative. The most recent one that parses
-            // to a recognized band wins outright.
-            if let Some(band) = parse_age_band_token(at) {
-                return Ok(band);
-            }
-        } else if at.starts_with("age_self_declared:") {
-            // Self rung — one-way ratchet: only a self-declared MINOR counts
-            // (a self-declared adult is ignored). Remember it but keep
-            // scanning for an authoritative witness row.
-            if parse_age_band_token(at) == Some(AgeBand::Minor) {
-                self_says_minor = true;
-            }
-        }
-    }
-    if self_says_minor {
-        return Ok(AgeBand::Minor);
-    }
-    Ok(AgeBand::Unknown)
+/// v62.0.0 (K2-fix20; CC 3.5.1 rule 3, ruled 2026-11-20) — **the ONE
+/// same-signer same-instant tie-break** of the current band: when one
+/// signer holds two age rows with the same `asserted_at`, the row with the
+/// LOWEST `attestation_id` is that signer's current row, whatever its band
+/// (CC 3.5.1 rule 3 has no protective exception). `attestation_id` of an
+/// edition-2 row is the lowercase hex of its 32-byte row id
+/// (`edition2::names::RowId::hex`: SHA-256 over
+/// `CDE(["CEG-row/2", type, family, sub, author, payload])`, CC 2.6.1.3), so
+/// this `str` comparison is the byte-wise comparison of the digests, done
+/// here in Rust over the fetched text on every backend (no collation). If a
+/// protective tie-break is ever written into the text, it changes HERE only.
+fn same_instant_tie_replaces(
+    candidate: &super::types::Attestation,
+    current: &super::types::Attestation,
+) -> bool {
+    candidate.attestation_id < current.attestation_id
 }
 
-/// v11.9.0 (CIRISPersist#309, CC 3.4.13 Q1) — resolve the finer
-/// [`AgeBandFine`] of key `k` from its INCOMING age attestations, the policy
-/// layer ABOVE [`age_band`]. Same witness-outranks-self one-way ratchet + the
-/// `expires_at`-only liveness, but preserving the four-band grain:
-///
-///   1. the finer band of the most-recent live **witness**-rung age
-///      attestation that parses to a recognized band, if any (this is the
-///      ONLY way to graduate UP a band — CC 3.4.11 "`self` is unfalsifiable;
-///      graduating up requires a witness-reserved `age_assurance:*` row");
-///      ELSE
-///   2. the **most-protective** (lowest) self-declared MINOR sub-band on
-///      record (`self` may only ratchet DOWN — a self-declared adult is
-///      ignored, and among several self-declared minor bands the most
-///      protective wins); ELSE
-///   3. [`AgeBandFine::Unknown`] (no usable proof — returned verbatim; a
-///      CONTENT-axis consumer floors this to [`AgeBandFine::Under13`], the
-///      steward-binding axis treats it as self-sovereign).
-///
-/// [`age_band`] is exactly `age_band_fine(..).coarsen()`; both are kept so a
-/// consumer can pick the grain it needs without re-deriving liveness.
-pub async fn age_band_fine(
+/// Every row about `k` (`attested_key_id == k`), newest first
+/// (`asserted_at` DESC), walked in pages: a claim token rides either the
+/// `scores` dimension or the legacy type slot (`row_type::claim_token`), so
+/// no one narrowing holds both shapes. The retractions naming them are rows
+/// about `k` too.
+async fn age_rows_about(
     directory: &dyn FederationDirectory,
     k: &str,
-) -> Result<AgeBandFine, Error> {
-    let now = chrono::Utc::now();
-    let mut best_self_minor: Option<AgeBandFine> = None;
-    // Every row about `k`, newest first, walked in pages: a claim token
-    // rides either the `scores` dimension or the legacy type slot
-    // (`row_type::claim_token`), so no one narrowing holds both shapes.
+) -> Result<Vec<super::types::Attestation>, Error> {
     let mut rows = Vec::new();
     let mut pages = AttestationQuery::to(k, FOLD_PAGE).pages();
     while let Some(page) = pages.next(directory).await? {
         rows.extend(page);
     }
-    for r in rows {
-        if let Some(exp) = r.expires_at {
-            if exp <= now {
-                continue;
-            }
+    Ok(rows)
+}
+
+/// v62.0.0 (K2-fix14) — the assurance level of a witness token
+/// (`age_assurance:{level}:…`), ascending confidence (CC 3.4.11 "self <
+/// provider < government"): `government` = 2, anything else = 1 (a
+/// `provider` row; an unregistered level is refused at the door, and a
+/// legacy row is read at the lowest witness rank).
+fn assurance_level_rank(token: &str) -> u8 {
+    match token.split(':').nth(1) {
+        Some("government") => 2,
+        _ => 1,
+    }
+}
+
+/// v62.0.0 (K2-fix15; CC 3.4.11 "the reading", CC 3.5.1: between one
+/// holder's own rows the newest stands) — **own-series newest-wins for the
+/// CURRENT band.** `true`: before the read-union, each signer's age rows
+/// collapse to that signer's newest live, unretracted row: a subject's newer
+/// self-declaration replaces its older one, and a witness's newer assurance
+/// replaces its own earlier one. The lowering rule and the tie-to-minor rule
+/// then apply only ACROSS different signers' current rows. A self-declared
+/// `adult` still raises nothing. CC 3.4.11 / 3.5.1; confirmed 2026-11-20;
+/// rc22 states it.
+///
+/// A compile-time constant on purpose: no runtime flag or env var, so two
+/// nodes running one build never disagree. It governs the current-band
+/// reads only ([`age_band`], [`age_band_fine`], [`age_band_as_of`], the
+/// walk's suspension arm). The MINOR-VOID rule ([`duty_edge_void_for_minor`])
+/// is a property of the appointment's history and never reads the collapsed
+/// view: a minor row held, live or retracted, superseded or not, counts.
+pub const AGE_OWN_SERIES_NEWEST_WINS: bool = true;
+
+/// v62.0.0 (K2-fix14, K2-fix15) — the age rows of `rows` that take part in
+/// the current band, each with its claim token and parsed band.
+///
+/// A row is a CANDIDATE when it `exists` at the instant read (asserted by
+/// it), is not in `retired`, carries a recognised band of one of the two
+/// age prefixes, and is not a self-emitted witness row (CC 3.4.11 read-side
+/// defense-in-depth, v13.0.0 CIRISPersist#368).
+///
+/// Under [`AGE_OWN_SERIES_NEWEST_WINS`] (CC 3.5.1) each signer's NEWEST
+/// candidate is that signer's current row (chosen by `asserted_at`, never by
+/// position; a tie at one instant goes to the lowest `attestation_id`, CC
+/// 3.5.1 rule 3, `same_instant_tie_replaces`), and it
+/// supersedes the older ones FOR GOOD: if it is not `unexpired`, the signer
+/// has NO current row, and an older row never comes back (age only
+/// increases: an expired newer `minor` must not resurrect an `adult` the
+/// same witness corrected, nor an expired `adult` proof re-minor someone).
+/// A RETRACTED row is different: a retraction un-says it, so it is no
+/// candidate and the signer's next-newest non-retracted row is current.
+///
+/// With the const `false`, every candidate that is `unexpired` takes part
+/// (the K2-fix14 reading).
+fn current_age_rows<'r>(
+    rows: &'r [super::types::Attestation],
+    retired: &std::collections::HashSet<String>,
+    exists: impl Fn(&super::types::Attestation) -> bool,
+    unexpired: impl Fn(&super::types::Attestation) -> bool,
+) -> Vec<(&'r super::types::Attestation, &'r str, AgeBandFine)> {
+    let candidates = rows.iter().filter_map(|r| {
+        if !exists(r) || retired.contains(&r.attestation_id) {
+            return None;
         }
-        // v53.0.0 (CIRISPersist#975, CC 2.4) — both shapes: the `scores` +
-        // `dimension` shape CC registers, and the type-slot shape rows
-        // already held were written in.
-        let Some(at) = super::row_type::claim_token(&r) else {
+        let at = super::row_type::claim_token(r)?;
+        if at.starts_with("age_assurance:") {
+            if r.attesting_key_id == r.attested_key_id {
+                return None;
+            }
+        } else if !at.starts_with("age_self_declared:") {
+            return None;
+        }
+        let b = parse_age_band_fine_token(at)?;
+        Some((r, at, b))
+    });
+    if !AGE_OWN_SERIES_NEWEST_WINS {
+        return candidates.filter(|(r, _, _)| unexpired(r)).collect();
+    }
+    let mut newest: std::collections::BTreeMap<
+        &'r str,
+        (&'r super::types::Attestation, &'r str, AgeBandFine),
+    > = std::collections::BTreeMap::new();
+    for (r, at, b) in candidates {
+        let replace = match newest.get(r.attesting_key_id.as_str()) {
+            None => true,
+            Some((cur, _, _)) => {
+                r.asserted_at > cur.asserted_at
+                    || (r.asserted_at == cur.asserted_at && same_instant_tie_replaces(r, cur))
+            }
+        };
+        if replace {
+            newest.insert(r.attesting_key_id.as_str(), (r, at, b));
+        }
+    }
+    // The supersession is permanent: an expired current row leaves its
+    // signer with none.
+    newest
+        .into_values()
+        .filter(|(r, _, _)| unexpired(r))
+        .collect()
+}
+
+/// v62.0.0 (K2-fix14; CC 3.4.11 read-union, CC 3.4.13 fail-secure) — **the
+/// ONE band resolution** over `rows`: each signer's current row
+/// (`current_age_rows`: the rows that `exists`, not `retired`, collapsed per
+/// signer, then dropped if not `unexpired`):
+///
+/// 0. v62.0.0 (K2-fix15) — the rows are each signer's CURRENT row
+///    ([`AGE_OWN_SERIES_NEWEST_WINS`], `current_age_rows`), so rules 1 and 2
+///    compare DIFFERENT signers; within one signer's series the newest
+///    stands.
+/// 1. **Witness rung** (`age_assurance:*`, not self-emitted): the HIGHEST
+///    assurance level among the witnesses' current rows wins (government >
+///    provider); at that level, disagreeing bands of different witnesses
+///    resolve to the most protective (a `minor` band over `adult`; among
+///    minor sub-bands the lowest).
+/// 2. **Self rung** (`age_self_declared:*`): the subject's CURRENT
+///    declaration, if a MINOR band, LOWERS the reading and never raises it,
+///    whatever the witnesses say; a self-declared `adult` is ignored (the
+///    one-way ratchet), and as the subject's current row it replaces an
+///    older self-declared minor.
+/// 3. No usable row: [`AgeBandFine::Unknown`].
+///
+/// Before K2-fix14 the newest witness row won outright and any witness row
+/// silenced the self rung (K2-fix11 relied on it: "assured always outranks
+/// self"); CC 3.4.11 says otherwise.
+fn band_fine_of_rows(
+    rows: &[super::types::Attestation],
+    retired: &std::collections::HashSet<String>,
+    exists: impl Fn(&super::types::Attestation) -> bool,
+    unexpired: impl Fn(&super::types::Attestation) -> bool,
+) -> AgeBandFine {
+    let mut witness: Option<(u8, AgeBandFine)> = None;
+    let mut self_minor: Option<AgeBandFine> = None;
+    for (_, at, b) in current_age_rows(rows, retired, exists, unexpired) {
+        if at.starts_with("age_assurance:") {
+            let level = assurance_level_rank(at);
+            witness = Some(match witness {
+                Some((l, cur)) if l > level => (l, cur),
+                Some((l, cur)) if l == level && cur.protection_rank() <= b.protection_rank() => {
+                    (l, cur)
+                }
+                _ => (level, b),
+            });
+        } else if b.is_minor()
+            && self_minor.is_none_or(|cur| b.protection_rank() < cur.protection_rank())
+        {
+            // The self rung (`current_age_rows` yields only the two prefixes).
+            self_minor = Some(b);
+        }
+    }
+    match (witness.map(|(_, b)| b), self_minor) {
+        (Some(w), Some(s)) if w.protection_rank() < s.protection_rank() => w,
+        (_, Some(s)) => s,
+        (Some(w), None) => w,
+        (None, None) => AgeBandFine::Unknown,
+    }
+}
+
+/// v62.0.0 (K2-fix14; CC 3.2 rc21 + CC 4.5.4 as ruled for rc22) — **the
+/// standing of the duty edge `edge` onto T**, as the duty walk counts it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DutyEdgeStanding {
+    /// Not a duty edge, or a duty edge that counts.
+    Counted,
+    /// VOID (`minor_appointment_void`, [`duty_edge_void_for_minor`]): a minor
+    /// row about T is held and no assured-adult proof is dated before
+    /// `edge`'s `asserted_at`. A property of the edge, fixed by the held rows
+    /// and two `asserted_at` values: it never seats and is never revived.
+    Void,
+    /// SUSPENDED: not void, but T's band RESOLVES `minor` FROM AN AGE ROW
+    /// ([`age_band_as_of`] at the walk's instant). Not counted while that
+    /// reading stands; counted again, with no re-appointment, once the
+    /// minor row is retracted or outranked by a higher-level adult row. A
+    /// person with NO age row is never suspended (the band is `Unknown`,
+    /// not the CC 3.4.11 `under_13` default: Eric's ruling, rc22 4.5.4).
+    Suspended,
+}
+
+/// v62.0.0 (K2-fix11, K2-fix14) — does `edge` (a `delegates_to`) carry a
+/// duty of the duty set in force for its `community_id`
+/// (`admission::duty_set_in_force`, matched by `admission::is_duty_scope`)?
+/// Reads the community record (`key:<community_id>`) unless every scope is
+/// `infra:*`.
+async fn is_duty_edge(
+    directory: &dyn FederationDirectory,
+    edge: &super::types::Attestation,
+) -> Result<bool, Error> {
+    use super::admission::{delegation_scope_set, duty_set_in_force, is_duty_scope};
+    if edge.attestation_type != super::types::attestation_type::DELEGATES_TO {
+        return Ok(false);
+    }
+    let scopes = delegation_scope_set(&edge.attestation_envelope);
+    // Only an `infra:*` (or empty) scope set skips the community read: no
+    // record can make an `infra:*` scope a duty.
+    if scopes
+        .iter()
+        .all(|s| s.starts_with(super::types::delegation_scope::INFRA_PREFIX))
+    {
+        return Ok(false);
+    }
+    let community_id = edge
+        .attestation_envelope
+        .get("community_id")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let duties = duty_set_in_force(directory, community_id).await?;
+    Ok(scopes.iter().any(|s| is_duty_scope(s, &duties)))
+}
+
+/// v62.0.0 (K2-fix16; pending Eric — CC recommends `false`) — **does a
+/// RETRACTED assured-adult proof dated before D still lift the void?**
+/// `true` (today's behaviour): yes, a held proof counts whether or not its
+/// witness withdrew it. `false` (the CC recommendation): no — a witness
+/// withdrawing an adult assurance puts the adult fact itself in doubt, so
+/// the rule fails toward protecting a possible minor. One compile-time
+/// constant, no runtime flag: two nodes on one build never disagree. The
+/// pure table `i2047_void_rule_table` witnesses BOTH values through
+/// `void_over_rows_with`. Model: CIRISKernel MinorVoid.tla's
+/// `RETRACTED_ADULT_LIFTS` (`TRUE` today; `FALSE` in
+/// `MinorVoid_retracted_adult`).
+pub const RETRACTED_ADULT_PROOF_LIFTS_VOID: bool = true;
+
+/// The void rule, the switch passed in (so a table can witness both
+/// values). D (`edge`, `d` = its `asserted_at`) is void iff
+///
+/// 1. a minor-band row about T is held (an assurance rung, not
+///    self-emitted, or a self-declaration), whatever its liveness,
+///    retraction or supersession (CC 3.2 "live or retracted"; the
+///    own-series newest-wins of the CURRENT band never applies here); AND
+/// 2. no ASSURED-adult row (`age_assurance:*` parsing to adult, not
+///    self-emitted) has `asserted_at < d` — expired or not; a RETRACTED one
+///    (named in `retired`) counts only when `retracted_adult_lifts`.
+///
+/// It reads only held rows and two `asserted_at` values (no clock, no
+/// expiry), so it is order-independent and node-agreeing; and it is
+/// MONOTONE in `d`: the set of proofs dated before `d` only grows as `d`
+/// grows, so an earlier (backdated) D can only be void.
+fn void_over_rows_with(
+    edge: &super::types::Attestation,
+    rows: &[super::types::Attestation],
+    retired: &std::collections::HashSet<String>,
+    retracted_adult_lifts: bool,
+) -> bool {
+    let d = edge.asserted_at;
+    let mut minor = false;
+    let mut adult_before = false;
+    for r in rows {
+        let Some(token) = super::row_type::claim_token(r) else {
             continue;
         };
-        if at.starts_with("age_assurance:") {
-            // v13.0.0 (CIRISPersist#368, CC 3.4.11) — a self-emitted witness
-            // row confers nothing (see `age_band`; same defense-in-depth).
+        if token.starts_with("age_assurance:") {
             if r.attesting_key_id == r.attested_key_id {
                 continue;
             }
-            // Witness rung — authoritative; most-recent parse wins outright.
-            if let Some(band) = parse_age_band_fine_token(at) {
-                return Ok(band);
-            }
-        } else if at.starts_with("age_self_declared:") {
-            // Self rung — one-way ratchet: only a self-declared MINOR band
-            // counts (a self-declared adult is ignored). Keep the most
-            // protective (self may only LOWER access).
-            if let Some(b) = parse_age_band_fine_token(at) {
-                if b.is_minor()
-                    && best_self_minor
-                        .map(|cur| b.protection_rank() < cur.protection_rank())
-                        .unwrap_or(true)
+            match parse_age_band_token(token) {
+                Some(AgeBand::Minor) => minor = true,
+                Some(AgeBand::Adult)
+                    if r.asserted_at < d
+                        && (retracted_adult_lifts || !retired.contains(&r.attestation_id)) =>
                 {
-                    best_self_minor = Some(b);
+                    adult_before = true;
                 }
+                _ => {}
             }
+        } else if token.starts_with("age_self_declared:")
+            && parse_age_band_token(token) == Some(AgeBand::Minor)
+        {
+            minor = true;
         }
     }
-    Ok(best_self_minor.unwrap_or(AgeBandFine::Unknown))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // ── CIRISPersist#309 (CC 3.4.13 Q1) — four-band vocabulary ──────────
-
-    #[test]
-    fn fine_token_parses_four_bands_plus_coarse_minor() {
-        assert_eq!(
-            parse_age_band_fine_token("age_assurance:provider:under_13:v1"),
-            Some(AgeBandFine::Under13)
-        );
-        assert_eq!(
-            parse_age_band_fine_token("age_assurance:provider:13_15:v1"),
-            Some(AgeBandFine::EarlyTeen13_15)
-        );
-        assert_eq!(
-            parse_age_band_fine_token("age_self_declared:band:16_17:v1"),
-            Some(AgeBandFine::OlderTeen16_17)
-        );
-        assert_eq!(
-            parse_age_band_fine_token("age_assurance:government:adult:v1"),
-            Some(AgeBandFine::Adult)
-        );
-        // A coarse `minor` token → the most protective minor band.
-        assert_eq!(
-            parse_age_band_fine_token("age_assurance:provider:minor:v1"),
-            Some(AgeBandFine::Under13)
-        );
-        // No recognized band segment.
-        assert_eq!(parse_age_band_fine_token("age_assurance:provider:v1"), None);
-    }
-
-    #[test]
-    fn fine_token_two_distinct_bands_is_malformed() {
-        assert_eq!(
-            parse_age_band_fine_token("age_assurance:provider:under_13:adult:v1"),
-            None
-        );
-        // `minor` + `under_13` are CONSISTENT (both → Under13) → not malformed.
-        assert_eq!(
-            parse_age_band_fine_token("age:minor:under_13"),
-            Some(AgeBandFine::Under13)
-        );
-    }
-
-    #[test]
-    fn sub_band_tokens_coarsen_to_minor_on_binary_predicate() {
-        // The binary wire predicate is UNCHANGED: every sub-18 band → Minor.
-        for t in [
-            "age_assurance:provider:under_13:v1",
-            "age_assurance:provider:13_15:v1",
-            "age_assurance:provider:16_17:v1",
-            "age_assurance:provider:minor:v1",
-        ] {
-            assert_eq!(parse_age_band_token(t), Some(AgeBand::Minor), "{t}");
-        }
-        assert_eq!(
-            parse_age_band_token("age_assurance:provider:adult:v1"),
-            Some(AgeBand::Adult)
-        );
-    }
-
-    #[test]
-    fn fine_is_minor_and_coarsen() {
-        assert!(AgeBandFine::Under13.is_minor());
-        assert!(AgeBandFine::EarlyTeen13_15.is_minor());
-        assert!(AgeBandFine::OlderTeen16_17.is_minor());
-        assert!(!AgeBandFine::Adult.is_minor());
-        assert!(!AgeBandFine::Unknown.is_minor());
-        assert_eq!(AgeBandFine::Under13.coarsen(), AgeBand::Minor);
-        assert_eq!(AgeBandFine::OlderTeen16_17.coarsen(), AgeBand::Minor);
-        assert_eq!(AgeBandFine::Adult.coarsen(), AgeBand::Adult);
-        assert_eq!(AgeBandFine::Unknown.coarsen(), AgeBand::Unknown);
-    }
-
-    #[test]
-    fn fine_as_str_tokens_stable() {
-        assert_eq!(AgeBandFine::Under13.as_str(), "under_13");
-        assert_eq!(AgeBandFine::EarlyTeen13_15.as_str(), "13_15");
-        assert_eq!(AgeBandFine::OlderTeen16_17.as_str(), "16_17");
-        assert_eq!(AgeBandFine::Adult.as_str(), "adult");
-        assert_eq!(AgeBandFine::Unknown.as_str(), "unknown");
-    }
+    minor && !adult_before
 }

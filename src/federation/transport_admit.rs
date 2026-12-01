@@ -91,12 +91,20 @@ pub(crate) fn held_destination_verdict(
         .as_deref()
         .and_then(|e| serde_json::from_str::<serde_json::Value>(e).ok())
         .is_some_and(|stored| {
-            super::self_at_login::same_transit_kex_member(&stored, &signed.signed_envelope)
+            super::self_at_login::same_envelope_key_members(&stored, &signed.signed_envelope)
         });
     if ex == d && held.signed && same_pair {
         return DestinationVerdict::Answer(Outcome::Unchanged);
     }
     if held.signed && (d.epoch, d.asserted_at) <= (ex.epoch, ex.asserted_at) {
+        // v62.0.0 (wave GC8; CC 2.7.2) — one signer ordering its OWN rows:
+        // the later signed `(epoch, asserted_at)` is the slot's state
+        // whichever arrives first (an older row arriving second is answered
+        // here; arriving first, it is overwritten), so the stored state is
+        // already order-independent. Under a fold attempt the older row is
+        // marked `destination_superseded` (kept, concluding nothing); this
+        // earlier-form door answers `Refused` as before.
+        super::edition2::fold::note(super::edition2::fold::reason::gc8::DESTINATION_SUPERSEDED);
         return DestinationVerdict::Answer(Outcome::Refused {
             reason: format!(
                 "incoming (epoch {}, asserted_at {}) does not supersede stored SIGNED (epoch {}, \
@@ -130,13 +138,6 @@ pub(crate) trait TransportStore: FederationDirectory + Sized {
     /// row and on one advances only `last_seen_at` (#515, #541).
     async fn store_planned_destination(&self, planned: PlannedDestination<'_>)
         -> Result<(), Error>;
-
-    /// Read the held row, apply [`held_destination_verdict`], write the
-    /// signed row at a fresh serve position when it says so, then index it.
-    async fn store_planned_signed_destination(
-        &self,
-        planned: PlannedSignedDestination<'_>,
-    ) -> Result<Outcome, Error>;
 }
 
 fn stored_epoch(epoch: u64) -> Result<i64, Error> {
@@ -155,51 +156,6 @@ pub(crate) async fn put_transport_destination_planned<D: TransportStore>(
     dir.store_planned_destination(PlannedDestination {
         destination,
         epoch_i64,
-    })
-    .await
-}
-
-/// The door: every backend's `put_signed_transport_destination`.
-pub(crate) async fn put_signed_transport_destination_planned<D: TransportStore>(
-    dir: &D,
-    signed: &SignedTransportDestination,
-) -> Result<Outcome, Error> {
-    // v52.0.0 (CIRISPersist#672) — a re-offer of a held record settles here,
-    // before any verification.
-    if super::replication_policy::settle_if_held(
-        dir,
-        super::replication_policy::EnvelopeKind::TransportDestination,
-        signed,
-    )
-    .await?
-    {
-        return Ok(Outcome::Unchanged);
-    }
-    // #443 — the admission gate BEFORE any write: hybrid 1-of-1 over
-    // JCS(signed_envelope) against the pinned key of attesting_key_id, typed
-    // projection ≡ envelope, signer_acts_for.
-    super::admission::verify_signed_transport_destination(dir, signed).await?;
-    // v59.0.0 (CIRISPersist#1106, CC 5.3.4) — a seated serve node's
-    // bundle-pinned transit pair rotates by holder quorum, not alone.
-    super::transport_rebind::check_serve_rotation(dir, signed).await?;
-    let d = &signed.transport_destination;
-    let envelope_json = serde_json::to_string(&signed.signed_envelope)
-        .map_err(|e| Error::Backend(format!("signed_envelope: {e}")))?;
-    let signature_json = serde_json::to_string(&signed.signature)
-        .map_err(|e| Error::Backend(format!("signature: {e}")))?;
-    let epoch_i64 = stored_epoch(d.epoch)?;
-    // v21.1.0 (CIRISPersist#507b) — the stored row is byte-identical to
-    // `signed`, so `signed` IS the value the signed read re-serializes.
-    let wire_index_key = super::wire_index::record_key(&[
-        ("occurrence_key_id", &d.occurrence_key_id),
-        ("transport_kind", &d.transport_kind),
-    ]);
-    dir.store_planned_signed_destination(PlannedSignedDestination {
-        signed,
-        envelope_json,
-        signature_json,
-        epoch_i64,
-        wire_index_key,
     })
     .await
 }
