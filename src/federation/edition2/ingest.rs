@@ -700,6 +700,17 @@ pub enum StatementOutcome {
         /// Was the statement new.
         new: bool,
     },
+    /// v62.0.3 (CC 3.1.3.4) — not kept: the statement's row was erased (a
+    /// file row carrying its `bytes`, dropped whole on its withdrawal or
+    /// purge) and this node holds the record that erased it. A deletion
+    /// duty, not a verdict on the row: nothing is refused and nothing is
+    /// stored. `new` is always false. APPENDED.
+    Dropped {
+        /// The row id.
+        row_id: super::names::RowId,
+        /// Always false: nothing was stored.
+        new: bool,
+    },
 }
 
 /// G0-fix8 — the planes whose door is `voices::put_counted_row`, which
@@ -1075,7 +1086,8 @@ where
                 StatementOutcome::KeyPlane { new, .. }
                 | StatementOutcome::Voice { new, .. }
                 | StatementOutcome::Row { new, .. }
-                | StatementOutcome::Pending { new, .. } => *new,
+                | StatementOutcome::Pending { new, .. }
+                | StatementOutcome::Dropped { new, .. } => *new,
             };
             Ok(if new {
                 ReplicatedStatementOutcome::Admitted(out)

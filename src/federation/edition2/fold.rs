@@ -2579,6 +2579,52 @@ pub fn drop_held_row_sqlite(conn: &mut rusqlite::Connection, row_id: &RowId) -> 
     Ok(u64::try_from(n).unwrap_or(u64::MAX))
 }
 
+/// v62.0.3 — sqlite: [`FederationDirectory::drop_erased_row`] in one
+/// transaction: the whole stored row (statements, names, fold record), as
+/// [`drop_held_row_sqlite`] drops one. The gate is in the statement: another
+/// held row names it under `target` (the withdrawal that erases it, which
+/// stays) and no attestation row stands under its id. Whether that withdrawal
+/// retracts it is the caller's reading (the Kernel's `withdraws::admits`).
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn drop_erased_row_sqlite(
+    conn: &mut rusqlite::Connection,
+    row_id: &RowId,
+) -> Result<u64, Error> {
+    let be = |e: rusqlite::Error| Error::Backend(format!("drop_erased_row: {e}"));
+    let tx = crate::store::sqlite_conn_model::write_tx(conn).map_err(be)?;
+    let id = &row_id.0[..];
+    let named: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM ceg_row_names WHERE named_row_id = ?1 \
+             AND role = 'target' AND row_id <> ?1) AND NOT EXISTS (SELECT 1 FROM \
+             federation_attestations WHERE attestation_id = ?2)",
+            rusqlite::params![id, row_id.hex()],
+            |r| r.get(0),
+        )
+        .map_err(be)?;
+    if !named {
+        return Ok(0);
+    }
+    let n = tx
+        .execute(
+            "DELETE FROM ceg_statements WHERE row_id = ?1",
+            rusqlite::params![id],
+        )
+        .map_err(be)?;
+    for sql in [
+        "DELETE FROM ceg_row_names WHERE row_id = ?1",
+        "DELETE FROM ceg_fold_reads WHERE row_id = ?1",
+        "DELETE FROM ceg_fold_state WHERE row_id = ?1",
+    ] {
+        tx.execute(sql, rusqlite::params![id]).map_err(be)?;
+    }
+    tx.commit().map_err(be)?;
+    Ok(u64::try_from(n).unwrap_or(u64::MAX))
+}
+
 /// sqlite: the CONCLUDED rows of one projection slot, in row-id order.
 ///
 /// # Errors
@@ -2887,6 +2933,51 @@ pub async fn drop_held_row_postgres(
         .map_err(be)?
         .get(0);
     if !held {
+        return Ok(0);
+    }
+    let n = tx
+        .execute(
+            "DELETE FROM cirislens.ceg_statements WHERE row_id = $1",
+            &[&id],
+        )
+        .await
+        .map_err(be)?;
+    for sql in [
+        "DELETE FROM cirislens.ceg_row_names WHERE row_id = $1",
+        "DELETE FROM cirislens.ceg_fold_reads WHERE row_id = $1",
+        "DELETE FROM cirislens.ceg_fold_state WHERE row_id = $1",
+    ] {
+        tx.execute(sql, &[&id]).await.map_err(be)?;
+    }
+    tx.commit().await.map_err(be)?;
+    Ok(n)
+}
+
+/// v62.0.3 — postgres: [`FederationDirectory::drop_erased_row`] in one
+/// transaction, gated as [`drop_erased_row_sqlite`] is.
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn drop_erased_row_postgres(
+    client: &mut deadpool_postgres::Object,
+    row_id: &RowId,
+) -> Result<u64, Error> {
+    let be = |e: tokio_postgres::Error| Error::Backend(format!("drop_erased_row: {e}"));
+    let tx = client.transaction().await.map_err(be)?;
+    let id: &[u8] = &row_id.0[..];
+    let hex = row_id.hex();
+    let named: bool = tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM cirislens.ceg_row_names WHERE named_row_id = $1 \
+             AND role = 'target' AND row_id <> $1) AND NOT EXISTS (SELECT 1 FROM \
+             cirislens.federation_attestations WHERE attestation_id = $2::text)",
+            &[&id, &hex],
+        )
+        .await
+        .map_err(be)?
+        .get(0);
+    if !named {
         return Ok(0);
     }
     let n = tx

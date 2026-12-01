@@ -2817,6 +2817,18 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .await
     }
 
+    async fn drop_erased_row(
+        &self,
+        row_id: &crate::federation::edition2::names::RowId,
+    ) -> Result<u64, crate::federation::Error> {
+        // v62.0.3 — one write transaction, gated in the statement.
+        let row_id = *row_id;
+        self.write(move |conn| {
+            crate::federation::edition2::fold::drop_erased_row_sqlite(conn, &row_id)
+        })
+        .await
+    }
+
     async fn drop_held_row(
         &self,
         row_id: &crate::federation::edition2::names::RowId,

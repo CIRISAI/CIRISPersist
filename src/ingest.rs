@@ -1590,6 +1590,10 @@ where
     match outcome {
         StatementOutcome::Row { .. } | StatementOutcome::Voice { .. } => Ok((iss, false)),
         StatementOutcome::Pending { .. } => Ok((iss, true)),
+        StatementOutcome::Dropped { .. } => Err(trace_statement_refused(
+            TRACE_STATEMENT_INVALID,
+            "the statement's row was erased: it is not kept (CC 3.1.3.4)".to_owned(),
+        )),
         StatementOutcome::KeyPlane { .. } => Err(trace_statement_refused(
             TRACE_STATEMENT_INVALID,
             "the statement was admitted as a key-plane statement, not a trace row".to_owned(),

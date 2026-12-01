@@ -7385,6 +7385,18 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         crate::federation::edition2::fold::put_reason_postgres(&client, row_id, held.as_ref()).await
     }
 
+    async fn drop_erased_row(
+        &self,
+        row_id: &crate::federation::edition2::names::RowId,
+    ) -> Result<u64, crate::federation::Error> {
+        // v62.0.3 — one transaction, gated in the statement.
+        let mut client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        crate::federation::edition2::fold::drop_erased_row_postgres(&mut client, row_id).await
+    }
+
     async fn drop_held_row(
         &self,
         row_id: &crate::federation::edition2::names::RowId,
