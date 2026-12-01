@@ -1295,7 +1295,10 @@ impl super::k5::seat::SeatRow for PRow {
         self.seat.bundle.as_ref()
     }
     fn role(&self) -> Option<&Word> {
-        self.seat.role.as_ref()
+        // Kernel (2026-12-01): `member` IS the member scope, so a row stating
+        // `role: "member"` states no role beyond membership. (The crate reads
+        // it so itself from 0.6.8; presenting None stays correct.)
+        self.seat.role.as_ref().filter(|r| r.as_str() != "member")
     }
     fn regime(&self) -> Option<&Word> {
         self.seat.regime.as_ref()
