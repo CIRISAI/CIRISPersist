@@ -5300,6 +5300,28 @@ where
 }
 
 impl Backend for PostgresBackend {
+    /// v62.0.1 — a trace blob on the blob plane
+    /// (`crate::federation::trace_blob_floor::store_trace_blob_on`); restored
+    /// after v62.0.0 deleted it, which refused every row-form trace.
+    async fn store_trace_blob(
+        &self,
+        sha256: &[u8; 32],
+        blob: Vec<u8>,
+        cohort_scope: &str,
+        group_key_id: Option<&str>,
+        author_key_id: &str,
+    ) -> Result<(), Error> {
+        crate::federation::trace_blob_floor::store_trace_blob_on(
+            self,
+            sha256,
+            blob,
+            cohort_scope,
+            group_key_id,
+            author_key_id,
+        )
+        .await
+    }
+
     /// v4.0 (CIRISPersist#160, FSD §4.4) — delegate to the
     /// `FederationDirectory` occurrence→identity lookup; `None` means
     /// the singleton-identity fallback (occurrence == identity).

@@ -67,6 +67,9 @@ use serde::{Deserialize, Serialize};
 ///     `id_scoped`, `advisory_rule`) to the LLM_CALL's `context_manifest`,
 ///     which persist stores verbatim. No schema file is pinned per label
 ///     (`trace_format` pins key on `deployment_profile.trace_format_version`).
+///   - **`"3.2.0"` (v62.0.1; Server 0.6, Agent, Eric)** is a JCS-epoch LABEL
+///     on the same path: the agent's trace enhancements (E1–E5) are optional
+///     members inside component `data`, which persist stores verbatim.
 ///
 /// `"2.7.legacy"` covers the pre-2.7.8.9 2-field
 /// `{components, trace_level}` canonical shape (no
@@ -81,8 +84,15 @@ use serde::{Deserialize, Serialize};
 /// because each trace contributes to exactly one canonical shape's
 /// verify path. Peers may also stamp `"2.7.legacy"` explicitly to
 /// hit the same dispatch arm via the sentinel route.
-pub const SUPPORTED_VERSIONS: &[&str] =
-    &["2.7.0", "2.7.9", "2.7.legacy", "3.0.0", "3.1.0", "3.1.1"];
+pub const SUPPORTED_VERSIONS: &[&str] = &[
+    "2.7.0",
+    "2.7.9",
+    "2.7.legacy",
+    "3.0.0",
+    "3.1.0",
+    "3.1.1",
+    "3.2.0",
+];
 
 /// Type-checked wrapper around a schema version string.
 ///
@@ -221,7 +231,15 @@ mod tests {
                 assert_eq!(got, "2.6.0");
                 assert_eq!(
                     supported,
-                    &["2.7.0", "2.7.9", "2.7.legacy", "3.0.0", "3.1.0", "3.1.1"]
+                    &[
+                        "2.7.0",
+                        "2.7.9",
+                        "2.7.legacy",
+                        "3.0.0",
+                        "3.1.0",
+                        "3.1.1",
+                        "3.2.0"
+                    ]
                 );
             }
             _ => panic!("expected UnsupportedSchemaVersion, got {err:?}"),
@@ -244,12 +262,14 @@ mod tests {
         // best-effort parsing.
         assert!(SchemaVersion::parse("2.8.0").is_err());
         // "3.0.0" is the JCS-cutover schema (v4.15.0/#871); "3.1.0" and
-        // "3.1.1" its labels (v62.0.0, P7-fix9 / P7-fix11; I3471); a
+        // "3.1.1" its labels (v62.0.0, P7-fix9 / P7-fix11; I3471), and "3.2.0"
+        // (v62.0.1); a
         // genuinely-future 3.x point/minor without a dispatch arm still
         // rejects.
         assert!(SchemaVersion::parse("3.0.1").is_err());
         assert!(SchemaVersion::parse("3.1.2").is_err());
-        assert!(SchemaVersion::parse("3.2.0").is_err());
+        assert!(SchemaVersion::parse("3.2.1").is_err());
+        assert!(SchemaVersion::parse("3.3.0").is_err());
     }
 
     #[test]

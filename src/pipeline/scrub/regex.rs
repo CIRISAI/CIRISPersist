@@ -135,6 +135,14 @@ fn year_identifier() -> &'static Regex {
 /// year → structured PII. Identifier first because year is a
 /// substring of identifier.
 pub(super) fn scrub_string(s: &str, stats: &mut ScrubStats) -> String {
+    // v62.0.1 — a string that is exactly a hash digest (64 hex) or a
+    // canonical UUID carries no text: it passes untouched. A 64-hex digest is
+    // one `\w` run, so `year_identifier` matched any 4-digit window in
+    // 1700–2023 beside a hex letter and replaced the WHOLE digest (Server
+    // measured 25.9% of random sha256 digests, 6.7% of uuid4s).
+    if is_digest_or_uuid(s) {
+        return s.to_string();
+    }
     let mut out = s.to_string();
 
     let mut count = |pat: &Regex, replacement: &str, text: String| -> String {
@@ -157,6 +165,21 @@ pub(super) fn scrub_string(s: &str, stats: &mut ScrubStats) -> String {
     out = count(credit_card(), "[CREDIT_CARD]", out);
 
     out
+}
+
+/// A string that is exactly a 64-hex hash digest, or a canonical UUID
+/// (8-4-4-4-12 hex). Either case of hex.
+fn is_digest_or_uuid(s: &str) -> bool {
+    let hex = |c: u8| c.is_ascii_hexdigit();
+    let b = s.as_bytes();
+    match b.len() {
+        64 => b.iter().all(|&c| hex(c)),
+        36 => b.iter().enumerate().all(|(i, &c)| match i {
+            8 | 13 | 18 | 23 => c == b'-',
+            _ => hex(c),
+        }),
+        _ => false,
+    }
 }
 
 /// Count residual historical-year matches in scrubbed output. Any

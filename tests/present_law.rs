@@ -7,7 +7,7 @@
 //! `crates/ciris-kernel/tests/fixtures/seat.json` at ciris-kernel
 //! `93c6a81` (tag kernel-v0.5.5; 0.5.4 makes every two-thirds enact fraction
 //! strict), sha256
-//! `2c0e5428fc342031160ed174322582a477d8f3d064553ea81bef795355d60029`.
+//! `09cf97954f46d89202511d1f823f3ae885be89e11bf9159db830025d06149ea0`.
 //! The sibling `key_person.json` (same tag) has sha256
 //! `fffb87cb2883b327e5896832530aa496fae271ee7bd7c2bd48e4cfc2c0f941ee` (93c6a81).
 

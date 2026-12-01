@@ -807,13 +807,10 @@ where
         for (i, event) in env.events.iter().enumerate() {
             match event {
                 BatchEvent::CompleteTrace { trace, .. } => {
-                    // v62.0.0 (wave P7) — a trace that arrived as its row: its
-                    // `trace_events` were projected in the row's own write
-                    // (`project_trace_row_from_held_blob`), never twice.
-                    if matches!(statement_signers.get(i), Some(Some(_))) {
-                        env_idx += trace.components.len();
-                        continue;
-                    }
+                    // v62.0.1 — a trace that arrived as its row projects its
+                    // `trace_events` HERE, like every trace: v62.0.0 skipped
+                    // it for the row's own write, a projection deleted with
+                    // the fold, so a row-form trace stored no events.
                     // v0.4.6 (CIRISPersist#22) — typed Schema/Store
                     // split. `decompose` returns `store::Error`, which
                     // can be `Schema(SchemaError)` for missing/wrong
