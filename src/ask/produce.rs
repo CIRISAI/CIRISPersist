@@ -856,6 +856,42 @@ pub enum FileBody<'a> {
     },
 }
 
+/// v62.0.3 (CC 5.3; Kernel 0.6.4 `planes::SHAPED_FILE_MAX_BYTES`) — a file
+/// whose whole size is at most this many bytes carries them in its row.
+pub const FILE_BYTES_IN_ROW_MAX: u64 = 16_384;
+
+/// The `bytes` rule of a `file:v1` row addressed by `digest` (`sha256:` and
+/// hex): present exactly when `size` is at most [`FILE_BYTES_IN_ROW_MAX`];
+/// when present, its length is `size` and its SHA-256 is the digest. The
+/// producer and the door ask the same check.
+///
+/// # Errors
+/// Why the row breaks the rule.
+pub fn check_file_bytes(digest: &str, size: u64, bytes: Option<&[u8]>) -> Result<(), String> {
+    use sha2::{Digest as _, Sha256};
+    match bytes {
+        None if size <= FILE_BYTES_IN_ROW_MAX => Err(format!(
+            "a file of {size} bytes (at most {FILE_BYTES_IN_ROW_MAX}) carries its `bytes` in the row"
+        )),
+        None => Ok(()),
+        Some(_) if size > FILE_BYTES_IN_ROW_MAX => Err(format!(
+            "a file of {size} bytes (over {FILE_BYTES_IN_ROW_MAX}) carries no `bytes`: its bytes are a blob"
+        )),
+        Some(b) if b.len() as u64 != size => Err(format!(
+            "`bytes` is {} bytes, `size` says {size}",
+            b.len()
+        )),
+        Some(b) => {
+            let got = format!("sha256:{}", hex::encode(Sha256::digest(b)));
+            if got == digest {
+                Ok(())
+            } else {
+                Err(format!("`bytes` hash to {got}, not the row's `digest` {digest}"))
+            }
+        }
+    }
+}
+
 /// **A FILE ROW**: `file:v1`, a [`content_row`] whose body is the file's
 /// clear members: `digest` or `stream_id` (exactly one), `size` (the whole
 /// file's), and the private or public members of [`FileBody`].
@@ -868,6 +904,7 @@ pub fn file_row(
     pen: &Pen,
     address: FileAddress<'_>,
     size: u64,
+    bytes: Option<&[u8]>,
     body: &FileBody<'_>,
     facts: &ContentFacts<'_>,
 ) -> Result<Draft, Error> {
@@ -884,10 +921,20 @@ pub fn file_row(
                 return Err(bad("`digest` is `sha256:` and 64 lowercase hex"));
             }
             m.push((t("digest"), t(d)));
+            // v62.0.3 (CC 5.3): a file of at most FILE_BYTES_IN_ROW_MAX bytes
+            // carries its bytes in the row, exactly the bytes `digest` names
+            // (the ciphertext in a private room); a larger one never does.
+            check_file_bytes(d, size, bytes).map_err(|why| bad(&why))?;
+            if let Some(b) = bytes {
+                m.push((t("bytes"), Value::Bytes(b.to_vec())));
+            }
         }
         FileAddress::Stream(sid) => {
             if !sid.strip_prefix("file-").is_some_and(hex64) {
                 return Err(bad("`stream_id` is `file-` and 64 lowercase hex"));
+            }
+            if bytes.is_some() {
+                return Err(bad("a chunked file (`stream_id`) carries no `bytes`"));
             }
             m.push((t("stream_id"), t(sid)));
         }

@@ -2173,7 +2173,8 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
     let d = file_row(
         &a.pen,
         FileAddress::Digest(&digest),
-        4096,
+        20_000,
+        None,
         &pub_body,
         &public,
     )
@@ -2184,6 +2185,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         &a.pen,
         FileAddress::Stream(&sid),
         1 << 30,
+        None,
         &pub_body,
         &public,
     )
@@ -2193,6 +2195,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         &a.pen,
         FileAddress::Digest("sha256:XYZ"),
         1,
+        None,
         &pub_body,
         &public
     )
@@ -2201,6 +2204,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         &a.pen,
         FileAddress::Stream("stream-1"),
         1,
+        None,
         &pub_body,
         &public
     )
@@ -2211,7 +2215,15 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         sealed: &[1, 2, 3],
     };
     assert!(
-        file_row(&a.pen, FileAddress::Digest(&digest), 1, &sealed, &public).is_err(),
+        file_row(
+            &a.pen,
+            FileAddress::Digest(&digest),
+            1,
+            None,
+            &sealed,
+            &public
+        )
+        .is_err(),
         "a sealed body in a public room is refused"
     );
     let voice = hash(0xE2);
@@ -2222,12 +2234,62 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
     let d = file_row(
         &a.pen,
         FileAddress::Digest(&digest),
-        4096,
+        20_000,
+        None,
         &sealed,
         &private,
     )
     .expect("private file");
     verdict("private file", &sign(&a, &d).await, &kd, None);
+    // v62.0.3: a small file carries its bytes in the row, exactly the bytes
+    // its digest names; without them, or with the wrong ones, it is refused.
+    let small = b"a small file";
+    let small_digest = format!(
+        "sha256:{}",
+        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(small))
+    );
+    let d = file_row(
+        &a.pen,
+        FileAddress::Digest(&small_digest),
+        small.len() as u64,
+        Some(small),
+        &pub_body,
+        &public,
+    )
+    .expect("small public file");
+    verdict("small file, bytes in row", &sign(&a, &d).await, &kd, None);
+    for (bytes, why) in [
+        (None, "a small file without its bytes"),
+        (
+            Some(&b"other bytes!"[..]),
+            "bytes that are not the digest's",
+        ),
+    ] {
+        assert!(
+            file_row(
+                &a.pen,
+                FileAddress::Digest(&small_digest),
+                small.len() as u64,
+                bytes,
+                &pub_body,
+                &public,
+            )
+            .is_err(),
+            "{why}"
+        );
+    }
+    assert!(
+        file_row(
+            &a.pen,
+            FileAddress::Digest(&digest),
+            20_000,
+            Some(&[0u8; 20_000][..]),
+            &pub_body,
+            &public,
+        )
+        .is_err(),
+        "a large file carries no bytes"
+    );
 }
 
 /// Server ask 3 (v62.0.0): a public room's file. The bytes are kept only when
@@ -2282,7 +2344,13 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
     e.put_edition2_statement(&fb, None)
         .await
         .expect("founding b");
-    let bytes = b"the file's bytes".to_vec();
+    // Over the in-row bound (16,384), so its bytes are a blob.
+    let bytes: Vec<u8> = b"the file's bytes"
+        .iter()
+        .copied()
+        .cycle()
+        .take(20_000)
+        .collect();
     let digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(&bytes)));
     let facts = ContentFacts {
         kind: GroupKind::Community,
@@ -2305,6 +2373,7 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
             &a.pen,
             FileAddress::Digest(&digest),
             bytes.len() as u64,
+            None,
             &body,
             &facts,
         )
@@ -2479,7 +2548,13 @@ async fn parked_file_bytes_are_kept_when_their_row_lands() {
     e.put_edition2_statement(&a.record, None)
         .await
         .expect("record");
-    let bytes = b"parked first".to_vec();
+    // Over the in-row bound (16,384), so its bytes are a blob.
+    let bytes: Vec<u8> = b"parked first"
+        .iter()
+        .copied()
+        .cycle()
+        .take(20_000)
+        .collect();
     let sha = e.park_file_bytes(&bytes).expect("parked");
     assert_eq!(sha, <[u8; 32]>::from(sha2::Sha256::digest(&bytes)));
     let digest = format!("sha256:{}", hex::encode(sha));
@@ -2505,6 +2580,7 @@ async fn parked_file_bytes_are_kept_when_their_row_lands() {
             &a.pen,
             FileAddress::Digest(&digest),
             bytes.len() as u64,
+            None,
             &body,
             &facts,
         )
@@ -2626,4 +2702,78 @@ async fn a_signed_request_verifies_against_the_held_key_record() {
         .expect_err("a signer this node holds no record of");
     assert_eq!(e.token(), VERIFY_UNKNOWN_KEY, "{e}");
     let _ = VERIFY_SIGNER_NOT_COVERED;
+}
+
+/// v62.0.3 — the door holds a `file:v1` row to the in-row rule whoever made
+/// it: a small file without its bytes, or with bytes that are not its
+/// digest's, is refused by name; with them it is kept and its bytes read back.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_door_holds_a_file_row_to_the_in_row_bytes_rule() {
+    use ciris_persist::ask::blobs::file_row_of;
+    use ciris_persist::ask::produce::content_row;
+    use ciris_verify_core::cde::Value;
+    let a = person(0x72).await;
+    let e = &a.engine;
+    e.put_edition2_statement(&a.record, None)
+        .await
+        .expect("record");
+    let head = hash(0xE3);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: GROUP,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2000,
+    };
+    let small = b"small bytes";
+    let digest = format!(
+        "sha256:{}",
+        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(small))
+    );
+    let body = |bytes: Option<&[u8]>| {
+        let mut m = vec![
+            (Value::Text("digest".into()), Value::Text(digest.clone())),
+            (
+                Value::Text("format".into()),
+                Value::Text("text/plain".into()),
+            ),
+            (Value::Text("name".into()), Value::Text("s.txt".into())),
+            (Value::Text("size".into()), Value::Uint(small.len() as u64)),
+        ];
+        if let Some(b) = bytes {
+            m.push((Value::Text("bytes".into()), Value::Bytes(b.to_vec())));
+        }
+        m.sort_by_key(|(k, _)| ciris_verify_core::cde::encode(k));
+        Value::Map(m)
+    };
+    for (bytes, why) in [
+        (None, "a small file without its bytes"),
+        (Some(&b"wrong bytes"[..]), "bytes not the digest's"),
+    ] {
+        let st = sign(
+            &a,
+            &content_row(&a.pen, "file:v1", &body(bytes), &facts).unwrap(),
+        )
+        .await;
+        let err = e.put_edition2_statement(&st, None).await.expect_err(why);
+        assert!(
+            format!("{err}").contains("file:v1"),
+            "{why}: refused by name: {err}"
+        );
+    }
+    let st = sign(
+        &a,
+        &content_row(&a.pen, "file:v1", &body(Some(small)), &facts).unwrap(),
+    )
+    .await;
+    e.put_edition2_statement(&st, None).await.expect("kept");
+    let row = ciris_persist::federation::edition2::names::RowId::of_statement(&st).unwrap();
+    let f = file_row_of(e.federation_directory().as_ref(), &row)
+        .await
+        .unwrap()
+        .expect("a file row");
+    assert_eq!(f.bytes.as_deref(), Some(&small[..]));
 }

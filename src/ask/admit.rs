@@ -312,6 +312,39 @@ fn one_row_checks(bytes: &[u8]) -> Result<(), Error> {
                 ),
             ));
         }
+        // (b3) v62.0.3 (CC 5.3): a file row addressed by `digest` carries its
+        // bytes in the row exactly when the file is at most 16,384 bytes, and
+        // they are the bytes the digest names (the producer's own check).
+        if crate::present::audience::registry_pattern(family) == "file:{version}" {
+            if let Some(body) = payload.get_text("body") {
+                if let (Some(d), Some(size)) = (
+                    body.get_text("digest").and_then(Value::as_text),
+                    body.get_text("size").and_then(Value::as_u64),
+                ) {
+                    let bytes = match body.get_text("bytes") {
+                        None => None,
+                        Some(Value::Bytes(b)) => Some(b.as_slice()),
+                        Some(_) => {
+                            return Err(refuse(
+                                crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+                                "file:v1 `bytes` is a byte string",
+                            ))
+                        }
+                    };
+                    if let Err(why) = crate::ask::produce::check_file_bytes(d, size, bytes) {
+                        return Err(refuse(
+                            crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+                            format!("file:v1: {why}"),
+                        ));
+                    }
+                } else if body.get_text("bytes").is_some() {
+                    return Err(refuse(
+                        crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+                        "file:v1 `bytes` belongs only beside a `digest`",
+                    ));
+                }
+            }
+        }
         // (c) `delegation_purpose = owner_binding` is the ownership family's
         // alone (Verify checks the other half).
         let purpose = payload

@@ -64,6 +64,10 @@ pub struct FileRow {
     pub scope: String,
     /// A private room's file (its body is sealed).
     pub sealed: bool,
+    /// v62.0.3 — the file's bytes when it carries them in the row (a file of
+    /// at most 16,384 bytes, CC 5.3): the bytes its `digest` names, checked
+    /// at the door. Such a file has no blob.
+    pub bytes: Option<Vec<u8>>,
 }
 
 /// The file row `row` is, or `None` when it is not a held file row.
@@ -115,6 +119,10 @@ where
             .unwrap_or("community")
             .to_owned(),
         sealed: body.get_text("sealed").is_some(),
+        bytes: match body.get_text("bytes") {
+            Some(Value::Bytes(b)) => Some(b.clone()),
+            _ => None,
+        },
     }))
 }
 
