@@ -2560,6 +2560,16 @@ async fn a_sole_node_founder_lands_its_room() {
         "founded after the key record: {:?}",
         landed.outcome
     );
+    // v62.0.3 — the founder's caller admission names the room it founded
+    // (`build_caller_admission`, on the seat lane), and itself as identity.
+    let adm = ciris_persist::scope::build_caller_admission(e, &key)
+        .await
+        .expect("caller admission");
+    println!("admission: {adm:?}");
+    assert!(
+        format!("{adm:?}").contains("group-"),
+        "the founder's room is in its community set: {adm:?}"
+    );
     let early = chrono::Utc::now() - chrono::Duration::minutes(5);
     let held = e
         .state_community_founding(found(early, "early"))

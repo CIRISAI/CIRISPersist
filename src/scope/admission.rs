@@ -130,14 +130,37 @@ pub enum AdmissionError {
 /// which only exists when a `postgres`/`sqlite` backend is compiled in.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub async fn build_caller_admission(
-    _engine: &Engine,
-    _occurrence_key_id: &KeyId,
+    engine: &Engine,
+    occurrence_key_id: &KeyId,
 ) -> Result<CallerAdmission, AdmissionError> {
-    // v62: re-sourced on ask::* (was deleted code)
-    Err(AdmissionError::Resolution(
-        crate::federation::Error::Unsupported {
-            method: "build_caller_admission",
-        },
+    // v62.0.3 — restored on the seat lane: the occurrence's one live person
+    // (`ask::seats::person_of_key`; none, or an evicted device, is the
+    // singleton fallback), and the rooms whose concluded roster seats that
+    // person (`ask::seats::rooms_of`). A room the lane cannot decide is left
+    // out (fail closed). v62 has no family scope, so the family set is empty.
+    let dir = engine.federation_directory();
+    let ask = |e: crate::ask::seats::AskError| {
+        AdmissionError::Resolution(crate::federation::Error::Backend(format!(
+            "build_caller_admission: {e}"
+        )))
+    };
+    let identity = crate::ask::seats::person_of_key(dir.as_ref(), occurrence_key_id)
+        .await
+        .map_err(ask)?
+        .unwrap_or_else(|| occurrence_key_id.clone());
+    let rooms = crate::ask::seats::rooms_of(dir.as_ref(), &identity)
+        .await
+        .map_err(ask)?;
+    let communities: Vec<KeyId> = rooms
+        .rooms
+        .iter()
+        .map(|r| crate::ask::seats::group_text(&r.group))
+        .collect();
+    Ok(CallerAdmission::from_resolved(
+        occurrence_key_id.clone(),
+        identity,
+        Vec::new(),
+        communities,
     ))
 }
 
