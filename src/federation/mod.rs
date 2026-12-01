@@ -241,7 +241,6 @@ pub mod goal_projection;
 pub(crate) mod group_amendment;
 // v61 (CIRISPersist#991 planes 2 and 3; CC 3.1.3, 3.1.3.2) — the group
 // records and the membership planes as rows.
-pub mod group_membership_change;
 pub mod group_plane;
 pub mod hardware_attestation;
 pub mod identity_aggregate;

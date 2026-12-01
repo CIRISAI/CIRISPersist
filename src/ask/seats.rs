@@ -1412,12 +1412,20 @@ pub struct ConcludedRoom {
     roster: BTreeSet<Key>,
     keys_of: BTreeMap<Key, BTreeSet<Key>>,
     removals: Vec<RowId>,
+    kind: Option<CommunityKind>,
 }
 
 impl ConcludedRoom {
     fn build(room: RowId, presented: Presented) -> Result<Self, AskError> {
         let law = presented.law;
         let obj = Obj::Row(room);
+        // The crate's `seat::kind_of` over the founding row: a family's
+        // record (`group_kind` `family`) is `CommunityKind::Family`.
+        let kind = seat::kind_of(
+            law,
+            &|i: &RowId| presented.rows().iter().find(|r| r.id == *i),
+            &obj,
+        );
         let (roster, keys_of, removals, own) = presented.read(|sc, spec| {
             let seats = Seats::new(sc, law, spec, None);
             let roster = seats.roster(&obj);
@@ -1462,7 +1470,16 @@ impl ConcludedRoom {
             roster,
             keys_of,
             removals,
+            kind,
         })
+    }
+
+    /// The room's kind, the crate's `seat::kind_of` over its founding row
+    /// (`Family` for a family's record, `Community` for a community's, and
+    /// the crate's other kinds). `None` where the crate names none.
+    #[must_use]
+    pub fn kind(&self) -> Option<CommunityKind> {
+        self.kind
     }
 
     /// The room's founding row: the crate's `Obj::Row` of it.
@@ -2003,6 +2020,9 @@ pub struct RoomRef {
     pub group: GroupId32,
     /// The founding row (`seat::group_of`).
     pub room: RowId,
+    /// The room's kind ([`ConcludedRoom::kind`]): a family and a community
+    /// are both rooms; the caller's admission keeps them apart by this.
+    pub kind: Option<CommunityKind>,
 }
 
 /// The rooms of an identity and the candidates that could not be answered.
@@ -2065,6 +2085,7 @@ where
             Ok(cr) if cr.roster().contains(identity) => out.rooms.push(RoomRef {
                 group: g,
                 room: cr.room(),
+                kind: cr.kind(),
             }),
             Ok(_) => {}
             Err(e) => out.undecided.push((g, e)),

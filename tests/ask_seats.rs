@@ -1018,3 +1018,56 @@ async fn a_pending_proposal_is_owed_to_the_members_and_the_invitee() {
         assert_eq!(got, MayReceive::Yes, "prop.az to {peer}");
     }
 }
+
+/// v62.0.3 — a family is a room the crate reads as a family. Kernel's minted
+/// `seat.dissolved.concluded` (three founders found a FAMILY, `group_kind`
+/// `family`): its room's kind is `CommunityKind::Family` (`seat::kind_of`),
+/// its roster is the three founders, `rooms_of` names the room with that
+/// kind, and a founder's caller admission carries the room in its FAMILY
+/// set and not in its community set. With the dissolution held the crate
+/// answers the family dissolved.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_family_is_a_room_the_crate_reads_as_a_family() {
+    use ciris_persist::present::k5::seat::CommunityKind;
+    let (eng, c) = stored("seat.dissolved.concluded", &["d/A"]).await;
+    let d = eng.federation_directory();
+    let label = c.questions[0]["subject"]["obj"]["label"]
+        .as_str()
+        .expect("the case's room")
+        .to_owned();
+    let g = c.row(&label);
+    let cr = concluded_room(d.as_ref(), &g.0).await.expect("the family");
+    assert_eq!(cr.kind(), Some(CommunityKind::Family), "the crate's kind");
+    assert_eq!(
+        cr.roster().clone(),
+        keyset(&c, &["A", "B", "C"]),
+        "the three founders"
+    );
+    let a = c.key("A");
+    let rooms = rooms_of(d.as_ref(), &a).await.expect("rooms of A");
+    assert!(rooms.undecided.is_empty(), "{:?}", rooms.undecided);
+    assert_eq!(rooms.rooms.len(), 1, "{:?}", rooms.rooms);
+    assert_eq!(rooms.rooms[0].kind, Some(CommunityKind::Family));
+    let adm = ciris_persist::scope::build_caller_admission(&eng, &a)
+        .await
+        .expect("admission");
+    let family = ciris_persist::ask::seats::group_text(&rooms.rooms[0].group);
+    assert!(
+        adm.family_key_ids.contains(&family),
+        "the family is in A's family set: {adm:?}"
+    );
+    assert!(
+        adm.community_key_ids.is_empty(),
+        "and in no community set: {adm:?}"
+    );
+
+    let (eng, _) = stored("seat.dissolved.concluded", &[]).await;
+    let d = eng.federation_directory();
+    let cr = concluded_room(d.as_ref(), &g.0).await.expect("the family");
+    let obj = Obj::Row(g);
+    assert!(
+        cr.read(|s, _| s.dissolved(&obj)),
+        "dissolved once d/A is held"
+    );
+}
