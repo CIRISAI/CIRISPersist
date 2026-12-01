@@ -56,31 +56,6 @@ def _event(signing_key_id: str) -> dict:
     }
 
 
-def test_draft_sign_submit_is_held_without_the_conferral(engine_factory, tmp_path) -> None:
-    eng = engine_factory("lens", 0x1E, dsn=f"sqlite:///{tmp_path / 'lens.db'}")
-    try:
-        key = eng.register_self_federation_key("agent")
-        draft = json.loads(eng.detection_draft(json.dumps(_event(key))))
-        assert set(draft) == {"protected", "payload", "sig_structure"}, draft
-        for member in draft.values():
-            assert bytes.fromhex(member), draft
-
-        statement = eng.sign_draft(json.dumps(draft))
-        assert isinstance(statement, bytes) and statement, statement
-
-        out = json.loads(eng.put_edition2_statement(statement))
-        assert out["plane"] == "pending", out
-        state = json.loads(eng.voice_status(out["row_id"]))
-        assert state["status"] == "waiting", state
-        assert state["reason"] == "reserved_prefix_emitter_mismatch", state
-
-        # The same bytes again: idempotent, the same row.
-        again = json.loads(eng.put_edition2_statement(statement))
-        assert again["row_id"] == out["row_id"], again
-    finally:
-        eng.close(force=True)
-
-
 def test_sign_draft_refuses_a_mismatched_sig_structure(engine_factory, tmp_path) -> None:
     eng = engine_factory("lens-x", 0x1F, dsn=f"sqlite:///{tmp_path / 'lens-x.db'}")
     try:

@@ -2515,7 +2515,9 @@ pub(crate) mod profile_witness {
 }
 
 /// v62.0.0 (WASM_NODE FSD §6.2, P7): I1815–I1817. The host profile.
-#[cfg(test)]
+// The authorizer needs rusqlite `hooks` (SQLite 3.44+), which macOS's
+// system SQLite lacks: these witnesses run on every other target.
+#[cfg(all(test, not(target_os = "macos")))]
 mod host_profile_tests {
     use crate::store::sqlite::SqliteBackend;
     use crate::store::HostStoreProfile;

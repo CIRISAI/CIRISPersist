@@ -2063,3 +2063,153 @@ pub fn occurrence(pen: &Pen, o: &Occurrence<'_>) -> Result<Draft, Error> {
         m,
     )
 }
+
+// ---------------------------------------------------------------------------
+// The Agent's deferrals and identity amendments (CC 3.1.5; rc21 ruling)
+// ---------------------------------------------------------------------------
+
+/// The members every deferral-plane row states: the dimension, the author,
+/// `asserted_at`, scope `self`, and the room the deferral is raised in
+/// (`community_id`, a pair or room id) where there is one.
+fn self_members(
+    pen: &Pen,
+    dimension: &str,
+    room: Option<&str>,
+    asserted_at_ms: u64,
+) -> Vec<(Value, Value)> {
+    let mut m = vec![
+        (t("dimension"), t(dimension)),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+        (t("cohort_scope"), t("self")),
+    ];
+    if let Some(r) = room {
+        m.push((t("community_id"), t(r)));
+    }
+    m
+}
+
+/// **A DEFERRAL REQUEST**: `deferral:request:v1` (row type `scores`), the
+/// agent's own row about itself (`sub` = the agent): `deferral_id` and
+/// `reason_digest` (the reason text stays local). Signed by the agent's key.
+///
+/// # Errors
+/// `edition2_payload_invalid` when the row fails persist's own payload check.
+pub fn deferral_request(
+    pen: &Pen,
+    deferral_id: &str,
+    reason_digest: &Digest32,
+    room: Option<&str>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    const DIM: &str = "deferral:request:v1";
+    let mut m = self_members(pen, DIM, room, asserted_at_ms);
+    m.push((t("deferral_id"), t(deferral_id)));
+    m.push((
+        t("reason_digest"),
+        ciris_verify_core::edition2::hash_digest_value(reason_digest),
+    ));
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(DIM)?,
+        m,
+    )
+}
+
+/// The Wise Authority's answer to a deferral request.
+#[derive(Clone, Copy, Debug)]
+pub enum DeferralAnswer<'a> {
+    /// Approved; for an identity amendment, the digest of the exact text
+    /// approved.
+    Approved {
+        /// `amendment_digest`.
+        amendment_digest: Option<&'a Digest32>,
+    },
+    /// Rejected.
+    Rejected,
+}
+
+/// **A DEFERRAL RESPONSE**: `deferral:response:approved:v1` or
+/// `deferral:response:rejected:v1`, signed by the Wise Authority (the node
+/// owner's own key: never the node, never a delegated session). `sub` is the
+/// agent the request is about; the request is named under `refs.answers`;
+/// `deferral_id` and the room are the request's.
+///
+/// # Errors
+/// `edition2_payload_invalid` when the row fails persist's own payload check.
+#[allow(clippy::too_many_arguments)]
+pub fn deferral_response(
+    pen: &Pen,
+    agent: &str,
+    request: &Digest32,
+    deferral_id: &str,
+    answer: DeferralAnswer<'_>,
+    room: Option<&str>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    let dim = match answer {
+        DeferralAnswer::Approved { .. } => "deferral:response:approved:v1",
+        DeferralAnswer::Rejected => "deferral:response:rejected:v1",
+    };
+    let mut m = self_members(pen, dim, room, asserted_at_ms);
+    m.push((t("deferral_id"), t(deferral_id)));
+    if let DeferralAnswer::Approved {
+        amendment_digest: Some(d),
+    } = answer
+    {
+        m.push((
+            t("amendment_digest"),
+            ciris_verify_core::edition2::hash_digest_value(d),
+        ));
+    }
+    m.push((
+        t("refs"),
+        Refs {
+            answers: Some(request),
+            ..Refs::default()
+        }
+        .value(),
+    ));
+    finish(pen, agent, attestation_type::SCORES, &stage_family(dim)?, m)
+}
+
+/// **AN IDENTITY AMENDMENT**: `identity_amendment:v1`, the agent's own row
+/// (`sub` = the agent): `amendment_digest`, the approving response under
+/// `refs.also.cites` (exactly one), and the previous amendment under
+/// `refs.prev` (absent on the base link). Signed by the agent's key.
+///
+/// # Errors
+/// `edition2_payload_invalid` when the row fails persist's own payload check.
+pub fn identity_amendment(
+    pen: &Pen,
+    amendment_digest: &Digest32,
+    authorized_by: &Digest32,
+    prev: Option<&Digest32>,
+    room: Option<&str>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    const DIM: &str = "identity_amendment:v1";
+    let mut m = self_members(pen, DIM, room, asserted_at_ms);
+    m.push((
+        t("amendment_digest"),
+        ciris_verify_core::edition2::hash_digest_value(amendment_digest),
+    ));
+    let mut refs: Vec<(Value, Value)> = Vec::new();
+    if let Some(p) = prev {
+        refs.push((t("prev"), row_ref(p)));
+    }
+    refs.push((
+        t("also"),
+        sorted_map(vec![(t("cites"), set_of(&[*authorized_by]))]),
+    ));
+    m.push((t("refs"), sorted_map(refs)));
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(DIM)?,
+        m,
+    )
+}

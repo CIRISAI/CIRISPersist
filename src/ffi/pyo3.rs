@@ -27643,3 +27643,111 @@ async fn boot_audit_self_verify(backend: &BackendDispatch) -> Result<BootAuditSu
 
     Ok(summary)
 }
+
+/// Mirrors `ciris-lens-core`'s `pub fn register`. The `#[pymodule]` entry
+/// point below (the standalone `ciris_persist` wheel) simply delegates
+/// here, so the two paths register an identical surface.
+pub fn register(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyEngine>()?;
+    m.add_class::<ScoringFactorStream>()?;
+    // v3.8.0 (CIRISPersist#151) — register the stateful
+    // ReconsiderDosGuard wrapper (CIRISVerify v4.7.0 #50 F-AV-RECONSIDER-DOS).
+    // Stateless wheel surfaces (key_grant, hybrid_kex, locale_merkle,
+    // skill_import) are exposed as PyEngine methods further down.
+    m.add_class::<crate::ffi::wheel_reconsider_dos::PyReconsiderDosGuard>()?;
+    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
+    m.add(
+        "SUPPORTED_SCHEMA_VERSIONS",
+        crate::schema::SUPPORTED_VERSIONS.to_vec(),
+    )?;
+    // v0.5.3 (CIRISPersist#27) — register LensQueryError so the
+    // catch_panic wrapper has a typed exception class to raise.
+    m.add("LensQueryError", py.get_type::<LensQueryError>())?;
+    // v1.0.0-scaffold (CIRISPersist#194) — typed retry-policy
+    // exception hierarchy. The follow-up porting agent threads
+    // `translate_error_kind` through each `Error::kind()`-aware
+    // map_err site; for now the classes are registered + importable
+    // (`from ciris_persist import PersistError, NotFound, Conflict,
+    // Transient, Permanent`) so the lens HTTP layer can pre-wire
+    // its retry / status-code dispatch.
+    m.add("PersistError", py.get_type::<PersistError>())?;
+    m.add("NotFound", py.get_type::<NotFound>())?;
+    m.add("Conflict", py.get_type::<Conflict>())?;
+    m.add("Transient", py.get_type::<Transient>())?;
+    m.add("Permanent", py.get_type::<Permanent>())?;
+    // v1.6.8 (CIRISPersist#75-78) — engine-lifecycle exceptions.
+    m.add(
+        "EngineConfigMismatch",
+        py.get_type::<EngineConfigMismatch>(),
+    )?;
+    m.add("EngineClosed", py.get_type::<EngineClosed>())?;
+    m.add(
+        "EngineUsedAcrossFork",
+        py.get_type::<EngineUsedAcrossFork>(),
+    )?;
+    // v57.0.0 (CIRISPersist#988 item 2) — the hard_case attester refusal.
+    m.add(
+        "NodeIdentityRequired",
+        py.get_type::<NodeIdentityRequired>(),
+    )?;
+    // v59.1.2 — a starved Postgres pool (a RuntimeError subclass).
+    m.add("PoolExhausted", py.get_type::<PoolExhausted>())?;
+    // v62.0.0 (CC 2.7) — a federation refusal that says WAIT.
+    m.add("Waiting", py.get_type::<Waiting>())?;
+    // v1.10.1 (CIRISPersist#88) — handle-free process-singleton
+    // reset; the deterministic teardown door for consumer test
+    // suites and the cohabitation epic.
+    m.add_function(pyo3::wrap_pyfunction!(reset_engine, m)?)?;
+    // v24.3.0 (CIRISPersist#572) — bounded teardown observation. These
+    // are what a consumer fixture uses instead of sleeping and hoping:
+    // `engine_teardown_wait` blocks (GIL detached, with a bound) until
+    // the runtime + pools have actually wound down, and
+    // `engine_teardowns_in_flight` says whether anything still is.
+    m.add_function(pyo3::wrap_pyfunction!(engine_teardown_wait, m)?)?;
+    m.add_function(pyo3::wrap_pyfunction!(engine_teardowns_in_flight, m)?)?;
+    // v61.1.0 (CIRISPersist#1235) — this thread's read-attribution caller.
+    m.add_function(pyo3::wrap_pyfunction!(set_caller_scope, m)?)?;
+    // v21.7.0 (CIRISPersist#519 / CIRISConformance#83) — the manifest-driven
+    // field-conformance surface: a shared harness drives the real wheel
+    // against the fields persist is tagged to own in the shared table.
+    m.add_function(pyo3::wrap_pyfunction!(namespace_manifest_version, m)?)?;
+    m.add_function(pyo3::wrap_pyfunction!(transform_algebra_hash, m)?)?;
+    // v60.1.0 (CIRISPersist#1117) — the accord strict-majority rule.
+    m.add_function(pyo3::wrap_pyfunction!(accord_threshold_for, m)?)?;
+    // v60.1.0 (CIRISPersist#1064) — persist's own retryability answers.
+    m.add_function(pyo3::wrap_pyfunction!(key_grant_refusal_is_retryable, m)?)?;
+    // v62.0.0 (JSON-cut slice D) — the earlier-form switch, read-only.
+    m.add_function(pyo3::wrap_pyfunction!(earlier_form_doors_shut, m)?)?;
+    m.add_function(pyo3::wrap_pyfunction!(dimension_rejection_is_retryable, m)?)?;
+    // v61.3.0 (CIRISPersist#1252) — the one ref rule.
+    // v0.5.4 (CIRISPersist#29) — feature-gated panic injector for the
+    // Python regression suite. Off in release wheels.
+    #[cfg(feature = "test-panic")]
+    m.add_function(pyo3::wrap_pyfunction!(_test_inject_panic, m)?)?;
+
+    // v3.12.x (CIRISPersist#156) — diagnostic surface, gated under the
+    // `debug-tools` Cargo feature. Default release wheels (where the
+    // feature is OFF) compile without this code: no `panic_count` /
+    // `install_panic_logger` pyfunctions exist on the module, and the
+    // `CIRIS_PERSIST_PANIC_LOG` env var is never read.
+    //
+    // Harness wheels built with `--features debug-tools` auto-install
+    // the panic hook on `import ciris_persist` if the env var is set,
+    // and expose `panic_count` / `install_panic_logger` pyfunctions.
+    #[cfg(feature = "debug-tools")]
+    {
+        crate::debug::install_panic_logger();
+        m.add_function(pyo3::wrap_pyfunction!(panic_count, m)?)?;
+        m.add_function(pyo3::wrap_pyfunction!(install_panic_logger, m)?)?;
+    }
+    Ok(())
+}
+
+/// The standalone `ciris_persist` wheel entry point. Delegates to
+/// [`register`] so the standalone wheel and the CIRISServer one-wheel
+/// re-export (CIRISPersist#231 / CIRISServer#4) expose the identical
+/// surface from a single source of truth.
+#[pymodule]
+fn ciris_persist(py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
+    register(py, m)
+}

@@ -53,7 +53,6 @@ from .ciris_persist import (
     engine_teardowns_in_flight,
     key_grant_refusal_is_retryable,
     namespace_manifest_version,
-    persist_field_conformance,
     reset_engine,
     set_caller_scope,
     transform_algebra_hash,
@@ -101,7 +100,6 @@ __all__ = [
     "ReconsiderDosGuard",
     "ScoringFactorStream",
     "namespace_manifest_version",
-    "persist_field_conformance",
     "transform_algebra_hash",
     # v60.1.0 (CIRISPersist#1117, #1064) — the accord strict-majority rule and
     # persist's own retryability answers, on the package, not only the native

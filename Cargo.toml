@@ -1066,11 +1066,6 @@ metrics-util = { version = "0.19", default-features = false, features = ["debugg
 # refuses a bare `#[serial]` or an unlisted key. Under nextest (a process per
 # test) the locks are inert; they hold under `cargo test`.
 serial_test = "3"
-# v62.0.0 (WASM_NODE FSD §6.2, P7) — the authorizer hook, so I1815 watches
-# the writer from its first PREPARE (`locking_mode = EXCLUSIVE` must precede
-# every prepare, `select sqlite_version()` included). Test builds only; the
-# shipped rusqlite feature set is unchanged.
-rusqlite = { version = "0.41", features = ["hooks"] }
 # v62.0.0 (P6) — the oracle persist's migration runner is held to (I1818–
 # I1822): refinery's embedded list, checksums, history rows and refusals,
 # and `time`'s RFC 3339 form of `applied_on`. Test builds only.
@@ -1294,3 +1289,10 @@ panic = "unwind"
 # instead of silent corruption. Single-digit-percent perf cost;
 # defense-in-depth on top of the typed try_into AV-17 fix.
 overflow-checks = true
+
+# v62.0.0 (WASM_NODE FSD §6.2, P7) — the authorizer hook, so I1815 watches
+# the writer from its first PREPARE. `hooks` links `sqlite3_set_clientdata`
+# (SQLite 3.44+), which macOS's system SQLite lacks; the macOS job exercises
+# that system SQLite, so the hook and its witnesses are off there.
+[target.'cfg(not(target_os = "macos"))'.dev-dependencies]
+rusqlite = { version = "0.41", features = ["hooks"] }

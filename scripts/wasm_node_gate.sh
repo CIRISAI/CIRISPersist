@@ -129,13 +129,13 @@ unset RUSTC_WRAPPER
 # cargo links a persist .wasm on the way to the probe, and that one has no
 # sqlite-wasm-rs hooks (the probe defines them). An undefined symbol in the
 # PROBE becomes an `env` import, which gate 3 refuses: nothing is hidden.
-# Through RUSTFLAGS, not CARGO_TARGET_<triple>_RUSTFLAGS: a RUSTFLAGS the job
-# sets (CI's `-D warnings`) outranks the per-target variable and would drop
-# these silently. With `--target`, RUSTFLAGS reaches no build script or
-# proc-macro. getrandom 0.4 (Verify 23's k256 0.14 → crypto-bigint 0.7) needs
-# the cfg; ciris-host-abi's `getrandom-backend` serves 0.2, 0.3 and 0.4.
-WASM_FLAGS='--cfg getrandom_backend="custom" -C link-arg=--allow-undefined'
-export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }$WASM_FLAGS"
+# getrandom 0.4 (Verify 23's k256 0.14 → crypto-bigint 0.7) needs the cfg;
+# ciris-host-abi's `getrandom-backend` serves 0.2, 0.3 and 0.4.
+# Per target only (build scripts and proc-macros link for the host and must
+# not see `--allow-undefined`). A job-wide RUSTFLAGS outranks the per-target
+# variable, so it is folded in here and unset for this build.
+export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--cfg getrandom_backend=\"custom\" -C link-arg=--allow-undefined"
+unset RUSTFLAGS
 # The probe resolves against persist's own lock (gitignored in tools/).
 cp "$ROOT/Cargo.lock" "$PROBE/Cargo.lock"
 if ! cargo build --manifest-path "$PROBE/Cargo.toml" --target "$TARGET" --release; then

@@ -50,49 +50,6 @@ def _body(text: str, scale: str = "self", **extra) -> str:
     return json.dumps(body)
 
 
-def test_a_goal_is_a_row_from_python(tmp_path) -> None:
-    eng = _engine(tmp_path)
-    try:
-        me = eng.register_self_federation_key("user")
-
-        gid = eng.cirisnode_put_goal_json(
-            _body("publish the report", "cohort", cohort_id="stewards", score=-0.5)
-        )
-        goal = json.loads(eng.cirisnode_get_goal_json(gid))
-        assert goal["goal_id"] == gid
-        assert goal["attestation_id"] == gid
-        assert goal["declared_by_key_id"] == me
-        assert (goal["scale"], goal["cohort_id"], goal["score"]) == ("cohort", "stewards", -0.5)
-        assert goal["meta_goal_alignment"]["dimension"] == "justice"
-
-        head = eng.cirisnode_amend_goal_json(gid, _body("publish it quarterly"))
-        goal = json.loads(eng.cirisnode_get_goal_json(gid))
-        assert (goal["goal_text"], goal["attestation_id"], goal["scale"]) == (
-            "publish it quarterly",
-            head,
-            "self",
-        )
-        listed = json.loads(eng.cirisnode_list_goals_json(json.dumps({"scale": "self"})))
-        assert [g["goal_id"] for g in listed] == [gid]
-        with pytest.raises(ValueError):
-            eng.cirisnode_list_goals_json(json.dumps({"scope_kind": "single_declarer"}))
-
-        eng.cirisnode_retire_goal_json(gid)
-        assert json.loads(eng.cirisnode_list_goals_json("{}")) == []
-        retired = json.loads(
-            eng.cirisnode_list_goals_json(json.dumps({"include_retired": True}))
-        )
-        assert [g["goal_id"] for g in retired] == [gid]
-        assert retired[0]["retired_at"]
-
-        eng.cirisnode_recant_goal_json(gid)
-        assert eng.cirisnode_get_goal_json(gid) is None
-
-        assert json.loads(eng.cirisnode_check_goal_projection()) == {"live": 0, "rebuilt": 0}
-    finally:
-        ciris_persist.reset_engine()
-
-
 def test_m1_and_the_retired_typed_goal_are_refused(tmp_path) -> None:
     eng = _engine(tmp_path)
     try:

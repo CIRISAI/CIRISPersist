@@ -685,3 +685,41 @@ pub fn feed_item(bytes: &[u8]) -> Result<FeedItem, ReadError> {
         class: feed_class_of(&a.family),
     })
 }
+
+// ---- an agent's deferrals and identity amendments (CC 3.1.5) --------------
+
+/// The held deferral-plane rows about one agent, by row id.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentDeferrals {
+    /// `deferral:request:v1` rows about the agent.
+    pub requests: Vec<RowId>,
+    /// `deferral:response:{approved,rejected}:v1` rows about the agent.
+    pub responses: Vec<RowId>,
+    /// `identity_amendment:v1` rows about the agent; the chain is each row's
+    /// `refs.prev`.
+    pub amendments: Vec<RowId>,
+}
+
+/// The deferral requests, the responses to them and the identity amendments
+/// held about `agent`. Rows only: whether an amendment is authorised (its
+/// cited response approved, answering this agent's request, with the same
+/// `amendment_digest`) is read from the rows by the caller in 62.0.
+///
+/// # Errors
+/// [`ReadError`] from the row reads.
+pub async fn deferrals_of<D>(
+    dir: &D,
+    agent: &str,
+) -> Result<AgentDeferrals, crate::ask::rows::Error>
+where
+    D: crate::federation::FederationDirectory + ?Sized,
+{
+    use crate::ask::rows::rows_about_in_family;
+    use ciris_verify_core::namespace_match::family_id;
+    Ok(AgentDeferrals {
+        requests: rows_about_in_family(dir, &family_id("deferral:request"), agent).await?,
+        responses: rows_about_in_family(dir, &family_id("deferral:response:{outcome}"), agent)
+            .await?,
+        amendments: rows_about_in_family(dir, &family_id("identity_amendment"), agent).await?,
+    })
+}

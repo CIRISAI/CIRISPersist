@@ -2355,3 +2355,80 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
     );
     assert_eq!(get(backend.as_ref(), &sha).await.unwrap(), None);
 }
+
+/// Server / Agent 3.0 (v62.0.0, CC 3.1.5): a deferral request, an approved
+/// response naming it, and the identity amendment that cites the response
+/// are drafts Verify admits.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_deferral_and_amendment_chain_passes_verify() {
+    use ciris_persist::ask::produce::{
+        deferral_request, deferral_response, identity_amendment, DeferralAnswer,
+    };
+    let agent = person(0x91).await;
+    let wa = person(0x92).await;
+    let kd = keys_of(&[&agent, &wa]);
+    let req = deferral_request(&agent.pen, "d-1", &hash(0xF1), None, 1000).expect("request");
+    let req_row = verdict("deferral request", &sign(&agent, &req).await, &kd, None);
+    let digest = hash(0xF2);
+    let resp = deferral_response(
+        &wa.pen,
+        &agent.pen.iss,
+        &req_row,
+        "d-1",
+        DeferralAnswer::Approved {
+            amendment_digest: Some(&digest),
+        },
+        None,
+        2000,
+    )
+    .expect("response");
+    let resp_row = verdict("deferral response", &sign(&wa, &resp).await, &kd, None);
+    let rej = deferral_response(
+        &wa.pen,
+        &agent.pen.iss,
+        &req_row,
+        "d-1",
+        DeferralAnswer::Rejected,
+        None,
+        2000,
+    )
+    .expect("rejection");
+    verdict("deferral rejection", &sign(&wa, &rej).await, &kd, None);
+    let am =
+        identity_amendment(&agent.pen, &digest, &resp_row, None, None, 3000).expect("amendment");
+    let am_row = verdict("identity amendment", &sign(&agent, &am).await, &kd, None);
+    let next = identity_amendment(
+        &agent.pen,
+        &hash(0xF3),
+        &resp_row,
+        Some(&am_row),
+        None,
+        4000,
+    )
+    .expect("next link");
+    verdict(
+        "identity amendment link",
+        &sign(&agent, &next).await,
+        &kd,
+        None,
+    );
+    // Held on the agent's own node, the read returns each row about it.
+    let e = &agent.engine;
+    for st in [
+        agent.record.clone(),
+        wa.record.clone(),
+        sign(&agent, &req).await,
+        sign(&wa, &resp).await,
+        sign(&agent, &am).await,
+        sign(&agent, &next).await,
+    ] {
+        e.put_edition2_statement(&st, None).await.expect("kept");
+    }
+    let d = e.federation_directory();
+    let got = ciris_persist::ask::reads::deferrals_of(d.as_ref(), &agent.pen.iss)
+        .await
+        .unwrap();
+    assert_eq!(got.requests.len(), 1, "{got:?}");
+    assert_eq!(got.responses.len(), 1, "{got:?}");
+    assert_eq!(got.amendments.len(), 2, "{got:?}");
+}

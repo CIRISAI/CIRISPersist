@@ -94,11 +94,22 @@ door and no standing proposal.
   `ask::seats::person_keys` after a device's revocation can omit a later
   device's key (`persons.keys_device_revoked`). It omits; it never adds.
 - A file's bytes are cut only by a withdraw or recant signed by the key
-  that signed the file row; the author under another key, a named party and
-  a moderator's removal (the crate's `content::answers_named`) come later.
+  that signed the file row. A withdrawal the author signs from another of its
+  devices, one by a party the file names, or a moderator's removal does NOT
+  cut the file: it stays served until the crate's `content::answers_named`
+  is read (next rev).
 - A room row's audience at its head reads the room's current wrap set, not
   `seat::members_at` at the row's head: a row naming a since-removed member
   is refused, never widened.
+- `Engine::evict_actor` returns `Unsupported`: it withdrew an actor's
+  earlier holding claims, which v62 does not keep.
+- Trace erasure (`Engine::delete_traces_for_agent_id_hash`,
+  `delete_traces_for_agent`) returns `Unsupported` in 62.0: its plan was
+  part of the deleted subject-erasure model. A host that must erase an
+  agent's traces stays on 61.4 LTS for that route until 62.x restores it.
+- Identity amendments: none is authorised in 62.0 (the agent runs its
+  template alone, `profile_unanchored`). The drafts and `ask::reads::
+  deferrals_of` are in; the verdict is the crate's, in Kernel 0.5.7.
 - In-library tests that named deleted code were removed with it. Some of
   those modules also held witnesses of surviving code; they are rebuilt in
   62.1.

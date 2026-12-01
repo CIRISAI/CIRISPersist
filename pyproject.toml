@@ -90,8 +90,11 @@ classifiers = [
 # v62.0.0 (CIRISVerify 23.4.0 re-pin, VB-repin; 4l-regen) — floor moves to
 # v23.4.0 (`<24`) in lockstep with the eight Rust pins (release/23.4.0
 # 7943a2af): dial hints, the composite delivery receipt, bundle-voice CWT sub.
+# v62.0.0 — the Python `ciris-verify` package floor is 23.8.1, the newest
+# 23.8 on PyPI: 23.8.2 changed only Rust crates persist links statically
+# (the Rust pins are tag v23.8.2), and no 23.8.2 wheel was published.
 dependencies = [
-    "ciris-verify>=23.8.2,<24",
+    "ciris-verify>=23.8.1,<24",
 ]
 dynamic = ["version"]
 

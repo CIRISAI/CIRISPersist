@@ -3879,19 +3879,6 @@ def namespace_manifest_version() -> str:
     running the same experiment.
     """
 
-def persist_field_conformance() -> list[str]:
-    """v21.7.0 (CIRISPersist#519 / CIRISConformance#83) — run the
-    manifest-driven field-conformance harness against the LIVE wheel.
-
-    Returns the list of violations; **an EMPTY list means conformant**. Pure —
-    no engine handle needed.
-
-    Axiomatic: this is what a shared cross-repo harness calls to establish
-    that persist and its sibling processors are decomposing the same fields
-    the same way. Get it wrong and two repos agree while comparing different
-    things, which no downstream test can detect.
-    """
-
 def transform_algebra_hash() -> str:
     """v21.7.0 (CIRISPersist#519) — the pinned ``TRANSFORM_ALGEBRA_HASH``, the
     third leg of the manifest-hash tripod.

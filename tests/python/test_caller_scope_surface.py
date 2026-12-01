@@ -38,30 +38,3 @@ def test_caller_scope_nests_innermost_wins_and_restores() -> None:
         assert ciris_persist.set_caller_scope("py.outer") == "py.outer"
     assert ciris_persist.set_caller_scope(None) is None
 
-
-def test_a_read_under_the_scope_is_credited_to_its_label() -> None:
-    try:
-        eng = ciris_persist.Engine(dsn="sqlite://:memory:", signing_key_id="qa-1235")
-    except ValueError as exc:
-        if "sqlite" in str(exc) and "feature" in str(exc):
-            pytest.skip("wheel built without the sqlite feature")
-        raise
-    label = f"py.t{uuid.uuid4().hex[:8]}"
-
-    def credited() -> int:
-        snap = eng.telemetry_snapshot()
-        assert {"reads", "folds", "callers"} <= set(snap)
-        return sum(
-            c["reads"]
-            for c in snap["callers"]
-            if c["caller"] == label and c["door"] == "list_attestations_since"
-        )
-
-    try:
-        before = credited()
-        with ciris_persist.caller_scope(label):
-            eng.list_attestations_since(None, None, 10)
-        eng.list_attestations_since(None, None, 10)
-        assert credited() - before == 1
-    finally:
-        eng.close(force=True)

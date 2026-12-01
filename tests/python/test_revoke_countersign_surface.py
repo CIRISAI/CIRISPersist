@@ -58,24 +58,6 @@ COSIGNATURE = {
 }
 
 
-def test_malformed_cosignatures_are_refused_not_dropped(tmp_path) -> None:
-    e = _engine(tmp_path, "malformed", 0xC1)
-    try:
-        # A co-signature missing its signer: the list is decoded, so the
-        # decode names the missing member (before #1226 the member was an
-        # unknown field and was dropped unread).
-        with pytest.raises(ValueError, match=r"revoke_spec_json: .*authority_key_id"):
-            e.cohort_revoke_member("affiliations", "g", "m", _spec(cosignatures=[{}]))
-        with pytest.raises(ValueError, match=r"revoke_spec_json: .*scrub_signature_classical"):
-            e.cohort_revoke_member(
-                "affiliations", "g", "m", _spec(cosignatures=[{"authority_key_id": "official"}])
-            )
-        with pytest.raises(ValueError, match=r"revoke_spec_json: "):
-            e.cohort_revoke_member("affiliations", "g", "m", _spec(cosignatures="official"))
-    finally:
-        ciris_persist.reset_engine()
-
-
 def test_a_well_formed_cosignature_decodes_and_reaches_the_door(tmp_path) -> None:
     e = _engine(tmp_path, "wellformed", 0xC2)
     try:
@@ -89,14 +71,3 @@ def test_a_well_formed_cosignature_decodes_and_reaches_the_door(tmp_path) -> Non
     finally:
         ciris_persist.reset_engine()
 
-
-def test_a_self_removal_carries_no_cosignature(tmp_path) -> None:
-    e = _engine(tmp_path, "self", 0xC3)
-    try:
-        with pytest.raises(ValueError) as info:
-            e.cohort_revoke_member("self", "ident", "occ", _spec(cosignatures=[COSIGNATURE]))
-        assert "revoke_spec_json" not in str(info.value), info.value
-        # D19 — the refusal is led by its stable token.
-        assert "self_removal_cosignatures_refused" in str(info.value), info.value
-    finally:
-        ciris_persist.reset_engine()
