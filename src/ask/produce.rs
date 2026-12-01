@@ -325,6 +325,13 @@ pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Err
             "found_room: a private room's founding names exactly one voice head; a public room's names none".into(),
         ));
     }
+    // CC 2.6.1.4 (ruled 2026-12-01): a family states no `duty_holders`; its
+    // founders are its members whose `role` is `founder`.
+    if kind == GroupKind::Family && !duty_holders.is_empty() {
+        return Err(Error::InvalidArgument(
+            "found_room: a family states no duty_holders; its founders are members with role \"founder\"".into(),
+        ));
+    }
     let mut seen: Vec<&str> = Vec::new();
     for f in founders {
         if seen.contains(&f.key.as_str()) {
@@ -761,6 +768,170 @@ pub fn further_voice(statement: &[u8], pen: &Pen) -> Result<Draft, Error> {
         &target.payload,
     )
     .map_err(|e| produce_error("further_voice", e))
+}
+
+/// A member of a roster version as [`roster_version`] lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RosterMember {
+    /// The member's identity reference.
+    pub key: String,
+    /// When the member joined (`joined_at`, POSIX ms).
+    pub joined_at_ms: u64,
+    /// The member's role (`founder` / `member`), absent where none is stated.
+    pub role: Option<String>,
+}
+
+/// What a group's record change states (the input of [`roster_version`]).
+#[derive(Clone, Copy, Debug)]
+pub struct RecordChange<'a> {
+    /// The roster version this one extends: the bytes of any voice of it.
+    /// Its row id is `refs.head`; `group_kind`, `group`, `founded_at` and
+    /// `membership` are copied from it, and `version` is its own plus one.
+    pub head_statement: &'a [u8],
+    /// The roster at the new version (a set).
+    pub members: &'a [RosterMember],
+    /// A new `name`; `None` keeps the head's.
+    pub name: Option<&'a str>,
+    /// A new `consensus_protocol`; `None` keeps the head's.
+    pub consensus_protocol: Option<&'a str>,
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+    /// The room's privacy and, if private, the signer's voice head.
+    pub voice: RoomVoice<'a>,
+}
+
+/// The head roster version a change extends, read from its statement.
+fn roster_head(statement: &[u8]) -> Result<(TargetRow, u64), Error> {
+    let head = TargetRow::read(statement)?;
+    if head.family != "group:roster" {
+        return Err(Error::InvalidArgument(
+            "roster_version: the head is not a group:roster version".into(),
+        ));
+    }
+    if head.payload.get_text("dissolved_at").is_some() {
+        return Err(Error::InvalidArgument(
+            "roster_version: the head is a dissolution; nothing extends it".into(),
+        ));
+    }
+    let version = head
+        .payload
+        .get_text("version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| Error::InvalidArgument("roster_version: the head has no version".into()))?;
+    Ok((head, version))
+}
+
+/// The members every later roster version restates from its head, and the
+/// ones it never carries: `nonce` and `duty_holders` are on the first
+/// version only; `refs` is the new version's own.
+fn carried(head: &TargetRow) -> Vec<(Value, Value)> {
+    head.payload
+        .as_map()
+        .unwrap_or_default()
+        .iter()
+        .filter(|(k, _)| {
+            !matches!(
+                k.as_text(),
+                Some("nonce" | "duty_holders" | "refs" | "version" | "asserted_at")
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+fn head_refs(head: &Digest32, voice: &RoomVoice<'_>) -> Value {
+    Refs {
+        head: Some(head),
+        voice: voice.value(),
+        ..Refs::default()
+    }
+    .value()
+}
+
+fn put(m: &mut Vec<(Value, Value)>, key: &str, v: Value) {
+    m.retain(|(k, _)| k.as_text() != Some(key));
+    m.push((t(key), v));
+}
+
+/// **A RECORD CHANGE**: the next `group:roster` version (row type `scores`,
+/// family `group:roster`; CC 2.6.1.4, CC 3.3.4). The changed members,
+/// `version` one greater than the head's, the head in `refs.head`, no
+/// `nonce` and no `duty_holders`; `group_kind`, `group`, `founded_at` and
+/// `membership` restated from the head, `name` and `consensus_protocol` the
+/// head's unless changed.
+///
+/// WHO SIGNS. A counted row, as [`found_room`]: no `author`, `sub` the group
+/// id; members at the head sign the same payload under the group's
+/// `consensus_protocol` (this draft is the voice of `pen`; the others are
+/// [`further_voice`] drafts). Whether it is counted is the rule crate's.
+///
+/// # Errors
+/// `InvalidArgument` for a head that is no roster version, is a
+/// dissolution, a repeated member, or a protocol word left empty;
+/// `edition2_payload_invalid` when persist's own payload check refuses it.
+pub fn roster_version(pen: &Pen, change: &RecordChange<'_>) -> Result<Draft, Error> {
+    let (head, version) = roster_head(change.head_statement)?;
+    let mut seen: Vec<&str> = Vec::new();
+    for m in change.members {
+        if seen.contains(&m.key.as_str()) {
+            return Err(Error::InvalidArgument(
+                "roster_version: a member is listed twice (`members` is a set)".into(),
+            ));
+        }
+        seen.push(&m.key);
+    }
+    let mut members: Vec<Value> = change
+        .members
+        .iter()
+        .map(|f| {
+            let mut m = vec![
+                (t("key"), t(&f.key)),
+                (t("joined_at"), Value::Uint(f.joined_at_ms)),
+            ];
+            if let Some(r) = &f.role {
+                m.push((t("role"), t(r)));
+            }
+            sorted_map(m)
+        })
+        .collect();
+    members.sort_by_key(cde::encode);
+    let mut m = carried(&head);
+    put(&mut m, "members", Value::Array(members));
+    if let Some(n) = change.name {
+        put(&mut m, "name", t(n));
+    }
+    if let Some(p) = change.consensus_protocol {
+        put(&mut m, "consensus_protocol", t(p));
+    }
+    put(&mut m, "version", Value::Uint(version + 1));
+    put(&mut m, "asserted_at", Value::Uint(change.asserted_at_ms));
+    put(&mut m, "refs", head_refs(&head.id, &change.voice));
+    finish(pen, &head.sub, &head.row_type, "group:roster", m)
+}
+
+/// **A SIGNED DISSOLUTION**: a terminal `group:roster` version that carries
+/// `dissolved_at` and changes nothing else (CC 2.6.1.4): the head's members
+/// restated as they are, `version` one greater, the head in `refs.head`, no
+/// `nonce`. Counted and voiced as [`roster_version`]. An UNSIGNED dissolution
+/// (the room's lapse) is the rule crate's reading; persist produces nothing
+/// for it.
+///
+/// # Errors
+/// As [`roster_version`].
+pub fn dissolve_room(
+    pen: &Pen,
+    head_statement: &[u8],
+    dissolved_at_ms: u64,
+    asserted_at_ms: u64,
+    voice: &RoomVoice<'_>,
+) -> Result<Draft, Error> {
+    let (head, version) = roster_head(head_statement)?;
+    let mut m = carried(&head);
+    put(&mut m, "dissolved_at", Value::Uint(dissolved_at_ms));
+    put(&mut m, "version", Value::Uint(version + 1));
+    put(&mut m, "asserted_at", Value::Uint(asserted_at_ms));
+    put(&mut m, "refs", head_refs(&head.id, voice));
+    finish(pen, &head.sub, &head.row_type, "group:roster", m)
 }
 
 /// What a content row states beyond its body.

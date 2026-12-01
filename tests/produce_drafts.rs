@@ -2777,3 +2777,267 @@ async fn the_door_holds_a_file_row_to_the_in_row_bytes_rule() {
         .expect("a file row");
     assert_eq!(f.bytes.as_deref(), Some(&small[..]));
 }
+
+/// The row id the door kept a statement under.
+fn kept_row(
+    what: &str,
+    o: &ciris_persist::federation::edition2::ingest::StatementOutcome,
+) -> Digest32 {
+    use ciris_persist::federation::edition2::ingest::StatementOutcome as O;
+    match o {
+        O::Row { row_id, .. } | O::Voice { row_id, .. } | O::Pending { row_id, .. } => row_id.0,
+        other => panic!("{what}: the door kept no row: {other:?}"),
+    }
+}
+
+/// v62.0.3 — a group's RECORD CHANGE and its SIGNED DISSOLUTION (CC 2.6.1.4,
+/// CC 3.3.4): the next `group:roster` versions, counted rows. Both pass
+/// Verify's row and family check, land through the door with every member's
+/// voice, and on that store the crate concludes the change and reads the
+/// group dissolved. A family's founders are members with `role: founder`
+/// and no `duty_holders` (the founding refuses them on a family).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions() {
+    use ciris_persist::ask::produce::{dissolve_room, roster_version, RecordChange, RosterMember};
+    use ciris_persist::ask::seats::{concluded_room, group_id32, row_concluded};
+    use ciris_persist::federation::edition2::names::RowId;
+    use ciris_persist::present::k5::seat::Obj;
+    let a = person(0x61).await;
+    let b = person(0x62).await;
+    let kd = keys_of(&[&a, &b]);
+    let e = &a.engine;
+    for p in [&a, &b] {
+        e.put_edition2_statement(&p.record, None)
+            .await
+            .expect("record");
+    }
+    let founders_as = |role: Option<&str>| -> Vec<Founder> {
+        [&a, &b]
+            .iter()
+            .map(|p| Founder {
+                key: p.pen.iss.clone(),
+                role: role.map(str::to_owned),
+            })
+            .collect()
+    };
+    let with_roles = founders_as(Some("founder"));
+    let plain = founders_as(None);
+    let founding = |founders: &[Founder], duty: &[(&str, &[&str])]| {
+        found_room(
+            &a.pen,
+            &Founding {
+                kind: GroupKind::Family,
+                name: "household",
+                founders,
+                duty_holders: duty,
+                consensus_protocol: "majority",
+                founded_at_ms: 1000,
+                nonce: &[0x61; 32],
+                membership: None,
+                cites: &[],
+                voice: None,
+            },
+        )
+        .ok()
+    };
+    let holders = [a.pen.iss.as_str()];
+    assert!(
+        founding(&with_roles, &[("founder", &holders[..])]).is_none(),
+        "a family states no duty_holders"
+    );
+    let (_, fp) = parts(&sign(&a, &founding(&with_roles, &[]).expect("found").draft).await);
+    let roles: Vec<Option<String>> = fp
+        .get_text("members")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .map(|m| {
+            m.get_text("role")
+                .and_then(Value::as_text)
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(roles, vec![Some("founder".to_owned()); 2], "members[].role");
+    assert!(fp.get_text("duty_holders").is_none());
+    // Landed and counted below: a family whose members state no role. A
+    // later version restating `role: founder` members is presented as a
+    // founders' amendment and concludes nothing at Kernel 0.6.6 (noted for
+    // 0.6.8, which reads founders from `members[].role`).
+    let founded = founding(&plain, &[]).expect("found");
+
+    // Land a counted row with both voices; return (row id, A's statement).
+    let (ra, rb, rkd) = (&a, &b, &kd);
+    let land = |what: &'static str, d: Draft| async move {
+        let st_a = sign(ra, &d).await;
+        let st_b = sign(rb, &further_voice(&st_a, &rb.pen).expect("voice")).await;
+        let r = verdict(what, &st_a, rkd, None);
+        assert_eq!(verdict(what, &st_b, rkd, None), r, "{what}: one row");
+        e.put_edition2_statement(&st_a, None).await.expect(what);
+        let o = e.put_edition2_statement(&st_b, None).await.expect(what);
+        assert_eq!(kept_row(what, &o), r, "{what}: the door's row id");
+        (r, st_a)
+    };
+    let (_, g_st) = land("founding", founded.draft.clone()).await;
+    let gid = group_id32(&founded.group).expect("gid");
+    let dir = e.federation_directory();
+
+    // THE RECORD CHANGE: a new name, the same members.
+    let members: Vec<RosterMember> = [&a, &b]
+        .iter()
+        .map(|p| RosterMember {
+            key: p.pen.iss.clone(),
+            joined_at_ms: 1000,
+            role: None,
+        })
+        .collect();
+    let change = roster_version(
+        &a.pen,
+        &RecordChange {
+            head_statement: &g_st,
+            members: &members,
+            name: Some("household two"),
+            consensus_protocol: None,
+            asserted_at_ms: 2000,
+            voice: RoomVoice::Public,
+        },
+    )
+    .expect("record change");
+    let cp = cde::decode(&change.payload).unwrap();
+    assert_eq!(cp.get_text("version").and_then(Value::as_u64), Some(2));
+    assert!(cp.get_text("nonce").is_none(), "no nonce after version 1");
+    let (change_row, c_st) = land("record change", change).await;
+    assert!(
+        row_concluded(dir.as_ref(), &RowId(change_row))
+            .await
+            .expect("ask"),
+        "the crate concludes the record change"
+    );
+
+    // THE SIGNED DISSOLUTION: terminal, `dissolved_at`, nothing else changed.
+    let diss = dissolve_room(&a.pen, &c_st, 3000, 3000, &RoomVoice::Public).expect("dissolve");
+    let dp = cde::decode(&diss.payload).unwrap();
+    assert_eq!(dp.get_text("version").and_then(Value::as_u64), Some(3));
+    assert_eq!(
+        dp.get_text("dissolved_at").and_then(Value::as_u64),
+        Some(3000)
+    );
+    for same in [
+        "members",
+        "name",
+        "consensus_protocol",
+        "group",
+        "group_kind",
+    ] {
+        assert_eq!(dp.get_text(same), cp.get_text(same), "{same} unchanged");
+    }
+    let (diss_row, d_st) = land("dissolution", diss).await;
+    assert!(
+        row_concluded(dir.as_ref(), &RowId(diss_row))
+            .await
+            .expect("ask"),
+        "the crate concludes the dissolution"
+    );
+    let cr = concluded_room(dir.as_ref(), &gid).await.expect("room");
+    let obj = Obj::Row(cr.room());
+    assert!(
+        cr.read(|s, _| s.dissolved(&obj)),
+        "the crate reads it dissolved"
+    );
+    assert!(
+        dissolve_room(&a.pen, &d_st, 4000, 4000, &RoomVoice::Public).is_err(),
+        "nothing extends a dissolution"
+    );
+}
+
+/// v62.0.3 — a `founder_only` family: one founder (`members[].role`
+/// `founder`, no `duty_holders`) seats an invitee alone. Asked of Kernel
+/// 0.6.6 on a real store, the invitee is NOT seated: the crate counts a
+/// family's founders from `duty_holders`, which CC 2.6.1.4 refuses on a
+/// family (ruled 2026-12-01). Kernel 0.6.8 reads them from `members[].role`;
+/// un-ignore on that pin.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Kernel 0.6.8: founders from members[].role (0.6.6 reads duty_holders)"]
+async fn a_founder_only_family_seats_by_its_founder() {
+    use ciris_persist::ask::seats::{concluded_room, group_id32};
+    let a = person(0x71).await;
+    let c = person(0x73).await;
+    let e = &a.engine;
+    for p in [&a, &c] {
+        e.put_edition2_statement(&p.record, None)
+            .await
+            .expect("record");
+    }
+    let founders = [Founder {
+        key: a.pen.iss.clone(),
+        role: Some("founder".into()),
+    }];
+    let founded = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Family,
+            name: "solo",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "founder_only",
+            founded_at_ms: 1000,
+            nonce: &[0x71; 32],
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found");
+    let put = |st: Vec<u8>| async move { e.put_edition2_statement(&st, None).await.expect("put") };
+    let founding = kept_row("founding", &put(sign(&a, &founded.draft).await).await);
+    let gid = group_id32(&founded.group).unwrap();
+    let dir = e.federation_directory();
+    let prop = propose_member(
+        &a.pen,
+        &c.pen.iss,
+        &Proposal {
+            kind: GroupKind::Family,
+            group: &founded.group,
+            head: &founding,
+            role: None,
+            asserted_at_ms: 2000,
+            expires_at_ms: 9_000_000_000_000,
+            voice: RoomVoice::Public,
+        },
+    )
+    .unwrap();
+    let proposal = kept_row("proposal", &put(sign(&a, &prop).await).await);
+    let acc = accept_invitation(
+        &c.pen,
+        GroupKind::Family,
+        &founded.group,
+        &proposal,
+        None,
+        &RoomVoice::Public,
+        3000,
+    )
+    .unwrap();
+    let acceptance = kept_row("acceptance", &put(sign(&c, &acc).await).await);
+    let wd = counted_widening(
+        &a.pen,
+        &Change {
+            kind: GroupKind::Family,
+            group: &founded.group,
+            member: &c.pen.iss,
+            head: &founding,
+            effective_at_ms: 4000,
+            asserted_at_ms: 4000,
+            voice: RoomVoice::Public,
+        },
+        &acceptance,
+        None,
+        4000,
+    )
+    .unwrap();
+    put(sign(&a, &wd).await).await;
+    let cr = concluded_room(dir.as_ref(), &gid).await.expect("room");
+    assert!(
+        cr.roster().contains(&c.pen.iss),
+        "the founder alone seats the invitee under founder_only: {:?}",
+        cr.roster()
+    );
+}
