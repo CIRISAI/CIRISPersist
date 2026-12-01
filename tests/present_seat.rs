@@ -682,12 +682,16 @@ impl CutSpec<PRow> for KeyCut {
 
 #[test]
 fn owner_binding_through_seats_owner_returns_the_owner() {
-    let rows = vec![d(owner_binding(7, 0))];
+    // Kernel 0.6: the binding concludes on its two statements; the owner
+    // reading names an owner only over a set holding the owner's user
+    // registration and key record, which this binding-only set lacks. The
+    // positive case, with the person's record held, is the real-store claim
+    // witness (`produce_drafts::a_node_is_claimed_and_the_owner_binding_seats`).
     let law = SeatLaw::default();
-    let c = conclude(kept(&rows, |_| true), &law, &KeyCut, &|_| true, None);
+    let alone = vec![d(owner_binding(7, 0))];
+    let c = conclude(kept(&alone, |_| true), &law, &KeyCut, &|_| true, None);
     assert!(c.concluded(0));
-    let seats = Seats::new(&c, &law, &KeyCut, None);
-    assert_eq!(seats.owner(&key(7)), Some(key(0)));
+    assert_eq!(Seats::new(&c, &law, &KeyCut, None).owner(&key(7)), None);
 }
 
 #[test]
@@ -705,13 +709,14 @@ fn owner_binding_to_is_the_key_of_the_owners_statement_not_author_or_sub() {
 }
 
 #[test]
-fn owner_binding_through_seats_owner_returns_the_device_key() {
+fn owner_binding_by_a_device_concludes_without_naming_an_owner_alone() {
+    // As above: the binding by the owner's device key concludes; no owner is
+    // named without the owner's registration in the set.
     let rows = vec![d(owner_binding_by_device(7, 0, 5))];
     let law = SeatLaw::default();
     let c = conclude(kept(&rows, |_| true), &law, &KeyCut, &|_| true, None);
     assert!(c.concluded(0));
-    let seats = Seats::new(&c, &law, &KeyCut, None);
-    assert_eq!(seats.owner(&key(7)), Some(key(5)));
+    assert_eq!(Seats::new(&c, &law, &KeyCut, None).owner(&key(7)), None);
 }
 
 #[test]
