@@ -666,9 +666,14 @@ pub struct FeedItem {
     /// The serving order of its family. Changes nothing about validity or
     /// audience.
     pub class: FeedClass,
-    /// v62.0.2 — the row's family as signed (`key_grant:epoch:v1`,
-    /// `membership:removal:v1`, ...): the class groups several families.
+    /// v62.0.2 — the row's family HEADER as signed, the pattern
+    /// (`membership:.stage`, `key_grant:.axis`, `chat:.`). Several kinds of
+    /// row share one header; [`Self::dimension`] tells them apart.
     pub family: String,
+    /// v62.0.3 — the row's own `dimension` payload member, when it states one
+    /// (`membership:removal:v1`, `membership:proposal:v1`,
+    /// `key_grant:epoch:v1`): the concrete kind within its family.
+    pub dimension: Option<String>,
 }
 
 /// Name and class one held statement from its bytes. The class is decided
@@ -693,6 +698,11 @@ pub fn feed_item(bytes: &[u8]) -> Result<FeedItem, ReadError> {
         row: a.row_id,
         class: feed_class_of(&a.family),
         family: a.family.to_string(),
+        dimension: a
+            .payload
+            .get_text("dimension")
+            .and_then(|v| v.as_text())
+            .map(str::to_owned),
     })
 }
 

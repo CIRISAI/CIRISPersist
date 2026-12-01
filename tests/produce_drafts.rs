@@ -2400,10 +2400,13 @@ async fn the_deferral_and_amendment_chain_passes_verify() {
     let req = deferral_request(&agent.pen, "d-1", &hash(0xF1), None, 1000).expect("request");
     let req_row = verdict("deferral request", &sign(&agent, &req).await, &kd, None);
     let digest = hash(0xF2);
+    // The head the attester's seat is read at (here a held row: Verify
+    // checks the shape; the seat itself is the kernel's reading).
     let resp = deferral_response(
         &wa.pen,
         &agent.pen.iss,
         &req_row,
+        Some(&req_row),
         "d-1",
         DeferralAnswer::Approved {
             amendment_digest: Some(&digest),
@@ -2417,6 +2420,7 @@ async fn the_deferral_and_amendment_chain_passes_verify() {
         &wa.pen,
         &agent.pen.iss,
         &req_row,
+        None,
         "d-1",
         DeferralAnswer::Rejected,
         None,

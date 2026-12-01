@@ -2146,6 +2146,13 @@ pub enum DeferralAnswer<'a> {
 /// agent the request is about; the request is named under `refs.answers`;
 /// `deferral_id` and the room are the request's.
 ///
+/// `head` (v62.0.3) is written as `refs.head`: the row the attester's seat is
+/// read at (CC 4.3: "the newest its signer holds of the record that seats
+/// it"; the kernel's `amendment::profile` reads the seat there, through
+/// [`crate::ask::seats::deferral_seat_at`]). A response with no head reads as
+/// unseated, so an amendment it authorises is
+/// `identity_amendment_unauthorized`.
+///
 /// # Errors
 /// `edition2_payload_invalid` when the row fails persist's own payload check.
 #[allow(clippy::too_many_arguments)]
@@ -2153,6 +2160,7 @@ pub fn deferral_response(
     pen: &Pen,
     agent: &str,
     request: &Digest32,
+    head: Option<&Digest32>,
     deferral_id: &str,
     answer: DeferralAnswer<'_>,
     room: Option<&str>,
@@ -2176,6 +2184,7 @@ pub fn deferral_response(
     m.push((
         t("refs"),
         Refs {
+            head,
             answers: Some(request),
             ..Refs::default()
         }

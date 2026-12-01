@@ -2475,10 +2475,16 @@ pub async fn keep_trace_local<B: Backend>(
         .insert_trace_events_batch(&d.events)
         .await
         .map_err(IngestError::Store)?;
-    let llm_calls = backend
-        .insert_trace_llm_calls_batch(&d.llm_calls)
-        .await
-        .map_err(IngestError::Store)?;
+    // `trace_llm_calls` has no dedup key: a replay (its events all already
+    // held) stores none, so a kept trace's LLM calls are stored once.
+    let llm_calls = if report.inserted == 0 {
+        0
+    } else {
+        backend
+            .insert_trace_llm_calls_batch(&d.llm_calls)
+            .await
+            .map_err(IngestError::Store)?
+    };
     Ok(KeptLocal {
         events: report.inserted,
         llm_calls,

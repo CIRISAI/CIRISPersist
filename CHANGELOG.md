@@ -32,6 +32,21 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   `may_receive` answered `Undecided` (Server's three-node capture). Witness:
   `ask_seats::a_pending_proposal_is_owed_to_the_members_and_the_invitee`.
 
+- **An identity amendment can be authorised.** `produce::deferral_response`
+  takes a `head` and writes it as `refs.head`: the row the attester's seat
+  is read at. Without it the kernel's `amendment::profile` read every
+  approval as unseated, so every amendment was
+  `identity_amendment_unauthorized`. New `ask::seats::deferral_seat_at(dir,
+  head, agent, attester, domain)` gives the kernel's seat reading at that
+  head (Server's P3/P4). The producer's signature gains the argument.
+- **A local replay stores no LLM-call rows twice.** `keep_trace_local` stores
+  a trace's `trace_llm_calls` rows only when it stored new events: that table
+  has no dedup key (Server's P1). The batch door's replay is unchanged.
+- **`FeedItem.dimension`**: the row's own `dimension` (`membership:removal:v1`,
+  `membership:proposal:v1`, ...). `FeedItem.family` is the family HEADER
+  (`membership:.stage`), which several kinds share; its doc said otherwise
+  (Server's P2).
+
 ## [62.0.2] - 2026-12-01
 
 Persist's half of the release set (persist 62.0.2, Edge 47.0.0, Server 0.6.0).

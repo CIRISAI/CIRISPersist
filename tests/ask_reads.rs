@@ -658,6 +658,20 @@ async fn feed_item_names_the_row_and_its_class() {
         // removal within one class.
         assert_eq!(item.family, a.family.to_string(), "{family}");
         assert_eq!(item.family, family, "{family}");
+        assert_eq!(item.dimension, None, "{family}: the payload states none");
+    }
+    // A row that states its dimension: two kinds under one family header.
+    for dim in ["membership:removal:v1", "membership:proposal:v1"] {
+        let payload = map(vec![
+            ("asserted_at", Value::Uint(1_000)),
+            ("author", t(IDENT)),
+            ("dimension", t(dim)),
+        ]);
+        let bytes = sign(0x44, IDENT, NODE, "scores", "membership:.stage", &payload);
+        let item = feed_item(&bytes).unwrap();
+        assert_eq!(item.family, "membership:.stage");
+        assert_eq!(item.dimension.as_deref(), Some(dim));
+        assert_eq!(item.class, FeedClass::Membership);
     }
     assert!(matches!(
         feed_item(b"not a statement"),

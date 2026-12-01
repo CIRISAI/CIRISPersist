@@ -1734,6 +1734,35 @@ where
     }))
 }
 
+/// v62.0.3 — `seat::deferral_seat_at`: the seat `attester` holds for
+/// `agent`'s deferrals at the held row `head` (the head a `deferral:response`
+/// names in `refs.head`), read over the concluded rows in `head`'s past, in
+/// `domain` when the deferral names one. `None` where `head` is not held or
+/// did not conclude: the reading waits on it. The kernel's
+/// `amendment::profile` takes this reading as its `Seated`.
+///
+/// # Errors
+/// As [`person_keys`].
+pub async fn deferral_seat_at<D>(
+    dir: &D,
+    head: &RowId,
+    agent: &Key,
+    attester: &Key,
+    domain: Option<&str>,
+) -> Result<Option<seat::DeferralSeat>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let seed = Seed {
+        rows: vec![*head],
+        keys: vec![agent.clone(), attester.clone()],
+        ..Seed::default()
+    };
+    let p = present_for(dir, &seed).await?;
+    let law = p.law;
+    Ok(p.read(|sc, spec| seat::deferral_seat_at(sc, law, spec, head, agent, attester, domain)))
+}
+
 /// Whether the crate concludes row `row` over the rows it needs (its past and
 /// the key lane of the keys it names).
 ///
