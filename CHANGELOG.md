@@ -14,6 +14,16 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   delegation, owner binding or grant still ends on its conferrer's
   withdrawal. No API change. The Kernel `seat.json` fixture is re-vendored
   from the tag, with its digest re-pinned.
+- **Row-form traces are stored again.** v62.0.0 refused every trace that
+  arrives as its `trace:complete:v1` row plus blob (`store_not_implemented`:
+  the sqlite and postgres `store_trace_blob` overrides were deleted with the
+  code around them). Both are restored on today's blob door: the floor
+  (sealed or plaintext, chosen from the bytes) is checked against the cohort
+  before the write, and a held blob isn't rewritten. Behind it, an admitted
+  row-form trace skipped its `trace_events` write (the deleted fold used to
+  project it); ingest now projects it like every trace. Witness: the
+  pre-v62 QA harness, restored (`tests/qa_harness.rs`, 12 scenarios on
+  SQLite and Postgres).
 - **The detailed scrub keeps hash digests and UUIDs.** A string that is
   exactly a 64-hex digest or a canonical UUID passes the regex scrub
   untouched. The year-identifier pattern read a digest as one word and

@@ -22,3 +22,60 @@
 //! (`blob_surface_gates::i14_the_storage_floor_has_no_door`) and in
 //! `rules/i14-storage-floor.yml`'s `ignores`. Nothing else in this file may
 //! call the floor.
+
+use crate::federation::types::cohort_scope::CryptoTier;
+use crate::federation::{BlobBody, StorageFloor};
+use crate::store::Error as StoreError;
+
+/// **Store a trace blob** on the blob plane, shared by the sqlite and
+/// postgres `Backend::store_trace_blob` overrides: the bytes as received,
+/// `Inline`, under their SHA-256. The floor is chosen from the bytes (a
+/// sealed envelope or not) and checked against `cohort_scope` before the
+/// write. A blob already held is not written again.
+///
+/// v62.0.1 — restored: v62.0.0 deleted both overrides with the code around
+/// them, so every row-form trace was refused `store_not_implemented`.
+///
+/// # Errors
+/// The floor's refusal or the blob plane's error, as [`StoreError::Backend`].
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn store_trace_blob_on<D>(
+    dir: &D,
+    sha256: &[u8; 32],
+    blob: Vec<u8>,
+    cohort_scope: &str,
+    group_key_id: Option<&str>,
+    author_key_id: &str,
+) -> Result<(), StoreError>
+where
+    D: crate::federation::blob_admit::BlobWriteStore,
+{
+    let tier = if crate::ingest::is_sealed_trace_blob(&blob) {
+        CryptoTier::InvisibleEncrypted
+    } else {
+        CryptoTier::Plaintext
+    };
+    let floor = StorageFloor::resolved(tier);
+    floor
+        .check_scope(cohort_scope)
+        .map_err(|e| StoreError::Backend(format!("trace blob floor: {e}")))?;
+    if dir
+        .has_blob(sha256)
+        .await
+        .map_err(|e| StoreError::Backend(format!("trace blob lookup: {e}")))?
+    {
+        return Ok(());
+    }
+    crate::federation::blob_admit::store_blob_local_planned(
+        dir,
+        sha256,
+        BlobBody::Inline(blob),
+        Some(crate::ingest::TRACE_BLOB_MEDIA_TYPE),
+        cohort_scope,
+        floor,
+        Some(author_key_id),
+        group_key_id,
+    )
+    .await
+    .map_err(|e| StoreError::Backend(format!("trace blob store: {e}")))
+}
