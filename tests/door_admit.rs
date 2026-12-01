@@ -212,7 +212,7 @@ async fn door_admit_replays_the_minted_cases() {
     for (file, n_cases) in [
         ("seats_minted.json", 16usize),
         ("keyview_minted.json", 11),
-        ("persons_minted.json", 17),
+        ("persons_minted.json", 18),
         ("voices_minted.json", 7),
     ] {
         replay(file, n_cases, &mut failures, &mut notes, &mut table).await;
@@ -241,11 +241,11 @@ async fn door_admit_replays_the_minted_cases() {
 const EXPECTED_SHA256: [(&str, &str); 3] = [
     (
         "keyview_expected.txt",
-        "e5961f78aed65d89a02d71fb7a01dbcdfaf0b6cb17f40b6243acac030cb3450e",
+        "56e0c9c108dd5d771efdf7b98fb16197a6b3b2a5c04a65e32988167760ddad15",
     ),
     (
         "persons_expected.txt",
-        "159fa6954de5d4f5bbdf0c4a411740ef37ce7ebc43fcc0a68196040fb2a89fac",
+        "42d20c5bb0fcae55c197eb6b8a0d1c77c03eb4d0230e9955e9926c3552fa1d64",
     ),
     (
         "voices_expected.txt",

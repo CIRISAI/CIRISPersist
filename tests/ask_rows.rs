@@ -96,11 +96,11 @@ fn identities() -> BTreeMap<String, BTreeMap<String, String>> {
 /// those whose `iss` is the author presents; they now present once. Each is
 /// the first 10 hex of a row id.
 const AMBIGUOUS_BEFORE: [&str; 6] = [
-    "ca58f3a4a2",
-    "09b59bca12",
-    "d7e68b2d63",
-    "a09e8673f5",
-    "d46e217ea5",
+    "d2cd562bc2",
+    "934133eb6d",
+    "d9960aa7c1",
+    "b9990d1dac",
+    "a24d844ae2",
     "cef16ad6fc",
 ];
 
@@ -700,7 +700,7 @@ async fn the_key_lane_reaches_the_predecessor_and_the_identity() {
         .iter()
         .map(short)
         .collect();
-    for want in ["70067b3b7b", "db410777e9", "51b82a961c", "21656faee1"] {
+    for want in ["ea32a84efb", "06b3f7e417", "cebedb3a93", "4012540367"] {
         assert!(lane.contains(want), "{c}: {want} in the lane of p1b");
     }
 }

@@ -19,7 +19,7 @@
 //!   minted persons case by the case's `source.case` text and the question's
 //!   key.
 //! - the voices and persons cases: `kernel_cases/kernel_voices_9f53537.json` and
-//!   `kernel_persons_119f94f.json` (sha256 pinned in the first test).
+//!   `kernel_persons_6f7222d.json` (sha256 pinned in the first test).
 //!
 //! Where the crate's file does not hold a question (the persons set's
 //! abstract file is not in the crate's tree), the minted file's `expected`
@@ -244,15 +244,10 @@ const NOT_ANSWERED: [(&str, &str); 7] = [
 /// Questions whose minted vector is known to be wrong, each as the exact
 /// failure line. The oracle asserts the differing set equals this list: a
 /// new difference fails, and so does a fixed one (remove it here).
-const OPEN_DISAGREEMENTS: [&str; 1] = [
-    // A VECTOR DEFECT (Kernel, 2026-11-30): Verify minted `brv` as a
-    // `key:revocation` with no `revoked_after`, which on the wire is
-    // revoke-all (WIRE_MAP) and voids p1b's statement on a1c; the abstract
-    // case ends p1b by its past alone. For the wire row, [p1] is right.
-    // Re-minted with `revoked_after` = brv's own instant the answer is
-    // [p1, p1c]; drop this line when Verify re-mints.
-    r#"persons.keys_device_revoked: "seat::person_keys" {"key":"p1"}: expected ["p1","p1c"], got ["p1"]"#,
-];
+/// Empty since Verify v23.10.0 re-minted the persons cases (2026-12-01):
+/// `persons.keys_device_revoked`'s revocation now states `revoked_after`, and
+/// the crate's expected answer [p1, p1c] is the one persist gives.
+const OPEN_DISAGREEMENTS: [&str; 0] = [];
 
 /// A question about a DUTY seat in a case that confers duties by an authored
 /// `self:delegates_to`: that row is presented as a seat offer only with
@@ -357,7 +352,7 @@ fn norm(v: &Value) -> Value {
 /// The crate's own expected answer for a minted question, where its vendored
 /// file holds the question.
 fn crate_expected(c: &Case, q: &Value, seats: &Value, key_person: &Value) -> Option<Value> {
-    for file in ["kernel_voices_9f53537.json", "kernel_persons_119f94f.json"] {
+    for file in ["kernel_voices_9f53537.json", "kernel_persons_6f7222d.json"] {
         let kc = load_in("kernel_cases", file);
         if let Some(vc) = kc["cases"]
             .as_array()?
@@ -423,8 +418,8 @@ fn the_expected_answer_files_are_the_pinned_ones() {
         "9f15b3c1705bb4ece0f76e7361444877f2a164459a287da0403d63985bd1bb42"
     );
     assert_eq!(
-        sha256_of("kernel_cases", "kernel_persons_119f94f.json"),
-        "7ed443a5fc616cf68638e9d279e8cfce98bb0b94aef92d4dc377525632597943"
+        sha256_of("kernel_cases", "kernel_persons_6f7222d.json"),
+        "08af2ecd8f3c06e9d84da36fc8e788750c4030dd0c6d4c03b1afcbe301463f53"
     );
 }
 
@@ -950,8 +945,10 @@ async fn roster_heads_and_the_stated_instant_of_the_latest_change() {
         "az is the newest counted change over gc"
     );
     let (row, at) = h.latest_change.expect("a change");
-    assert!([c.row("gc"), c.row("az")].contains(&row));
-    assert_eq!(at, 0, "the case states instant 0 on every row");
+    assert_eq!(row, c.row("az"), "az is the latest change");
+    // The re-timed case (kernel-v0.6.2) states each row's own instant: az's
+    // asserted_at is 10_000.
+    assert_eq!(at, 10_000, "az's stated instant");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -14,3 +14,8 @@ tree (`src/ciris-verify-core/tests/vectors/edition2/kernel_cases/`), minted by
 
 Replace with the files of Verify's tag notice, and check their sha256 against
 it, before any of this is cited as evidence.
+
+2026-12-01 (persist 62.0.3): `persons_*` and `keyview_*` replaced with the files
+of Verify v23.10.0 (51861af), re-minted at kernel-v0.6.2; the persons source is
+now `kernel_persons_6f7222d.json` (Kernel 6f7222d, kernel-v0.6.2), its sha256
+pinned in `ask_seats::the_expected_answer_files_are_the_pinned_ones`.

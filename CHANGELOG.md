@@ -7,6 +7,18 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [62.0.3] - 2026-12-01
 
+- **Pins:** CIRISVerify `v23.10.0` (charter `suites` read as CC 2.6.1.13
+  states it; an absent `suites` reads as the suites the text names, so the
+  baked humanity-accord genesis, which states none, reads valid and in force);
+  `ciris-kernel` `kernel-v0.6.4` (files of at most 16,384 bytes cross a
+  shaped link; 0.6.3's proposal placement). Constitution stays
+  `v1.0-rc23-pre7`: Kernel 0.6.4 does not read `suites` yet.
+- **Verify's re-minted persons and key-view cases** (v23.10.0, from
+  kernel-v0.6.2's re-timed vectors) are vendored, digests re-pinned from the
+  files. The persons vector defect is gone (`keys_device_revoked` states
+  `revoked_after`), so the seat oracle has no open disagreement left; the
+  revoke-all form is its own case, `keys_device_revoked_all`.
+
 - **One stalled membership change no longer stalls a room.** A room read
   (`concluded_room`, and every read over it: `group_view`, `wrap_set`,
   `room_member`, `node_member`, `pending_of`, and the room resolution inside
@@ -22,7 +34,7 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   (Server's three-node case, on Kernel's `persons.device_speaks_for_person`).
 - **`trace_schema_version` "3.3.0"** is admitted as a JCS-epoch label on
   3.0.0's path (the stamp of the agent's 3.3.0 trace).
-- **Kernel `kernel-v0.6.3`: a pending proposal reaches the room.** A
+- **A pending proposal reaches the room** (Kernel 0.6.3). A
   `membership:proposal:v1` over its own room is presented with
   `SeatAct::Propose`, `obj` its room and `to` its invitee
   (`subject_key_ids`): the crate places it over the room's roster with the
