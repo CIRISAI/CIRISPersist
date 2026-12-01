@@ -204,10 +204,16 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
             && r.author.is_none()
             && text(r, "dimension").is_some_and(|d| d.split(':').nth(1) == Some(s))
     };
+    // Kernel 0.6.3: a membership proposal (authored, unlike the counted
+    // stages) puts its invitee within its audience; it seats nobody.
+    let proposal = r.family.starts_with("membership:")
+        && text(r, "dimension").is_some_and(|d| d.split(':').nth(1) == Some("proposal"));
     let seat_act = if dim_stage("widening") {
         Some(SeatAct::Offer)
     } else if dim_stage("removal") {
         Some(SeatAct::Unseat)
+    } else if proposal {
+        Some(SeatAct::Propose)
     } else {
         None
     };
@@ -242,9 +248,24 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
                 ),
                 None => None,
             },
-            text(r, "member")
-                .map(|m| vec![m.to_owned()])
-                .unwrap_or_default(),
+            if proposal {
+                // The invitee: the proposal's `subject_key_ids`.
+                r.payload
+                    .as_ref()
+                    .and_then(|p| p.get_text("subject_key_ids"))
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_text())
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                text(r, "member")
+                    .map(|m| vec![m.to_owned()])
+                    .unwrap_or_default()
+            },
         ),
         None => (None, Vec::new()),
     };

@@ -22,10 +22,15 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
   (Server's three-node case, on Kernel's `persons.device_speaks_for_person`).
 - **`trace_schema_version` "3.3.0"** is admitted as a JCS-epoch label on
   3.0.0's path (the stamp of the agent's 3.3.0 trace).
-- **Known limit:** while a widening is pending, Kernel 0.6.2's
-  `audience::place` refuses its `membership:proposal:v1` (the invitee is a
-  named party off the roster), so `may_receive` answers `Undecided` for it to
-  every member until the widening concludes. The rule is with Kernel.
+- **Kernel `kernel-v0.6.3`: a pending proposal reaches the room.** A
+  `membership:proposal:v1` over its own room is presented with
+  `SeatAct::Propose`, `obj` its room and `to` its invitee
+  (`subject_key_ids`): the crate places it over the room's roster with the
+  invitee within its audience, so `may_receive` answers `Yes` to the members
+  (who co-sign the widening) and to the invitee (who accepts). Kernel 0.6.2
+  refused it (`named_outside_audience`) until the widening concluded, and
+  `may_receive` answered `Undecided` (Server's three-node capture). Witness:
+  `ask_seats::a_pending_proposal_is_owed_to_the_members_and_the_invitee`.
 
 ## [62.0.2] - 2026-12-01
 

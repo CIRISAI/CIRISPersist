@@ -1003,3 +1003,21 @@ async fn a_widening_whose_proposal_is_not_held_does_not_stall_the_room() {
         "it names the proposal it waits on: {az:?}"
     );
 }
+
+/// v62.0.3 (Kernel 0.6.3, `SeatAct::Propose`) — while its widening is
+/// pending, a `membership:proposal:v1` is owed to the room's members and to
+/// its invitee: they must hold it to co-sign and to accept. Before 0.6.3 the
+/// crate refused it (`named_outside_audience`) and `may_receive` answered
+/// Undecided (Server's three-node capture).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pending_proposal_is_owed_to_the_members_and_the_invitee() {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    let (eng, c) = stored(SPEAKS, &["az/p3"]).await;
+    let d = eng.federation_directory();
+    for peer in ["p2", "p3", "z"] {
+        let got = may_receive(d.as_ref(), &c.row("prop.az"), &c.key(peer))
+            .await
+            .expect("may_receive");
+        assert_eq!(got, MayReceive::Yes, "prop.az to {peer}");
+    }
+}
