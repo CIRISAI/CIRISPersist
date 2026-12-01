@@ -15,7 +15,7 @@
 //! widening of it: the consent set stays a consent fact; the self-collective
 //! is a cryptographic fact (CC 3.3.6) read from the occurrence plane.
 //!
-//! [`consent_peers_by_principals`]: super::consent_by_humans::consent_peers_by_principals
+//! [`consent_peers_by_principals`]: crate::ask::claims::consent_peers_by_principals
 
 use super::{Error, FederationDirectory};
 

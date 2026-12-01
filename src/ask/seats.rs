@@ -1235,6 +1235,38 @@ impl Presented {
     pub fn read<T>(&self, f: impl FnOnce(&Concluded<'_, PRow>, &PersistCut<'_>) -> T) -> T {
         with_concluded(&self.rows, self.law, f)
     }
+
+    /// The seat law the set is concluded under (the vendored tables).
+    #[must_use]
+    pub fn law(&self) -> &'static SeatLaw {
+        self.law
+    }
+}
+
+/// v62.0.3 — `rows` (with their past) and the key lanes of `keys`, presented
+/// as every seat ask presents them, ready for the crate ([`Presented::read`]).
+/// For a lane that asks the crate over rows of its own families (consent)
+/// with the one key view, persons and owner reading of the seat lane.
+///
+/// # Errors
+/// As [`person_keys`].
+pub async fn presented_over<D>(
+    dir: &D,
+    rows: Vec<RowId>,
+    keys: Vec<Key>,
+) -> Result<Presented, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    present_for(
+        dir,
+        &Seed {
+            rows,
+            keys,
+            ..Seed::default()
+        },
+    )
+    .await
 }
 
 /// KERNEL_ANSWERS_SEAT 18: a device's own `key:record` (a user key that is not

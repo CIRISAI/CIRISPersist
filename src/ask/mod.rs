@@ -24,6 +24,7 @@ pub mod accord;
 pub mod admit;
 pub mod audience;
 pub mod blobs;
+pub mod claims;
 pub mod concluded;
 pub mod hello;
 pub mod produce;

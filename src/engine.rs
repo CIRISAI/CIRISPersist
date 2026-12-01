@@ -5414,18 +5414,24 @@ impl Engine {
             .await
     }
 
-    /// v44.6.0 (#857 §4) — see
-    /// [`consent_by_humans::consent_peers_by_principals`](crate::federation::consent_by_humans::consent_peers_by_principals).
+    /// v44.6.0 (#857 §4); v62.0.3 re-sourced on the crate — the peers some
+    /// class moves to from `key_id`: `consent::replication_set` over every
+    /// held grant ([`ask::claims::consent_peers_by_principals`](crate::ask::claims::consent_peers_by_principals),
+    /// read over every held row at this node's clock for a grant's term). A
+    /// steward's grant is read only at a row: call the ask read with `at`.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn consent_peers_by_principals(
         &self,
         key_id: &str,
     ) -> Result<Vec<String>, crate::federation::Error> {
-        crate::federation::consent_by_humans::consent_peers_by_principals(
+        crate::ask::claims::consent_peers_by_principals(
             self.federation_directory().as_ref(),
             key_id,
+            None,
+            Some(chrono::Utc::now().timestamp_millis()),
         )
         .await
+        .map_err(|e| crate::federation::Error::Backend(format!("consent_peers_by_principals: {e}")))
     }
 
     /// v59.0.0 (CIRISPersist#1099, CC 3.3.6.3) — every open proposal to add

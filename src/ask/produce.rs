@@ -2465,6 +2465,10 @@ pub struct ReplicationGrant<'a> {
     pub for_key: Option<&'a str>,
     /// `valid_until`, POSIX milliseconds: the term. `None`: until withdrawn.
     pub valid_until_ms: Option<u64>,
+    /// The placement: `Federation` (the crate places it only where the signer
+    /// and the peer each have an announcement in its past) or
+    /// `SelfCollective` (held between the parties; Edge's to place).
+    pub scope: ClaimScope,
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,
     /// The signer's earlier grant to this peer that this one replaces, named in
@@ -2478,8 +2482,8 @@ pub struct ReplicationGrant<'a> {
 /// owner, or a person whose grant names the machine in `for_key_id`). Members
 /// as the Constitution states the payload (Kernel `WIRE_MAP_CONSENT.md`):
 /// `subject_kind: "consent_replication"`, `grants: "replication"`,
-/// `attestation_prefixes`, `subject_key_ids = [peer]`, `cohort_scope:
-/// federation`, optional `valid_until` and `for_key_id`. The owner's
+/// `attestation_prefixes`, `subject_key_ids = [peer]`, `cohort_scope`
+/// ([`ReplicationGrant::scope`]), optional `valid_until` and `for_key_id`. The owner's
 /// `cohorts` allow list is not produced (no input states it).
 ///
 /// # Errors
@@ -2500,7 +2504,7 @@ pub fn consent_grant(pen: &Pen, g: &ReplicationGrant<'_>) -> Result<Draft, Error
         (t("dimension"), t(DIM)),
         (t("author"), t(&pen.iss)),
         (t("asserted_at"), Value::Uint(g.asserted_at_ms)),
-        (t("cohort_scope"), t("federation")),
+        (t("cohort_scope"), t(g.scope.word())),
         (t("subject_kind"), t("consent_replication")),
         (t("grants"), t("replication")),
         (

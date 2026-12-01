@@ -2857,6 +2857,7 @@ async fn consent_rows_pass_verify() {
         classes: &["trace:", "capacity:"],
         for_key: None,
         valid_until_ms: None,
+        scope: ClaimScope::Federation,
         asserted_at_ms: 1000,
         replaces: None,
     };
