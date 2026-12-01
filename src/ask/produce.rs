@@ -2278,3 +2278,432 @@ pub fn identity_amendment(
         m,
     )
 }
+
+// ---------------------------------------------------------------------------
+// v62.0.3 — the claim producers Server calls (CIRISServer#899, #900): a node's
+// config, a consent grant, a person's consent row; and a file's revision.
+// Restored from the earlier envelope path (`config:{leaf}:v1` rows about the
+// node, renewed by a `supersedes`; `consent:replication:v1` grants naming one
+// peer, `for_key_id` the machine a steward's grant is for) onto the statement
+// layer. Which row is in force is the crate's: `ask::claims`.
+// ---------------------------------------------------------------------------
+
+/// Where a claim row is placed (`cohort_scope`): the two placements of the
+/// family model's cell this producer states without a room head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimScope {
+    /// `self`: the signer's own collective (the owner's nodes).
+    SelfCollective,
+    /// `federation`: the commons.
+    Federation,
+}
+
+impl ClaimScope {
+    fn word(self) -> &'static str {
+        match self {
+            ClaimScope::SelfCollective => "self",
+            ClaimScope::Federation => "federation",
+        }
+    }
+}
+
+/// A body map the caller supplies, checked against the family's blind rule:
+/// every family this lane produces blinds `body.note` (family model, `blind`),
+/// so a clear note is refused; a note is minted as a disclosure, never here.
+fn claim_body(body: &Value) -> Result<Value, Error> {
+    let Value::Map(m) = body else {
+        return Err(Error::InvalidArgument("claim: `body` is a CDE map".into()));
+    };
+    if m.iter().any(|(k, _)| k.as_text() == Some("note")) {
+        return Err(Error::InvalidArgument(
+            "claim: `body.note` is blinded by the family (minted as a disclosure), never written clear".into(),
+        ));
+    }
+    Ok(body.clone())
+}
+
+/// The row a renewal replaces, read from its statement: it must be of the same
+/// family, `sub` and dimension, and the signer its author (the earlier door's
+/// "a renewal replaces its OWN row", a one-row comparison).
+fn renewal_target(
+    pen: &Pen,
+    family: &str,
+    sub: &str,
+    dimension: &str,
+    statement: &[u8],
+) -> Result<Digest32, Error> {
+    let target = TargetRow::read(statement)?;
+    target.require_author(pen)?;
+    if target.family != family
+        || target.sub != sub
+        || target.text("dimension").as_deref() != Some(dimension)
+    {
+        return Err(Error::InvalidArgument(
+            "target statement: a renewal replaces a row of the same family, sub and dimension"
+                .into(),
+        ));
+    }
+    Ok(target.id)
+}
+
+/// What a config row sets (the inputs of [`config_set`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ConfigSet<'a> {
+    /// The node the config is for (`sub`): its identity reference.
+    pub node: &'a str,
+    /// The key the row sets: the leaf of `config:{key}:v1`.
+    pub key: &'a str,
+    /// The value, a CDE map under `body` (no `note`: the family blinds it).
+    pub value: &'a Value,
+    /// The placement.
+    pub scope: ClaimScope,
+    /// The node's earlier config row of this key, by this signer, that this one
+    /// replaces (a renewal is a `supersedes` naming it in `refs.target`).
+    /// `None` for a first setting.
+    pub replaces: Option<&'a [u8]>,
+    /// `asserted_at`, POSIX milliseconds.
+    pub asserted_at_ms: u64,
+}
+
+/// **SET A NODE'S CONFIG** (Server's "config set"; CIRISServer#899): a
+/// `config:{key}:v1` row about the node (`sub`), authored by `pen` (the node
+/// itself or its owner: family model `signer_rule` self | owner_of_subject),
+/// the value under `body`. A renewal names the row it replaces
+/// ([`ConfigSet::replaces`]) and is a `supersedes`; the crate's claim reading
+/// ([`crate::ask::claims::live_config`]) reads two rows of one key that do
+/// not name each other as a split, never a winner.
+///
+/// # Errors
+/// `InvalidArgument` for an empty key or one with `:`, a body that is no map
+/// or carries `note`, a `replaces` that is not the signer's own row of this
+/// node and key; `edition2_payload_invalid` for a dimension of no registered
+/// family.
+pub fn config_set(pen: &Pen, c: &ConfigSet<'_>) -> Result<Draft, Error> {
+    if c.key.is_empty() || c.key.contains(':') {
+        return Err(Error::InvalidArgument(
+            "config_set: the key is one non-empty leaf (no `:`)".into(),
+        ));
+    }
+    let dimension = format!("config:{}:v1", c.key);
+    let family = stage_family(&dimension)?;
+    let mut m = vec![
+        (t("dimension"), t(&dimension)),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(c.asserted_at_ms)),
+        (t("cohort_scope"), t(c.scope.word())),
+        (t("body"), claim_body(c.value)?),
+    ];
+    let row_type = match c.replaces {
+        None => attestation_type::SCORES,
+        Some(st) => {
+            let target = renewal_target(pen, &family, c.node, &dimension, st)?;
+            m.push((
+                t("refs"),
+                Refs {
+                    target: Some(&target),
+                    ..Refs::default()
+                }
+                .value(),
+            ));
+            attestation_type::SUPERSEDES
+        }
+    };
+    finish(pen, c.node, row_type, &family, m)
+}
+
+/// **WITHDRAW A CLAIM ROW** (a config row, a consent grant or a consent row):
+/// a `withdraws` naming the target (`refs.target`), its family, `sub` and
+/// `cohort_scope` copied from the target statement; `author` is the signer.
+/// Who may withdraw is the crate's reading (for a grant,
+/// `consent::may_withdraw`: the grant's signer as a person, the peer, the
+/// node it is for, the signer's owner); this draft does not decide it.
+///
+/// # Errors
+/// `InvalidArgument` for a target that is not a row statement.
+pub fn claim_withdraw(
+    pen: &Pen,
+    target_statement: &[u8],
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    let target = TargetRow::read(target_statement)?;
+    let mut m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+    ];
+    if let Some(v) = target.text("cohort_scope") {
+        m.push((t("cohort_scope"), t(&v)));
+    }
+    m.push((
+        t("refs"),
+        Refs {
+            target: Some(&target.id),
+            ..Refs::default()
+        }
+        .value(),
+    ));
+    finish(
+        pen,
+        &target.sub,
+        attestation_type::WITHDRAWS,
+        &target.family,
+        m,
+    )
+}
+
+/// What a replication grant states (the inputs of [`consent_grant`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ReplicationGrant<'a> {
+    /// The one peer the grant names (`subject_key_ids = [P]`, and `sub`).
+    pub peer: &'a str,
+    /// The classes it moves (`attestation_prefixes`): an entry ending in `:`
+    /// is a namespace prefix, any other a class name. Sorted and
+    /// de-duplicated here, as the grant must state them.
+    pub classes: &'a [&'a str],
+    /// The machine the grant is for (`for_key_id`): on a person's grant for a
+    /// node it owns or stewards (a human's consent is for THIS machine);
+    /// `None` on a node's own grant.
+    pub for_key: Option<&'a str>,
+    /// `valid_until`, POSIX milliseconds: the term. `None`: until withdrawn.
+    pub valid_until_ms: Option<u64>,
+    /// `asserted_at`, POSIX milliseconds.
+    pub asserted_at_ms: u64,
+    /// The signer's earlier grant to this peer that this one replaces, named in
+    /// `refs.prev` so the crate's fold reads this one as later
+    /// (`derived::fold_default`, causal first).
+    pub replaces: Option<&'a Digest32>,
+}
+
+/// **A CONSENT GRANT** (CIRISServer#900; CC 3.3.7): `consent:replication:v1`,
+/// one signer's directed grant to one peer, authored by `pen` (the node, its
+/// owner, or a person whose grant names the machine in `for_key_id`). Members
+/// as the Constitution states the payload (Kernel `WIRE_MAP_CONSENT.md`):
+/// `subject_kind: "consent_replication"`, `grants: "replication"`,
+/// `attestation_prefixes`, `subject_key_ids = [peer]`, `cohort_scope:
+/// federation`, optional `valid_until` and `for_key_id`. The owner's
+/// `cohorts` allow list is not produced (no input states it).
+///
+/// # Errors
+/// `InvalidArgument` for no class or an empty class, a term not after
+/// `asserted_at`; `edition2_payload_invalid` for a row persist's own payload
+/// check refuses.
+pub fn consent_grant(pen: &Pen, g: &ReplicationGrant<'_>) -> Result<Draft, Error> {
+    const DIM: &str = "consent:replication:v1";
+    let mut classes: Vec<&str> = g.classes.to_vec();
+    classes.sort_unstable();
+    classes.dedup();
+    if classes.is_empty() || classes.iter().any(|c| c.is_empty()) {
+        return Err(Error::InvalidArgument(
+            "consent_grant: at least one class, none empty".into(),
+        ));
+    }
+    let mut m = vec![
+        (t("dimension"), t(DIM)),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(g.asserted_at_ms)),
+        (t("cohort_scope"), t("federation")),
+        (t("subject_kind"), t("consent_replication")),
+        (t("grants"), t("replication")),
+        (
+            t("attestation_prefixes"),
+            Value::Array(classes.iter().map(|c| t(c)).collect()),
+        ),
+        (t("subject_key_ids"), Value::Array(vec![t(g.peer)])),
+    ];
+    if let Some(k) = g.for_key {
+        m.push((t("for_key_id"), t(k)));
+    }
+    if let Some(u) = g.valid_until_ms {
+        if u <= g.asserted_at_ms {
+            return Err(Error::InvalidArgument(
+                "consent_grant: `valid_until` is later than `asserted_at`".into(),
+            ));
+        }
+        m.push((t("valid_until"), Value::Uint(u)));
+    }
+    if let Some(p) = g.replaces {
+        m.push((
+            t("refs"),
+            Refs {
+                prev: Some(p),
+                ..Refs::default()
+            }
+            .value(),
+        ));
+    }
+    finish(
+        pen,
+        g.peer,
+        attestation_type::SCORES,
+        &stage_family(DIM)?,
+        m,
+    )
+}
+
+/// What a person's consent row states (the inputs of [`consent_row`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ConsentStatement<'a> {
+    /// The dimension: a registered `consent:*` family's (for example
+    /// `consent:state:granted:v1`); not `consent:replication:*`
+    /// ([`consent_grant`] makes those).
+    pub dimension: &'a str,
+    /// The subject (`sub`): the key the consent is about.
+    pub subject: &'a str,
+    /// The machine the person's consent is for (`for_key_id`).
+    pub for_key: Option<&'a str>,
+    /// Further members the dimension's row states, under `body` (no `note`).
+    pub body: Option<&'a Value>,
+    /// The placement.
+    pub scope: ClaimScope,
+    /// `valid_until`, POSIX milliseconds.
+    pub valid_until_ms: Option<u64>,
+    /// The person's earlier row of this dimension about the subject that this
+    /// one replaces (a `supersedes` naming it).
+    pub replaces: Option<&'a [u8]>,
+    /// `asserted_at`, POSIX milliseconds.
+    pub asserted_at_ms: u64,
+}
+
+/// **A PERSON'S CONSENT ROW** (CIRISServer#900): a `consent:{kind}` row
+/// authored by the human (`pen`), about `subject`, for the machine named in
+/// `for_key_id`. A renewal is a `supersedes` naming the row it replaces.
+///
+/// # Errors
+/// `InvalidArgument` for a dimension outside `consent:`, a replication
+/// dimension, a body with `note`; `edition2_payload_invalid` for a dimension
+/// of no registered family.
+pub fn consent_row(pen: &Pen, c: &ConsentStatement<'_>) -> Result<Draft, Error> {
+    if !c.dimension.starts_with("consent:") || c.dimension.starts_with("consent:replication:") {
+        return Err(Error::InvalidArgument(
+            "consent_row: a `consent:*` dimension other than `consent:replication:*` (consent_grant)"
+                .into(),
+        ));
+    }
+    let family = stage_family(c.dimension)?;
+    let mut m = vec![
+        (t("dimension"), t(c.dimension)),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(c.asserted_at_ms)),
+        (t("cohort_scope"), t(c.scope.word())),
+    ];
+    if let Some(b) = c.body {
+        m.push((t("body"), claim_body(b)?));
+    }
+    if let Some(k) = c.for_key {
+        m.push((t("for_key_id"), t(k)));
+    }
+    if let Some(u) = c.valid_until_ms {
+        m.push((t("valid_until"), Value::Uint(u)));
+    }
+    let row_type = match c.replaces {
+        None => attestation_type::SCORES,
+        Some(st) => {
+            let target = renewal_target(pen, &family, c.subject, c.dimension, st)?;
+            m.push((
+                t("refs"),
+                Refs {
+                    target: Some(&target),
+                    ..Refs::default()
+                }
+                .value(),
+            ));
+            attestation_type::SUPERSEDES
+        }
+    };
+    finish(pen, c.subject, row_type, &family, m)
+}
+
+/// The two drafts of a file's MOVE ([`file_move`]).
+#[derive(Clone, Debug)]
+pub struct FileMove {
+    /// The new `file:v1` row in the target room, naming the old row in
+    /// `refs.prev`.
+    pub placed: Draft,
+    /// The withdrawal of the old row in its own room.
+    pub withdrawn: Draft,
+}
+
+/// The row id of a held `file:v1` statement of `pen`'s, for a revision's
+/// `refs.prev`: refused when the statement is no file row or `pen` is not its
+/// author.
+///
+/// # Errors
+/// `InvalidArgument` as above.
+pub fn file_revision_of(pen: &Pen, old_statement: &[u8]) -> Result<Digest32, Error> {
+    let old = TargetRow::read(old_statement)?;
+    old.require_author(pen)?;
+    if stage_family("file:v1")? != old.family {
+        return Err(Error::InvalidArgument(
+            "target statement: a file's revision names a file row".into(),
+        ));
+    }
+    Ok(old.id)
+}
+
+/// **A FILE'S REVISION** (Server's shape): a new [`file_row`] whose
+/// `refs.prev` names the row it supersedes (`old_statement`, the author's own
+/// file row). A RENAME states the same address and size with a new name; a
+/// REPLACE states a new address. `refs.prev` is set from the old row (a
+/// `facts.prev` naming another row is refused). Which revision is the head
+/// is the crate's ([`crate::ask::claims::file_heads`]).
+///
+/// # Errors
+/// As [`file_revision_of`] and [`file_row`].
+pub fn file_revise(
+    pen: &Pen,
+    old_statement: &[u8],
+    address: FileAddress<'_>,
+    size: u64,
+    bytes: Option<&[u8]>,
+    body: &FileBody<'_>,
+    facts: &ContentFacts<'_>,
+) -> Result<Draft, Error> {
+    let old = file_revision_of(pen, old_statement)?;
+    if facts.prev.is_some_and(|p| *p != old) {
+        return Err(Error::InvalidArgument(
+            "file_revise: `facts.prev` names another row than the one revised".into(),
+        ));
+    }
+    file_row(
+        pen,
+        address,
+        size,
+        bytes,
+        body,
+        &ContentFacts {
+            prev: Some(&old),
+            ..*facts
+        },
+    )
+}
+
+/// **A FILE'S MOVE** (Server's shape): a new `file:v1` in the target room
+/// (`facts`, its placement) citing the old row in `refs.prev`, and a
+/// withdrawal of the old row in its own room (its head and privacy:
+/// `old_room_head`, `old_room_voice`). The caller signs and submits both.
+///
+/// # Errors
+/// As [`file_revise`] and [`content_withdraw`].
+#[allow(clippy::too_many_arguments)]
+pub fn file_move(
+    pen: &Pen,
+    old_statement: &[u8],
+    address: FileAddress<'_>,
+    size: u64,
+    bytes: Option<&[u8]>,
+    body: &FileBody<'_>,
+    facts: &ContentFacts<'_>,
+    old_room_head: &Digest32,
+    old_room_voice: RoomVoice<'_>,
+) -> Result<FileMove, Error> {
+    let placed = file_revise(pen, old_statement, address, size, bytes, body, facts)?;
+    let withdrawn = content_withdraw(
+        pen,
+        &Retraction {
+            target_statement: old_statement,
+            head: old_room_head,
+            voice: old_room_voice,
+            asserted_at_ms: facts.asserted_at_ms,
+        },
+    )?;
+    Ok(FileMove { placed, withdrawn })
+}

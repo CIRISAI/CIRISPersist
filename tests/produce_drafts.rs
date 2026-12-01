@@ -2777,3 +2777,216 @@ async fn the_door_holds_a_file_row_to_the_in_row_bytes_rule() {
         .expect("a file row");
     assert_eq!(f.bytes.as_deref(), Some(&small[..]));
 }
+
+// ------------------------------------------------- v62.0.3 claim producers
+
+/// CIRISServer#899: a node's config row, its renewal and its withdrawal pass
+/// Verify; a clear `body.note` and a renewal of another key's row are refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn config_rows_pass_verify_and_a_clear_note_is_refused() {
+    use ciris_persist::ask::produce::{claim_withdraw, config_set, ClaimScope, ConfigSet};
+    let node = person(0x91).await;
+    let kd = keys_of(&[&node]);
+    let v = Value::Map(vec![(Value::Text("level".into()), Value::Uint(3))]);
+    let set = ConfigSet {
+        node: &node.pen.iss,
+        key: "load",
+        value: &v,
+        scope: ClaimScope::SelfCollective,
+        replaces: None,
+        asserted_at_ms: 1000,
+    };
+    let first = sign(&node, &config_set(&node.pen, &set).expect("config")).await;
+    verdict("config set", &first, &kd, None);
+    let renewed = sign(
+        &node,
+        &config_set(
+            &node.pen,
+            &ConfigSet {
+                replaces: Some(&first),
+                asserted_at_ms: 2000,
+                ..set
+            },
+        )
+        .expect("renewal"),
+    )
+    .await;
+    verdict("config renewal", &renewed, &kd, None);
+    let wd = sign(
+        &node,
+        &claim_withdraw(&node.pen, &renewed, 3000).expect("withdraw"),
+    )
+    .await;
+    verdict("config withdraw", &wd, &kd, None);
+    let note = Value::Map(vec![(Value::Text("note".into()), Value::Text("x".into()))]);
+    assert!(config_set(
+        &node.pen,
+        &ConfigSet {
+            value: &note,
+            ..set
+        }
+    )
+    .is_err());
+    assert!(
+        config_set(
+            &node.pen,
+            &ConfigSet {
+                key: "transport",
+                replaces: Some(&first),
+                ..set
+            }
+        )
+        .is_err(),
+        "a renewal of another key's row"
+    );
+}
+
+/// CIRISServer#900: a node's grant, a person's grant for the node
+/// (`for_key_id`), its withdrawal and a person's consent row pass Verify.
+#[tokio::test(flavor = "multi_thread")]
+async fn consent_rows_pass_verify() {
+    use ciris_persist::ask::produce::{
+        claim_withdraw, consent_grant, consent_row, ClaimScope, ConsentStatement, ReplicationGrant,
+    };
+    let node = person(0x92).await;
+    let human = person(0x93).await;
+    let peer = person(0x94).await;
+    let kd = keys_of(&[&node, &human, &peer]);
+    let g = ReplicationGrant {
+        peer: &peer.pen.iss,
+        classes: &["trace:", "capacity:"],
+        for_key: None,
+        valid_until_ms: None,
+        asserted_at_ms: 1000,
+        replaces: None,
+    };
+    let own = sign(&node, &consent_grant(&node.pen, &g).expect("grant")).await;
+    verdict("node's grant", &own, &kd, None);
+    let hg = sign(
+        &human,
+        &consent_grant(
+            &human.pen,
+            &ReplicationGrant {
+                for_key: Some(&node.pen.iss),
+                valid_until_ms: Some(9000),
+                ..g
+            },
+        )
+        .expect("human grant"),
+    )
+    .await;
+    verdict("human's grant for the node", &hg, &kd, None);
+    let wd = sign(
+        &human,
+        &claim_withdraw(&human.pen, &hg, 2000).expect("withdraw"),
+    )
+    .await;
+    verdict("grant withdraw", &wd, &kd, None);
+    assert!(consent_grant(&node.pen, &ReplicationGrant { classes: &[], ..g }).is_err());
+    let st = sign(
+        &human,
+        &consent_row(
+            &human.pen,
+            &ConsentStatement {
+                dimension: "consent:state:granted:v1",
+                subject: &human.pen.iss,
+                for_key: Some(&node.pen.iss),
+                body: None,
+                scope: ClaimScope::SelfCollective,
+                valid_until_ms: None,
+                replaces: None,
+                asserted_at_ms: 1000,
+            },
+        )
+        .expect("consent row"),
+    )
+    .await;
+    verdict("person's consent row", &st, &kd, None);
+}
+
+/// Server's file shape: a rename and a replace are `file:v1` rows naming the
+/// old row in `refs.prev`; a move is a new row in another room plus a
+/// withdrawal in the old one. Each passes Verify.
+#[tokio::test(flavor = "multi_thread")]
+async fn file_revisions_pass_verify() {
+    use ciris_persist::ask::produce::{file_move, file_revise};
+    let a = person(0x95).await;
+    let b = person(0x96).await;
+    let kd = keys_of(&[&a, &b]);
+    let head = hash(0xE5);
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: GROUP,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2000,
+    };
+    let body = |name| FileBody::Public {
+        format: "text/plain",
+        name,
+        codec: None,
+    };
+    let addr = FileAddress::Digest(&digest);
+    let old = sign(
+        &a,
+        &file_row(&a.pen, addr, 20_000, None, &body("a.txt"), &facts).unwrap(),
+    )
+    .await;
+    let old_id = verdict("file", &old, &kd, None);
+    let renamed = sign(
+        &a,
+        &file_revise(&a.pen, &old, addr, 20_000, None, &body("b.txt"), &facts).expect("rename"),
+    )
+    .await;
+    verdict("rename", &renamed, &kd, None);
+    let (_, p) = parts(&renamed);
+    assert_eq!(
+        p.get_text("refs").and_then(|r| r.get_text("prev")),
+        Some(&ciris_verify_core::edition2::row_ref(&old_id)),
+        "the rename names the old row in refs.prev"
+    );
+    let d2 = format!("sha256:{}", "cd".repeat(32));
+    let replaced = sign(
+        &a,
+        &file_revise(
+            &a.pen,
+            &old,
+            FileAddress::Digest(&d2),
+            30_000,
+            None,
+            &body("a.txt"),
+            &facts,
+        )
+        .expect("replace"),
+    )
+    .await;
+    verdict("replace", &replaced, &kd, None);
+    assert!(
+        file_revise(&b.pen, &old, addr, 20_000, None, &body("a.txt"), &facts).is_err(),
+        "only the author revises its file"
+    );
+    let other = "group-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+    let head2 = hash(0xE6);
+    let mv = file_move(
+        &a.pen,
+        &old,
+        addr,
+        20_000,
+        None,
+        &body("a.txt"),
+        &ContentFacts {
+            group: other,
+            head: &head2,
+            ..facts
+        },
+        &head,
+        RoomVoice::Public,
+    )
+    .expect("move");
+    verdict("move: placed", &sign(&a, &mv.placed).await, &kd, None);
+    verdict("move: withdrawn", &sign(&a, &mv.withdrawn).await, &kd, None);
+}
