@@ -4,6 +4,7 @@
 //! with `put_edition2_statement`. The package's three pre-signed halts have
 //! their signatures WITHHELD (`WITHHELD.txt`): they are not held as rows, so
 //! no accord row is in the fresh set.
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
 
 use ciris_persist::ask::accord::{accord_set, AccordKind, NotIncluded};
 use ciris_persist::ask::rows::decode_statement;

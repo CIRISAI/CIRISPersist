@@ -6,6 +6,7 @@
 //! "several valid bundles and no reader" is tested on the reader rule
 //! (`reader_for`) over presented bundles; a forged second bundle in the store
 //! is shown NOT to count.
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
 
 use ciris_persist::ask::root::{
     in_force, in_force_with_halts, reader_for, to_genesis_in_force, Halts, ReaderAcks, RootError,

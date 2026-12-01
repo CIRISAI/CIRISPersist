@@ -579,10 +579,17 @@ where
 pub enum FeedClass {
     /// Key records and revocations, occurrences, owner bindings, trust roots.
     Identity = 0,
+    /// The accord's own rows: lifecycle, invocations, the dignity row.
+    Accord = 1,
     /// Group rosters, membership, key grants, consent.
-    Membership = 1,
+    Membership = 2,
+    /// A room's chat rows.
+    Chat = 3,
     /// Everything else, and any family not in [`FEED_CLASSES`].
-    Rest = 2,
+    Rest = 4,
+    /// File rows, stream heads and their delivery acknowledgements: bulk,
+    /// served last.
+    File = 5,
 }
 
 /// Every family id with a class other than [`FeedClass::Rest`], each spelled
@@ -616,6 +623,20 @@ pub const FEED_CLASSES: &[(&str, FeedClass)] = &[
     ("consent:state:.stance", FeedClass::Membership),
     ("consent:stream:.kind", FeedClass::Membership),
     ("consent:.kind", FeedClass::Membership),
+    // Accord
+    ("accord:.", FeedClass::Accord),
+    ("accord:human_dignity", FeedClass::Accord),
+    ("accord:invoke:constitutional:.halt_id", FeedClass::Accord),
+    ("accord:invoke:drill:.drill_id", FeedClass::Accord),
+    ("accord:invoke:notify:.notify_id", FeedClass::Accord),
+    ("accord:lifecycle", FeedClass::Accord),
+    ("accord:lifecycle:.kind", FeedClass::Accord),
+    // Chat
+    ("chat:.", FeedClass::Chat),
+    // File
+    ("file:.version", FeedClass::File),
+    ("stream:head", FeedClass::File),
+    ("delivery_ack:.stream_id", FeedClass::File),
 ];
 
 /// The class of one family id, by exact equality with an entry of

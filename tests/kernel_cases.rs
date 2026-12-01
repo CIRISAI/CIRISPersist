@@ -5,6 +5,7 @@
 //! of the statements persist admits equal the vector's. It does NOT assert
 //! that everything admits: the printed table is the finding.
 //! Stage 2 (scaffold): the question dispatcher, `Unsupported` everywhere.
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
 
 use ciris_persist::federation::edition2::emit::family_of_statement;
 use ciris_persist::federation::edition2::genesis::put_genesis_bundle;

@@ -26,6 +26,9 @@ use ciris_persist::ask::produce::{
     Occurrence, OccurrenceKind, OccurrenceTransport, Pen, ResignRefs, Retraction, RoomKeyFacts,
     RoomVoice,
 };
+use ciris_persist::ask::produce::{
+    decline_invitation, file_row, propose_member, FileAddress, FileBody, Proposal,
+};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::signing::LocalSigner;
@@ -1787,6 +1790,7 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
             head: &head,
             further_heads: &[],
             cites: &[],
+            room_binding_xwing_pubkey: None,
         },
     )
     .unwrap();
@@ -1831,6 +1835,7 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
             head: &head,
             further_heads: &[],
             cites: &[record_id],
+            room_binding_xwing_pubkey: None,
         },
     )
     .unwrap();
@@ -1871,6 +1876,7 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
                 head: &head,
                 further_heads: &[],
                 cites: &[],
+                room_binding_xwing_pubkey: None,
             },
         )
         .is_err()
@@ -1879,4 +1885,473 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
     assert!(under_person(&["agent"], "phone"));
     assert!(under_person(&["user"], "agent"));
     assert!(!under_person(&["user"], "laptop"));
+}
+
+/// Server ask 1 (v62.0.0): a room's content row is served to a member and
+/// to no stranger. A room founded by A and B, both voices held; A's chat row
+/// in it; `may_receive` answers from the room's concluded wrap set.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_room_row_is_served_to_a_member_and_not_to_a_stranger() {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    let a = person(0x31).await;
+    let b = person(0x32).await;
+    let x = person(0x33).await;
+    let kd = keys_of(&[&a, &b, &x]);
+    let put = |bytes: Vec<u8>| {
+        let e = &a.engine;
+        async move {
+            e.put_edition2_statement(&bytes, None)
+                .await
+                .expect("the door takes it")
+        }
+    };
+    for p in [&a, &b, &x] {
+        put(p.record.clone()).await;
+    }
+    let founders: Vec<Founder> = [&a, &b]
+        .iter()
+        .map(|p| Founder {
+            key: p.pen.iss.clone(),
+            role: None,
+        })
+        .collect();
+    let founded = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "r",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &[9; 32],
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found_room");
+    let voice_a = sign(&a, &founded.draft).await;
+    let voice_b = sign(&b, &further_voice(&voice_a, &b.pen).expect("voice")).await;
+    let founding_row = verdict("founding", &voice_a, &kd, None);
+    put(voice_a).await;
+    put(voice_b).await;
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &founded.group,
+        head: &founding_row,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2000,
+    };
+    let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("hi".into()))]);
+    let chat = sign(
+        &a,
+        &content_row(&a.pen, "chat:message:v1", &body, &facts).expect("chat"),
+    )
+    .await;
+    let chat_row = verdict("chat", &chat, &kd, None);
+    put(chat).await;
+    let d = a.engine.federation_directory();
+    let row = ciris_persist::federation::edition2::names::RowId(chat_row);
+    assert_eq!(
+        may_receive(d.as_ref(), &row, &b.pen.iss).await.unwrap(),
+        MayReceive::Yes,
+        "a member of the room receives its row"
+    );
+    assert_eq!(
+        may_receive(d.as_ref(), &row, &x.pen.iss).await.unwrap(),
+        MayReceive::No,
+        "a stranger does not"
+    );
+}
+
+/// Server ask 2 (v62.0.0): the claim. A node registers its key; a person's
+/// key record is held; the person signs the owner binding the node drafts;
+/// `submit_owner_binding` adds the node's voice. The binding is SEATED.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_node_is_claimed_and_the_owner_binding_seats() {
+    let node = person(0x41).await;
+    let owner = person(0x42).await;
+    node.engine
+        .register_self_federation_key("node", None, None)
+        .await
+        .expect("the node's key record");
+    node.engine
+        .put_edition2_statement(&owner.record, None)
+        .await
+        .expect("the person's key record");
+    let node_key = node.engine.local_derived_key_id().await.expect("node key");
+    let draft = node
+        .engine
+        .owner_binding_draft(
+            &node_key,
+            &["infra:serve".to_owned()],
+            &owner.pen.iss,
+            &hex::encode(owner.pen.kid),
+            1_000,
+        )
+        .await
+        .expect("the binding draft");
+    let signed = sign(&owner, &draft).await;
+    let out = node
+        .engine
+        .submit_owner_binding(&signed)
+        .await
+        .expect("submitted");
+    assert!(out.is_seated(), "the owner binding seats: {out:?}");
+    // The owner reading a peer check uses: the node's one owner is the
+    // person, and the person's nodes include this node.
+    let d = node.engine.federation_directory();
+    let ids = ciris_persist::ask::rows::rows_about_in_family(
+        d.as_ref(),
+        &ciris_verify_core::namespace_match::family_id(
+            "ownership:{relation}:{target_kind}:{version}",
+        ),
+        &node_key,
+    )
+    .await
+    .unwrap();
+    let reading = ciris_persist::ask::seats::owner_reading(d.as_ref(), &node_key, &ids)
+        .await
+        .unwrap();
+    assert_eq!(reading.owner.as_deref(), Some(owner.pen.iss.as_str()));
+    assert!(
+        reading
+            .nodes_of
+            .get(&owner.pen.iss)
+            .is_some_and(|n| n.contains(&node_key)),
+        "the owner's nodes include the node: {:?}",
+        reading.nodes_of
+    );
+}
+
+/// CC 3.3.6.1 (v62.0.0): a device add carries its room-binding X-Wing key;
+/// a key of the wrong length, or one whose half repeats a content-KEM key on
+/// the row, is refused by its token.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_add_carries_its_room_binding_key_and_reuse_is_refused() {
+    let p = person(0x51).await;
+    let device = person(0x52).await;
+    let head = hash(0xC1);
+    let kem: Vec<u8> = (0..1184u32).map(|i| (i % 251) as u8).collect();
+    let x: Vec<u8> = vec![0x5A; 32];
+    let mut rb = vec![0x11u8; 1184];
+    rb.extend([0x22u8; 32]);
+    let base = |key: Option<&'static [u8]>| Occurrence {
+        kind: OccurrenceKind::DeviceUnderPerson {
+            bound_key_types: &["user"],
+        },
+        identity_key_id: &p.pen.iss,
+        occurrence_key_id: &device.pen.iss,
+        device_class: "phone",
+        asserted_at_ms: 6100,
+        valid_until_ms: None,
+        hardware_attestation: None,
+        encryption_pubkeys: Some((&x, &kem)),
+        transport: None,
+        dial_hints: &[],
+        head: &head,
+        further_heads: &[],
+        cites: &[],
+        room_binding_xwing_pubkey: key,
+    };
+    let d = occurrence(&p.pen, &base(Some(Vec::leak(rb.clone()))))
+        .expect("a room-binding key is carried");
+    assert!(
+        d.payload.windows(rb.len()).any(|w| w == rb.as_slice()),
+        "the key's bytes are in the payload"
+    );
+    let kd = keys_of(&[&p, &device]);
+    verdict(
+        "device add with a room-binding key",
+        &sign(&p, &d).await,
+        &kd,
+        None,
+    );
+    let short = vec![0u8; 100];
+    assert!(
+        occurrence(&p.pen, &base(Some(Vec::leak(short.clone())))).is_err(),
+        "a 100-byte key is refused"
+    );
+    let mut reuse_kem = kem.clone();
+    reuse_kem.extend([0x33u8; 32]);
+    let e = occurrence(&p.pen, &base(Some(Vec::leak(reuse_kem.clone()))))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("room_binding_ml_kem_768_reuse"), "{e}");
+    let mut reuse_x = vec![0x44u8; 1184];
+    reuse_x.extend(&x);
+    let e = occurrence(&p.pen, &base(Some(Vec::leak(reuse_x.clone()))))
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("room_binding_x25519_reuse"), "{e}");
+}
+
+/// Server ask 7 (v62.0.0): a proposal and a decline are drafts Verify
+/// admits. (No standing proposal: a public room admits by invitation, CC
+/// 3.1.3.2, 3.2; open self-admission is cut for 1.0.)
+#[tokio::test(flavor = "multi_thread")]
+async fn proposal_and_decline_drafts_pass_verify() {
+    let a = person(0x61).await;
+    let d = person(0x62).await;
+    let kd = keys_of(&[&a, &d]);
+    let head = hash(0xD1);
+    let p = Proposal {
+        kind: GroupKind::Community,
+        group: GROUP,
+        head: &head,
+        role: None,
+        asserted_at_ms: 4000,
+        expires_at_ms: 2_592_004_000,
+        voice: RoomVoice::Public,
+    };
+    let prop = sign(
+        &a,
+        &propose_member(&a.pen, &d.pen.iss, &p).expect("proposal"),
+    )
+    .await;
+    let prop_row = verdict("proposal", &prop, &kd, None);
+    let decline = decline_invitation(
+        &d.pen,
+        GroupKind::Community,
+        GROUP,
+        &prop_row,
+        &RoomVoice::Public,
+        5000,
+    )
+    .expect("decline");
+    verdict("decline", &sign(&d, &decline).await, &kd, None);
+}
+
+/// Server ask 4 (v62.0.0): a file row per CC 3.3.13 / 5.3.3.8 passes Verify,
+/// public and private; a malformed address or a body for the wrong room is
+/// refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
+    let a = person(0x71).await;
+    let kd = keys_of(&[&a]);
+    let head = hash(0xE1);
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let public = ContentFacts {
+        kind: GroupKind::Community,
+        group: GROUP,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2000,
+    };
+    let pub_body = FileBody::Public {
+        format: "image/png",
+        name: "a.png",
+        codec: None,
+    };
+    let d = file_row(
+        &a.pen,
+        FileAddress::Digest(&digest),
+        4096,
+        &pub_body,
+        &public,
+    )
+    .expect("public file");
+    verdict("public file", &sign(&a, &d).await, &kd, None);
+    let sid = format!("file-{}", "cd".repeat(32));
+    let d = file_row(
+        &a.pen,
+        FileAddress::Stream(&sid),
+        1 << 30,
+        &pub_body,
+        &public,
+    )
+    .expect("chunked file");
+    verdict("chunked public file", &sign(&a, &d).await, &kd, None);
+    assert!(file_row(
+        &a.pen,
+        FileAddress::Digest("sha256:XYZ"),
+        1,
+        &pub_body,
+        &public
+    )
+    .is_err());
+    assert!(file_row(
+        &a.pen,
+        FileAddress::Stream("stream-1"),
+        1,
+        &pub_body,
+        &public
+    )
+    .is_err());
+    let sealed = FileBody::Private {
+        epoch: 3,
+        minter: &a.pen.iss,
+        sealed: &[1, 2, 3],
+    };
+    assert!(
+        file_row(&a.pen, FileAddress::Digest(&digest), 1, &sealed, &public).is_err(),
+        "a sealed body in a public room is refused"
+    );
+    let voice = hash(0xE2);
+    let private = ContentFacts {
+        voice: RoomVoice::Private(&voice),
+        ..public
+    };
+    let d = file_row(
+        &a.pen,
+        FileAddress::Digest(&digest),
+        4096,
+        &sealed,
+        &private,
+    )
+    .expect("private file");
+    verdict("private file", &sign(&a, &d).await, &kd, None);
+}
+
+/// Server ask 3 (v62.0.0): a public room's file. The bytes are kept only when
+/// they hash to the row's `digest`; a member may be served them, a stranger
+/// not; once the author withdraws the row nobody is served and the bytes are
+/// cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
+    use ciris_persist::ask::blobs::{cut_if_withdrawn, get, may_serve, MayServe, PutOutcome};
+    use ciris_persist::ask::produce::Retraction;
+    use ciris_persist::federation::edition2::names::RowId;
+    use sha2::Digest as _;
+    let a = person(0x81).await;
+    let b = person(0x82).await;
+    let x = person(0x83).await;
+    let kd = keys_of(&[&a, &b, &x]);
+    let e = &a.engine;
+    for p in [&a, &b, &x] {
+        e.put_edition2_statement(&p.record, None)
+            .await
+            .expect("record");
+    }
+    let founders: Vec<Founder> = [&a, &b]
+        .iter()
+        .map(|p| Founder {
+            key: p.pen.iss.clone(),
+            role: None,
+        })
+        .collect();
+    let founded = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "files",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &[5; 32],
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found_room");
+    let fa = sign(&a, &founded.draft).await;
+    let fb = sign(&b, &further_voice(&fa, &b.pen).expect("voice")).await;
+    let head = verdict("founding", &fa, &kd, None);
+    e.put_edition2_statement(&fa, None)
+        .await
+        .expect("founding a");
+    e.put_edition2_statement(&fb, None)
+        .await
+        .expect("founding b");
+    let bytes = b"the file's bytes".to_vec();
+    let digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(&bytes)));
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &founded.group,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2000,
+    };
+    let body = FileBody::Public {
+        format: "text/plain",
+        name: "f.txt",
+        codec: None,
+    };
+    let fr = sign(
+        &a,
+        &file_row(
+            &a.pen,
+            FileAddress::Digest(&digest),
+            bytes.len() as u64,
+            &body,
+            &facts,
+        )
+        .expect("file row"),
+    )
+    .await;
+    let row = RowId(verdict("file row", &fr, &kd, None));
+    e.put_edition2_statement(&fr, None)
+        .await
+        .expect("file row kept");
+    let d = e.federation_directory();
+    let sha: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+    let backend = e.sqlite_backend().expect("sqlite").clone();
+    assert_eq!(
+        e.put_file_bytes(&row, b"other bytes").await.unwrap(),
+        PutOutcome::NotTheAddress
+    );
+    assert_eq!(
+        e.put_file_bytes(&row, &bytes).await.unwrap(),
+        PutOutcome::Stored(sha)
+    );
+    assert_eq!(
+        get(backend.as_ref(), &sha).await.unwrap(),
+        Some(bytes.clone())
+    );
+    assert_eq!(
+        may_serve(d.as_ref(), &b.pen.iss, &row, &sha).await.unwrap(),
+        MayServe::Yes
+    );
+    assert_eq!(
+        may_serve(d.as_ref(), &x.pen.iss, &row, &sha).await.unwrap(),
+        MayServe::No
+    );
+    // Only the author drafts a withdraw of its row.
+    assert!(
+        content_withdraw(
+            &x.pen,
+            &Retraction {
+                target_statement: &fr,
+                head: &head,
+                voice: RoomVoice::Public,
+                asserted_at_ms: 2500,
+            },
+        )
+        .is_err(),
+        "a stranger's withdraw is not drafted"
+    );
+    let wd = content_withdraw(
+        &a.pen,
+        &Retraction {
+            target_statement: &fr,
+            head: &head,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 3000,
+        },
+    )
+    .expect("withdraw");
+    e.put_edition2_statement(&sign(&a, &wd).await, None)
+        .await
+        .expect("withdraw kept");
+    assert_eq!(
+        may_serve(d.as_ref(), &b.pen.iss, &row, &sha).await.unwrap(),
+        MayServe::No
+    );
+    assert!(
+        cut_if_withdrawn(backend.as_ref(), &row).await.unwrap(),
+        "the bytes are cut"
+    );
+    assert_eq!(get(backend.as_ref(), &sha).await.unwrap(), None);
 }

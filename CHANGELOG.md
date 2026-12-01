@@ -12,7 +12,7 @@ over rows. One statement's validity is CIRISVerify's. Every rule over more
 than one row is `ciris-kernel`'s. Nothing derived that encodes a verdict is
 written at admission.
 
-Pins: CIRISVerify `v23.8.2`; `ciris-kernel` `kernel-v0.5.5`; Constitution
+Pins: CIRISVerify `v23.8.2`; `ciris-kernel` `kernel-v0.5.6`; Constitution
 `v1.0-rc23-pre2`. A v62 mesh is a fresh mesh: no data is migrated from v61.
 
 ### Changed
@@ -69,6 +69,21 @@ Pins: CIRISVerify `v23.8.2`; `ciris-kernel` `kernel-v0.5.5`; Constitution
   recant, eviction of a device or room key. A room row states its placement
   from a required input or its target; a private-room row names exactly one
   voice head; a key grant and a content row name the roster head.
+- **Room rows reach members' nodes.** `ask::audience::may_receive` places a
+  room's rows over the room's concluded wrap set and answers per peer node
+  (new `MayReceive::No`); `may_receive_many` and `AudienceContext` batch it.
+- **The owner binding seats.** A row's seated / held state is the kernel's
+  conclusion (`verdict::row_state` asks `ask::seats::row_concluded`); a held
+  row names the rows it lacks.
+- **The blob plane for inline files** (`ask::blobs`, CC 3.3.13, 5.3.3.8):
+  `Engine::put_file_bytes` keeps bytes only when they hash to the file row's
+  `digest`; `may_serve` serves them by the row's audience and never once the
+  row is withdrawn or recanted; `cut_if_withdrawn` deletes them.
+- **Producers**: `file_row` (`digest` or `stream_id`, `size`, a public or a
+  sealed body), `propose_member`, `decline_invitation`, and an occurrence's
+  `room_binding_xwing_pubkey` (refused `room_binding_ml_kem_768_reuse` /
+  `room_binding_x25519_reuse` when a half repeats another KEM key on the row).
+- **The feed's class**: Identity, Accord, Membership, Chat, Rest, File.
 - **A root acceptance** carries no scope and names its head as a digest
   (Verify refuses the earlier shape).
 - **Indexed reads over held statements**: by family, subject, signer, issuer,

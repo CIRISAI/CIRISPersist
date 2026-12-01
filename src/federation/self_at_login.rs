@@ -1023,6 +1023,10 @@ pub const TRANSIT_XWING_PUBKEY_MEMBER: &str = "transit_xwing_pubkey";
 /// is no stored old form to keep reading. Envelope-only: "It lives in the
 /// signed envelope only, never in a typed column".
 pub const ONION_HOP_XWING_PUBKEY_MEMBER: &str = "onion_hop_xwing_pubkey";
+/// v62.0.0 (CC 3.3.6.1, ruled 2026-11-30) — a device occurrence's room-binding
+/// X-Wing key (1216 bytes: ML-KEM-768, then X25519), present where the
+/// identity makes bindings in private rooms. An invitation is sealed to it.
+pub const ROOM_BINDING_XWING_PUBKEY_MEMBER: &str = "room_binding_xwing_pubkey";
 /// The X-Wing public key's exact raw length (`pk_M ‖ pk_X`).
 pub const XWING_PUBKEY_LEN: usize = 1216;
 /// Bytes `0..1184` of an X-Wing public key: the ML-KEM-768 encapsulation key.
@@ -1117,6 +1121,8 @@ pub enum XWingKeyRole {
     Transit,
     /// [`ONION_HOP_XWING_PUBKEY_MEMBER`].
     OnionHop,
+    /// [`ROOM_BINDING_XWING_PUBKEY_MEMBER`].
+    RoomBinding,
 }
 
 /// v62.0.0 (CC rc20 3.3.6.2) — why an X-Wing key fails the per-half reuse
@@ -1132,6 +1138,10 @@ pub enum XWingReuseRefusal {
     OnionHopMlKem768Reuse,
     /// The hop key's X25519 half is another key on the row.
     OnionHopX25519Reuse,
+    /// The room-binding key's ML-KEM-768 half is another key on the row.
+    RoomBindingMlKem768Reuse,
+    /// The room-binding key's X25519 half is another key on the row.
+    RoomBindingX25519Reuse,
 }
 
 impl XWingReuseRefusal {
@@ -1144,6 +1154,8 @@ impl XWingReuseRefusal {
             Self::TransitX25519Reuse => mr::TRANSIT_XWING_X25519_REUSE,
             Self::OnionHopMlKem768Reuse => mr::ONION_HOP_ML_KEM_768_REUSE,
             Self::OnionHopX25519Reuse => mr::ONION_HOP_X25519_REUSE,
+            Self::RoomBindingMlKem768Reuse => mr::ROOM_BINDING_ML_KEM_768_REUSE,
+            Self::RoomBindingX25519Reuse => mr::ROOM_BINDING_X25519_REUSE,
         }
     }
 }
@@ -1169,6 +1181,10 @@ pub fn check_xwing_halves<'a>(
         XWingKeyRole::OnionHop => (
             XWingReuseRefusal::OnionHopMlKem768Reuse,
             XWingReuseRefusal::OnionHopX25519Reuse,
+        ),
+        XWingKeyRole::RoomBinding => (
+            XWingReuseRefusal::RoomBindingMlKem768Reuse,
+            XWingReuseRefusal::RoomBindingX25519Reuse,
         ),
     };
     let others: Vec<&[u8]> = others.into_iter().collect();

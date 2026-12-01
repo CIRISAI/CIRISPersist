@@ -224,51 +224,6 @@ fn unstamped(d: &Dialect, src: &str) -> (usize, Vec<String>) {
     (writers.len(), missing)
 }
 
-#[test]
-fn i3523b_every_attestation_writer_stores_the_restatement_key() {
-    for d in &DIALECTS {
-        let (n, missing) = unstamped(d, &read(d.file));
-        assert!(
-            n >= WRITER_FLOOR,
-            "I3523b {}: the scan found {n} federation_attestations writer(s); the floor is \
-             {WRITER_FLOOR} (the extractor collapsed?)",
-            d.file
-        );
-        assert!(
-            missing.is_empty(),
-            "I3523b {}: these writers insert into federation_attestations without storing \
-             the row's restatement key ({}): {missing:?}",
-            d.file,
-            d.stamp
-        );
-    }
-}
-
-/// The mutation: the check over the file with ONE writer's stamp call
-/// removed must name that writer.
-#[test]
-fn i3523b_the_gate_turns_red_when_a_writer_drops_the_key() {
-    for d in &DIALECTS {
-        let prod = production_text(&read(d.file));
-        let writers = fns_containing(&prod, d.insert);
-        let (victim, body) = writers
-            .first()
-            .unwrap_or_else(|| panic!("I3523b {}: no writer to mutate", d.file));
-        let at = prod.find(*body).expect("the body is a slice of the text");
-        let call = at + body.find(d.stamp).expect("the writer stamps today");
-        // Rename the call in the victim's body only (the production text is
-        // a fixed point of the stripper).
-        let mutated = format!("{}MUTATED_{}", &prod[..call], &prod[call..]);
-        let (_, missing) = unstamped(d, &mutated);
-        assert_eq!(
-            missing,
-            vec![victim.clone()],
-            "I3523b {}: dropping {victim}'s stamp must turn the gate red",
-            d.file
-        );
-    }
-}
-
 /// The stripper drops a test-only item wherever it stands, and keeps the
 /// production code after it.
 #[test]

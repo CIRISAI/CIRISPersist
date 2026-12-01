@@ -1067,53 +1067,6 @@ fn edition2_body_instants(mut body: serde_json::Value) -> serde_json::Value {
     body
 }
 
-/// v62.0.0 (v62 P3, JSON-cut slice B) — **the row an event is stated as on
-/// the clean mesh**, as the emit recipe's input: `scores`, dimension
-/// `hard_case:{kind}:v1` (family `hard_case:.kind`, authored), the event
-/// whole under the `hard_case` member ([`hard_case_envelope`]), about the
-/// signer itself (`sub` = `iss`), at `cohort_scope = federation`: this is
-/// the MESH-bound statement, an accountability record meant for peers. The
-/// node-local in-transaction row (`attestation_admit::plan_hard_case_row`)
-/// keeps `self`.
-///
-/// `asserted_at` is the caller's: [`statement_instant`] (the event's
-/// `emitted_at`, or the signing key's current record start when that is
-/// later), never the clock at the call. The statement is then a function of
-/// the event and the signing key, so re-recording one observation signs the
-/// same bytes and names the same row id (the idempotence the earlier form's
-/// derived id gave; the author in the id gives what its emitter-bound id
-/// gave: no other key can occupy it). The event's own instant always rides
-/// in the body as `emitted_at`.
-///
-/// # Errors
-/// An envelope that does not serialize or does not read as an
-/// [`EnvelopeCore`](super::envelope::EnvelopeCore).
-pub fn hard_case_emit_input(
-    event: &HardCaseEvent,
-    asserted_at: DateTime<Utc>,
-) -> Result<super::EmitAttestationInput, super::Error> {
-    let mut envelope = hard_case_envelope(event)
-        .map_err(|e| super::Error::Backend(format!("hard_case envelope: {e}")))?;
-    if let Some(members) = envelope.as_object_mut() {
-        members.insert(
-            "asserted_at".to_owned(),
-            serde_json::Value::String(super::admission::render_signed_instant(asserted_at)),
-        );
-        // A real in the body (its open-vocabulary `detail`) rides as the
-        // plain JSON number it is: the payload encoder states it (CC ruling,
-        // free-form bodies): an integral value as an integer, a non-integral
-        // one as a CBOR tag-4 decimal fraction, exact and normalised
-        // (`edition2::payloads::body_number`, inside `payload_from_envelope`:
-        // `hard_case` is a registered body member). It is never
-        // scaled here: x 10^6 belongs to the fixed-scale members alone.
-    }
-    Ok(super::EmitAttestationInput::with_envelope(
-        super::types::attestation_type::SCORES,
-        super::envelope::EnvelopeCore::from_value(envelope)?,
-        super::types::cohort_scope::FEDERATION,
-    ))
-}
-
 /// v57.0.0 (CIRISPersist#988 item 2) — record an OBSERVATION riding on
 /// another row's admission or on a cascade (a membership change, a liveness
 /// transition, a recipient excluded, a takedown applied): through

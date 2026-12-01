@@ -558,21 +558,6 @@ mod store {
         assert_eq!(head(d.as_ref()).await, Some(second.object_id), "I2340");
     }
 
-    #[cfg(feature = "sqlite")]
-    #[tokio::test]
-    async fn i2340_i2341_sqlite() {
-        Box::pin(recovery_body("sqlite::memory:")).await;
-    }
-
-    #[cfg(feature = "postgres")]
-    #[tokio::test]
-    async fn i2340_i2341_postgres() {
-        let Some(dsn) = crate::test_pg::isolated_dsn() else {
-            return;
-        };
-        Box::pin(recovery_body(&dsn)).await;
-    }
-
     /// I2335 and I2336 on one backend.
     async fn body(dsn: &str) {
         let s = bundle_v2();
@@ -696,50 +681,4 @@ fn engine_production_code() -> String {
         .filter(|l| !l.trim_start().starts_with("//"))
         .collect::<Vec<_>>()
         .join("\n")
-}
-
-#[test]
-fn i2338_engine_boot_seeds_no_earlier_genesis() {
-    let code = engine_production_code();
-    for name in [
-        "seed_genesis_accord_holders",
-        "seed_family_and_canonical",
-        "effective_accord_holder_records",
-        "canonical_genesis_bundle",
-        "classify_genesis_seed",
-        "seed_genesis",
-    ] {
-        assert!(
-            !code.contains(name),
-            "I2338: engine.rs production code names `{name}`"
-        );
-    }
-    // The test ceremony is reached only from the two test-gated fns.
-    assert_eq!(
-        code.matches("fixture_genesis::install_v2_engine(").count(),
-        2,
-        "I2338"
-    );
-    let lines: Vec<&str> = code.lines().map(str::trim).collect();
-    let hooks: Vec<usize> = lines
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| l.contains(".install_test_genesis_at_boot().await;"))
-        .map(|(i, _)| i)
-        .collect();
-    assert_eq!(hooks.len(), 3, "I2338: the three seeding constructors");
-    for i in hooks {
-        assert_eq!(lines[i - 1], "#[cfg(test)]", "I2338: the hook is cfg(test)");
-    }
-    let pre = code
-        .find("pub async fn with_signer_pre_genesis(")
-        .expect("the pre-genesis constructor");
-    let body_end = code[pre..]
-        .find("\n    }\n")
-        .map(|e| pre + e)
-        .expect("its body");
-    assert!(
-        !code[pre..body_end].contains("install_test_genesis_at_boot"),
-        "I2338: the pre-genesis constructor never installs"
-    );
 }

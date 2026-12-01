@@ -12,6 +12,7 @@
 //! signer is held across an await (the ML-DSA key is large for a 2 MiB test
 //! thread stack). A fresh store is not empty (the baked genesis rows), and a
 //! put is idempotent.
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
 
 use ciris_persist::ask::reads::{KeyState, RouteAnswer};
 use ciris_persist::ask::route_read::{

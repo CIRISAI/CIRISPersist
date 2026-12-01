@@ -7,6 +7,7 @@
 //! store-level write the door ends in; no door is run and no signature check is
 //! faked. Signing is done in plain functions so no signer is held across an
 //! await (the ML-DSA key is large for a 2 MiB test-thread stack).
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
 
 use ciris_persist::ask::reads::{
     feed_class_of, feed_item, node_at, node_route, node_routes, node_routes_changed_since,
@@ -635,7 +636,10 @@ async fn a_row_with_two_statements_is_one_change_per_page() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn feed_item_names_the_row_and_its_class() {
-    let cases: [(&str, FeedClass); 5] = [
+    let cases: [(&str, FeedClass); 8] = [
+        ("accord:lifecycle", FeedClass::Accord),
+        ("chat:.", FeedClass::Chat),
+        ("file:.version", FeedClass::File),
         ("key:record", FeedClass::Identity),
         ("group:roster", FeedClass::Membership),
         ("consent:.kind", FeedClass::Membership),
@@ -666,10 +670,15 @@ fn the_class_is_an_exact_match_on_the_family() {
     assert_eq!(feed_class_of("xkey:record"), FeedClass::Rest);
     assert_eq!(feed_class_of("consent"), FeedClass::Rest);
     assert_eq!(feed_class_of(""), FeedClass::Rest);
-    assert!(FeedClass::Identity < FeedClass::Membership && FeedClass::Membership < FeedClass::Rest);
+    assert!(FeedClass::Identity < FeedClass::Accord && FeedClass::Accord < FeedClass::Membership);
+    assert!(FeedClass::Membership < FeedClass::Chat && FeedClass::Chat < FeedClass::Rest);
+    assert!(FeedClass::Rest < FeedClass::File, "bulk is served last");
     assert_eq!(FeedClass::Identity as u8, 0);
-    assert_eq!(FeedClass::Membership as u8, 1);
-    assert_eq!(FeedClass::Rest as u8, 2);
+    assert_eq!(FeedClass::Accord as u8, 1);
+    assert_eq!(FeedClass::Membership as u8, 2);
+    assert_eq!(FeedClass::Chat as u8, 3);
+    assert_eq!(FeedClass::Rest as u8, 4);
+    assert_eq!(FeedClass::File as u8, 5);
 }
 
 #[test]

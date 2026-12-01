@@ -7,6 +7,7 @@
 //!
 //! Bundle objects (cases r8 to r10) go through the object door with the
 //! case reader's anchor (`reader.anchor.bundle` = the object id of `b0`).
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
 
 use ciris_persist::ask::admit::{
     admit, admit_object, held_for_identity, ids_of, lacks, recheck, recheck_asking_always,

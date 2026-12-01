@@ -539,7 +539,9 @@ fn i1856_the_manifest_keeps_host_crates_off_the_node() {
             .unwrap_or_else(|| panic!("I1856: no `{prefix}` line"))
             .to_owned()
     };
-    for dep in ["fs4 ", "libc ", "redb ", "getrandom "] {
+    // v62.0.0: `getrandom` is no longer optional (a founding's nonce is
+    // drawn on every build; on wasm32 ciris-host-abi serves it).
+    for dep in ["fs4 ", "libc ", "redb "] {
         let l = line_of(dep);
         assert!(l.contains("optional = true"), "I1856: {l}");
     }

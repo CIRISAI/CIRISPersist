@@ -5200,6 +5200,30 @@ impl Engine {
         }
     }
 
+    /// v62.0.0 (CC 3.3.13, 5.3.3.8) — keep a file's bytes for the held file
+    /// row `row`: hashed here and kept only when they are the blob the row
+    /// names ([`crate::ask::blobs`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn put_file_bytes(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+        bytes: &[u8],
+    ) -> Result<crate::ask::blobs::PutOutcome, crate::ask::blobs::BlobPlaneError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::blobs::put_for_row(b.as_ref(), row, bytes).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::blobs::put_for_row(b.as_ref(), row, bytes).await
+            }
+        }
+    }
+
     /// v2.6.0 (CIRISPersist#106) — Rust-tier accessor returning an
     /// `Arc<dyn FederationDirectory>` over the Engine's underlying
     /// backend.

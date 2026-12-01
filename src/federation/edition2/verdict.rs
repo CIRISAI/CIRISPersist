@@ -102,66 +102,50 @@ pub async fn row_state<F>(dir: &F, row_id: &RowId) -> Result<RowState, Error>
 where
     F: FederationDirectory + ?Sized,
 {
-    use ciris_verify_core::namespace_match::family_id;
+    // v62.0.0: the kernel decides. Nothing derived is stored at admission, so
+    // the state is read from the held rows: a key record or revocation the
+    // door kept is in force on the key plane; any other row is the seat
+    // lane's conclusion (`ask::seats::row_concluded`, the crate's
+    // `concluded_id`). A row that does not conclude is held for what it
+    // lacks (`ask::admit::lacks`), named in `detail`.
     let voices = dir.edition2_voices(row_id).await?;
     let own = voices
         .iter()
         .find(|st| RowId::of_statement(st) == Some(*row_id))
         .or_else(|| voices.first());
-    let family = own
-        .and_then(|st| super::emit::family_of_statement(st.as_slice()))
-        .map(|(f, _)| f);
-    let is =
-        |f: &str| family.as_deref() == Some(f) || family.as_deref() == Some(family_id(f).as_str());
-    // 1. The re-bind plane: recomputed, never the stored state.
-    if is(super::transport_rebind::REBIND_FAMILY) {
-        if super::transport_rebind::rebind_counted(dir, row_id).await? == Some(true) {
-            return Ok(RowState::Concluded);
-        }
-        return Ok(match super::fold::why_held_listed(dir, row_id).await? {
-            Some(h) => RowState::Held(h),
-            None => RowState::KeptUnconcluded,
-        });
-    }
-    // 2. A recorded hold.
-    let state = dir.fold_state(row_id).await?;
-    if let Some(h) = state.as_ref().and_then(|s| s.held.clone()) {
-        return Ok(RowState::Held(h));
-    }
-    // 3. The attestation planes' projection.
-    if dir.get_attestation(&row_id.hex()).await?.is_some() {
-        return Ok(RowState::Concluded);
-    }
-    // 4. Nothing kept.
     let Some(own) = own else {
-        return Ok(match state {
-            Some(s) if s.plane == plane::BYTES => RowState::Concluded,
-            _ => RowState::Absent,
-        });
+        return Ok(RowState::Absent);
     };
-    // 5. By family.
+    let family = super::emit::family_of_statement(own.as_slice())
+        .map(|(f, _)| f)
+        .unwrap_or_default();
+    let is = |f: &str| {
+        family == f || family == ciris_verify_core::namespace_match::family_id(f).as_str()
+    };
     if is(ciris_verify_core::edition2::keys::KEY_RECORD_FAMILY)
         || is(super::liveness::KEY_REVOCATION_FAMILY)
     {
         return Ok(RowState::Concluded);
     }
-    // An occurrence BIND (not a retraction of this family: a proposer's
-    // `withdraws` of its open proposal lands as its own row, recorded by the
-    // door, and states no occurrence).
-    let composer = super::emit::family_of_statement(own.as_slice())
-        .is_some_and(|(_, row_type)| super::emit::carries_no_dimension(&row_type));
-    if is(super::occurrence::OCCURRENCE_FAMILY) && !composer {
-        return Ok(if occurrence_bind_held(dir, own).await? {
-            RowState::Concluded
-        } else {
-            RowState::KeptUnconcluded
-        });
+    match crate::ask::seats::row_concluded(dir, row_id).await {
+        Ok(true) => return Ok(RowState::Concluded),
+        Ok(false) | Err(crate::ask::seats::AskError::Waiting { .. }) => {}
+        Err(_) => return Ok(RowState::KeptUnconcluded),
     }
-    Ok(if state.is_some() {
-        RowState::Concluded
-    } else {
-        RowState::KeptUnconcluded
-    })
+    let lacks = crate::ask::admit::lacks(dir, row_id).await?;
+    if lacks.is_empty() {
+        return Ok(RowState::KeptUnconcluded);
+    }
+    Ok(RowState::Held(super::fold::HeldReason {
+        row_id: *row_id,
+        family,
+        tier: String::new(),
+        replicated: false,
+        plane: String::new(),
+        reason: "waits_on_rows".to_owned(),
+        detail: lacks.iter().map(RowId::hex).collect::<Vec<_>>().join(","),
+        since_us: 0,
+    }))
 }
 
 /// v62.0.0 (RL-fix23, moved here by VD-step1) — **is the occurrence this

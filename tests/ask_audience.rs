@@ -6,6 +6,7 @@
 //! row is the REAL one, in the genesis the engine imports at open. The
 //! ORACLE replays the crate's own `audience.json` through
 //! `present::audience` and `audience::place`.
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
 
 use ciris_persist::ask::audience::{
     may_receive, placement_of, placement_of_resolving, AudienceError, MayReceive, ONLY_COMMONS,
@@ -211,10 +212,10 @@ async fn a_federation_scope_route_and_key_record_are_commons() {
     }
 }
 
-/// The same route row at scope `self`: the crate does not place it at
-/// commons, so this read does not answer.
+/// The same route row at scope `self`: the crate places it for its signer's
+/// self, which a stranger peer is not: `No`.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_same_route_at_self_is_undecided() {
+async fn the_same_route_at_self_is_not_for_a_stranger() {
     let e = engine().await;
     let d = e.federation_directory();
     let route = route_row(d.as_ref(), "self").await;
@@ -224,7 +225,7 @@ async fn the_same_route_at_self_is_undecided() {
     ));
     assert_eq!(
         may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
-        MayReceive::Undecided { why: ONLY_COMMONS }
+        MayReceive::No
     );
 }
 

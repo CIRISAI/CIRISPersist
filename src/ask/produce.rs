@@ -451,6 +451,103 @@ pub fn accept_invitation(
     )
 }
 
+/// What a membership proposal names (the input of [`propose_member`]).
+#[derive(Clone, Copy, Debug)]
+pub struct Proposal<'a> {
+    /// The room's kind.
+    pub kind: GroupKind,
+    /// The room: its founding row's group id.
+    pub group: &'a str,
+    /// The roster version the proposal is made over (`refs.head`).
+    pub head: &'a Digest32,
+    /// The role offered, if any (absent when none: never an explicit null).
+    pub role: Option<&'a str>,
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+    /// `expires_at`, POSIX ms.
+    pub expires_at_ms: u64,
+    /// The room's privacy and, in a private room, its voice head.
+    pub voice: RoomVoice<'a>,
+}
+
+fn proposal_members(pen: &Pen, p: &Proposal<'_>, invitees: &[&str]) -> Vec<(Value, Value)> {
+    const DIM: &str = "membership:proposal:v1";
+    let mut m = stage_members(p.kind, p.group, DIM, p.asserted_at_ms);
+    m.push((t("author"), t(&pen.iss)));
+    m.push((t("expires_at"), Value::Uint(p.expires_at_ms)));
+    let mut subs: Vec<Value> = invitees.iter().map(|k| t(k)).collect();
+    subs.sort_by_key(cde::encode);
+    subs.dedup();
+    m.push((t("subject_key_ids"), Value::Array(subs)));
+    if let Some(r) = p.role {
+        m.push((t("role"), t(r)));
+    }
+    m.push((
+        t("refs"),
+        Refs {
+            head: Some(p.head),
+            voice: p.voice.value(),
+            ..Refs::default()
+        }
+        .value(),
+    ));
+    m
+}
+
+/// **PROPOSE A MEMBER**: `membership:proposal:v1` (row type `scores`, family
+/// `membership:.stage`), the invitation the invitee answers with
+/// [`accept_invitation`] or [`decline_invitation`].
+///
+/// WHO SIGNS. A roster member, authored (`author` = `pen.iss`); `sub` is the
+/// invitee. SHAPE ORACLE: `prop.md` of the seat cases.
+///
+/// # Errors
+/// `edition2_payload_invalid` when the row fails persist's own payload check.
+pub fn propose_member(pen: &Pen, invitee: &str, p: &Proposal<'_>) -> Result<Draft, Error> {
+    finish(
+        pen,
+        invitee,
+        attestation_type::SCORES,
+        &stage_family("membership:proposal:v1")?,
+        proposal_members(pen, p, &[invitee]),
+    )
+}
+
+/// **DECLINE AN INVITATION**: `membership:decline:v1` (row type `scores`,
+/// family `membership:.stage`) answering a proposal (`refs.answers`), signed
+/// by the invitee, authored. The shape of [`accept_invitation`].
+///
+/// # Errors
+/// `edition2_payload_invalid` when the row fails persist's own payload check.
+pub fn decline_invitation(
+    pen: &Pen,
+    kind: GroupKind,
+    group: &str,
+    proposal: &Digest32,
+    voice: &RoomVoice<'_>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    const DIM: &str = "membership:decline:v1";
+    let mut m = stage_members(kind, group, DIM, asserted_at_ms);
+    m.push((t("author"), t(&pen.iss)));
+    m.push((
+        t("refs"),
+        Refs {
+            answers: Some(proposal),
+            voice: voice.value(),
+            ..Refs::default()
+        }
+        .value(),
+    ));
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(DIM)?,
+        m,
+    )
+}
+
 /// **A COUNTED REMOVAL**: `membership:removal:v1` (row type `scores`,
 /// family `membership:.stage`).
 ///
@@ -722,6 +819,111 @@ fn content_members(
             .value(),
         ),
     ]
+}
+
+/// Where a file's bytes are addressed (CC 3.3.13, 5.3.3.8): exactly one.
+#[derive(Clone, Copy, Debug)]
+pub enum FileAddress<'a> {
+    /// An inline file: one blob, `sha256:<hex>` over the bytes as stored and
+    /// forwarded (ciphertext in a private room).
+    Digest(&'a str),
+    /// A chunked file: its stream id, `file-` and 64 hex.
+    Stream(&'a str),
+}
+
+/// A file row's clear members (CC 3.3.13, 5.3.3.8). No bytes member: the
+/// bytes live on the blob plane at the address.
+#[derive(Clone, Copy, Debug)]
+pub enum FileBody<'a> {
+    /// A private room's file: the name, format and codec are inside
+    /// `sealed`.
+    Private {
+        /// The key epoch the file is sealed under.
+        epoch: u64,
+        /// The epoch's minter (identity-ref).
+        minter: &'a str,
+        /// The sealed metadata.
+        sealed: &'a [u8],
+    },
+    /// A public room's file: its metadata in clear.
+    Public {
+        /// The media type.
+        format: &'a str,
+        /// The file name.
+        name: &'a str,
+        /// The codec, where the format needs one.
+        codec: Option<&'a str>,
+    },
+}
+
+/// **A FILE ROW**: `file:v1`, a [`content_row`] whose body is the file's
+/// clear members: `digest` or `stream_id` (exactly one), `size` (the whole
+/// file's), and the private or public members of [`FileBody`].
+///
+/// # Errors
+/// `InvalidArgument` for a digest not of the form `sha256:` and 64 lowercase
+/// hex, a stream id not `file-` and 64 hex, a public body on a private room
+/// or the reverse; then as [`content_row`].
+pub fn file_row(
+    pen: &Pen,
+    address: FileAddress<'_>,
+    size: u64,
+    body: &FileBody<'_>,
+    facts: &ContentFacts<'_>,
+) -> Result<Draft, Error> {
+    let bad = |m: &str| Error::InvalidArgument(format!("file:v1: {m}"));
+    let hex64 = |h: &str| {
+        h.len() == 64
+            && h.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    let mut m: Vec<(Value, Value)> = vec![(t("size"), Value::Uint(size))];
+    match address {
+        FileAddress::Digest(d) => {
+            if !d.strip_prefix("sha256:").is_some_and(hex64) {
+                return Err(bad("`digest` is `sha256:` and 64 lowercase hex"));
+            }
+            m.push((t("digest"), t(d)));
+        }
+        FileAddress::Stream(sid) => {
+            if !sid.strip_prefix("file-").is_some_and(hex64) {
+                return Err(bad("`stream_id` is `file-` and 64 lowercase hex"));
+            }
+            m.push((t("stream_id"), t(sid)));
+        }
+    }
+    let private = facts.voice.value().is_some();
+    match body {
+        FileBody::Private {
+            epoch,
+            minter,
+            sealed,
+        } => {
+            if !private {
+                return Err(bad("a sealed file body belongs to a private room"));
+            }
+            m.push((t("epoch"), Value::Uint(*epoch)));
+            m.push((t("minter"), t(minter)));
+            m.push((t("sealed"), Value::Bytes(sealed.to_vec())));
+        }
+        FileBody::Public {
+            format,
+            name,
+            codec,
+        } => {
+            if private {
+                return Err(bad(
+                    "a private room's file keeps its name, format and codec sealed",
+                ));
+            }
+            m.push((t("format"), t(format)));
+            m.push((t("name"), t(name)));
+            if let Some(c) = codec {
+                m.push((t("codec"), t(c)));
+            }
+        }
+    }
+    content_row(pen, "file:v1", &sorted_map(m), facts)
 }
 
 /// **A CONTENT ROW**: a message, reaction, call or file row in a room
@@ -1681,6 +1883,10 @@ pub struct Occurrence<'a> {
     pub further_heads: &'a [Digest32],
     /// `refs.also.cites`: for a device add, the device's key record, when given.
     pub cites: &'a [Digest32],
+    /// `room_binding_xwing_pubkey` (1216 bytes: ML-KEM-768 then X25519), the
+    /// device's key an invitation into a private room is sealed to (CC
+    /// 3.3.6.1). Neither half may be another KEM half on the row.
+    pub room_binding_xwing_pubkey: Option<&'a [u8]>,
 }
 
 /// **AN OCCURRENCE ROW**: `identity:occurrence` (row type `scores`), `sub` the
@@ -1794,6 +2000,45 @@ pub fn occurrence(pen: &Pen, o: &Occurrence<'_>) -> Result<Draft, Error> {
                 m.push((t(name), Value::Bytes(k.to_vec())));
             }
         }
+    }
+    if let Some(k) = o.room_binding_xwing_pubkey {
+        use crate::federation::self_at_login::{
+            check_xwing_halves, XWingKeyRole, XWingPublicKey, ROOM_BINDING_XWING_PUBKEY_MEMBER,
+        };
+        let key = XWingPublicKey::from_bytes(k).ok_or_else(|| {
+            invalid(format!(
+                "`{ROOM_BINDING_XWING_PUBKEY_MEMBER}` is {} bytes, not 1216",
+                k.len()
+            ))
+        })?;
+        let mut others: Vec<&[u8]> = Vec::new();
+        if let Some((x, kem)) = o.encryption_pubkeys {
+            others.push(x);
+            others.push(kem);
+        }
+        if let Some(tr) = &o.transport {
+            others.push(tr.reticulum_x25519_pubkey);
+            others.push(tr.reticulum_ed25519_pubkey);
+            for xw in [tr.transit_xwing_pubkey, tr.onion_hop_xwing_pubkey]
+                .into_iter()
+                .flatten()
+            {
+                if xw.len() == 1216 {
+                    others.push(&xw[..1184]);
+                    others.push(&xw[1184..]);
+                }
+            }
+        }
+        check_xwing_halves(XWingKeyRole::RoomBinding, &key, others).map_err(|r| {
+            Error::InvalidArgument(format!(
+                "{}: a half of `{ROOM_BINDING_XWING_PUBKEY_MEMBER}` is another KEM key on the row",
+                r.as_str()
+            ))
+        })?;
+        m.push((
+            t(ROOM_BINDING_XWING_PUBKEY_MEMBER),
+            Value::Bytes(k.to_vec()),
+        ));
     }
     if !o.dial_hints.is_empty() {
         m.push((

@@ -4,7 +4,7 @@
 `ciris-kernel` every question over more than one row. The earlier model's
 code is deleted. A v62 mesh is a fresh mesh; no v61 data is migrated.
 
-Pins: CIRISVerify `v23.8.2`, `ciris-kernel` `kernel-v0.5.5`.
+Pins: CIRISVerify `v23.8.2`, `ciris-kernel` `kernel-v0.5.6`.
 
 ## What a host calls now
 
@@ -20,9 +20,21 @@ Pins: CIRISVerify `v23.8.2`, `ciris-kernel` `kernel-v0.5.5`.
 | Routes and key state | `ask::route_read::*`, `ask::reads::*` |
 | May a peer receive a row | `ask::audience::may_receive`, `may_receive_many`, `AudienceContext` |
 | What a stranger needs first | `ask::hello::route_admission_set`, `ask::accord::accord_set` |
+| A feed item and its class | `ask::reads::feed_item` (Identity, Accord, Membership, Chat, Rest, File) |
+| A file's bytes | `Engine::put_file_bytes`, `ask::blobs::{may_serve, get, has, cut_if_withdrawn, file_row_of}` |
+| Invite, accept, decline | `ask::produce::{propose_member, accept_invitation, decline_invitation}` |
+| A file row | `ask::produce::file_row` |
 
 `Pending` from a put means the statement is kept and waits on something not
 yet held. It reads kept when that arrives. Do not re-offer it.
+
+`may_receive` answers `Yes`, `No`, `Waiting` or `Undecided`. A peer node
+receives a row placed for a set of keys when the node key is in the set, or
+its one live owner is, or one of that owner's live keys is. A room's rows
+are placed over the room's concluded wrap set.
+
+A public room admits by invitation (CC 3.1.3.2, 3.2): there is no open
+door and no standing proposal.
 
 ## Retired: these return `Unsupported`
 
@@ -68,24 +80,25 @@ yet held. It reads kept when that arrives. Do not re-offer it.
 - `ask::audience::may_receive` loads its context on each call. For a batch
   use `may_receive_many`, or load one `AudienceContext` and call
   `may_receive_in`. A context is valid until the next statement is stored.
-- `ask::audience::may_receive` answers `Undecided` for a room's rows: room
-  rows are not placed from the room's roster yet, so they do not replicate
-  to members' nodes. First item of 62.1.
-- No blob plane: the blob write doors, holder listing and the at-rest
-  cascade return `Unsupported`. A file row's address member is `digest`
-  (or `stream_id`), per CC; the blob verbs come in 62.1.
-- No standing read for who may be shown a node's address, and no class on a
-  feed item.
+- Chunked files (`stream_id`) are named but not served: the blob plane keeps
+  and serves inline files (`digest`) only. No holder listing, no owed list,
+  no delivery receipts.
+- No standing read for who may be shown a node's address.
 - The secrets server refuses every capability request
   (`conferrer_unresolved`): the owner's conferral is not read in 62.0.
 - `Engine::seal_trace_as` (the `scrub` feature) refuses with
   `trace_sealing_unsupported`.
-- Producers missing: `found_room` cannot declare open admission; there is no
-  standing-proposal, membership-proposal or decline draft; occurrence
-  producers take no `room_binding_xwing_pubkey`.
-- One seat answer is known to differ from Kernel's expected answer:
+- `publish_bind` takes no `room_binding_xwing_pubkey`; a device add made
+  with `ask::produce::occurrence` does.
+- One seat answer is known to differ from Kernel's expected answer (Kernel: persist does not count p1b's statement on a1c):
   `ask::seats::person_keys` after a device's revocation can omit a later
   device's key (`persons.keys_device_revoked`). It omits; it never adds.
+- A file's bytes are cut only by a withdraw or recant signed by the key
+  that signed the file row; the author under another key, a named party and
+  a moderator's removal (the crate's `content::answers_named`) come later.
+- A room row's audience at its head reads the room's current wrap set, not
+  `seat::members_at` at the row's head: a row naming a since-removed member
+  is refused, never widened.
 - In-library tests that named deleted code were removed with it. Some of
   those modules also held witnesses of surviving code; they are rebuilt in
   62.1.

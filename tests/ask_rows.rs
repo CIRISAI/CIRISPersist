@@ -7,6 +7,7 @@
 //! written with `FederationDirectory::put_edition2_statement`, the store-level
 //! write the door itself ends in. Signed objects (genesis bundles) are not
 //! stored; the rows that name them are expected to LACK them.
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
 
 use ciris_persist::ask::rows::{
     decode_statement, first_held_known, key_lane_of, load_row, load_rows, over_object, past_of,

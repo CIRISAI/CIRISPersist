@@ -27,6 +27,7 @@
 //! the oracle, and a question the crate's file DOES hold must agree with it.
 //!
 //! These tests compile and lint clean and have NOT been run by their author.
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
 
 use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::ask::seats::{

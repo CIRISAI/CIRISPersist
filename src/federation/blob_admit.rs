@@ -854,6 +854,48 @@ pub(crate) async fn seal_stream_planned<D: BlobWriteStore>(
 /// attempt (no held chunk store; no blocker clears); the tombstone answer
 /// keeps its `blob_purged` mark; the epoch CAP (a resource limit) marks
 /// nothing; outside an attempt every one is the refusal it was.
+/// The door: every backend's `store_blob_local`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn store_blob_local_planned<D: BlobWriteStore>(
+    dir: &D,
+    sha256: &[u8; 32],
+    body: super::BlobBody,
+    media_type: Option<&str>,
+    cohort_scope: &str,
+    floor: StorageFloor,
+    author_key_id: Option<&str>,
+    group_key_id: Option<&str>,
+) -> Result<(), BlobError> {
+    floor.check_scope(cohort_scope)?;
+    // v62.0.0: no purge plane in this release; the floor carries the plane flag.
+    let tombstones = super::steward_purge::TombstoneFloor::new(
+        dir.tombstone_plane_present(),
+        super::steward_purge::ReversedTakedowns::default(),
+    );
+    let (storage_kind, bytes_inline, external_ref, size_bytes) =
+        plan_blob_body("store_blob_local", sha256, &body, dir.inline_bytes_cap())?;
+    let tier = floor.tier();
+    dir.store_planned_blob(PlannedBlob {
+        row: PlannedBlobRow {
+            sha256: *sha256,
+            storage_kind,
+            bytes_inline,
+            external_ref,
+            size_bytes,
+            media_type: media_type.map(str::to_owned),
+            cohort_scope: cohort_scope.to_owned(),
+            tier: tier.as_str().to_owned(),
+            author_key_id: author_key_id.map(str::to_owned),
+            group_key_id: group_key_id.map(str::to_owned),
+        },
+        associate: tier == super::types::cohort_scope::CryptoTier::Plaintext,
+        binding: None,
+        tombstones,
+        door: "store_blob_local",
+    })
+    .await
+}
+
 #[cfg(test)]
 mod gc7_fold_marks {
     use super::*;

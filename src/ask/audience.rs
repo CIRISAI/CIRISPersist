@@ -1,12 +1,12 @@
-//! May a peer be served a row? The NARROW first read.
+//! May a peer be served a row?
 //!
 //! The transport must not send a row to a peer unless the rule crate says
-//! the peer may be served it. This read answers YES only where the crate
-//! places the row at COMMONS (`audience::Placement::Commons`, audience
-//! `Everyone`); every other answer of the crate is `Undecided` here. It never
-//! answers yes by a rule of persist's, and there is deliberately NO `No`
-//! variant: a "no" for a room row needs the room's roster, which this read
-//! does not take.
+//! the peer may be served it. This read answers YES where the crate places
+//! the row for `Everyone`, or for an audience the peer node is in: the node
+//! key itself, or its one live owner and that owner's live keys. A row that
+//! names a room is placed over the room's concluded wrap set (the seat
+//! lane's `concluded_room`). It never answers yes by a rule of persist's:
+//! the placement and the audience are the crate's.
 //!
 //! The row is presented through [`crate::present::audience`] and placed by
 //! `audience::place` over the crate's own `FAMILIES` table, and the crate's
@@ -50,7 +50,7 @@ use crate::present::k5::audience::{
 use crate::present::route::PRoute;
 use crate::present::{Id, Key};
 use ciris_verify_core::namespace_match::family_id;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Why a placement could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -216,6 +216,28 @@ pub async fn placement_of_resolving_in<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    let no_roster = |_: &Id| -> BTreeSet<Key> { BTreeSet::new() };
+    placement_with_roster_in(dir, ctx, row, room_of_group, &no_roster).await
+}
+
+/// [`placement_of_resolving_in`] with the caller's room rosters: `roster` is
+/// the member keys of a room by its founding row (the seat lane's wrap set,
+/// [`crate::ask::seats::concluded_room`]). It also answers the members at a
+/// row's head with the current roster: a row naming a key removed since is
+/// refused (`named_outside_audience`), never widened.
+///
+/// # Errors
+/// As [`placement_of`].
+pub async fn placement_with_roster_in<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    row: &RowId,
+    room_of_group: &(dyn Fn(&str) -> Option<Id> + Sync),
+    roster_of: &(dyn Fn(&Id) -> BTreeSet<Key> + Sync),
+) -> Result<Placed<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let mut p = match rows::load_row(dir, row).await? {
         Loaded::Row(p) => *p,
         Loaded::Absent | Loaded::NotPresentable { .. } => {
@@ -275,7 +297,7 @@ where
         },
     )
     .map_err(unresolved)?;
-    let roster = |_: &Id| -> BTreeSet<Key> { BTreeSet::new() };
+    let roster = |r: &Id| -> BTreeSet<Key> { roster_of(r) };
     let voice = |_: &Key| -> Option<Key> { None };
     let keys = |_: &Key| -> BTreeSet<Key> { BTreeSet::new() };
     let person = PersonsOf {
@@ -283,7 +305,7 @@ where
         keys: &keys,
     };
     let history = |_: &Id| None;
-    let at_head = |_: &Id, _: &Id| -> BTreeSet<Key> { BTreeSet::new() };
+    let at_head = |r: &Id, _: &Id| -> BTreeSet<Key> { roster_of(r) };
     let joins = Joins {
         history: &history,
         at_head: &at_head,
@@ -409,9 +431,11 @@ where
 pub enum MayReceive {
     /// The crate places the row at commons, for everyone.
     Yes,
-    /// This read does not answer: the crate placed the row elsewhere,
-    /// refused or left it undecided, or the row cannot be read here. There is
-    /// no `No` in this version.
+    /// The crate places the row for an audience the peer node is not in:
+    /// neither the node key nor its one live owner's keys.
+    No,
+    /// This read does not answer: the crate refused the row or left it
+    /// undecided, or the row cannot be read here.
     Undecided {
         /// Why.
         why: &'static str,
@@ -507,8 +531,58 @@ where
         }
         Err(e) => return Err(e),
     }
-    Ok(match placement_of_in(dir, ctx, row).await {
-        Ok(Placed::Placed(Placement::Commons, Audience::Everyone)) => MayReceive::Yes,
+    // A row that names a room: resolve each room it names through the seat
+    // lane (its founding row and its concluded wrap set), then place it.
+    let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
+    let placed = loop {
+        let attempt = {
+            let rog = |g: &str| -> Option<Id> { rooms.get(g).map(|(f, _)| *f) };
+            let roster = |f: &Id| -> BTreeSet<Key> {
+                rooms
+                    .values()
+                    .find(|(x, _)| x == f)
+                    .map(|(_, k)| k.clone())
+                    .unwrap_or_default()
+            };
+            placement_with_roster_in(dir, ctx, row, &rog, &roster).await
+        };
+        match attempt {
+            Err(AudienceError::RoomUnresolved { room, .. })
+                if !rooms.contains_key(&room) && rooms.len() < MAX_ROOMS_PER_ROW =>
+            {
+                let Some(gid) = crate::ask::seats::group_id32(&room) else {
+                    return Ok(MayReceive::Undecided {
+                        why: ROOM_NOT_RESOLVED,
+                    });
+                };
+                match crate::ask::seats::concluded_room(dir, &gid).await {
+                    Ok(cr) => {
+                        rooms.insert(room, (cr.room(), cr.wrap_keys()));
+                    }
+                    Err(crate::ask::seats::AskError::Waiting { lacks, .. })
+                        if !lacks.is_empty() =>
+                    {
+                        return Ok(MayReceive::Waiting { lacks })
+                    }
+                    Err(_) => {
+                        return Ok(MayReceive::Undecided {
+                            why: ROOM_NOT_RESOLVED,
+                        })
+                    }
+                }
+            }
+            other => break other,
+        }
+    };
+    Ok(match placed {
+        Ok(Placed::Placed(_, Audience::Everyone)) => MayReceive::Yes,
+        Ok(Placed::Placed(_, Audience::Keys(ks))) => {
+            if peer_holds_one_of(dir, peer, &ks).await? {
+                MayReceive::Yes
+            } else {
+                MayReceive::No
+            }
+        }
         Ok(_) => MayReceive::Undecided { why: ONLY_COMMONS },
         Err(AudienceError::Waiting { lacks }) => MayReceive::Waiting { lacks },
         Err(AudienceError::SignedObject(_)) => MayReceive::Undecided {
@@ -519,4 +593,51 @@ where
         },
         Err(e) => return Err(e),
     })
+}
+
+/// A row names at most this many rooms before the read stops resolving.
+const MAX_ROOMS_PER_ROW: usize = 4;
+
+/// Whether the peer node receives for one of `audience`: the node key itself,
+/// or its one live owner and that owner's live keys (the seat lane's owner
+/// reading and person keys). A node with no owner, or two, receives only as
+/// itself.
+async fn peer_holds_one_of<D>(
+    dir: &D,
+    peer: &Key,
+    audience: &BTreeSet<Key>,
+) -> Result<bool, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if audience.contains(peer) {
+        return Ok(true);
+    }
+    let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), peer).await?;
+    let reading = crate::ask::seats::owner_reading(dir, peer, &ids).await?;
+    let Some(owner) = reading.owner else {
+        return Ok(false);
+    };
+    // The crate's `nodes_of` drops a node whose key or owner revoked itself;
+    // `Seats::owner` does not: the node receives for its owner only when the
+    // owner's nodes still include it (Kernel, 2026-11-30).
+    if !reading
+        .nodes_of
+        .get(&owner)
+        .is_some_and(|ns| ns.contains(peer))
+    {
+        return Ok(false);
+    }
+    if audience.contains(&owner) {
+        return Ok(true);
+    }
+    // `person_keys` takes the person (its voice), not a device key.
+    let person = crate::ask::seats::person_of_key(dir, &owner)
+        .await?
+        .unwrap_or_else(|| owner.clone());
+    if audience.contains(&person) {
+        return Ok(true);
+    }
+    let keys = crate::ask::seats::person_keys(dir, &person).await?;
+    Ok(keys.iter().any(|k| audience.contains(k)))
 }

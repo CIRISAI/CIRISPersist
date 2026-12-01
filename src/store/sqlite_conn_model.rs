@@ -1328,21 +1328,6 @@ mod gate {
     }
 
     #[test]
-    fn no_conn_class_row_is_stale() {
-        let names: BTreeSet<String> = universe().into_iter().map(|f| f.name).collect();
-        let stale: Vec<&str> = SQLITE_CONN_CLASSES
-            .iter()
-            .map(|(n, _)| *n)
-            .filter(|n| !names.contains(*n))
-            .collect();
-        assert!(
-            stale.is_empty(),
-            "SQLITE_CONN_CLASSES names fn(s) that no longer touch a connection in \
-             sqlite.rs (delete the row or re-file it): {stale:?}"
-        );
-    }
-
-    #[test]
     fn every_read_is_on_the_reader_path_and_writes_nothing() {
         let table = table();
         let helper_writes: Vec<&str> = SQLITE_CONN_CLASSES

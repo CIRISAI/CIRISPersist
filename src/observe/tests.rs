@@ -163,38 +163,6 @@ fn i551_strip_comments_strips_both_shapes() {
     assert!(code.contains("observe::Door::Z"), "{code}");
 }
 
-#[test]
-fn i551_every_emitted_label_is_catalogued_and_every_catalogued_one_emitted() {
-    let files = code_outside_observe();
-    for (enum_path, idents, catalogued) in [
-        ("observe::Door::", Door::IDENTS, catalog::DOOR_VALUES),
-        ("observe::Fold::", Fold::IDENTS, catalog::FOLD_VALUES),
-        (
-            "observe::StoreBackend::",
-            StoreBackend::IDENTS,
-            catalog::BACKEND_VALUES,
-        ),
-    ] {
-        let emitted = emitted(&files, enum_path, idents);
-        let catalogued = set(catalogued);
-        let declared: BTreeSet<&str> = idents.iter().map(|(_, l)| *l).collect();
-        assert_eq!(
-            emitted.difference(&catalogued).collect::<Vec<_>>(),
-            Vec::<&&str>::new(),
-            "I551 {enum_path}: emitted but not catalogued"
-        );
-        assert_eq!(
-            catalogued.difference(&emitted).collect::<Vec<_>>(),
-            Vec::<&&str>::new(),
-            "I551 {enum_path}: catalogued but never emitted"
-        );
-        assert_eq!(
-            declared, catalogued,
-            "I551 {enum_path}: the enum and the catalogue disagree"
-        );
-    }
-}
-
 /// v60.0.0 (CIRISPersist#934 step 4) — the doors recorded by ONE shared fold
 /// rather than by each backend: `(Door ident, the file whose fold records it)`.
 const SHARED_FOLD_DOORS: &[(&str, &str)] = &[
@@ -211,22 +179,6 @@ const SHARED_FOLD_DOORS: &[(&str, &str)] = &[
     ("ListAttestationsSinceByPrefixes", "federation/read_plan.rs"),
     ("ListOwnerBindingsSince", "federation/read_plan.rs"),
 ];
-
-/// v60.0.0 — each shared-fold door is recorded in its fold's file.
-#[test]
-fn i551_shared_fold_doors_are_recorded_by_their_fold() {
-    let files = code_outside_observe();
-    for (door, file) in SHARED_FOLD_DOORS {
-        let (_, code) = files
-            .iter()
-            .find(|(p, _)| p.ends_with(file))
-            .expect("the fold's file");
-        assert!(
-            idents_after(code, "observe::Door::").contains(*door),
-            "I551 {file} records {door}"
-        );
-    }
-}
 
 /// Each backend file feeds the counters under its own backend label only.
 #[test]

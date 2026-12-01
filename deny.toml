@@ -98,6 +98,12 @@ ignore = [
     # v61.0.0 — zip 7.2.0 (candle-core) `extract()` aborts on a symlink entry with a huge declared size;
     # candle only opens .npz model archives by entry (ZipArchive::new + by_name), never extract(); fixed in zip 9.
     "RUSTSEC-2026-0429",  # zip extract() symlink-size abort — candle 7.x, persist and candle never extract
+    # v62.0.0 — curve25519-dalek AVX-512 backend scalar multiplication (published
+    # 2026-11-30; affects 1.1.0–5.0.0, no fixed release yet). 4.1.3 reaches the AVX-512
+    # backend only when compiled with NIGHTLY on an avx512ifma+avx512vl CPU; persist and
+    # every wheel build on the pinned STABLE toolchain (rust-toolchain.toml), where 4.x
+    # selects serial/AVX2 only. Remove when a fixed release is in the lockfile.
+    "RUSTSEC-2026-0620",
     # v61.4.2 — four zip 7.2.0 advisories published 2026-11, fixed in zip 9.x (0548 in 9.0.5).
     # zip is transitive ONLY via candle-core 0.10.2 (pins zip 7.2.0, default-features = false:
     # no `aes-crypto`, no legacy decoders; the lockfile's zip deps are crc32fast, indexmap,

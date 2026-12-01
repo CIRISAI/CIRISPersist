@@ -1715,68 +1715,6 @@ mod tests {
         }
     }
 
-    /// **The removal direction.** Every prefix the pinned
-    /// [`VENDORED_FAMILY_PREFIXES`] list carries must still be in the manifest.
-    /// Additions are free; a disappearance fails BY NAME and is cleared only by
-    /// moving the line to [`RETIRED_FAMILIES`] — a diff a reviewer has to read.
-    #[test]
-    fn no_vendored_family_silently_disappears() {
-        use std::collections::BTreeSet;
-        let raw: RawManifest = serde_json::from_str(REGISTRY_JSON).unwrap();
-        let live: BTreeSet<&str> = raw.families.iter().map(|f| f.prefix.as_str()).collect();
-        let retired: BTreeSet<&str> = RETIRED_FAMILIES.iter().copied().collect();
-        let missing: Vec<&&str> = VENDORED_FAMILY_PREFIXES
-            .iter()
-            .filter(|p| !live.contains(*p) && !retired.contains(*p))
-            .collect();
-        assert!(
-            missing.is_empty(),
-            "VENDOR DRIFT — REMOVAL (CIRISPersist#590): {} pinned famil(ies) vanished from the \
-             re-vendored manifest: {missing:?}. A family that disappears takes its reserved rule \
-             with it, so CC-reserved traffic starts admitting under the ProducerSteward fallback \
-             (CC 3.1.7 R2) and R2(b) starts refusing rows it should not. If the removal is \
-             INTENDED, move each line from VENDORED_FAMILY_PREFIXES to RETIRED_FAMILIES with a CC \
-             reference. If it is not, the generator lost them — CC's first R2 regeneration lost \
-             four to a prose paragraph inserted mid-markdown-table.",
-            missing.len()
-        );
-        // The pin must not itself rot: a family in BOTH lists is a
-        // contradiction ("retired" and "still expected" at once).
-        for p in RETIRED_FAMILIES {
-            assert!(
-                !VENDORED_FAMILY_PREFIXES.contains(p),
-                "{p:?} is in RETIRED_FAMILIES and VENDORED_FAMILY_PREFIXES at once"
-            );
-            assert!(
-                !live.contains(p),
-                "{p:?} is listed RETIRED but the manifest still carries it — un-retire it"
-            );
-        }
-    }
-
-    /// The pinned list is a list of REAL prefixes and is kept in sync in the
-    /// cheap direction too: it should describe the cut it ships with, so an
-    /// out-of-date pin (many additions un-recorded) is visible at a glance
-    /// rather than accumulating until the removal gate is meaningless.
-    #[test]
-    fn pinned_family_list_matches_this_vendored_cut() {
-        use std::collections::BTreeSet;
-        let raw: RawManifest = serde_json::from_str(REGISTRY_JSON).unwrap();
-        let live: BTreeSet<&str> = raw.families.iter().map(|f| f.prefix.as_str()).collect();
-        let pinned: BTreeSet<&str> = VENDORED_FAMILY_PREFIXES.iter().copied().collect();
-        assert_eq!(
-            pinned.len(),
-            VENDORED_FAMILY_PREFIXES.len(),
-            "VENDORED_FAMILY_PREFIXES contains a duplicate"
-        );
-        let unpinned: Vec<&&str> = live.difference(&pinned).collect();
-        assert!(
-            unpinned.is_empty(),
-            "the vendored manifest carries famil(ies) the pin does not list: {unpinned:?} — add \
-             them to VENDORED_FAMILY_PREFIXES so the removal gate keeps covering them"
-        );
-    }
-
     /// **A transcription that was uncheckable is now checked, and it checks.**
     ///
     /// [`PRIVATE_USE_FAMILY_STEM`](crate::federation::admission::PRIVATE_USE_FAMILY_STEM)

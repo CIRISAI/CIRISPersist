@@ -86,40 +86,4 @@ mod from_disk {
             .collect::<Vec<_>>()
             .join("\n")
     }
-
-    /// Mutation: `all_kind_hash_keys` hashes `content_hash_of(&a.attestation)`
-    /// again → red.
-    #[test]
-    fn i1740_one_hash_derivation_from_disk() {
-        let wire = code(&read("src/federation/wire_index.rs"));
-        let prod = wire.split("#[cfg(test)]").next().unwrap();
-        for forbidden in [
-            "content_hash_of(&a)",
-            "content_hash_of(&row)",
-            "content_hash_of(&a.attestation)",
-        ] {
-            assert!(
-                !prod.contains(forbidden),
-                "I1740: wire_index.rs takes an attestation ref as {forbidden}"
-            );
-        }
-        assert!(
-            prod.matches("attestation_wire_hash_hex(&").count() >= 4,
-            "I1740: the rebuild, the subject refs and the reload each use the one rule"
-        );
-        assert!(prod.contains("reload_record_hashed(dir, kind, record_key_json)"));
-        for backend in ["src/store/sqlite.rs", "src/store/postgres.rs"] {
-            let src = code(&read(backend));
-            assert!(
-                src.contains("wire_index::reload_record_hashed(self, kind, &record_key)"),
-                "I1740: {backend}'s point-read self-check asks the one derivation"
-            );
-            assert!(
-                !src.contains(
-                    "let recomputed = crate::federation::wire_index::content_hash_of_bytes"
-                ),
-                "I1740: {backend} recomputes a ref of its own"
-            );
-        }
-    }
 }

@@ -15,6 +15,7 @@
 //! (an identity key record, the node's key record, a route row with both
 //! voices) WITHOUT the self-roster rows between them, which the test signer
 //! cannot make real.
+#![cfg(any(feature = "sqlite", feature = "postgres"))]
 
 use ciris_keyring::{MlDsa65SoftwareSigner, PqcSigner};
 use ciris_persist::ask::accord::accord_set;

@@ -702,14 +702,14 @@ ciris-host-abi    = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v23
 # (CC 2.7). `src/kernel/` is the adapter (persist's verified rows as the
 # kernel's `Row` / `SeatRow` views).
 # v62.0.0 (the kernel swap) — `ciris-kernel` 0.5.0 beside 0.2.2 until the
-# doors ask it and `src/kernel/` goes. Pinned to the tag `kernel-v0.5.5` (commit
-# 93c6a810): 0.5.2's named-party retraction, route in force, kind of a concluded
+# doors ask it and `src/kernel/` goes. Pinned to the tag `kernel-v0.5.6` (commit
+# 0ca74ab0; 0.5.6: an eviction ends a route, `route::Kind::Evicts`): 0.5.2's named-party retraction, route in force, kind of a concluded
 # roster change and epoch answers; 0.5.3's placement of a key record and of a
 # bundle's cited rows; 0.5.4's placement of an identity occurrence by its owner
 # bindings and the strict two-thirds count; 0.5.5: an agent's voice is out of
 # every count in a private room. `src/present/` and `src/ask/` are
 # its only consumers.
-ciris-kernel5 = { package = "ciris-kernel", git = "https://github.com/CIRISAI/CIRISKernel", tag = "kernel-v0.5.5", version = "0.5" }
+ciris-kernel5 = { package = "ciris-kernel", git = "https://github.com/CIRISAI/CIRISKernel", tag = "kernel-v0.5.6", version = "0.5" }
 # v0.3.6 (CIRISPersist#14) — direct ciris-crypto dep for HybridVerifier
 # in `Engine.verify_hybrid`. Same git source / tag as ciris-keyring +
 # ciris-verify-core so versions are workspace-coherent. Features
@@ -1105,10 +1105,6 @@ crate-type = ["cdylib", "rlib"]
 # criterion's. SECURITY_AUDIT_v0.1.4.md §5 cited "p99 ingest latency"
 # as a v0.2.x track item; these benches are the regression baseline
 # for that work.
-[[bench]]
-name = "ingest_pipeline"
-harness = false
-required-features = ["sqlite"]
 
 # v2.12.0 (CIRISPersist#116) — calibration anchor for runner-noise
 # normalization. Pure-compute, no deps beyond criterion. The bench
@@ -1162,15 +1158,6 @@ required-features = ["sqlite"]
 # ReadEngine analytical-query scaling over a seeded trace corpus.
 [[bench]]
 name = "read_engine_analytics"
-harness = false
-required-features = ["sqlite"]
-
-# v17.4.0/v17.5.0 scores read surface (list_scores / resolve_scores /
-# list_attestation_log) — corpus sweep for the V106 ordered seek plus the
-# RESOLVE_CANDIDATE_CAP plateau. The hard shape invariants are GATED in
-# tests/scores_shape_witness.rs; this bench charts the magnitudes.
-[[bench]]
-name = "scores_read"
 harness = false
 required-features = ["sqlite"]
 

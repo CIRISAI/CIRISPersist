@@ -31,7 +31,6 @@
 // memory backend that used to call them in every build is retired. Dead code
 // there is the shape of the build, not a defect; every build WITH a backend
 // still denies it.
-#![cfg_attr(not(any(feature = "postgres", feature = "sqlite")), allow(dead_code))]
 // v62.0.0: the old model's deletion left helpers nothing reaches. They are
 // removed in v62.1; an automated removal deleted live code and was rolled back.
 // This allows dead code and unused imports only (an import is used under one

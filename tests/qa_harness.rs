@@ -34,9 +34,9 @@
 //!   count the stored rows instead ([`events`]).
 
 #![cfg(any(feature = "sqlite", feature = "postgres"))]
-// v62 delete lane (TEMPORARY): tests of deleted code were removed; helpers they used remain.
 
 use std::sync::Arc;
+#[cfg(feature = "postgres")]
 use std::time::Instant;
 
 use ciris_keyring::{Ed25519SoftwareSigner, HardwareSigner};

@@ -10440,6 +10440,13 @@ pub mod malformed_row {
     /// equal another key on the same row: "`onion_hop_x25519_reuse` for the
     /// second".
     pub const ONION_HOP_X25519_REUSE: &str = "onion_hop_x25519_reuse";
+    /// v62.0.0 (CC 3.3.6.1, ruled 2026-11-30) — the ML-KEM-768 half of an
+    /// occurrence's `room_binding_xwing_pubkey` equals another KEM half on
+    /// the same row.
+    pub const ROOM_BINDING_ML_KEM_768_REUSE: &str = "room_binding_ml_kem_768_reuse";
+    /// v62.0.0 (CC 3.3.6.1) — the X25519 half of `room_binding_xwing_pubkey`
+    /// equals another KEM half on the same row.
+    pub const ROOM_BINDING_X25519_REUSE: &str = "room_binding_x25519_reuse";
     /// v62.0.0 (slice E2a; CC 2.6.1.12, rc20 `0c9e17c`) — an object of the
     /// earlier form (CC 8.11: a JSON object signed over its JCS image), or bytes
     /// in no form, offered at an edition-2 door. "A node of this form reads and
@@ -10829,6 +10836,8 @@ pub mod malformed_row {
         GROUP_ID_NOT_OF_FOUNDING,
         // v62.0.0 (CONTENT-A2) — appended.
         KEEPS_CITES_NO_END,
+        ROOM_BINDING_ML_KEM_768_REUSE,
+        ROOM_BINDING_X25519_REUSE,
     ];
 }
 
