@@ -1314,6 +1314,22 @@ impl Presented {
         self.over
     }
 
+    /// v62.0.3 (lane moderation) — the same set with `f` applied to each
+    /// row's presented facts (the window lane's facts, a ballot's words read
+    /// the other way round): a PRESENTATION, never a verdict.
+    #[must_use]
+    pub fn mapped(&self, f: impl Fn(&mut PRow)) -> Presented {
+        let mut rows = self.rows.clone();
+        rows.iter_mut().for_each(f);
+        Presented {
+            rows,
+            over: self.over,
+            law: self.law,
+            stalled: self.stalled.clone(),
+            geographic_held: self.geographic_held.clone(),
+        }
+    }
+
     /// The crate's conclusion of the set and the cut it was read under.
     pub fn read<T>(&self, f: impl FnOnce(&Concluded<'_, PRow>, &PersistCut<'_>) -> T) -> T {
         with_concluded(&self.rows, self.law, f)

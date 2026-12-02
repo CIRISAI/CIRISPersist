@@ -40,7 +40,7 @@
 //! the slot rule (`claims::live_config`): never a `revocation:*` row.
 //! A carried members' vote (CC 4.5.13) is a CC 2.3 bytes-plane tombstone
 //! naming the proposal ([`members_action_tombstone`]); its count is the
-//! Kernel's ([`members_action_carried`], Waiting until Kernel 0.6.11).
+//! Kernel's ([`members_vote`], [`report_state`]: Kernel 0.6.11's window lane).
 //!
 //! WHAT DOES NOT COME ACROSS (CC ruling on the 0.5 rows): THROTTLE has no
 //! family and no producer here; DESCEND has no family and no
@@ -56,7 +56,7 @@ use ciris_verify_core::edition2::{row_ref, Digest32};
 use std::collections::BTreeSet;
 
 use super::produce::{config_set, ClaimScope, ConfigSet, GroupKind, Pen, RoomVoice};
-use super::rows::Scan;
+use super::rows::{self, Scan};
 use super::seats::{self, AskError, GroupId32};
 use crate::federation::edition2::emit::{
     draft_row, family_of_dimension, produce_error, sorted_map, Draft,
@@ -65,7 +65,13 @@ use crate::federation::edition2::names::RowId;
 use crate::federation::types::attestation_type;
 use crate::federation::{Error, FederationDirectory};
 use crate::present::k5::layers::Past;
-use crate::present::k5::seat::{self as kseat, Obj};
+use crate::present::k5::moderation::{
+    held_for, lift_standing, objections_missing, report_state as kreport_state, LiftStanding,
+    Missing, Objection, Readings, ReportState, Viewer, Vote,
+};
+use crate::present::k5::seat::{self as kseat, Obj, SeatKind};
+use crate::present::k5::window::{self as kwindow, Active, Outcome as KOutcome, WindowSpec};
+use crate::present::window::WinCtx;
 use crate::present::{Key, PRow};
 use ciris_verify_core::namespace_match::family_id;
 
@@ -370,6 +376,90 @@ pub fn moderation_ballot(
     )
 }
 
+/// **A MEMBER'S OBJECTION TO A DUTY HOLDER'S ACT** (CC 4.5.13, "the members'
+/// check"): an `objection:raised:v1` row (`scores`) authored by the member,
+/// naming the act it objects to in `refs.answers` (exactly one row), carrying
+/// the standing set it is cast in (`cohort` the room's scope word,
+/// `cohort_key_id` its group id) and, where the member states them, its
+/// `grounds`. It is placed in the room (`cohort_scope` and the room's id), as
+/// the ballot is. It carries no head and no count: whether it is a voice is
+/// the Kernel's reading of the members seated at the ACT's head
+/// ([`act_standing`]), which needs, beside the row, the instant THIS node
+/// first held it (the store keeps it per statement; nothing here writes it).
+///
+/// # Errors
+/// `InvalidArgument` for empty grounds; `edition2_payload_invalid` for a row
+/// persist's own payload check refuses.
+pub fn objection_raised(
+    pen: &Pen,
+    act: &RoomAct<'_>,
+    objects_to: &Digest32,
+    grounds: Option<&str>,
+) -> Result<Draft, Error> {
+    let dimension = "objection:raised:v1";
+    let (scope, _) = room_parts(act.kind);
+    let mut m = act.members(pen, dimension);
+    m.push((t("cohort"), t(scope)));
+    m.push((t("cohort_key_id"), t(act.group)));
+    if let Some(g) = grounds {
+        if g.is_empty() {
+            return Err(bad("objection_raised: grounds, where given, are not empty"));
+        }
+        m.push((t("grounds"), t(g)));
+    }
+    let mut refs: Vec<(Value, Value)> = vec![(t("answers"), row_ref(objects_to))];
+    if let RoomVoice::Private(h) = act.voice {
+        refs.push((t("also"), sorted_map(vec![(t("voice"), set_of(&[*h]))])));
+    }
+    m.push((t("refs"), sorted_map(refs)));
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &family_of(dimension)?,
+        m,
+        "objection_raised",
+    )
+}
+
+/// **A VIEWER'S CONSENT TO VIEW AN ITEM BEHIND THE INTERSTITIAL** (CC 4.5.13,
+/// "Infohazard consent gate"; Kernel 0.6.11 `moderation::consented`): a
+/// `view_consent:{class}:v1` row (`scores`), the viewer's own (author, `iss`
+/// and `sub` are the viewer: nobody signs one for another), `{class}` the flag
+/// it answers (`reported`, `infohazard`), placed where the item is placed
+/// (`act` names the room), the item under `refs.also.cites` and no other row.
+/// It binds nobody but the viewer and enters no count; the viewer takes it
+/// back by a `withdraws` of its own (`content_withdraw`).
+///
+/// # Errors
+/// `InvalidArgument` for a class that is empty or holds a `:`;
+/// `edition2_payload_invalid` for a row persist's own payload check refuses.
+pub fn view_consent(
+    pen: &Pen,
+    act: &RoomAct<'_>,
+    class: &str,
+    item: &Digest32,
+) -> Result<Draft, Error> {
+    word(class, "view_consent: class")?;
+    let dimension = format!("view_consent:{class}:v1");
+    let mut m = act.members(pen, &dimension);
+    m.push((
+        t("refs"),
+        sorted_map(vec![(
+            t("also"),
+            sorted_map(vec![(t("cites"), set_of(&[*item]))]),
+        )]),
+    ));
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &family_of(&dimension)?,
+        m,
+        "view_consent",
+    )
+}
+
 /// **A VIEWER'S CHOICE TO SEE A FLAGGED ITEM** (Kernel K27, CC C32): a
 /// `consent:state:granted:v1` row (`scores`, CDDL `consent-leaf`) authored by
 /// the viewer about itself (`sub`, the subject of the stance), `scope`
@@ -558,29 +648,168 @@ where
 /// (a 30-day counter-notice window, `COUNTER_NOTICE_BASES`).
 pub const MEMBERS_ACTION_BASIS: &str = "community_standards";
 
-/// **DID THE MEMBERS' VOTE CARRY** on a `content_class:reported` proposal in
-/// `room`? The count is Kernel 0.6.11's window reading (K26: the window, the
-/// ballots naming the proposal in `refs.answers`, the moderator's signature
-/// inside it, its signer's withdrawal). Until the pin reaches 0.6.11 this
-/// answers [`AskError::Waiting`]: persist does not count.
+/// The members' count on a `content_class:reported` proposal in `room`, read
+/// as Kernel 0.6.11's window lane reads it (K26): the proposal presented as
+/// the window's opener (`moderation_action`, the policy row), each
+/// `ballot:moderation_action` naming it in `refs.answers` presented as an
+/// answer with its `choice` as the word it says, a ballot withdrawn by its own
+/// signer dropped, a holder of `moderate` resolving the window by its own
+/// ballot and two holders that disagree resolving nothing. Persist counts
+/// nothing: the `keep` reading is `window::outcome` over the table as written
+/// (`for` carries), the `against` reading the same ballots with the two words
+/// swapped (`moderation::Vote::read`).
+///
+/// WHAT THIS READS TODAY: a holder of `moderate` resolves the window at once
+/// by its own ballot (`for` / `against`), and two holders that disagree
+/// resolve nothing. The members' fallback (a strict majority of those who
+/// voted, floor two voices) is the table's `at_close` clause: the Kernel
+/// reads it only at the window's close, through the concluder's landing
+/// (`window:held` receipt and `window:landed`), a lane persist does not present
+/// yet (a held `window:{state}` row is [`AskError::UndecidedAt`] in a room
+/// read). Until it does, members' ballots short of a holder's act read as
+/// [`Vote::None`] (the window open), never as carried.
 ///
 /// # Errors
-/// [`AskError::Waiting`] (no reading yet; `lacks` is empty: nothing a peer
-/// could send would answer it).
-pub async fn members_action_carried<D>(
-    dir: &D,
-    room: &GroupId32,
-    proposal: &RowId,
-) -> Result<bool, AskError>
+/// [`AskError::Waiting`] naming the proposal when it is not held;
+/// [`AskError::Undecided`] when the row is not a `content_class` proposal of
+/// this room; otherwise as [`seats::concluded_room_with`].
+pub async fn members_vote<D>(dir: &D, room: &GroupId32, proposal: &RowId) -> Result<Vote, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
-    // NEEDS FROM KERNEL 0.6.11: the window reading. Swap this body for it.
-    let _ = (dir, room, proposal);
-    Err(AskError::Waiting {
-        lacks: Vec::new(),
-        not_presentable: Vec::new(),
+    Ok(vote_of(dir, room, proposal).await?.vote)
+}
+
+/// What the window lane gives about one proposal.
+struct VoteReading {
+    vote: Vote,
+    /// The instant this node first held the proposal (the window opens
+    /// there), ms.
+    opened: Option<i64>,
+    /// The proposal's signer: the reporter.
+    reporter: Key,
+    /// How many ballots name the proposal (held, withdrawn or not).
+    ballots: usize,
+}
+
+async fn vote_of<D>(dir: &D, room: &GroupId32, proposal: &RowId) -> Result<VoteReading, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let scan = Scan::of(dir).await?;
+    let fam_ballot = family_id("ballot:moderation_action");
+    let mut seed = vec![*proposal];
+    let ballots: Vec<RowId> = scan
+        .naming(proposal)
+        .into_iter()
+        .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_ballot))
+        .collect();
+    for b in &ballots {
+        // a ballot's withdrawal names it
+        seed.extend(scan.naming(b));
+    }
+    seed.extend(ballots.iter().copied());
+    let cr = seats::concluded_room_with(dir, room, seed).await?;
+    let held = |i: &RowId| cr.presented().rows().iter().find(|r| r.id == *i);
+    let Some(flag) = held(proposal) else {
+        return Err(AskError::Waiting {
+            lacks: vec![*proposal],
+            not_presentable: Vec::new(),
+        });
+    };
+    if !flag.family.eq(&family_id(P_CONTENT_CLASS)) || flag.seat.obj != Some(Obj::Row(cr.room())) {
+        return Err(AskError::Undecided {
+            what: "the row asked about is not a content_class proposal raised in this room",
+        });
+    }
+    let opened = match rows::load_row(dir, proposal).await? {
+        rows::Loaded::Row(p) => first_held_ms_of(&p),
+        _ => None,
+    };
+    let spec = policy_window(FAMILY_ACTION)?;
+    let windowed = |swap: bool| {
+        let spec = spec.clone();
+        let pres = cr.presented().mapped(move |r| {
+            let ctx = WinCtx {
+                window: (r.family == family_id(P_CONTENT_CLASS)
+                    && dimension_leaf(r, 1).as_deref() == Some("reported"))
+                .then(|| FAMILY_ACTION.to_owned()),
+            };
+            crate::present::window::derive(r, &ctx);
+            if swap {
+                r.win.says = r.win.says.take().map(|w| match w.as_str() {
+                    "for" => "against".to_owned(),
+                    "against" => "for".to_owned(),
+                    _ => w,
+                });
+            }
+        });
+        let law = pres.law();
+        let pid = proposal;
+        pres.read(|c, cut| {
+            let Some(i) = c.g.idx(pid) else {
+                return KOutcome::None;
+            };
+            let spec = spec.clone();
+            let tables = move |w: &String| (w == FAMILY_ACTION).then(|| spec.clone());
+            kwindow::outcome(c, i, &tables, law, cut, &|_| true)
+        })
+    };
+    let keep = windowed(false);
+    let against = windowed(true);
+    Ok(VoteReading {
+        vote: Vote::read(&keep, &against),
+        opened,
+        reporter: flag.signer.clone(),
+        ballots: ballots.len(),
     })
+}
+
+/// **WHAT A REPORT RAISED IN THE ROOM IS** at `now_ms` (CC 4.5.13, the
+/// protective default): the Kernel's `moderation::report_state` over the
+/// readings the crate's lanes give it: the window opened at the instant this
+/// node first held the proposal; the members' count ([`members_vote`]); and
+/// the members' lift of `lifted_act` (a duty holder's lone act on the item,
+/// [`act_standing`]) when the caller names one. Removed means the window
+/// closed with no keep-decision and no vote carried: no notice is signed, and
+/// [`members_action_tombstone`] writes the bytes plane's mark.
+///
+/// NOT READ (no persisted row presents them yet; passed as absent): a
+/// moderator's separate approve-to-keep row (a holder's own `for` ballot
+/// resolves the window and is counted), a moderator's content withhold
+/// (`seat::act_in_force` over it) and a takedown notice's standing
+/// (`withdraws::taken_down`).
+///
+/// # Errors
+/// As [`members_vote`] and [`act_standing`].
+pub async fn report_state<D>(
+    dir: &D,
+    room: &GroupId32,
+    proposal: &RowId,
+    lifted_act: Option<&RowId>,
+    now_ms: i64,
+) -> Result<ReportState, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let VoteReading { vote, opened, .. } = vote_of(dir, room, proposal).await?;
+    let lifted = match lifted_act {
+        Some(a) => act_standing(dir, room, a, now_ms).await?.standing == Standing::Lifted,
+        None => false,
+    };
+    let spec = policy_window(FAMILY_ACTION)?;
+    Ok(kreport_state(
+        &spec,
+        &Readings {
+            opened,
+            keep: false,
+            withhold: false,
+            lifted,
+            taken_down: false,
+            vote,
+        },
+        now_ms,
+    ))
 }
 
 /// What [`members_action_tombstone`] wrote.
@@ -596,15 +825,16 @@ pub struct MembersTombstone {
     pub settles_at: chrono::DateTime<chrono::Utc>,
 }
 
-/// **TOMBSTONE A CARRIED MEMBERS' VOTE** (CC 4.5.13; CC's ruling): when the
-/// vote on `proposal` carried ([`members_action_carried`]), the CC 2.3
+/// **TOMBSTONE AN UNDEFENDED REPORT** (CC 4.5.13, "report undefended"): when the
+/// report on `proposal` is removed ([`report_state`]: the window closed with
+/// no keep-decision and no vote carried), the CC 2.3
 /// tombstone on the bytes plane for `content_sha256` (the flagged item's
 /// bytes), naming the proposal's row id where a notice id stands, basis
 /// [`MEMBERS_ACTION_BASIS`] (withheld at once, settling after 30 days). Every
 /// node computing the count writes the same tombstone (the header is keyed
 /// by the proposal id, so a re-run writes nothing). No claimant and no
-/// notice JCS: the vote is counted, not authored. A vote not (yet) counted
-/// writes nothing.
+/// notice JCS: the removal is read from the closed window, not authored; the
+/// claimant column holds the reporter (the proposal's signer).
 ///
 /// # Errors
 /// [`AskError::Waiting`] while the count has no reading;
@@ -632,9 +862,20 @@ where
     {
         return Err(bad("members_action_tombstone: the digest is 64 lowercase hex").into());
     }
-    if !members_action_carried(dir, room, proposal).await? {
+    let reading = vote_of(dir, room, proposal).await?;
+    let state = report_state(dir, room, proposal, None, now.timestamp_millis()).await?;
+    if state != ReportState::Removed {
         return Err(AskError::Undecided {
-            what: "members' action: the vote did not carry",
+            what: "members' action: the report is not removed (a keep-decision or a vote carried, or its window is open)",
+        });
+    }
+    if reading.ballots > 0 {
+        // The members' count at the close is read through the concluder's
+        // landing (`window:landed`), which persist does not present yet: with
+        // ballots held, "no vote carried" is not known, and a removal is not
+        // written on it.
+        return Err(AskError::Undecided {
+            what: "members' action: ballots are held and the members' count at the close is read through a landing, which is not presented yet",
         });
     }
     let days = crate::federation::takedown_tombstone::COUNTER_NOTICE_BASES
@@ -648,7 +889,7 @@ where
             &PurgeExecution {
                 notice_id: notice_id.clone(),
                 selection_digest: selection_digest(&[record_id.as_str()]),
-                claimant_key_id: String::new(),
+                claimant_key_id: reading.reporter.clone(),
                 legal_basis: MEMBERS_ACTION_BASIS.to_owned(),
                 record_count: 1,
                 notice_jcs: String::new(),
@@ -866,4 +1107,353 @@ where
         .copied()
         .collect();
     Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// The members' lift of a duty holder's act (CC 4.5.13, the policy row
+// `moderation_overturn`; Kernel 0.6.11 `moderation`)
+// ---------------------------------------------------------------------------
+
+const P_OBJECTION: &str = "objection:{state}";
+const FAMILY_OVERTURN: &str = "moderation_overturn";
+const FAMILY_ACTION: &str = "moderation_action";
+const POLICY_JSON: &str = include_str!("../federation/namespace/governance_policy.json");
+
+/// W, the freshness window of CC 2.6.7, in the milliseconds persist's instants
+/// are in: an objection counts only where this node first held it within W of
+/// its signed instant. The one reading of W (`self_roster::PAST_FRESHNESS_W_SECS`).
+pub const FRESHNESS_W_MS: i64 = crate::federation::self_roster::PAST_FRESHNESS_W_SECS * 1000;
+
+/// Where the members' lift of an act stands at the caller's instant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// Not lifted, and the window is still open: objections can still arrive.
+    Stands,
+    /// Lifted: a strict majority of the members seated at the act's head, its
+    /// author apart, objected in time (never fewer than two voices).
+    Lifted,
+    /// Not lifted and the window closed: the act stands for good.
+    WindowClosed,
+}
+
+/// One `objection:raised` row naming an act, as this node holds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ObjectionReading {
+    /// The objection row.
+    pub row: RowId,
+    /// The key that signed it.
+    pub signer: Key,
+    /// The seated member it speaks for (the signer's seat, or the signer).
+    pub member: Key,
+    /// Its signed instant (`asserted_at`), ms.
+    pub signed_ms: i64,
+    /// The instant THIS node first held it, ms (`None`: not known; such an
+    /// objection is not handed to the Kernel, which would count it).
+    pub first_held_ms: Option<i64>,
+}
+
+/// The crate's answers about one duty holder's lone act and the members' lift
+/// of it. Every count is the Kernel's (`moderation::lift_standing`,
+/// `moderation::objections_missing`, `seat::act_in_force`); nothing is
+/// counted here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ActStanding {
+    /// The act.
+    pub act: RowId,
+    /// The act's author.
+    pub author: Key,
+    /// The seat lane's answer: concluded, its signer's standing live, not
+    /// released or reversed. NOT the members' lift (that is [`Self::standing`]).
+    pub in_force: bool,
+    /// The members' lift.
+    pub standing: Standing,
+    /// The voices the lift still needs, and the members not yet heard.
+    pub missing: Missing<Key>,
+    /// Every held objection naming the act (counted or not).
+    pub objections: Vec<ObjectionReading>,
+    /// The instant this node first held the act, ms: the window opens there.
+    pub act_held_ms: i64,
+    /// The window's length, ms (the policy row's, `moderation_overturn`).
+    pub window_ms: i64,
+    /// The members seated at the act's head.
+    pub members: BTreeSet<Key>,
+}
+
+fn first_held_ms_of(r: &PRow) -> Option<i64> {
+    r.voices
+        .iter()
+        .filter_map(|v| v.first_held_us)
+        .min()
+        .map(|us| us.div_euclid(1000))
+}
+
+/// A window's table from the vendored policy row `family`: the crate's
+/// `window::spec_from_policy` through `tables::window_spec`, its refusals
+/// returned unchanged. `active` is the base of an `active` row with no stated
+/// census, as Kernel's own readers pass it.
+fn policy_window(family: &str) -> Result<WindowSpec<i64>, AskError> {
+    use crate::present::tables::{policy_rows, policy_table, window_spec};
+    let bad_table = AskError::Law;
+    let rows = policy_rows(POLICY_JSON).map_err(|e| bad_table(format!("{e:?}")))?;
+    let table = policy_table(POLICY_JSON).map_err(|e| bad_table(format!("{e:?}")))?;
+    let row = rows
+        .iter()
+        .find(|r| r.family == family)
+        .ok_or_else(|| bad_table(format!("no policy row {family}")))?;
+    let active = (row.base == "active" && row.stated_census.is_none()).then_some(Active::WithinK);
+    window_spec(row, &table, active, None).map_err(|e| bad_table(format!("{e:?}")))
+}
+
+/// **WHERE THE MEMBERS' LIFT OF A DUTY HOLDER'S ACT STANDS** at `now_ms`
+/// (CC 4.5.13): the act's standing (stands / lifted / window closed) and the
+/// objections still missing (the count, and the seated voices not heard).
+///
+/// The act (a quarantine marker, a slashing verdict or a takedown notice of
+/// `room`) is presented by kind with its room and head; the members are the
+/// persons seated at the head it names (`seat::members_at`); every held
+/// `objection:raised` row naming it is handed to the Kernel with the instant
+/// THIS node first held it (the store's per-statement `first_held_us`) beside
+/// its signed instant; the window is the policy table's `moderation_overturn`
+/// row (`window::spec_from_policy`), opened at the instant this node first
+/// held the act; W is [`FRESHNESS_W_MS`]. The count is
+/// `moderation::lift_standing` / `moderation::objections_missing` (the seat
+/// lane's `Policy::Lift` count). Persist counts nothing: not the author's own
+/// objection (no voice), not an objection first held outside W of its signed
+/// instant, not one held after the window closed, not one by a non-member.
+///
+/// A lone removal of an agent's key is the seat lane's own re-seating row and
+/// is not read here.
+///
+/// # Errors
+/// [`AskError::Waiting`] naming the act when it is not held (or its past is
+/// not all held); [`AskError::Undecided`] when the row is not a lone act of a
+/// duty holder, names no head, or its first-held instant is not known;
+/// otherwise as [`seats::concluded_room_with`].
+#[allow(clippy::too_many_lines)]
+pub async fn act_standing<D>(
+    dir: &D,
+    room: &GroupId32,
+    act: &RowId,
+    now_ms: i64,
+) -> Result<ActStanding, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let scan = Scan::of(dir).await?;
+    let fam_obj = family_id(P_OBJECTION);
+    let objection_ids: Vec<RowId> = scan
+        .naming(act)
+        .into_iter()
+        .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_obj))
+        .collect();
+    let mut seed = vec![*act];
+    seed.extend(objection_ids.iter().copied());
+    let cr = seats::concluded_room_with(dir, room, seed).await?;
+    let rows = cr.presented().rows();
+    let Some(a) = rows.iter().find(|r| r.id == *act) else {
+        return Err(AskError::Waiting {
+            lacks: vec![*act],
+            not_presentable: Vec::new(),
+        });
+    };
+    if !matches!(
+        a.seat.kind,
+        SeatKind::Quarantine | SeatKind::Slashing | SeatKind::TakedownNotice
+    ) {
+        return Err(AskError::Undecided {
+            what: "the row asked about is not a duty holder's lone act (quarantine, slashing, takedown)",
+        });
+    }
+    let heads = a.seat.head.clone();
+    if heads.is_empty() {
+        return Err(AskError::Undecided {
+            what: "the act names no head: the members seated at it are not read",
+        });
+    }
+    let author = a.signer.clone();
+    let room_obj: Obj<RowId, Key> = Obj::Row(cr.room());
+    let (members, in_force) = cr.ask(|c, spec, law| {
+        let Some(x) = c.g.idx(act) else {
+            return (BTreeSet::new(), false);
+        };
+        let anc: Vec<usize> = c
+            .cs()
+            .iter()
+            .copied()
+            .filter(|&q| c.g.in_past(q, x))
+            .collect();
+        let p = Past::new(&c.g, x, &anc);
+        (
+            kseat::members_at(&p, law, spec, &room_obj, &heads, "member"),
+            kseat::act_in_force(c, law, spec, act, None),
+        )
+    });
+
+    // The first-held instants: the store's, per statement.
+    let act_held_ms = match rows::load_row(dir, act).await? {
+        rows::Loaded::Row(p) => first_held_ms_of(&p),
+        _ => None,
+    }
+    .ok_or(AskError::Undecided {
+        what: "the instant this node first held the act is not known",
+    })?;
+    let seat_of = |signer: &Key| -> Key {
+        cr.keys_of()
+            .iter()
+            .find(|(_, ks)| ks.contains(signer))
+            .map_or_else(|| signer.clone(), |(m, _)| m.clone())
+    };
+    let mut readings: Vec<ObjectionReading> = Vec::new();
+    for id in &objection_ids {
+        let Some(r) = rows.iter().find(|r| r.id == *id) else {
+            continue;
+        };
+        let raised = dimension_leaf(r, 1).as_deref() == Some("raised");
+        let answers_act = r.refs.iter().any(|n| n.role == "answers" && n.row == *act);
+        if !raised || !answers_act {
+            continue;
+        }
+        let held = match rows::load_row(dir, id).await? {
+            rows::Loaded::Row(p) => first_held_ms_of(&p),
+            _ => None,
+        };
+        readings.push(ObjectionReading {
+            row: r.id,
+            signer: r.signer.clone(),
+            member: seat_of(&r.signer),
+            signed_ms: r.asserted_at_ms,
+            first_held_ms: held,
+        });
+    }
+    // An objection whose first-held instant is unknown is not handed over:
+    // the Kernel would read it as held in time.
+    let objections: Vec<Objection<Key, i64>> = readings
+        .iter()
+        .filter_map(|o| {
+            Some(Objection {
+                by: o.member.clone(),
+                signed: o.signed_ms,
+                first_held: o.first_held_ms?,
+            })
+        })
+        .collect();
+    let window = policy_window(FAMILY_OVERTURN)?;
+    let lift = lift_standing(
+        &members,
+        &author,
+        &objections,
+        act_held_ms,
+        &window,
+        FRESHNESS_W_MS,
+        now_ms,
+    );
+    let missing = objections_missing(
+        &members,
+        &author,
+        &objections,
+        act_held_ms,
+        &window,
+        FRESHNESS_W_MS,
+        now_ms,
+    );
+    Ok(ActStanding {
+        act: *act,
+        author,
+        in_force,
+        standing: match lift {
+            LiftStanding::Lifted => Standing::Lifted,
+            LiftStanding::Stands { open: true } => Standing::Stands,
+            LiftStanding::Stands { open: false } => Standing::WindowClosed,
+        },
+        missing,
+        objections: readings,
+        act_held_ms,
+        window_ms: window.secs,
+        members,
+    })
+}
+
+fn placement_of(r: &PRow) -> Option<(String, String)> {
+    let p = r.payload.as_ref()?;
+    let scope = p.get_text("cohort_scope")?.as_text()?.to_owned();
+    let room = p
+        .get_text("community_id")
+        .or_else(|| p.get_text("family_id"))?
+        .as_text()?
+        .to_owned();
+    Some((scope, room))
+}
+
+/// **WHAT A VIEWER IS SHOWN OF AN ITEM UNDER A LIFTED ACT** (CC 4.5.13: "An
+/// item restored by a lift returns consent-gated, behind the interstitial, and
+/// is never restored to plain view"). `None` when the members have not lifted
+/// `act` ([`act_standing`]): the act's own effect governs and this answers
+/// nothing. When they have, the item's report state is the Kernel's `Gated`
+/// (`moderation::report_state` with the lift read), and what the viewer is
+/// shown is `moderation::held_for`: [`Viewer::Held`] behind the interstitial,
+/// or [`Viewer::ShownByChoice`] where the viewer's OWN live `view_consent` row
+/// of `class` naming the item, placed where the item is placed and not
+/// withdrawn by its signer, is held. Another person's consent never counts;
+/// plain view is never returned.
+///
+/// # Errors
+/// As [`act_standing`]; [`AskError::Waiting`] naming `item` when it is not
+/// held in the room.
+#[allow(clippy::too_many_arguments)]
+pub async fn lifted_item_view<D>(
+    dir: &D,
+    room: &GroupId32,
+    act: &RowId,
+    item: &RowId,
+    viewer: &Key,
+    class: &str,
+    now_ms: i64,
+) -> Result<Option<Viewer>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if act_standing(dir, room, act, now_ms).await?.standing != Standing::Lifted {
+        return Ok(None);
+    }
+    let scan = Scan::of(dir).await?;
+    let fam_consent = family_id(crate::present::moderation::P_VIEW_CONSENT);
+    let consents: Vec<RowId> = scan
+        .naming(item)
+        .into_iter()
+        .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam_consent))
+        .collect();
+    let mut seed = vec![*item];
+    seed.extend(consents.iter().copied());
+    for c in &consents {
+        seed.extend(scan.naming(c));
+    }
+    let cr = seats::concluded_room_with(dir, room, seed).await?;
+    let Some(item_row) = cr.presented().rows().iter().find(|r| r.id == *item) else {
+        return Err(AskError::Waiting {
+            lacks: vec![*item],
+            not_presentable: Vec::new(),
+        });
+    };
+    let at = placement_of(item_row);
+    let pres = cr.presented().mapped(|r| {
+        if r.family == fam_consent {
+            r.seat.view_placed = at.is_some() && placement_of(r) == at;
+        }
+    });
+    let spec = policy_window(FAMILY_ACTION)?;
+    let state = kreport_state(
+        &spec,
+        &Readings {
+            opened: None,
+            keep: false,
+            withhold: false,
+            lifted: true,
+            taken_down: false,
+            vote: Vote::None,
+        },
+        now_ms,
+    );
+    Ok(Some(pres.read(|c, _| {
+        held_for(c, &|a: &Key, b: &Key| a == b, state, viewer, item, class)
+    })))
 }

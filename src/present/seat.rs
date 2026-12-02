@@ -57,6 +57,9 @@ const P_QUARANTINE: &str = "quarantine:{state}";
 const P_SLASHING: &str = "slashing:{outcome}";
 const P_TAKEDOWN: &str = "takedown_notice:{basis}";
 const P_RECONSIDERATION: &str = "reconsideration:{grounds}";
+const P_CONTENT_CLASS: &str = "content_class:{class}";
+const P_MODERATION_BALLOT: &str = "ballot:moderation_action";
+const P_OBJECTION: &str = "objection:{state}";
 
 const ROLE_HEAD: &str = "head";
 const ROLE_FURTHER_HEADS: &str = "further_heads";
@@ -393,6 +396,10 @@ pub struct SeatFacts {
     pub declared_cohort: Option<Word>,
     /// `private_room`.
     pub private_room: bool,
+    /// v62.0.3 (Kernel 0.6.11 `ModerationRow::view_placed`): a
+    /// `view_consent:{class}` row is placed where the item it cites is
+    /// placed. Set by the ask layer, which holds both rows; `false` otherwise.
+    pub view_placed: bool,
     /// `rotates`.
     pub rotates: Option<(Key, Key)>,
     /// The head of a counted receipt's one act.
@@ -455,6 +462,7 @@ impl Default for SeatFacts {
             licence_classes: None,
             declared_cohort: None,
             private_room: false,
+            view_placed: false,
             rotates: None,
             ack_heads: Vec::new(),
         }
@@ -864,6 +872,17 @@ fn by_family(
         f.obj = text_of(p, "community_id")
             .or_else(|| text_of(p, "family_id"))
             .and_then(|g| group_obj(row, ctx, &g));
+    } else if is_family(row, P_CONTENT_CLASS) {
+        // v62.0.3 (CC 4.5.13, the members' action): a flag raised in a room is
+        // the window's opener; it is no seat act (`Other`), and the room is
+        // its object, as every row placed in a room.
+        f.obj = text_of(p, "community_id")
+            .or_else(|| text_of(p, "family_id"))
+            .and_then(|g| group_obj(row, ctx, &g));
+    } else if is_family(row, P_MODERATION_BALLOT) || is_family(row, P_OBJECTION) {
+        // A member's answer: it names the proposal answered, or the act
+        // objected to, under `refs.answers` (`of()`; no seat act).
+        f.of_row = one_of(&row.refs, ROLE_ANSWERS);
     } else if is_family(row, P_RECONSIDERATION) {
         f.kind = SeatKind::Reconsideration;
         param_row(row, p, f, 1);
