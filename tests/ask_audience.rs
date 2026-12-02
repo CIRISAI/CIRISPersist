@@ -950,18 +950,19 @@ async fn occurrence_audience_is_its_stated_scope_on(dsn: &str) {
     let d = e.federation_directory();
     let route = route_row(d.as_ref(), "self").await;
     assert_ne!(placement_of(d.as_ref(), &route).await.unwrap(), commons());
-    assert_ne!(
+    // A Keys audience answers No to a peer holding none of the keys (not Undecided).
+    assert_eq!(
         may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
-        MayReceive::Yes
+        MayReceive::No
     );
     // Self-stated WITH a federation binding: a binding never widens it.
     let (m, mroute) = node_route_stating(0x53, dsn, "self").await;
     let owner = world_on(0x54, dsn).await;
     own_it(&m, &owner, "federation").await;
     let md = m.eng.federation_directory();
-    assert_ne!(
+    assert_eq!(
         may_receive(md.as_ref(), &mroute, &peer()).await.unwrap(),
-        MayReceive::Yes
+        MayReceive::No
     );
     // Room-stated: placed in its room (targeted room), no binding needed.
     let e2 = engine_on(dsn).await;
