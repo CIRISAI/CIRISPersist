@@ -244,30 +244,45 @@ pub fn seat_key_record_draft(
 
 /// A key directory of keys in hand: what a fresh node's door resolves a
 /// self-signed statement's kid against.
-struct KeysInHand(BTreeMap<Digest32, CompositePublicKey>);
+struct KeysInHand {
+    keys: BTreeMap<Digest32, CompositePublicKey>,
+    /// The rows the bundle this check is for names (CC 2.1: a first bundle
+    /// places the records and seat bindings it names): only these read as
+    /// placed.
+    placed: Vec<Digest32>,
+}
 
 impl KeysInHand {
-    fn of(keys: &[&CompositePublicKey]) -> Self {
-        KeysInHand(keys.iter().map(|k| (thumbprint(k), (*k).clone())).collect())
+    /// `keys`, and the rows the check's bundle names: the statement under
+    /// check and any row it cites that the same bundle names.
+    fn of(keys: &[&CompositePublicKey], statement: &[u8], also: &[Digest32]) -> Self {
+        let mut placed: Vec<Digest32> = also.to_vec();
+        if let Some(id) = crate::federation::edition2::names::RowId::of_statement(statement) {
+            placed.push(id.0);
+        }
+        KeysInHand {
+            keys: keys.iter().map(|k| (thumbprint(k), (*k).clone())).collect(),
+            placed,
+        }
     }
 }
 
 impl KeyDirectory for KeysInHand {
     fn lookup(&self, kid: &Digest32, _asserted_at: u64) -> KeyLookup {
-        self.0
+        self.keys
             .get(kid)
             .cloned()
             .map_or(KeyLookup::NotHeld, |k| KeyLookup::Held(Box::new(k)))
     }
 
-    /// The row under check is one a bundle is about to name (CC 2.6.1.11 at
-    /// pre12: a first bundle's record or seat binding states no
-    /// `cohort_scope` and waits until a Valid bundle places it), so it is read
-    /// as placed: the ceremony asks whether the door would read it Valid once
-    /// its bundle places it. The bundle itself is judged at seating
+    /// CC 2.1 / 2.6.1.11: a first bundle's record or seat binding states no
+    /// `cohort_scope` and waits until a Valid bundle places it. The rows this
+    /// check is for are the ones that bundle names, so exactly those read as
+    /// placed (the statement under check, and the seat record a binding
+    /// cites); any other row waits. The bundle itself is judged at seating
     /// ([`check_genesis_offer`]).
-    fn placed_by_genesis(&self, _row_id: &Digest32) -> bool {
-        true
+    fn placed_by_genesis(&self, row_id: &Digest32) -> bool {
+        self.placed.contains(row_id)
     }
 }
 
@@ -306,7 +321,7 @@ pub fn check_key_record(statement: &[u8]) -> Result<KeyRecord, Error> {
         })?;
     let record = ciris_verify_core::edition2::keys::check_key_record(&payload)
         .map_err(|e| door::key_record_refusal(&identity_ref_of_payload(&payload), &payload, &e))?;
-    let a = admit(statement, &KeysInHand::of(&[&record.key]))?;
+    let a = admit(statement, &KeysInHand::of(&[&record.key], statement, &[]))?;
     if a.family != emit::KEY_RECORD_FAMILY {
         return Err(Error::malformed_row(
             PLANE,
@@ -436,7 +451,10 @@ pub fn check_seat_binding(
     seat: &CompositePublicKey,
     seat_record: &Digest32,
 ) -> Result<([u8; XWING_PUBKEY_LEN], [u8; XWING_PUBKEY_LEN]), Error> {
-    let a = admit(statement, &KeysInHand::of(&[seat]))?;
+    let a = admit(
+        statement,
+        &KeysInHand::of(&[seat], statement, &[*seat_record]),
+    )?;
     ciris_verify_core::edition2::genesis::check_seat_binding(&a.payload, seat, seat_record).map_err(
         |f: RowFault| {
             Error::malformed_row(
