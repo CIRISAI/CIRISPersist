@@ -678,7 +678,7 @@ where
 /// `erasure::may_erase` for that withdrawal at `node`'s copy (CC 2.4.1.1,
 /// CC 6.1.5; kernel 0.6.10): the family's descent, or `Keeps` for the
 /// signer's or a named party's own copy.
-async fn withdrawal_reading<D>(
+pub(crate) async fn withdrawal_reading<D>(
     dir: &D,
     row: &RowId,
     node: Option<&Key>,

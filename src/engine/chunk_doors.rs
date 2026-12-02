@@ -188,6 +188,7 @@ impl Engine {
     /// # Errors
     /// [`ChunkError`] for a read or store failure.
     pub async fn cut_withdrawn_file_chunks(&self, row: &RowId) -> Result<bool, ChunkError> {
-        on_backend!(self, b => chunks::cut_if_withdrawn(b, row).await)
+        let node = self.local_derived_key_id().await.unwrap_or_default();
+        on_backend!(self, b => chunks::cut_if_withdrawn(b, row, &node).await)
     }
 }

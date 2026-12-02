@@ -489,6 +489,31 @@ async fn run(dsn: &str, base: u64) {
     );
 
     // ── (3) a withdrawal cuts every chunk ──
+    // A second member's node holds the same file (its rows, manifest and
+    // chunks; on postgres the one store already does).
+    {
+        let eb = &b.engine;
+        for p in [&a, &b, &x] {
+            eb.put_edition2_statement(&p.record, None)
+                .await
+                .expect("record at b");
+        }
+        for st in [&fa, &fb, &fr] {
+            eb.put_edition2_statement(st, None).await.expect("row at b");
+        }
+        assert!(matches!(
+            eb.put_file_manifest(&file, &plan.manifest, &sth)
+                .await
+                .unwrap(),
+            ManifestOutcome::Stored(_) | ManifestOutcome::AlreadyHeld(_)
+        ));
+        for (i, c) in plan.chunks.iter().enumerate() {
+            assert!(matches!(
+                eb.put_file_chunk(&file, i as u64, c).await.unwrap(),
+                ChunkOutcome::Stored(_) | ChunkOutcome::AlreadyHeld(_)
+            ));
+        }
+    }
     let wd = sign(
         &a,
         &content_withdraw(
@@ -503,18 +528,20 @@ async fn run(dsn: &str, base: u64) {
         .unwrap(),
     )
     .await;
+    // CC 2.4: the signer keeps their own file bytes (kept at self, served to
+    // nobody): the signer's own node cuts nothing.
     e.put_edition2_statement(&wd, None)
         .await
         .expect("withdrawal");
     for (i, c) in plan.chunks.iter().enumerate() {
-        assert_eq!(e.file_bytes(&sha(c)).await.unwrap(), None, "chunk {i} cut");
-        assert_eq!(e.file_chunk(&file, i as u64).await.unwrap(), None);
+        assert_eq!(
+            e.file_bytes(&sha(c)).await.unwrap().as_deref(),
+            Some(&c[..]),
+            "chunk {i} kept at the signer's node"
+        );
     }
-    assert!(
-        e.file_manifest(&file).await.unwrap().is_none(),
-        "manifest cut"
-    );
-    assert!(!e.file_holdings(&file).await.unwrap().unwrap().whole());
+    assert!(e.file_manifest(&file).await.unwrap().is_some());
+    assert!(!e.cut_withdrawn_file_chunks(&file).await.unwrap());
     assert_eq!(
         e.put_file_chunk(&file, 0, &plan.chunks[0]).await.unwrap(),
         ChunkOutcome::Withdrawn
@@ -525,10 +552,25 @@ async fn run(dsn: &str, base: u64) {
             .unwrap(),
         ManifestOutcome::Withdrawn
     );
-    assert!(
-        !e.cut_withdrawn_file_chunks(&file).await.unwrap(),
-        "nothing left"
-    );
+    // A second member's node (its own store on sqlite; the one store on
+    // postgres, where the node's door cuts on its own key) is not the
+    // signer: it cuts every chunk and the manifest.
+    {
+        let eb = &b.engine;
+        eb.put_edition2_statement(&wd, None)
+            .await
+            .expect("withdrawal at b");
+        let _ = eb.cut_withdrawn_file_chunks(&file).await.unwrap();
+        for (i, c) in plan.chunks.iter().enumerate() {
+            assert_eq!(
+                eb.file_bytes(&sha(c)).await.unwrap(),
+                None,
+                "chunk {i} cut at a non-signer node"
+            );
+        }
+        assert!(eb.file_manifest(&file).await.unwrap().is_none());
+        assert!(!eb.cut_withdrawn_file_chunks(&file).await.unwrap());
+    }
 
     // ── (4) a private room's file: sealed at rest, open to their digests ──
     let psid = stream_id(&a.pen.iss, &sha(&(base ^ 2).to_be_bytes()));

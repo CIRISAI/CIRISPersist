@@ -112,7 +112,7 @@ fn link(to: &str, whole_size: u64) -> LinkFacts<String> {
 }
 
 /// One backend: `dsn` and a base instant that is fresh per run.
-async fn run(dsn: &str, base: u64) {
+async fn run(dsn: &str, dsn_n: &str, base: u64) {
     let a = person(0x91, dsn).await;
     let b = person(0x92, dsn).await;
     let mut kd = KeyRecordDirectory::new();
@@ -382,21 +382,48 @@ async fn run(dsn: &str, base: u64) {
     e.put_edition2_statement(&wd, None)
         .await
         .expect("withdrawal kept");
+    // CC 2.4: a withdrawal does not take the signer's words from the signer.
+    // At the signer's own node the row (its bytes with it) stays, kept at
+    // self and served to nobody.
     assert!(
-        dir.edition2_voices(&srow).await.unwrap().is_empty(),
+        !dir.edition2_voices(&srow).await.unwrap().is_empty(),
+        "the signer's own small file row is kept"
+    );
+    assert!(file_row_of(dir, &srow).await.unwrap().is_some());
+    assert_eq!(
+        e.file_bytes(&small_sha).await.unwrap().as_deref(),
+        Some(&small[..]),
+        "the signer's own bytes are kept"
+    );
+    assert!(!dir.edition2_voices(&wrow).await.unwrap().is_empty());
+
+    // A node that is not the signer drops the whole row on the same
+    // withdrawal: its bytes with it, the withdrawal stays as the record.
+    let n = person(0x93, dsn_n).await;
+    let (en, dn) = (&n.engine, n.engine.federation_directory());
+    let dn = dn.as_ref();
+    for st in [&a.record, &b.record, &fa, &fb, &sr] {
+        en.put_edition2_statement(st, None).await.expect("replica");
+    }
+    assert!(file_row_of(dn, &srow).await.unwrap().is_some());
+    en.put_edition2_statement(&wd, None)
+        .await
+        .expect("withdrawal kept at the other node");
+    assert!(
+        dn.edition2_voices(&srow).await.unwrap().is_empty(),
         "the withdrawn small file's whole row is dropped, its bytes with it"
     );
-    assert!(file_row_of(dir, &srow).await.unwrap().is_none());
+    assert!(file_row_of(dn, &srow).await.unwrap().is_none());
     assert_eq!(
-        e.file_bytes(&small_sha).await.unwrap(),
+        en.file_bytes(&small_sha).await.unwrap(),
         None,
         "the bytes are gone"
     );
     assert!(
-        !dir.edition2_voices(&wrow).await.unwrap().is_empty(),
+        !dn.edition2_voices(&wrow).await.unwrap().is_empty(),
         "the withdrawal stays as the record"
     );
-    let again = e
+    let again = en
         .put_edition2_statement(&sr, None)
         .await
         .expect("an erased file row offered again is not refused");
@@ -405,7 +432,7 @@ async fn run(dsn: &str, base: u64) {
         "an erased file row offered again is not kept (CC 3.1.3.4): {:?}",
         again
     );
-    assert!(dir.edition2_voices(&srow).await.unwrap().is_empty());
+    assert!(dn.edition2_voices(&srow).await.unwrap().is_empty());
 }
 
 fn fresh_base() -> u64 {
@@ -449,7 +476,7 @@ async fn drop_pg(base: &str, name: &str) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn custody_receipts_and_small_file_erasure_sqlite() {
-    run("sqlite::memory:", fresh_base()).await;
+    run("sqlite::memory:", "sqlite::memory:", fresh_base()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -458,20 +485,21 @@ async fn custody_receipts_and_small_file_erasure_postgres() {
         eprintln!("custody_receipts_and_small_file_erasure_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
-    run(&dsn, fresh_base()).await;
+    let (dsn_n, base_n, name_n) = fresh_pg().await.expect("a second database");
+    run(&dsn, &dsn_n, fresh_base()).await;
     drop_pg(&base, &name).await;
+    drop_pg(&base_n, &name_n).await;
 }
 
 // ── C16: every admitted withdrawal erases; who may withdraw is the crate's ──
 
-/// A room of `a` and `b` (founded at `base`) held on `a`'s engine: its
+/// A room of `a` and `b` (founded at `base`) held on the node `e`: its
 /// group id and head.
-async fn room_of(a: &Person, b: &Person, base: u64) -> (String, Digest32) {
+async fn room_of(e: &Engine, a: &Person, b: &Person, base: u64) -> (String, Digest32) {
     let mut kd = KeyRecordDirectory::new();
     for p in [a, b] {
         kd.insert(p.record.clone()).expect("record filed");
-        a.engine
-            .put_edition2_statement(&p.record, None)
+        e.put_edition2_statement(&p.record, None)
             .await
             .expect("record");
     }
@@ -502,14 +530,8 @@ async fn room_of(a: &Person, b: &Person, base: u64) -> (String, Digest32) {
     let fa = sign(a, &founded.draft).await;
     let fb = sign(b, &further_voice(&fa, &b.pen).expect("voice")).await;
     let head = verdict("founding", &fa, &kd);
-    a.engine
-        .put_edition2_statement(&fa, None)
-        .await
-        .expect("fa");
-    a.engine
-        .put_edition2_statement(&fb, None)
-        .await
-        .expect("fb");
+    e.put_edition2_statement(&fa, None).await.expect("fa");
+    e.put_edition2_statement(&fb, None).await.expect("fb");
     (founded.group, head)
 }
 
@@ -578,15 +600,18 @@ fn set(m: &mut Vec<(Value, Value)>, k: &str, v: Value) {
     m.push((Value::Text(k.to_owned()), v));
 }
 
-async fn run_parties(dsn: &str, base: u64) {
+async fn run_parties(dsn: &str, dsn_n: &str, base: u64) {
     use ciris_persist::ask::produce::{occurrence, Occurrence, OccurrenceKind};
     let a = person(0xA1, dsn).await;
     let b = person(0xA2, dsn).await;
     let dev = person(0xA3, dsn).await;
-    let e = &a.engine;
+    // The node that erases is NOT the file's signer (CC 2.4: the signer's own
+    // copy is kept at self); a, b and the device only sign.
+    let n = person(0xA4, dsn_n).await;
+    let e = &n.engine;
     let dir = e.federation_directory();
     let dir = dir.as_ref();
-    let (group, head) = room_of(&a, &b, base).await;
+    let (group, head) = room_of(e, &a, &b, base).await;
     e.put_edition2_statement(&dev.record, None)
         .await
         .expect("device record");
@@ -768,7 +793,7 @@ async fn run_parties(dsn: &str, base: u64) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn withdrawal_parties_erase_sqlite() {
-    run_parties("sqlite::memory:", fresh_base()).await;
+    run_parties("sqlite::memory:", "sqlite::memory:", fresh_base()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -777,8 +802,10 @@ async fn withdrawal_parties_erase_postgres() {
         eprintln!("withdrawal_parties_erase_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
-    run_parties(&dsn, fresh_base()).await;
+    let (dsn_n, base_n, name_n) = fresh_pg().await.expect("a second database");
+    run_parties(&dsn, &dsn_n, fresh_base()).await;
     drop_pg(&base, &name).await;
+    drop_pg(&base_n, &name_n).await;
 }
 
 // ── a receipt reaches whoever its file row reaches (Kernel K16/K17) ──
@@ -789,7 +816,7 @@ async fn run_reach(dsn: &str, base: u64) {
     let b = person(0xB2, dsn).await;
     let x = person(0xB3, dsn).await;
     let e = &a.engine;
-    let (group, head) = room_of(&a, &b, base).await;
+    let (group, head) = room_of(e, &a, &b, base).await;
     e.put_edition2_statement(&x.record, None)
         .await
         .expect("x record");

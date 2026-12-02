@@ -368,6 +368,38 @@ where
     Ok(matches!(withdrawn_held(dir, &target).await?, Ok(Some(_))))
 }
 
+/// Whether the Kernel's erasure reading (`erasure::may_erase`, CC 2.4.1.1,
+/// CC 2.4: a withdrawal does not take the signer's words from the signer)
+/// lets `node` cut its copy of the withdrawn file `row`: `Erase` cuts;
+/// `Keeps` (the signer's or a named party's own copy, kept at `self` and
+/// served to nobody), a wait or a refusal cuts nothing. Persist decides
+/// nothing.
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub(crate) async fn may_cut_at<D>(dir: &D, row: &RowId, node: &str) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::ask::disclosures::DisclosureError as De;
+    let node = node.to_owned();
+    let read = crate::ask::disclosures::withdrawal_reading(dir, row, Some(&node))
+        .await
+        .map_err(|e| match e {
+            De::Rows(e) => BlobPlaneError::Rows(e),
+            De::Audience(e) => BlobPlaneError::Audience(e),
+            De::Store(e) => BlobPlaneError::Store(e),
+            De::Directory(e) => BlobPlaneError::Directory(e),
+            De::AtRest(s) => {
+                BlobPlaneError::Directory(crate::federation::Error::InvalidArgument(s))
+            }
+        })?;
+    Ok(matches!(
+        read,
+        Some((_, _, Some(crate::present::k5::erasure::Erase::Erase(_))))
+    ))
+}
+
 /// v62.0.3 (Constitution ruling: a small file is erased by dropping its whole
 /// row) — cut what a withdrawn or recanted file row left behind, once the
 /// Kernel reads a held withdrawal as retracting it:
@@ -384,7 +416,7 @@ where
 ///
 /// # Errors
 /// [`BlobPlaneError`].
-pub async fn cut_if_withdrawn<D>(dir: &D, row: &RowId) -> Result<bool, BlobPlaneError>
+pub async fn cut_if_withdrawn<D>(dir: &D, row: &RowId, node: &str) -> Result<bool, BlobPlaneError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
@@ -394,7 +426,7 @@ where
     let FileAddress::Digest(sha) = f.address else {
         return Ok(false);
     };
-    if !withdrawn(dir, row).await? {
+    if !withdrawn(dir, row).await? || !may_cut_at(dir, row, node).await? {
         return Ok(false);
     }
     if f.bytes.is_some() {

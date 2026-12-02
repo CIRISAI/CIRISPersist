@@ -1150,14 +1150,18 @@ where
 /// # Errors
 /// [`ChunkError`] for a read or store failure.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) async fn cut_if_withdrawn<D>(dir: &D, row: &RowId) -> Result<bool, ChunkError>
+pub(crate) async fn cut_if_withdrawn<D>(
+    dir: &D,
+    row: &RowId,
+    node: &str,
+) -> Result<bool, ChunkError>
 where
     D: crate::federation::blob_admit::BlobFloorStore,
 {
     let Ok((_, sid)) = chunked(dir, row).await? else {
         return Ok(false);
     };
-    if !withdrawn(dir, row).await? {
+    if !withdrawn(dir, row).await? || !crate::ask::blobs::may_cut_at(dir, row, node).await? {
         return Ok(false);
     }
     let manifests = dir.stream_manifests(&sid).await?;
