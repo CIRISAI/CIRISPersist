@@ -260,3 +260,72 @@ async fn the_page_read_uses_both_key_indexes_on_postgres() {
     drop(client);
     fresh_pg::drop_pg(&base, &name).await;
 }
+
+// ---- existence is not revealed: an unknown identity reads as a self-only one --
+
+/// A stranger peer asks `person_rows` of an identity never held, and of one
+/// held only as itself (a key record, no devices, no rows): the same answer,
+/// the key record apart; neither errors or waits.
+async fn existence_is_not_revealed(dsn: &str) {
+    use ciris_persist::federation::edition2::emit::key_record_draft;
+    use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+    let e = engine_on(dsn).await;
+    let b_signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&[0x91; 32]),
+        "person-reads-b".into(),
+        Some(Arc::new(
+            ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(&[0x91; 32], "person-reads")
+                .unwrap(),
+        )),
+        Some("person-reads".into()),
+    ));
+    let b_engine = Engine::with_signer_pre_genesis(b_signer.clone(), "sqlite::memory:")
+        .await
+        .expect("b's engine");
+    let (_, b_iss) = signer_identity(&b_signer).await.expect("identity");
+    let key = composite_public_key(&b_signer).await.expect("key");
+    let draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
+    let record = b_engine.sign_draft(&draft).await.expect("sign");
+    let unknown = key_ref(0x92);
+    let stranger = peer();
+    // Never held: Ok, no rows, no cursor.
+    assert_eq!(
+        e.person_rows(&unknown, &stranger, 256, None)
+            .await
+            .expect("an unknown identity is not an error"),
+        (Vec::new(), None)
+    );
+    // Held only as itself: its key record (the federation row) and nothing else.
+    let rec_id = e
+        .put_edition2_statement(&record, None)
+        .await
+        .map(|_| RowId::of_statement(&record).unwrap())
+        .expect("record");
+    let (ids, next) = e
+        .person_rows(&b_iss, &stranger, 256, None)
+        .await
+        .expect("a self-only identity is not an error");
+    assert_eq!(next, None);
+    assert_eq!(ids, vec![rec_id], "only the key record");
+    // And the unknown one is still the empty answer.
+    assert_eq!(
+        e.person_rows(&unknown, &stranger, 256, None).await.unwrap(),
+        (Vec::new(), None)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn person_rows_does_not_reveal_existence_sqlite() {
+    existence_is_not_revealed("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn person_rows_does_not_reveal_existence_postgres() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    existence_is_not_revealed(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}

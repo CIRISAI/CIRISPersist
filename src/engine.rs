@@ -6895,8 +6895,8 @@ impl Engine {
 
     /// v62.0.0 — a `withdraws` or `recants` just admitted that names a held
     /// file row: that file's bytes are cut now, not at the next read
-    /// (`ask::blobs::cut_if_withdrawn`, which cuts only for the file row's
-    /// author). Best effort: a failure here leaves the bytes to the next
+    /// (`ask::blobs::cut_if_withdrawn`, which cuts nowhere the Kernel
+    /// reads the copy as the signer's own). Best effort: a failure here leaves the bytes to the next
     /// read's check, which refuses to serve them.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn cut_retracted_file_bytes(&self, statement: &[u8]) {
@@ -6914,15 +6914,16 @@ impl Engine {
         let Ok(names) = crate::federation::edition2::names::names_of(&payload) else {
             return;
         };
+        let node = self.local_derived_key_id().await.unwrap_or_default();
         for n in names.iter().filter(|n| n.role == "target") {
             let cut = match &self.backend {
                 #[cfg(feature = "sqlite")]
                 BackendDispatch::Sqlite(b) => {
-                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), &n.row).await
+                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), &n.row, &node).await
                 }
                 #[cfg(feature = "postgres")]
                 BackendDispatch::Postgres(b) => {
-                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), &n.row).await
+                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), &n.row, &node).await
                 }
             };
             if let Err(e) = cut {

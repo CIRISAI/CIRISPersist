@@ -771,16 +771,42 @@ where
     Ok(vote_of(dir, room, proposal).await?.vote)
 }
 
+/// The members' count with whether it is disputed ([`members_count`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MembersCount {
+    /// As [`members_vote`].
+    pub vote: Vote,
+    /// The Kernel's window reading is Contested: concluded landings state
+    /// different outcomes. Nothing the count would change has changed
+    /// ([`report_state`] reads the window as open, and nothing is
+    /// tombstoned); a client may show the dispute.
+    pub contested: bool,
+}
+
+/// [`members_vote`], with whether the count is contested.
+///
+/// # Errors
+/// As [`members_vote`].
+pub async fn members_count<D>(
+    dir: &D,
+    room: &GroupId32,
+    proposal: &RowId,
+) -> Result<MembersCount, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let r = vote_of(dir, room, proposal).await?;
+    Ok(MembersCount {
+        vote: r.vote,
+        contested: r.contested,
+    })
+}
+
 /// The set with the window lane's facts presented: the `reported` flag as the
 /// window's opener (`moderation_action`), a ballot's `choice` and a step's
 /// word as the word it says. `swap` reads each ballot the other way round
 /// (`moderation::Vote::read`'s `against`). A PRESENTATION, never a verdict.
-fn with_window_facts(
-    p: &seats::Presented,
-    swap: bool,
-    cited: Option<&BTreeSet<RowId>>,
-) -> seats::Presented {
-    let fam_ballot = family_id("ballot:moderation_action");
+fn with_window_facts(p: &seats::Presented, swap: bool) -> seats::Presented {
     p.mapped(move |r| {
         let ctx = WinCtx {
             window: (r.family == family_id(P_CONTENT_CLASS)
@@ -788,14 +814,6 @@ fn with_window_facts(
             .then(|| FAMILY_ACTION.to_owned()),
         };
         crate::present::window::derive(r, &ctx);
-        // a recount over a landing's cited ballots: a ballot it does not cite
-        // is no answer of that recount
-        if let Some(set) = cited {
-            if r.family == fam_ballot && !set.contains(&r.id) {
-                r.win.kind = None;
-                r.win.says = None;
-            }
-        }
         if swap {
             let landing = r.win.kind == Some(KWinKind::Landing);
             r.win.says = r.win.says.take().map(|w| match w.as_str() {
@@ -820,6 +838,9 @@ fn moderation_tables(spec: &WindowSpec<i64>) -> impl Fn(&String) -> Option<Windo
 /// What the window lane gives about one proposal.
 struct VoteReading {
     vote: Vote,
+    /// The Kernel's window reading is itself Contested (two concluded
+    /// landings state different outcomes): the count is disputed.
+    contested: bool,
     /// The instant this node first held the proposal (the window opens
     /// there), ms.
     opened: Option<i64>,
@@ -875,10 +896,11 @@ where
     };
     let spec = policy_window(FAMILY_ACTION)?;
     let tables = moderation_tables(&spec);
-    // One reading of the window over `cited` (a landing's own cited ballots,
-    // or every ballot held where `None`): the keep word and the swapped word.
-    let windowed = |swap: bool, cited: Option<&BTreeSet<RowId>>| {
-        let pres = with_window_facts(cr.presented(), swap, cited);
+    // The Kernel's recount is over a landing's causal past plus what is
+    // concurrent with it (CC 3.3.6.4), whichever ballots the landing cites:
+    // every answer is presented, and `window::outcome` reads it.
+    let windowed = |swap: bool| {
+        let pres = with_window_facts(cr.presented(), swap);
         let law = pres.law();
         pres.read_windows(&tables, |c, cut| {
             let Some(i) = c.g.idx(proposal) else {
@@ -887,54 +909,15 @@ where
             kwindow::outcome(c, i, &tables, law, cut, &|_| true)
         })
     };
-    // Each landing naming the proposal, with the ballots it cites
-    // (`refs.also.cites`); the recount of a held, concluded landing reads
-    // EXACTLY those rows and no other ballot held.
-    let landings: Vec<(RowId, BTreeSet<RowId>)> = cr
-        .presented()
-        .rows()
-        .iter()
-        .filter(|r| {
-            r.family == fam_window
-                && matches!(dimension_leaf(r, 1).as_deref(), Some("landed" | "refused"))
-                && r.names.contains(proposal)
-        })
-        .map(|r| {
-            (
-                r.id,
-                r.refs
-                    .iter()
-                    .filter(|n| n.role == ROLE_CITES)
-                    .map(|n| n.row)
-                    .collect(),
-            )
-        })
-        .collect();
-    let mut standing: Vec<(KOutcome, KOutcome)> = Vec::new();
-    for (land, cites) in &landings {
-        let stands = |swap: bool| {
-            let pres = with_window_facts(cr.presented(), swap, Some(cites));
-            pres.read_windows(&tables, |c, _| c.concluded_id(land))
-        };
-        if stands(false) || stands(true) {
-            standing.push((windowed(false, Some(cites)), windowed(true, Some(cites))));
-        }
-    }
-    let (keep, against) = match standing.split_first() {
-        // no landing concludes over the ballots it cites: every ballot held
-        None => (windowed(false, None), windowed(true, None)),
-        Some((first, rest)) => {
-            let v = Vote::read(&first.0, &first.1);
-            if rest.iter().all(|(k, a)| Vote::read(k, a) == v) {
-                first.clone()
-            } else {
-                (KOutcome::Contested, KOutcome::Contested)
-            }
-        }
-    };
+    let keep = windowed(false);
+    let against = windowed(true);
+    // A disputed count (concluded landings stating different outcomes): the
+    // Kernel's reading is Contested, and nothing it would change has changed.
+    let contested = matches!(keep, KOutcome::Contested) || matches!(against, KOutcome::Contested);
     let refused = matches!(&keep, KOutcome::Landed(w) if w == "refused");
     Ok(VoteReading {
         vote: Vote::read(&keep, &against),
+        contested,
         refused,
         opened,
         reporter: flag.signer.clone(),
@@ -969,13 +952,18 @@ pub async fn report_state<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let VoteReading { vote, opened, .. } = vote_of(dir, room, proposal).await?;
+    let VoteReading {
+        vote,
+        opened,
+        contested,
+        ..
+    } = vote_of(dir, room, proposal).await?;
     let lifted = match lifted_act {
         Some(a) => act_standing(dir, room, a, now_ms).await?.standing == Standing::Lifted,
         None => false,
     };
     let spec = policy_window(FAMILY_ACTION)?;
-    Ok(kreport_state(
+    let state = kreport_state(
         &spec,
         &Readings {
             opened,
@@ -983,10 +971,47 @@ where
             withhold: false,
             lifted,
             taken_down: false,
-            vote,
+            // a contested count carries nothing: no gate, no keep
+            vote: if contested { Vote::None } else { vote },
         },
         now_ms,
-    ))
+    );
+    // CC (12-02): while a proposal is open or contested, nothing it would
+    // change has changed. A contested count never closes into a removal: it
+    // reads as the item's state while the window was open.
+    Ok(settle_contested(state, contested))
+}
+
+/// CC (12-02): a contested count never closes into a removal.
+fn settle_contested(state: ReportState, contested: bool) -> ReportState {
+    if contested && state == ReportState::Removed {
+        ReportState::Open
+    } else {
+        state
+    }
+}
+
+#[cfg(test)]
+mod contested_tests {
+    use super::*;
+
+    /// A contested count reads as open, even after the window has run; an
+    /// uncontested removal stays removed.
+    #[test]
+    fn contested_never_removes() {
+        assert_eq!(
+            settle_contested(ReportState::Removed, true),
+            ReportState::Open
+        );
+        assert_eq!(
+            settle_contested(ReportState::Removed, false),
+            ReportState::Removed
+        );
+        assert_eq!(
+            settle_contested(ReportState::Gated, true),
+            ReportState::Gated
+        );
+    }
 }
 
 /// What [`members_action_tombstone`] wrote.
@@ -1848,7 +1873,7 @@ where
         return Ok(WindowStep::Waiting { ready_at_ms: ready });
     }
     let held_id = held.id;
-    let pres = with_window_facts(cr.presented(), false, None);
+    let pres = with_window_facts(cr.presented(), false);
     let tables = moderation_tables(&spec);
     // The answers the Kernel counts: concluded ballots less a ballot its own
     // signer withdrew.

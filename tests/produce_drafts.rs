@@ -2463,20 +2463,60 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
         },
     )
     .expect("withdraw");
-    e.put_edition2_statement(&sign(&a, &wd).await, None)
+    let wd_st = sign(&a, &wd).await;
+    e.put_edition2_statement(&wd_st, None)
         .await
         .expect("withdraw kept");
     assert_eq!(
         may_serve(d.as_ref(), &b.pen.iss, &row, &sha).await.unwrap(),
         MayServe::No
     );
-    // The withdraw's admission already cut the bytes: nothing is left to cut.
+    // CC 2.4: a withdrawal does not take the signer's words from the signer.
+    // At the signer's own node the bytes are KEPT (served to nobody); the
+    // Kernel's erasure reading (`Keeps`) cuts nothing there.
     assert_eq!(
         get(backend.as_ref(), &sha).await.unwrap(),
-        None,
-        "the bytes are cut when the withdraw is admitted"
+        Some(bytes.clone()),
+        "the signer's own copy is kept when the withdraw is admitted"
     );
-    assert!(!cut_if_withdrawn(backend.as_ref(), &row).await.unwrap());
+    assert!(!cut_if_withdrawn(backend.as_ref(), &row, &a.pen.iss)
+        .await
+        .unwrap());
+    assert_eq!(
+        may_serve(d.as_ref(), &b.pen.iss, &row, &sha).await.unwrap(),
+        MayServe::No,
+        "a kept copy is served to nobody"
+    );
+    // At a node that is not the signer, the same withdrawal cuts the bytes:
+    // here the second member's own node holds the same rows.
+    {
+        let eb = &b.engine;
+        for p in [&a, &b, &x] {
+            eb.put_edition2_statement(&p.record, None)
+                .await
+                .expect("record at b");
+        }
+        for st in [&fa, &fb, &fr] {
+            eb.put_edition2_statement(st, None).await.expect("row at b");
+        }
+        assert_eq!(
+            eb.put_file_bytes(&row, &bytes).await.unwrap(),
+            PutOutcome::Stored(sha)
+        );
+        let bb = eb.sqlite_backend().expect("sqlite").clone();
+        assert_eq!(get(bb.as_ref(), &sha).await.unwrap(), Some(bytes.clone()));
+        eb.put_edition2_statement(&wd_st, None)
+            .await
+            .expect("withdraw at b");
+        assert_eq!(
+            get(bb.as_ref(), &sha).await.unwrap(),
+            None,
+            "a non-signer node cuts the bytes when the withdraw is admitted"
+        );
+        assert!(!cut_if_withdrawn(bb.as_ref(), &row, &b.pen.iss)
+            .await
+            .unwrap());
+    }
     // A row this node does not hold is a wait, not a refusal.
     let unheld = RowId([0x5A; 32]);
     assert_eq!(

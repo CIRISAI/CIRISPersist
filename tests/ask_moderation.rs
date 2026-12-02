@@ -13,7 +13,7 @@
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::moderation::{
     act_standing, content_class_flag, content_class_flags, lifted_item_view, lone_act_in_force,
-    members_action_tombstone, members_vote, members_window_step, moderation_ballot,
+    members_action_tombstone, members_count, members_vote, members_window_step, moderation_ballot,
     objection_raised, peer_readmission, peer_refusal, peer_refusal_update, quarantine_release,
     quarantine_withhold, refused_peers, report_state, slashing_verdict, view_consent,
     window_landing, Flag, Landing, PeerRefusal, RoomAct, Standing, WindowAt, WindowStep,
@@ -1723,23 +1723,35 @@ async fn postgres_the_clock_of_a_window_lands_what_the_kernel_concludes() {
     window_body(&dsn).await;
 }
 
-// --------------------------- the recount reads the ballots a landing cites
+// ------------- the recount is over a landing's causal past and what is concurrent
 
-/// A report whose window a member (person 1) landed with `state`, citing
-/// `cited` ballots; `extra` are ballots held AFTER the landing that it does
-/// not cite. Returns the report's state and what the tombstone door answers
-/// at the close (`Ok(tombstoned)` or the refusal). The count is the Kernel's:
-/// a reader recounts over EXACTLY the cited rows.
-async fn landed_recount(
-    dsn: &str,
-    cited: &[(usize, &str)],
-    extra: &[(usize, &str)],
-    state: Landing,
-) -> (ReportState, Result<bool, AskError>) {
-    let ps = people(dsn, 5).await;
-    let (a, b, c) = (&ps[0], &ps[1], &ps[2]);
+/// One step of a report's window, in the order the rows are held.
+enum Step<'a> {
+    /// A ballot by person `.0` saying `.1`; `.2` names the landing at step
+    /// index `.2` (it came after that landing).
+    Ballot(usize, &'a str, Option<usize>),
+    /// A landing by person `.0` stating `.1`, citing the ballots at the step
+    /// indexes `.2` (every ballot it counted).
+    Land(usize, Landing, Vec<usize>),
+}
+
+/// What a scenario reads.
+struct Read {
+    state: ReportState,
+    vote: Vote,
+    contested: bool,
+    tombstone: Result<bool, AskError>,
+}
+
+/// A report in a room of five whose window the steps run (persons 1..=4 are
+/// members with held rows; person 2 is also the reporter's ballot-caster as
+/// the steps say; person 0 holds `moderate`; person 2 raises the report).
+/// The count is the Kernel's; nothing here counts.
+async fn scenario(dsn: &str, steps: &[Step<'_>]) -> Read {
+    let ps = people(dsn, 6).await;
+    let (a, c) = (&ps[0], &ps[2]);
     let dir = a.engine.federation_directory();
-    let (group, head) = room_n(&ps, &[0]).await;
+    let (group, head) = room_n(&ps[..5], &[0]).await;
     let gid = group_id32(&group).expect("group id");
     let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
     let facts = ContentFacts {
@@ -1773,49 +1785,71 @@ async fn landed_recount(
     )
     .await;
     let proposal = put(&a.engine, &flag).await;
-    let ballot = |who: usize, choice: &str| {
-        let p = &ps[who];
-        let d = moderation_ballot(&p.pen, &act(&group, &head, 1700), &proposal.0, choice).unwrap();
-        async move { put(&a.engine, &sign(p, &d).await).await }
-    };
-    let mut counted: Vec<[u8; 32]> = Vec::new();
-    for (who, choice) in cited {
-        counted.push(ballot(*who, choice).await.0);
-    }
     let now = now_ms() - 172_800_000;
-    let WindowStep::Hold(h) = members_window_step(dir.as_ref(), &gid, &proposal, &b.pen, now)
-        .await
-        .expect("step")
-    else {
-        panic!("a held draft first");
-    };
-    let held_st = sign(b, &h).await;
-    put(&a.engine, &held_st).await;
-    let held_id = RowId::of_statement(&held_st).unwrap();
+    // each landing's signer holds the report first (its own window's start)
+    let mut held: std::collections::BTreeMap<usize, RowId> = Default::default();
+    for st in steps {
+        if let Step::Land(by, ..) = st {
+            if held.contains_key(by) {
+                continue;
+            }
+            let p = &ps[*by];
+            let WindowStep::Hold(h) =
+                members_window_step(dir.as_ref(), &gid, &proposal, &p.pen, now)
+                    .await
+                    .expect("step")
+            else {
+                panic!("a held draft first");
+            };
+            let st = sign(p, &h).await;
+            put(&a.engine, &st).await;
+            held.insert(*by, RowId::of_statement(&st).unwrap());
+        }
+    }
     let at = WindowAt {
         cohort_scope: "community",
         group: Some(("community_id", &group)),
     };
-    let landing = sign(
-        b,
-        &window_landing(
-            &b.pen,
-            &at,
-            state,
-            &proposal.0,
-            &held_id.0,
-            &counted,
-            u64::try_from(now + 172_800_000).unwrap(),
-        )
-        .unwrap(),
-    )
-    .await;
-    put(&a.engine, &landing).await;
-    for (who, choice) in extra {
-        ballot(*who, choice).await;
+    let mut ids: Vec<RowId> = Vec::new();
+    for st in steps {
+        let id = match st {
+            Step::Ballot(who, choice, names) => {
+                let p = &ps[*who];
+                let mut d =
+                    moderation_ballot(&p.pen, &act(&group, &head, 1700), &proposal.0, choice)
+                        .unwrap();
+                if let Some(l) = names {
+                    d = name_also(&d, &p.pen, &ids[*l]);
+                }
+                put(&a.engine, &sign(p, &d).await).await
+            }
+            Step::Land(by, state, cites) => {
+                let p = &ps[*by];
+                let counted: Vec<[u8; 32]> = cites.iter().map(|i| ids[*i].0).collect();
+                let l = sign(
+                    p,
+                    &window_landing(
+                        &p.pen,
+                        &at,
+                        *state,
+                        &proposal.0,
+                        &held[by].0,
+                        &counted,
+                        u64::try_from(now + 172_800_000).unwrap(),
+                    )
+                    .unwrap(),
+                )
+                .await;
+                put(&a.engine, &l).await
+            }
+        };
+        ids.push(id);
     }
     let later = chrono::Utc::now() + chrono::Duration::days(4);
-    let st = report_state(
+    let count = members_count(dir.as_ref(), &gid, &proposal)
+        .await
+        .expect("count");
+    let state = report_state(
         dir.as_ref(),
         &gid,
         &proposal,
@@ -1825,60 +1859,180 @@ async fn landed_recount(
     .await
     .expect("state");
     let sha = hex::encode(fresh());
-    let t = members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
-        .await
-        .map(|t| t.tombstoned);
-    (st, t)
+    let tombstone =
+        members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
+            .await
+            .map(|t| t.tombstoned);
+    Read {
+        state,
+        vote: count.vote,
+        contested: count.contested,
+        tombstone,
+    }
+}
+
+/// `d` with its payload's `refs.also.cites` naming `landing`: a row that
+/// came after the landing.
+fn name_also(d: &Draft, pen: &Pen, landing: &RowId) -> Draft {
+    let Value::Map(mut m) = ciris_verify_core::cde::decode(&d.payload).unwrap() else {
+        panic!("payload")
+    };
+    for (k, v) in m.iter_mut() {
+        if k.as_text() == Some("refs") {
+            let Value::Map(refs) = v else { panic!("refs") };
+            refs.push((
+                Value::Text("also".into()),
+                Value::Map(vec![(
+                    Value::Text("cites".into()),
+                    Value::Array(vec![ciris_verify_core::edition2::row_ref(&landing.0)]),
+                )]),
+            ));
+            refs.sort_by_key(|(k, _)| ciris_verify_core::cde::encode(k));
+        }
+    }
+    m.sort_by_key(|(k, _)| ciris_verify_core::cde::encode(k));
+    let protected = ciris_verify_core::cde::decode(&d.protected).unwrap();
+    let text = |v: Option<&Value>| v.and_then(Value::as_text).unwrap().to_owned();
+    let claims = protected.get_int(15).unwrap();
+    draft_row(
+        &pen.kid,
+        &pen.iss,
+        &text(claims.get_int(2)),
+        &text(protected.get_int(-70001)),
+        &text(protected.get_int(-70002)),
+        &Value::Map(m),
+    )
+    .unwrap()
 }
 
 async fn recount_body(dsn: &str) {
+    use Step::{Ballot, Land};
     // (a) against carries: refused, consent-gated, never deleted, no tombstone
-    let (st, t) = landed_recount(
+    let r = scenario(
         dsn,
-        &[(1, "against"), (2, "against")],
-        &[],
-        Landing::Refused,
+        &[
+            Ballot(1, "against", None),
+            Ballot(2, "against", None),
+            Land(1, Landing::Refused, vec![0, 1]),
+        ],
     )
     .await;
-    assert_eq!(st, ReportState::Gated, "(a) the against count carried");
-    assert!(matches!(t, Err(AskError::Undecided { .. })), "(a) {t:?}");
+    assert_eq!(r.state, ReportState::Gated, "(a) the against count carried");
+    assert!(
+        matches!(r.tombstone, Err(AskError::Undecided { .. })),
+        "(a) {:?}",
+        r.tombstone
+    );
     // (b) nothing carried: one voice, and a tie: removed, tombstone written
-    for (name, cited) in [
-        ("one voice", vec![(1, "against")]),
-        ("a tie", vec![(1, "for"), (2, "against")]),
+    for (name, steps) in [
+        (
+            "one voice",
+            vec![
+                Ballot(1, "against", None),
+                Land(1, Landing::Refused, vec![0]),
+            ],
+        ),
+        (
+            "a tie",
+            vec![
+                Ballot(1, "for", None),
+                Ballot(2, "against", None),
+                Land(1, Landing::Refused, vec![0, 1]),
+            ],
+        ),
     ] {
-        let (st, t) = landed_recount(dsn, &cited, &[], Landing::Refused).await;
-        assert_eq!(st, ReportState::Removed, "(b) {name}");
-        assert!(t.expect("(b) tombstone written"), "(b) {name}");
+        let r = scenario(dsn, &steps).await;
+        assert_eq!(r.state, ReportState::Removed, "(b) {name}");
+        assert!(r.tombstone.expect("(b) tombstone written"), "(b) {name}");
     }
     // (c) a landed keep: kept, no tombstone
-    let (st, t) = landed_recount(dsn, &[(1, "for"), (2, "for")], &[], Landing::Landed).await;
-    assert_eq!(st, ReportState::Keep, "(c)");
-    assert!(matches!(t, Err(AskError::Undecided { .. })), "(c) {t:?}");
-    // (d) ballots held but NOT cited do not change the recount: the landing
-    // cites 2 for, two uncited against are held (a tie, were they counted), still kept
-    let (st, t) = landed_recount(
+    let r = scenario(
         dsn,
-        &[(1, "for"), (2, "for")],
-        &[(3, "against"), (4, "against")],
-        Landing::Landed,
+        &[
+            Ballot(1, "for", None),
+            Ballot(2, "for", None),
+            Land(1, Landing::Landed, vec![0, 1]),
+        ],
     )
     .await;
-    assert_eq!(
-        st,
-        ReportState::Keep,
-        "(d) uncited ballots are not recounted"
+    assert_eq!(r.state, ReportState::Keep, "(c)");
+    assert!(
+        matches!(r.tombstone, Err(AskError::Undecided { .. })),
+        "(c)"
     );
-    assert!(matches!(t, Err(AskError::Undecided { .. })), "(d) {t:?}");
+    // (d1) a ballot that NAMES the landing came after it and changes nothing
+    // (CC 3.3.6.4): the landing still stands with its outcome.
+    let r = scenario(
+        dsn,
+        &[
+            Ballot(1, "for", None),
+            Ballot(2, "for", None),
+            Land(1, Landing::Landed, vec![0, 1]),
+            Ballot(3, "against", Some(2)),
+            Ballot(4, "against", Some(2)),
+        ],
+    )
+    .await;
+    assert_eq!(r.vote, Vote::For, "(d1) a later ballot changes nothing");
+    assert_eq!(r.state, ReportState::Keep, "(d1)");
+    assert!(
+        matches!(r.tombstone, Err(AskError::Undecided { .. })),
+        "(d1)"
+    );
+    // (d2) a ballot CONCURRENT with the landing is counted with it: two
+    // against (a tie, with the two for) leave the landing not standing.
+    let r = scenario(
+        dsn,
+        &[
+            Ballot(1, "for", None),
+            Ballot(2, "for", None),
+            Land(1, Landing::Landed, vec![0, 1]),
+            Ballot(3, "against", None),
+            Ballot(4, "against", None),
+        ],
+    )
+    .await;
+    assert_ne!(r.vote, Vote::For, "(d2) the landing no longer stands");
+    assert_ne!(r.state, ReportState::Keep, "(d2)");
+    assert!(
+        matches!(r.tombstone, Err(AskError::Undecided { .. })),
+        "(d2) a landing that does not stand writes no tombstone: {:?}",
+        r.tombstone
+    );
+    // (e) a second landing that does not stand (the outsider's ballots are no
+    // voice) is no voice against the one that does: kept, not contested, no
+    // tombstone. (Two concluded landings that state different outcomes cannot
+    // be built from persist's rows: a ballot concurrent with a landing is
+    // counted with it, so two concurrent landings recount alike; the
+    // contested arm is pinned by `contested_never_removes` in the crate.)
+    let r = scenario(
+        dsn,
+        &[
+            Ballot(1, "for", None),
+            Ballot(2, "for", None),
+            Ballot(5, "against", None),
+            Ballot(5, "against", None),
+            Land(1, Landing::Landed, vec![0, 1]),
+            Land(3, Landing::Refused, vec![0, 1, 2, 3]),
+        ],
+    )
+    .await;
+    assert_eq!(r.vote, Vote::For, "(e)");
+    assert!(!r.contested, "(e)");
+    assert_eq!(r.state, ReportState::Keep, "(e)");
+    assert!(
+        matches!(r.tombstone, Err(AskError::Undecided { .. })),
+        "(e)"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn sqlite_the_recount_reads_exactly_the_ballots_a_landing_cites() {
+async fn sqlite_the_recount_is_over_the_causal_past_and_the_concurrent() {
     recount_body("sqlite::memory:").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn postgres_the_recount_reads_exactly_the_ballots_a_landing_cites() {
+async fn postgres_the_recount_is_over_the_causal_past_and_the_concurrent() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
         eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
