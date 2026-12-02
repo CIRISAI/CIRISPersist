@@ -1368,6 +1368,8 @@ fn key_record_payload(
         ),
         (text("asserted_at"), Value::Uint(at)),
         (text("author"), text(iss)),
+        // CC 2.1 at pre12: `cohort_scope` REQUIRED (`key:record`: commons or a room).
+        (text("cohort_scope"), text("federation")),
     ];
     if let Some(u) = until {
         m.push((text("valid_until"), Value::Uint(u)));
@@ -1469,6 +1471,8 @@ pub fn key_revocation(
             Value::Uint(ms(crate::host::clock::now())),
         ),
         (text("author"), text(&iss)),
+        // CC 2.1 at pre12: `cohort_scope` REQUIRED (`key:revocation`: commons or a room).
+        (text("cohort_scope"), text("federation")),
     ];
     if let Some(b) = revoked_after_ms {
         m.push((text("revoked_after"), Value::Uint(b)));

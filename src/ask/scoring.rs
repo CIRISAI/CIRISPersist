@@ -125,6 +125,10 @@ pub struct CapacityScore<'a> {
     pub measure: CapacityMeasure,
     /// A relay-delivery row's own members; `None` on the other families.
     pub relay: Option<RelayDelivery<'a>>,
+    /// Where the row is placed (CC 2.1 at pre12: `cohort_scope` REQUIRED, no
+    /// wire default). The CALLER chooses: a capacity family takes self, a
+    /// family, a room or the commons (`manifests/family_placement.tsv`).
+    pub at: super::produce::BindingScope<'a>,
 }
 
 /// The family id (as written in a row header) of each capacity family.
@@ -200,6 +204,11 @@ pub fn capacity_score(pen: &Pen, s: &CapacityScore<'_>) -> Result<Draft, Error> 
         (t("score"), score),
         (t("subject_key_ids"), Value::Array(vec![t(s.subject)])),
     ];
+    let (cohort, id) = s.at.members();
+    m.push((t("cohort_scope"), t(cohort)));
+    if let Some((member, v)) = id {
+        m.push((t(member), t(v)));
+    }
     if crate::federation::edition2::emit::family_is_authored(&family, Some(s.dimension)) {
         m.push((t("author"), t(&pen.iss)));
     }

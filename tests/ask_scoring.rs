@@ -153,6 +153,7 @@ fn score<'a>(subject: &'a str, dimension: &'a str, s: f64, at: u64) -> CapacityS
             n_eff_floor: Some(1.25),
         },
         relay: None,
+        at: ciris_persist::ask::produce::BindingScope::Federation,
     }
 }
 
@@ -648,6 +649,8 @@ async fn revoked_body(store: &Store) {
         (t("asserted_at"), Value::Uint(T0 + 10_000)),
         (t("author"), t(&node.pen.iss)),
         (t("revoked_after"), Value::Uint(T0 - 500)),
+        // CC 2.1 at pre12: placement REQUIRED (`key:revocation`: commons or a room).
+        (t("cohort_scope"), t("federation")),
     ]);
     let draft = draft_row(
         &node.pen.kid,
@@ -691,6 +694,9 @@ async fn revoke_self(store: &Party, who: &Party, at: u64, bound: Option<u64>) {
     let mut m = vec![
         (t("asserted_at"), Value::Uint(at)),
         (t("author"), t(&who.pen.iss)),
+        // CC 2.1 at pre12: placement REQUIRED; `key:revocation` is commons
+        // or a room (manifests/family_placement.tsv).
+        (t("cohort_scope"), t("federation")),
     ];
     if let Some(b) = bound {
         m.push((t("revoked_after"), Value::Uint(b)));

@@ -2312,9 +2312,9 @@ pub fn trace_row_payload(
         ),
         (t("manifest"), Value::Map(manifest)),
     ];
-    if trace.cohort_scope != "federation" {
-        payload.push((t("cohort_scope"), t(&trace.cohort_scope)));
-    }
+    // CC 2.1 at pre12: `cohort_scope` is REQUIRED with no wire default, so a
+    // trace row states it always (the commons included).
+    payload.push((t("cohort_scope"), t(&trace.cohort_scope)));
     if let Some(target) = trace.cohort_target_id.as_deref() {
         let member = if trace.cohort_scope == "family" {
             "family_id"

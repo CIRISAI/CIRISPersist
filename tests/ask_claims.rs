@@ -725,6 +725,8 @@ async fn revoke(p: &Person, last: &[RowId], at: u64, bound: Option<u64>) -> Vec<
     let mut members = vec![
         (t("asserted_at"), Value::Uint(at)),
         (t("author"), t(&p.pen.iss)),
+        // CC 2.1 at pre12: placement REQUIRED (`key:revocation`: commons or a room).
+        (t("cohort_scope"), t("federation")),
     ];
     if let Some(b) = bound {
         members.push((t("revoked_after"), Value::Uint(b)));

@@ -2316,7 +2316,7 @@ pub fn key_record(r: &KeyRecord<'_>) -> Result<Draft, Error> {
 /// the CDDL, with the id member the scope needs (`community_id` for
 /// community and affiliations, `family_id` for family; none for the rest).
 /// REQUIRED: Verify refuses a binding that states none.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindingScope<'a> {
     /// `self`.
     SelfScope,
