@@ -35,7 +35,14 @@
 //! (`about` the item's author, the item named, `community_id` the room) with
 //! the item under `refs.also.cites`, the closed also-role registry's role for
 //! "the row a row cites" (`signed_object_v2.cddl`). The peer de-admission is
-//! the CDDL rule `entity-revocation`.
+//! the CDDL rule `entity-revocation`, shaped to CC's ruling on #914.
+//!
+//! WHAT DOES NOT COME ACROSS (CC ruling on the 0.5 rows): THROTTLE has no
+//! family and no producer here; DESCEND has no family and no
+//! `hard_case:admin_action:descend` row — its v62 form is the existing
+//! counted removals (a steward purge across a mesh; in a room the members'
+//! action or the moderator's notice); the 0.5 key-plane "deadmit" is not
+//! restored. No `delegation_id` member is written (CC 4.5.5).
 
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::{row_ref, Digest32};
@@ -92,7 +99,7 @@ fn bad(m: &str) -> Error {
     Error::InvalidArgument(m.to_owned())
 }
 
-/// One word of a dimension (`{state}`, `{outcome}`, `{class}`, `{reason}`):
+/// One word of a dimension (`{state}`, `{outcome}`, `{class}`):
 /// non-empty, no `:`. The word itself is the caller's; the vocabulary is the
 /// crate's to read (an unknown word concludes nothing).
 fn word(w: &str, what: &str) -> Result<(), Error> {
@@ -392,68 +399,62 @@ pub fn reveal(pen: &Pen, item: &Digest32, asserted_at_ms: u64) -> Result<Draft, 
     )
 }
 
-/// Where a peer de-admission is placed (the family model allows self, a
-/// room, a family or the commons; these are the two a node's own refusal
-/// of a peer takes).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DeadmitAt {
-    /// `cohort_scope` self: this node's own record.
-    SelfScope,
-    /// `cohort_scope` federation: the commons, so peers see it.
-    Federation,
-}
+/// The dimension of a peer de-admission (CC ruling on CIRISServer#914):
+/// exactly this, with NO `{reason}` leaf.
+pub const PEER_ADMISSION_DIMENSION: &str = "revocation:peer_admission:v1";
 
 /// What a peer de-admission states (the inputs of [`peer_deadmission`]).
 #[derive(Clone, Copy, Debug)]
 pub struct Deadmission<'a> {
     /// The peer's key (the row's `sub`, the revoked entity).
     pub peer: &'a str,
-    /// The coded reason (the `{reason}` leaf): the caller's word.
-    pub reason: &'a str,
     /// `revoked_at`, POSIX milliseconds.
     pub revoked_at_ms: u64,
     /// `effective_at`, POSIX milliseconds.
     pub effective_at_ms: u64,
     /// `revoked_after`: where the de-admission bounds what it ends.
     pub revoked_after_ms: Option<u64>,
-    /// Placement.
-    pub at: DeadmitAt,
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,
 }
 
 /// **DE-ADMIT A PEER** (0.5 `/v1/admin/refuse-writes`, tier 4): a
-/// `revocation:peer_admission:{reason}:v1` row (`scores`, CDDL rule
-/// `entity-revocation`), authored by this node (`pen`; the family model's
-/// signer rule for `peer_admission`: "self (this node; a de-admitted peer
-/// cannot author)"), about the peer. Re-admission is its `withdraws`
-/// ([`content_withdraw`](super::produce::content_withdraw) cannot carry it: a
-/// de-admission names no room head; see [`peer_readmission`]).
+/// `revocation:peer_admission:v1` row ([`PEER_ADMISSION_DIMENSION`];
+/// `scores`, CDDL rule `entity-revocation`), signed by this node (`pen`)
+/// about the peer (`sub`), placed at `self`. Per the CC ruling it carries no
+/// `{reason}` leaf, no `score`/`confidence` and no `delegation_id` (no such
+/// member decides anything, CC 4.5.5), and no `slash` or chain check is
+/// made: it is the node's own row. It ends by the node's `withdraws`
+/// ([`peer_readmission`]).
 ///
-/// What the row DOES is not decided here: v61's door refused the peer's next
-/// write itself (`check_peer_deadmission`); no crate reading names this
-/// family, so the row is kept and concludes nothing until one does.
+/// TODO(lane-disclosure merge): the operator's free-text reason goes in
+/// `body.note`, minted BLIND with lane-disclosure's `blind` option. Until
+/// that option is on this branch the producer writes no note.
+///
+/// What the row DOES is not decided here: no crate reading names this
+/// family, so the row is kept and concludes nothing until one does. The
+/// 0.5 key-plane "deadmit" (a key-plane `Revocation`) does not come across.
+///
+/// BLOCKED ON THE REGISTRY: the vendored registry (Verify v23.10.0; the
+/// Constitution tip) registers only `revocation:{entity_type}:{reason}`, so
+/// the leafless dimension resolves to no family and this producer refuses
+/// (`edition2_payload_invalid`) rather than name one, until the registry
+/// carries the ruled form.
 ///
 /// # Errors
-/// `InvalidArgument` for an empty peer, a reason empty or with `:`;
-/// `edition2_payload_invalid` for a dimension of no registered family.
+/// `InvalidArgument` for an empty peer; `edition2_payload_invalid` while the
+/// registry names no family for [`PEER_ADMISSION_DIMENSION`].
 pub fn peer_deadmission(pen: &Pen, d: &Deadmission<'_>) -> Result<Draft, Error> {
     if d.peer.is_empty() {
         return Err(bad("peer_deadmission: no peer"));
     }
-    word(d.reason, "peer_deadmission reason")?;
-    let dimension = format!("revocation:peer_admission:{}:v1", d.reason);
-    let scope = match d.at {
-        DeadmitAt::SelfScope => "self",
-        DeadmitAt::Federation => "federation",
-    };
     let mut m = vec![
         (t("author"), t(&pen.iss)),
-        (t("dimension"), t(&dimension)),
+        (t("dimension"), t(PEER_ADMISSION_DIMENSION)),
         (t("revoked_at"), Value::Uint(d.revoked_at_ms)),
         (t("effective_at"), Value::Uint(d.effective_at_ms)),
         (t("asserted_at"), Value::Uint(d.asserted_at_ms)),
-        (t("cohort_scope"), t(scope)),
+        (t("cohort_scope"), t("self")),
     ];
     if let Some(a) = d.revoked_after_ms {
         m.push((t("revoked_after"), Value::Uint(a)));
@@ -462,7 +463,7 @@ pub fn peer_deadmission(pen: &Pen, d: &Deadmission<'_>) -> Result<Draft, Error> 
         pen,
         d.peer,
         attestation_type::SCORES,
-        &family_of(&dimension)?,
+        &family_of(PEER_ADMISSION_DIMENSION)?,
         m,
         "peer_deadmission",
     )
@@ -494,7 +495,7 @@ pub fn peer_readmission(
         .get_text("dimension")
         .and_then(Value::as_text)
         .unwrap_or_default();
-    if !dim.starts_with("revocation:peer_admission:") {
+    if dim != PEER_ADMISSION_DIMENSION {
         return Err(bad("re-admission: the target is not a peer de-admission"));
     }
     let sub = protected

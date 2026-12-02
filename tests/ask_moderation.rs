@@ -13,8 +13,8 @@
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::moderation::{
     content_class_flag, content_class_flags, lone_act_in_force, moderation_ballot,
-    peer_deadmission, peer_readmission, quarantine_release, quarantine_withhold, reveal,
-    slashing_verdict, Deadmission, DeadmitAt, Flag, RoomAct,
+    peer_deadmission, quarantine_release, quarantine_withhold, reveal, slashing_verdict,
+    Deadmission, Flag, RoomAct, PEER_ADMISSION_DIMENSION,
 };
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, found_room, further_voice, ContentFacts, Founder, Founding,
@@ -221,27 +221,30 @@ async fn ladder_body(dsn: &str) {
         Err(ciris_persist::ask::seats::AskError::Waiting { .. })
     ));
 
-    // The de-admission and its re-admission are kept by the door.
-    let d = sign(
-        a,
-        &peer_deadmission(
-            &a.pen,
-            &Deadmission {
-                peer: &b.pen.iss,
-                reason: "compromised",
-                revoked_at_ms: 2500,
-                effective_at_ms: 2500,
-                revoked_after_ms: None,
-                at: DeadmitAt::Federation,
-                asserted_at_ms: 2500,
-            },
-        )
-        .unwrap(),
+    // The de-admission as CC ruled it on #914: exactly
+    // `revocation:peer_admission:v1`, no reason leaf. The vendored registry
+    // (Verify v23.10.0, Constitution tip) registers only
+    // `revocation:{entity_type}:{reason}`, so the leafless dimension names
+    // no family and the producer refuses rather than invent one. When the
+    // registry carries the ruled form this assertion goes red: replace it
+    // with the shape checks and the door round trip (de-admit, re-admit).
+    let refused = peer_deadmission(
+        &a.pen,
+        &Deadmission {
+            peer: &b.pen.iss,
+            revoked_at_ms: 2500,
+            effective_at_ms: 2500,
+            revoked_after_ms: None,
+            asserted_at_ms: 2500,
+        },
     )
-    .await;
-    put(e, &d).await;
-    let ra = sign(a, &peer_readmission(&a.pen, &d, 2600).unwrap()).await;
-    put(e, &ra).await;
+    .map(|_| ())
+    .unwrap_err()
+    .to_string();
+    assert!(
+        refused.contains(PEER_ADMISSION_DIMENSION) && refused.contains("no registered family"),
+        "{refused}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
