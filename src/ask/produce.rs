@@ -4008,3 +4008,37 @@ pub fn file_move(
     )?;
     Ok(FileMove { placed, withdrawn })
 }
+
+#[cfg(test)]
+mod blind_tests {
+    use super::*;
+
+    fn body(members: &[&str]) -> Value {
+        Value::Map(members.iter().map(|k| (t(k), t("x"))).collect())
+    }
+
+    /// CC 2.6.1.10: the family's table decides, never the caller.
+    #[test]
+    fn the_family_table_decides_what_is_minted() {
+        // chat blinds `emoji`, `note`, `sealed`, `text`: each one carried is
+        // minted, the identifiers stay.
+        let (b, set) = blind_body("chat:.", &body(&["text", "note", "epoch"])).unwrap();
+        assert_eq!(set.disclosures.len(), 2);
+        assert!(b.get_text("text").is_none() && b.get_text("note").is_none());
+        assert!(b.get_text("epoch").is_some());
+        // A blind member the body does not carry: nothing to mint, no error.
+        let (b, set) = blind_body("chat:.", &body(&["epoch"])).unwrap();
+        assert!(set.is_empty());
+        assert_eq!(b, body(&["epoch"]));
+        // A family whose cell blinds nothing mints nothing, a note included.
+        let (b, set) = blind_body("archive_release:.basis", &body(&["note"])).unwrap();
+        assert!(set.is_empty());
+        assert!(b.get_text("note").is_some());
+        // A family no pattern matches mints nothing.
+        let (_, set) = blind_body("no_such_family:.x", &body(&["note"])).unwrap();
+        assert!(set.is_empty());
+        // A file blinds its name and its sealed descriptor.
+        let (_, set) = blind_body("file:.version", &body(&["name", "format"])).unwrap();
+        assert_eq!(set.disclosures.len(), 1);
+    }
+}
