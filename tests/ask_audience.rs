@@ -37,13 +37,17 @@ const AUDIENCE_JSON_SHA256: &str =
     "08a2cfb5e13db901a4d348f56a997eb929d86de06baf237600a80a4239ab40c3";
 
 async fn engine() -> Engine {
+    engine_on("sqlite::memory:").await
+}
+
+async fn engine_on(dsn: &str) -> Engine {
     let signer = Arc::new(LocalSigner::from_parts(
         SigningKey::from_bytes(&[0x62; 32]),
         "ask-audience".into(),
         None,
         None,
     ));
-    Engine::with_signer(signer, "sqlite::memory:")
+    Engine::with_signer(signer, dsn)
         .await
         .expect("construct engine")
 }
@@ -205,11 +209,19 @@ async fn a_federation_scope_route_and_key_record_are_commons() {
     let route = route_row(d.as_ref(), "federation").await;
     for id in [rec, route] {
         assert_eq!(placement_of(d.as_ref(), &id).await.unwrap(), commons());
-        assert_eq!(
-            may_receive(d.as_ref(), &id, &peer()).await.unwrap(),
-            MayReceive::Yes
-        );
     }
+    assert_eq!(
+        may_receive(d.as_ref(), &rec, &peer()).await.unwrap(),
+        MayReceive::Yes
+    );
+    // CC 5.4.6: an occurrence's audience is its owner bindings, never its
+    // stated scope. This route is a person's device (identity != occurrence)
+    // with no owned-node binding held: served to no one, though it states
+    // `federation` (a stated scope wider than the bindings is not served wider).
+    assert_eq!(
+        may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
+        MayReceive::No
+    );
 }
 
 /// The same route row at scope `self`: the crate places it for its signer's
@@ -426,6 +438,10 @@ struct World {
 }
 
 async fn world(seed: u8) -> World {
+    world_on(seed, "sqlite::memory:").await
+}
+
+async fn world_on(seed: u8, dsn: &str) -> World {
     let pq_id = format!("audience-mldsa-{seed}");
     let pq = ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(
         &[seed.wrapping_add(100); 32],
@@ -438,7 +454,7 @@ async fn world(seed: u8) -> World {
         Some(Arc::new(pq) as Arc<dyn ciris_keyring::PqcSigner>),
         Some(pq_id),
     ));
-    let eng = Engine::with_signer(signer.clone(), "sqlite::memory:")
+    let eng = Engine::with_signer(signer.clone(), dsn)
         .await
         .expect("engine");
     let iref = signer.federation_id().await;
@@ -448,10 +464,14 @@ async fn world(seed: u8) -> World {
 /// A node prepared by `register_self_federation_key` and `publish_bind`,
 /// nothing else: its key record and its (scope-less) route row.
 async fn node_with_route(seed: u8) -> (World, RowId) {
+    node_with_route_on(seed, "sqlite::memory:").await
+}
+
+async fn node_with_route_on(seed: u8, dsn: &str) -> (World, RowId) {
     use ciris_persist::federation::edition2::occurrence::{
         current_roster_heads, publish_bind, BindTerms, BindTransport,
     };
-    let n = world(seed).await;
+    let n = world_on(seed, dsn).await;
     n.eng
         .register_self_federation_key("node", None, None)
         .await
@@ -912,4 +932,88 @@ async fn may_receive_many_equals_the_per_row_answers() {
         "50 rows: may_receive {single:?}, may_receive_many {:?}",
         t1.elapsed()
     );
+}
+
+// ---- v62.0.3 (Kernel ruling, CC 5.4.6): an occurrence's audience is its owner bindings ----
+
+async fn fresh_pg() -> Option<(String, String, String)> {
+    let base = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok()?;
+    let name = format!("t_{}", uuid::Uuid::new_v4().simple());
+    let (client, conn) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
+        .await
+        .expect("connect base");
+    tokio::spawn(conn);
+    client
+        .batch_execute(&format!("CREATE DATABASE {name}"))
+        .await
+        .expect("create db");
+    let (head, _) = base.rsplit_once('/').expect("a DSN with a database");
+    Some((format!("{head}/{name}"), base, name))
+}
+
+async fn drop_pg(base: &str, name: &str) {
+    let (client, conn) = tokio_postgres::connect(base, tokio_postgres::NoTls)
+        .await
+        .expect("connect base");
+    tokio::spawn(conn);
+    let _ = client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+        .await;
+}
+
+async fn occurrence_audience_follows_the_bindings_on(dsn: &str) {
+    use ciris_persist::ask::audience::occurrence_placement_of;
+    use ciris_persist::present::k5::audience::OccurrencePlaced;
+    // A person's device (identity != occurrence) with no owned-node binding:
+    // `Bindings(&[])`, served to no one, though it states `federation`.
+    let e = engine_on(dsn).await;
+    let d = e.federation_directory();
+    let route = route_row(d.as_ref(), "federation").await;
+    let op = occurrence_placement_of(d.as_ref(), &route)
+        .await
+        .unwrap()
+        .expect("an occurrence");
+    match &op {
+        OccurrencePlaced::Cohorts { cohorts, .. } => assert!(cohorts.is_empty(), "{op:?}"),
+        OccurrencePlaced::Unowned => panic!("a person's device is never Unowned"),
+    }
+    assert_eq!(
+        may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
+        MayReceive::No
+    );
+    // An unowned NODE's route is commons.
+    let (n, nroute) = node_with_route_on(0x52, dsn).await;
+    let nd = n.eng.federation_directory();
+    assert_eq!(
+        occurrence_placement_of(nd.as_ref(), &nroute).await.unwrap(),
+        Some(OccurrencePlaced::Unowned)
+    );
+    assert_eq!(
+        may_receive(nd.as_ref(), &nroute, &peer()).await.unwrap(),
+        MayReceive::Yes
+    );
+    // Owned at `self`, the route (which states federation) is not served wider.
+    let (m, mroute) = node_with_route_on(0x53, dsn).await;
+    let owner = world_on(0x54, dsn).await;
+    own_it(&m, &owner, "self").await;
+    let md = m.eng.federation_directory();
+    assert_ne!(
+        may_receive(md.as_ref(), &mroute, &peer()).await.unwrap(),
+        MayReceive::Yes
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_occurrences_audience_follows_its_bindings_sqlite() {
+    occurrence_audience_follows_the_bindings_on("sqlite::memory:").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_occurrences_audience_follows_its_bindings_postgres() {
+    let Some((dsn, base, name)) = fresh_pg().await else {
+        eprintln!("an_occurrences_audience_follows_its_bindings_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    occurrence_audience_follows_the_bindings_on(&dsn).await;
+    drop_pg(&base, &name).await;
 }
