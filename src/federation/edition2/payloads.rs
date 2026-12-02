@@ -388,6 +388,7 @@ pub const FAMILIES: &[FamilyPayload] = &[
             m("encryption_pubkeys", Ty::Map, O, "encryption_pubkeys: exactly x25519 (bstr 32) and ml_kem_768 (bstr 1184)"),
             m("build_manifest_hash", Ty::Digest, O, "build_manifest_hash"),
             m("valid_until", Ty::Ms, O, "valid_until (absent: indefinite; present: later than asserted_at)"),
+            m("for_key_id", Ty::IdentityRef, O, "for_key_id: the one contact an ADDRESSED occurrence is for, with cohort_scope self (CC 5.4.6, 6.1.9)"),
         ],
         refs: &[
             RefRole { role: "head", presence: R, from: "the last landed self-roster row of the identity (CC 2.7 rulings item 2); the first bind of a new identity names the genesis key's own key:record row" },
@@ -413,6 +414,7 @@ pub const FAMILIES: &[FamilyPayload] = &[
             m("effective_at", Ty::Ms, R, "effective_at (may be later than asserted_at)"),
             m("reason", Ty::Uint, O, "reason, as a code of the closed registry (free text: body.note)"),
             m("witness_set", Ty::IdentityRefs, O, "witness_set"),
+            m("for_key_id", Ty::IdentityRef, O, "for_key_id: the contact the revoked occurrence was addressed to, with cohort_scope self (CC 5.4.6, 6.1.9)"),
         ],
         refs: &[
             RefRole { role: "head", presence: R, from: "the last landed self-roster row of the identity (CC 2.7 rulings item 2); the first bind of a new identity names the genesis key's own key:record row" },

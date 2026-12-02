@@ -691,6 +691,7 @@ async fn run_parties(dsn: &str, base: u64) {
             further_heads: &[],
             cites: &[],
             room_binding_xwing_pubkey: None,
+            for_key_id: None,
             at: ciris_persist::ask::produce::BindingScope::SelfScope,
         },
     )

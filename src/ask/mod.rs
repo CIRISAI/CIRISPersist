@@ -28,6 +28,7 @@
 
 pub mod accord;
 pub mod accord_root;
+pub mod addressed;
 pub mod admit;
 pub mod audience;
 pub mod blobs;

@@ -1898,6 +1898,7 @@ pub fn evict_device(pen: &Pen, e: &Eviction<'_>) -> Result<Draft, Error> {
         identity_key_id,
         occurrence_key_id,
         author,
+        for_key_id,
         revoked_at_ms,
         effective_at_ms,
         head,
@@ -1949,6 +1950,14 @@ pub fn evict_device(pen: &Pen, e: &Eviction<'_>) -> Result<Draft, Error> {
             m.push((t(room_member), t(id)));
         }
     }
+    if let Some(k) = for_key_id {
+        if !matches!(placement, GrantPlacement::SelfScope) {
+            return Err(Error::InvalidArgument(
+                "evict_device: an addressed revocation is at `self` (CC 6.1.9)".into(),
+            ));
+        }
+        m.push((t("for_key_id"), t(k)));
+    }
     let family = ciris_verify_core::namespace_match::family_id("identity:occurrence_revocation");
     finish(pen, occurrence_key_id, attestation_type::SCORES, &family, m)
 }
@@ -1966,6 +1975,9 @@ pub struct Eviction<'a> {
     pub occurrence_key_id: &'a str,
     /// The revoker for an authored row; `None` for a counted user self.
     pub author: Option<&'a str>,
+    /// `for_key_id`: the contact an ADDRESSED occurrence's revocation is for
+    /// (the pair the occurrence stated); with [`GrantPlacement::SelfScope`].
+    pub for_key_id: Option<&'a str>,
     /// `revoked_at`, POSIX ms.
     pub revoked_at_ms: u64,
     /// `effective_at`, POSIX ms.
@@ -2394,6 +2406,23 @@ pub fn owner_binding(
     at: &BindingScope<'_>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
+    owner_binding_for(pen, node, infra_scopes, at, None, asserted_at_ms)
+}
+
+/// [`owner_binding`] addressed to one contact (`for_key_id`, CC 5.4.6, 6.1.9):
+/// at `self` only, and the row's audience is the owner's self and that
+/// contact. `for_key_id` `None` is [`owner_binding`].
+///
+/// # Errors
+/// As [`owner_binding`]; `InvalidArgument` for a `for_key_id` not at `self`.
+pub fn owner_binding_for(
+    pen: &Pen,
+    node: &str,
+    infra_scopes: &[String],
+    at: &BindingScope<'_>,
+    for_key_id: Option<&str>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
     use crate::federation::types::owner_binding as ob;
     if infra_scopes.is_empty() || infra_scopes.iter().any(|s| !s.starts_with("infra:")) {
         return Err(Error::InvalidArgument(format!(
@@ -2412,7 +2441,15 @@ pub fn owner_binding(
         (t("asserted_at"), Value::Uint(asserted_at_ms)),
     ];
     let (cohort, id) = at.members();
+    if for_key_id.is_some() && !matches!(at, BindingScope::SelfScope) {
+        return Err(Error::InvalidArgument(
+            "owner binding: an addressed binding is at `self` (CC 6.1.9)".into(),
+        ));
+    }
     m.push((t("cohort_scope"), t(cohort)));
+    if let Some(k) = for_key_id {
+        m.push((t("for_key_id"), t(k)));
+    }
     if let Some((member, v)) = id {
         m.push((t(member), t(v)));
     }
@@ -2496,6 +2533,10 @@ pub struct Occurrence<'a> {
     /// device's key an invitation into a private room is sealed to (CC
     /// 3.3.6.1). Neither half may be another KEM half on the row.
     pub room_binding_xwing_pubkey: Option<&'a [u8]>,
+    /// `for_key_id`: the one contact an ADDRESSED occurrence is for (CC 5.4.6,
+    /// 6.1.9). With `at` [`BindingScope::SelfScope`] the row's audience is the
+    /// signer's self and that contact. `None` for every other row.
+    pub for_key_id: Option<&'a str>,
     /// Where the row is placed (CC 2.1 at pre12: `cohort_scope` REQUIRED; the
     /// first bundle's seat bindings alone state none). The CALLER says which:
     /// an occurrence may sit at self, a family, a room, or the commons
@@ -2564,6 +2605,12 @@ pub fn occurrence(pen: &Pen, o: &Occurrence<'_>) -> Result<Draft, Error> {
     m.push((t("cohort_scope"), t(cohort)));
     if let Some((member, v)) = id {
         m.push((t(member), t(v)));
+    }
+    if let Some(k) = o.for_key_id {
+        if !matches!(o.at, BindingScope::SelfScope) {
+            return Err(bad("an addressed occurrence is at `self` (CC 6.1.9)"));
+        }
+        m.push((t("for_key_id"), t(k)));
     }
     if let Some(u) = o.valid_until_ms {
         m.push((t("valid_until"), Value::Uint(u)));

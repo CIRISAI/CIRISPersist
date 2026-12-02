@@ -1050,7 +1050,7 @@ where
     // names). No fold, plane door, projection or descent runs after it. The
     // clock is read ONCE here and handed to the door. `tier` and `origin`
     // are unused until the next step removes them.
-    let _ = (tier, origin);
+    let _ = tier;
     let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
     // A device's add counts only when the kernel concludes it
     // (`ask::seats::occurrence_concluded`); any error reads "not concluded".
@@ -1058,6 +1058,14 @@ where
     // v62.0.3 (CC 4.5.3) — a small file a standing takedown tombstone names
     // is refused at every arrival (`purge_tombstoned`).
     crate::ask::takedown::refuse_tombstoned_statement(dir, bytes).await?;
+    // v62.0.3 (CC 5.4.6, 6.1.9) — an addressed row (`self` plus a signed
+    // `for_key_id`) is held by the signer's self and that contact alone.
+    if !matches!(
+        origin,
+        crate::federation::replication::admission::WriteOrigin::Authored
+    ) {
+        crate::ask::addressed::refuse_not_recipient(dir, bytes).await?;
+    }
     let admitted = crate::ask::admit::admit(dir, bytes, offered_id, &concluded, now_ms).await?;
     let family = super::emit::family_of_statement(bytes)
         .map(|(f, _)| f)

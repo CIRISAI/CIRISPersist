@@ -82,6 +82,7 @@ fn route<'a>(node: &'a Person, at: BindingScope<'a>) -> Occurrence<'a> {
         further_heads: &[],
         cites: &[],
         room_binding_xwing_pubkey: None,
+        for_key_id: None,
         at,
     }
 }
@@ -341,6 +342,7 @@ async fn device_scope_reading(dsn: &str) {
             further_heads: &[],
             cites: &[],
             room_binding_xwing_pubkey: None,
+            for_key_id: None,
             at: BindingScope::SelfScope,
         },
     )
@@ -408,6 +410,7 @@ async fn device_scope_reading(dsn: &str) {
             further_heads: &[],
             cites: &[],
             room_binding_xwing_pubkey: None,
+            for_key_id: None,
             at: BindingScope::SelfScope,
         },
     )
@@ -634,6 +637,7 @@ async fn an_occurrence_and_its_revocation_state_every_listed_scope() {
             further_heads: &[],
             cites: &[head],
             room_binding_xwing_pubkey: None,
+            for_key_id: None,
             at: BindingScope::SelfScope,
         };
         let ev = Eviction {
@@ -641,6 +645,7 @@ async fn an_occurrence_and_its_revocation_state_every_listed_scope() {
             identity_key_id: &p.pen.iss,
             occurrence_key_id: &dev.pen.iss,
             author: Some(&p.pen.iss),
+            for_key_id: None,
             revoked_at_ms: 7_000,
             effective_at_ms: 7_000,
             head: &head,
@@ -742,6 +747,131 @@ async fn the_owner_read_uses_the_author_index_on_postgres() {
     );
     drop(client);
     fresh_pg::drop_pg(&base, &name).await;
+}
+
+/// CC 5.4.6, 6.1.9: an addressed row (`self` plus a signed `for_key_id`) is held
+/// by the signer's self and the contact, and refused by any other node.
+/// Three readers over three stores: the owner's other node (B), the contact (C)
+/// and a third node (T); then the Kernel's audience over B's copy.
+async fn an_addressed_binding_reaches_the_owner_and_the_contact_only(dsns: [&str; 3]) {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    let owner = person(0xA1, "sqlite::memory:").await;
+    let a_node = person(0xA2, "sqlite::memory:").await; // the bound node's key only
+    let b = person(0xB1, dsns[0]).await; // the owner's other node
+    let c = person(0xC1, dsns[1]).await; // the contact
+    let t = person(0xD1, dsns[2]).await; // a third node
+    for n in [&b, &c, &t] {
+        n.engine
+            .register_self_federation_key("node", None, None)
+            .await
+            .expect("node key");
+        n.engine
+            .put_edition2_statement(&owner.record, None)
+            .await
+            .expect("owner record");
+    }
+    // B is the owner's node: its own binding, at federation, held at B.
+    bind(&b, &owner, BindingScope::Federation, now_ms() + 1_000).await;
+    // The addressed binding: node A at `self`, for the contact C.
+    let draft = ciris_persist::ask::produce::owner_binding_for(
+        &owner.pen,
+        &a_node.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::SelfScope,
+        Some(&c.pen.iss),
+        now_ms() + 2_000,
+    )
+    .expect("addressed binding draft");
+    let signed = owner.engine.sign_draft(&draft).await.expect("owner signs");
+    let row = ciris_persist::federation::edition2::names::RowId::of_statement(&signed).unwrap();
+    let voice = ciris_persist::ask::produce::further_voice(&signed, &a_node.pen).expect("voice");
+    let voiced = a_node.engine.sign_draft(&voice).await.expect("node signs");
+    for (name, n) in [("the owner's other node", &b), ("the contact", &c)] {
+        n.engine
+            .put_edition2_statement(&signed, None)
+            .await
+            .unwrap_or_else(|e| panic!("{name} holds it: {e}"));
+        n.engine
+            .put_edition2_statement(&a_node.record, None)
+            .await
+            .unwrap_or_else(|e| panic!("{name} holds the node's record: {e}"));
+        n.engine
+            .put_edition2_statement(&voiced, None)
+            .await
+            .unwrap_or_else(|e| panic!("{name} holds the node's voice: {e}"));
+        assert!(
+            !n.engine
+                .federation_directory()
+                .edition2_voices(&row)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{name} holds the row"
+        );
+    }
+    let e = t
+        .engine
+        .put_edition2_statement(&signed, None)
+        .await
+        .expect_err("a third node refuses it");
+    assert!(
+        matches!(
+            &e,
+            ciris_persist::federation::Error::MalformedRow { reason, .. }
+                if *reason == "federation_addressed_not_recipient"
+        ),
+        "{e:?}"
+    );
+    assert!(
+        t.engine
+            .federation_directory()
+            .edition2_voices(&row)
+            .await
+            .unwrap()
+            .is_empty(),
+        "and keeps nothing"
+    );
+    // The Kernel's audience over B's copy: the owner's self and the contact,
+    // not the third node.
+    let d = b.engine.federation_directory();
+    let d = d.as_ref();
+    assert_eq!(
+        may_receive(d, &row, &c.pen.iss).await.unwrap(),
+        MayReceive::Yes,
+        "the contact is in the audience"
+    );
+    assert_eq!(
+        may_receive(d, &row, &t.pen.iss).await.unwrap(),
+        MayReceive::No,
+        "a third node is not"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_addressed_row_reaches_the_owners_self_and_the_contact_and_no_other_node() {
+    an_addressed_binding_reaches_the_owner_and_the_contact_only([
+        "sqlite::memory:",
+        "sqlite::memory:",
+        "sqlite::memory:",
+    ])
+    .await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_addressed_row_reaches_the_owners_self_and_the_contact_and_no_other_node_postgres() {
+    let (Some(x), Some(y), Some(z)) = (
+        fresh_pg::fresh_pg().await,
+        fresh_pg::fresh_pg().await,
+        fresh_pg::fresh_pg().await,
+    ) else {
+        eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    an_addressed_binding_reaches_the_owner_and_the_contact_only([&x.0, &y.0, &z.0]).await;
+    for (_, base, name) in [x, y, z] {
+        fresh_pg::drop_pg(&base, &name).await;
+    }
 }
 
 // ---- the planner's decision ---------------------------------------------------
@@ -899,6 +1029,7 @@ async fn the_drafts_state_the_scope_they_place_and_end_and_an_addressed_one_is_a
         further_heads: &[],
         cites: &[head],
         room_binding_xwing_pubkey: None,
+        for_key_id: None,
         at: BindingScope::SelfScope,
     };
     let ev = Eviction {
@@ -906,6 +1037,7 @@ async fn the_drafts_state_the_scope_they_place_and_end_and_an_addressed_one_is_a
         identity_key_id: &p.pen.iss,
         occurrence_key_id: &dev.pen.iss,
         author: Some(&p.pen.iss),
+        for_key_id: None,
         revoked_at_ms: 7_000,
         effective_at_ms: 7_000,
         head: &head,
@@ -914,7 +1046,7 @@ async fn the_drafts_state_the_scope_they_place_and_end_and_an_addressed_one_is_a
         asserted_at_ms: 7_000,
     };
     let f = facts(
-        &[Federation, Addressed("c1".into())],
+        &[Federation, Addressed(dev.pen.iss.clone())],
         &[("PLACEHOLDER", &[SelfScope, fam("G")])],
     );
     let mut f = f;
@@ -926,10 +1058,18 @@ async fn the_drafts_state_the_scope_they_place_and_end_and_an_addressed_one_is_a
     };
     for o in &plan.owed {
         match &o.scope {
-            Addressed(c) => assert!(matches!(
-                o.draft(&p.pen, &tmpl).unwrap(),
-                PlannedDraft::Addressed { contact, withdrawal: false, .. } if &contact == c
-            )),
+            Addressed(c) => match o.draft(&p.pen, &tmpl).unwrap() {
+                PlannedDraft::Addressed {
+                    contact,
+                    withdrawal: false,
+                    draft,
+                    ..
+                } => {
+                    assert_eq!(&contact, c);
+                    assert_eq!(stated_scope(&draft), "self", "an addressed row is at self");
+                }
+                other => panic!("an addressed occurrence was owed: {other:?}"),
+            },
             s => {
                 let d = row(o.draft(&p.pen, &tmpl).unwrap());
                 assert_eq!(s, &Federation);

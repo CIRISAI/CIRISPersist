@@ -89,21 +89,26 @@ pub enum OwedScope {
     Species,
     /// `biosphere`.
     Biosphere,
-    /// A binding addressed to this contact (a key): the occurrence travels
-    /// sealed in the contact exchange.
+    /// A binding addressed to this contact (a key): `self` plus a signed
+    /// `for_key_id`. Its audience is the signer's self and that contact.
     Addressed(Key),
 }
 
 impl OwedScope {
-    /// Read the scope a held row states: its `cohort_scope` and id member, or
-    /// (no `cohort_scope`, a `for_key_id`) the contact it is addressed to.
-    /// `None` for a row that states neither (an unstated row owes no cohort).
+    /// Read the scope a held row states: its `cohort_scope` and id member; but
+    /// a row carrying a signed `for_key_id` is ADDRESSED to that contact,
+    /// whatever its `cohort_scope` (CC 5.4.6, 6.1.9: it states `self` plus the
+    /// contact; there is no `addressed` scope word). `None` for a row that
+    /// states neither (an unstated row owes no cohort).
     #[must_use]
     pub fn from_members(
         cohort_scope: Option<&str>,
         group_id: Option<&str>,
         for_key_id: Option<&str>,
     ) -> Option<Self> {
+        if let Some(k) = for_key_id {
+            return Some(Self::Addressed(k.to_owned()));
+        }
         match (cohort_scope, group_id, for_key_id) {
             (Some("self"), _, _) => Some(Self::SelfScope),
             (Some("federation"), _, _) => Some(Self::Federation),
@@ -112,7 +117,6 @@ impl OwedScope {
             (Some("affiliations"), Some(g), _) => Some(Self::Affiliations(g.to_owned())),
             (Some("species"), _, _) => Some(Self::Species),
             (Some("biosphere"), _, _) => Some(Self::Biosphere),
-            (None, _, Some(k)) => Some(Self::Addressed(k.to_owned())),
             _ => None,
         }
     }
@@ -339,13 +343,11 @@ pub fn plan(f: &PlanFacts) -> Plan {
 /// A draft owed, unsigned.
 #[derive(Clone, Debug)]
 pub enum PlannedDraft {
-    /// A row persist has a producer for.
+    /// A row at a placed scope.
     Row(Draft),
-    /// An occurrence (or its withdrawal) ADDRESSED to a contact: it travels
-    /// sealed in the contact exchange, not as a placed row. Persist has no
-    /// producer for it (no `identity:occurrence` producer states an address,
-    /// and there is no contact-exchange carrier yet), so no [`Draft`] exists;
-    /// this names what the carrier is owed.
+    /// An occurrence (or its withdrawal) ADDRESSED to one contact: `self` plus
+    /// a signed `for_key_id` (CC 5.4.6, 6.1.9). Its audience is the signer's
+    /// self and that contact; any other node refuses it.
     Addressed {
         /// The contact it is addressed to.
         contact: Key,
@@ -353,6 +355,8 @@ pub enum PlannedDraft {
         device: Key,
         /// True for the withdrawal, false for the occurrence.
         withdrawal: bool,
+        /// The draft, one per `(device, contact)`.
+        draft: Draft,
     },
 }
 
@@ -370,13 +374,18 @@ impl OwedOccurrence {
             ));
         }
         if let OwedScope::Addressed(c) = &self.scope {
+            let mut o = template.clone();
+            o.at = BindingScope::SelfScope;
+            o.for_key_id = Some(c);
             return Ok(PlannedDraft::Addressed {
                 contact: c.clone(),
                 device: self.device.clone(),
                 withdrawal: false,
+                draft: occurrence(pen, &o)?,
             });
         }
         let mut o = template.clone();
+        o.for_key_id = None;
         o.at = self
             .scope
             .binding_scope()
@@ -399,13 +408,18 @@ impl OwedWithdrawal {
             ));
         }
         if let OwedScope::Addressed(c) = &self.scope {
+            let mut e = *template;
+            e.placement = GrantPlacement::SelfScope;
+            e.for_key_id = Some(c);
             return Ok(PlannedDraft::Addressed {
                 contact: c.clone(),
                 device: self.device.clone(),
                 withdrawal: true,
+                draft: evict_device(pen, &e)?,
             });
         }
         let mut e = *template;
+        e.for_key_id = None;
         e.placement = self.scope.grant_placement().ok_or_else(|| {
             PlanError::Unsupported("occurrence_revocation has no placement for this scope".into())
         })?;

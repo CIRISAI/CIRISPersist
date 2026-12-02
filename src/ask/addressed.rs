@@ -1,0 +1,128 @@
+//! The receive door for an ADDRESSED row (CC 5.4.6, CC 6.1.9): an owner
+//! binding, an `identity:occurrence` or its `identity:occurrence_revocation`
+//! at `cohort_scope: self` that names one contact in a signed `for_key_id`.
+//! There is no `addressed` scope word: the Kernel places the row from its
+//! `for_key_id` (`audience::place`), and the audience is the signer's self and
+//! that contact. A node that is in neither refuses the row
+//! (`federation_addressed_not_recipient`) and keeps nothing.
+//!
+//! "Self" here is what the seat lane reads: this node is the signer's, or its
+//! one live owner is the signer or a key of the signer's person, or it shares
+//! the signer's owner. The contact is the key named, or a node whose one live
+//! owner is that contact or a key of the contact's person.
+//!
+//! A directory that holds no identity of its own ([`FederationDirectory::node_key_id`]
+//! `None`) is no recipient to judge and refuses nothing.
+
+use crate::ask::audience::{live_owner_of, OWNERSHIP_PREFIX};
+use crate::federation::edition2::liveness::statement_parts;
+use crate::federation::{malformed_row, Error, FederationDirectory};
+use crate::present::Key;
+use ciris_verify_core::namespace_match::family_id;
+use std::collections::BTreeSet;
+
+/// The plane the refusal names.
+pub const PLANE: &str = "addressed";
+
+fn addressed_families() -> [String; 3] {
+    [
+        family_id(OWNERSHIP_PREFIX),
+        family_id("identity:occurrence"),
+        family_id("identity:occurrence_revocation"),
+    ]
+}
+
+/// Is `key` this person's, or the person's own identity? `person` is any of
+/// the person's keys.
+async fn of_one_person<D>(dir: &D, person: &Key, key: &Key) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if person == key {
+        return Ok(true);
+    }
+    let root = crate::ask::seats::person_of_key(dir, person)
+        .await
+        .map_err(|e| Error::Backend(format!("addressed: {e}")))?
+        .unwrap_or_else(|| person.clone());
+    let mut keys: BTreeSet<Key> = crate::ask::seats::person_keys(dir, &root)
+        .await
+        .map_err(|e| Error::Backend(format!("addressed: {e}")))?;
+    keys.insert(root);
+    Ok(keys.contains(key))
+}
+
+/// Is `me` in `who`'s self (the key itself, a node `who`'s person owns, or a
+/// node that shares `who`'s owner)?
+async fn in_selfs_of<D>(dir: &D, me: &Key, who: &Key) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if me == who {
+        return Ok(true);
+    }
+    let owner_of = |k: &Key| {
+        let k = k.clone();
+        async move {
+            live_owner_of(dir, &k)
+                .await
+                .map_err(|e| Error::Backend(format!("addressed: {e}")))
+        }
+    };
+    let Some(mine) = owner_of(me).await? else {
+        return Ok(false);
+    };
+    if of_one_person(dir, &mine, who).await? {
+        return Ok(true);
+    }
+    // `who` is itself a node of the same owner.
+    Ok(owner_of(who).await?.is_some_and(|theirs| theirs == mine))
+}
+
+/// Refuse a received addressed row this node is not a recipient of.
+///
+/// # Errors
+/// [`malformed_row::FEDERATION_ADDRESSED_NOT_RECIPIENT`]; directory reads.
+pub async fn refuse_not_recipient<D>(dir: &D, statement: &[u8]) -> Result<(), Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some((family, _)) = crate::federation::edition2::emit::family_of_statement(statement)
+    else {
+        return Ok(());
+    };
+    if !addressed_families().contains(&family) {
+        return Ok(());
+    }
+    let Some((protected, payload)) = statement_parts(statement) else {
+        return Ok(());
+    };
+    let text = |k: &str| payload.get_text(k).and_then(|v| v.as_text());
+    let (Some(contact), Some("self")) = (text("for_key_id"), text("cohort_scope")) else {
+        return Ok(());
+    };
+    let Some(me) = dir.node_key_id() else {
+        return Ok(());
+    };
+    let signer = text("author").map(str::to_owned).or_else(|| {
+        protected
+            .get_int(15)
+            .and_then(|c| c.get_int(1))
+            .and_then(|v| v.as_text())
+            .map(str::to_owned)
+    });
+    let contact = contact.to_owned();
+    let recipient = in_selfs_of(dir, &me, &contact).await?
+        || match &signer {
+            Some(s) => in_selfs_of(dir, &me, s).await?,
+            None => false,
+        };
+    if recipient {
+        return Ok(());
+    }
+    Err(Error::malformed_row(
+        PLANE,
+        malformed_row::FEDERATION_ADDRESSED_NOT_RECIPIENT,
+        format!("{me} is neither the signer's nor {contact}'s (CC 6.1.9)"),
+    ))
+}

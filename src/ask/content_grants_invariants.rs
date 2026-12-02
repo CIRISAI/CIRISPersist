@@ -146,6 +146,7 @@ async fn add_device_at(
             further_heads: &further,
             cites: &[],
             room_binding_xwing_pubkey: None,
+            for_key_id: None,
             at: crate::ask::produce::BindingScope::SelfScope,
         },
     )
@@ -376,6 +377,7 @@ async fn self_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Person
             identity_key_id: &p.pen.iss,
             occurrence_key_id: &d.pen.iss,
             author: None,
+            for_key_id: None,
             revoked_at_ms: 4000,
             effective_at_ms: 4000,
             head: &e_add.0,

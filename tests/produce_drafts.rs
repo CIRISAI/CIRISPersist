@@ -842,6 +842,7 @@ async fn evict_device_passes_verify() {
             identity_key_id: &a.pen.iss,
             occurrence_key_id: &b.pen.iss,
             author: Some(&a.pen.iss),
+            for_key_id: None,
             revoked_at_ms: 2000,
             effective_at_ms: 2000,
             head: &hash(0xC1),
@@ -866,6 +867,7 @@ async fn evict_device_passes_verify() {
             identity_key_id: &a.pen.iss,
             occurrence_key_id: &b.pen.iss,
             author: Some(&a.pen.iss),
+            for_key_id: None,
             revoked_at_ms: 2000,
             effective_at_ms: 2000,
             head: &hash(0xC1),
@@ -902,6 +904,7 @@ async fn evict_device_counted_path_two_voices_one_row() {
             identity_key_id: &a.pen.iss,
             occurrence_key_id: &c.pen.iss,
             author: None,
+            for_key_id: None,
             revoked_at_ms: 2000,
             effective_at_ms: 2000,
             head: &hash(0xC1),
@@ -1429,6 +1432,7 @@ async fn a_room_key_eviction_is_a_private_room_row_with_its_head_in_refs_head() 
             identity_key_id: &a.pen.iss,
             occurrence_key_id: &b.pen.iss,
             author: Some(&a.pen.iss),
+            for_key_id: None,
             revoked_at_ms: 2000,
             effective_at_ms: 2000,
             head: &hash(0xC1),
@@ -1806,6 +1810,7 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
             further_heads: &[],
             cites: &[],
             room_binding_xwing_pubkey: None,
+            for_key_id: None,
             at: ciris_persist::ask::produce::BindingScope::Federation,
         },
     )
@@ -1860,6 +1865,7 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
             further_heads: &[],
             cites: &[record_id],
             room_binding_xwing_pubkey: None,
+            for_key_id: None,
             at: ciris_persist::ask::produce::BindingScope::SelfScope,
         },
     )
@@ -1902,6 +1908,7 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
                 further_heads: &[],
                 cites: &[],
                 room_binding_xwing_pubkey: None,
+                for_key_id: None,
                 at: ciris_persist::ask::produce::BindingScope::SelfScope,
             },
         )
@@ -2096,6 +2103,7 @@ async fn a_device_add_carries_its_room_binding_key_and_reuse_is_refused() {
         further_heads: &[],
         cites: &[],
         room_binding_xwing_pubkey: key,
+        for_key_id: None,
         at: ciris_persist::ask::produce::BindingScope::SelfScope,
     };
     let d = occurrence(&p.pen, &base(Some(Vec::leak(rb.clone()))))
