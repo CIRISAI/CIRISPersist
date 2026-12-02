@@ -2299,10 +2299,16 @@ pub enum LocationPlacement<'a> {
     },
 }
 
-/// What a `location_proof:v1` row states: the family's members (`cell_id`,
-/// `cell_resolution`, `attestation_evidence`, `payloads.rs`'s table for
-/// `location_proof:{version}`) and the common `asserted_at` / `valid_until`,
-/// as v61's `LocationProof` carried them.
+/// What a `location_proof:v1` row states (CC ruling C38): `cell_id` (15
+/// lower-case hex characters, an H3 cell), `cell_resolution` (at most 7 and
+/// the cell's own), `asserted_at`, and `valid_until` (optional: absent is
+/// indefinite, live wherever liveness is read). `author` = `sub` = the
+/// subject, `pen.iss`.
+///
+/// `attestation_evidence` is NOT written: it is a BLIND member (ruling C39,
+/// other-authored evidence), carried only through the producers' blind
+/// option (`blind: &[&str]`, `erasable::seal`, lane-disclosure), never in
+/// clear.
 #[derive(Clone, Copy, Debug)]
 pub struct LocationProofFacts<'a> {
     /// The H3 cell, lowercase hex.
@@ -2316,8 +2322,6 @@ pub struct LocationProofFacts<'a> {
     /// `valid_until`, POSIX ms. Whether a held proof is in force at an
     /// instant is the rule crate's reading, not this row's.
     pub valid_until_ms: Option<u64>,
-    /// A hardware-attested location claim's bytes, if any.
-    pub attestation_evidence: Option<&'a [u8]>,
     /// Where the row is placed.
     pub placement: LocationPlacement<'a>,
 }
@@ -2361,9 +2365,6 @@ pub fn location_proof(pen: &Pen, p: &LocationProofFacts<'_>) -> Result<Draft, Er
     ];
     if let Some(u) = p.valid_until_ms {
         m.push((t("valid_until"), Value::Uint(u)));
-    }
-    if let Some(e) = p.attestation_evidence {
-        m.push((t("attestation_evidence"), Value::Bytes(e.to_vec())));
     }
     match p.placement {
         LocationPlacement::Commons => m.push((t("cohort_scope"), t("federation"))),

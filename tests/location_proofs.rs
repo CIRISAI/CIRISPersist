@@ -13,8 +13,8 @@ use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     location_proof, location_proof_withdraw, LocationPlacement, LocationProofFacts, Pen, RoomVoice,
 };
-use ciris_persist::ask::reads::{location_proofs_of, location_proofs_since};
-use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::ask::reads::{location_proof_family, location_proofs_of, location_proofs_since};
+use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, Draft};
 use ciris_persist::federation::edition2::ingest::StatementOutcome;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::federation::edition2::store::StatementCursor;
@@ -117,7 +117,6 @@ async fn run(dsn: &str, seed: [u8; 32]) {
         cell_resolution: 7,
         asserted_at_ms: at,
         valid_until_ms: Some(at + 30 * 86_400_000),
-        attestation_evidence: None,
         placement: LocationPlacement::Commons,
     };
     let st = p
@@ -172,6 +171,14 @@ async fn run(dsn: &str, seed: [u8; 32]) {
         .await
         .unwrap();
     let w_row = verdict("location proof withdrawal", &w, &kd);
+    // Ruling C41: the withdrawal names the proof as `refs.target`, no head.
+    let Value::Tag(18, inner) = cde::decode(&w).unwrap() else {
+        panic!("tag 18")
+    };
+    let wp = cde::decode(inner.as_array().unwrap()[2].as_bytes().unwrap()).unwrap();
+    let refs = wp.get_text("refs").expect("refs");
+    assert!(refs.get_text("target").is_some(), "{refs:?}");
+    assert!(refs.get_text("head").is_none(), "{refs:?}");
     e.put_edition2_statement(&w, None)
         .await
         .expect("withdrawal landed");
@@ -196,7 +203,13 @@ async fn run(dsn: &str, seed: [u8; 32]) {
     // does not have, and uppercase hex, before anything is signed.
     let c9 = cell(h3o::Resolution::Nine);
     let up = c7.to_uppercase();
-    for (cid, res) in [(c9.as_str(), 9u8), (c7.as_str(), 5), (up.as_str(), 7)] {
+    let zero = format!("0{c7}");
+    for (cid, res) in [
+        (c9.as_str(), 9u8),
+        (c7.as_str(), 5),
+        (up.as_str(), 7),
+        (zero.as_str(), 7),
+    ] {
         let bad = LocationProofFacts {
             cell_id: cid,
             cell_resolution: res,
@@ -213,7 +226,12 @@ async fn run(dsn: &str, seed: [u8; 32]) {
     let Value::Map(members) = cde::decode(&good.payload).unwrap() else {
         panic!("payload map")
     };
-    for (cid, res) in [(c9.clone(), 9u64), (c7.clone(), 5), (c7.to_uppercase(), 7)] {
+    for (cid, res, why) in [
+        (c9.clone(), 9u64, "rough-only"),
+        (c7.clone(), 5, "disagrees"),
+        (up.clone(), 7, "lowercase"),
+        (zero.clone(), 7, "15 lowercase hex"),
+    ] {
         let m: Vec<(Value, Value)> = members
             .iter()
             .map(|(k, v)| match k.as_text() {
@@ -234,12 +252,47 @@ async fn run(dsn: &str, seed: [u8; 32]) {
             .await
             .expect_err("a malformed location proof is refused");
         assert!(
-            err.to_string().contains("location_proof") || err.to_string().contains("cell"),
+            err.to_string().contains("location_proof") && err.to_string().contains(why),
             "{cid} at {res}: {err}"
         );
     }
+    // Ruling C38: a proof whose attester is not its subject is refused at
+    // the door (the producer cannot draft one: `sub` is always `pen.iss`).
+    let other = "urn:ietf:params:oauth:ckt:sha-256:not-the-signer";
+    let not_own = draft_row(
+        &p.pen.kid,
+        &p.pen.iss,
+        other,
+        "scores",
+        &location_proof_family(),
+        &Value::Map(members.clone()),
+    )
+    .expect("hand draft");
+    let err = e
+        .put_edition2_statement(&e.sign_draft(&not_own).await.unwrap(), None)
+        .await
+        .expect_err("an attester that is not the subject is refused");
+    assert!(err.to_string().contains("subject's own"), "{err}");
     let got = location_proofs_of(d.as_ref(), &p.pen.iss).await.unwrap();
     assert_eq!(got.len(), 1, "nothing malformed was kept: {got:?}");
+
+    // Ruling C38: an absent `valid_until` is indefinite, never refused.
+    let forever = LocationProofFacts {
+        valid_until_ms: None,
+        asserted_at_ms: at + 2000,
+        ..facts
+    };
+    let f = e
+        .sign_draft(&location_proof(&p.pen, &forever).unwrap())
+        .await
+        .unwrap();
+    let f_row = verdict("indefinite location proof", &f, &kd);
+    e.put_edition2_statement(&f, None)
+        .await
+        .expect("indefinite proof landed");
+    let got = location_proofs_of(d.as_ref(), &p.pen.iss).await.unwrap();
+    let held = got.iter().find(|g| g.row.0 == f_row).expect("held");
+    assert_eq!(held.valid_until_ms, None);
 }
 
 #[cfg(feature = "sqlite")]

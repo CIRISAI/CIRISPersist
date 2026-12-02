@@ -5104,6 +5104,13 @@ pub trait FederationDirectory: Send + Sync {
     /// `policy_blob.cohort_subkind == "geographic"` and returns those where
     /// [`location::h3_cell_contained`](crate::federation::location::h3_cell_contained)`(cell_id, constraint_cell)`.
     /// Non-geographic communities are never returned.
+    ///
+    /// v62.0.3 (CC ruling C42) — STALE: this reads the earlier
+    /// `policy_blob.geographic_constraint` path and decides containment in
+    /// persist. The ruled constraint is the community record's
+    /// `cohort_subkind_payload` = `geographic_constraint { cell_id,
+    /// cell_resolution }` (resolution 0 to 15; one finer than 7 gates nobody),
+    /// and the reading is `ciris-kernel` 0.6.11's `location::rooms_containing`.
     async fn communities_containing(&self, cell_id: &str) -> Result<Vec<Community>, Error>;
 
     /// v21.0.0 (CIRISPersist#504 FLOOR, CIRISEdge advertise/serve bridge) —

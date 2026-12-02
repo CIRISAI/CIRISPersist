@@ -41,6 +41,14 @@ pub fn parse_canonical_cell(cell_id: &str, cell_resolution: u8) -> Result<CellIn
             "location_proof cell_id must be lowercase hex (got {cell_id:?})"
         )));
     }
+    // v62.0.3 (CC ruling C38) — exactly 15 characters, the H3 index's one
+    // spelling: a leading zero would be a second encoding of the same cell.
+    if cell_id.len() != 15 {
+        return Err(Error::InvalidArgument(format!(
+            "location_proof cell_id is 15 lowercase hex characters (got {} in {cell_id:?})",
+            cell_id.len()
+        )));
+    }
     let raw = u64::from_str_radix(cell_id, 16).map_err(|_| {
         Error::InvalidArgument(format!("location_proof cell_id is not hex: {cell_id:?}"))
     })?;

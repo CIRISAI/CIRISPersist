@@ -369,6 +369,21 @@ fn one_row_checks(bytes: &[u8]) -> Result<(), Error> {
                     format!("location_proof: {why}"),
                 ));
             }
+            // CC 4.5.9, ruling C38: subject-only. The attester (`iss`), the
+            // `author` and the subject (`sub`) are one.
+            let claims = protected.get_int(15);
+            let iss = claims.and_then(|c| c.get_int(1)).and_then(Value::as_text);
+            let sub = claims.and_then(|c| c.get_int(2)).and_then(Value::as_text);
+            let author = payload.get_text("author").and_then(Value::as_text);
+            if iss.is_none() || iss != sub || iss != author {
+                return Err(refuse(
+                    crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+                    format!(
+                        "location_proof: a proof is its subject's own (CC 4.5.9): iss {iss:?}, \
+                         author {author:?}, sub {sub:?}"
+                    ),
+                ));
+            }
         }
         // (c) `delegation_purpose = owner_binding` is the ownership family's
         // alone (Verify checks the other half).
