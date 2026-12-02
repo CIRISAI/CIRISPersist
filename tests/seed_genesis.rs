@@ -550,6 +550,26 @@ async fn persist_admits_the_seed() {
         observed.push(("bundle-again".into(), l2));
     }
 
+    // CC 2.6.1.11 at pre12: a row held waiting for its bundle is re-asked
+    // when the bundle is held: the door's one re-read (`ask::admit::recheck`,
+    // "Held is derived by this re-verification, not stored") now reads each
+    // key record and the seat binding Kept, with no second path.
+    for (name, bytes) in &readback {
+        let sid = statement_id_of(bytes).expect("statement id");
+        let re = ciris_persist::ask::admit::recheck(
+            dir.as_ref(),
+            &sid,
+            &ciris_persist::ask::admit::NothingConcluded,
+            u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap(),
+        )
+        .await;
+        println!("T4 recheck {name} after the bundle: {re:?}");
+        assert!(
+            matches!(re, Ok(ciris_persist::ask::admit::Admitted::Kept { .. })),
+            "{name}: {re:?}"
+        );
+    }
+
     // Read back, byte-identical.
     for (name, bytes) in &readback {
         let sid = statement_id_of(bytes).expect("statement id");
