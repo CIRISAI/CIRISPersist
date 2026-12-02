@@ -250,7 +250,8 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
     // `sub`. The Kernel (0.6.11) allows only `addressed` for the family and
     // reads a stated `self` as `self`, so the row as written would be refused.
     // Read it as the table places it, the joiner being the named key.
-    // STAND-IN until the Constitution and the Kernel reconcile the two.
+    // STAND-IN, pending Kernel 0.6.12 placing `mls:welcome` at `self` with the
+    // joiner named in `sub`; remove it then.
     let scope = if scope == "self"
         && r.family == ciris_verify_core::namespace_match::family_id(crate::present::mls::P_WELCOME)
         && r.sub.starts_with(KEY_PREFIX)
