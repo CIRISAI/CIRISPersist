@@ -1412,7 +1412,7 @@ async fn edge_asks_body(node: &Engine, node_iss: &String, a: &Person, b: &Person
             whole_size: bd.disclosures.disclosures[0].len() as u64,
         };
         let word =
-            crate::ask::blobs::may_offer_blob(dir.as_ref(), &node_iss, peer, &digest, &link, true)
+            crate::ask::blobs::may_offer_blob(dir.as_ref(), node_iss, peer, &digest, &link, true)
                 .await
                 .expect("asked")
                 .word();
