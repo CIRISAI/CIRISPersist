@@ -2976,6 +2976,108 @@ async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on
     );
 }
 
+/// v62.0.3 — a plain COMMUNITY's rename: a later roster version restating
+/// its `role: founder` members is presented with no role (only an
+/// infrastructure community's changed founder set is an amendment; Kernel,
+/// 2026-12-01), so the rename concludes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_community_rename_concludes() {
+    a_plain_community_rename_concludes_on("sqlite::memory:").await;
+}
+
+/// The same on postgres (`CIRIS_PERSIST_TEST_PG_URL`; skipped when unset).
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_community_rename_concludes_postgres() {
+    let Some(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
+        eprintln!(
+            "a_plain_community_rename_concludes_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset"
+        );
+        return;
+    };
+    a_plain_community_rename_concludes_on(&dsn).await;
+}
+
+async fn a_plain_community_rename_concludes_on(dsn: &str) {
+    use ciris_persist::ask::produce::{roster_version, RecordChange, RosterMember};
+    use ciris_persist::ask::seats::row_concluded;
+    use ciris_persist::federation::edition2::names::RowId;
+    let a = person(0x81).await;
+    let b = person(0x82).await;
+    let kd = keys_of(&[&a, &b]);
+    let store = Engine::with_signer_pre_genesis(store_signer(), dsn)
+        .await
+        .expect("store engine");
+    let e = &store;
+    for p in [&a, &b] {
+        e.put_edition2_statement(&p.record, None)
+            .await
+            .expect("record");
+    }
+    let nonce = ciris_persist::federation::edition2::group_id::fresh_nonce().expect("nonce");
+    let founders: Vec<Founder> = [&a, &b]
+        .iter()
+        .map(|p| Founder {
+            key: p.pen.iss.clone(),
+            role: Some("founder".into()),
+        })
+        .collect();
+    let founded = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "club",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &nonce,
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found");
+    let land = |what: &'static str, d: Draft| {
+        let (a, b, kd) = (&a, &b, &kd);
+        async move {
+            let st_a = sign(a, &d).await;
+            let st_b = sign(b, &further_voice(&st_a, &b.pen).expect("voice")).await;
+            let r = verdict(what, &st_a, kd, None);
+            e.put_edition2_statement(&st_a, None).await.expect(what);
+            e.put_edition2_statement(&st_b, None).await.expect(what);
+            (r, st_a)
+        }
+    };
+    let (_, g_st) = land("founding", founded.draft.clone()).await;
+    let members: Vec<RosterMember> = [&a, &b]
+        .iter()
+        .map(|p| RosterMember {
+            key: p.pen.iss.clone(),
+            joined_at_ms: 1000,
+            role: Some("founder".into()),
+        })
+        .collect();
+    let change = roster_version(
+        &a.pen,
+        &RecordChange {
+            head_statement: &g_st,
+            members: &members,
+            name: Some("club two"),
+            consensus_protocol: None,
+            asserted_at_ms: 2000,
+            voice: RoomVoice::Public,
+        },
+    )
+    .expect("rename");
+    let (row, _) = land("rename", change).await;
+    let dir = e.federation_directory();
+    assert!(
+        row_concluded(dir.as_ref(), &RowId(row)).await.expect("ask"),
+        "the crate concludes a plain community's rename"
+    );
+}
+
 /// v62.0.3 — a `founder_only` family: one founder (`members[].role`
 /// `founder`, no `duty_holders`) seats an invitee alone. The wire carries no
 /// `duty_holders` on a family (CC 2.6.1.4); the presentation derives the

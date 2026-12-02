@@ -995,14 +995,14 @@ fn roster(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
         f.scope = Some(if merge { SCOPE_MEMBER } else { SCOPE_RECORD }.into());
         f.obj = text_of(p, "group").and_then(|g| group_obj(row, ctx, &g));
         // A founders' amendment: scope `record`, role `founder`, `to`
-        // every key the version names with role `founder`, and only where
-        // that set changes from the head's (an unchanged set is a plain
-        // record change). Never on a family: a family's founders change only
-        // by seat acts (a promotion is an offer of scope `founder` the member
-        // accepts, a demotion an unseat of `founder`), so a family's record
-        // change carries no role (Kernel, 2026-12-01).
-        let family = f.group_kind.as_deref() == Some("family");
-        if !merge && !family {
+        // every key the version names with role `founder`, ONLY for an
+        // infrastructure community and only where that set changes from the
+        // head's. The crate reads `role` on a record change for that one act
+        // and concludes nothing for any other stated role, so a family's and
+        // a plain community's later version carry none (a family's founders
+        // change only by seat acts) (Kernel, 2026-12-01).
+        let infrastructure = f.cohort_subkind.as_deref() == Some(SUBKIND_INFRASTRUCTURE);
+        if !merge && infrastructure {
             let mut founders = founders_of(&roster_members);
             founders.sort();
             let changed = ctx.head_founders.as_ref().is_none_or(|h| {
