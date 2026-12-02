@@ -116,6 +116,7 @@ use crate::present::k5::layers::{self, Concluded, Past};
 use crate::present::k5::seat::{
     self, Act, Choice, CommunityKind, Obj, RosterChange, SeatKind, SeatLaw, Seats, AGENT, NODE,
 };
+use crate::present::k5::window as kwindow;
 use crate::present::keys::{self as key_lane, KeyCtx, KeyDeriveError};
 use crate::present::seat::{
     group_id_bytes, KeyRecordRole, PersistCut, SeatCtx, SeatPresentError, TargetSeat,
@@ -153,6 +154,7 @@ const P_QUARANTINE: &str = "quarantine:{state}";
 const P_SLASHING: &str = "slashing:{outcome}";
 const P_TAKEDOWN: &str = "takedown_notice:{basis}";
 const P_RECONSIDERATION: &str = "reconsideration:{grounds}";
+const P_CONTENT_CLASS: &str = "content_class:{class}";
 
 const ROLE_HEAD: &str = "head";
 const ROLE_FURTHER_HEADS: &str = "further_heads";
@@ -1017,7 +1019,19 @@ fn is_lane(r: &PRow) -> bool {
 }
 
 fn present_rows(raw: &BTreeMap<RowId, PRow>, law: &SeatLaw) -> Result<Vec<PRow>, AskError> {
-    if let Some(w) = raw.values().find(|r| fam(r, P_WINDOW)) {
+    // A window row of a moderation report (its opener a `content_class`
+    // row) is presented (v62.0.3, CC 4.5.13); any other bears on a roster's
+    // lone path, which is not presented here yet.
+    let moderation_window = |r: &PRow| {
+        names_of(r, &[ROLE_TARGET])
+            .first()
+            .and_then(|t| raw.get(t))
+            .is_some_and(|o| fam(o, P_CONTENT_CLASS))
+    };
+    if let Some(w) = raw
+        .values()
+        .find(|r| fam(r, P_WINDOW) && !moderation_window(r))
+    {
         return Err(AskError::UndecidedAt {
             what: WHAT_LONE_PATH,
             row: w.id,
@@ -1218,10 +1232,19 @@ fn lane_conclude<'a>(
     rows: &[&'a PRow],
     law: &SeatLaw,
     spec: &PersistCut<'_>,
+    windows: Option<&kwindow::Tables<'_, PRow>>,
 ) -> Concluded<'a, PRow> {
     layers::conclude(
         rows.iter().copied(),
         |p: &Past<'_, 'a, PRow>| {
+            // v62.0.3: a window row (an opener, an answer, a receipt, a
+            // landing) concludes by the window lane's rule where the caller
+            // supplies the tables; every other row by the seat's.
+            if let Some(w) = windows {
+                if let Some(v) = kwindow::rule(p, w, law, spec) {
+                    return v;
+                }
+            }
             let r = p.row();
             let key = r.key.record.is_some() || r.key.revocation.is_some();
             let seat_lane = !key || is_founding(r);
@@ -1246,7 +1269,7 @@ fn with_concluded<T>(
             key_view: Some(reading),
             trust_root: None,
         };
-        let sc = lane_conclude(refs, law, &spec);
+        let sc = lane_conclude(refs, law, &spec, None);
         f(&sc, &spec)
     })
 }
@@ -1270,7 +1293,7 @@ fn with_reading<T>(
         key_view: None,
         trust_root: None,
     };
-    let c0 = lane_conclude(&refs, law, &plain);
+    let c0 = lane_conclude(&refs, law, &plain, None);
     let roster = seat::self_roster_ends(&c0, law, &plain);
     let final_: BTreeSet<Id> = (0..c0.g.len())
         .filter(|&i| seat::final_by_ack(&c0, law, &plain, i, Some((&kc, &roster))))
@@ -1328,6 +1351,38 @@ impl Presented {
             stalled: self.stalled.clone(),
             geographic_held: self.geographic_held.clone(),
         }
+    }
+
+    /// v62.0.3 (lane moderation) — the same set with one more presented row.
+    #[must_use]
+    pub fn with_row(&self, row: PRow) -> Presented {
+        let mut rows = self.rows.clone();
+        rows.push(row);
+        Presented {
+            rows,
+            over: self.over,
+            law: self.law,
+            stalled: self.stalled.clone(),
+            geographic_held: self.geographic_held.clone(),
+        }
+    }
+
+    /// [`Self::read`], the set concluded with the window lane's rule for every
+    /// window row (`window::rule`, over `windows`: the opener's table by its
+    /// window name) and the seat's for the rest.
+    pub fn read_windows<T>(
+        &self,
+        windows: &kwindow::Tables<'_, PRow>,
+        f: impl FnOnce(&Concluded<'_, PRow>, &PersistCut<'_>) -> T,
+    ) -> T {
+        with_reading(&self.rows, self.law, |reading, refs| {
+            let spec = PersistCut {
+                key_view: Some(reading),
+                trust_root: None,
+            };
+            let sc = lane_conclude(refs, self.law, &spec, Some(windows));
+            f(&sc, &spec)
+        })
     }
 
     /// The crate's conclusion of the set and the cut it was read under.

@@ -786,6 +786,9 @@ fn by_family(
         if let (Some(op), Some(w)) = (one_of(&row.refs, ROLE_TARGET), outcome) {
             f.landing = Some((op, w.into()));
         }
+        // The window the row is a step of: its opener (`refs.target`), the
+        // window lane's `of()` (a receipt's, a landing's).
+        f.of_row = one_of(&row.refs, ROLE_TARGET);
     } else if is_family(row, P_ACK) {
         f.kind = SeatKind::Ack;
         let acts = ids_of(&row.refs, ROLE_ACK);

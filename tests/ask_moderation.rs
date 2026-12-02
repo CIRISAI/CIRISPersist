@@ -13,10 +13,10 @@
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::moderation::{
     act_standing, content_class_flag, content_class_flags, lifted_item_view, lone_act_in_force,
-    members_action_tombstone, members_vote, moderation_ballot, objection_raised, peer_readmission,
-    peer_refusal, peer_refusal_update, quarantine_release, quarantine_withhold, refused_peers,
-    reveal, slashing_verdict, view_consent, Flag, PeerRefusal, RoomAct, Standing,
-    MEMBERS_ACTION_BASIS,
+    members_action_tombstone, members_vote, members_window_step, moderation_ballot,
+    objection_raised, peer_readmission, peer_refusal, peer_refusal_update, quarantine_release,
+    quarantine_withhold, refused_peers, slashing_verdict, view_consent, window_landing, Flag,
+    Landing, PeerRefusal, RoomAct, Standing, WindowAt, WindowStep, MEMBERS_ACTION_BASIS,
 };
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, found_room, further_voice, ContentFacts, Founder, Founding,
@@ -361,7 +361,11 @@ async fn flags_body(dsn: &str) {
     assert_eq!(f.ballots, vec![ballot_id]);
 
     // The viewer's reveal of the item is kept by the door.
-    let rv = sign(a, &reveal(&a.pen, &item.0, 2500).unwrap()).await;
+    let rv = sign(
+        a,
+        &view_consent(&a.pen, &act(&group, &head, 2500), "reported", &item.0).unwrap(),
+    )
+    .await;
     put(e, &rv).await;
     let held = ciris_persist::ask::rows::RowSet::gather(
         dir.as_ref(),
@@ -1276,4 +1280,197 @@ async fn postgres_a_roster_vote_is_well_formed_and_admitted() {
         return;
     };
     roster_vote_body(&dsn).await;
+}
+
+// ------------------------------------------------ the clock of a window
+
+fn dimension_of(d: &Draft) -> String {
+    let p = ciris_verify_core::cde::decode(&d.payload).expect("cbor");
+    p.get_text("dimension")
+        .and_then(Value::as_text)
+        .unwrap()
+        .to_owned()
+}
+
+/// CC 4.5.13, the clock of a window: a member holds an open report, and once
+/// ITS OWN window has run (the landing's instant less the held row's, at least
+/// 172 800 s) lands it. Which word the landing states is the Kernel's reading
+/// over the rows held (a strict majority of those who voted, two voices at
+/// least); a landing stating the other word concludes nothing.
+async fn window_body(dsn: &str) {
+    type Case<'a> = (&'a str, Vec<(usize, &'a str)>, Landing, Vote);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "two for: a strict majority of two voices carries",
+            vec![(1, "for"), (2, "for")],
+            Landing::Landed,
+            Vote::For,
+        ),
+        (
+            "one for and one against: not a strict majority",
+            vec![(1, "for"), (2, "against")],
+            Landing::Refused,
+            Vote::None,
+        ),
+        (
+            "one voice alone is below the floor",
+            vec![(1, "for")],
+            Landing::Refused,
+            Vote::None,
+        ),
+    ];
+    for (name, ballots, want, vote) in cases {
+        let ps = people(dsn, 3).await;
+        let (a, b, c) = (&ps[0], &ps[1], &ps[2]);
+        let dir = a.engine.federation_directory();
+        let (group, head) = room_n(&ps, &[0]).await;
+        let gid = group_id32(&group).expect("group id");
+        let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+        let facts = ContentFacts {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 1500,
+        };
+        let msg = sign(
+            c,
+            &content_row(&c.pen, "chat:message:v1", &body, &facts).unwrap(),
+        )
+        .await;
+        let item = put(&a.engine, &msg).await;
+        let flag = sign(
+            c,
+            &content_class_flag(
+                &c.pen,
+                &act(&group, &head, 1600),
+                &Flag {
+                    item: &item.0,
+                    author: &c.pen.iss,
+                    class: "reported",
+                },
+            )
+            .unwrap(),
+        )
+        .await;
+        let proposal = put(&a.engine, &flag).await;
+        for (who, choice) in &ballots {
+            let p = &ps[*who];
+            let v = sign(
+                p,
+                &moderation_ballot(&p.pen, &act(&group, &head, 1700), &proposal.0, choice).unwrap(),
+            )
+            .await;
+            put(&a.engine, &v).await;
+        }
+        // The held row is the member's own instant, a window's length ago; the
+        // landing is signed now (the door refuses a future instant).
+        let now = now_ms() - 172_800_000;
+        let step = |at: i64| {
+            let d = dir.clone();
+            let pen = b.pen.clone();
+            async move {
+                members_window_step(d.as_ref(), &gid, &proposal, &pen, at)
+                    .await
+                    .unwrap_or_else(|e| panic!("{e}"))
+            }
+        };
+        // First held: b's held draft.
+        let WindowStep::Hold(h) = step(now).await else {
+            panic!("{name}: a held draft first");
+        };
+        assert_eq!(dimension_of(&h), "window:held:v1");
+        let held_st = sign(b, &h).await;
+        put(&a.engine, &held_st).await;
+        // Before 172 800 s: no landing draft.
+        assert!(
+            matches!(step(now + 172_799_000).await, WindowStep::Waiting { .. }),
+            "{name}: before the window has run there is no landing"
+        );
+        // Before the landing, the members' count reads open.
+        assert_eq!(
+            members_vote(dir.as_ref(), &gid, &proposal).await.unwrap(),
+            Vote::None,
+            "{name}"
+        );
+        // At the window's length: the landing the Kernel concludes.
+        let WindowStep::Land(l) = step(now + 172_800_000).await else {
+            panic!("{name}: a landing draft once the window has run");
+        };
+        let word = match want {
+            Landing::Landed => "window:landed:v1",
+            Landing::Refused => "window:refused:v1",
+        };
+        assert_eq!(dimension_of(&l), word, "{name}");
+        // A landing stating the OTHER word concludes nothing.
+        let held_id = RowId::of_statement(&held_st).unwrap();
+        let at = WindowAt {
+            cohort_scope: "community",
+            group: Some(("community_id", &group)),
+        };
+        let other = if want == Landing::Landed {
+            Landing::Refused
+        } else {
+            Landing::Landed
+        };
+        let counted: Vec<[u8; 32]> = ballots_ids(&a.engine, &proposal).await;
+        let wrong = sign(
+            b,
+            &window_landing(
+                &b.pen,
+                &at,
+                other,
+                &proposal.0,
+                &held_id.0,
+                &counted,
+                u64::try_from(now + 172_800_000).unwrap(),
+            )
+            .unwrap(),
+        )
+        .await;
+        put(&a.engine, &wrong).await;
+        assert_eq!(
+            members_vote(dir.as_ref(), &gid, &proposal).await.unwrap(),
+            Vote::None,
+            "{name}: a landing stating the other word concludes nothing"
+        );
+        // The Kernel's own landing carries (or not).
+        put(&a.engine, &sign(b, &l).await).await;
+        assert_eq!(
+            members_vote(dir.as_ref(), &gid, &proposal).await.unwrap(),
+            vote,
+            "{name}"
+        );
+    }
+}
+
+/// The ballot rows held for a proposal (by the directory's scan).
+async fn ballots_ids(e: &Engine, proposal: &RowId) -> Vec<[u8; 32]> {
+    let dir = e.federation_directory();
+    let scan = ciris_persist::ask::rows::Scan::of(dir.as_ref())
+        .await
+        .expect("scan");
+    let fam = ciris_verify_core::namespace_match::family_id("ballot:moderation_action");
+    scan.naming(proposal)
+        .into_iter()
+        .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam))
+        .map(|i| i.0)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_the_clock_of_a_window_lands_what_the_kernel_concludes() {
+    window_body("sqlite::memory:").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_the_clock_of_a_window_lands_what_the_kernel_concludes() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    window_body(&dsn).await;
 }
