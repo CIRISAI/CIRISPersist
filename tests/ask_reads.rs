@@ -659,6 +659,11 @@ async fn feed_item_names_the_row_and_its_class() {
         assert_eq!(item.family, a.family.to_string(), "{family}");
         assert_eq!(item.family, family, "{family}");
         assert_eq!(item.dimension, None, "{family}: the payload states none");
+        assert_eq!(
+            item.size,
+            bytes.len(),
+            "{family}: the statement's encoded length"
+        );
     }
     // A row that states its dimension: two kinds under one family header.
     for dim in ["membership:removal:v1", "membership:proposal:v1"] {

@@ -674,6 +674,9 @@ pub struct FeedItem {
     /// (`membership:removal:v1`, `membership:proposal:v1`,
     /// `key_grant:epoch:v1`): the concrete kind within its family.
     pub dimension: Option<String>,
+    /// v62.0.3 — the statement's encoded length in bytes, so a host routes a
+    /// row over the large-row threshold (`planes::LARGE_ROW_BYTES`) by size.
+    pub size: usize,
 }
 
 /// Name and class one held statement from its bytes. The class is decided
@@ -698,6 +701,7 @@ pub fn feed_item(bytes: &[u8]) -> Result<FeedItem, ReadError> {
         row: a.row_id,
         class: feed_class_of(&a.family),
         family: a.family.to_string(),
+        size: bytes.len(),
         dimension: a
             .payload
             .get_text("dimension")
