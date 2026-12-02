@@ -289,6 +289,13 @@ pub(crate) async fn fire_confirm_resume(d: &dyn FederationDirectory) {
     );
     let f = halt_in_force(d, ACCORD, now).await.unwrap().unwrap();
     assert!(f.confirmed && f.remaining_ms.is_none(), "I2342: confirmed");
+    assert!(
+        stored(d)
+            .await
+            .active_halt(86_400)
+            .is_some_and(|h| h.confirmed),
+        "I2342: the confirmation is also recorded in the stored latch (Verify's table)"
+    );
     let long_after = now + Duration::seconds(FUSE_SECS * 3);
     assert!(
         halt_in_force(d, ACCORD, long_after)
@@ -1048,6 +1055,86 @@ pub(crate) async fn the_producer_row_is_the_tables_row(d: &dyn FederationDirecto
     }
 }
 
+/// Flip the stored latch's `confirmed` to `to`, leaving the rest.
+async fn set_stored_confirmed(d: &dyn FederationDirectory, to: bool) {
+    let row = d.get_active_halt(ACCORD).await.unwrap().unwrap();
+    let json = row.latch_json.expect("a stored latch");
+    let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let slot = v
+        .get_mut("halt")
+        .and_then(|h| h.get_mut("confirmed"))
+        .expect("the stored latch states confirmed");
+    assert_eq!(slot, &serde_json::Value::Bool(!to), "{json}");
+    *slot = serde_json::Value::Bool(to);
+    d.set_active_halt(ACCORD, &row.active_halt_id, Some(&v.to_string()))
+        .await
+        .unwrap();
+}
+
+/// **I2482** (HALT-235) — confirmation reaches `halt_in_force` by two paths,
+/// the latch's `confirmed` and the recorded counted `confirmed` row; each
+/// alone holds the halt past its fuse (they are OR'd: a confirmed halt never
+/// lapses, and nothing un-halts), and `confirmed` reports the OR.
+pub(crate) async fn confirmation_has_two_paths(d: &dyn FederationDirectory) {
+    install_v2(d).await.unwrap();
+    let r = roster(d).await;
+    let at = now_ms();
+    let now = crate::host::clock::now();
+    let past = |b: u8| reading(b, 100 + FUSE_MS + 10);
+    // Only the LATCH says confirmed: a lone halt, its stored latch flipped.
+    let h = holder_halt(0, "i2482-latch-only", 0x86, at, at + 48 * HOUR_MS);
+    assert!(
+        put_invocation_with(d, &h, Some(&r), now, reading(0x06, 100))
+            .await
+            .unwrap()
+            .latched
+    );
+    set_stored_confirmed(d, true).await;
+    let f = halt_in_force_with(d, ACCORD, now, past(0x06))
+        .await
+        .unwrap()
+        .expect("I2482: a latch-confirmed halt never lapses");
+    assert!(
+        f.confirmed && f.remaining_ms.is_none(),
+        "I2482: the latch's confirmation is reported: {f:?}"
+    );
+    // Only the ROW says confirmed: a counted confirmed row, the stored
+    // latch flipped back to unconfirmed.
+    d.clear_active_halt(ACCORD, &row_of(&h).hex())
+        .await
+        .unwrap();
+    let h2 = holder_halt(0, "i2482-row-only", 0x87, at + 5, at + 48 * HOUR_MS);
+    let id2 = row_of(&h2);
+    assert!(
+        put_invocation_with(d, &h2, Some(&r), now, reading(0x07, 100))
+            .await
+            .unwrap()
+            .latched
+    );
+    for i in 0..2 {
+        let v = voice(i, "confirmed", &id2.0, "i2482-confirm", 0x88, at + 6);
+        put_lifecycle_with(d, &v, now, reading(0x07, 100))
+            .await
+            .unwrap();
+    }
+    assert!(
+        stored(d)
+            .await
+            .active_halt(86_400)
+            .is_some_and(|x| x.confirmed),
+        "I2482: the counted row confirmed the latch too"
+    );
+    set_stored_confirmed(d, false).await;
+    let f = halt_in_force_with(d, ACCORD, now, past(0x07))
+        .await
+        .unwrap()
+        .expect("I2482: a row-confirmed halt never lapses");
+    assert!(
+        f.confirmed && f.remaining_ms.is_none(),
+        "I2482: the row's confirmation is reported: {f:?}"
+    );
+}
+
 #[cfg(feature = "sqlite")]
 mod sqlite {
     use crate::store::Backend as _;
@@ -1108,6 +1195,11 @@ mod sqlite {
     #[tokio::test]
     async fn i2481_producer_row_is_the_tables_row_sqlite() {
         Box::pin(super::the_producer_row_is_the_tables_row(&store().await)).await;
+    }
+
+    #[tokio::test]
+    async fn i2482_confirmation_has_two_paths_sqlite() {
+        Box::pin(super::confirmation_has_two_paths(&store().await)).await;
     }
 
     #[tokio::test]
@@ -1199,6 +1291,12 @@ mod postgres {
     async fn i2481_producer_row_is_the_tables_row_postgres() {
         let Some(b) = store().await else { return };
         Box::pin(super::the_producer_row_is_the_tables_row(&b)).await;
+    }
+
+    #[tokio::test]
+    async fn i2482_confirmation_has_two_paths_postgres() {
+        let Some(b) = store().await else { return };
+        Box::pin(super::confirmation_has_two_paths(&b)).await;
     }
 
     #[tokio::test]

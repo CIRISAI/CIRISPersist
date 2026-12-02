@@ -885,6 +885,16 @@ where
     let names_it = latch
         .active_halt(fuse)
         .is_some_and(|h| h.halt_row == halt_row.0);
+    // v62.0.3 — confirmation is read from TWO places and either one holds
+    // the halt: the latch's `confirmed` (Verify's table: a confirmed halt
+    // never lapses) and the door's recorded counted `confirmed` row (the
+    // memory a latch re-derived at zero elapsed, or lost, does not have).
+    // They are OR'd, so the answer never lapses a halt either has confirmed
+    // (never un-halted); `confirmed` reports the OR.
+    let confirmed = confirmed
+        || latch
+            .active_halt(fuse)
+            .is_some_and(|h| h.halt_row == halt_row.0 && h.confirmed);
     if !confirmed && !names_it {
         return Ok(None);
     }
