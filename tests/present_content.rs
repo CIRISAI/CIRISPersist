@@ -55,6 +55,7 @@ fn row(n: u8, row_type: &str, family: &str, sub: &str, members: &[(&str, Value)]
         content: Default::default(),
         aud: Default::default(),
         standing: Default::default(),
+        mls: Default::default(),
     }
 }
 

@@ -1,0 +1,101 @@
+//! v62.0.3 (pre12) — **the MLS reads**, for Edge: the Engine's verbs over
+//! [`crate::ask::mls`], run on the Engine's one backend. The drafts are
+//! [`crate::ask::produce::mls`]'s (pure; Edge signs).
+
+use std::collections::BTreeSet;
+
+use super::{BackendDispatch, Engine};
+use crate::ask::mls::{self, MlsError, Trees};
+use crate::ask::seats::GroupId32;
+use crate::federation::edition2::names::RowId;
+use crate::present::k5::mls::{CommitHead, Delta};
+use crate::present::Key;
+
+macro_rules! on_backend {
+    ($s:expr, $b:ident => $e:expr) => {
+        match &$s.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(arc) => {
+                let $b = arc.as_ref();
+                $e
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(arc) => {
+                let $b = arc.as_ref();
+                $e
+            }
+        }
+    };
+}
+
+impl Engine {
+    /// **The current Commit head of a group** (the Kernel's
+    /// `mls::commit_head`): `Empty`, `One`, or a `Fork` of undecided
+    /// branches; `Waits` on a row not held. `trees` is the caller's reading
+    /// of the MLS group at each Commit ([`Trees`]).
+    ///
+    /// # Errors
+    /// [`MlsError`].
+    pub async fn mls_commit_head(
+        &self,
+        room: &GroupId32,
+        trees: Trees<'_>,
+    ) -> Result<CommitHead<RowId>, MlsError> {
+        on_backend!(self, b => mls::commit_head(b, room, trees).await)
+    }
+
+    /// **Whether a Commit stands** (`mls::branch_standing`): a call key is
+    /// derived only from a standing branch.
+    ///
+    /// # Errors
+    /// [`MlsError::Waiting`] on a row not held; [`MlsError`].
+    pub async fn mls_branch_standing(
+        &self,
+        room: &GroupId32,
+        commit: &RowId,
+        trees: Trees<'_>,
+    ) -> Result<bool, MlsError> {
+        on_backend!(self, b => mls::branch_standing(b, room, commit, trees).await)
+    }
+
+    /// **The device keys a Commit adds and removes** (`mls::commit_delta`).
+    ///
+    /// # Errors
+    /// [`MlsError::Waiting`] on a row not held; [`MlsError`].
+    pub async fn mls_commit_delta(
+        &self,
+        room: &GroupId32,
+        commit: &RowId,
+        trees: Trees<'_>,
+    ) -> Result<Delta<Key>, MlsError> {
+        on_backend!(self, b => mls::commit_delta(b, room, commit, trees).await)
+    }
+
+    /// **The standing Commits that spend a KeyPackage row**
+    /// (`mls::key_package_spent_by`); empty is unspent. A spent KeyPackage is
+    /// not served ([`crate::ask::audience::may_receive`] answers `No`).
+    ///
+    /// # Errors
+    /// [`MlsError`].
+    pub async fn mls_key_package_spent_by(
+        &self,
+        room: &GroupId32,
+        package: &RowId,
+        trees: Trees<'_>,
+    ) -> Result<BTreeSet<RowId>, MlsError> {
+        on_backend!(self, b => mls::key_package_spent_by(b, room, package, trees).await)
+    }
+
+    /// **Whether a KeyPackage row is spent** (`mls::key_package_spent`).
+    ///
+    /// # Errors
+    /// [`MlsError`].
+    pub async fn mls_key_package_spent(
+        &self,
+        room: &GroupId32,
+        package: &RowId,
+        trees: Trees<'_>,
+    ) -> Result<bool, MlsError> {
+        on_backend!(self, b => mls::key_package_spent(b, room, package, trees).await)
+    }
+}

@@ -275,6 +275,7 @@ fn bare_row(family: &str) -> ciris_persist::present::PRow {
         content: Default::default(),
         aud: Default::default(),
         standing: Default::default(),
+        mls: Default::default(),
     }
 }
 

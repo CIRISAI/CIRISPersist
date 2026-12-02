@@ -42,6 +42,7 @@ pub mod disclosures;
 #[cfg(all(test, feature = "sqlite"))]
 mod disclosures_invariants;
 pub mod hello;
+pub mod mls;
 pub mod moderation;
 pub mod occurrence_plan;
 pub mod person;

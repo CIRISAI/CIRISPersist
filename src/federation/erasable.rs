@@ -216,6 +216,70 @@ pub fn seal(payload: &Value, members: &[&str]) -> Result<(Value, DisclosureSet),
     Ok((Value::Map(m), DisclosureSet { disclosures: out }))
 }
 
+/// Mint one array-element disclosure `[salt(16), value]`.
+fn mint_element(value: Value) -> Result<Vec<u8>, SealRefusal> {
+    let mut salt = [0u8; SALT_LEN];
+    getrandom::getrandom(&mut salt).map_err(|_| SealRefusal::SaltDrawRefused)?;
+    Ok(cde::encode(&Value::Array(vec![
+        Value::Bytes(salt.to_vec()),
+        value,
+    ])))
+}
+
+/// v62.0.3 (CC 5.1, the leaf vouch) — **mint the elements of the array
+/// member `member` blind**: each of `elements` becomes a tag-60 redacted
+/// element standing for its disclosure `[salt(16), value]`, then `pad` random 32-byte digests (the entries no disclosure
+/// opens), so the array's length is `elements.len() + pad`. The array is
+/// the member's value in the top-level map of `payload`. The slots are
+/// shuffled: a position betrays neither a real entry nor padding.
+///
+/// # Errors
+/// [`SealRefusal`]: `HeaderNotAnObject` where `payload` is no map,
+/// `MemberAbsent` where it carries no `member`, `SaltDrawRefused` where the
+/// RNG refuses (also for a pad digest or the shuffle).
+pub fn seal_elements(
+    payload: &Value,
+    member: &str,
+    elements: Vec<Value>,
+    pad: usize,
+) -> Result<(Value, DisclosureSet), SealRefusal> {
+    let Value::Map(m) = payload else {
+        return Err(SealRefusal::HeaderNotAnObject);
+    };
+    let mut m = m.clone();
+    let Some(pos) = m.iter().position(|(k, _)| k.as_text() == Some(member)) else {
+        return Err(SealRefusal::MemberAbsent(member.to_owned()));
+    };
+    let mut slots: Vec<Value> = Vec::with_capacity(elements.len() + pad);
+    let mut out = Vec::with_capacity(elements.len());
+    for e in elements {
+        let d = mint_element(e)?;
+        slots.push(Value::Tag(
+            TAG_REDACTED_ELEMENT,
+            Box::new(Value::Bytes(digest_of(&d).to_vec())),
+        ));
+        out.push(d);
+    }
+    for _ in 0..pad {
+        let mut r = [0u8; 32];
+        getrandom::getrandom(&mut r).map_err(|_| SealRefusal::SaltDrawRefused)?;
+        slots.push(Value::Tag(
+            TAG_REDACTED_ELEMENT,
+            Box::new(Value::Bytes(r.to_vec())),
+        ));
+    }
+    // Fisher-Yates over the slots: a position betrays neither a real entry
+    // nor a padding one.
+    for i in (1..slots.len()).rev() {
+        let mut r = [0u8; 8];
+        getrandom::getrandom(&mut r).map_err(|_| SealRefusal::SaltDrawRefused)?;
+        let j = usize::try_from(u64::from_le_bytes(r) % (i as u64 + 1)).unwrap_or(0);
+        slots.swap(i, j);
+    }
+    m[pos].1 = Value::Array(slots);
+    Ok((Value::Map(m), DisclosureSet { disclosures: out }))
+}
+
 /// Whether `payload` carries any blind member or element.
 #[must_use]
 pub fn is_erasable(payload: &Value) -> bool {

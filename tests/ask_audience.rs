@@ -716,6 +716,7 @@ fn fixture_row(family: &str, scope: &str, room: Option<&str>, named: &[&str]) ->
         content: Default::default(),
         aud: Default::default(),
         standing: Default::default(),
+        mls: Default::default(),
     };
     r.aud.family = family.into();
     r.aud.scope = scope.into();

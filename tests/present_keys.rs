@@ -57,6 +57,7 @@ fn row(
         content: Default::default(),
         aud: Default::default(),
         standing: Default::default(),
+        mls: Default::default(),
     }
 }
 

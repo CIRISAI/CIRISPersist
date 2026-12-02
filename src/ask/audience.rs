@@ -464,6 +464,21 @@ where
     {
         return Ok(MayReceive::No);
     }
+    // CC 5.1 — a SPENT KeyPackage is not served (consume-once): a standing
+    // Commit of its room cites it.
+    if let Some(m) = crate::ask::mls::spent_package_withheld(dir, row)
+        .await
+        .map_err(|e| match e {
+            crate::ask::mls::MlsError::Gather(g) => AudienceError::Gather(g),
+            crate::ask::mls::MlsError::Audience(a) => a,
+            crate::ask::mls::MlsError::Ask(a) => a.into(),
+            other => AudienceError::Seats(Box::new(crate::ask::seats::AskError::Directory(
+                Box::new(crate::federation::Error::Backend(other.to_string())),
+            ))),
+        })?
+    {
+        return Ok(m);
+    }
     // CC 2.1 + CC 3.1.3 (part_3:1998), joint CC+Kernel ruling 2026-12-02: an
     // occurrence's audience is its STATED scope, read by `place` like any
     // row. Persist derives nothing from the owner's bindings.

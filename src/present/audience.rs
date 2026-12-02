@@ -244,6 +244,21 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
         None if follows_family(&r.family) => ctx.placed_scope.unwrap_or("").to_owned(),
         None => String::new(),
     };
+    // CC 5.1: an `mls:welcome` is PLACED `addressed` (family_placement.tsv),
+    // while its payload states `cohort_scope: "self"` (the CDDL's constant,
+    // which Verify's `check_mls_welcome` requires) with the joiner named in
+    // `sub`. The Kernel (0.6.11) allows only `addressed` for the family and
+    // reads a stated `self` as `self`, so the row as written would be refused.
+    // Read it as the table places it, the joiner being the named key.
+    // STAND-IN until the Constitution and the Kernel reconcile the two.
+    let scope = if scope == "self"
+        && r.family == ciris_verify_core::namespace_match::family_id(crate::present::mls::P_WELCOME)
+        && r.sub.starts_with(KEY_PREFIX)
+    {
+        "addressed".to_owned()
+    } else {
+        scope
+    };
     let mut named: Vec<Key> = Vec::new();
     if r.sub.starts_with(KEY_PREFIX) {
         named.push(r.sub.clone());
