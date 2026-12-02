@@ -412,26 +412,6 @@ fn one_row_checks(bytes: &[u8]) -> Result<(), Error> {
         {
             return Err(malformed("cohort_scope"));
         }
-        // (b5) v62.0.3 (CC 3.1.2.1) — the acceptance of a grant is the
-        // grantee's owner's act: the grantee (its `sub`) never signs it.
-        if crate::ask::produce::is_grant_reply(&payload) {
-            let iss = protected
-                .get_int(15)
-                .and_then(|c| c.get_int(1))
-                .and_then(Value::as_text);
-            let sub = protected
-                .get_int(15)
-                .and_then(|c| c.get_int(2))
-                .and_then(Value::as_text);
-            let author = payload.get_text("author").and_then(Value::as_text);
-            if sub.is_some() && (iss == sub || author == sub) {
-                return Err(refuse(
-                    crate::ask::produce::ACCEPTANCE_BY_GRANTEE,
-                    "acceptance_by_grantee: the reply to a grant is signed by the grantee it names; the grantee's \
-                     own key never signs it (CC 3.1.2.1)",
-                ));
-            }
-        }
         // (c) `delegation_purpose = owner_binding` is the ownership family's
         // alone (Verify checks the other half).
         let purpose = payload
@@ -472,6 +452,15 @@ where
         .and_then(|c| c.get_int(2))
         .and_then(Value::as_text)
         .map(str::to_owned);
+    let protected_iss = protected
+        .get_int(15)
+        .and_then(|c| c.get_int(1))
+        .and_then(Value::as_text)
+        .map(str::to_owned);
+    let author = payload
+        .get_text("author")
+        .and_then(Value::as_text)
+        .map(str::to_owned);
     let Ok(names) = crate::federation::edition2::names::names_of(&payload) else {
         return Ok(());
     };
@@ -489,6 +478,19 @@ where
                 .get_int(15)
                 .and_then(|c| c.get_int(2))
                 .and_then(Value::as_text);
+            // CC 3.1.2.1: the acceptance of a root grant is the grantee's
+            // OWNER's act; the grantee's own key never signs or authors it.
+            // Read here, where the grant it answers is held and is a root
+            // grant: a group-less reply to a duty conferral (Verify's minted
+            // seat cases) is the conferee's own acceptance and is not this.
+            let iss = protected_iss.as_deref();
+            if grantee.is_some() && (iss == grantee || author.as_deref() == grantee) {
+                return Err(refuse(
+                    crate::ask::produce::ACCEPTANCE_BY_GRANTEE,
+                    "acceptance_by_grantee: the reply to a grant is signed by the grantee it names; the grantee's \
+                     own key never signs it (CC 3.1.2.1)",
+                ));
+            }
             if grantee != sub.as_deref() {
                 return Err(refuse(
                     crate::ask::produce::ACCEPTANCE_OTHER_GRANTEE,
