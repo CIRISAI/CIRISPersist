@@ -871,7 +871,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("check_family_charter_admission", Class::Gate),
     ("check_federation", Class::Gate),
     ("validate_subject_key_ids", Class::Gate),
-    ("check_geographic_community_admission", Class::Gate),
     ("check_infra_attest_role_admission", Class::Gate),
     ("check_instant_binding", Class::Gate),
     ("check_no_moderator_federate_apply", Class::Gate),
@@ -3300,13 +3299,10 @@ mod tests {
         ),
         // v57.0.0 (CIRISPersist#934 step 2) — the community plane. A community
         // record's two receipt-time folds read the clock before #934 and still
-        // read receipt (#1049 candidates): the members' in-force location
-        // proofs, and the founders' node-bearing (#925/#927, on both doors).
-        (
-            "plan_put_community",
-            "check_geographic_community_admission",
-            Reads::ReceivedAt,
-        ),
+        // read receipt (#1049 candidates): the founders' node-bearing
+        // (#925/#927, on both doors). (v62.0.3: the members' in-force location
+        // proofs fold is deleted; whether a proof admits a member is the rule
+        // crate's reading.)
         (
             "plan_put_community",
             "check_infrastructure_record_admission",

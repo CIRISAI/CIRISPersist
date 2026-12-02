@@ -5076,25 +5076,22 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v53.1.2 (CIRISPersist#984 row 16, CC 3.3.3 "a `withdraws` ends a
-    /// proof") — **withdraw a held `location_proof`**: the held row at
-    /// `(subject_key_id, asserted_at)` re-offered by its own attester with
-    /// `withdrawn_at` set and re-signed. Verified exactly as a put
-    /// (`verify_location_proof_admission`: signature, then standing), then
-    /// [`location::check_location_proof_withdrawal`](crate::federation::location::check_location_proof_withdrawal):
-    /// the signer is the held row's `authority_key_id`, nothing but
-    /// `withdrawn_at` differs. Idempotent: a row already withdrawn keeps its
-    /// first instant and the re-offer is `Ok`. Refused by name for anyone
-    /// else, for a proof not held (`location_proof_withdraw_not_held`), and
-    /// for a row that is not a withdrawal. The row's serve position moves so
-    /// a peer past its cursor is served the withdrawal; readers that fold
-    /// `withdrawn_at` (`member_in_geographic_constraint`) see it ended.
+    /// v53.1.2 (CIRISPersist#984 row 16) — the earlier-form withdrawal of a
+    /// `location_proof`. v62.0.0: refused on every backend
+    /// (`earlier_form_signature`); a proof is ended by a `withdraws` row
+    /// through the statement door
+    /// ([`crate::ask::produce::location_proof_withdraw`]), and whether a held
+    /// proof is in force is the rule crate's reading (v62.0.3).
     async fn withdraw_location_proof(&self, proof: SignedLocationProof) -> Result<(), Error>;
 
     /// v4.10.0 — every stored `location_proof` for `subject_key_id`
     /// (in-force and withdrawn — full history; callers filter on
     /// `withdrawn_at` / `valid_until` per their freshness policy, same
     /// shape as `list_identity_occurrences_for`).
+    ///
+    /// v62.0.3 (CIRISServer#912) — reads the earlier-form table, which no
+    /// v62 door writes. A `location_proof:v1` row is read by
+    /// [`crate::ask::reads::location_proofs_of`].
     async fn list_location_proofs_for(
         &self,
         subject_key_id: &str,
@@ -5177,6 +5174,10 @@ pub trait FederationDirectory: Send + Sync {
     /// of `(subject_key_id, persist_row_hash)` — the table PK is
     /// `(subject_key_id, asserted_at)`, one subject holds many proofs —
     /// signed-rows-only contract identical.
+    ///
+    /// v62.0.3 (CIRISServer#912) — reads the earlier-form table, which no
+    /// v62 door writes. `location_proof:v1` rows since a statement cursor:
+    /// [`crate::ask::reads::location_proofs_since`].
     async fn list_signed_location_proofs_since(
         &self,
         since: Option<(chrono::DateTime<chrono::Utc>, String)>,

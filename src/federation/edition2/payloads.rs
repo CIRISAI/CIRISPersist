@@ -1934,19 +1934,20 @@ fn check_prose(family_id: &str, payload: &Value, names: &[Name]) -> Result<(), S
             }
         }
         "location_proof:{version}" => {
+            // v62.0.3 (CIRISServer#912) — the v61 door's whole one-row gate,
+            // restored: lowercase hex, a structurally valid H3 cell, its
+            // encoded resolution equal to `cell_resolution`, and that
+            // resolution at most 7 (rough-only, CC 2.6.6.1).
             let res = payload.get_text("cell_resolution").and_then(Value::as_u64);
-            if res.is_some_and(|r| r > 7) {
-                return Err(format!(
-                    "cell_resolution {res:?} is finer than 7: a location proof is rough-only (CC 2.6.6.1)"
-                ));
-            }
+            let res = res
+                .and_then(|r| u8::try_from(r).ok())
+                .ok_or_else(|| format!("cell_resolution {res:?} is not an H3 resolution"))?;
             let cell = payload
                 .get_text("cell_id")
                 .and_then(Value::as_text)
                 .unwrap_or("");
-            if cell.is_empty() || !cell.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-                return Err("cell_id is the H3 cell in lowercase hex".into());
-            }
+            crate::federation::location::validate_location_cell(cell, res)
+                .map_err(|e| e.to_string())?;
         }
         "custody:{kind}" => {
             // CC 3.1.3.3: the 72-hour window is read from the instant; the

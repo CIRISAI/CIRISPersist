@@ -345,6 +345,31 @@ fn one_row_checks(bytes: &[u8]) -> Result<(), Error> {
                 }
             }
         }
+        // (b4) v62.0.3 (CIRISServer#912; CC 2.6.6, 2.6.6.1) — a location
+        // proof's cell, the v61 door's one-row gate restored: lowercase hex,
+        // a valid H3 cell, its own resolution equal to `cell_resolution`,
+        // and at most 7 (rough-only). Its `withdraws` carries no cell.
+        if crate::present::audience::registry_pattern(family) == "location_proof:{version}"
+            && protected.get_int(-70001).and_then(Value::as_text)
+                == Some(crate::federation::types::attestation_type::SCORES)
+        {
+            let res = payload
+                .get_text("cell_resolution")
+                .and_then(Value::as_u64)
+                .and_then(|r| u8::try_from(r).ok());
+            let cell = payload.get_text("cell_id").and_then(Value::as_text);
+            let checked = match (cell, res) {
+                (Some(c), Some(r)) => crate::federation::location::validate_location_cell(c, r)
+                    .map_err(|e| e.to_string()),
+                _ => Err("`cell_id` and `cell_resolution` are required".to_owned()),
+            };
+            if let Err(why) = checked {
+                return Err(refuse(
+                    crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+                    format!("location_proof: {why}"),
+                ));
+            }
+        }
         // (c) `delegation_purpose = owner_binding` is the ownership family's
         // alone (Verify checks the other half).
         let purpose = payload
