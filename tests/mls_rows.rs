@@ -180,6 +180,7 @@ async fn world(dsn: &str) -> World {
             room: room_of(&group),
             message: b"key-package-of-a",
             voice: RoomVoice::Public,
+            kem_xwing_pubkey: None,
             asserted_at_ms: 3_000,
         },
     )
@@ -194,6 +195,7 @@ async fn world(dsn: &str) -> World {
             prev: None,
             further_prev: &[],
             spends: &[kp_id.0],
+            group: None,
             asserted_at_ms: 5_000,
         },
     )
@@ -280,6 +282,7 @@ async fn spent_and_served(dsn: &str) {
             room: room_of(&w.group),
             message: b"key-package-2",
             voice: RoomVoice::Public,
+            kem_xwing_pubkey: None,
             asserted_at_ms: 3_100,
         },
     )
@@ -306,6 +309,7 @@ async fn fork_and_welcome(dsn: &str) {
                 prev: Some(&c1.0),
                 further_prev: &[],
                 spends: &[],
+                group: None,
                 asserted_at_ms: 6_000,
             },
         )
@@ -330,6 +334,7 @@ async fn fork_and_welcome(dsn: &str) {
             prev: Some(&next[0].0),
             further_prev: &[next[1].0],
             spends: &[],
+            group: None,
             asserted_at_ms: 7_000,
         },
     )
@@ -397,6 +402,69 @@ async fn vouched_tree(dsn: &str) {
         .expect("read"));
 }
 
+/// The two extension members (the open tail of the pre12 tables): a Commit's
+/// `group` (32 bytes) and a KeyPackage's `kem_xwing_pubkey` (1216 bytes) are
+/// drafted only when stated, signed and admitted at the door; a wrong length
+/// is refused at draft time (persist's door states no length for them: it
+/// admits any `ceg-value` on the open tail, so the length is checked here and
+/// by the verifier and Edge).
+async fn extension_members(dsn: &str) {
+    let w = world(dsn).await;
+    let e = &w.p.engine;
+    let member = |d: &Draft, key: &str| -> Option<Value> {
+        cde::decode(&d.payload)
+            .expect("payload")
+            .get_text(key)
+            .cloned()
+    };
+    let (g, k) = ([0x7Au8; 32], vec![0x5Cu8; 1216]);
+
+    fn kp<'a>(w: &'a World, kem: Option<&'a [u8]>) -> KeyPackageFacts<'a> {
+        KeyPackageFacts {
+            room: room_of(&w.group),
+            message: b"key-package-ext",
+            voice: RoomVoice::Public,
+            kem_xwing_pubkey: kem,
+            asserted_at_ms: 3_200,
+        }
+    }
+    let without = key_package(&w.a.pen, &kp(&w, None)).expect("draft");
+    assert_eq!(member(&without, "kem_xwing_pubkey"), None);
+    put(e, &w.a, &without).await;
+    let with = key_package(&w.a.pen, &kp(&w, Some(&k))).expect("draft");
+    assert_eq!(
+        member(&with, "kem_xwing_pubkey"),
+        Some(Value::Bytes(k.clone()))
+    );
+    put(e, &w.a, &with).await;
+    for bad in [1215usize, 1217, 0] {
+        let r = key_package(&w.a.pen, &kp(&w, Some(&vec![1u8; bad])));
+        assert!(
+            r.is_err(),
+            "a {bad}-byte kem_xwing_pubkey is refused: {r:?}"
+        );
+    }
+
+    fn cm<'a>(w: &'a World, group: Option<&'a [u8; 32]>, at: u64) -> CommitFacts<'a> {
+        CommitFacts {
+            room: room_of(&w.group),
+            message: b"commit-ext",
+            head: &w.head,
+            prev: Some(&w.c1_id.0),
+            further_prev: &[],
+            spends: &[],
+            group,
+            asserted_at_ms: at,
+        }
+    }
+    let without = commit(&w.p.pen, &cm(&w, None, 8_000)).expect("draft");
+    assert_eq!(member(&without, "group"), None);
+    put(e, &w.p, &without).await;
+    let with = commit(&w.p.pen, &cm(&w, Some(&g), 8_100)).expect("draft");
+    assert_eq!(member(&with, "group"), Some(Value::Bytes(g.to_vec())));
+    put(e, &w.p, &with).await;
+}
+
 macro_rules! both {
     ($name:ident, $f:ident $(, #[$attr:meta])*) => {
         mod $name {
@@ -433,4 +501,8 @@ both!(
     a_vouched_tree_stands_over_presented_vouches,
     vouched_tree,
     #[ignore = "kernel 0.6.12: members_at reads presented vouches"]
+);
+both!(
+    the_group_and_kem_members_ride_the_open_tail,
+    extension_members
 );

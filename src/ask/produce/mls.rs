@@ -98,9 +98,21 @@ pub struct KeyPackageFacts<'a> {
     /// Private room: the head of the signer's voice roster
     /// (`refs.also.voice`), where a room key signs.
     pub voice: RoomVoice<'a>,
+    /// The device's X-Wing KEM public key, exactly [`KEM_XWING_PUBKEY_LEN`]
+    /// (1216) bytes: written as the optional extension member
+    /// `kem_xwing_pubkey` (the pre12 payload table's open tail,
+    /// `* tstr => ceg-value`; CC staged it 12-02, named at the next tag) only
+    /// when `Some`. A wrong length is a draft-time `InvalidArgument`. Persist
+    /// does not parse the KeyPackage, so it does not check the key against
+    /// the KeyPackage's own: that check is the verifier's and Edge's.
+    pub kem_xwing_pubkey: Option<&'a [u8]>,
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,
 }
+
+/// The length of an X-Wing public key (ML-KEM-768's 1184 bytes then
+/// X25519's 32).
+pub const KEM_XWING_PUBKEY_LEN: usize = 1216;
 
 /// **A KEYPACKAGE** (`mls:key_package:v1`, CC 5.1): authored by the member
 /// whose leaf it is under that member's device key; `author`, `iss` and `sub`
@@ -119,6 +131,15 @@ pub fn key_package(pen: &Pen, f: &KeyPackageFacts<'_>) -> Result<Draft, Error> {
         (t("asserted_at"), Value::Uint(f.asserted_at_ms)),
     ];
     m.extend(room_placement(f.room.kind, f.room.group));
+    if let Some(k) = f.kem_xwing_pubkey {
+        if k.len() != KEM_XWING_PUBKEY_LEN {
+            return Err(Error::InvalidArgument(format!(
+                "mls:key_package: kem_xwing_pubkey is {} bytes, not {KEM_XWING_PUBKEY_LEN}",
+                k.len()
+            )));
+        }
+        m.push((t("kem_xwing_pubkey"), Value::Bytes(k.to_vec())));
+    }
     if let Some(voice) = f.voice.value() {
         m.push((
             t("refs"),
@@ -156,6 +177,14 @@ pub struct CommitFacts<'a> {
     /// these): the row ids of the `mls:key_package` rows, not the MLS
     /// references. A Commit names no vouch.
     pub spends: &'a [Digest32],
+    /// The MLS group id, exactly 32 bytes: written as the optional extension
+    /// member `group` (the pre12 payload table's open tail,
+    /// `* tstr => ceg-value`; CC staged it 12-02, named at the next tag) only
+    /// when `Some`; absent means the chat group, so nothing is written.
+    /// Persist does not parse the MLS message, so it does not check `group`
+    /// against the message's own group id: that check is the verifier's and
+    /// Edge's.
+    pub group: Option<&'a [u8; 32]>,
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,
 }
@@ -186,6 +215,9 @@ pub fn commit(pen: &Pen, f: &CommitFacts<'_>) -> Result<Draft, Error> {
         ),
     ];
     m.extend(room_placement(f.room.kind, f.room.group));
+    if let Some(g) = f.group {
+        m.push((t("group"), Value::Bytes(g.to_vec())));
+    }
     finish(
         pen,
         &pen.iss,
