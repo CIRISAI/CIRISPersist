@@ -502,14 +502,29 @@ where
     let Some(bare) = dir.edition2_statement(&first.statement_id).await? else {
         return Ok(None);
     };
+    presented_to(dir, peer, row, bare).await.map(Some)
+}
+
+/// `bare` (one held statement of `row`) as `peer` is sent it: with the row's
+/// disclosure set in `sd_claims` where the set is small enough and the peer
+/// may read it, else bare ([`statement_for_peer`]).
+async fn presented_to<D>(
+    dir: &D,
+    peer: &Key,
+    row: &RowId,
+    bare: Vec<u8>,
+) -> Result<Vec<u8>, DisclosureError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
     if cutting_withdrawal(dir, row).await?.is_some() {
-        return Ok(Some(bare));
+        return Ok(bare);
     }
     let Fetched::Disclosed(set) = fetch(dir, peer, row).await? else {
-        return Ok(Some(bare));
+        return Ok(bare);
     };
     if set.is_empty() {
-        return Ok(Some(bare));
+        return Ok(bare);
     }
     let encoded = ciris_verify_core::cde::encode(&Value::Array(
         set.disclosures
@@ -518,9 +533,52 @@ where
             .collect(),
     ));
     if encoded.len() > PRESENTED_SET_MAX {
-        return Ok(Some(bare));
+        return Ok(bare);
     }
-    Ok(Some(present(&bare, &set).unwrap_or(bare)))
+    Ok(present(&bare, &set).unwrap_or(bare))
+}
+
+/// **The statement `statement_id` as `peer` (a node key) is sent it** (CC
+/// 2.6.1.10): one statement addressed by its STATEMENT id (the digest of its
+/// signed bytes; a row can hold several, one per cosigner), presented as
+/// [`statement_for_peer`] presents it (its disclosure set in `sd_claims` where
+/// small enough and the peer may read it). Unlike the by-row door, which
+/// sends a stranger the bare statement, this one sends the statement only to
+/// a peer the Kernel places the row for ([`may_receive`] answers yes): for a
+/// peer it does not place, an id not held, and a row that waits or is
+/// undecided, the answer is the same `None`, so the id is no existence oracle.
+/// A key record is a row the Kernel places at the commons, so it goes to any
+/// peer; a genesis bundle voice (a signed object, not a row) is public and
+/// goes to any peer; every other non-row statement is `None`.
+///
+/// # Errors
+/// [`DisclosureError`] (a store read that fails: never a verdict on the id).
+pub async fn statement_for_peer_by_statement<D>(
+    dir: &D,
+    statement_id: &[u8; 32],
+    peer: &Key,
+) -> Result<Option<Vec<u8>>, DisclosureError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let Some(bare) = dir.edition2_statement(statement_id).await? else {
+        return Ok(None);
+    };
+    let Some(row) = RowId::of_statement(&bare) else {
+        // Not a row statement. A genesis bundle voice is a public signed
+        // object, served to anyone (the serve rule's reading,
+        // `federation::edition2::serve`: "signed objects (genesis bundle
+        // voices) are public and always served"); any other non-row
+        // statement has no audience reading in persist, so it is none.
+        let is_bundle = crate::federation::edition2::liveness::statement_parts(&bare)
+            .and_then(|(p, _)| p.get_int(16).and_then(Value::as_text).map(str::to_owned))
+            .is_some_and(|t| t == crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP);
+        return Ok(is_bundle.then_some(bare));
+    };
+    if !matches!(may_receive(dir, &row, peer).await?, MayReceive::Yes) {
+        return Ok(None);
+    }
+    presented_to(dir, peer, &row, bare).await.map(Some)
 }
 
 /// **The rows whose disclosures this node wants** (CC 2.6.1.10, a late

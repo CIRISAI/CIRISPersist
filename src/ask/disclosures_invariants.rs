@@ -1221,3 +1221,297 @@ async fn i2610_postgres_a_withdrawal_drops_what_its_familys_descent_names() {
         .expect("pg engine");
     descent_body(node.postgres_backend().expect("postgres").as_ref()).await;
 }
+
+/// Found a public room (two founders: a two-signer row) on `node` and `b`'s
+/// engine, with every key record held; the founding's two statements, the
+/// head and the group, and the directory of keys.
+async fn found_two_signer_room(
+    node: &Engine,
+    a: &Person,
+    b: &Person,
+    x: &Person,
+) -> (
+    KeyRecordDirectory,
+    Vec<u8>,
+    Vec<u8>,
+    [u8; 32],
+    crate::ask::produce::FoundedRoom,
+) {
+    let mut kd = KeyRecordDirectory::new();
+    for p in [a, b, x] {
+        kd.insert(p.record.clone()).expect("record filed");
+        node.put_edition2_statement(&p.record, None)
+            .await
+            .expect("record");
+    }
+    let founders: Vec<Founder> = [a, b]
+        .iter()
+        .map(|p| Founder {
+            key: p.pen.iss.clone(),
+            role: None,
+        })
+        .collect();
+    let founded = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "edge",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &[13; 32],
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found_room");
+    let fa = sign(a, &founded.draft).await;
+    let fb = sign(b, &further_voice(&fa, &b.pen).expect("voice")).await;
+    let (head, _) = verdict(&fa, &kd);
+    for n in [node] {
+        n.put_edition2_statement(&fa, None).await.expect("a");
+        n.put_edition2_statement(&fb, None).await.expect("b");
+    }
+    (kd, fa, fb, head, founded)
+}
+
+/// Edge's two asks over statements by STATEMENT id and over a disclosure set
+/// too large to ride beside its statement.
+async fn edge_asks_body(node: &Engine, node_iss: &String, a: &Person, b: &Person, x: &Person) {
+    use crate::federation::edition2::receipts::statement_id_of;
+    let (kd, fa, fb, head, founded) = found_two_signer_room(node, a, b, x).await;
+
+    // (1) A statement by its id. A message by `a`; `b` is in the room.
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &founded.group,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2000,
+    };
+    let small = Value::Map(vec![(t("text"), t("hello, room"))]);
+    let sd = content_row(&a.pen, "chat:message:v1", &small, &facts).expect("row");
+    let small_bare = sign(a, &sd.draft).await;
+    let small_st = erasable::with_disclosures(&small_bare, &sd.disclosures.disclosures).unwrap();
+    node.put_edition2_statement(&small_st, None)
+        .await
+        .expect("kept");
+    let small_id = statement_id_of(&small_bare).expect("statement id");
+    let to_b = node
+        .statement_for_peer_by_statement(&b.pen.iss, &small_id)
+        .await
+        .unwrap()
+        .expect("a member is sent it");
+    assert_eq!(
+        verdict(&to_b, &kd).1,
+        vec![(Some("text".to_owned()), t("hello, room"))],
+        "the member is sent it with its words, as the by-row door sends it"
+    );
+    let row = RowId::of_statement(&small_bare).expect("row id");
+    assert_eq!(
+        Some(to_b),
+        node.statement_for_peer(&b.pen.iss, &row).await.unwrap(),
+        "the same bytes as the by-row door gives the member"
+    );
+    let stranger = node
+        .statement_for_peer_by_statement(&x.pen.iss, &small_id)
+        .await
+        .unwrap();
+    let unknown = node
+        .statement_for_peer_by_statement(&b.pen.iss, &[0x5A; 32])
+        .await
+        .unwrap();
+    assert_eq!(
+        stranger, None,
+        "a peer the row is not placed for is sent none"
+    );
+    assert_eq!(
+        stranger, unknown,
+        "and that is the answer for an id not held: no existence oracle"
+    );
+
+    // A two-signer row: each statement is served by its own id, not the first.
+    let (id_a, id_b) = (statement_id_of(&fa).unwrap(), statement_id_of(&fb).unwrap());
+    assert_ne!(id_a, id_b);
+    assert_eq!(RowId::of_statement(&fa), RowId::of_statement(&fb));
+    for (id, want) in [(id_a, &fa), (id_b, &fb)] {
+        let got = node
+            .statement_for_peer_by_statement(&b.pen.iss, &id)
+            .await
+            .unwrap();
+        assert_eq!(
+            got.as_deref(),
+            Some(want.as_slice()),
+            "the one statement asked for comes back"
+        );
+    }
+
+    // (3) A disclosure set over 16 KiB: the statement is served bare, the
+    // set is fetched through the disclosure door (`fetch_disclosures`),
+    // placed by the Kernel's audience reading; the blob gate
+    // (`may_offer_blob`) is not that door: a disclosure's digest names no file
+    // row, so it answers `no_file_row` to a member and to a stranger alike.
+    let words = "w".repeat(20_000);
+    let big_body = Value::Map(vec![(t("text"), t(&words))]);
+    let facts2 = ContentFacts {
+        asserted_at_ms: 2500,
+        ..facts
+    };
+    let bd = content_row(&a.pen, "chat:message:v1", &big_body, &facts2).expect("big row");
+    assert_eq!(bd.disclosures.disclosures.len(), 1);
+    let big_bare = sign(a, &bd.draft).await;
+    let big_st = erasable::with_disclosures(&big_bare, &bd.disclosures.disclosures).unwrap();
+    node.put_edition2_statement(&big_st, None)
+        .await
+        .expect("kept");
+    let big_row = RowId::of_statement(&big_bare).expect("row id");
+    let big_id = statement_id_of(&big_bare).expect("statement id");
+    let digest: [u8; 32] =
+        <sha2::Sha256 as sha2::Digest>::digest(&bd.disclosures.disclosures[0]).into();
+    assert!(
+        bd.disclosures.disclosures[0].len() > crate::ask::disclosures::PRESENTED_SET_MAX,
+        "the set is over 16 KiB"
+    );
+    for door in 0..2 {
+        let served = if door == 0 {
+            node.statement_for_peer(&b.pen.iss, &big_row).await.unwrap()
+        } else {
+            node.statement_for_peer_by_statement(&b.pen.iss, &big_id)
+                .await
+                .unwrap()
+        };
+        assert_eq!(
+            served.as_deref(),
+            Some(big_bare.as_slice()),
+            "door {door}: the statement is served without the set"
+        );
+    }
+    assert_eq!(
+        node.fetch_disclosures(&b.pen.iss, &big_row).await.unwrap(),
+        Fetched::Disclosed(bd.disclosures.clone()),
+        "a peer in the audience fetches the set"
+    );
+    assert_eq!(
+        node.fetch_disclosures(&x.pen.iss, &big_row).await.unwrap(),
+        Fetched::No,
+        "a peer outside is not given it"
+    );
+    let dir = node.federation_directory();
+    for peer in [&b.pen.iss, &x.pen.iss] {
+        let link = crate::present::k5::copy::LinkFacts {
+            attributed: Some(peer.clone()),
+            key_matches_row: true,
+            announced: false,
+            shaping: crate::present::k5::planes::LinkShaping::None,
+            wants: crate::present::k5::copy::Want::Bytes,
+            whole_size: bd.disclosures.disclosures[0].len() as u64,
+        };
+        let word =
+            crate::ask::blobs::may_offer_blob(dir.as_ref(), &node_iss, peer, &digest, &link, true)
+                .await
+                .expect("asked")
+                .word();
+        assert_eq!(
+            word, "no_file_row",
+            "the blob gate does not serve a disclosure: the digest names no file row"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i2610_sqlite_edge_asks_statements_by_id_and_a_large_set() {
+    let (a, b, x) = (person(0xA1).await, person(0xA2).await, person(0xA3).await);
+    edge_asks_body(&a.engine, &a.pen.iss, &a, &b, &x).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn i2610_postgres_edge_asks_statements_by_id_and_a_large_set() {
+    let Some(dsn) = crate::test_pg::isolated_dsn() else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let (a, b, x) = (person(0xA1).await, person(0xA2).await, person(0xA3).await);
+    let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
+        .await
+        .expect("pg engine");
+    edge_asks_body(&node, &a.pen.iss, &a, &b, &x).await;
+}
+
+/// A key record is federation-readable: it comes back by its statement id to
+/// a stranger, as stored; an id not held is still `None`.
+async fn key_record_by_id_body(node: &Engine, a: &Person, x: &Person) {
+    use crate::federation::edition2::receipts::statement_id_of;
+    node.put_edition2_statement(&a.record, None)
+        .await
+        .expect("record");
+    let id = statement_id_of(&a.record).expect("statement id");
+    let held = node
+        .federation_directory()
+        .edition2_statement(&id)
+        .await
+        .unwrap()
+        .expect("held");
+    for peer in [&x.pen.iss, &a.pen.iss] {
+        assert_eq!(
+            node.statement_for_peer_by_statement(peer, &id)
+                .await
+                .unwrap(),
+            Some(held.clone()),
+            "a key record is served to any peer, bytes as stored"
+        );
+    }
+    // A genesis bundle voice (a signed object, no row): public.
+    crate::federation::edition2::fixture_genesis::install_v2_engine(node)
+        .await
+        .expect("genesis installed");
+    let voices = node
+        .federation_directory()
+        .edition2_objects(crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP)
+        .await
+        .unwrap();
+    assert!(!voices.is_empty());
+    for v in &voices {
+        let vid = statement_id_of(v).expect("object statement id");
+        assert_eq!(
+            node.statement_for_peer_by_statement(&x.pen.iss, &vid)
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(v),
+            "a bundle voice is public"
+        );
+    }
+    assert_eq!(
+        node.statement_for_peer_by_statement(&x.pen.iss, &[0x5B; 32])
+            .await
+            .unwrap(),
+        None,
+        "an id not held is none"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i2610_sqlite_edge_asks_a_key_record_by_statement_id() {
+    let (a, x) = (person(0xA4).await, person(0xA5).await);
+    key_record_by_id_body(&a.engine, &a, &x).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn i2610_postgres_edge_asks_a_key_record_by_statement_id() {
+    let Some(dsn) = crate::test_pg::isolated_dsn() else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let (a, x) = (person(0xA4).await, person(0xA5).await);
+    let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
+        .await
+        .expect("pg engine");
+    key_record_by_id_body(&node, &a, &x).await;
+}
