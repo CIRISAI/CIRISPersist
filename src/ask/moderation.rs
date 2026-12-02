@@ -775,7 +775,12 @@ where
 /// window's opener (`moderation_action`), a ballot's `choice` and a step's
 /// word as the word it says. `swap` reads each ballot the other way round
 /// (`moderation::Vote::read`'s `against`). A PRESENTATION, never a verdict.
-fn with_window_facts(p: &seats::Presented, swap: bool) -> seats::Presented {
+fn with_window_facts(
+    p: &seats::Presented,
+    swap: bool,
+    cited: Option<&BTreeSet<RowId>>,
+) -> seats::Presented {
+    let fam_ballot = family_id("ballot:moderation_action");
     p.mapped(move |r| {
         let ctx = WinCtx {
             window: (r.family == family_id(P_CONTENT_CLASS)
@@ -783,10 +788,24 @@ fn with_window_facts(p: &seats::Presented, swap: bool) -> seats::Presented {
             .then(|| FAMILY_ACTION.to_owned()),
         };
         crate::present::window::derive(r, &ctx);
+        // a recount over a landing's cited ballots: a ballot it does not cite
+        // is no answer of that recount
+        if let Some(set) = cited {
+            if r.family == fam_ballot && !set.contains(&r.id) {
+                r.win.kind = None;
+                r.win.says = None;
+            }
+        }
         if swap {
+            let landing = r.win.kind == Some(KWinKind::Landing);
             r.win.says = r.win.says.take().map(|w| match w.as_str() {
                 "for" => "against".to_owned(),
                 "against" => "for".to_owned(),
+                // the mirror of a landing's word: the landing that says the
+                // keep side carried nothing is the against side's, were it
+                // to carry
+                "refused" if landing => "landed".to_owned(),
+                "landed" if landing => "refused".to_owned(),
                 _ => w,
             });
         }
@@ -855,10 +874,12 @@ where
         _ => None,
     };
     let spec = policy_window(FAMILY_ACTION)?;
-    let windowed = |swap: bool| {
-        let pres = with_window_facts(cr.presented(), swap);
+    let tables = moderation_tables(&spec);
+    // One reading of the window over `cited` (a landing's own cited ballots,
+    // or every ballot held where `None`): the keep word and the swapped word.
+    let windowed = |swap: bool, cited: Option<&BTreeSet<RowId>>| {
+        let pres = with_window_facts(cr.presented(), swap, cited);
         let law = pres.law();
-        let tables = moderation_tables(&spec);
         pres.read_windows(&tables, |c, cut| {
             let Some(i) = c.g.idx(proposal) else {
                 return KOutcome::None;
@@ -866,8 +887,51 @@ where
             kwindow::outcome(c, i, &tables, law, cut, &|_| true)
         })
     };
-    let keep = windowed(false);
-    let against = windowed(true);
+    // Each landing naming the proposal, with the ballots it cites
+    // (`refs.also.cites`); the recount of a held, concluded landing reads
+    // EXACTLY those rows and no other ballot held.
+    let landings: Vec<(RowId, BTreeSet<RowId>)> = cr
+        .presented()
+        .rows()
+        .iter()
+        .filter(|r| {
+            r.family == fam_window
+                && matches!(dimension_leaf(r, 1).as_deref(), Some("landed" | "refused"))
+                && r.names.contains(proposal)
+        })
+        .map(|r| {
+            (
+                r.id,
+                r.refs
+                    .iter()
+                    .filter(|n| n.role == ROLE_CITES)
+                    .map(|n| n.row)
+                    .collect(),
+            )
+        })
+        .collect();
+    let mut standing: Vec<(KOutcome, KOutcome)> = Vec::new();
+    for (land, cites) in &landings {
+        let stands = |swap: bool| {
+            let pres = with_window_facts(cr.presented(), swap, Some(cites));
+            pres.read_windows(&tables, |c, _| c.concluded_id(land))
+        };
+        if stands(false) || stands(true) {
+            standing.push((windowed(false, Some(cites)), windowed(true, Some(cites))));
+        }
+    }
+    let (keep, against) = match standing.split_first() {
+        // no landing concludes over the ballots it cites: every ballot held
+        None => (windowed(false, None), windowed(true, None)),
+        Some((first, rest)) => {
+            let v = Vote::read(&first.0, &first.1);
+            if rest.iter().all(|(k, a)| Vote::read(k, a) == v) {
+                first.clone()
+            } else {
+                (KOutcome::Contested, KOutcome::Contested)
+            }
+        }
+    };
     let refused = matches!(&keep, KOutcome::Landed(w) if w == "refused");
     Ok(VoteReading {
         vote: Vote::read(&keep, &against),
@@ -1784,7 +1848,7 @@ where
         return Ok(WindowStep::Waiting { ready_at_ms: ready });
     }
     let held_id = held.id;
-    let pres = with_window_facts(cr.presented(), false);
+    let pres = with_window_facts(cr.presented(), false, None);
     let tables = moderation_tables(&spec);
     // The answers the Kernel counts: concluded ballots less a ballot its own
     // signer withdrew.
