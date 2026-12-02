@@ -349,7 +349,7 @@ pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Err
             )));
         }
     }
-    let (kind_text, _, _) = kind.parts();
+    let (kind_text, scope, room_member) = kind.parts();
     let keys: Vec<&str> = founders.iter().map(|f| f.key.as_str()).collect();
     let group = derive_group_id(kind_text, &keys, founded_at_ms, nonce);
     let mut members: Vec<Value> = founders
@@ -376,6 +376,10 @@ pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Err
         (t("nonce"), Value::Bytes(nonce.to_vec())),
         (t("consensus_protocol"), t(consensus_protocol)),
         (t("asserted_at"), Value::Uint(founded_at_ms)),
+        // CC 2.1 at pre12 (`group:roster` is family or room only): a roster
+        // is placed in its own group. Later versions restate it from the head.
+        (t("cohort_scope"), t(scope)),
+        (t(room_member), t(&group)),
     ];
     let mut also: Vec<(Value, Value)> = Vec::new();
     if !cites.is_empty() {
