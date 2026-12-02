@@ -1257,11 +1257,15 @@ pub fn occurrence_revocation_payload(
     Ok(det_map(m))
 }
 
-/// The payload of a `revocation:{entity_type}:{reason}` row by `author`.
-/// `target` names a revoked row. No `body.note`: a note is minted as a disclosure.
+/// The payload of a `revocation:{entity_type}:{reason}` row by `author`, and
+/// the disclosures of its blind members. `target` names a revoked row. A
+/// `note` (free text) is `body.note`, which every family blinds (CC
+/// 2.6.1.10): it is minted as a disclosure
+/// ([`crate::federation::erasable::seal`]), its digest in `body`'s redacted
+/// keys, and rides beside the statement, never in the payload.
 ///
 /// # Errors
-/// An instant before 1970.
+/// An instant before 1970; a note the minter refuses (no salt drawn).
 #[allow(clippy::too_many_arguments)]
 pub fn revocation_payload(
     author: &str,
@@ -1270,9 +1274,10 @@ pub fn revocation_payload(
     revoked_at: chrono::DateTime<chrono::Utc>,
     effective_at: chrono::DateTime<chrono::Utc>,
     revoked_after: Option<chrono::DateTime<chrono::Utc>>,
+    note: Option<&str>,
     target: Option<&RowId>,
     asserted_at_ms: u64,
-) -> Result<Value, Error> {
+) -> Result<(Value, crate::federation::erasable::DisclosureSet), Error> {
     let mut m = vec![
         ("asserted_at", Value::Uint(asserted_at_ms)),
         ("author", text(author)),
@@ -1286,12 +1291,20 @@ pub fn revocation_payload(
     if let Some(after) = revoked_after {
         m.push(("revoked_after", ms_of(after)?));
     }
-    // v62.0.3: no `body.note`. The family blinds it (CC 2.6.1.10), so a note
-    // is minted as a disclosure, never written here in clear.
+    if let Some(n) = note {
+        m.push(("body", det_map(vec![("note", text(n))])));
+    }
     if let Some(t) = target {
         m.push(("refs", refs_naming(TARGET_ROLE, t)));
     }
-    Ok(det_map(m))
+    let payload = det_map(m);
+    if note.is_none() {
+        return Ok((
+            payload,
+            crate::federation::erasable::DisclosureSet::default(),
+        ));
+    }
+    Ok(crate::federation::erasable::seal(&payload, &["body.note"])?)
 }
 
 /// The members of a takedown notice beyond its claimant and content.

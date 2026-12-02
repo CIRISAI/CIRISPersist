@@ -3219,6 +3219,82 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .map_err(|e| crate::federation::Error::Backend(format!("purge_tombstones_of: {e}")))
     }
 
+    async fn put_erasure_execution(
+        &self,
+        execution: &crate::federation::steward_purge::PurgeExecution,
+        tombstones: &[crate::federation::steward_purge::PurgeTombstone],
+    ) -> Result<(), crate::federation::Error> {
+        let (e, t) = (execution.clone(), tombstones.to_vec());
+        self.write(move |conn| -> Result<(), rusqlite::Error> {
+            let tx = crate::store::sqlite_conn_model::write_tx(conn)?;
+            sqlite_put_erasure_execution(&tx, &e, &t)?;
+            tx.commit()
+        })
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("put_erasure_execution: {e}")))
+    }
+
+    async fn put_disclosure_seal(
+        &self,
+        digest: &[u8; 32],
+        at_rest_sha256: &[u8; 32],
+        row_id: &str,
+        wrapped_dek: &str,
+        cohort_scope: &str,
+    ) -> Result<(), crate::federation::Error> {
+        let (d, a, r, w, s) = (
+            digest.to_vec(),
+            at_rest_sha256.to_vec(),
+            row_id.to_owned(),
+            wrapped_dek.to_owned(),
+            cohort_scope.to_owned(),
+        );
+        self.write(move |conn| -> Result<(), rusqlite::Error> {
+            let tx = crate::store::sqlite_conn_model::write_tx(conn)?;
+            tx.execute(
+                "INSERT INTO federation_blob_key_grants \
+                    (at_rest_sha256, recipient_key_id, wrap_algorithm, wrapped_dek, cohort_scope) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT (at_rest_sha256, recipient_key_id) DO NOTHING",
+                rusqlite::params![
+                    a,
+                    crate::federation::at_rest_cascade::PERSIST_SELF_RECIPIENT,
+                    crate::federation::at_rest_cascade::WRAP_ALGORITHM_CONTENT_MASTER,
+                    w,
+                    s
+                ],
+            )?;
+            tx.execute(
+                "INSERT INTO disclosure_seals (digest, at_rest_sha256, row_id) \
+                 VALUES (?1, ?2, ?3) ON CONFLICT (digest) DO NOTHING",
+                rusqlite::params![d, a, r],
+            )?;
+            tx.commit()
+        })
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("put_disclosure_seal: {e}")))
+    }
+
+    async fn disclosure_seal_of(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<Option<[u8; 32]>, crate::federation::Error> {
+        let d = digest.to_vec();
+        let got: Option<Vec<u8>> = self
+            .read(move |conn| -> Result<Option<Vec<u8>>, rusqlite::Error> {
+                use rusqlite::OptionalExtension as _;
+                conn.query_row(
+                    "SELECT at_rest_sha256 FROM disclosure_seals WHERE digest = ?1",
+                    [d],
+                    |r| r.get(0),
+                )
+                .optional()
+            })
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("disclosure_seal_of: {e}")))?;
+        Ok(got.and_then(|v| <[u8; 32]>::try_from(v.as_slice()).ok()))
+    }
+
     async fn purge_tombstoned(
         &self,
         plane: &str,

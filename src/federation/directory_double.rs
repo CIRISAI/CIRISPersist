@@ -134,7 +134,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 198 delegations, generated. Every one: fault first, then delegate.
+// 201 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -294,6 +294,12 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.dial_hints_for(node).await
+    }
+    async fn disclosure_seal_of(&self, digest: &[u8; 32]) -> Result<Option<[u8; 32]>, Error> {
+        if let Some(e) = self.faulted("disclosure_seal_of") {
+            return Err(e);
+        }
+        self.inner.disclosure_seal_of(digest).await
     }
     async fn drop_cosign_rows(&self, quorum_key: &str) -> Result<u64, Error> {
         if let Some(e) = self.faulted("drop_cosign_rows") {
@@ -1581,6 +1587,21 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.put_dial_hints(hints).await
     }
+    async fn put_disclosure_seal(
+        &self,
+        digest: &[u8; 32],
+        at_rest_sha256: &[u8; 32],
+        row_id: &str,
+        wrapped_dek: &str,
+        cohort_scope: &str,
+    ) -> Result<(), Error> {
+        if let Some(e) = self.faulted("put_disclosure_seal") {
+            return Err(e);
+        }
+        self.inner
+            .put_disclosure_seal(digest, at_rest_sha256, row_id, wrapped_dek, cohort_scope)
+            .await
+    }
     async fn put_edition2_genesis(
         &self,
         write: &edition2::genesis::GenesisWrite,
@@ -1607,6 +1628,18 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.put_edition2_statement(row).await
+    }
+    async fn put_erasure_execution(
+        &self,
+        execution: &steward_purge::PurgeExecution,
+        tombstones: &[steward_purge::PurgeTombstone],
+    ) -> Result<(), Error> {
+        if let Some(e) = self.faulted("put_erasure_execution") {
+            return Err(e);
+        }
+        self.inner
+            .put_erasure_execution(execution, tombstones)
+            .await
     }
     async fn put_family(&self, family: SignedFamily) -> Result<(), Error> {
         if let Some(e) = self.faulted("put_family") {

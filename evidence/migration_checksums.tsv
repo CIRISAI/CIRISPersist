@@ -32,3 +32,5 @@
 # v62.0.0 (PRE4-V300-a): re-pinned over ONE in-place V300 edit (both dialects; unshipped): record_row_id on the four typed membership tables (KR-fix34), leaf on the two revocation tables (RESIGN-V300), and the four room-content tables ceg_room_content / ceg_content_ends / ceg_content_end_tips / ceg_content_answers (CONTENT-V300.rev3). SipHash-1-3 port (P/tools/sip13_v300.py) that first reproduced the prior pins (12672152078844300934 / 11019519024583143922) on c44edf6d.
 sqlite	300	edition2_baseline	5285564693650613600
 postgres	300	edition2_baseline	6253439079050318119
+sqlite	301	disclosure_seals	12343150736217096034
+postgres	301	disclosure_seals	1451118572175955293
