@@ -1083,7 +1083,6 @@ pub fn file_row(
     bytes: Option<&[u8]>,
     body: &FileBody<'_>,
     facts: &ContentFacts<'_>,
-    blind: &[&str],
 ) -> Result<BlindDraft, Error> {
     let bad = |m: &str| Error::InvalidArgument(format!("file:v1: {m}"));
     let hex64 = |h: &str| {
@@ -1147,7 +1146,7 @@ pub fn file_row(
             }
         }
     }
-    content_row(pen, "file:v1", &sorted_map(m), facts, blind)
+    content_row(pen, "file:v1", &sorted_map(m), facts)
 }
 
 /// **A CONTENT ROW**: a message, reaction, call or file row in a room
@@ -1173,11 +1172,10 @@ pub fn file_row(
 /// that the call ended.
 ///
 /// INPUTS THE CALLER SUPPLIES: [`ContentFacts`] (the head is the rule
-/// crate's answer for the room). `blind`: the members of `body` minted as
-/// disclosures (CC 2.6.1.10: free text and other-authored members, a chat
-/// message's words); the returned [`BlindDraft`] carries them beside the
-/// draft for the host to hold and present (`BlindDraft::assemble`). The
-/// caller names them; persist decides none. `refs` roles are those stated by the rule
+/// crate's answer for the room). The members the row's family blinds (CC
+/// 2.6.1.10: table data read through the Kernel) are minted as disclosures;
+/// the returned [`BlindDraft`] carries them beside the draft for the host to
+/// hold and present (`BlindDraft::assemble`). The caller cannot opt out. `refs` roles are those stated by the rule
 /// crate: `prev` / `further_prev` (the author's series), `answers` (a reply),
 /// `also.voice` (private room).
 ///
@@ -1189,9 +1187,8 @@ pub fn content_row(
     dimension: &str,
     body: &Value,
     facts: &ContentFacts<'_>,
-    blind: &[&str],
 ) -> Result<BlindDraft, Error> {
-    let (body, disclosures) = blind_body(body, blind)?;
+    let (body, disclosures) = blind_body(&stage_family(dimension)?, body)?;
     let draft = finish(
         pen,
         &pen.iss,
@@ -1202,17 +1199,30 @@ pub fn content_row(
     Ok(BlindDraft { draft, disclosures })
 }
 
-/// v62.0.3 (CC 2.6.1.10) — mint the `blind` members of a content `body` as
+/// v62.0.3 (CC 2.6.1.10) — mint the members the row's FAMILY blinds as
 /// disclosures ([`crate::federation::erasable::seal`]): each leaves the body,
 /// its digest stands in the body's `redacted_claim_keys`, and its disclosure
-/// is returned for the host to hold and present beside the statement. Which
-/// members are blind is the caller's (the server's), never decided here.
-/// None named: the body as given, no disclosure.
-fn blind_body(body: &Value, blind: &[&str]) -> Result<(Value, DisclosureSet), Error> {
-    if blind.is_empty() {
+/// is returned for the host to hold and present beside the statement.
+///
+/// Which members are blind is the family's, table data read through the
+/// Kernel (`blind::blinds`, `blind::read`), never the caller's and never
+/// decided here. A family with no blind cell mints nothing; a blind member
+/// the body does not carry is nothing to mint.
+fn blind_body(family_id: &str, body: &Value) -> Result<(Value, DisclosureSet), Error> {
+    use crate::present::k5::blind;
+    let pattern = crate::present::audience::registry_pattern(family_id);
+    let Some(cell) = blind::blinds(&pattern) else {
+        return Ok((body.clone(), DisclosureSet::default()));
+    };
+    let carried: Vec<&str> = blind::read(cell)
+        .iter()
+        .filter_map(|m| m.strip_prefix("body."))
+        .filter(|m| body.get_text(m).is_some())
+        .collect();
+    if carried.is_empty() {
         return Ok((body.clone(), DisclosureSet::default()));
     }
-    Ok(crate::federation::erasable::seal(body, blind)?)
+    Ok(crate::federation::erasable::seal(body, &carried)?)
 }
 
 /// **EDIT a content row**: a `supersedes` naming the target statement's row
@@ -1234,7 +1244,6 @@ pub fn content_edit(
     target_statement: &[u8],
     body: &Value,
     facts: &ContentFacts<'_>,
-    blind: &[&str],
 ) -> Result<BlindDraft, Error> {
     let target = TargetRow::read(target_statement)?;
     target.require_author(pen)?;
@@ -1262,7 +1271,7 @@ pub fn content_edit(
             "target statement: the edit's family differs from the target's".into(),
         ));
     }
-    let (body, disclosures) = blind_body(body, blind)?;
+    let (body, disclosures) = blind_body(&family, body)?;
     let draft = finish(
         pen,
         &target.sub,
@@ -3933,8 +3942,8 @@ pub fn file_revision_of(pen: &Pen, old_statement: &[u8]) -> Result<Digest32, Err
 /// file row). A RENAME states the same address and size with a new name; a
 /// REPLACE states a new address. `refs.prev` is set from the old row (a
 /// `facts.prev` naming another row is refused). Which revision is the head
-/// is the crate's ([`crate::ask::claims::file_heads`]). `blind` names the
-/// body members minted as disclosures, as [`file_row`]'s does.
+/// is the crate's ([`crate::ask::claims::file_heads`]). The members its
+/// family blinds are minted as disclosures, as [`file_row`]'s are.
 ///
 /// # Errors
 /// As [`file_revision_of`] and [`file_row`].
@@ -3947,7 +3956,6 @@ pub fn file_revise(
     bytes: Option<&[u8]>,
     body: &FileBody<'_>,
     facts: &ContentFacts<'_>,
-    blind: &[&str],
 ) -> Result<BlindDraft, Error> {
     let old = file_revision_of(pen, old_statement)?;
     if facts.prev.is_some_and(|p| *p != old) {
@@ -3965,7 +3973,6 @@ pub fn file_revise(
             prev: Some(&old),
             ..*facts
         },
-        blind,
     )
 }
 
@@ -3973,7 +3980,7 @@ pub fn file_revise(
 /// (`facts`, its placement) citing the old row in `refs.prev`, and a
 /// withdrawal of the old row in its own room (its head and privacy:
 /// `old_room_head`, `old_room_voice`). The caller signs and submits both.
-/// `blind` names the new row's body members minted as disclosures.
+/// The members its family blinds are minted as disclosures (CC 2.6.1.10).
 ///
 /// # Errors
 /// As [`file_revise`] and [`content_withdraw`].
@@ -3988,9 +3995,8 @@ pub fn file_move(
     facts: &ContentFacts<'_>,
     old_room_head: &Digest32,
     old_room_voice: RoomVoice<'_>,
-    blind: &[&str],
 ) -> Result<FileMove, Error> {
-    let placed = file_revise(pen, old_statement, address, size, bytes, body, facts, blind)?;
+    let placed = file_revise(pen, old_statement, address, size, bytes, body, facts)?;
     let withdrawn = content_withdraw(
         pen,
         &Retraction {

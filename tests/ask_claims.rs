@@ -366,7 +366,6 @@ async fn files_body(dsn: &str) {
             None,
             &body("a.txt"),
             &facts(&ga, &ha.0, 2000),
-            &[],
         )
         .unwrap(),
     )
@@ -387,7 +386,6 @@ async fn files_body(dsn: &str) {
             None,
             &body("b.txt"),
             &facts(&ga, &ha.0, 3000),
-            &[],
         )
         .unwrap(),
     )
@@ -408,7 +406,6 @@ async fn files_body(dsn: &str) {
             None,
             &body("b.txt"),
             &facts(&ga, &ha.0, 4000),
-            &[],
         )
         .unwrap(),
     )
@@ -428,7 +425,6 @@ async fn files_body(dsn: &str) {
         &facts(&gb, &hb.0, 5000),
         &ha.0,
         RoomVoice::Public,
-        &[],
     )
     .unwrap();
     let f4_id = put(e, &sign(a, &mv.placed).await).await;
@@ -455,7 +451,6 @@ async fn files_body(dsn: &str) {
                 None,
                 &body(name),
                 &facts(&gb, &hb.0, at),
-                &[],
             )
             .unwrap(),
         )

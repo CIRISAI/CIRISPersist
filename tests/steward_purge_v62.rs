@@ -233,7 +233,6 @@ async fn content(node: &Engine, people: [&Person; 3]) -> Content {
             in_row.then_some(bytes),
             &public,
             &facts(at),
-            &[],
         )
         .expect("file row")
     };

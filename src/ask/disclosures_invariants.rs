@@ -32,7 +32,7 @@ use crate::ask::produce::{
 use crate::federation::edition2::emit::{key_record_draft, Draft};
 use crate::federation::edition2::names::RowId;
 use crate::federation::edition2::produce::{composite_public_key, signer_identity};
-use crate::federation::erasable::{self, seal_draft, split};
+use crate::federation::erasable::{self, split};
 use crate::signing::LocalSigner;
 use crate::Engine;
 
@@ -158,8 +158,12 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person, own: bool) {
         asserted_at_ms: 2000,
     };
     let note = "a free-text note about the member";
-    let body = Value::Map(vec![(t("note"), t(note)), (t("text"), t("hello"))]);
-    let clear = content_row(&a.pen, "chat:message:v1", &body, &facts, &[]).expect("content row");
+    let body = Value::Map(vec![(t("note"), t(note))]);
+    // The producer mints the members the family blinds (CC 2.6.1.10): the
+    // note, whatever the caller does.
+    let blind = content_row(&a.pen, "chat:message:v1", &body, &facts).expect("content row");
+    assert_eq!(blind.disclosures.disclosures.len(), 1);
+    let clear = clear_of(&blind, &[("note", t(note))]);
 
     // A clear note is refused at the door.
     let clear_st = sign(a, &clear).await;
@@ -173,8 +177,6 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person, own: bool) {
     );
 
     // Minted blind: Verify accepts it and opens the note.
-    let blind = seal_draft(&clear, &["body.note"]).expect("sealed");
-    assert_eq!(blind.disclosures.disclosures.len(), 1);
     let bare = sign(a, &blind.draft).await;
     let st = erasable::with_disclosures(&bare, &blind.disclosures.disclosures).expect("present");
     let (row_id, opened) = verdict(&st, &kd);
@@ -432,7 +434,7 @@ async fn chat_body(node: &Engine, a: &Person, b: &Person, x: &Person) {
     // A public text message: `text` minted blind.
     let words = "hello, room";
     let body = Value::Map(vec![(t("text"), t(words))]);
-    let bd = content_row(&a.pen, "chat:message:v1", &body, &facts, &["text"]).expect("row");
+    let bd = content_row(&a.pen, "chat:message:v1", &body, &facts).expect("row");
     assert_eq!(bd.disclosures.disclosures.len(), 1);
     let bare = sign(a, &bd.draft).await;
     let st = erasable::with_disclosures(&bare, &bd.disclosures.disclosures).unwrap();
@@ -573,8 +575,7 @@ async fn chat_body(node: &Engine, a: &Person, b: &Person, x: &Person) {
         asserted_at_ms: 2100,
     };
     let p_body = Value::Map(vec![(t("sealed"), Value::Bytes(vec![9; 24]))]);
-    let pd = content_row(&a.pen, "chat:message:v1", &p_body, &p_facts, &["sealed"])
-        .expect("private row");
+    let pd = content_row(&a.pen, "chat:message:v1", &p_body, &p_facts).expect("private row");
     let p_bare = sign(a, &pd.draft).await;
     let p_st = erasable::with_disclosures(&p_bare, &pd.disclosures.disclosures).unwrap();
     let (p_id, p_opened) = verdict(&p_st, &kd);
@@ -602,8 +603,7 @@ async fn chat_body(node: &Engine, a: &Person, b: &Person, x: &Person) {
     // reaction's `emoji`, a public file's `name`, a private file's `sealed`.
     // Identifiers (`digest`, `size`, `epoch`, `minter`) stay clear.
     let emoji = Value::Map(vec![(t("emoji"), t("\u{1f44d}"))]);
-    let ed =
-        content_row(&a.pen, "chat:reaction:v1", &emoji, &facts, &["emoji"]).expect("reaction row");
+    let ed = content_row(&a.pen, "chat:reaction:v1", &emoji, &facts).expect("reaction row");
     blind_case(node, &kd, a, b, x, "public emoji", ed, "emoji", true, &[]).await;
     let small = b"a small file";
     let small_digest = format!(
@@ -621,7 +621,6 @@ async fn chat_body(node: &Engine, a: &Person, b: &Person, x: &Person) {
             codec: None,
         },
         &facts,
-        &["name"],
     )
     .expect("public file row");
     blind_case(
@@ -649,7 +648,6 @@ async fn chat_body(node: &Engine, a: &Person, b: &Person, x: &Person) {
             sealed: &[1, 2, 3],
         },
         &p_facts,
-        &["sealed"],
     )
     .expect("private file row");
     blind_case(
@@ -665,6 +663,35 @@ async fn chat_body(node: &Engine, a: &Person, b: &Person, x: &Person) {
         &["digest", "size", "epoch", "minter"],
     )
     .await;
+}
+
+/// The draft `blind` was minted from, with its blind members written back in
+/// clear: what a producer that did not mint them would have signed. The door
+/// refuses it (CC 2.6.1.10).
+fn clear_of(blind: &erasable::BlindDraft, members: &[(&str, Value)]) -> Draft {
+    let Value::Map(mut top) = ciris_verify_core::cde::decode(&blind.draft.payload).unwrap() else {
+        panic!("payload is a map");
+    };
+    let body = top
+        .iter_mut()
+        .find(|(k, _)| k.as_text() == Some("body"))
+        .map(|(_, v)| v)
+        .expect("a body");
+    let Value::Map(b) = body else {
+        panic!("body is a map")
+    };
+    b.retain(|(k, _)| *k != Value::Simple(erasable::SIMPLE_REDACTED_KEYS));
+    for (k, v) in members {
+        b.push((t(k), v.clone()));
+    }
+    let payload = ciris_verify_core::cde::encode(&Value::Map(top));
+    let sig_structure =
+        ciris_verify_core::edition2::sig_structure(&blind.draft.protected, &payload);
+    Draft {
+        protected: blind.draft.protected.clone(),
+        payload,
+        sig_structure,
+    }
 }
 
 /// The body members of a draft's payload that are in clear.

@@ -140,7 +140,10 @@ where
             .and_then(Value::as_text)
             .unwrap_or("community")
             .to_owned(),
-        sealed: body.get_text("sealed").is_some(),
+        // A private room's file body is `{epoch, minter, sealed}`. `sealed` is
+        // a member its family blinds (CC 2.6.1.10: minted as a disclosure, never
+        // read here), so privacy is read from `epoch`, which stays clear.
+        sealed: body.get_text("epoch").is_some(),
         bytes: match body.get_text("bytes") {
             Some(Value::Bytes(b)) => Some(b.clone()),
             _ => None,

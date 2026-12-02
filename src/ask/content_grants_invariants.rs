@@ -209,10 +209,7 @@ async fn self_note(p: &Person, note: &str, at: u64) -> (Vec<u8>, Vec<u8>, RowId,
         (t("author"), t(&p.pen.iss)),
         (t("asserted_at"), Value::Uint(at)),
         (t("cohort_scope"), t("self")),
-        (
-            t("body"),
-            Value::Map(vec![(t("note"), t(note)), (t("text"), t("hi"))]),
-        ),
+        (t("body"), Value::Map(vec![(t("note"), t(note))])),
     ]);
     let clear = draft_row(
         &p.pen.kid,
@@ -226,8 +223,15 @@ async fn self_note(p: &Person, note: &str, at: u64) -> (Vec<u8>, Vec<u8>, RowId,
     blind(p, &clear).await
 }
 
+/// A hand-built `chat` payload whose body carries only a note, minted blind
+/// as its family requires (CC 2.6.1.10: `chat:*` blinds `body.note`).
 async fn blind(p: &Person, clear: &Draft) -> (Vec<u8>, Vec<u8>, RowId, DisclosureSet) {
     let b = seal_draft(clear, &["body.note"]).expect("sealed");
+    blind_of(p, b).await
+}
+
+/// A producer's blind draft as `p` signs it and the set is presented.
+async fn blind_of(p: &Person, b: erasable::BlindDraft) -> (Vec<u8>, Vec<u8>, RowId, DisclosureSet) {
     let bare = sign(p, &b.draft).await;
     let st = erasable::with_disclosures(&bare, &b.disclosures.disclosures).expect("present");
     let row = RowId::of_statement(&st).expect("row");
@@ -465,9 +469,10 @@ async fn family_body(
                 voice: RoomVoice::Public,
                 asserted_at_ms: at,
             };
-            let body = Value::Map(vec![(t("note"), t(note)), (t("text"), t("hi"))]);
-            let clear = content_row(&a.pen, "chat:message:v1", &body, &facts, &[]).expect("row");
-            blind(a, &clear).await
+            let body = Value::Map(vec![(t("note"), t(note))]);
+            // The producer mints the family's blind members itself.
+            let minted = content_row(&a.pen, "chat:message:v1", &body, &facts).expect("row");
+            blind_of(a, minted).await
         }
     };
     let (_, st1, row1, set1) = note_row(founding.0, 2000, "a family note").await;
