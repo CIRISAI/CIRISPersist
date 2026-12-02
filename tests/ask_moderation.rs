@@ -15,8 +15,9 @@ use ciris_persist::ask::moderation::{
     act_standing, content_class_flag, content_class_flags, lifted_item_view, lone_act_in_force,
     members_action_tombstone, members_vote, members_window_step, moderation_ballot,
     objection_raised, peer_readmission, peer_refusal, peer_refusal_update, quarantine_release,
-    quarantine_withhold, refused_peers, slashing_verdict, view_consent, window_landing, Flag,
-    Landing, PeerRefusal, RoomAct, Standing, WindowAt, WindowStep, MEMBERS_ACTION_BASIS,
+    quarantine_withhold, refused_peers, report_state, slashing_verdict, view_consent,
+    window_landing, Flag, Landing, PeerRefusal, RoomAct, Standing, WindowAt, WindowStep,
+    MEMBERS_ACTION_BASIS,
 };
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, found_room, further_voice, ContentFacts, Founder, Founding,
@@ -28,7 +29,7 @@ use ciris_persist::federation::edition2::emit::{draft_row, sorted_map};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
-use ciris_persist::present::k5::moderation::{Viewer, Vote};
+use ciris_persist::present::k5::moderation::{ReportState, Viewer, Vote};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ciris_verify_core::cde::Value;
@@ -1494,6 +1495,169 @@ async fn postgres_the_clock_of_a_window_lands_what_the_kernel_concludes() {
         return;
     };
     window_body(&dsn).await;
+}
+
+// --------------------------- the recount reads the ballots a landing cites
+
+/// A report whose window a member (person 1) landed with `state`, citing
+/// `cited` ballots; `extra` are ballots held AFTER the landing that it does
+/// not cite. Returns the report's state and what the tombstone door answers
+/// at the close (`Ok(tombstoned)` or the refusal). The count is the Kernel's:
+/// a reader recounts over EXACTLY the cited rows.
+async fn landed_recount(
+    dsn: &str,
+    cited: &[(usize, &str)],
+    extra: &[(usize, &str)],
+    state: Landing,
+) -> (ReportState, Result<bool, AskError>) {
+    let ps = people(dsn, 5).await;
+    let (a, b, c) = (&ps[0], &ps[1], &ps[2]);
+    let dir = a.engine.federation_directory();
+    let (group, head) = room_n(&ps, &[0]).await;
+    let gid = group_id32(&group).expect("group id");
+    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 1500,
+    };
+    let msg = sign(
+        c,
+        &content_row(&c.pen, "chat:message:v1", &body, &facts).unwrap(),
+    )
+    .await;
+    let item = put(&a.engine, &msg).await;
+    let flag = sign(
+        c,
+        &content_class_flag(
+            &c.pen,
+            &act(&group, &head, 1600),
+            &Flag {
+                item: &item.0,
+                author: &c.pen.iss,
+                class: "reported",
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let proposal = put(&a.engine, &flag).await;
+    let ballot = |who: usize, choice: &str| {
+        let p = &ps[who];
+        let d = moderation_ballot(&p.pen, &act(&group, &head, 1700), &proposal.0, choice).unwrap();
+        async move { put(&a.engine, &sign(p, &d).await).await }
+    };
+    let mut counted: Vec<[u8; 32]> = Vec::new();
+    for (who, choice) in cited {
+        counted.push(ballot(*who, choice).await.0);
+    }
+    let now = now_ms() - 172_800_000;
+    let WindowStep::Hold(h) = members_window_step(dir.as_ref(), &gid, &proposal, &b.pen, now)
+        .await
+        .expect("step")
+    else {
+        panic!("a held draft first");
+    };
+    let held_st = sign(b, &h).await;
+    put(&a.engine, &held_st).await;
+    let held_id = RowId::of_statement(&held_st).unwrap();
+    let at = WindowAt {
+        cohort_scope: "community",
+        group: Some(("community_id", &group)),
+    };
+    let landing = sign(
+        b,
+        &window_landing(
+            &b.pen,
+            &at,
+            state,
+            &proposal.0,
+            &held_id.0,
+            &counted,
+            u64::try_from(now + 172_800_000).unwrap(),
+        )
+        .unwrap(),
+    )
+    .await;
+    put(&a.engine, &landing).await;
+    for (who, choice) in extra {
+        ballot(*who, choice).await;
+    }
+    let later = chrono::Utc::now() + chrono::Duration::days(4);
+    let st = report_state(
+        dir.as_ref(),
+        &gid,
+        &proposal,
+        None,
+        later.timestamp_millis(),
+    )
+    .await
+    .expect("state");
+    let sha = hex::encode(fresh());
+    let t = members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
+        .await
+        .map(|t| t.tombstoned);
+    (st, t)
+}
+
+async fn recount_body(dsn: &str) {
+    // (a) against carries: refused, consent-gated, never deleted, no tombstone
+    let (st, t) = landed_recount(
+        dsn,
+        &[(1, "against"), (2, "against")],
+        &[],
+        Landing::Refused,
+    )
+    .await;
+    assert_eq!(st, ReportState::Gated, "(a) the against count carried");
+    assert!(matches!(t, Err(AskError::Undecided { .. })), "(a) {t:?}");
+    // (b) nothing carried: one voice, and a tie: removed, tombstone written
+    for (name, cited) in [
+        ("one voice", vec![(1, "against")]),
+        ("a tie", vec![(1, "for"), (2, "against")]),
+    ] {
+        let (st, t) = landed_recount(dsn, &cited, &[], Landing::Refused).await;
+        assert_eq!(st, ReportState::Removed, "(b) {name}");
+        assert!(t.expect("(b) tombstone written"), "(b) {name}");
+    }
+    // (c) a landed keep: kept, no tombstone
+    let (st, t) = landed_recount(dsn, &[(1, "for"), (2, "for")], &[], Landing::Landed).await;
+    assert_eq!(st, ReportState::Keep, "(c)");
+    assert!(matches!(t, Err(AskError::Undecided { .. })), "(c) {t:?}");
+    // (d) ballots held but NOT cited do not change the recount: the landing
+    // cites 2 for, two uncited against are held (a tie, were they counted), still kept
+    let (st, t) = landed_recount(
+        dsn,
+        &[(1, "for"), (2, "for")],
+        &[(3, "against"), (4, "against")],
+        Landing::Landed,
+    )
+    .await;
+    assert_eq!(
+        st,
+        ReportState::Keep,
+        "(d) uncited ballots are not recounted"
+    );
+    assert!(matches!(t, Err(AskError::Undecided { .. })), "(d) {t:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_the_recount_reads_exactly_the_ballots_a_landing_cites() {
+    recount_body("sqlite::memory:").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_the_recount_reads_exactly_the_ballots_a_landing_cites() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    recount_body(&dsn).await;
 }
 
 // --------------------------------------- an agent key's lone removal (CC 4.5.13)
