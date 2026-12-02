@@ -919,6 +919,7 @@ async fn may_receive_many_equals_the_per_row_answers() {
 
 // ---- v62.0.3 (Kernel ruling, CC 5.4.6): an occurrence's audience is its owner bindings ----
 
+#[cfg(feature = "postgres")]
 async fn fresh_pg() -> Option<(String, String, String)> {
     let base = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok()?;
     let name = format!("t_{}", uuid::Uuid::new_v4().simple());
@@ -934,6 +935,7 @@ async fn fresh_pg() -> Option<(String, String, String)> {
     Some((format!("{head}/{name}"), base, name))
 }
 
+#[cfg(feature = "postgres")]
 async fn drop_pg(base: &str, name: &str) {
     let (client, conn) = tokio_postgres::connect(base, tokio_postgres::NoTls)
         .await
@@ -1005,6 +1007,7 @@ async fn an_occurrences_audience_is_its_stated_scope_sqlite() {
     occurrence_audience_is_its_stated_scope_on("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn an_occurrences_audience_is_its_stated_scope_postgres() {
     let Some((dsn, base, name)) = fresh_pg().await else {

@@ -286,12 +286,15 @@ async fn self_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Person
     );
     let backend_grant = match node.sqlite_backend() {
         Some(b) => b.get_at_rest_grant(&addr1, &d.pen.iss).await.unwrap(),
+        #[cfg(feature = "postgres")]
         None => node
             .postgres_backend()
             .expect("pg")
             .get_at_rest_grant(&addr1, &d.pen.iss)
             .await
             .unwrap(),
+        #[cfg(not(feature = "postgres"))]
+        None => unreachable!("a sqlite-only build has a sqlite backend"),
     };
     assert!(
         backend_grant.is_some(),
@@ -407,12 +410,15 @@ async fn self_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Person
     let addr2 = address_of(dir.as_ref(), &set2).await;
     let g2 = match node.sqlite_backend() {
         Some(b) => b.get_at_rest_grant(&addr2, &d.pen.iss).await.unwrap(),
+        #[cfg(feature = "postgres")]
         None => node
             .postgres_backend()
             .expect("pg")
             .get_at_rest_grant(&addr2, &d.pen.iss)
             .await
             .unwrap(),
+        #[cfg(not(feature = "postgres"))]
+        None => unreachable!("a sqlite-only build has a sqlite backend"),
     };
     assert!(g2.is_none(), "nothing new is granted to an evicted device");
     assert_eq!(
@@ -503,12 +509,15 @@ async fn family_body(
     let grant = |addr: [u8; 32], who: String| async move {
         match node.sqlite_backend() {
             Some(b) => b.get_at_rest_grant(&addr, &who).await.unwrap(),
+            #[cfg(feature = "postgres")]
             None => node
                 .postgres_backend()
                 .expect("pg")
                 .get_at_rest_grant(&addr, &who)
                 .await
                 .unwrap(),
+            #[cfg(not(feature = "postgres"))]
+            None => unreachable!("a sqlite-only build has a sqlite backend"),
         }
     };
     for a1 in &addrs1 {

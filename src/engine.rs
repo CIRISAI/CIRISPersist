@@ -1270,6 +1270,7 @@ impl Engine {
     /// [`EngineError::NodeKeyConflict`] as above. A signer that does not
     /// answer its identity-ref on the first poll tells nothing (the lazy
     /// path, as the shared constructors).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub fn try_split_node_engine(&self, node: Arc<LocalSigner>) -> Result<Engine, EngineError> {
         let engine = Engine {
             backend: self.backend.clone(),
@@ -5550,6 +5551,7 @@ impl Engine {
     ///
     /// # Errors
     /// [`crate::ask::blobs::BlobPlaneError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn file_bytes(
         &self,
         sha256: &[u8; 32],
