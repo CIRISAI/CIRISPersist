@@ -3602,6 +3602,58 @@ impl Engine {
         Ok(self.put_and_status(statement).await?.1)
     }
 
+    /// v62.0.3 (CIRISServer#915) — **state a capacity score** under this
+    /// node's composite key: [`crate::ask::scoring::capacity_score`] drafted
+    /// for this engine's pen, signed ([`Self::sign_draft`]) and put through
+    /// the statement door. The 0.5 scorer's `emit_attestation_self`, on the
+    /// statement layer. The subject's consent to be scored is the caller's
+    /// to have asked first.
+    ///
+    /// # Errors
+    /// `composite_signing_unavailable`; the producer's refusals; the door's.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn state_capacity_score(
+        &self,
+        score: &crate::ask::scoring::CapacityScore<'_>,
+    ) -> Result<
+        crate::federation::edition2::second_signer_voice::VoiceOutcome,
+        crate::federation::Error,
+    > {
+        let pen = self.own_pen("state_capacity_score").await?;
+        let draft = crate::ask::scoring::capacity_score(&pen, score)?;
+        let signed = self
+            .sign_draft(&draft)
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("state_capacity_score: {e}")))?;
+        Ok(self.put_and_status(&signed).await?.1)
+    }
+
+    /// v62.0.3 (CIRISServer#915, Server 0.6 REV16) — **one equivocation
+    /// pass**: [`crate::ask::scoring::equivocations`] over the rows this node
+    /// holds, and each one found recorded as a
+    /// `hard_case:attestation_equivocation` row
+    /// ([`record_hard_case`](crate::federation::FederationDirectory::record_hard_case),
+    /// idempotent on the event id: a re-scan records nothing new). Retain and
+    /// surface (CC 6.1.1 N4): no penalty is attached. Returns the pass.
+    ///
+    /// # Errors
+    /// A read failure (`federation_backend`); `record_hard_case`'s refusals
+    /// (a node with no attester records nothing and is refused).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn record_equivocations(
+        &self,
+    ) -> Result<crate::ask::scoring::EquivocationScan, crate::federation::Error> {
+        let directory = self.federation_directory();
+        let scan = crate::ask::scoring::equivocations(directory.as_ref())
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("record_equivocations: {e}")))?;
+        let now = crate::host::clock::now();
+        for e in &scan.found {
+            directory.record_hard_case(e.hard_case(now)).await?;
+        }
+        Ok(scan)
+    }
+
     /// v62 — **voice a held row**: this node's composite key (or `signer`)
     /// states a further voice over the held row's payload
     /// (`ask::produce::further_voice`) and the door takes it.

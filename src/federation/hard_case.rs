@@ -123,6 +123,12 @@ pub mod kind {
     /// `content_sha256`, `legal_basis`, `signer`, `origin`. One per notice per
     /// node (`event_id` derived from the notice id).
     pub const FAST_PATH_TAKEDOWN: &str = "fast_path_takedown";
+    /// v62.0.3 (CIRISServer#915, Server 0.6 REV16) — two rows of one signer
+    /// about one subject, under one dimension, at one signed instant, neither
+    /// in the other's past (CC 6.1.1 N4; `ask::scoring::equivocations`).
+    /// Server 0.5's `equivocation.rs` token, moved to persist unchanged; the
+    /// registry does not list it yet.
+    pub const ATTESTATION_EQUIVOCATION: &str = "attestation_equivocation";
 }
 
 /// Named-here canonical `admin_action:{op}` suffixes (CIRISPersist#570). Open

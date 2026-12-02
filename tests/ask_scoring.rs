@@ -1,0 +1,780 @@
+//! Lane SCORING (v62.0.3; CIRISServer#915, Server 0.6 REV16): capacity
+//! scores, the retraction ledger, trace holding and equivocation, restored
+//! onto the statement layer, on BOTH backends.
+//!
+//! Rows are really signed (composite test keys) and go through the statement
+//! door (`Engine::put_edition2_statement` / `Engine::state_capacity_score`),
+//! except the trace rows, which are written at the store
+//! (`FederationDirectory::put_edition2_statement`): the trace door binds a
+//! blob, which these reads do not open. Postgres runs in a database of the
+//! test's own, created from `CIRIS_PERSIST_TEST_PG_URL` and dropped at the
+//! end; unset, the postgres half is skipped (and says so).
+#![cfg(all(feature = "sqlite", feature = "postgres"))]
+
+use std::sync::Arc;
+
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::produce::Pen;
+use ciris_persist::ask::rows::decode_statement;
+use ciris_persist::ask::scoring::{
+    capacity_rows_about, capacity_rows_by, capacity_score, equivocations, key_revoked_at,
+    retraction_ledger, trace_holding, trace_holding_by_hash, CapacityMeasure, CapacityScore,
+    RelayDelivery, RetractionKind, EQUIVOCATION_KIND,
+};
+use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, Draft};
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::federation::hard_case::HardCaseFilter;
+use ciris_persist::federation::FederationDirectory;
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ciris_verify_core::cde::Value;
+use ed25519_dalek::SigningKey;
+
+const T0: u64 = 1_790_000_000_000;
+
+// ---- backends ---------------------------------------------------------------
+
+/// A store to run one body over: a DSN, and (postgres) the database to drop.
+struct Store {
+    dsn: String,
+    drop: Option<(String, String)>,
+}
+
+fn sqlite() -> Store {
+    Store {
+        dsn: "sqlite::memory:".into(),
+        drop: None,
+    }
+}
+
+/// A postgres database of this test's own, or `None` when the base DSN is
+/// unset.
+async fn postgres(test: &str) -> Option<Store> {
+    let Ok(base) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("{test}: postgres half skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return None;
+    };
+    let name = format!("scoring_{}", uuid::Uuid::new_v4().simple());
+    let (client, conn) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
+        .await
+        .expect("connect base");
+    tokio::spawn(conn);
+    client
+        .batch_execute(&format!("CREATE DATABASE {name}"))
+        .await
+        .expect("create db");
+    let (head, _) = base.rsplit_once('/').expect("a DSN with a database");
+    Some(Store {
+        dsn: format!("{head}/{name}"),
+        drop: Some((base.clone(), name)),
+    })
+}
+
+async fn drop_store(s: Store) {
+    if let Some((base, name)) = s.drop {
+        let (client, conn) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
+            .await
+            .expect("connect base");
+        tokio::spawn(conn);
+        client
+            .batch_execute(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+            .await
+            .expect("drop db");
+    }
+}
+
+// ---- keys -------------------------------------------------------------------
+
+/// A key: its engine (on `dsn`), pen and key record statement.
+struct Party {
+    engine: Engine,
+    pen: Pen,
+    record: Vec<u8>,
+}
+
+async fn party(seed: u8, dsn: &str, identity: &[&str]) -> Party {
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[seed; 32], "ask-scoring").unwrap();
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&[seed; 32]),
+        format!("ask-scoring-{seed}"),
+        Some(Arc::new(mldsa)),
+        Some("ask-scoring".into()),
+    ));
+    let engine = Engine::with_signer_pre_genesis(signer.clone(), dsn)
+        .await
+        .expect("engine");
+    let (kid, iss) = signer_identity(&signer).await.expect("identity");
+    let key = composite_public_key(&signer).await.expect("key");
+    // The record covers every instant the rows below state.
+    let rec: Draft = key_record_draft(&key, identity, T0 - 1_000, Some(T0 + 30 * 86_400_000), None)
+        .expect("record draft");
+    let record = engine.sign_draft(&rec).await.expect("sign record");
+    Party {
+        engine,
+        pen: Pen { kid, iss },
+        record,
+    }
+}
+
+/// The scoring node (on `store`) and one helper key (in memory).
+async fn scorer_and(store: &Store, seed: u8, helper_identity: &[&str]) -> (Party, Party) {
+    let node = party(seed, &store.dsn, &["node"]).await;
+    let other = party(seed.wrapping_add(1), "sqlite::memory:", helper_identity).await;
+    for rec in [&node.record, &other.record] {
+        let out = node
+            .engine
+            .put_edition2_statement(rec, None)
+            .await
+            .expect("key record kept");
+        assert!(format!("{out:?}").contains("new: true"), "{out:?}");
+    }
+    (node, other)
+}
+
+fn score<'a>(subject: &'a str, dimension: &'a str, s: f64, at: u64) -> CapacityScore<'a> {
+    CapacityScore {
+        subject,
+        dimension,
+        score: s,
+        asserted_at_ms: at,
+        expires_at_ms: Some(at + 7 * 86_400_000),
+        measure: CapacityMeasure {
+            sample_size: Some(40),
+            feature_dim: Some(11),
+            window: Some(200),
+            sample_size_gate: Some(20),
+            min_feature_dim: Some(6),
+            n_eff_pr: Some(3.71),
+            n_eff_h: Some(4.5),
+            target_n_eff: Some(8.0),
+            n_eff_floor: Some(1.25),
+        },
+        relay: None,
+    }
+}
+
+fn row_id(hex_id: &str) -> RowId {
+    RowId(hex::decode(hex_id).unwrap().try_into().unwrap())
+}
+
+// ---- 0. a kept key record projects its key ---------------------------------
+
+async fn key_projection_body(store: &Store) {
+    let (node, agent) = scorer_and(store, 0x21, &["agent"]).await;
+    let dir = node.engine.federation_directory();
+    for (p, ty) in [(&node, "node"), (&agent, "agent")] {
+        let k = dir
+            .lookup_public_key(&p.pen.iss)
+            .await
+            .expect("lookup")
+            .unwrap_or_else(|| panic!("{ty} key projected into federation_keys"));
+        assert_eq!(k.key_id, p.pen.iss);
+        assert_eq!(k.identity_type, ty);
+        assert_eq!(
+            k.valid_until.map(|t| t.timestamp_millis()),
+            Some((T0 + 30 * 86_400_000) as i64)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_key_record_projects_its_key_sqlite() {
+    key_projection_body(&sqlite()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_key_record_projects_its_key_postgres() {
+    let Some(s) = postgres("key_projection").await else {
+        return;
+    };
+    key_projection_body(&s).await;
+    drop_store(s).await;
+}
+
+// ---- 1. capacity ------------------------------------------------------------
+
+async fn capacity_body(store: &Store) {
+    let (node, agent) = scorer_and(store, 0x31, &["agent"]).await;
+    let subject = agent.pen.iss.as_str();
+
+    // Producer refusals, before any signing: a self-score, relay members on
+    // a factor row, a relay row without them, a dimension of no capacity
+    // family.
+    let me = score(&node.pen.iss, "capacity:sustained_coherence:v1", 0.5, T0);
+    assert!(
+        capacity_score(&node.pen, &me).is_err(),
+        "a self-score is refused"
+    );
+    let mut relay_on_factor = score(subject, "capacity:sustained_coherence:v1", 0.5, T0);
+    relay_on_factor.relay = Some(RelayDelivery {
+        advertiser_key_id: subject,
+        stream_id: "s-1",
+        epoch: 1,
+    });
+    assert!(capacity_score(&node.pen, &relay_on_factor).is_err());
+    let bare_relay = score(subject, "capacity:relay_delivery:v1", 0.5, T0);
+    assert!(capacity_score(&node.pen, &bare_relay).is_err());
+    let not_capacity = score(subject, "deferral:request:v1", 0.5, T0);
+    assert!(capacity_score(&node.pen, &not_capacity).is_err());
+
+    // Three families, through the door.
+    let factor = node
+        .engine
+        .state_capacity_score(&score(
+            subject,
+            "capacity:sustained_coherence:v1",
+            0.625,
+            T0,
+        ))
+        .await
+        .expect("factor row");
+    assert!(factor.is_seated(), "the factor row lands: {factor:?}");
+    let composite = node
+        .engine
+        .state_capacity_score(&score(subject, "capacity:composite:v1", 0.5, T0 + 1))
+        .await
+        .expect("composite row");
+    assert!(composite.is_seated(), "{composite:?}");
+    let mut relay = score(subject, "capacity:relay_delivery:v1", 1.0, T0 + 2);
+    relay.relay = Some(RelayDelivery {
+        advertiser_key_id: subject,
+        stream_id: "stream-7",
+        epoch: 3,
+    });
+    let relay = node
+        .engine
+        .state_capacity_score(&relay)
+        .await
+        .expect("relay row");
+    assert!(relay.is_seated(), "{relay:?}");
+
+    // Read back by subject: three rows, newest first, the scorer named.
+    let dir = node.engine.federation_directory();
+    let rows = capacity_rows_about(dir.as_ref(), subject)
+        .await
+        .expect("read");
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    assert_eq!(rows[0].row_id, row_id(relay.row_id()));
+    assert_eq!(rows[2].row_id, row_id(factor.row_id()));
+    for r in &rows {
+        assert_eq!(r.subject, subject);
+        assert_eq!(r.attester, node.pen.iss);
+        assert!(r.named_by.is_empty());
+    }
+    assert_eq!(rows[2].dimension, "capacity:sustained_coherence:v1");
+    assert_eq!(rows[2].score, Some(0.625));
+    assert_eq!(rows[2].expires_at_ms, Some(T0 + 7 * 86_400_000));
+    assert_eq!(rows[1].dimension, "capacity:composite:v1");
+    // Nothing about the scorer itself; by attester, the same three.
+    assert!(capacity_rows_about(dir.as_ref(), &node.pen.iss)
+        .await
+        .unwrap()
+        .is_empty());
+    let by = capacity_rows_by(dir.as_ref(), &node.pen.iss).await.unwrap();
+    assert_eq!(
+        by.iter().map(|r| r.row_id).collect::<Vec<_>>(),
+        rows.iter().map(|r| r.row_id).collect::<Vec<_>>()
+    );
+
+    // The measurement members are stated in the row: integers as uints, a
+    // non-integral number as an exact tag-4 decimal (CC 2.6.1.5: no floats),
+    // the score at fixed6.
+    let ciris_persist::ask::rows::Loaded::Row(p) =
+        ciris_persist::ask::rows::load_row(dir.as_ref(), &row_id(factor.row_id()))
+            .await
+            .expect("load")
+    else {
+        panic!("the factor row is held")
+    };
+    let pl = p.payload.as_ref().expect("payload");
+    assert_eq!(pl.get_text("sample_size").and_then(Value::as_u64), Some(40));
+    assert_eq!(pl.get_text("window").and_then(Value::as_u64), Some(200));
+    assert_eq!(pl.get_text("score").and_then(Value::as_u64), Some(625_000));
+    assert_eq!(
+        pl.get_text("n_eff_pr")
+            .map(ciris_persist::federation::edition2::payloads::json_number_of_decimal),
+        Some(Some(serde_json::Number::from_f64(3.71).unwrap()))
+    );
+    assert_eq!(pl.get_text("target_n_eff").and_then(Value::as_u64), Some(8));
+    assert_eq!(
+        pl.get_text("subject_key_ids"),
+        Some(&Value::Array(vec![Value::Text(subject.to_owned())]))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn capacity_scores_land_and_read_back_by_subject_and_attester_sqlite() {
+    capacity_body(&sqlite()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn capacity_scores_land_and_read_back_by_subject_and_attester_postgres() {
+    let Some(s) = postgres("capacity").await else {
+        return;
+    };
+    capacity_body(&s).await;
+    drop_store(s).await;
+}
+
+// ---- 2. the retraction ledger -----------------------------------------------
+
+/// A `withdraws` / `recants` of the held row `target`, by `node`.
+async fn retract(node: &Party, row_type: &str, target: &str, sub: &str, at: u64) -> String {
+    let draft = node
+        .engine
+        .statement_draft(
+            row_type,
+            &serde_json::json!({}),
+            &node.pen.iss,
+            &hex::encode(node.pen.kid),
+            sub,
+            at,
+            Some(target),
+        )
+        .await
+        .expect("draft retraction");
+    let signed = node.engine.sign_draft(&draft).await.expect("sign");
+    let out = node.engine.submit_voice(&signed).await.expect("door");
+    out.row_id().to_owned()
+}
+
+async fn ledger_body(store: &Store) {
+    let (node, agent) = scorer_and(store, 0x41, &["agent"]).await;
+    let subject = agent.pen.iss.as_str();
+    let dims = [
+        "capacity:sustained_coherence:v1",
+        "capacity:core_identity:v1",
+        "capacity:incompleteness_awareness:v1",
+    ];
+    let mut targets = Vec::new();
+    for (i, d) in dims.iter().enumerate() {
+        let out = node
+            .engine
+            .state_capacity_score(&score(subject, d, 0.5, T0 + i as u64))
+            .await
+            .expect("row");
+        targets.push(out.row_id().to_owned());
+    }
+    // T0: withdrawn only. T1: withdrawn AND recanted (one act: recants
+    // wins). T2: recanted.
+    let w0 = retract(&node, "withdraws", &targets[0], subject, T0 + 100).await;
+    retract(&node, "withdraws", &targets[1], subject, T0 + 101).await;
+    let r1 = retract(&node, "recants", &targets[1], subject, T0 + 102).await;
+    let r2 = retract(&node, "recants", &targets[2], subject, T0 + 103).await;
+
+    let dir = node.engine.federation_directory();
+    let l = retraction_ledger(dir.as_ref(), &node.pen.iss, 0)
+        .await
+        .expect("ledger");
+    assert!(l.waiting.is_empty(), "every past is held: {:?}", l.waiting);
+    assert_eq!((l.withdraws, l.recants), (1, 2), "{l:?}");
+    let by_target: std::collections::BTreeMap<RowId, (RowId, RetractionKind)> = l
+        .groups
+        .iter()
+        .map(|g| (g.target, (g.winner, g.kind)))
+        .collect();
+    assert_eq!(
+        by_target[&row_id(&targets[0])],
+        (row_id(&w0), RetractionKind::Withdraws)
+    );
+    assert_eq!(
+        by_target[&row_id(&targets[1])],
+        (row_id(&r1), RetractionKind::Recants),
+        "a withdraws and a recants of one row are one act, on the recants side"
+    );
+    assert_eq!(
+        by_target[&row_id(&targets[2])],
+        (row_id(&r2), RetractionKind::Recants)
+    );
+
+    // The window: only the retractions signed at or after `since` count.
+    let late = retraction_ledger(dir.as_ref(), &node.pen.iss, (T0 + 102) as i64)
+        .await
+        .unwrap();
+    assert_eq!((late.withdraws, late.recants), (0, 2), "{late:?}");
+    // Another key retracted nothing.
+    let none = retraction_ledger(dir.as_ref(), subject, 0).await.unwrap();
+    assert_eq!((none.withdraws, none.recants), (0, 0));
+
+    // A retracted capacity row reads back with what names it.
+    let rows = capacity_rows_about(dir.as_ref(), subject).await.unwrap();
+    let t1 = rows
+        .iter()
+        .find(|r| r.row_id == row_id(&targets[1]))
+        .unwrap();
+    let mut kinds: Vec<&str> = t1.named_by.iter().map(|n| n.row_type.as_str()).collect();
+    kinds.sort_unstable();
+    assert_eq!(kinds, ["recants", "withdraws"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_retraction_ledger_counts_one_act_per_target_sqlite() {
+    ledger_body(&sqlite()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_retraction_ledger_counts_one_act_per_target_postgres() {
+    let Some(s) = postgres("ledger").await else {
+        return;
+    };
+    ledger_body(&s).await;
+    drop_store(s).await;
+}
+
+// ---- 3. trace holding -------------------------------------------------------
+
+fn trace_payload(agent: &str, trace_id: &str, hash: &str, at: u64) -> Value {
+    let t = |s: &str| Value::Text(s.to_owned());
+    let digest = [0x5a_u8; 32];
+    Value::Map(vec![
+        (t("agent_id_hash"), t(hash)),
+        (t("asserted_at"), Value::Uint(at)),
+        (t("author"), t(agent)),
+        (
+            t("dimension"),
+            t(ciris_persist::ingest::TRACE_COMPLETE_DIMENSION),
+        ),
+        (
+            t("evidence_refs"),
+            Value::Array(vec![ciris_verify_core::edition2::hash_digest_value(
+                &digest,
+            )]),
+        ),
+        (
+            t("manifest"),
+            Value::Map(vec![
+                (t("schema"), t("trace_manifest:v1")),
+                (
+                    t("content_hash"),
+                    t(&format!("sha256:{}", hex::encode(digest))),
+                ),
+                (t("byte_len"), Value::Uint(10)),
+                (t("component_count"), Value::Uint(1)),
+            ]),
+        ),
+        (t("subject_key_ids"), Value::Array(vec![t(agent)])),
+        (t("trace_id"), t(trace_id)),
+    ])
+}
+
+async fn put_trace(
+    dir: &dyn FederationDirectory,
+    agent: &Party,
+    trace_id: &str,
+    hash: &str,
+    at: u64,
+) {
+    let payload = trace_payload(&agent.pen.iss, trace_id, hash, at);
+    let fam = ciris_verify_core::namespace_match::family_id(ciris_persist::ingest::TRACE_FAMILY_ID);
+    let draft = draft_row(
+        &agent.pen.kid,
+        &agent.pen.iss,
+        &agent.pen.iss,
+        ciris_persist::ingest::TRACE_ROW_TYPE,
+        &fam,
+        &payload,
+    )
+    .expect("trace draft");
+    let signed = agent.engine.sign_draft(&draft).await.expect("sign");
+    let a = decode_statement(&signed).expect("decode");
+    dir.put_edition2_statement(&a).await.expect("store");
+}
+
+async fn trace_body(store: &Store) {
+    let (node, agent) = scorer_and(store, 0x51, &["agent"]).await;
+    let other = party(0x55, "sqlite::memory:", &["agent"]).await;
+    let dir = node.engine.federation_directory();
+    put_trace(dir.as_ref(), &agent, "trace-a", "hash-a", T0).await;
+    put_trace(dir.as_ref(), &agent, "trace-b", "hash-a", T0 + 5).await;
+    put_trace(dir.as_ref(), &other, "trace-c", "hash-c", T0 + 9).await;
+
+    let h = trace_holding(dir.as_ref(), &agent.pen.iss, Some("trace-a"))
+        .await
+        .expect("holding");
+    assert_eq!(h.held, 2);
+    let newest = h.newest.as_ref().unwrap();
+    assert_eq!(newest.trace_id, "trace-b");
+    assert_eq!(newest.agent_id_hash, "hash-a");
+    assert_eq!(newest.agent_key, agent.pen.iss);
+    assert_eq!(newest.asserted_at_ms, (T0 + 5) as i64);
+    assert_eq!(h.asked, Some(("trace-a".to_owned(), true)));
+    // Another agent's trace is not this agent's.
+    let miss = trace_holding(dir.as_ref(), &agent.pen.iss, Some("trace-c"))
+        .await
+        .unwrap();
+    assert_eq!(miss.asked, Some(("trace-c".to_owned(), false)));
+    // By the agent_id_hash: the same answer.
+    let by_hash = trace_holding_by_hash(dir.as_ref(), "hash-a", Some("trace-a"))
+        .await
+        .unwrap();
+    assert_eq!(by_hash, h);
+    let nothing = trace_holding_by_hash(dir.as_ref(), "hash-z", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        (nothing.held, nothing.newest, nothing.asked),
+        (0, None, None)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trace_holding_counts_an_agents_held_trace_rows_sqlite() {
+    trace_body(&sqlite()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn trace_holding_counts_an_agents_held_trace_rows_postgres() {
+    let Some(s) = postgres("trace").await else {
+        return;
+    };
+    trace_body(&s).await;
+    drop_store(s).await;
+}
+
+// ---- 4. equivocation --------------------------------------------------------
+
+async fn equivocation_body(store: &Store) {
+    let (node, agent) = scorer_and(store, 0x61, &["agent"]).await;
+    let subject = agent.pen.iss.as_str();
+    let dim = "capacity:sustained_coherence:v1";
+    // Two scores at ONE signed instant: neither names the other.
+    let a = node
+        .engine
+        .state_capacity_score(&score(subject, dim, 0.25, T0))
+        .await
+        .unwrap();
+    let b = node
+        .engine
+        .state_capacity_score(&score(subject, dim, 0.75, T0))
+        .await
+        .unwrap();
+    // A later restatement is a moving score, not a contradiction.
+    node.engine
+        .state_capacity_score(&score(subject, dim, 0.5, T0 + 3_600_000))
+        .await
+        .unwrap();
+    // The same instant under another dimension is another claim.
+    node.engine
+        .state_capacity_score(&score(subject, "capacity:core_identity:v1", 0.9, T0))
+        .await
+        .unwrap();
+
+    let dir = node.engine.federation_directory();
+    let scan = equivocations(dir.as_ref()).await.expect("scan");
+    assert!(scan.waiting.is_empty(), "{:?}", scan.waiting);
+    assert_eq!(scan.found.len(), 1, "{scan:?}");
+    let e = &scan.found[0];
+    let mut want = vec![row_id(a.row_id()), row_id(b.row_id())];
+    want.sort();
+    assert_eq!(e.rows, want);
+    assert_eq!(e.signer, node.pen.iss);
+    assert_eq!(e.subject, subject);
+    assert_eq!(e.dimension, dim);
+    assert_eq!(e.asserted_at_ms, T0 as i64);
+
+    // The hard_case event it is recorded as: keyed by the sorted row ids
+    // alone (a re-scan names the same event), the signer as the target.
+    let ev = e.hard_case(chrono::Utc::now());
+    assert_eq!(ev.kind, EQUIVOCATION_KIND);
+    assert_eq!(
+        ev.event_id,
+        format!("{EQUIVOCATION_KIND}:{}:{}", want[0].hex(), want[1].hex())
+    );
+    assert_eq!(ev.target_key_id.as_deref(), Some(node.pen.iss.as_str()));
+    assert_eq!(ev.subject_key_id.as_deref(), Some(subject));
+    assert_eq!(ev.detail["signed_asserted_at_ms"], T0);
+    let again = equivocations(dir.as_ref()).await.unwrap();
+    assert_eq!(again.found[0].event_id(), e.event_id());
+
+    // Recorded as a hard_case row under the node's key (projected into
+    // `federation_keys` from its own `key:record` at the door); a second
+    // pass records nothing new.
+    let first = node.engine.record_equivocations().await.expect("record");
+    assert_eq!(first.found, scan.found);
+    node.engine.record_equivocations().await.expect("re-record");
+    let events = dir
+        .list_hard_case_events(HardCaseFilter {
+            kind: Some(EQUIVOCATION_KIND.to_owned()),
+            ..Default::default()
+        })
+        .await
+        .expect("list");
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].event_id, e.event_id());
+    assert_eq!(events[0].emitter_key_id, node.pen.iss);
+    assert_eq!(
+        events[0].target_key_id.as_deref(),
+        Some(node.pen.iss.as_str())
+    );
+    assert_eq!(events[0].subject_key_id.as_deref(), Some(subject));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_scores_at_one_signed_instant_are_an_equivocation_sqlite() {
+    equivocation_body(&sqlite()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_scores_at_one_signed_instant_are_an_equivocation_postgres() {
+    let Some(s) = postgres("equivocation").await else {
+        return;
+    };
+    equivocation_body(&s).await;
+    drop_store(s).await;
+}
+
+/// A key's own revocation bounds what counts: once the scorer's key states
+/// it is revoked from before the two rows, neither counts (the crate's
+/// `key_end::counts`), so they are no equivocation of the key's holder.
+async fn revoked_body(store: &Store) {
+    let (node, agent) = scorer_and(store, 0x71, &["agent"]).await;
+    let subject = agent.pen.iss.as_str();
+    let dim = "capacity:sustained_coherence:v1";
+    for s in [0.25, 0.75] {
+        node.engine
+            .state_capacity_score(&score(subject, dim, s, T0))
+            .await
+            .unwrap();
+    }
+    let dir = node.engine.federation_directory();
+    assert_eq!(equivocations(dir.as_ref()).await.unwrap().found.len(), 1);
+
+    // The key revokes itself from before the two rows.
+    let t = |s: &str| Value::Text(s.to_owned());
+    let payload = Value::Map(vec![
+        (t("asserted_at"), Value::Uint(T0 + 10_000)),
+        (t("author"), t(&node.pen.iss)),
+        (t("revoked_after"), Value::Uint(T0 - 500)),
+    ]);
+    let draft = draft_row(
+        &node.pen.kid,
+        &node.pen.iss,
+        &node.pen.iss,
+        "scores",
+        "key:revocation",
+        &payload,
+    )
+    .expect("revocation draft");
+    let signed = node.engine.sign_draft(&draft).await.expect("sign");
+    node.engine
+        .put_edition2_statement(&signed, None)
+        .await
+        .expect("revocation kept");
+
+    let after = equivocations(dir.as_ref()).await.expect("scan");
+    assert!(after.waiting.is_empty(), "{:?}", after.waiting);
+    assert!(after.found.is_empty(), "{after:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_keys_rows_do_not_accuse_it_sqlite() {
+    revoked_body(&sqlite()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_keys_rows_do_not_accuse_it_postgres() {
+    let Some(s) = postgres("revoked").await else {
+        return;
+    };
+    revoked_body(&s).await;
+    drop_store(s).await;
+}
+
+// ---- 5. revocations project into federation_revocations --------------------
+
+/// `who`'s revocation of its own key, kept through `store`'s door.
+async fn revoke_self(store: &Party, who: &Party, at: u64, bound: Option<u64>) {
+    let t = |s: &str| Value::Text(s.to_owned());
+    let mut m = vec![
+        (t("asserted_at"), Value::Uint(at)),
+        (t("author"), t(&who.pen.iss)),
+    ];
+    if let Some(b) = bound {
+        m.push((t("revoked_after"), Value::Uint(b)));
+    }
+    let draft = draft_row(
+        &who.pen.kid,
+        &who.pen.iss,
+        &who.pen.iss,
+        "scores",
+        "key:revocation",
+        &Value::Map(m),
+    )
+    .expect("revocation draft");
+    let signed = who.engine.sign_draft(&draft).await.expect("sign");
+    store
+        .engine
+        .put_edition2_statement(&signed, None)
+        .await
+        .expect("revocation kept");
+}
+
+async fn revocation_body(store: &Store) {
+    let (node, agent) = scorer_and(store, 0x81, &["agent"]).await;
+    let dir = node.engine.federation_directory();
+    assert!(dir.revocations_for(&node.pen.iss).await.unwrap().is_empty());
+    assert_eq!(
+        key_revoked_at(dir.as_ref(), &node.pen.iss, None)
+            .await
+            .unwrap(),
+        Some(false)
+    );
+
+    // An honest revocation with a bound: the history before it stands.
+    let bound = T0 - 500;
+    revoke_self(&node, &node, T0 + 10_000, Some(bound)).await;
+    let revs = dir.revocations_for(&node.pen.iss).await.expect("read");
+    assert_eq!(revs.len(), 1, "{revs:?}");
+    let r = &revs[0];
+    assert_eq!(r.revoked_key_id.as_deref(), Some(node.pen.iss.as_str()));
+    assert_eq!(r.revoking_key_id, node.pen.iss);
+    assert_eq!(
+        r.revoked_after.map(|t| t.timestamp_millis()),
+        Some(bound as i64)
+    );
+    assert_eq!(r.effective_at.timestamp_millis(), bound as i64);
+    assert_eq!(r.revoked_at.timestamp_millis(), (T0 + 10_000) as i64);
+    let at = |ms: u64| Some(ms as i64);
+    assert_eq!(
+        key_revoked_at(dir.as_ref(), &node.pen.iss, at(bound - 1))
+            .await
+            .unwrap(),
+        Some(false)
+    );
+    assert_eq!(
+        key_revoked_at(dir.as_ref(), &node.pen.iss, at(bound))
+            .await
+            .unwrap(),
+        Some(true)
+    );
+
+    // A revoke-all: no bound, stored as None, in effect from the first.
+    revoke_self(&node, &agent, T0 + 20_000, None).await;
+    let revs = dir.revocations_for(&agent.pen.iss).await.expect("read");
+    assert_eq!(revs.len(), 1, "{revs:?}");
+    assert_eq!(revs[0].revoked_after, None);
+    assert_eq!(revs[0].effective_at, revs[0].revoked_at);
+    assert_eq!(
+        key_revoked_at(dir.as_ref(), &agent.pen.iss, Some(0))
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    // The bounded revocation is unchanged by the other key's.
+    assert_eq!(dir.revocations_for(&node.pen.iss).await.unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_revocation_projects_with_its_bound_sqlite() {
+    revocation_body(&sqlite()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_revocation_projects_with_its_bound_postgres() {
+    let Some(s) = postgres("revocation").await else {
+        return;
+    };
+    revocation_body(&s).await;
+    drop_store(s).await;
+}
