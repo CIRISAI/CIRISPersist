@@ -177,9 +177,11 @@ async fn run(dsn: &str, base: u64) {
     let dir = dir.as_ref();
 
     // ── a blob file and its receipts ──
-    let big: Vec<u8> = b"blob bytes "
-        .iter()
-        .copied()
+    // Unique per run: a shared database holds earlier runs' file rows, and a
+    // digest several file rows name is decided by the first that serves.
+    let big: Vec<u8> = format!("blob bytes {base} ")
+        .into_bytes()
+        .into_iter()
         .cycle()
         .take(20_000)
         .collect();
@@ -429,4 +431,423 @@ async fn custody_receipts_and_small_file_erasure_postgres() {
         return;
     };
     run(&dsn, fresh_base()).await;
+}
+
+// ── C16: every admitted withdrawal erases; who may withdraw is the crate's ──
+
+/// A room of `a` and `b` (founded at `base`) held on `a`'s engine: its
+/// group id and head.
+async fn room_of(a: &Person, b: &Person, base: u64) -> (String, Digest32) {
+    let mut kd = KeyRecordDirectory::new();
+    for p in [a, b] {
+        kd.insert(p.record.clone()).expect("record filed");
+        a.engine
+            .put_edition2_statement(&p.record, None)
+            .await
+            .expect("record");
+    }
+    let founders: Vec<Founder> = [a, b]
+        .iter()
+        .map(|p| Founder {
+            key: p.pen.iss.clone(),
+            role: None,
+        })
+        .collect();
+    let nonce: [u8; 32] = sha2::Sha256::digest((base ^ 0x5A5A).to_be_bytes()).into();
+    let founded = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "withdrawals",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: base,
+            nonce: &nonce,
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found_room");
+    let fa = sign(a, &founded.draft).await;
+    let fb = sign(b, &further_voice(&fa, &b.pen).expect("voice")).await;
+    let head = verdict("founding", &fa, &kd);
+    a.engine
+        .put_edition2_statement(&fa, None)
+        .await
+        .expect("fa");
+    a.engine
+        .put_edition2_statement(&fb, None)
+        .await
+        .expect("fb");
+    (founded.group, head)
+}
+
+/// A small public file row by `pen` in the room, its payload changed by
+/// `edit` before it is drafted again under the same pen.
+fn small_file(
+    pen: &Pen,
+    group: &str,
+    head: &Digest32,
+    at: u64,
+    edit: Edit<'_>,
+) -> (Draft, [u8; 32]) {
+    let small = format!("small {at}").into_bytes();
+    let sha: [u8; 32] = sha2::Sha256::digest(&small).into();
+    let d = file_row(
+        pen,
+        FileAddress::Digest(&format!("sha256:{}", hex::encode(sha))),
+        small.len() as u64,
+        Some(&small),
+        &FileBody::Public {
+            format: "text/plain",
+            name: "s.txt",
+            codec: None,
+        },
+        &ContentFacts {
+            kind: GroupKind::Community,
+            group,
+            head,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at,
+        },
+    )
+    .unwrap();
+    (redraft(&d, pen, edit), sha)
+}
+
+/// A payload edit.
+type Edit<'a> = &'a dyn Fn(&mut Vec<(Value, Value)>);
+
+/// `d` drafted again by `pen` (its kid and iss) with its payload edited.
+fn redraft(d: &Draft, pen: &Pen, edit: Edit<'_>) -> Draft {
+    let Value::Map(mut m) = cde::decode(&d.payload).unwrap() else {
+        panic!("payload")
+    };
+    edit(&mut m);
+    m.sort_by_key(|(k, _)| cde::encode(k));
+    let protected = cde::decode(&d.protected).unwrap();
+    let text = |v: Option<&Value>| v.and_then(Value::as_text).unwrap().to_owned();
+    let claims = protected.get_int(15).unwrap();
+    ciris_persist::federation::edition2::emit::draft_row(
+        &pen.kid,
+        &pen.iss,
+        &text(claims.get_int(2)),
+        &text(protected.get_int(-70001)),
+        &text(protected.get_int(-70002)),
+        &Value::Map(m),
+    )
+    .unwrap()
+}
+
+fn set(m: &mut Vec<(Value, Value)>, k: &str, v: Value) {
+    m.retain(|(x, _)| x.as_text() != Some(k));
+    m.push((Value::Text(k.to_owned()), v));
+}
+
+async fn run_parties(dsn: &str, base: u64) {
+    use ciris_persist::ask::produce::{occurrence, Occurrence, OccurrenceKind};
+    let a = person(0xA1, dsn).await;
+    let b = person(0xA2, dsn).await;
+    let dev = person(0xA3, dsn).await;
+    let e = &a.engine;
+    let dir = e.federation_directory();
+    let dir = dir.as_ref();
+    let (group, head) = room_of(&a, &b, base).await;
+    e.put_edition2_statement(&dev.record, None)
+        .await
+        .expect("device record");
+
+    // Rule 2: a key the row names in `subject_key_ids` withdraws it.
+    let b_key = b.pen.iss.clone();
+    let (d, named_sha) = small_file(&a.pen, &group, &head, base + 100, &|m| {
+        set(
+            m,
+            "subject_key_ids",
+            Value::Array(vec![Value::Text(b_key.clone())]),
+        );
+    });
+    let named = sign(&a, &d).await;
+    let named_row = RowId::of_statement(&named).unwrap();
+    e.put_edition2_statement(&named, None)
+        .await
+        .expect("named file");
+    let w = content_withdraw(
+        &a.pen,
+        &Retraction {
+            target_statement: &named,
+            head: &head,
+            voice: RoomVoice::Public,
+            asserted_at_ms: base + 200,
+        },
+    )
+    .unwrap();
+    let b_iss = b.pen.iss.clone();
+    let wb = sign(
+        &b,
+        &redraft(&w, &b.pen, &|m| {
+            set(m, "author", Value::Text(b_iss.clone()))
+        }),
+    )
+    .await;
+    e.put_edition2_statement(&wb, None)
+        .await
+        .expect("b's withdrawal kept");
+    assert!(
+        dir.edition2_voices(&named_row).await.unwrap().is_empty(),
+        "rule 2: the named key's withdrawal erases the row"
+    );
+    assert_eq!(e.file_bytes(&named_sha).await.unwrap(), None);
+    assert!(matches!(
+        e.put_edition2_statement(&named, None).await.unwrap(),
+        StatementOutcome::Dropped { new: false, .. }
+    ));
+
+    // A key the row does NOT name, of another identity, erases nothing.
+    let (d, _) = small_file(&a.pen, &group, &head, base + 300, &|_| {});
+    let plain = sign(&a, &d).await;
+    let plain_row = RowId::of_statement(&plain).unwrap();
+    e.put_edition2_statement(&plain, None)
+        .await
+        .expect("plain file");
+    let w = content_withdraw(
+        &a.pen,
+        &Retraction {
+            target_statement: &plain,
+            head: &head,
+            voice: RoomVoice::Public,
+            asserted_at_ms: base + 400,
+        },
+    )
+    .unwrap();
+    let wb = sign(
+        &b,
+        &redraft(&w, &b.pen, &|m| {
+            set(m, "author", Value::Text(b_iss.clone()))
+        }),
+    )
+    .await;
+    e.put_edition2_statement(&wb, None)
+        .await
+        .expect("an unadmitted withdrawal is still kept");
+    assert!(
+        !dir.edition2_voices(&plain_row).await.unwrap().is_empty(),
+        "a withdrawal the crate does not admit erases nothing"
+    );
+
+    // Rule 1 by another key of the same identity: the device, added to a's
+    // self roster (its occurrence: a's voice, then the device's), then its
+    // withdrawal speaking for `a`.
+    let a_record = RowId::of_statement(&a.record).unwrap();
+    let occ = occurrence(
+        &a.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &a.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: base + 500,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &a_record.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+        },
+    )
+    .expect("device add");
+    let oa = sign(&a, &occ).await;
+    let od = sign(&dev, &further_voice(&oa, &dev.pen).unwrap()).await;
+    println!(
+        "occurrence, a's voice: {:?}",
+        e.put_edition2_statement(&oa, None).await
+    );
+    println!(
+        "occurrence, the device's voice: {:?}",
+        e.put_edition2_statement(&od, None).await
+    );
+    let as_a = Pen {
+        kid: dev.pen.kid,
+        iss: a.pen.iss.clone(),
+    };
+    let wd = sign(
+        &dev,
+        &content_withdraw(
+            &as_a,
+            &Retraction {
+                target_statement: &plain,
+                head: &head,
+                voice: RoomVoice::Public,
+                asserted_at_ms: base + 600,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    println!(
+        "the device's withdrawal as a: {:?}",
+        e.put_edition2_statement(&wd, None).await
+    );
+    // Rule 1 matches by IDENTITY, and an identity is the one Verify proves
+    // the key of: this device's add has not concluded (the seat lane reads
+    // it so), so its withdrawal speaks for `a` unproven, is held
+    // (key_not_yet_of_iss), and is read as its bare key: nothing is erased.
+    let occ_row = RowId::of_statement(&oa).unwrap();
+    assert!(
+        !ciris_persist::ask::seats::occurrence_concluded(dir, &occ_row)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !dir.edition2_voices(&plain_row).await.unwrap().is_empty(),
+        "a key not proven of the author's identity does not withdraw as the author"
+    );
+    // The author's own key does (rule 1).
+    let wa = sign(
+        &a,
+        &content_withdraw(
+            &a.pen,
+            &Retraction {
+                target_statement: &plain,
+                head: &head,
+                voice: RoomVoice::Public,
+                asserted_at_ms: base + 700,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    e.put_edition2_statement(&wa, None)
+        .await
+        .expect("a's withdrawal");
+    assert!(
+        dir.edition2_voices(&plain_row).await.unwrap().is_empty(),
+        "rule 1: the author's withdrawal erases"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn withdrawal_parties_erase_sqlite() {
+    run_parties("sqlite::memory:", fresh_base()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn withdrawal_parties_erase_postgres() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("withdrawal_parties_erase_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    run_parties(&dsn, fresh_base()).await;
+}
+
+// ── a receipt reaches whoever its file row reaches (Kernel K16/K17) ──
+
+async fn run_reach(dsn: &str, base: u64) {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    let a = person(0xB1, dsn).await;
+    let b = person(0xB2, dsn).await;
+    let x = person(0xB3, dsn).await;
+    let e = &a.engine;
+    let (group, head) = room_of(&a, &b, base).await;
+    e.put_edition2_statement(&x.record, None)
+        .await
+        .expect("x record");
+    let dir = e.federation_directory();
+    let dir = dir.as_ref();
+    // x, outside the roster, posts a file in the room: the file row reaches
+    // the roster AND its signer x.
+    let big: Vec<u8> = format!("x's blob {base} ").into_bytes().repeat(2000);
+    let sha: [u8; 32] = sha2::Sha256::digest(&big).into();
+    let fr = sign(
+        &x,
+        &file_row(
+            &x.pen,
+            FileAddress::Digest(&format!("sha256:{}", hex::encode(sha))),
+            big.len() as u64,
+            None,
+            &FileBody::Public {
+                format: "text/plain",
+                name: "x.txt",
+                codec: None,
+            },
+            &ContentFacts {
+                kind: GroupKind::Community,
+                group: &group,
+                head: &head,
+                prev: None,
+                further_prev: &[],
+                answers: None,
+                voice: RoomVoice::Public,
+                asserted_at_ms: base + 100,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let file = RowId::of_statement(&fr).unwrap();
+    e.put_edition2_statement(&fr, None)
+        .await
+        .expect("x's file row");
+    let here = sign(
+        &a,
+        &own_receipt(
+            dir,
+            &a.pen,
+            &file,
+            CustodyState::Here,
+            RoomVoice::Public,
+            base + 200,
+        )
+        .await
+        .unwrap(),
+    )
+    .await;
+    let here_row = RowId::of_statement(&here).unwrap();
+    e.put_edition2_statement(&here, None)
+        .await
+        .expect("a's here");
+    assert_eq!(
+        may_receive(dir, &file, &x.pen.iss).await.unwrap(),
+        MayReceive::Yes
+    );
+    assert_eq!(
+        may_receive(dir, &here_row, &b.pen.iss).await.unwrap(),
+        MayReceive::Yes,
+        "a room member receives the receipt"
+    );
+    assert_eq!(
+        may_receive(dir, &here_row, &x.pen.iss).await.unwrap(),
+        MayReceive::Yes,
+        "the receipt reaches x, whom its file row reaches"
+    );
+}
+
+/// Expected to pass at Kernel 0.6.9 (a `Follows::Same` follower inherits the
+/// followed row's placement and audience). At the pinned crate the receipt's
+/// own audience (the roster and its signer) must EQUAL the file row's, so a
+/// file row that reaches a key outside the roster leaves the receipt refused.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Kernel 0.6.9 (K16/K17): un-ignore when staging pins it"]
+async fn a_receipt_reaches_whoever_its_file_row_reaches_sqlite() {
+    run_reach("sqlite::memory:", fresh_base()).await;
+}
+
+/// As the sqlite case.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "Kernel 0.6.9 (K16/K17): un-ignore when staging pins it"]
+async fn a_receipt_reaches_whoever_its_file_row_reaches_postgres() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    run_reach(&dsn, fresh_base()).await;
 }

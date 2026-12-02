@@ -386,8 +386,9 @@ fn one_row_checks(bytes: &[u8]) -> Result<(), Error> {
 /// dropping the whole row, on each route that erases a file's bytes ... A
 /// node that holds that record does not keep the dropped row if it is offered
 /// again." True when `statement` is a `file:v1` row carrying `bytes` and a
-/// held withdrawal retracts its row (the Kernel's `copy::withdrawn_by`, read
-/// as [`crate::ask::blobs::cut_if_withdrawn`] reads it).
+/// held withdrawal retracts its row (the Kernel's `copy::withdrawn_by` with
+/// every party persist reads, [`crate::ask::withdrawals`], as
+/// [`crate::ask::blobs::cut_if_withdrawn`] reads it).
 async fn erased_file_row<D>(dir: &D, statement: &[u8], row_id: &RowId) -> Result<bool, Error>
 where
     D: FederationDirectory + ?Sized,
@@ -414,18 +415,13 @@ where
     let Ok(target) = crate::present::PRow::from_voices(&[v], &[None]) else {
         return Ok(false);
     };
-    let mut withdrawals = Vec::new();
-    for w in ws {
-        if let Ok(crate::ask::rows::Loaded::Row(r)) = crate::ask::rows::load_row(dir, &w).await {
-            if matches!(r.row_type.as_str(), "withdraws" | "recants") {
-                withdrawals.push(*r);
-            }
-        }
-    }
-    Ok(matches!(
-        crate::ask::blobs::kernel_withdrawn(&target, &withdrawals),
-        Ok(Some(_))
-    ))
+    let withdrawals = crate::ask::withdrawals::withdrawals_naming(dir, row_id)
+        .await
+        .map_err(|e| Error::Backend(format!("erased file row: {e}")))?;
+    let read = crate::ask::withdrawals::withdrawn_over(dir, &target, &withdrawals)
+        .await
+        .map_err(|e| Error::Backend(format!("erased file row: {e}")))?;
+    Ok(matches!(read, Ok(Some(_))))
 }
 
 fn unregistered(family: &str) -> Error {

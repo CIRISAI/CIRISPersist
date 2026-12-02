@@ -1,5 +1,5 @@
-//! `blob::FileRow` for [`PRow`], `blob::CustodyRow` for a decoded
-//! `custody:ack:v1` row, and `withdraws::WithdrawRow` for [`PRow`] (Kernel
+//! `blob::FileRow` for [`PRow`] and `blob::CustodyRow` for a decoded
+//! `custody:ack:v1` row (Kernel
 //! 0.6.6, `ADOPTING.md` "No blob without a receipt"). Presentation only: the
 //! crate decides whether a blob moves (`blob::may_offer`,
 //! `blob::may_receive`), whether a receipt counts (`blob::held_here`) and
@@ -11,7 +11,6 @@
 //! and `community_id` / `family_id` resolved to the room's founding row).
 
 use super::k5::blob::{CustodyRow, FileRow};
-use super::k5::withdraws::WithdrawRow;
 use super::{Id, Key, Ms, PRow};
 use crate::federation::custody_ack::{CustodyState, CUSTODY_ACK_DIMENSION};
 use ciris_verify_core::cde::Value;
@@ -23,17 +22,6 @@ impl FileRow for PRow {
     type Digest = BlobDigest;
     fn digest(&self) -> &BlobDigest {
         &self.aud.digest
-    }
-}
-
-impl WithdrawRow for PRow {
-    type Id = Id;
-    type Key = Key;
-    fn id(&self) -> &Id {
-        &self.id
-    }
-    fn signer(&self) -> &Key {
-        &self.signer
     }
 }
 

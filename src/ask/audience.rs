@@ -298,6 +298,17 @@ where
         },
     )
     .map_err(unresolved)?;
+    // A `follows` family's row (a custody receipt) is placed ONLY by
+    // following its followed row's answer (the crate's `audiences`, the
+    // follows rule), never by `place` alone (Kernel K16/K17). Read here,
+    // before the closures below, so the future stays `Send`.
+    let followed: Option<Option<crate::present::PRow>> = if p.aud.family == CUSTODY_PATTERN {
+        let f = followed_file_row(dir, &p, room_of_group).await?;
+        p.aud.evidence = f.as_ref().map(|f| f.id);
+        Some(f)
+    } else {
+        None
+    };
     let roster = |r: &Id| -> BTreeSet<Key> { roster_of(r) };
     let voice = |_: &Key| -> Option<Key> { None };
     let keys = |_: &Key| -> BTreeSet<Key> { BTreeSet::new() };
@@ -311,7 +322,59 @@ where
         history: &history,
         at_head: &at_head,
     };
+    if let Some(followed) = followed {
+        let mut set: Vec<&crate::present::PRow> = vec![&p];
+        set.extend(followed.as_ref());
+        let mut out = crate::present::k5::audience::audiences(&set, &roster, &person, &joins);
+        return Ok(out
+            .remove(&p.id)
+            .unwrap_or_else(|| place(&p, &roster, &person, &joins)));
+    }
     Ok(place(&p, &roster, &person, &joins))
+}
+
+/// The custody family's registry pattern.
+const CUSTODY_PATTERN: &str = "custody:{kind}";
+
+/// The row a custody receipt follows: the held `file:v1` row whose digest is
+/// the receipt's `evidence_refs` (the least id where several name it),
+/// presented, with whether it concludes. `None` when none is held.
+async fn followed_file_row<D>(
+    dir: &D,
+    receipt: &crate::present::PRow,
+    room_of_group: &(dyn Fn(&str) -> Option<Id> + Sync),
+) -> Result<Option<crate::present::PRow>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(want) = crate::present::blob::PCustody::of(receipt, false).and_then(|c| c.digest)
+    else {
+        return Ok(None);
+    };
+    let mut ids = rows::rows_by_family(dir, "file:.version").await?;
+    ids.sort();
+    for id in ids {
+        let Loaded::Row(mut f) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        {
+            let ctx = AudCtx {
+                room_of_group,
+                placed_scope: None,
+                concluded: false,
+                evidence: None,
+                stream: None,
+            };
+            if derive(&mut f, &ctx).is_err() {
+                continue;
+            }
+        }
+        if f.aud.digest == Some(want) {
+            f.aud.concluded = crate::ask::seats::row_concluded(dir, &id).await?;
+            return Ok(Some(*f));
+        }
+    }
+    Ok(None)
 }
 
 /// The family id of an owner binding (`ownership:{relation}:{target_kind}:{version}`).

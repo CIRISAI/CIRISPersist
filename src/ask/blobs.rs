@@ -16,6 +16,7 @@
 
 use crate::ask::audience::{live_owner_of, may_receive, room_keys_of, AudienceError, MayReceive};
 use crate::ask::rows::{self, Loaded};
+use crate::ask::withdrawals::{withdrawn_held, Withdrawn};
 use crate::federation::blobs::{BlobBody, BlobError, StorageFloor};
 use crate::federation::edition2::names::RowId;
 use crate::federation::types::cohort_scope::CryptoTier;
@@ -24,8 +25,7 @@ use crate::present::audience::{derive, AudCtx};
 use crate::present::blob::PCustody;
 use crate::present::k5::audience::{Joins, PersonsOf};
 use crate::present::k5::blob::{self as kblob, Verdict};
-use crate::present::k5::copy::{self, Gone, LinkFacts, Readings, Sending};
-use crate::present::k5::withdraws::Parties;
+use crate::present::k5::copy::{LinkFacts, Readings, Sending};
 use crate::present::k5::Wait;
 use crate::present::{Id, Key, PRow};
 use ciris_verify_core::cde::Value;
@@ -326,13 +326,10 @@ where
     })
 }
 
-/// Whether a held withdrawal retracts `row`: the Kernel's
-/// `copy::withdrawn_by` (`withdraws::admits` per withdrawal) over every held
-/// `withdraws` or `recants` naming `row` as its target. Persist presents the
-/// parties for rule 1 only (`same_author`: the withdrawal is signed by the
-/// key that signed the row); no proxy, delegate, quorum or owner reading is
-/// presented yet, so those withdrawals admit nothing here and nothing is cut
-/// on them. A wait is not withdrawn. Replaces persist's own signer test.
+/// Whether a held withdrawal retracts `row`: the Kernel's answer over the
+/// row and every held withdrawal naming it, with every party persist reads
+/// ([`crate::ask::withdrawals`], CC 2.4.1.1 rules 0 to 5 as presented). A
+/// wait is not withdrawn.
 async fn withdrawn<D>(dir: &D, row: &RowId) -> Result<bool, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
@@ -340,59 +337,7 @@ where
     let Loaded::Row(target) = rows::load_row(dir, row).await? else {
         return Ok(false);
     };
-    Ok(matches!(withdrawal_of(dir, &target).await?, Ok(Some(_))))
-}
-
-/// The held `withdraws` / `recants` rows naming `id` as their target.
-async fn withdrawals_naming<D>(dir: &D, id: &RowId) -> Result<Vec<PRow>, BlobPlaneError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let mut ws = Vec::new();
-    for w in dir.edition2_rows_naming(id, "target").await? {
-        if let Loaded::Row(r) = rows::load_row(dir, &w).await? {
-            if matches!(r.row_type.as_str(), "withdraws" | "recants") {
-                ws.push(*r);
-            }
-        }
-    }
-    Ok(ws)
-}
-
-/// The Kernel's answer for `target` over the held withdrawals naming it.
-async fn withdrawal_of<D>(dir: &D, target: &PRow) -> Result<Withdrawn, BlobPlaneError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let ws = withdrawals_naming(dir, &target.id).await?;
-    Ok(kernel_withdrawn(target, &ws))
-}
-
-/// What `copy::withdrawn_by` answers for one row.
-type Withdrawn = Result<Option<Gone<Id>>, Wait<Id>>;
-
-/// `copy::withdrawn_by` over `ws` with the parties persist presents (rule 1:
-/// the same signing key). Rule 1 reads no past.
-pub(crate) fn kernel_withdrawn(target: &PRow, ws: &[PRow]) -> Withdrawn {
-    let same_author = |a: &Key, b: &Key| a == b;
-    let no = |_: &Key| false;
-    let none = |_: &Key, _: &Key| false;
-    let no_row = |_: &Key, _: &Key| -> Option<Id> { None };
-    let no_id = |_: &Id| false;
-    let no_owner = |_: &Id, _: &Key| -> Option<(Key, BTreeSet<Id>)> { None };
-    let parties = Parties {
-        not_affiliation: &no,
-        same_person: &none,
-        same_author: &same_author,
-        proxy_live: &no_row,
-        delegate_live: &no_row,
-        owner_recovery: &no_row,
-        owner_at_head: &no_owner,
-        competing: &no,
-        kept: &no_id,
-    };
-    let past = |_: &Id, _: &Id| -> Result<bool, Id> { Ok(false) };
-    copy::withdrawn_by(target, ws.iter(), &past, &parties)
+    Ok(matches!(withdrawn_held(dir, &target).await?, Ok(Some(_))))
 }
 
 /// v62.0.3 (Constitution ruling: a small file is erased by dropping its whole
@@ -557,8 +502,7 @@ where
     for r in rows_for(dir, &custody_family(), &mut rooms, |_| true).await? {
         // A receipt the Kernel reads as withdrawn (CC 3.1.3.3: the device ends
         // its own report) counts for nothing.
-        let ws = withdrawals_naming(dir, &r.id).await?;
-        let gone = matches!(kernel_withdrawn(&r, &ws), Ok(Some(_)));
+        let gone = matches!(withdrawn_held(dir, &r).await?, Ok(Some(_)));
         if let Some(c) = PCustody::of(&r, gone) {
             if c.digest == want {
                 custody.push(c);
@@ -568,7 +512,7 @@ where
     let mut withdrawn = BTreeMap::new();
     let mut lacks = BTreeMap::new();
     for f in &files {
-        withdrawn.insert(f.id, withdrawal_of(dir, f).await?);
+        withdrawn.insert(f.id, withdrawn_held(dir, f).await?);
         if let Some(x) = crate::ask::admit::lacks(dir, &f.id).await?.first() {
             lacks.insert(f.id, *x);
         }
