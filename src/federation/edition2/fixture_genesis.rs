@@ -379,6 +379,23 @@ fn map(mut m: Vec<(&str, Value)>) -> Value {
     Value::Map(m.into_iter().map(|(k, v)| (text(k), v)).collect())
 }
 
+/// v62.0.3 (CC 2.6.1.11, pre12) — a row a LATER bundle names states its own
+/// placement ("its newly named rows state their own"; only the rows a
+/// lineage's first bundle names may state none): the same payload with
+/// `cohort_scope` = `federation`, entries re-sorted by their keys' encodings.
+fn at_federation(payload: &Value) -> Value {
+    let mut m: Vec<(Value, Value)> = payload
+        .as_map()
+        .expect("a fixture row's payload is a map")
+        .iter()
+        .filter(|(k, _)| k.as_text() != Some("cohort_scope"))
+        .cloned()
+        .collect();
+    m.push((text("cohort_scope"), text("federation")));
+    m.sort_by_key(|(k, _)| cde::encode(k));
+    Value::Map(m)
+}
+
 /// A CBOR set: members sorted by their encodings.
 fn set(mut xs: Vec<Value>) -> Value {
     xs.sort_by_key(cde::encode);
@@ -491,6 +508,19 @@ fn holder_record(iref: &str, key: &CompositeSigningKey, chain: Vec<Vec<u8>>, at:
     holder_record_with_evidence(iref, key, evidence, at)
 }
 
+/// [`holder_record`] for a LATER bundle: it states its own placement.
+fn holder_record_later(
+    iref: &str,
+    key: &CompositeSigningKey,
+    chain: Vec<Vec<u8>>,
+    at: u64,
+) -> NamedRow {
+    let first = holder_record(iref, key, chain, at);
+    let (_, payload) = super::liveness::statement_parts(&first.statement)
+        .expect("a fixture record is a statement");
+    sign_row_as(key, iref, iref, KEY_RECORD_FAMILY, &at_federation(&payload))
+}
+
 /// A holder's `key:record` as [`holder_record`], carrying `evidence` as its
 /// `attestation_evidence` verbatim (whatever its shape).
 fn holder_record_with_evidence(
@@ -512,12 +542,13 @@ fn holder_record_with_evidence(
 /// A recovery key's own record: authored under the holder's identity,
 /// signed by the recovery key (CC 4.2.6; Verify's `recovery_key_record`).
 fn recovery_key_record(iref: &str, rk: &CompositeSigningKey, at: u64) -> NamedRow {
-    let payload = map(vec![
+    // Named by a LATER bundle (a recovery), so it states its own placement.
+    let payload = at_federation(&map(vec![
         ("key", cose_key(rk.public_key())),
         ("author", text(iref)),
         ("asserted_at", Value::Uint(at)),
         ("identity_type", text_set(&["accord_holder"])),
-    ]);
+    ]));
     sign_row_as(rk, iref, iref, KEY_RECORD_FAMILY, &payload)
 }
 
@@ -1065,7 +1096,7 @@ pub fn recover_v2_with(
     let rows_at = at - 1000;
     let rk = test_key(recovery_signer_seed);
     let chain = chain_for_key(holder_seed, new_key_seed);
-    let record = holder_record(&iref, &test_key(new_key_seed), chain, rows_at);
+    let record = holder_record_later(&iref, &test_key(new_key_seed), chain, rows_at);
     let rk_record = recovery_key_record(&iref, &rk, rows_at);
     let mut holders = prev.holders.clone();
     holders[i] = HolderV2 {
@@ -1141,7 +1172,7 @@ pub fn reseat_xwing_v2(
                 &test_key(seat.seed),
                 &seat.identity_ref,
                 BINDING_FAMILY,
-                &Value::Map(members),
+                &at_federation(&Value::Map(members)),
             );
             SeatV2 {
                 binding,
@@ -1220,14 +1251,14 @@ pub fn rekey_seat_v2(
     let (k0, k1) = (test_key(old.seed), test_key(new_key_seed));
     // A key record is filed under the key it records (its `sub`).
     let new_ref = identity_ref_of(new_key_seed);
-    let record_payload = map(vec![
+    let record_payload = at_federation(&map(vec![
         ("key", cose_key(k1.public_key())),
         ("author", text(&iref)),
         ("asserted_at", Value::Uint(rows_at)),
         ("identity_type", text_set(&["node"])),
         ("valid_until", Value::Uint(prev.spec.t0_ms + YEAR_MS)),
         ("refs", map(vec![("target", row_ref(&old.record.row_id))])),
-    ]);
+    ]));
     let record = sign_row_as(&k1, &iref, &new_ref, KEY_RECORD_FAMILY, &record_payload);
     let by_predecessor = sign_row_as(&k0, &iref, &new_ref, KEY_RECORD_FAMILY, &record_payload);
     assert_eq!(
@@ -1269,7 +1300,13 @@ pub fn rekey_seat_v2(
             (k.clone(), v)
         })
         .collect();
-    let binding = sign_row_as(&k1, &iref, &iref, BINDING_FAMILY, &Value::Map(members));
+    let binding = sign_row_as(
+        &k1,
+        &iref,
+        &iref,
+        BINDING_FAMILY,
+        &at_federation(&Value::Map(members)),
+    );
     let mut seats = prev.seats.clone();
     seats[i] = SeatV2 {
         seed: new_key_seed,

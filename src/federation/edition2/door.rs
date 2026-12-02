@@ -193,6 +193,9 @@ fn waiting(missing: &[MissingKey]) -> Error {
             // door ([`waiting_at`] holds it as a target wait); named by id if
             // another caller passes one.
             MissingKey::Row(r) => format!("row:{}", hex::encode(r)),
+            // v62.0.3 (CC 2.6.1.11, pre12) — a key record or seat binding that
+            // states no `cohort_scope` waits on the genesis bundle that names it.
+            MissingKey::Placement(r) => format!("row:{}", hex::encode(r)),
             other => format!("{other:?}"),
         })
         .unwrap_or_else(|| "<unnamed key>".to_owned());

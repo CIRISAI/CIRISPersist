@@ -1198,10 +1198,24 @@ where
         }
         ordered.extend(recs);
     }
+    // v62.0.3 (CC 2.6.1.11, pre12; Verify 23.11): a key record or seat
+    // binding that states no `cohort_scope` is placed at `federation` only by a
+    // genesis bundle Valid under the anchor that names it, else it waits
+    // (`MissingKey::Placement`). Only a statement that states none asks.
+    let states_none =
+        statement_parts(statement).is_some_and(|(_, p)| p.get_text("cohort_scope").is_none());
+    let mut genesis_placed: Vec<Digest32> = Vec::new();
+    if states_none {
+        let held = crate::federation::edition2::genesis::genesis_in_force(dir).await?;
+        for p in &held.valid {
+            genesis_placed.extend(p.placing_rows());
+        }
+    }
     Ok(Gathered {
         records: ordered.into_iter().map(|r| r.statement).collect(),
         occurrences,
         truncated,
+        genesis_placed,
     })
 }
 
@@ -1211,12 +1225,15 @@ struct Gathered {
     records: Vec<Vec<u8>>,
     occurrences: Vec<(RowId, Vec<u8>)>,
     truncated: bool,
+    /// The rows Valid genesis bundles place (`GenesisPlacement::placing_rows`).
+    genesis_placed: Vec<Digest32>,
 }
 
 impl Gathered {
     /// Verify's directory over every record and the occurrences in `include`.
     fn directory(&self, include: &BTreeSet<RowId>) -> KeyRecordDirectory {
         let mut kd = KeyRecordDirectory::new();
+        kd.hold_genesis_placed_rows(self.genesis_placed.iter().copied());
         for r in &self.records {
             kd.insert(r.clone());
         }
