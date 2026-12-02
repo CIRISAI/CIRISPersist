@@ -37,6 +37,7 @@ pub mod root;
 pub mod route;
 pub mod row;
 pub mod seat;
+pub mod selectors;
 pub mod standing;
 pub mod tables;
 pub mod window;

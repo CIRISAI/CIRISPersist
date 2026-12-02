@@ -13,7 +13,8 @@
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::claims::{
-    consent_may_send, consent_peers_by_principals, file_heads, live_config, ConfigLive,
+    config_value, consent_may_send, consent_peers_by_principals, file_heads, live_config,
+    ConfigLive, ConfigSlot,
 };
 use ciris_persist::ask::produce::{
     claim_withdraw, config_set, consent_grant, content_withdraw, file_move, file_revise, file_row,
@@ -100,6 +101,16 @@ async fn config_body(dsn: &str) {
     let dir = e.federation_directory();
     let v = |n: u64| Value::Map(vec![(Value::Text("level".into()), Value::Uint(n))]);
     let (v1, v2, v3) = (v(1), v(2), v(3));
+    // The Kernel's `config::config_value`: the value the slot holds.
+    let slot = |k: &'static str| {
+        let (dir, node) = (dir.clone(), node.pen.iss.clone());
+        async move {
+            config_value(dir.as_ref(), &node, k)
+                .await
+                .expect("slot read")
+        }
+    };
+    assert_eq!(slot("load").await, ConfigSlot::Unset, "no row, no value");
     let set = ConfigSet {
         node: &node.pen.iss,
         key: "load",
@@ -122,6 +133,7 @@ async fn config_body(dsn: &str) {
         }),
         "one row: in force"
     );
+    assert_eq!(slot("load").await, ConfigSlot::Value(v1.clone()));
     // A renewal names the row it replaces: the renewal is in force.
     let renewed = sign(
         node,
@@ -166,6 +178,11 @@ async fn config_body(dsn: &str) {
         }),
         "the renewal replaces the row it names"
     );
+    assert_eq!(
+        slot("load").await,
+        ConfigSlot::Value(v2.clone()),
+        "the value is the renewal's body; a stranger's row counts for nothing"
+    );
     assert_eq!(live.not_counted, vec![rumour_id]);
     // Two rows of one key that do not name each other: no winner.
     let a = sign(
@@ -205,6 +222,9 @@ async fn config_body(dsn: &str) {
         "a split is undecided: {:?}",
         live.live.get("transport")
     );
+    // The slot: a signer who says two things (rows none of which names the
+    // other) has no claim for the key, so the slot holds nothing.
+    assert_eq!(slot("transport").await, ConfigSlot::Unset);
     // The withdrawal of the head: nothing stands.
     let wd = sign(
         node,
@@ -216,6 +236,7 @@ async fn config_body(dsn: &str) {
         .await
         .expect("read");
     assert_eq!(live.live.get("load"), Some(&ConfigLive::Unset));
+    assert_eq!(slot("load").await, ConfigSlot::Unset, "withdrawn: no value");
 
     // The node's owner sets a key; the node, as the subject, withdraws the
     // owner's row (CC 2.4.1.1 rule 2): nothing stands.
@@ -256,6 +277,7 @@ async fn config_body(dsn: &str) {
         }),
         "the owner's row counts"
     );
+    assert_eq!(slot("mode").await, ConfigSlot::Value(v1.clone()));
     let nw = sign(node, &claim_withdraw(&node.pen, &os, None, 6000).unwrap()).await;
     put(e, &nw).await;
     let live = live_config(dir.as_ref(), &node.pen.iss)
@@ -266,6 +288,52 @@ async fn config_body(dsn: &str) {
         Some(&ConfigLive::Unset),
         "the subject's withdrawal of its owner's row: {:?}",
         live.live.get("mode")
+    );
+    assert_eq!(
+        slot("mode").await,
+        ConfigSlot::Unset,
+        "the node withdrew its owner's row (CC 2.4.1.1)"
+    );
+
+    // Rule 5 (CC 2.7.7): the owner and the node speak two values of one key,
+    // neither naming the other. The owner can end the node's binding and the
+    // node cannot end the owner, so the owner's voice settles the contest.
+    let ow = sign(
+        &owner,
+        &config_set(
+            &owner.pen,
+            &ConfigSet {
+                key: "region",
+                value: &v2,
+                head: Some(&binding.0),
+                asserted_at_ms: 7000,
+                ..set
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    put(e, &ow).await;
+    assert_eq!(slot("region").await, ConfigSlot::Value(v2.clone()));
+    let nr = sign(
+        node,
+        &config_set(
+            &node.pen,
+            &ConfigSet {
+                key: "region",
+                value: &v3,
+                asserted_at_ms: 7100,
+                ..set
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    put(e, &nr).await;
+    assert_eq!(
+        slot("region").await,
+        ConfigSlot::Value(v2.clone()),
+        "the owner's row settles a contest with its node"
     );
 }
 

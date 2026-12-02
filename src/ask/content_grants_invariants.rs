@@ -500,7 +500,6 @@ async fn family_body(
     assert_eq!(set1.disclosures.len(), if words { 2 } else { 1 });
     put(node, &st1).await;
     let addrs1 = addresses_of(dir.as_ref(), &set1).await;
-    let addr1 = addrs1[0];
     let grant = |addr: [u8; 32], who: String| async move {
         match node.sqlite_backend() {
             Some(b) => b.get_at_rest_grant(&addr, &who).await.unwrap(),

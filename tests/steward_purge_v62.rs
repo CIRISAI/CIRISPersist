@@ -8,15 +8,14 @@
 //! - a selection whose digest is not the notice's is refused; a key is never
 //!   a record;
 //! - the count is the rule crate's (Kernel K44, `erasure::purge_counted`,
-//!   ciris-kernel 0.6.10): until the re-pin every notice WAITS and nothing
-//!   is tombstoned.
+//!   ciris-kernel 0.6.11): a notice whose voices are not a strict majority
+//!   of the holders is `purge_unauthorised` and nothing is tombstoned.
 //!
 //! The count-dependent witnesses (a minority does not count; a majority
 //! executes and hard-deletes after the 72 h dwell, not before; a
 //! non-holder's voice does not count; a reversal restores standing and never
-//! the bytes) are written below and IGNORED until the re-pin
-//! (`kernel K44: steward purge count`); they need the `test-anchor`
-//! ceremony (holders whose keys a test holds).
+//! the bytes) need the `test-anchor` ceremony (holders whose keys a test
+//! holds).
 //!
 //! The scenarios move the module clock (`host::clock`), so they run one at a
 //! time (`SERIAL`).
@@ -299,7 +298,7 @@ fn notice_draft(pen: &Pen, bundle: &Digest32, lineage: &str, selection: &[String
 // ------------------------------------------------------------------ the scenario (no count)
 
 /// The notice's shape, the door, the digest check, and the count WAITING on
-/// the crate's reading (Kernel K44): nothing is tombstoned.
+/// the crate's reading (Kernel K44) short: nothing is tombstoned.
 async fn scenario_waiting(nodes: NodeMaker) {
     set_hours(0);
     let a = person(0xA1).await;
@@ -368,10 +367,11 @@ async fn scenario_waiting(nodes: NodeMaker) {
     put(&node, &n_st).await;
     let n = row_of(&n_st);
 
-    // The count is the crate's: it WAITS on Kernel K44's reading.
+    // The count is the crate's (Kernel K44): one voice that holds no seat of
+    // the bundle in force is short of a strict majority.
     match node.steward_purge_counted(&n).await.expect("asked") {
-        StewardCount::Waiting { why } => assert!(why.contains("K44"), "{why}"),
-        other => panic!("the count waits on the crate's reading: {other:?}"),
+        StewardCount::Short { reason } => assert_eq!(reason, "rebind_count_short"),
+        other => panic!("a non-holder's voice does not count: {other:?}"),
     }
     // A drifted selection is refused before the count is asked.
     let drifted = &selection[..2];
@@ -380,12 +380,12 @@ async fn scenario_waiting(nodes: NodeMaker) {
         .await
         .expect_err("a drifted selection");
     assert_eq!(token_of(&e), "purge_selection_digest_mismatch");
-    // The right selection waits (retryable) and tombstones nothing.
+    // The right selection is refused unauthorised and tombstones nothing.
     let e = node
         .steward_purge_execute(&n, &selection, ciris_persist::ask::takedown::origin::LOCAL)
         .await
-        .expect_err("waits on the count");
-    assert_eq!(token_of(&e), "purge_count_waiting");
+        .expect_err("the count is short");
+    assert_eq!(token_of(&e), "purge_unauthorised");
     assert_eq!(node.purge_withheld(&sha(&ct.big)).await.unwrap(), None);
     let dir = node.federation_directory();
     assert_eq!(
@@ -516,8 +516,7 @@ mod holders {
     }
 }
 
-/// The steward purge with the count read (Kernel K44): run once the crate's
-/// `erasure::purge_counted` is pinned.
+/// The steward purge with the count read (Kernel K44, `erasure::purge_counted`).
 #[cfg(feature = "test-anchor")]
 #[allow(clippy::too_many_lines)]
 async fn scenario_counted(nodes: NodeMaker) {
@@ -631,10 +630,20 @@ async fn scenario_counted(nodes: NodeMaker) {
     put(&node, &ct.small_row_st).await;
 }
 
+/// The fixture genesis's custody evidence chains to the MOCK attestation root.
+#[cfg(feature = "test-anchor")]
+fn mock_root() {
+    std::env::set_var("CIRIS_TESTING_MODE", "true");
+    ciris_persist::federation::edition2::genesis::add_test_attestation_root(
+        ciris_persist::federation::edition2::fixture_genesis::mock_attestation_root_der(),
+    );
+}
+
 #[cfg(feature = "test-anchor")]
 fn test_genesis_sqlite() -> NodeMaker {
     Box::new(|seed| {
         Box::pin(async move {
+            mock_root();
             Engine::with_signer_test_genesis(signer(seed), "sqlite::memory:")
                 .await
                 .expect("sqlite node")
@@ -644,7 +653,6 @@ fn test_genesis_sqlite() -> NodeMaker {
 
 #[cfg(feature = "test-anchor")]
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "kernel K44: steward purge count"]
 async fn steward_purge_counted_on_sqlite() {
     let _g = SERIAL.lock().await;
     scenario_counted(test_genesis_sqlite()).await;
@@ -652,6 +660,7 @@ async fn steward_purge_counted_on_sqlite() {
 
 #[cfg(all(feature = "test-anchor", feature = "postgres"))]
 async fn pg_test_genesis(s: Arc<LocalSigner>, dsn: String) -> Engine {
+    mock_root();
     Engine::with_signer_test_genesis(s, &dsn)
         .await
         .expect("postgres node")
@@ -659,7 +668,6 @@ async fn pg_test_genesis(s: Arc<LocalSigner>, dsn: String) -> Engine {
 
 #[cfg(all(feature = "test-anchor", feature = "postgres"))]
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "kernel K44: steward purge count"]
 async fn steward_purge_counted_on_postgres() {
     on_postgres(
         "steward_purge_counted_on_postgres",

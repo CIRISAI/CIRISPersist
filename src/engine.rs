@@ -5575,8 +5575,8 @@ impl Engine {
     /// # Errors
     /// `purge_selection_digest_mismatch`, `purge_selection_malformed`,
     /// `purge_retraction_inadmissible`, `purge_unauthorised`,
-    /// `purge_count_waiting` (retryable; until the Kernel K44 re-pin every
-    /// notice waits), `takedown_not_a_notice`; directory errors.
+    /// `purge_count_waiting` (retryable; the notice or the root lane is not held
+    /// here), `takedown_not_a_notice`; directory errors.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn steward_purge_execute(
         &self,
@@ -5594,7 +5594,8 @@ impl Engine {
 
     /// v62.0.3 — **does a counted steward row count?** (a purge notice, or
     /// a ruling on one): the rule crate's answer over the root lane held
-    /// here. Until the Kernel K44 re-pin it answers `Waiting`.
+    /// here (Kernel K44 `erasure::purge_counted`); `Waiting` only when the row or
+    /// the root lane is not held.
     ///
     /// # Errors
     /// Directory reads.

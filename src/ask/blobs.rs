@@ -435,8 +435,10 @@ fn group_of(r: &PRow) -> Option<String> {
 }
 
 /// Every held row of `family` that `keep` takes, presented through the
-/// audience view (its scope, room and digest); each room a row names is read
-/// through the seat lane first.
+/// audience view (its scope, room and digest); the room of each row KEPT is
+/// read through the seat lane first, and no other: what `keep` reads (the
+/// digest a file row addresses, the stream its manifest names) does not
+/// depend on a room, so a row it refuses never concludes the room it names.
 // SLOW(lead): a scan of the family; needs an index of rows by blob digest.
 async fn rows_for<D>(
     dir: &D,
@@ -452,6 +454,27 @@ where
         let Loaded::Row(mut r) = rows::load_row(dir, &id).await? else {
             continue;
         };
+        // The cheap look: any room stands for the row's own (the room is not
+        // what `keep` reads), so an unrelated room is never concluded.
+        {
+            let mut probe = r.clone();
+            let any_room = |_: &str| Some(RowId([0u8; 32]));
+            let ctx = AudCtx {
+                room_of_group: &any_room,
+                placed_scope: None,
+                concluded: false,
+                evidence: None,
+                stream: None,
+            };
+            derive(&mut probe, &ctx).map_err(|e| match e {
+                crate::present::content::ContentError::RoomUnresolved(g) => {
+                    BlobPlaneError::RoomUnresolved(g)
+                }
+            })?;
+            if !keep(&probe) {
+                continue;
+            }
+        }
         if let Some(g) = group_of(&r) {
             if !rooms.contains_key(&g) {
                 let gid = crate::ask::seats::group_id32(&g)
@@ -486,9 +509,7 @@ where
                 }
             })?;
         }
-        if keep(&r) {
-            out.push(*r);
-        }
+        out.push(*r);
     }
     Ok(out)
 }
@@ -565,7 +586,8 @@ where
     let want = Some(*sha);
     let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
     let mut files = rows_for(dir, FILE_FAMILY, &mut rooms, |r| {
-        r.aud.digest == want || names_of(r, named).is_some_and(|n| n.names_digest(sha))
+        kblob::FileRow::names_digest(r, &want)
+            || names_of(r, named).is_some_and(|n| n.names_digest(sha))
     })
     .await?;
     for f in &mut files {
@@ -575,7 +597,11 @@ where
         }
     }
     let mut custody = Vec::new();
-    for r in rows_for(dir, &custody_family(), &mut rooms, |_| true).await? {
+    for r in rows_for(dir, &custody_family(), &mut rooms, |r| {
+        PCustody::of(r, false).is_some_and(|c| c.digest == want)
+    })
+    .await?
+    {
         // A receipt the Kernel reads as withdrawn (CC 3.1.3.3: the device ends
         // its own report) counts for nothing.
         let gone = matches!(withdrawn_held(dir, &r).await?, Ok(Some(_)));
@@ -629,6 +655,20 @@ where
         voices,
         keys,
     })
+}
+
+/// The rooms the gates read to answer a request for `sha256`: those of the
+/// file rows the request names (and the receipts for it), never every room a
+/// file row of the store names. A witness of [`gather`]'s narrowing.
+///
+/// # Errors
+/// As [`may_offer_blob`].
+#[doc(hidden)]
+pub async fn rooms_read_for<D>(dir: &D, sha256: &[u8; 32]) -> Result<usize, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(gather(dir, sha256, &[], &[]).await?.rooms.len())
 }
 
 /// The family id a `custody:ack:v1` row is filed under.

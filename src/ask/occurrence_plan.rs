@@ -18,6 +18,20 @@
 //! 2. [`plan_occurrences`]: the drafts a person owes. The decision is the pure
 //!    [`plan`] over [`PlanFacts`]; [`plan_occurrences`] only READS the facts.
 //!
+//! **The order is a rule, not a precaution (CC 3.3.6.4).** Of a new key's
+//! per-cohort occurrence rows only the one at `self` is the roster change, the
+//! proposal: it names the roster's landed head and is cosigned by the new key.
+//! An occurrence of a key that is not yet seated is its own addition wherever
+//! it sits, and two of them fork and seat nothing; so the rows at the other
+//! cohorts are drafted only once the self add has concluded, and they name the
+//! LANDED head (the head after it). Eviction mirrors it: the revocation at
+//! `self` is the proposal, and the withdrawals of that key's rows at the other
+//! cohorts are planned only after it has landed. And ONE roster change at a
+//! time per person: two concurrent changes at one head (neither in the other's
+//! past) seat neither, so while a change is open (held, not landed) no second
+//! is planned, and a change held when another lands is re-drafted on the new
+//! landed head.
+//!
 //! The planner signs nothing and returns [`PlannedDraft`]s: a [`Draft`] where
 //! persist has a producer, and a distinct [`PlannedDraft::Addressed`] where it
 //! has none (see there).
@@ -29,6 +43,7 @@ use crate::ask::produce::{
 };
 use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::emit::Draft;
+use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::{Key, PRow};
 use ciris_verify_core::namespace_match::family_id;
@@ -259,12 +274,23 @@ where
 // ---- 2. the planner -----------------------------------------------------------
 
 /// One device of the person and the scopes it is already held at.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeviceFacts {
     /// The device key.
     pub device: Key,
-    /// The scopes of its live, concluded occurrence rows.
+    /// The scopes of its concluded occurrence rows. `self` held means the key
+    /// is seated (its add has landed).
     pub held: BTreeSet<OwedScope>,
+    /// A held, not concluded add of this key at `self`, with the heads it
+    /// names (`None`: no such row).
+    pub open_add: Option<Vec<[u8; 32]>>,
+    /// A held, not concluded revocation of this key at `self`, with the heads
+    /// it names.
+    pub open_evict: Option<Vec<[u8; 32]>>,
+    /// The caller is evicting this key and no revocation of it is held yet.
+    pub evict_requested: bool,
+    /// Its revocation at `self` has concluded: the key is off the roster.
+    pub evicted: bool,
 }
 
 /// What the planner decides over.
@@ -275,6 +301,10 @@ pub struct PlanFacts {
     pub bindings: BTreeSet<OwedScope>,
     /// The person's devices.
     pub devices: Vec<DeviceFacts>,
+    /// The landed head of the person's roster: the tips of its concluded
+    /// `self` rows (empty before any has concluded: the caller's own head
+    /// stands).
+    pub landed: Vec<[u8; 32]>,
 }
 
 /// An occurrence owed: `device`'s `identity:occurrence` at `scope`.
@@ -284,6 +314,8 @@ pub struct OwedOccurrence {
     pub device: Key,
     /// Where the row is to be placed.
     pub scope: OwedScope,
+    /// The heads the row names: the landed head (empty: the template's).
+    pub heads: Vec<[u8; 32]>,
 }
 
 /// A withdrawal owed: `device`'s occurrence at `scope` is held and no binding
@@ -292,8 +324,10 @@ pub struct OwedOccurrence {
 pub struct OwedWithdrawal {
     /// The device whose occurrence ends.
     pub device: Key,
-    /// The scope of the occurrence it ends.
+    /// The scope of the occurrence it ends (`self`: the eviction proposal).
     pub scope: OwedScope,
+    /// The heads the row names: the landed head (empty: the template's).
+    pub heads: Vec<[u8; 32]>,
 }
 
 /// What a person owes.
@@ -313,27 +347,73 @@ pub fn cohorts(f: &PlanFacts) -> BTreeSet<OwedScope> {
     c
 }
 
-/// The planner's decision. One occurrence per device per cohort, less what is
-/// held (so a new binding yields a row per device, a new device a row per
-/// cohort); a withdrawal for each held occurrence at a scope no binding places
-/// a device at. Ordered by device, then scope.
+/// The planner's decision. One occurrence per SEATED device per cohort, less
+/// what is held; a withdrawal for each held occurrence at a scope no binding
+/// places a device at. A key not yet seated is owed its `self` add only, and
+/// at most one roster change (an add or an eviction) is planned per person
+/// while none is open at the landed head (module docs). Ordered by device,
+/// then scope.
 #[must_use]
 pub fn plan(f: &PlanFacts) -> Plan {
     let want = cohorts(f);
+    let landed = &f.landed;
     let mut p = Plan::default();
     let mut devices: Vec<&DeviceFacts> = f.devices.iter().collect();
     devices.sort_by(|a, b| a.device.cmp(&b.device));
+    let fresh = |h: &Option<Vec<[u8; 32]>>| h.as_ref().is_some_and(|h| h == landed);
+    let stale = |h: &Option<Vec<[u8; 32]>>| h.as_ref().is_some_and(|h| h != landed);
+    let open_at_landed = devices
+        .iter()
+        .any(|d| fresh(&d.open_add) || fresh(&d.open_evict));
+    let mut proposed = false;
     for d in devices {
+        if d.evicted {
+            for s in d.held.iter().filter(|s| **s != OwedScope::SelfScope) {
+                p.withdrawals.push(OwedWithdrawal {
+                    device: d.device.clone(),
+                    scope: s.clone(),
+                    heads: landed.clone(),
+                });
+            }
+            continue;
+        }
+        let seated = d.held.contains(&OwedScope::SelfScope);
+        if !seated {
+            // The proposal: the self add alone.
+            if !open_at_landed && !proposed && (d.open_add.is_none() || stale(&d.open_add)) {
+                p.owed.push(OwedOccurrence {
+                    device: d.device.clone(),
+                    scope: OwedScope::SelfScope,
+                    heads: landed.clone(),
+                });
+                proposed = true;
+            }
+            continue;
+        }
+        let owes_revocation = (d.evict_requested && d.open_evict.is_none()) || stale(&d.open_evict);
+        if owes_revocation && !open_at_landed && !proposed {
+            p.withdrawals.push(OwedWithdrawal {
+                device: d.device.clone(),
+                scope: OwedScope::SelfScope,
+                heads: landed.clone(),
+            });
+            proposed = true;
+        }
+        if d.open_evict.is_some() || d.evict_requested {
+            continue;
+        }
         for s in want.difference(&d.held) {
             p.owed.push(OwedOccurrence {
                 device: d.device.clone(),
                 scope: s.clone(),
+                heads: landed.clone(),
             });
         }
         for s in d.held.difference(&want) {
             p.withdrawals.push(OwedWithdrawal {
                 device: d.device.clone(),
                 scope: s.clone(),
+                heads: landed.clone(),
             });
         }
     }
@@ -375,6 +455,10 @@ impl OwedOccurrence {
         }
         if let OwedScope::Addressed(c) = &self.scope {
             let mut o = template.clone();
+            if let Some((h, rest)) = self.heads.split_first() {
+                o.head = h;
+                o.further_heads = rest;
+            }
             o.at = BindingScope::SelfScope;
             o.for_key_id = Some(c);
             return Ok(PlannedDraft::Addressed {
@@ -386,6 +470,10 @@ impl OwedOccurrence {
         }
         let mut o = template.clone();
         o.for_key_id = None;
+        if let Some((h, rest)) = self.heads.split_first() {
+            o.head = h;
+            o.further_heads = rest;
+        }
         o.at = self
             .scope
             .binding_scope()
@@ -409,6 +497,10 @@ impl OwedWithdrawal {
         }
         if let OwedScope::Addressed(c) = &self.scope {
             let mut e = *template;
+            if let Some((h, rest)) = self.heads.split_first() {
+                e.head = h;
+                e.further_heads = rest;
+            }
             e.placement = GrantPlacement::SelfScope;
             e.for_key_id = Some(c);
             return Ok(PlannedDraft::Addressed {
@@ -419,6 +511,10 @@ impl OwedWithdrawal {
             });
         }
         let mut e = *template;
+        if let Some((h, rest)) = self.heads.split_first() {
+            e.head = h;
+            e.further_heads = rest;
+        }
         e.for_key_id = None;
         e.placement = self.scope.grant_placement().ok_or_else(|| {
             PlanError::Unsupported("occurrence_revocation has no placement for this scope".into())
@@ -449,6 +545,25 @@ where
     Ok(plan(&facts))
 }
 
+/// [`plan_occurrences`] with `evicting`: keys the caller is evicting (each is
+/// owed its `self` revocation, the proposal, and its other-cohort rows end
+/// only after it has landed).
+///
+/// # Errors
+/// [`PlanError::Read`].
+pub async fn plan_evictions<D>(
+    dir: &D,
+    person: &Key,
+    new_devices: &[Key],
+    evicting: &[Key],
+) -> Result<Plan, PlanError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let facts = read_facts_evicting(dir, person, new_devices, evicting).await?;
+    Ok(plan(&facts))
+}
+
 /// The facts [`plan_occurrences`] decides over.
 ///
 /// # Errors
@@ -457,6 +572,22 @@ pub async fn read_facts<D>(
     dir: &D,
     person: &Key,
     new_devices: &[Key],
+) -> Result<PlanFacts, PlanError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    read_facts_evicting(dir, person, new_devices, &[]).await
+}
+
+/// [`read_facts`] with the keys being evicted.
+///
+/// # Errors
+/// [`PlanError::Read`].
+pub async fn read_facts_evicting<D>(
+    dir: &D,
+    person: &Key,
+    new_devices: &[Key],
+    evicting: &[Key],
 ) -> Result<PlanFacts, PlanError>
 where
     D: FederationDirectory + ?Sized,
@@ -494,31 +625,95 @@ where
         }
         bindings.extend(live_scopes(dir, &reading.live).await?);
     }
-    // The devices: every live key of the person that an occurrence row adds,
-    // with the scopes of its concluded rows.
-    let mut held: BTreeMap<Key, BTreeSet<OwedScope>> = BTreeMap::new();
+    // The devices: every key an occurrence row of the person adds, with the
+    // scopes of its concluded rows, its open change at `self`, and whether a
+    // revocation of it has concluded. The landed head is the tips of the
+    // concluded `self` rows (adds and revocations).
+    let mut by_key: BTreeMap<Key, DeviceFacts> = BTreeMap::new();
+    let mut selfs: Vec<(RowId, Vec<RowId>)> = Vec::new();
+    let heads_of = |r: &PRow| r.seat.head.clone();
     for d in crate::ask::seats::devices_of(dir, person, true).await? {
-        if !d.live {
-            continue;
-        }
         let Some(row) = d.occurrence_row else {
             continue;
         };
-        let entry = held.entry(d.key.clone()).or_default();
+        let Loaded::Row(r) = rows::load_row(dir, &row).await? else {
+            continue;
+        };
+        let e = by_key.entry(d.key.clone()).or_insert_with(|| DeviceFacts {
+            device: d.key.clone(),
+            ..DeviceFacts::default()
+        });
+        let scope = scope_of_row(&r);
         if crate::ask::seats::row_concluded(dir, &row).await? {
-            if let Loaded::Row(r) = rows::load_row(dir, &row).await? {
-                entry.extend(scope_of_row(&r));
+            if let Some(sc) = scope {
+                if sc == OwedScope::SelfScope {
+                    selfs.push((row, heads_of(&r)));
+                }
+                e.held.insert(sc);
             }
+        } else if scope == Some(OwedScope::SelfScope) {
+            e.open_add = Some(heads_of(&r).iter().map(|h| h.0).collect());
         }
     }
+    for id in rows::rows_by_family(dir, &family_id("identity:occurrence_revocation")).await? {
+        let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        let text = |m: &str| {
+            r.payload
+                .as_ref()
+                .and_then(|p| p.get_text(m))
+                .and_then(|v| v.as_text())
+                .map(str::to_owned)
+        };
+        if text("identity_key_id").as_deref() != Some(person.as_str()) {
+            continue;
+        }
+        let Some(key) = text("occurrence_key_id") else {
+            continue;
+        };
+        if scope_of_row(&r) != Some(OwedScope::SelfScope) {
+            continue;
+        }
+        let e = by_key.entry(key.clone()).or_insert_with(|| DeviceFacts {
+            device: key.clone(),
+            ..DeviceFacts::default()
+        });
+        if crate::ask::seats::row_concluded(dir, &id).await? {
+            selfs.push((id, heads_of(&r)));
+            e.evicted = true;
+        } else {
+            e.open_evict = Some(heads_of(&r).iter().map(|h| h.0).collect());
+        }
+    }
+    // The tips: concluded self rows no other concluded self row names.
+    let named: BTreeSet<RowId> = selfs.iter().flat_map(|(_, h)| h.iter().copied()).collect();
+    let mut landed: Vec<[u8; 32]> = selfs
+        .iter()
+        .filter(|(id, _)| !named.contains(id))
+        .map(|(id, _)| id.0)
+        .collect();
+    landed.sort_unstable();
     for k in new_devices {
-        held.entry(k.clone()).or_default();
+        by_key.entry(k.clone()).or_insert_with(|| DeviceFacts {
+            device: k.clone(),
+            ..DeviceFacts::default()
+        });
+    }
+    for k in evicting {
+        if let Some(e) = by_key.get_mut(k) {
+            e.evict_requested = !e.evicted;
+        }
+    }
+    // An open change's heads are as stored; the landed order is sorted.
+    for e in by_key.values_mut() {
+        for h in [&mut e.open_add, &mut e.open_evict].into_iter().flatten() {
+            h.sort_unstable();
+        }
     }
     Ok(PlanFacts {
         bindings,
-        devices: held
-            .into_iter()
-            .map(|(device, held)| DeviceFacts { device, held })
-            .collect(),
+        devices: by_key.into_values().collect(),
+        landed,
     })
 }
