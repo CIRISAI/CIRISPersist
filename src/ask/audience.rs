@@ -333,8 +333,9 @@ where
 /// The custody family's registry pattern.
 const CUSTODY_PATTERN: &str = "custody:{kind}";
 
-/// The row a custody receipt follows: the held `file:v1` row whose digest is
-/// the receipt's `evidence_refs` (the least id where several name it),
+/// The row a custody receipt follows: the held `file:v1` row that names the
+/// receipt's `evidence_refs` (its `digest`, or for a chunked file its verified
+/// manifest's digest or a chunk's; the least id where several name it),
 /// presented, with whether it concludes. `None` when none is held.
 async fn followed_file_row<D>(
     dir: &D,
@@ -364,6 +365,28 @@ where
             };
             if derive(&mut f, &ctx).is_err() {
                 continue;
+            }
+        }
+        // A chunked file row names a stream and carries no digest: it names
+        // the receipt's blob when its VERIFIED manifest does (Kernel K41: the
+        // manifest's digest or a chunk's). It is presented with that digest,
+        // as the blob gates present it.
+        if f.aud.digest.is_none() {
+            let stream = f
+                .payload
+                .as_ref()
+                .and_then(|p| p.get_text("body"))
+                .and_then(|b| b.get_text("stream_id"))
+                .and_then(ciris_verify_core::cde::Value::as_text)
+                .map(str::to_owned);
+            if let Some(sid) = stream {
+                let named = dir
+                    .stream_named_digests(&sid)
+                    .await
+                    .map_err(|e| AudienceError::Gather(rows::Error::Directory(Box::new(e))))?;
+                if named.is_some_and(|(m, chunks)| m == want || chunks.contains(&want)) {
+                    f.aud.digest = Some(want);
+                }
             }
         }
         if f.aud.digest == Some(want) {

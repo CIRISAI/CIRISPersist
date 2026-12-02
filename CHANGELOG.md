@@ -44,6 +44,11 @@ layer. The Kernel decides; persist gathers and presents.
   extension members ride pre12's open tail: `CommitFacts.group` (32 bytes;
   absent is the chat group) and `KeyPackageFacts.kem_xwing_pubkey` (1216
   bytes). A vouched tree stands over the vouches the tree reader presents.
+- **A chunked file's receipts reach the room** (Edge J6). A custody receipt
+  for a chunk or a manifest follows its file row through the stream's
+  verified manifest (`FederationDirectory::stream_named_digests`), so it is
+  placed with the file's audience and replicates. Before, it followed no row
+  and a receiver refused every chunk (`sender_no_receipt`).
 - **`person_rows` does equal work for a stranger** (CC 5.4.6): an unknown
   identity and one holding only self rows cost the same reads. It returns
   `PersonPage { rows: Vec<PersonRow { row, statements, class }>, next, work }`;

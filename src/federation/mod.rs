@@ -2883,6 +2883,19 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v62.0.3 — **what the chunked file rows naming `stream_id` name**
+    /// (Kernel K41): the VERIFIED manifest's digest and each chunk digest it
+    /// lists. `None` without a verified manifest, and on a directory with no
+    /// bytes plane (the default). A custody receipt for a chunk or a manifest
+    /// follows its file row through this (`ask::audience`).
+    async fn stream_named_digests(
+        &self,
+        stream_id: &str,
+    ) -> Result<Option<([u8; 32], Vec<[u8; 32]>)>, Error> {
+        let _ = stream_id;
+        Ok(None)
+    }
+
     /// Fetch a single pubkey row by `key_id`. Returns `None` if absent.
     async fn lookup_public_key(&self, key_id: &str) -> Result<Option<KeyRecord>, Error>;
 

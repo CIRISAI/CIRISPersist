@@ -455,6 +455,36 @@ async fn run(dsn: &str, base: u64) {
         "own_receipt_pending",
         "chunk 2 has no receipt yet"
     );
+    // A chunk's receipt and the manifest's FOLLOW the chunked file row (it
+    // names a stream and carries no digest): each is placed with the file's
+    // audience, so it reaches a member's node and no stranger's. Without
+    // this a receiver never holds the sender's receipt.
+    {
+        use ciris_persist::ask::audience::{may_receive, MayReceive};
+        let d = e.federation_directory();
+        let mut seen = 0;
+        for id in ciris_persist::ask::rows::rows_by_family(d.as_ref(), "custody:.kind")
+            .await
+            .expect("receipts")
+        {
+            assert_eq!(
+                may_receive(d.as_ref(), &id, &b.pen.iss)
+                    .await
+                    .expect("read"),
+                MayReceive::Yes,
+                "a chunked file's receipt reaches a room member's node"
+            );
+            assert_ne!(
+                may_receive(d.as_ref(), &id, &x.pen.iss)
+                    .await
+                    .expect("read"),
+                MayReceive::Yes,
+                "and no stranger's"
+            );
+            seen += 1;
+        }
+        assert_eq!(seen, 3, "the manifest's receipt and two chunks'");
+    }
     let stranger = offer(&x).await;
     assert_ne!(stranger, "go", "a stranger's node may not");
     println!("offer to a stranger: {stranger}");

@@ -2667,6 +2667,18 @@ impl SqliteBackend {
 
 #[async_trait::async_trait]
 impl crate::federation::FederationDirectory for SqliteBackend {
+    async fn stream_named_digests(
+        &self,
+        stream_id: &str,
+    ) -> Result<Option<([u8; 32], Vec<[u8; 32]>)>, crate::federation::Error> {
+        crate::ask::chunks::named_digests(self, stream_id)
+            .await
+            .map(|n| n.map(|n| (n.manifest, n.chunks)))
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!("stream {stream_id}: named digests: {e}"))
+            })
+    }
+
     fn as_dyn_directory(&self) -> &dyn crate::federation::FederationDirectory {
         self
     }
