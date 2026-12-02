@@ -3474,7 +3474,7 @@ pub enum BlobError {
     #[error("withheld from serving: local holder {key_id} is quarantined")]
     QuarantineWithheld {
         /// The withheld holder — named so an operator can find the marker
-        /// (`resolve_quarantine(key_id)`) rather than guess.
+        /// (`ask::moderation::lone_act_in_force`) rather than guess.
         key_id: String,
     },
 

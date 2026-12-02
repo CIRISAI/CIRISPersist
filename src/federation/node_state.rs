@@ -15,8 +15,8 @@
 //! authority that lives somewhere else, and the authority is what a decision
 //! must consult:
 //! [`trust_root_valid`](super::trust_root::trust_root_valid) decides whether a
-//! root serves, [`QuarantineFold::withholds`](super::quarantine::QuarantineFold::withholds)
-//! decides whether a key is served, and so on. A [`NodeState`] is a summary
+//! root serves, `ask::moderation::lone_act_in_force` (the
+//! crate's `seat::act_in_force` over a quarantine marker) decides whether a key is served, and so on. A [`NodeState`] is a summary
 //! taken at an instant, and summaries lose information on purpose. It is
 //! reported so a human can look at it.
 //!

@@ -124,7 +124,6 @@ pub mod canonical_at_rest;
 pub mod capacity;
 pub mod cohort;
 pub mod community_dek;
-pub mod quarantine;
 pub mod replication_audience;
 // CIRISPersist#832 (BLOB_ENCRYPTION_AT_REST.md §12) — chunked
 // content under the envelope: the per-chunk seal, the sealed manifest, the
@@ -640,7 +639,6 @@ pub use hard_case::{
     ConsentWatchReport, HardCaseEvent, HardCaseFilter,
 };
 pub use holding_claim::{holding_claim_row, ClaimScope};
-pub use quarantine::{QuarantineFold, QuarantineOutcome, QuarantineRefusalReason, QuarantineState};
 // v25.1.0 (CIRISPersist#570 ask 5) — the quarantine marker plane. Exported
 // beside the refusal taxonomies above; downstream keys on the `as_str` tokens.
 // v28.3.0 (CIRISPersist#570 ask 1) — the mesh-config plane. Same export

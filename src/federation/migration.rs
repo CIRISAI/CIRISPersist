@@ -90,7 +90,7 @@
 //! is NEVER purged. If it can be re-authored it is re-stamped; if it cannot it
 //! is [`Disposition::RetainInert`] — kept in v30 shape, unusable on the wire
 //! but still read by the folds that enforce it (`check_peer_deadmission` and
-//! [`resolve_quarantine`](super::quarantine::resolve_quarantine) read STORED
+//! `resolve_quarantine` read STORED
 //! rows and do not re-verify the envelope binding). An exclusion that cannot be
 //! refreshed still excludes; an exclusion that was deleted excludes nothing.
 //!
