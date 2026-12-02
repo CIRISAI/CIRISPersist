@@ -23,14 +23,20 @@
 //!   Kernel places the row for that peer ([`crate::ask::audience::may_receive`]);
 //!   persist keeps no rule of its own. Until the Kernel's blob gates read a
 //!   statement's blind digest as naming its bytes (`FileRow::names_digest`,
-//!   Kernel 0.6.10), the audience check is the whole gate. [`present`] puts
-//!   them in `sd_claims`.
-//! - **Cut** ([`cut_if_withdrawn`]): an admitted `withdraws` of the row
-//!   (whoever's, as the Kernel's `withdraws::admits` reads it) makes this node
-//!   write a bytes-plane tombstone per digest the row commits to, under a
-//!   header naming the withdrawal it executed, and delete the bytes. A
-//!   `recants` cuts nothing. The statement, its row id and its verdict are
-//!   unchanged (Verify reads an undisclosed digest as fine).
+//!   Kernel 0.6.10), the audience check is the whole gate. A `self` /
+//!   `family` row's disclosures are served to NO peer
+//!   ([`Fetched::NotHeld`]) until the recipients' `key_grant:content:v1`
+//!   grants exist: being in a row's audience as a holder is not being a
+//!   reader. They are sealed at rest and opened only locally. [`present`]
+//!   puts disclosures in `sd_claims`.
+//! - **Cut** ([`cut_if_withdrawn`], [`cut_disclosures_for`]): an admitted
+//!   `withdraws` of the row (whoever's, as the Kernel's `withdraws::admits`
+//!   reads it), or an admitted takedown or steward-purge notice taking down
+//!   its content, makes this node write a bytes-plane tombstone per digest
+//!   the row commits to, under a LOCAL header naming the act it executed,
+//!   and delete the bytes. A `recants` cuts nothing. The statement, its row
+//!   id and its verdict are unchanged (Verify reads an undisclosed digest as
+//!   fine).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -375,11 +381,27 @@ pub enum Fetched {
     Waiting(Vec<RowId>),
     /// The audience read does not answer for this row.
     Undecided(&'static str),
+    /// Not held for this peer: a `self` / `family` row's disclosures are
+    /// sealed at rest and served to no peer until the recipients'
+    /// `key_grant:content:v1` grants exist (being in a row's audience as a
+    /// holder is not being a reader).
+    NotHeld,
+}
+
+/// Whether a row at `scope` keeps its disclosures sealed (its scope admits
+/// no plaintext tier: `self`, `family`).
+fn sealed_scope(scope: &str) -> bool {
+    use crate::federation::blobs::StorageFloor;
+    use crate::federation::types::cohort_scope::CryptoTier;
+    StorageFloor::resolved(CryptoTier::Plaintext)
+        .check_scope(scope)
+        .is_err()
 }
 
 /// **May `peer` (a node key) be given row `row`'s disclosures, and which?**
 /// Only where the Kernel places the row for the peer
-/// ([`crate::ask::audience::may_receive`]); then every disclosure this node
+/// ([`crate::ask::audience::may_receive`]), and never for a `self` /
+/// `family` row ([`Fetched::NotHeld`]); then every disclosure this node
 /// holds for it and has not erased. Asked on every request; never cached.
 ///
 /// # Errors
@@ -388,6 +410,15 @@ pub async fn fetch<D>(dir: &D, peer: &Key, row: &RowId) -> Result<Fetched, Discl
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
+    // A sealed row's disclosures go to no peer, in its audience or not.
+    if let Loaded::Row(p) = rows::load_row(dir, row).await? {
+        if p.payload
+            .as_ref()
+            .is_some_and(|v| sealed_scope(&scope_of(v)))
+        {
+            return Ok(Fetched::NotHeld);
+        }
+    }
     match may_receive(dir, row, peer).await? {
         MayReceive::Yes => {}
         MayReceive::No => return Ok(Fetched::No),
@@ -542,18 +573,19 @@ where
     Ok(None)
 }
 
-/// What [`cut_if_withdrawn`] did.
+/// What [`cut_if_withdrawn`] and [`cut_disclosures_for`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cut {
     /// The row is not held here, or carries no blind member.
     Nothing,
     /// No admitted withdrawal of the row is held.
     NotWithdrawn,
-    /// Tombstoned under the header `notice_id`, naming `withdrawal`.
+    /// Tombstoned under the local header `notice_id`, naming the act `by`
+    /// (the withdrawal's row id, or the notice id, lowercase hex).
     Tombstoned {
-        /// The withdrawal executed.
-        withdrawal: RowId,
-        /// The tombstone header's notice id.
+        /// The act executed.
+        by: String,
+        /// The local header's notice id.
         notice_id: String,
         /// The digests the row commits to (and those its held disclosures
         /// carry).
@@ -563,20 +595,85 @@ pub enum Cut {
     },
 }
 
+/// The act a cut executes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CutAct<'a> {
+    /// An admitted `withdraws` of the row ([`admitted_withdrawal`]).
+    Withdrawal {
+        /// The withdrawal's row id.
+        row: RowId,
+        /// Its signer.
+        signer: Key,
+    },
+    /// A takedown or steward-purge notice this node admitted, taking down
+    /// the row's content (CC 4.5.3, CC 4.5.5). The caller has admitted it;
+    /// persist re-judges nothing here.
+    Notice {
+        /// The notice id (lowercase hex).
+        notice_id: &'a str,
+        /// The notice's `legal_basis`.
+        legal_basis: &'a str,
+        /// The notice's claimant.
+        claimant: &'a str,
+    },
+}
+
 /// **Cut row `row`'s disclosures when this node holds an admitted
-/// withdrawal of it** (CC 2.6.1.10, CC 4.5.3): a bytes-plane tombstone per
-/// digest the row commits to (and per sealed envelope holding one), under
-/// one header naming the withdrawal (basis
-/// [`sp::WITHDRAWAL_DESCENT_BASIS`], `derived_from` the withdrawal, finalized
-/// at once), then the bytes are deleted. No signed byte is touched: the row,
-/// its statements and its id stay, and still verify. `executed_by` is this
-/// node's key.
+/// withdrawal of it** (CC 2.6.1.10, CC 4.5.3): [`cut_disclosures_for`] under
+/// that withdrawal. A `recants` cuts nothing.
 ///
 /// # Errors
 /// [`DisclosureError`].
 pub async fn cut_if_withdrawn<D>(
     dir: &D,
     row: &RowId,
+    executed_by: &str,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Result<Cut, DisclosureError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let Loaded::Row(p) = rows::load_row(dir, row).await? else {
+        return Ok(Cut::Nothing);
+    };
+    if p.payload
+        .as_ref()
+        .is_none_or(|v| erasable::digests(v).is_empty())
+    {
+        return Ok(Cut::Nothing);
+    }
+    let Some((w, signer)) = admitted_withdrawal(dir, row).await? else {
+        return Ok(Cut::NotWithdrawn);
+    };
+    cut_disclosures_for(
+        dir,
+        row,
+        &CutAct::Withdrawal { row: w, signer },
+        executed_by,
+        at,
+    )
+    .await
+}
+
+/// **Cut row `row`'s disclosures for the act `by`** (CC 2.6.1.10, CC 4.5.3):
+/// an admitted withdrawal of the row ([`cut_if_withdrawn`]), or a takedown or
+/// steward-purge notice that takes down the row's content (the takedown
+/// door calls this once it has admitted the notice). A bytes-plane
+/// tombstone per digest the row commits to (and per sealed envelope holding
+/// one), under ONE local header naming the act (informational, finalized at
+/// once, never served as a notice; basis [`sp::WITHDRAWAL_DESCENT_BASIS`] for
+/// a withdrawal, the notice's own basis for a notice; `derived_from` the
+/// act), then the bytes are deleted. No signed byte is touched: the row, its
+/// statements and its id stay, and still verify. `executed_by` is this
+/// node's key. Idempotent: a second call re-writes nothing and deletes what
+/// is left.
+///
+/// # Errors
+/// [`DisclosureError`].
+pub async fn cut_disclosures_for<D>(
+    dir: &D,
+    row: &RowId,
+    by: &CutAct<'_>,
     executed_by: &str,
     at: chrono::DateTime<chrono::Utc>,
 ) -> Result<Cut, DisclosureError>
@@ -593,9 +690,6 @@ where
     if digests.is_empty() {
         return Ok(Cut::Nothing);
     }
-    let Some((withdrawal, signer)) = admitted_withdrawal(dir, row).await? else {
-        return Ok(Cut::NotWithdrawn);
-    };
     digests.extend(held_disclosures(dir, payload).await?.digests());
     digests.sort_unstable();
     digests.dedup();
@@ -608,10 +702,24 @@ where
     }
     let hexes: Vec<String> = addresses.iter().map(hex::encode).collect();
     // The header's notice names the act it executed, nothing else.
-    let notice = serde_json::json!({
-        "target": row.hex(),
-        "withdraws": withdrawal.hex(),
-    });
+    let (act, notice, claimant, basis) = match by {
+        CutAct::Withdrawal { row: w, signer } => (
+            w.hex(),
+            serde_json::json!({ "target": row.hex(), "withdraws": w.hex() }),
+            signer.clone(),
+            sp::WITHDRAWAL_DESCENT_BASIS.to_owned(),
+        ),
+        CutAct::Notice {
+            notice_id,
+            legal_basis,
+            claimant,
+        } => (
+            (*notice_id).to_owned(),
+            serde_json::json!({ "target": row.hex(), "notice": notice_id }),
+            (*claimant).to_owned(),
+            (*legal_basis).to_owned(),
+        ),
+    };
     let notice_jcs = notice.to_string();
     let notice_id = hex::encode(Sha256::digest(notice_jcs.as_bytes()));
     let record_ids: Vec<String> = hexes
@@ -626,14 +734,14 @@ where
             ordinal: i as u64,
             plane: PurgePlane::Blob,
             record_ref: h.clone(),
-            derived_from: Some(withdrawal.hex()),
+            derived_from: Some(act.clone()),
         })
         .collect();
     let execution = PurgeExecution {
         notice_id: notice_id.clone(),
         selection_digest: sp::selection_digest(&record_ids),
-        claimant_key_id: signer,
-        legal_basis: sp::WITHDRAWAL_DESCENT_BASIS.to_owned(),
+        claimant_key_id: claimant,
+        legal_basis: basis,
         record_count: record_ids.len() as u64,
         notice_jcs,
         cosignatures_json: "[]".to_owned(),
@@ -653,7 +761,7 @@ where
         }
     }
     Ok(Cut::Tombstoned {
-        withdrawal,
+        by: act,
         notice_id,
         digests,
         deleted,

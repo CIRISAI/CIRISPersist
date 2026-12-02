@@ -465,6 +465,68 @@ where
     let held = held_disclosures(d, &sealed).await.unwrap();
     assert_eq!(held, set, "it opens to its digest");
 
+    // C27: served to no peer, the row's own self included, even one the
+    // Kernel places in the row's audience: being a holder is not being a
+    // reader until the recipients' content grants exist.
+    let in_audience = crate::ask::audience::may_receive(d, &row, &me)
+        .await
+        .unwrap();
+    assert_eq!(
+        in_audience,
+        crate::ask::audience::MayReceive::Yes,
+        "the peer is in the row's audience"
+    );
+    assert_eq!(
+        crate::ask::disclosures::fetch(d, &me, &row).await.unwrap(),
+        crate::ask::disclosures::Fetched::NotHeld
+    );
+
+    // C26: a community row's disclosures are cut for an admitted notice.
+    let c_payload = Value::Map(vec![
+        (t("asserted_at"), Value::Uint(5_500)),
+        (t("author"), t(&me)),
+        (t("cohort_scope"), t("community")),
+        (
+            t("body"),
+            Value::Map(vec![(t("note"), t("a community note"))]),
+        ),
+    ]);
+    let (c_sealed, c_set) = erasable::seal(&c_payload, &["body.note"]).unwrap();
+    let c_st =
+        sign_row_statement(&key, &me, &me, "scores", "chat:general", &c_sealed, vec![]).unwrap();
+    let c_row = crate::ask::rows::decode_statement(&c_st).unwrap().row_id;
+    d.put_edition2_statement(&crate::ask::rows::decode_statement(&c_st).unwrap())
+        .await
+        .unwrap();
+    assert!(matches!(
+        keep_set(d, &c_row, &c_set, Presenter::Local).await.unwrap(),
+        KeepOutcome::Kept { sealed: false, .. }
+    ));
+    let notice_id = "ab".repeat(32);
+    let cut = crate::ask::disclosures::cut_disclosures_for(
+        d,
+        &c_row,
+        &crate::ask::disclosures::CutAct::Notice {
+            notice_id: &notice_id,
+            legal_basis: "community_standards",
+            claimant: &me,
+        },
+        "node",
+        chrono::Utc::now(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(cut, Cut::Tombstoned { ref by, deleted: 1, .. } if *by == notice_id),
+        "{cut:?}"
+    );
+    assert!(held_disclosures(d, &c_sealed).await.unwrap().is_empty());
+    assert!(d
+        .purge_tombstoned("blob", &hex::encode(c_set.digests()[0]))
+        .await
+        .unwrap()
+        .is_some());
+
     // The author's withdrawal.
     let w = Value::Map(vec![
         (t("asserted_at"), Value::Uint(6_000)),
