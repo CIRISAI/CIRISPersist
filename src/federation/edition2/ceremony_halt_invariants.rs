@@ -260,8 +260,8 @@ fn fixed() -> (TestCeremonyV2, Offline) {
 /// The instant the pure checks run at: after every statement of [`fixed`].
 const CHECK_AT: u64 = T0 + 2 * DAY_MS;
 
-/// **I2280** — the production builders reproduce the test ceremony byte for
-/// byte.
+// **I2280** — the production builders reproduce the test ceremony byte for
+// byte.
 
 /// **I2284** — the pre-signed halt reads Valid under the bundle it will
 /// meet, and only from a holder.
