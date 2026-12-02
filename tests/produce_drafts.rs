@@ -17,6 +17,10 @@
 
 #![cfg(feature = "sqlite")]
 
+#[cfg(feature = "postgres")]
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     accept_invitation, content_edit, content_recant, content_row, content_withdraw,
@@ -2855,11 +2859,12 @@ async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions() 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions_postgres() {
-    let Some(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
         eprintln!("a_record_change_and_a_signed_dissolution_are_counted_roster_versions_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
     a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
 }
 
 async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on(dsn: &str) {
@@ -3027,13 +3032,14 @@ async fn a_plain_community_rename_concludes() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_plain_community_rename_concludes_postgres() {
-    let Some(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
         eprintln!(
             "a_plain_community_rename_concludes_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset"
         );
         return;
     };
     a_plain_community_rename_concludes_on(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
 }
 
 async fn a_plain_community_rename_concludes_on(dsn: &str) {
@@ -3131,11 +3137,12 @@ async fn a_founder_only_family_seats_by_its_founder() {
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_founder_only_family_seats_by_its_founder_postgres() {
-    let Some(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
         eprintln!("a_founder_only_family_seats_by_its_founder_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
     a_founder_only_family_seats_by_its_founder_on(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
 }
 
 async fn a_founder_only_family_seats_by_its_founder_on(dsn: &str) {
