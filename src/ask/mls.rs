@@ -21,13 +21,15 @@
 //!   plane (`[leaf_key, room, 77]`, Verify's `read_leaf_vouch_entry`). A vouch
 //!   no held disclosure of which names the room has no room: it is no leaf
 //!   there (the Kernel's default: not live).
-//! - A Commit's TREE: the device keys the group holds once it is applied.
-//!   Persist reads no MLS byte, so the caller states it ([`Trees::Stated`]),
-//!   as the Kernel's `commit_leaves` says ("as the caller reads the group").
-//!   A Commit with no tree stated does not stand. [`Trees::AtRosterHead`] is
-//!   for a reader with no group state (the serve gate): the tree is read as
-//!   exactly the leaves at the Commit's own roster head, so the tree check
-//!   is the one the Kernel runs against the head itself and nothing more.
+//! - The caller's MLS STATE ([`MlsState`], CC part_5:93 as CC reads it): the
+//!   TREE of each Commit (the device keys the group holds once it is
+//!   applied; persist reads no MLS byte, so the caller states it, as the
+//!   Kernel's `commit_leaves` says) and the leaf VOUCHES the tree reader
+//!   presents. A Commit has no vouches in its refs: the tree check reads the
+//!   vouches the reader presents. A Commit with no tree stated does not
+//!   stand, and a node with no MLS state ([`Trees::Unstated`]) therefore
+//!   spends nothing: the accepted cost is that a keyless node may serve a
+//!   used KeyPackage.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,16 +73,32 @@ pub enum MlsError {
     NotRow(&'static str),
 }
 
-/// How a Commit's tree (the device keys the group holds once it is applied)
-/// is read. See the module doc.
+/// The caller's reading of the MLS group (see the module doc).
+#[derive(Clone, Debug, Default)]
+pub struct MlsState {
+    /// The device keys the group holds once each Commit is applied, by the
+    /// Commit's row id. A Commit with no entry has no tree and does not
+    /// stand.
+    pub trees: BTreeMap<RowId, Vec<Key>>,
+    /// The `mls:leaf_vouch` rows the tree reader presents. Only these are
+    /// read as vouches; none presented, no leaf is vouched.
+    pub vouches: BTreeSet<RowId>,
+}
+
+/// What a read is given of the MLS group.
 #[derive(Clone, Copy, Debug)]
 pub enum Trees<'a> {
-    /// The caller's reading of the group at each Commit, by the Commit's row
-    /// id. A Commit with no entry has no tree and does not stand.
-    Stated(&'a BTreeMap<RowId, Vec<Key>>),
-    /// The leaves at the Commit's own roster head: no tree is tested beyond
-    /// the head's.
-    AtRosterHead,
+    /// No MLS state: no Commit has a tree, none stands, nothing is spent.
+    Unstated,
+    /// The caller's state.
+    Stated(&'a MlsState),
+}
+
+fn presented_of(t: Trees<'_>) -> BTreeSet<RowId> {
+    match t {
+        Trees::Stated(m) => m.vouches.clone(),
+        Trees::Unstated => BTreeSet::new(),
+    }
 }
 
 /// The room, concluded with its MLS rows presented.
@@ -154,9 +172,13 @@ where
     Ok(Gathered { cr, rows, commits })
 }
 
-/// [`gather`] with every vouch's room read from the disclosures this node
-/// holds.
-async fn gather_with_vouches<D>(dir: &D, room: &GroupId32) -> Result<Gathered, MlsError>
+/// [`gather`] with the room of each PRESENTED vouch read from the
+/// disclosures this node holds.
+async fn gather_with_vouches<D>(
+    dir: &D,
+    room: &GroupId32,
+    presented: &BTreeSet<RowId>,
+) -> Result<Gathered, MlsError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
@@ -164,7 +186,10 @@ where
     let group = group_text(room);
     let obj = Obj::Row(g.cr.room());
     for r in &mut g.rows {
-        if r.mls.is_leaf_vouch && vouch_names_room(dir, r, &group).await? {
+        if r.mls.is_leaf_vouch
+            && presented.contains(&r.id)
+            && vouch_names_room(dir, r, &group).await?
+        {
             r.mls.room = Some(obj.clone());
         }
     }
@@ -210,24 +235,12 @@ impl Gathered {
             kept: &nokept,
         };
         let law = self.cr.presented().law();
-        match trees {
-            Trees::Stated(m) => {
-                for r in &mut self.rows {
-                    if r.mls.is_commit {
-                        r.mls.leaves = m.get(&r.id).cloned();
-                    }
-                }
-            }
-            Trees::AtRosterHead => {
-                // The tree is the leaves at the Commit's own roster head, so
-                // the Kernel's tree test (every leaf of the tree is a leaf at
-                // the head) holds by construction: the empty tree states it
-                // without reading a vouch.
-                for r in &mut self.rows {
-                    if r.mls.is_commit {
-                        r.mls.leaves = Some(Vec::new());
-                    }
-                }
+        for r in &mut self.rows {
+            if r.mls.is_commit {
+                r.mls.leaves = match trees {
+                    Trees::Stated(m) => m.trees.get(&r.id).cloned(),
+                    Trees::Unstated => None,
+                };
             }
         }
         let commits = self.commits.clone();
@@ -252,7 +265,7 @@ pub async fn commit_head<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather_with_vouches(dir, room).await?;
+    let mut g = gather_with_vouches(dir, room, &presented_of(trees)).await?;
     Ok(g.ask(trees, |c, spec, law, who, obj, commits| {
         mls::commit_head(c, law, spec, who, obj, commits)
     }))
@@ -272,7 +285,7 @@ pub async fn branch_standing<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather_with_vouches(dir, room).await?;
+    let mut g = gather_with_vouches(dir, room, &presented_of(trees)).await?;
     g.ask(trees, |c, spec, law, who, obj, _| {
         mls::branch_standing(c, law, spec, who, obj, commit)
     })
@@ -294,7 +307,7 @@ pub async fn commit_delta<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather_with_vouches(dir, room).await?;
+    let mut g = gather_with_vouches(dir, room, &presented_of(trees)).await?;
     g.ask(trees, |c, spec, law, who, obj, _| {
         mls::commit_delta(c, law, spec, who, obj, commit)
     })
@@ -316,7 +329,7 @@ pub async fn key_package_spent_by<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather_with_vouches(dir, room).await?;
+    let mut g = gather_with_vouches(dir, room, &presented_of(trees)).await?;
     Ok(g.ask(trees, |c, spec, law, who, obj, commits| {
         mls::key_package_spent_by(c, law, spec, who, obj, commits, package)
     }))
@@ -343,23 +356,24 @@ where
 /// **The serve gate for a KeyPackage** (CC 5.1, consume-once): a SPENT
 /// KeyPackage is not served. `Some(No)` where `row` is an `mls:key_package`
 /// row a standing Commit of its room cites; `None` where `row` is no
-/// KeyPackage (the caller reads the row as any other) or is one no standing
-/// Commit cites. A KeyPackage whose room is not held, or whose read waits, is
-/// not withheld here: the room's ordinary placement answers for it (a
-/// KeyPackage nobody holds a Commit for is unspent).
-///
-/// Reads the tree at the Commit's own roster head ([`Trees::AtRosterHead`]):
-/// a serving node has no group state. The vouch rows are gathered (a Commit
-/// names them, so they must be held) but no disclosure is read, so this
-/// needs no bytes plane.
+/// KeyPackage, is one no standing Commit cites, or `trees` is
+/// [`Trees::Unstated`] (a Commit with no tree does not stand, so nothing is
+/// spent at a node with no MLS state). A KeyPackage whose room is not held,
+/// or whose read waits, is not withheld here.
 ///
 /// # Errors
-/// [`MlsError`] where a read fails; a room that does not conclude is not an
-/// error here, it withholds nothing.
-pub async fn spent_package_withheld<D>(dir: &D, row: &RowId) -> Result<Option<MayReceive>, MlsError>
+/// [`MlsError`] where a read fails.
+pub async fn spent_package_withheld<D>(
+    dir: &D,
+    row: &RowId,
+    trees: Trees<'_>,
+) -> Result<Option<MayReceive>, MlsError>
 where
-    D: FederationDirectory + ?Sized,
+    D: FederationDirectory + BlobStorage + ?Sized,
 {
+    if matches!(trees, Trees::Unstated) {
+        return Ok(None);
+    }
     let Loaded::Row(p) = rows::load_row(dir, row).await? else {
         return Ok(None);
     };
@@ -378,15 +392,7 @@ where
     else {
         return Ok(None);
     };
-    let spent = async {
-        let mut g = gather(dir, &gid).await?;
-        Ok::<bool, MlsError>(
-            g.ask(Trees::AtRosterHead, |c, spec, law, who, obj, commits| {
-                !mls::key_package_spent_by(c, law, spec, who, obj, commits, row).is_empty()
-            }),
-        )
-    };
-    match spent.await {
+    match key_package_spent(dir, &gid, row, trees).await {
         Ok(true) => Ok(Some(MayReceive::No)),
         Ok(false) | Err(MlsError::Ask(_) | MlsError::Waiting(_)) => Ok(None),
         Err(e) => Err(e),

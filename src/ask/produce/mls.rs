@@ -152,18 +152,10 @@ pub struct CommitFacts<'a> {
     pub prev: Option<&'a Digest32>,
     /// The other branches it decides (`refs.further_prev`).
     pub further_prev: &'a [Digest32],
-    /// Each KeyPackage ROW it spends (`refs.also.cites`): the row ids of the
-    /// `mls:key_package` rows, not the MLS references.
+    /// Each KeyPackage ROW it spends (`refs.also.cites`, which holds only
+    /// these): the row ids of the `mls:key_package` rows, not the MLS
+    /// references. A Commit names no vouch.
     pub spends: &'a [Digest32],
-    /// The leaf-vouch ROWS the Commit's leaves rely on, named so they are in
-    /// the Commit's causal past: the Kernel reads a vouch only in the past of
-    /// the row that names the roster head ("the row a caller presents must
-    /// name the vouch it relies on"). The schema has one door for a name
-    /// beside `head`, `prev` and `further_prev`, `also.cites`, so they ride
-    /// there beside the KeyPackages; a vouch is no KeyPackage and spends
-    /// nothing. (Reported to the Constitution: CC's `mls-commit` describes
-    /// `also.cites` as the KeyPackages only.)
-    pub relies_on: &'a [Digest32],
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,
 }
@@ -176,7 +168,6 @@ pub struct CommitFacts<'a> {
 /// persist's own payload check refuses it.
 pub fn commit(pen: &Pen, f: &CommitFacts<'_>) -> Result<Draft, Error> {
     nonempty("mls:commit", f.message)?;
-    let cites: Vec<Digest32> = f.spends.iter().chain(f.relies_on).copied().collect();
     let mut m = vec![
         (t("dimension"), t(DIM_COMMIT)),
         (t("author"), t(&pen.iss)),
@@ -188,7 +179,7 @@ pub fn commit(pen: &Pen, f: &CommitFacts<'_>) -> Result<Draft, Error> {
                 head: Some(f.head),
                 prev: f.prev,
                 further_prev: f.further_prev,
-                cites: &cites,
+                cites: f.spends,
                 ..Refs::default()
             }
             .value(),

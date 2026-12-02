@@ -98,4 +98,22 @@ impl Engine {
     ) -> Result<bool, MlsError> {
         on_backend!(self, b => mls::key_package_spent(b, room, package, trees).await)
     }
+
+    /// **May a KeyPackage row be served?** `false` where a standing Commit of
+    /// its room spends it (CC 5.1, consume-once), read over the caller's MLS
+    /// state. A host's serve path asks this beside
+    /// [`crate::ask::audience::may_receive`]. With [`Trees::Unstated`] no
+    /// Commit stands, so it is always `true`: a keyless node may serve a used
+    /// package.
+    ///
+    /// # Errors
+    /// [`MlsError`].
+    pub async fn mls_key_package_servable(
+        &self,
+        package: &RowId,
+        trees: Trees<'_>,
+    ) -> Result<bool, MlsError> {
+        on_backend!(self, b => mls::spent_package_withheld(b, package, trees).await)
+            .map(|w| w.is_none())
+    }
 }

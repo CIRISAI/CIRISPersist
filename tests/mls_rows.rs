@@ -9,7 +9,7 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::mls::Trees;
+use ciris_persist::ask::mls::{MlsState, Trees};
 use ciris_persist::ask::produce::mls::{
     commit, key_package, leaf_vouch, welcome, CommitFacts, KeyPackageFacts, LeafVouchFacts,
     MlsRoom, VouchPlacement, WelcomeFacts,
@@ -29,7 +29,7 @@ use ciris_persist::Engine;
 use ciris_verify_core::cde::{self, Value};
 use ed25519_dalek::SigningKey;
 use sha2::Digest as _;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 struct Person {
@@ -79,7 +79,33 @@ fn welcome_message() -> Vec<u8> {
 
 const DAY: u64 = 86_400_000;
 
-async fn body(dsn: &str) {
+struct World {
+    p: Person,
+    a: Person,
+    b: Person,
+    group: String,
+    gid: [u8; 32],
+    head: [u8; 32],
+    vouch_rows: Vec<RowId>,
+    kp_id: RowId,
+    c1_id: RowId,
+}
+
+fn room_of(group: &str) -> MlsRoom<'_> {
+    MlsRoom {
+        kind: GroupKind::Community,
+        group,
+    }
+}
+
+async fn put(e: &Engine, who: &Person, d: &Draft) -> RowId {
+    let st = who.engine.sign_draft(d).await.expect("sign");
+    admitted(&e.put_edition2_statement(&st, None).await.expect("door"))
+}
+
+/// A room of two founders, their vouches, a KeyPackage of `a`, and a Commit
+/// of `p` that spends it. Every draft goes through the door on a fresh store.
+async fn world(dsn: &str) -> World {
     let p = person(0xE1, dsn).await; // founder; the store under test
     let a = person(0xE2, dsn).await; // founder
     let b = person(0xE3, dsn).await; // the invitee, not in the room
@@ -124,12 +150,8 @@ async fn body(dsn: &str) {
     e.put_edition2_statement(&fa, None).await.expect("fa");
     let group = founded.group.clone();
     let gid = group_id32(&group).expect("group id");
-    let room = MlsRoom {
-        kind: GroupKind::Community,
-        group: &group,
-    };
 
-    // --- the leaf vouches: each member vouches its leaf for the room ------
+    // the leaf vouches: each member vouches its leaf for the room
     let mut vouch_rows = Vec::new();
     for (x, leaf) in [(&p, [0x11u8; 32]), (&a, [0x22u8; 32])] {
         let bd = leaf_vouch(
@@ -146,219 +168,269 @@ async fn body(dsn: &str) {
         .expect("leaf_vouch draft");
         let signed = x.engine.sign_draft(&bd.draft).await.expect("sign vouch");
         let presented = with_disclosures(&signed, &bd.disclosures.disclosures).expect("present");
-        let id = admitted(
+        vouch_rows.push(admitted(
             &e.put_edition2_statement(&presented, None)
                 .await
                 .expect("vouch door"),
-        );
-        vouch_rows.push(id);
+        ));
     }
-
-    // --- a KeyPackage of a, placed at the room ------------------------------
     let kp = key_package(
         &a.pen,
         &KeyPackageFacts {
-            room,
+            room: room_of(&group),
             message: b"key-package-of-a",
             voice: RoomVoice::Public,
             asserted_at_ms: 3_000,
         },
     )
     .expect("key_package draft");
-    let kp_stmt = a.engine.sign_draft(&kp).await.expect("sign kp");
-    let kp_id = admitted(
-        &e.put_edition2_statement(&kp_stmt, None)
-            .await
-            .expect("kp door"),
-    );
-
-    // Unspent: not spent, and served to the room's other member.
-    let no_trees: BTreeMap<RowId, Vec<String>> = BTreeMap::new();
-    let both = vec![p.pen.iss.clone(), a.pen.iss.clone()];
-    assert!(
-        !e.mls_key_package_spent(&gid, &kp_id, Trees::Stated(&no_trees))
-            .await
-            .expect("spent read"),
-        "no Commit is held: the KeyPackage is unspent"
-    );
-    let served = |rows: Vec<RowId>| rows.contains(&kp_id);
-    let to_p = e
-        .person_rows(&a.pen.iss, &p.pen.iss, 256, None)
-        .await
-        .expect("page")
-        .0;
-    assert!(served(to_p), "an unspent KeyPackage is served to a member");
-
-    // --- a Commit of p spends it --------------------------------------------
+    let kp_id = put(e, &a, &kp).await;
     let c1 = commit(
         &p.pen,
         &CommitFacts {
-            room,
+            room: room_of(&group),
             message: b"commit-1",
             head: &head,
             prev: None,
             further_prev: &[],
             spends: &[kp_id.0],
-            relies_on: &vouch_rows.iter().map(|v| v.0).collect::<Vec<_>>(),
             asserted_at_ms: 5_000,
         },
     )
     .expect("commit draft");
-    let c1_stmt = p.engine.sign_draft(&c1).await.expect("sign c1");
-    let c1_id = admitted(
-        &e.put_edition2_statement(&c1_stmt, None)
-            .await
-            .expect("c1 door"),
-    );
-    let mut trees: BTreeMap<RowId, Vec<String>> = BTreeMap::new();
-    trees.insert(c1_id, both.clone());
+    let c1_id = put(e, &p, &c1).await;
+    World {
+        p,
+        a,
+        b,
+        group,
+        gid,
+        head,
+        vouch_rows,
+        kp_id,
+        c1_id,
+    }
+}
 
-    assert!(
-        e.mls_branch_standing(&gid, &c1_id, Trees::Stated(&trees))
-            .await
-            .expect("standing"),
-        "a Commit whose tree is the vouched, seated leaves stands"
-    );
-    assert_eq!(
-        e.mls_commit_head(&gid, Trees::Stated(&trees))
-            .await
-            .expect("head"),
-        CommitHead::One(c1_id)
-    );
-    let d = e
-        .mls_commit_delta(&gid, &c1_id, Trees::Stated(&trees))
+fn state(trees: &[(RowId, Vec<String>)], vouches: &[RowId]) -> MlsState {
+    MlsState {
+        trees: trees.iter().cloned().collect(),
+        vouches: vouches.iter().copied().collect(),
+    }
+}
+
+async fn spent_and_served(dsn: &str) {
+    let w = world(dsn).await;
+    let e = &w.p.engine;
+    let (gid, kp, c1) = (&w.gid, &w.kp_id, w.c1_id);
+
+    // No MLS state: a Commit has no tree, does not stand, spends nothing. A
+    // keyless node serves the package (the accepted cost).
+    assert!(!e
+        .mls_key_package_spent(gid, kp, Trees::Unstated)
         .await
-        .expect("delta");
-    assert_eq!(d.adds, both.iter().cloned().collect::<BTreeSet<_>>());
-    assert!(d.removes.is_empty());
-    assert_eq!(
-        e.mls_key_package_spent_by(&gid, &kp_id, Trees::Stated(&trees))
-            .await
-            .expect("spent by"),
-        BTreeSet::from([c1_id])
-    );
-    // The serve gate (no group state) withholds the spent KeyPackage.
+        .expect("read"));
+    assert!(!e
+        .mls_branch_standing(gid, &c1, Trees::Unstated)
+        .await
+        .expect("read"));
+    assert!(e
+        .mls_key_package_servable(kp, Trees::Unstated)
+        .await
+        .expect("gate"));
     let to_p = e
-        .person_rows(&a.pen.iss, &p.pen.iss, 256, None)
+        .person_rows(&w.a.pen.iss, &w.p.pen.iss, 256, None)
         .await
         .expect("page")
         .0;
-    assert!(!served(to_p), "a SPENT KeyPackage is not served");
+    assert!(
+        to_p.contains(kp),
+        "with no MLS state a cited package is still served"
+    );
 
-    // A Commit with no tree stated does not stand; one whose tree holds a
-    // leaf nobody vouched for does not either.
-    assert!(!e
-        .mls_branch_standing(&gid, &c1_id, Trees::Stated(&no_trees))
+    // Edge's stated tree (empty: no leaf to test) and a standing Commit: the
+    // KeyPackage is spent and withheld.
+    let st = state(&[(c1, vec![])], &[]);
+    assert!(e
+        .mls_branch_standing(gid, &c1, Trees::Stated(&st))
         .await
-        .expect("standing"));
-    let mut stranger = BTreeMap::new();
-    stranger.insert(c1_id, vec![p.pen.iss.clone(), b.pen.iss.clone()]);
-    assert!(!e
-        .mls_branch_standing(&gid, &c1_id, Trees::Stated(&stranger))
+        .expect("read"));
+    assert_eq!(
+        e.mls_commit_head(gid, Trees::Stated(&st))
+            .await
+            .expect("head"),
+        CommitHead::One(c1)
+    );
+    assert_eq!(
+        e.mls_key_package_spent_by(gid, kp, Trees::Stated(&st))
+            .await
+            .expect("read"),
+        BTreeSet::from([c1])
+    );
+    assert!(
+        !e.mls_key_package_servable(kp, Trees::Stated(&st))
+            .await
+            .expect("gate"),
+        "a SPENT KeyPackage is not served"
+    );
+    // A package no Commit cites is served under the same state.
+    let other = key_package(
+        &w.a.pen,
+        &KeyPackageFacts {
+            room: room_of(&w.group),
+            message: b"key-package-2",
+            voice: RoomVoice::Public,
+            asserted_at_ms: 3_100,
+        },
+    )
+    .expect("draft");
+    let other_id = put(e, &w.a, &other).await;
+    assert!(e
+        .mls_key_package_servable(&other_id, Trees::Stated(&st))
         .await
-        .expect("standing"));
+        .expect("gate"));
+}
 
-    // --- two Commits on one head: a fork; a later Commit decides it ---------
+async fn fork_and_welcome(dsn: &str) {
+    let w = world(dsn).await;
+    let e = &w.p.engine;
+    let (gid, c1) = (&w.gid, w.c1_id);
     let mut next = Vec::new();
-    for (x, msg) in [(&p, &b"commit-2a"[..]), (&a, &b"commit-2b"[..])] {
+    for (x, msg) in [(&w.p, &b"commit-2a"[..]), (&w.a, &b"commit-2b"[..])] {
         let c = commit(
             &x.pen,
             &CommitFacts {
-                room,
+                room: room_of(&w.group),
                 message: msg,
-                head: &head,
-                prev: Some(&c1_id.0),
+                head: &w.head,
+                prev: Some(&c1.0),
                 further_prev: &[],
                 spends: &[],
-                relies_on: &vouch_rows.iter().map(|v| v.0).collect::<Vec<_>>(),
                 asserted_at_ms: 6_000,
             },
         )
-        .expect("commit draft");
-        let st = x.engine.sign_draft(&c).await.expect("sign");
-        let id = admitted(&e.put_edition2_statement(&st, None).await.expect("door"));
-        trees.insert(id, both.clone());
-        next.push(id);
+        .expect("draft");
+        next.push(put(e, x, &c).await);
     }
+    let all = [c1, next[0], next[1]];
+    let mut st = state(&all.map(|i| (i, vec![])), &[]);
     assert_eq!(
-        e.mls_commit_head(&gid, Trees::Stated(&trees))
+        e.mls_commit_head(gid, Trees::Stated(&st))
             .await
             .expect("head"),
         CommitHead::Fork(next.iter().copied().collect()),
         "two Commits on one predecessor are two heads"
     );
     let c3 = commit(
-        &p.pen,
+        &w.p.pen,
         &CommitFacts {
-            room,
+            room: room_of(&w.group),
             message: b"commit-3",
-            head: &head,
+            head: &w.head,
             prev: Some(&next[0].0),
             further_prev: &[next[1].0],
             spends: &[],
-            relies_on: &vouch_rows.iter().map(|v| v.0).collect::<Vec<_>>(),
             asserted_at_ms: 7_000,
         },
     )
-    .expect("commit draft");
-    let c3_stmt = p.engine.sign_draft(&c3).await.expect("sign");
-    let c3_id = admitted(
-        &e.put_edition2_statement(&c3_stmt, None)
-            .await
-            .expect("door"),
-    );
-    trees.insert(c3_id, both.clone());
+    .expect("draft");
+    let c3_id = put(e, &w.p, &c3).await;
+    st.trees.insert(c3_id, vec![]);
     assert_eq!(
-        e.mls_commit_head(&gid, Trees::Stated(&trees))
+        e.mls_commit_head(gid, Trees::Stated(&st))
             .await
             .expect("head"),
         CommitHead::One(c3_id),
         "a Commit naming both branches decides the fork"
     );
 
-    // --- a Welcome: the invitee only ---------------------------------------
-    let w = welcome(
-        &p.pen,
+    // A Welcome: the invitee only.
+    let wl = welcome(
+        &w.p.pen,
         &WelcomeFacts {
-            joiner: &b.pen.iss,
+            joiner: &w.b.pen.iss,
             message: &welcome_message(),
-            commit: &c1_id.0,
+            commit: &c1.0,
             asserted_at_ms: 5_500,
         },
     )
     .expect("welcome draft");
-    let w_stmt = p.engine.sign_draft(&w).await.expect("sign welcome");
-    let w_id = admitted(
-        &e.put_edition2_statement(&w_stmt, None)
-            .await
-            .expect("welcome door"),
-    );
+    let w_id = put(e, &w.p, &wl).await;
     let rows_for = |peer: String| {
-        let who = b.pen.iss.clone();
+        let who = w.b.pen.iss.clone();
         async move { e.person_rows(&who, &peer, 256, None).await.expect("page").0 }
     };
     assert!(
-        rows_for(b.pen.iss.clone()).await.contains(&w_id),
+        rows_for(w.b.pen.iss.clone()).await.contains(&w_id),
         "the invitee receives its Welcome"
     );
     assert!(
-        !rows_for(a.pen.iss.clone()).await.contains(&w_id),
+        !rows_for(w.a.pen.iss.clone()).await.contains(&w_id),
         "a member of the room who is not the invitee does not"
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_mls_rows_pass_the_door_and_read_through_the_kernel_sqlite() {
-    body("sqlite::memory:").await;
+/// The vouched tree: the Kernel reads the vouches the tree reader presents.
+async fn vouched_tree(dsn: &str) {
+    let w = world(dsn).await;
+    let e = &w.p.engine;
+    let (gid, c1) = (&w.gid, w.c1_id);
+    let both = vec![w.p.pen.iss.clone(), w.a.pen.iss.clone()];
+    let st = state(&[(c1, both.clone())], &w.vouch_rows);
+    assert!(e
+        .mls_branch_standing(gid, &c1, Trees::Stated(&st))
+        .await
+        .expect("read"));
+    let d = e
+        .mls_commit_delta(gid, &c1, Trees::Stated(&st))
+        .await
+        .expect("delta");
+    assert_eq!(d.adds, both.iter().cloned().collect::<BTreeSet<_>>());
+    assert!(d.removes.is_empty());
+    let stranger = state(
+        &[(c1, vec![w.p.pen.iss.clone(), w.b.pen.iss.clone()])],
+        &w.vouch_rows,
+    );
+    assert!(!e
+        .mls_branch_standing(gid, &c1, Trees::Stated(&stranger))
+        .await
+        .expect("read"));
 }
 
-#[cfg(feature = "postgres")]
-#[tokio::test(flavor = "multi_thread")]
-async fn the_mls_rows_pass_the_door_and_read_through_the_kernel_postgres() {
-    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
-        eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
-        return;
+macro_rules! both {
+    ($name:ident, $f:ident $(, #[$attr:meta])*) => {
+        mod $name {
+            use super::*;
+            $(#[$attr])*
+            #[tokio::test(flavor = "multi_thread")]
+            async fn sqlite() {
+                $f("sqlite::memory:").await;
+            }
+            $(#[$attr])*
+            #[cfg(feature = "postgres")]
+            #[tokio::test(flavor = "multi_thread")]
+            async fn postgres() {
+                let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+                    eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                    return;
+                };
+                $f(&dsn).await;
+                fresh_pg::drop_pg(&base, &name).await;
+            }
+        }
     };
-    body(&dsn).await;
-    fresh_pg::drop_pg(&base, &name).await;
 }
+
+both!(
+    a_spent_package_is_withheld_only_over_a_stated_tree,
+    spent_and_served
+);
+both!(
+    forks_are_decided_and_a_welcome_reaches_its_invitee,
+    fork_and_welcome
+);
+both!(
+    a_vouched_tree_stands_over_presented_vouches,
+    vouched_tree,
+    #[ignore = "kernel 0.6.12: members_at reads presented vouches"]
+);
