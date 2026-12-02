@@ -547,6 +547,9 @@ where
 /// a peer the Kernel places the row for ([`may_receive`] answers yes): for a
 /// peer it does not place, an id not held, and a row that waits or is
 /// undecided, the answer is the same `None`, so the id is no existence oracle.
+/// A key record is a row the Kernel places at the commons, so it goes to any
+/// peer; a genesis bundle voice (a signed object, not a row) is public and
+/// goes to any peer; every other non-row statement is `None`.
 ///
 /// # Errors
 /// [`DisclosureError`] (a store read that fails: never a verdict on the id).
@@ -562,7 +565,15 @@ where
         return Ok(None);
     };
     let Some(row) = RowId::of_statement(&bare) else {
-        return Ok(None);
+        // Not a row statement. A genesis bundle voice is a public signed
+        // object, served to anyone (the serve rule's reading,
+        // `federation::edition2::serve`: "signed objects (genesis bundle
+        // voices) are public and always served"); any other non-row
+        // statement has no audience reading in persist, so it is none.
+        let is_bundle = crate::federation::edition2::liveness::statement_parts(&bare)
+            .and_then(|(p, _)| p.get_int(16).and_then(Value::as_text).map(str::to_owned))
+            .is_some_and(|t| t == crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP);
+        return Ok(is_bundle.then_some(bare));
     };
     if !matches!(may_receive(dir, &row, peer).await?, MayReceive::Yes) {
         return Ok(None);

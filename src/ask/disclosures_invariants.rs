@@ -1442,3 +1442,76 @@ async fn i2610_postgres_edge_asks_statements_by_id_and_a_large_set() {
         .expect("pg engine");
     edge_asks_body(&node, &a.pen.iss, &a, &b, &x).await;
 }
+
+/// A key record is federation-readable: it comes back by its statement id to
+/// a stranger, as stored; an id not held is still `None`.
+async fn key_record_by_id_body(node: &Engine, a: &Person, x: &Person) {
+    use crate::federation::edition2::receipts::statement_id_of;
+    node.put_edition2_statement(&a.record, None)
+        .await
+        .expect("record");
+    let id = statement_id_of(&a.record).expect("statement id");
+    let held = node
+        .federation_directory()
+        .edition2_statement(&id)
+        .await
+        .unwrap()
+        .expect("held");
+    for peer in [&x.pen.iss, &a.pen.iss] {
+        assert_eq!(
+            node.statement_for_peer_by_statement(peer, &id)
+                .await
+                .unwrap(),
+            Some(held.clone()),
+            "a key record is served to any peer, bytes as stored"
+        );
+    }
+    // A genesis bundle voice (a signed object, no row): public.
+    crate::federation::edition2::fixture_genesis::install_v2_engine(node)
+        .await
+        .expect("genesis installed");
+    let voices = node
+        .federation_directory()
+        .edition2_objects(crate::federation::edition2::genesis::GENESIS_BUNDLE_TYP)
+        .await
+        .unwrap();
+    assert!(!voices.is_empty());
+    for v in &voices {
+        let vid = statement_id_of(v).expect("object statement id");
+        assert_eq!(
+            node.statement_for_peer_by_statement(&x.pen.iss, &vid)
+                .await
+                .unwrap()
+                .as_ref(),
+            Some(v),
+            "a bundle voice is public"
+        );
+    }
+    assert_eq!(
+        node.statement_for_peer_by_statement(&x.pen.iss, &[0x5B; 32])
+            .await
+            .unwrap(),
+        None,
+        "an id not held is none"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i2610_sqlite_edge_asks_a_key_record_by_statement_id() {
+    let (a, x) = (person(0xA4).await, person(0xA5).await);
+    key_record_by_id_body(&a.engine, &a, &x).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn i2610_postgres_edge_asks_a_key_record_by_statement_id() {
+    let Some(dsn) = crate::test_pg::isolated_dsn() else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let (a, x) = (person(0xA4).await, person(0xA5).await);
+    let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
+        .await
+        .expect("pg engine");
+    key_record_by_id_body(&node, &a, &x).await;
+}
