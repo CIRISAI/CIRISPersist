@@ -554,11 +554,29 @@ where
     // acceptance...) is left out: Kernel's ruling is that a pending change is
     // shown as pending, never as a member. Any other row with an unheld past
     // (a root-lane row naming an unheld bundle, a key-lane row) still waits.
+    // v62.0.3 (Kernel K30/K31) — so is a takedown notice, and a ruling on
+    // it, that waits ONLY on a content row a gathered notice names and this
+    // node does not hold (a small file's row dropped whole when its
+    // takedown finalized): it concludes nothing, and one dropped file never
+    // stalls its room. Any other wait of theirs still waits.
     let membership = family_id(P_MEMBERSHIP);
+    let lone = [family_id(P_TAKEDOWN), family_id(P_RECONSIDERATION)];
+    let unheld_targets: BTreeSet<RowId> = set
+        .rows
+        .values()
+        .filter(|r| fam(r, P_TAKEDOWN))
+        .flat_map(|r| names_of(r, &[ROLE_TARGET]))
+        .filter(|t| set.lacks.contains(t))
+        .collect();
     let only_membership_stalls = {
         let mut probe = set.clone();
         let st = prune_stalled(&mut probe);
-        !st.is_empty() && st.iter().all(|s| s.row.family == membership)
+        !st.is_empty()
+            && st.iter().all(|s| {
+                s.row.family == membership
+                    || (lone.contains(&s.row.family)
+                        && s.lacks.iter().all(|l| unheld_targets.contains(l)))
+            })
     };
     let stalled = if seed.prune_stalled && !founding_stalls && only_membership_stalls {
         let stalled = prune_stalled(&mut set);
@@ -965,6 +983,35 @@ fn resignation_target(
     }
 }
 
+/// A `hash-digest` (`[-16, bytes32]`).
+fn hash_digest_of(v: &Value) -> Option<[u8; 32]> {
+    match v.as_array()? {
+        [alg, d] if alg.as_i64() == Some(-16) => <[u8; 32]>::try_from(d.as_bytes()?).ok(),
+        _ => None,
+    }
+}
+
+/// The bytes digest a held file row names (`body.digest`, `sha256:` and hex).
+pub(crate) fn file_digest_of(row: &PRow) -> Option<[u8; 32]> {
+    let d = member(row, "body")?.get_text("digest")?.as_text()?;
+    let mut out = [0u8; 32];
+    hex::decode_to_slice(d.strip_prefix("sha256:")?, &mut out).ok()?;
+    Some(out)
+}
+
+/// v62.0.3 (WIRE_MAP G22) — a takedown notice's `of()`: the ONE row it names
+/// under `refs.target`, when that row is held and presented and the bytes its
+/// `digest` names are the notice's `content_sha256`. A lookup, no rule:
+/// otherwise `None`, and the crate concludes nothing for the notice.
+fn takedown_of(notice: &PRow, done: &BTreeMap<RowId, PRow>) -> Option<RowId> {
+    let [target] = names_of(notice, &[ROLE_TARGET])[..] else {
+        return None;
+    };
+    let want = member(notice, "content_sha256").and_then(hash_digest_of)?;
+    let content = done.get(&target)?;
+    (file_digest_of(content) == Some(want)).then_some(target)
+}
+
 /// A key-lane row: a record, a revocation, an occurrence or its revocation.
 fn is_lane(r: &PRow) -> bool {
     [
@@ -1011,6 +1058,13 @@ fn present_rows(raw: &BTreeMap<RowId, PRow>, law: &SeatLaw) -> Result<Vec<PRow>,
         }
     };
     let recs = key_recs(raw);
+    // v62.0.3 — the content rows a gathered takedown notice names under
+    // `refs.target`: each is presented with its room.
+    let taken: BTreeSet<RowId> = raw
+        .values()
+        .filter(|r| fam(r, P_TAKEDOWN))
+        .flat_map(|r| names_of(r, &[ROLE_TARGET]))
+        .collect();
     let mut done: BTreeMap<RowId, PRow> = BTreeMap::new();
     let mut roles: BTreeMap<RowId, KeyRecordRole> = BTreeMap::new();
     let mut out: Vec<PRow> = Vec::with_capacity(raw.len());
@@ -1088,6 +1142,16 @@ fn present_rows(raw: &BTreeMap<RowId, PRow>, law: &SeatLaw) -> Result<Vec<PRow>,
                 .and_then(|a| done.get(a));
             ctx.answered_is_grant = answered.is_some_and(|p| fam(p, P_DELEGATES));
             ctx.answered_is_election_opening = answered.is_some_and(|p| fam(p, P_BALLOT_OPENING));
+        }
+        if fam(&row, P_TAKEDOWN) {
+            ctx.takedown_of = takedown_of(&row, &done);
+        }
+        if taken.contains(&id) {
+            ctx.content_room = text_member(&row, "community_id")
+                .or_else(|| text_member(&row, "family_id"))
+                .and_then(|g| group_id_bytes(&g))
+                .and_then(|g| resolve(&g))
+                .map(Obj::Row);
         }
         if fam(&row, P_DELEGATES) {
             let room = text_member(&row, "community_id").or_else(|| text_member(&row, "family_id"));
@@ -2571,4 +2635,94 @@ where
         }
     }
     Ok(NodeStanding::NotMember)
+}
+
+// ---------------------------------------------------------------------------
+// C. a duty holder's takedown (v62.0.3, lane-takedown)
+// ---------------------------------------------------------------------------
+
+/// The crate's reading of one `takedown_notice:{basis}` row over its room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakedownReading {
+    /// The notice row.
+    pub notice: RowId,
+    /// The room it is placed in: its founding row.
+    pub room: RowId,
+    /// The content row the crate reads the notice as taking down (`of()`).
+    pub of: Option<RowId>,
+    /// The crate concludes the notice: one holder of the `takedown` duty over
+    /// the room signed it, at the newest counted change in its past, naming a
+    /// content row of the room in its past (`seat::seat_rule`'s lone act).
+    pub concluded: bool,
+    /// `seat::act_in_force` for no reader: concluded, its signer's standing
+    /// live, not reversed by a concluded `reconsideration`, not lifted by the
+    /// members. A tombstone withholds only while this holds.
+    pub in_force: bool,
+    /// `RowSet::key` of the set read.
+    pub over: [u8; 32],
+}
+
+/// v62.0.3 (CC 4.5.3, CC 4.5.5) — **is this takedown notice in force?** The
+/// notice's room is gathered with the notice, its content row and every
+/// reconsideration over the room, presented, and the crate asked
+/// (`seat::act_in_force`). Nothing here decides who holds `takedown` or
+/// `review`, nor whether a ruling reverses.
+///
+/// # Errors
+/// [`AskError::Waiting`] when the notice is not held, or is held but waits on
+/// a row this node does not hold (its content row among them);
+/// [`AskError::NoRoom`] when the notice names no room this node holds; as
+/// [`concluded_room`] otherwise.
+pub async fn takedown_reading<D>(dir: &D, notice: &RowId) -> Result<TakedownReading, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let rows::Loaded::Row(n) = rows::load_row(dir, notice).await? else {
+        return Err(AskError::Waiting {
+            lacks: vec![*notice],
+            not_presentable: Vec::new(),
+        });
+    };
+    if !fam(&n, P_TAKEDOWN) {
+        return Err(AskError::Undecided {
+            what: "the row asked about is not a takedown_notice:{basis} row",
+        });
+    }
+    let gid = text_member(&n, "community_id")
+        .or_else(|| text_member(&n, "family_id"))
+        .and_then(|g| group_id32(&g))
+        .ok_or(AskError::NoRoom)?;
+    let founding = find_room(dir, &gid).await?;
+    let seed = Seed {
+        founding: Some(founding),
+        rows: vec![*notice],
+        prune_stalled: true,
+        ..Seed::default()
+    };
+    let presented = present_for(dir, &seed).await?;
+    if let Some(s) = presented.stalled.iter().find(|s| s.row.id == *notice) {
+        return Err(AskError::Waiting {
+            lacks: s.lacks.clone(),
+            not_presentable: Vec::new(),
+        });
+    }
+    let law = presented.law;
+    let (of, concluded, in_force) = presented.read(|sc, spec| {
+        let Some(i) = sc.g.idx(notice) else {
+            return (None, false, false);
+        };
+        (
+            sc.g.row(i).seat.of_row,
+            sc.concluded(i),
+            seat::act_in_force(sc, law, spec, notice, None),
+        )
+    });
+    Ok(TakedownReading {
+        notice: *notice,
+        room: founding,
+        of,
+        concluded,
+        in_force,
+        over: presented.over(),
+    })
 }

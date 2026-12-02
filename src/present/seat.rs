@@ -241,6 +241,13 @@ pub struct SeatCtx<'a> {
     /// A takedown notice's `of()`: the attestation `content_sha256` binds
     /// [G22]. Producer: a lookup of held rows by content hash.
     pub takedown_of: Option<Id>,
+    /// v62.0.3 — a content row a takedown notice takes down: the room it is
+    /// placed in (its `community_id` / `family_id` resolved by
+    /// `seat::group_of`), read by the crate as `SeatRow::room` (the lone-act
+    /// rule: "its content row is the room's (its `room`, or its object)").
+    /// Set only on a row that is `Other`; the room's own rows are untouched.
+    /// Producer: the ask layer, for the `refs.target` of a gathered notice.
+    pub content_room: Option<Obj<Id, Key>>,
     /// An authored `delegates_to` over a room, with no `refs.also.under` on
     /// the wire: the `Live.offer` of the signer's ONE live seat over the room
     /// that may confer the scope. Producer: `seat::Seats::recs()` (KERNEL
@@ -632,6 +639,12 @@ fn facts_of(row: &PRow, ctx: &SeatCtx<'_>) -> Result<SeatFacts, SeatPresentError
             f.room = Some(room.clone());
         }
     }
+    // v62.0.3 — a content row a notice takes down carries its room.
+    if let Some(room) = &ctx.content_room {
+        if f.kind == SeatKind::Other && f.room.is_none() {
+            f.room = Some(room.clone());
+        }
+    }
     Ok(f)
 }
 
@@ -840,6 +853,11 @@ fn by_family(
         f.kind = SeatKind::TakedownNotice;
         param_row(row, p, f, 1);
         f.of_row = ctx.takedown_of;
+        // v62.0.3 — `obj()` the room the notice is placed in (ADOPTING, "A
+        // duty holder's lone acts": "each with `obj()` the room").
+        f.obj = text_of(p, "community_id")
+            .or_else(|| text_of(p, "family_id"))
+            .and_then(|g| group_obj(row, ctx, &g));
     } else if is_family(row, P_RECONSIDERATION) {
         f.kind = SeatKind::Reconsideration;
         param_row(row, p, f, 1);

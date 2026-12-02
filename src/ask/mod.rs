@@ -44,4 +44,5 @@ pub mod route_read;
 pub mod rows;
 pub mod scoring;
 pub mod seats;
+pub mod takedown;
 pub mod withdrawals;

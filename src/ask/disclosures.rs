@@ -246,6 +246,7 @@ where
                 plain,
                 None,
                 None,
+                crate::ask::takedown::lifted_of(dir, &digest).await?,
             )
             .await
             {
@@ -275,6 +276,7 @@ where
             sealed_floor,
             None,
             None,
+            crate::ask::takedown::lifted_of(dir, &address).await?,
         )
         .await
         {

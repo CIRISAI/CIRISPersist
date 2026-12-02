@@ -2768,6 +2768,224 @@ pub fn identity_amendment(
     )
 }
 
+/// v62.0.3 — the legal bases a duty holder's notice may rest on (CC 3.3.2's
+/// closed `legal-basis` set less `steward_purge`, which is a counted row and
+/// has no route this release).
+pub const DUTY_HOLDER_BASES: [&str; 10] = [
+    "dmca512",
+    "dsa_article16",
+    "tvec_terrorist",
+    "ncmec_csam",
+    "gifct_cip",
+    "community_standards",
+    "perceptual_hash_csam",
+    "osa_illegal_content",
+    "avmsd_age_inappropriate",
+    "court_order",
+];
+
+/// What a duty holder's takedown notice states (CDDL rule `takedown-notice`,
+/// CC 3.3.2), beside the room it is placed in.
+#[derive(Clone, Copy, Debug)]
+pub struct TakedownNotice<'a> {
+    /// The legal basis: one of [`DUTY_HOLDER_BASES`].
+    pub legal_basis: &'a str,
+    /// The room's kind.
+    pub kind: GroupKind,
+    /// The room the `takedown` duty is held over: its group id. The notice is
+    /// placed there (`cohort_scope` and `community_id` / `family_id`).
+    pub group: &'a str,
+    /// The room's roster head the act is exercised at (`refs.head`; the rule
+    /// crate's head for the room). REQUIRED: a lone act names the newest
+    /// counted change in its past.
+    pub head: &'a Digest32,
+    /// The content row taken down (`refs.target`, "the row ... cut or
+    /// removed"): the row whose bytes `content_sha256` names. The rule crate
+    /// reads the notice's `of()` as that row and requires it in the notice's
+    /// past.
+    pub content_row: &'a Digest32,
+    /// SHA-256 of the content (the file's bytes as stored and forwarded).
+    pub content_sha256: &'a Digest32,
+    /// Peers known to hold the bytes (identity references): a set.
+    pub content_holders: &'a [&'a str],
+    /// The identity issuing the notice (`claimant`).
+    pub claimant: &'a str,
+    /// ISO 3166-1 alpha-2 with an optional subdivision.
+    pub jurisdiction: &'a str,
+    /// The claimant's good-faith assertion.
+    pub good_faith_statement: &'a str,
+    /// The claim made.
+    pub claim_text: &'a str,
+    /// A URI where counter-notices may be filed, where the notice names one.
+    pub counter_notice_channel: Option<&'a str>,
+    /// The notice's own end, POSIX milliseconds, where it states one.
+    pub expires_at_ms: Option<u64>,
+    /// The room's privacy; in a private room the signer's voice head.
+    pub voice: RoomVoice<'a>,
+    /// `asserted_at`, POSIX milliseconds.
+    pub asserted_at_ms: u64,
+}
+
+fn room_placement(kind: GroupKind, group: &str) -> [(Value, Value); 2] {
+    let (_, scope, room_member) = kind.parts();
+    [(t("cohort_scope"), t(scope)), (t(room_member), t(group))]
+}
+
+/// **A TAKEDOWN NOTICE**: `takedown_notice:{basis}:v1` (row type `scores`),
+/// a duty holder's lone act (CC 4.5.5). Authored: `author` and `sub` are
+/// `pen.iss`; the caller has the holder's key sign. Whether the signer holds
+/// the `takedown` duty over the room is the rule crate's answer over the
+/// held rows ([`crate::ask::seats::takedown_reading`]), never this function's.
+///
+/// Members: the CDDL rule `takedown-notice` (`dimension`, `legal_basis`,
+/// `claimant`, `content_sha256`, `content_holders`, `jurisdiction`,
+/// `good_faith_statement`, `claim_text`, the optional
+/// `counter_notice_channel` and `expires_at`, `asserted_at`), the placement
+/// members of a room row, and `refs` (`head`, `target` the content row,
+/// `also.voice` in a private room).
+///
+/// # Errors
+/// `InvalidArgument` for a basis outside [`DUTY_HOLDER_BASES`] or a
+/// `content_holders` that repeats a key; `edition2_payload_invalid` when
+/// persist's own payload check refuses it.
+pub fn takedown_notice(pen: &Pen, n: &TakedownNotice<'_>) -> Result<Draft, Error> {
+    if !DUTY_HOLDER_BASES.contains(&n.legal_basis) {
+        return Err(Error::InvalidArgument(format!(
+            "takedown_notice: {:?} is not a duty holder's legal basis (CC 3.3.2)",
+            n.legal_basis
+        )));
+    }
+    let mut holders: Vec<Value> = n.content_holders.iter().map(|k| t(k)).collect();
+    holders.sort_by_key(cde::encode);
+    let before = holders.len();
+    holders.dedup();
+    if holders.len() != before {
+        return Err(Error::InvalidArgument(
+            "takedown_notice: `content_holders` is a set".into(),
+        ));
+    }
+    let dimension = format!("takedown_notice:{}:v1", n.legal_basis);
+    let mut m = vec![
+        (t("dimension"), t(&dimension)),
+        (t("author"), t(&pen.iss)),
+        (t("legal_basis"), t(n.legal_basis)),
+        (t("claimant"), t(n.claimant)),
+        (
+            t("content_sha256"),
+            ciris_verify_core::edition2::hash_digest_value(n.content_sha256),
+        ),
+        (t("content_holders"), Value::Array(holders)),
+        (t("jurisdiction"), t(n.jurisdiction)),
+        (t("good_faith_statement"), t(n.good_faith_statement)),
+        (t("claim_text"), t(n.claim_text)),
+        (t("asserted_at"), Value::Uint(n.asserted_at_ms)),
+        (
+            t("refs"),
+            Refs {
+                head: Some(n.head),
+                target: Some(n.content_row),
+                voice: n.voice.value(),
+                ..Refs::default()
+            }
+            .value(),
+        ),
+    ];
+    m.extend(room_placement(n.kind, n.group));
+    if let Some(c) = n.counter_notice_channel {
+        m.push((t("counter_notice_channel"), t(c)));
+    }
+    if let Some(e) = n.expires_at_ms {
+        m.push((t("expires_at"), Value::Uint(e)));
+    }
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(&dimension)?,
+        m,
+    )
+}
+
+/// The grounds a reconsideration rests on (`reconsideration:{grounds}`).
+pub const RECONSIDERATION_GROUNDS: [&str; 3] =
+    ["new_evidence", "procedural_error", "quorum_compromise"];
+
+/// The rulings a reconsideration states (`outcome`).
+pub const RECONSIDERATION_OUTCOMES: [&str; 3] = ["reversed", "partial", "upheld"];
+
+/// What a `review` holder's ruling on a takedown states.
+#[derive(Clone, Copy, Debug)]
+pub struct Reconsideration<'a> {
+    /// One of [`RECONSIDERATION_GROUNDS`].
+    pub grounds: &'a str,
+    /// One of [`RECONSIDERATION_OUTCOMES`]; `reversed` lifts the takedown.
+    pub outcome: &'a str,
+    /// The room's kind (the notice's).
+    pub kind: GroupKind,
+    /// The room (the notice's).
+    pub group: &'a str,
+    /// The room's roster head the ruling is made at (`refs.head`). REQUIRED.
+    pub head: &'a Digest32,
+    /// The takedown notice ruled on (`refs.also.cites`, exactly one).
+    pub notice: &'a Digest32,
+    /// The room's privacy; in a private room the signer's voice head.
+    pub voice: RoomVoice<'a>,
+    /// `asserted_at`, POSIX milliseconds.
+    pub asserted_at_ms: u64,
+}
+
+/// **A RECONSIDERATION RULING**: `reconsideration:{grounds}:v1` (row type
+/// `scores`), a `review` holder's lone act on a takedown (CC 4.5.3, CC
+/// 4.5.5): `outcome`, the notice under `refs.also.cites`, the head under
+/// `refs.head`, placed in the notice's room. The family has no CDDL body at
+/// the pin; the members are those the rule crate reads (WIRE_MAP G23: the
+/// notice under `also.cites`, the ruling in `outcome`). Whether the signer
+/// holds `review` is the rule crate's answer, never this function's.
+///
+/// # Errors
+/// `InvalidArgument` for grounds or an outcome outside the closed sets;
+/// `edition2_payload_invalid` when persist's own payload check refuses it.
+pub fn reconsideration(pen: &Pen, r: &Reconsideration<'_>) -> Result<Draft, Error> {
+    if !RECONSIDERATION_GROUNDS.contains(&r.grounds) {
+        return Err(Error::InvalidArgument(format!(
+            "reconsideration: {:?} is not a ground (CC 3.1.9.2)",
+            r.grounds
+        )));
+    }
+    if !RECONSIDERATION_OUTCOMES.contains(&r.outcome) {
+        return Err(Error::InvalidArgument(format!(
+            "reconsideration: {:?} is not an outcome (CC 3.1.9.2)",
+            r.outcome
+        )));
+    }
+    let dimension = format!("reconsideration:{}:v1", r.grounds);
+    let mut also = vec![(t("cites"), set_of(&[*r.notice]))];
+    if let Some(v) = r.voice.value() {
+        also.push((t("voice"), v));
+    }
+    let mut m = vec![
+        (t("dimension"), t(&dimension)),
+        (t("author"), t(&pen.iss)),
+        (t("outcome"), t(r.outcome)),
+        (t("asserted_at"), Value::Uint(r.asserted_at_ms)),
+        (
+            t("refs"),
+            sorted_map(vec![
+                (t("head"), row_ref(r.head)),
+                (t("also"), sorted_map(also)),
+            ]),
+        ),
+    ];
+    m.extend(room_placement(r.kind, r.group));
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(&dimension)?,
+        m,
+    )
+}
+
 // ---------------------------------------------------------------------------
 // A location proof (CC 3.3.3; CIRISServer#912)
 // ---------------------------------------------------------------------------

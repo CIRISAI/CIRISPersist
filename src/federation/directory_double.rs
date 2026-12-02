@@ -134,7 +134,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 201 delegations, generated. Every one: fault first, then delegate.
+// 202 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -1479,6 +1479,18 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.purge_delete_tombstoned_trace(trace_id).await
+    }
+    async fn purge_drop_tombstoned_file_row(
+        &self,
+        row_id: &[u8; 32],
+        sha256_hex: &str,
+    ) -> Result<u64, Error> {
+        if let Some(e) = self.faulted("purge_drop_tombstoned_file_row") {
+            return Err(e);
+        }
+        self.inner
+            .purge_drop_tombstoned_file_row(row_id, sha256_hex)
+            .await
     }
     async fn purge_execution(
         &self,

@@ -5377,6 +5377,116 @@ impl Engine {
         }
     }
 
+    /// v62.0.3 (CC 4.5.3 step 2, CC 4.5.5; restored from v55–v61) — **take
+    /// content down on the bytes plane on THIS node** under the held
+    /// `takedown_notice:{basis}:v1` row `notice`
+    /// ([`crate::ask::produce::takedown_notice`]). The rule crate is asked
+    /// whether the notice is in force (its signer holds `takedown` over the
+    /// room, it names a content row of the room, no reversal or lift); then
+    /// this node records its ONE tombstone (bytes plane, by the content
+    /// digest), which withholds the bytes, and a small file's row whole, at
+    /// every read at once. An immediate-removal basis destroys them now; a
+    /// counter-notice basis waits for [`Self::purge_finalize`] after its
+    /// window. Idempotent on the notice. See [`crate::ask::takedown`].
+    ///
+    /// # Errors
+    /// `takedown_unauthorised` (not in force), `takedown_content_unbound`
+    /// (retryable: the notice, its room or its content row is not held),
+    /// `takedown_not_a_notice`; directory errors.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn takedown_tombstone(
+        &self,
+        notice: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::takedown::TakedownReport, crate::federation::Error> {
+        let node = self.local_derived_key_id().await.map_err(|e| {
+            crate::federation::Error::Backend(format!("takedown_tombstone signer: {e}"))
+        })?;
+        let now = crate::host::clock::now();
+        let from = crate::ask::takedown::origin::LOCAL;
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::takedown::execute(b.as_ref(), notice, &node, from, now).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::takedown::execute(b.as_ref(), notice, &node, from, now).await
+            }
+        }
+    }
+
+    /// v62.0.3 — **the takedown sweep**: every held takedown notice this node
+    /// has not executed is executed where the rule crate reads it in force
+    /// (a member's node applying a replicated notice). Run it on a tick.
+    ///
+    /// # Errors
+    /// Directory errors; a notice's own refusal is a `skipped` entry.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn takedown_sweep(
+        &self,
+    ) -> Result<crate::ask::takedown::SweepReport, crate::federation::Error> {
+        let node = self.local_derived_key_id().await.map_err(|e| {
+            crate::federation::Error::Backend(format!("takedown_sweep signer: {e}"))
+        })?;
+        let now = crate::host::clock::now();
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => crate::ask::takedown::sweep(b.as_ref(), &node, now).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::takedown::sweep(b.as_ref(), &node, now).await
+            }
+        }
+    }
+
+    /// v62.0.3 — **finalize** (hard-delete) an executed takedown once its
+    /// window closed on THIS node's clock: the blob, and a small file's row
+    /// whole. A notice no longer in force deletes nothing (`voided`).
+    /// `notice_id` is the notice's row id, lowercase hex.
+    ///
+    /// # Errors
+    /// `purge_notice_unknown`, `purge_not_settled`; directory errors.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn purge_finalize(
+        &self,
+        notice_id: &str,
+    ) -> Result<crate::ask::takedown::TakedownFinalized, crate::federation::Error> {
+        let mut id = [0u8; 32];
+        hex::decode_to_slice(notice_id, &mut id).map_err(|_| {
+            crate::federation::Error::PurgeRefused {
+                token: crate::ask::takedown::token::NOTICE_UNKNOWN,
+                body: serde_json::json!({"notice_id": notice_id}),
+            }
+        })?;
+        let notice = crate::federation::edition2::names::RowId(id);
+        let now = crate::host::clock::now();
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::takedown::finalize(b.as_ref(), &notice, now).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::takedown::finalize(b.as_ref(), &notice, now).await
+            }
+        }
+    }
+
+    /// v62.0.3 — **`purge_withheld`**: the takedown notice (row id, hex) that
+    /// withholds the bytes `sha256` on this node now, or `None`. Read on every
+    /// call from the held tombstones and the rule crate, never stored.
+    ///
+    /// # Errors
+    /// Directory reads.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn purge_withheld(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<String>, crate::federation::Error> {
+        let directory = self.federation_directory();
+        crate::ask::takedown::withheld(directory.as_ref(), sha256).await
+    }
+
     /// v62.0.3 (CC 3.1.3.4) — a file's bytes by their digest
     /// ([`crate::ask::blobs::bytes_of`]): the blob at `sha256`, else the
     /// `bytes` a held `file:v1` row of that digest carries in its row.

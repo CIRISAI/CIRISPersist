@@ -890,6 +890,10 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // statement delete.
     ("list_withdrawals_since", ConnClass::Read),
     ("purge_delete_tombstoned_statements", ConnClass::Write),
+    // v62.0.3 (lane-takedown) — the restored purge write and a small file's
+    // whole-row drop.
+    ("purge_put_execution", ConnClass::Write),
+    ("purge_drop_tombstoned_file_row", ConnClass::Write),
     ("purge_mark_finalized", ConnClass::Write),
     ("test_seam_set_key_identity_type", ConnClass::Write),
     ("test_seam_drop_purge_tombstone", ConnClass::Write),

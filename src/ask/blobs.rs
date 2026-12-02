@@ -188,6 +188,21 @@ where
     if got != want {
         return Ok(PutOutcome::NotTheAddress);
     }
+    // v62.0.3 (CC 4.5.3) — bytes a standing takedown tombstone names are
+    // refused (`purge_tombstoned`); a takedown the rule crate reads as no
+    // longer in force is passed over by the write's in-transaction look.
+    if let Some(notice_id) = crate::ask::takedown::withheld(dir, &want).await? {
+        return Err(BlobPlaneError::Directory(
+            crate::federation::Error::PurgeRefused {
+                token: crate::ask::takedown::token::TOMBSTONED,
+                body: serde_json::json!({
+                    "record_id": format!("blob:{}", hex::encode(want)),
+                    "notice_id": notice_id,
+                }),
+            },
+        ));
+    }
+    let lifted = crate::ask::takedown::lifted_of(dir, &want).await?;
     if dir.has_blob(&want).await? {
         return Ok(PutOutcome::AlreadyHeld(want));
     }
@@ -205,6 +220,7 @@ where
         StorageFloor::resolved(tier),
         None,
         None,
+        lifted,
     )
     .await?;
     Ok(PutOutcome::Stored(want))
@@ -276,7 +292,8 @@ pub enum MayServe {
     /// Serve it.
     Yes,
     /// Do not: the blob is not the row's, the row is withdrawn or recanted,
-    /// or the peer is outside the row's audience.
+    /// a standing takedown withholds it, or the peer is outside the row's
+    /// audience.
     No,
     /// The row is not presentable yet: it waits on these rows.
     Waiting(Vec<RowId>),
@@ -318,6 +335,11 @@ where
         }
     }
     if withdrawn(dir, row).await? {
+        return Ok(MayServe::No);
+    }
+    // v62.0.3 (CC 4.5.3) — bytes a standing takedown tombstone names are
+    // never served (`purge_withheld`, read now).
+    if crate::ask::takedown::withheld(dir, sha256).await?.is_some() {
         return Ok(MayServe::No);
     }
     Ok(match may_receive(dir, row, peer).await? {
