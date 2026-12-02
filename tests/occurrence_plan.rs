@@ -34,6 +34,7 @@ struct Person {
     engine: Engine,
     pen: Pen,
     record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
 }
 
 async fn person(seed: u8, dsn: &str) -> Person {
@@ -55,6 +56,7 @@ async fn person(seed: u8, dsn: &str) -> Person {
         engine,
         pen: Pen { kid, iss },
         record,
+        key,
     }
 }
 
@@ -286,6 +288,159 @@ async fn a_withdrawn_owner_binding_is_not_live_through_the_seat_lane_postgres() 
         return;
     };
     withdrawn_binding_is_not_live(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+/// A device add concludes when the fixture is the persons vectors' shape: the
+/// person's key record, the DEVICE's key record issued under the person
+/// (`KeyRecord::issuer`, the device add), then the occurrence in the person's
+/// voice and the device's. Then `devices_of` and `row_concluded` read it, and
+/// the planner reads its held scope.
+async fn device_scope_reading(dsn: &str) {
+    use ciris_persist::ask::produce::{further_voice, key_record, occurrence, KeyRecord};
+    use ciris_persist::ask::seats::{devices_of, occurrence_concluded, row_concluded};
+    let p = person(0x61, dsn).await;
+    let dev = person(0x62, "sqlite::memory:").await;
+    let store = &p.engine;
+    store
+        .put_edition2_statement(&p.record, None)
+        .await
+        .expect("person record");
+    let rec = key_record(&KeyRecord {
+        key: &dev.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&p.pen.iss),
+    })
+    .expect("device record draft");
+    let dev_record = dev.engine.sign_draft(&rec).await.expect("device signs");
+    store
+        .put_edition2_statement(&dev_record, None)
+        .await
+        .expect("device record");
+    let head = ciris_persist::federation::edition2::names::RowId::of_statement(&p.record).unwrap();
+    let occ = occurrence(
+        &p.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("device add");
+    let by_p = p.engine.sign_draft(&occ).await.expect("person signs");
+    let by_d = dev
+        .engine
+        .sign_draft(&further_voice(&by_p, &dev.pen).unwrap())
+        .await
+        .expect("device signs");
+    for st in [&by_p, &by_d] {
+        store
+            .put_edition2_statement(st, None)
+            .await
+            .expect("occurrence voice");
+    }
+    let d = store.federation_directory();
+    let d = d.as_ref();
+    let row = ciris_persist::federation::edition2::names::RowId::of_statement(&by_p).unwrap();
+    assert!(
+        occurrence_concluded(d, &row).await.unwrap(),
+        "the device add concludes over this fixture"
+    );
+    assert!(row_concluded(d, &row).await.unwrap());
+    let devs = devices_of(d, &p.pen.iss, true).await.unwrap();
+    assert!(
+        devs.iter()
+            .any(|x| x.key == dev.pen.iss && x.live && x.occurrence_row == Some(row)),
+        "the device is live with its row: {devs:?}"
+    );
+    let f = read_facts(d, &p.pen.iss, &[]).await.unwrap();
+    println!("FACTS {f:?}");
+    let held = f
+        .devices
+        .iter()
+        .find(|x| x.device == dev.pen.iss)
+        .expect("the device is read");
+    assert_eq!(held.held, BTreeSet::from([OwedScope::SelfScope]), "{f:?}");
+    assert!(plan(&f).owed.is_empty(), "nothing is owed at self: {f:?}");
+
+    // The earlier harness's shape: a device whose record is its OWN (self
+    // issued, not the person's device add) never concludes. That is the
+    // fixture gap, not a defect: the lane wants the person to issue the record.
+    let dev2 = person(0x63, "sqlite::memory:").await;
+    store
+        .put_edition2_statement(&dev2.record, None)
+        .await
+        .expect("self-issued device record");
+    let occ2 = occurrence(
+        &p.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &dev2.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_100,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("device add");
+    let by_p2 = p.engine.sign_draft(&occ2).await.expect("person signs");
+    let by_d2 = dev2
+        .engine
+        .sign_draft(&further_voice(&by_p2, &dev2.pen).unwrap())
+        .await
+        .expect("device signs");
+    for st in [&by_p2, &by_d2] {
+        store.put_edition2_statement(st, None).await.expect("voice");
+    }
+    let row2 = ciris_persist::federation::edition2::names::RowId::of_statement(&by_p2).unwrap();
+    assert!(
+        !occurrence_concluded(d, &row2).await.unwrap(),
+        "a device whose record is self-issued does not conclude"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_add_concludes_and_its_held_scope_is_read() {
+    device_scope_reading("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_device_add_concludes_and_its_held_scope_is_read_postgres() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    device_scope_reading(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
 }
 
