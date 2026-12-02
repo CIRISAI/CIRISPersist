@@ -1,0 +1,262 @@
+//! v62.0.3 — `person_rows`: the row ids held about one person that a peer may
+//! receive, paged by row id (the audience filter is witnessed in
+//! `occurrence_plan.rs`, over real device adds).
+//!
+//! Rows are really signed (a composite test key) and written with
+//! `put_edition2_statement`. Run on sqlite and (where
+//! `CIRIS_PERSIST_TEST_PG_URL` is set) postgres.
+#![cfg(feature = "sqlite")]
+
+#[cfg(feature = "postgres")]
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
+use ciris_persist::ask::person::{person_rows, PAGE_MAX};
+use ciris_persist::ask::rows::decode_statement;
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::FederationDirectory;
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ciris_verify_core::cde::Value;
+use ciris_verify_core::edition2::sign_row_statement;
+use ed25519_dalek::SigningKey;
+use std::sync::Arc;
+
+const IDENT: &str = "urn:ietf:params:oauth:ckt:sha-256:identity";
+const PERSON_SEED: u8 = 0x31;
+
+async fn engine_on(dsn: &str) -> Engine {
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&[0x62; 32]),
+        "person-reads".into(),
+        None,
+        None,
+    ));
+    Engine::with_signer(signer, dsn)
+        .await
+        .expect("construct engine")
+}
+
+fn t(s: &str) -> Value {
+    Value::Text(s.to_owned())
+}
+
+fn map(v: Vec<(&str, Value)>) -> Value {
+    Value::Map(v.into_iter().map(|(k, v)| (t(k), v)).collect())
+}
+
+fn sign(seed: u8, iss: &str, sub: &str, row_type: &str, family: &str, payload: &Value) -> Vec<u8> {
+    let key =
+        ciris_crypto::composite::CompositeSigningKey::from_seeds(&[seed ^ 0x55; 32], &[seed; 32]);
+    sign_row_statement(&key, iss, sub, row_type, family, payload, vec![]).expect("sign")
+}
+
+async fn put(d: &dyn FederationDirectory, bytes: &[u8]) -> RowId {
+    let a = decode_statement(bytes).expect("decode");
+    d.put_edition2_statement(&a).await.expect("put");
+    a.row_id
+}
+
+fn key_ref(seed: u8) -> String {
+    let bytes = sign(
+        seed,
+        IDENT,
+        IDENT,
+        "scores",
+        "device:label",
+        &map(vec![("asserted_at", Value::Uint(1))]),
+    );
+    ciris_verify_core::edition2::identity_ref(&decode_statement(&bytes).unwrap().kid)
+}
+
+/// A row the person authored at `scope`, at `at` ms.
+async fn authored(d: &dyn FederationDirectory, at: u64, scope: &str, room: Option<&str>) -> RowId {
+    let person = key_ref(PERSON_SEED);
+    let mut m = vec![
+        ("asserted_at", Value::Uint(at)),
+        ("author", t(&person)),
+        ("cohort_scope", t(scope)),
+    ];
+    if let Some(r) = room {
+        m.push(("community_id", t(r)));
+    }
+    put(
+        d,
+        &sign(
+            PERSON_SEED,
+            &person,
+            &person,
+            "scores",
+            "chat:general",
+            &map(m),
+        ),
+    )
+    .await
+}
+
+fn peer() -> String {
+    key_ref(0x77)
+}
+
+async fn all_pages(
+    d: &dyn FederationDirectory,
+    who: &str,
+    peer: &str,
+    limit: usize,
+) -> Vec<(Vec<RowId>, Option<RowId>)> {
+    let mut pages = Vec::new();
+    let mut cursor: Option<RowId> = None;
+    loop {
+        let (ids, next) = person_rows(d, &who.to_owned(), &peer.to_owned(), limit, cursor.as_ref())
+            .await
+            .expect("a page");
+        pages.push((ids, next));
+        match next {
+            Some(n) => cursor = Some(n),
+            None => break,
+        }
+        assert!(pages.len() < 20, "the cursor must end");
+    }
+    pages
+}
+
+async fn paging_and_audience(dsn: &str) {
+    let e = engine_on(dsn).await;
+    let d = e.federation_directory();
+    let d = d.as_ref();
+    let who = key_ref(PERSON_SEED);
+
+    // 600 federation rows the person authored, interleaved with rows the
+    // peer is not to receive (a community it is not in, a `self` row).
+    let mut held = Vec::new();
+    for i in 0..600u64 {
+        held.push(authored(d, 3_000 + i, "federation", None).await);
+        if i % 50 == 0 {
+            authored(d, 9_000 + i, "community", Some("group-not-mine")).await;
+            authored(d, 9_500 + i, "self", None).await;
+        }
+    }
+    held.sort();
+
+    let pages = all_pages(d, &who, &peer(), 256).await;
+    let sizes: Vec<usize> = pages.iter().map(|(ids, _)| ids.len()).collect();
+    assert_eq!(sizes, vec![256, 256, 88], "600 rows page 256/256/88");
+    assert_eq!(pages[0].1, pages[0].0.last().copied());
+    assert_eq!(pages[1].1, pages[1].0.last().copied());
+    assert_eq!(pages[2].1, None, "the last page has no next cursor");
+    let got: Vec<RowId> = pages.iter().flat_map(|(ids, _)| ids.clone()).collect();
+    assert_eq!(got, held, "stable row-id order, nothing doubled or lost");
+
+    // The limit is capped at the page maximum.
+    let (big, _) = person_rows(d, &who, &peer(), 10_000, None).await.unwrap();
+    assert_eq!(big.len(), PAGE_MAX);
+    // A repeat is the same page.
+    let (again, _) = person_rows(d, &who, &peer(), 256, None).await.unwrap();
+    assert_eq!(again, pages[0].0);
+    // A smaller page resumes exactly where it stopped.
+    let small = all_pages(d, &who, &peer(), 100).await;
+    let got: Vec<RowId> = small.iter().flat_map(|(ids, _)| ids.clone()).collect();
+    assert_eq!(got, held);
+
+    // Another person's rows are not in it.
+    let stranger = key_ref(0x32);
+    assert!(person_rows(d, &stranger, &peer(), 256, None)
+        .await
+        .unwrap()
+        .0
+        .is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn person_rows_pages_by_row_id_sqlite() {
+    paging_and_audience("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn person_rows_pages_by_row_id_postgres() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    paging_and_audience(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+// ---- the plan: both sides of the page read are index searches -----------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_read_uses_both_key_indexes_on_sqlite() {
+    use ciris_persist::federation::edition2::store::ROWS_OF_KEY_SQLITE;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("plan.db");
+    let dsn = format!("sqlite:///{}", path.display());
+    let _e = engine_on(&dsn).await;
+    let conn = rusqlite::Connection::open(&path).expect("open the file");
+    let mut st = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {ROWS_OF_KEY_SQLITE}"))
+        .expect("explain");
+    let plan: Vec<String> = st
+        .query_map(rusqlite::params!["k", Vec::<u8>::new(), 256], |r| {
+            r.get::<_, String>(3)
+        })
+        .expect("plan")
+        .map(Result::unwrap)
+        .collect();
+    println!("SQLITE PLAN {plan:?}");
+    for (index, col) in [
+        ("ceg_statements_author_row", "author=?"),
+        ("ceg_statements_sub_row", "sub=?"),
+    ] {
+        assert!(
+            plan.iter().any(|d| d.contains(index)
+                && d.contains("COVERING INDEX")
+                && d.contains(col)
+                && d.contains("row_id>?")),
+            "{index} answers its side as a covering range search: {plan:?}"
+        );
+    }
+    assert!(
+        !plan.iter().any(|d| d.starts_with("SCAN ceg_statements")),
+        "no table scan: {plan:?}"
+    );
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_read_uses_both_key_indexes_on_postgres() {
+    use ciris_persist::federation::edition2::store::ROWS_OF_KEY_POSTGRES;
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let _e = engine_on(&dsn).await; // runs the migrations
+    let (client, conn) = tokio_postgres::connect(&dsn, tokio_postgres::NoTls)
+        .await
+        .expect("connect");
+    tokio::spawn(conn);
+    // A table this small is seq-scanned whatever the indexes are; the question
+    // is whether the indexes CAN answer, so seq scans are off.
+    client
+        .batch_execute("SET enable_seqscan = off")
+        .await
+        .expect("set");
+    let sql = ROWS_OF_KEY_POSTGRES
+        .replace("$1", "'k'")
+        .replace("$2", "'\\x'::bytea")
+        .replace("$3", "256");
+    let rows = client
+        .query(&format!("EXPLAIN {sql}"), &[])
+        .await
+        .expect("explain");
+    let plan: Vec<String> = rows.iter().map(|r| r.get::<_, String>(0)).collect();
+    println!("PG PLAN {plan:?}");
+    for index in ["ceg_statements_author_row", "ceg_statements_sub_row"] {
+        assert!(
+            plan.iter().any(|l| l.contains(index)),
+            "{index} answers its side: {plan:?}"
+        );
+    }
+    drop(client);
+    fresh_pg::drop_pg(&base, &name).await;
+}

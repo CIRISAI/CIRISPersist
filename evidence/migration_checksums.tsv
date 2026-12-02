@@ -38,3 +38,5 @@ sqlite	302	purge_row_stubs	11372860386100636052
 postgres	302	purge_row_stubs	17449031153258639906
 sqlite	303	ceg_statements_by_author	1829694923512130893
 postgres	303	ceg_statements_by_author	16583308191353089410
+sqlite	304	ceg_statements_by_key	4873072846955937576
+postgres	304	ceg_statements_by_key	9975937577722919398

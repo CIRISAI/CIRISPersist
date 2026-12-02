@@ -1781,6 +1781,16 @@ pub enum DirectoryOp {
         /// The payload `author`.
         author: String,
     },
+    /// v62.0.3 — [`FederationDirectory::edition2_rows_of_key`]. Result rides
+    /// `Edition2RowIds`. APPEND-ONLY (Growth).
+    Edition2RowsOfKey {
+        /// The key (identity reference).
+        key: String,
+        /// Strictly after this row id (`None`: from the first).
+        after: Option<[u8; 32]>,
+        /// At most this many.
+        limit: u64,
+    },
     /// v62.0.0 (PX-fix1) — [`FederationDirectory::edition2_voices`]. Result
     /// rides `Edition2Statements`. APPEND-ONLY (Growth).
     Edition2Voices {
@@ -5268,6 +5278,31 @@ impl FederationDirectory for OpsDirectory {
             .run_op(&DirectoryOp::Edition2RowsAuthored {
                 family: family.to_owned(),
                 author: author.to_owned(),
+            })
+            .await?
+        {
+            DirectoryOpResult::Edition2RowIds(v) => Ok(v
+                .into_iter()
+                .map(crate::federation::edition2::names::RowId)
+                .collect()),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn edition2_rows_of_key(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        match self
+            .run_op(&DirectoryOp::Edition2RowsOfKey {
+                key: key.to_owned(),
+                after: after.map(|r| r.0),
+                limit: u64::try_from(limit).unwrap_or(u64::MAX),
             })
             .await?
         {

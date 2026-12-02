@@ -44,6 +44,7 @@ mod disclosures_invariants;
 pub mod hello;
 pub mod moderation;
 pub mod occurrence_plan;
+pub mod person;
 pub mod produce;
 pub mod reads;
 pub mod root;

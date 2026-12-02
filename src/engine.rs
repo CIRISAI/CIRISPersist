@@ -98,6 +98,10 @@ use crate::store::Error as StoreError;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod chunk_doors;
 
+// v62.0.3 — the two reads about one person.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod person_doors;
+
 /// v1.1.0 (CIRISPersist#43) — public dispatch enum over the
 /// substrate's storage backends.
 ///

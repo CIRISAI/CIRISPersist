@@ -726,13 +726,31 @@ async fn the_owner_read_uses_the_author_index_on_postgres() {
         .batch_execute("SET enable_seqscan = off")
         .await
         .expect("set");
+    // V304 adds `(author, row_id)` beside `(family, author, row_id)`: on an
+    // EMPTY table the planner picks either at random, so the table is given
+    // the shape the read is for (20 families, 5 authors) and analyzed, and
+    // the question stays "does the composite index answer THIS read".
+    client
+        .batch_execute(
+            "INSERT INTO cirislens.ceg_statements (statement_id, row_id, typ, row_type, family, \
+                 kid, iss, sub, author, asserted_at_ms, bytes, admitted_us, first_held_us) \
+             SELECT decode(md5(i::text) || md5(i::text || 'x'), 'hex'), \
+                    decode(md5(i::text) || md5(i::text || 'y'), 'hex'), \
+                    'ceg-row/2', 'scores', 'f' || (i % 20), \
+                    decode(md5(i::text) || md5(i::text || 'k'), 'hex'), 'iss', 's' || i, \
+                    'a' || (i % 5), 1, '\\x00'::bytea, i, i \
+             FROM generate_series(1, 4000) AS i; \
+             ANALYZE cirislens.ceg_statements",
+        )
+        .await
+        .expect("fill and analyze");
     let rows = client
         .query(
             &format!(
                 "EXPLAIN {}",
                 ROWS_AUTHORED_POSTGRES
-                    .replace("$1", "'f'")
-                    .replace("$2", "'a'")
+                    .replace("$1", "'f0'")
+                    .replace("$2", "'a0'")
             ),
             &[],
         )
@@ -1345,4 +1363,308 @@ async fn the_drafts_state_the_scope_they_place_and_end_and_an_addressed_one_is_a
         stated_scope(&evict_device(&p.pen, &fed).unwrap()),
         "federation"
     );
+}
+
+// ---- v62.0.3: the person reads (`person_rows` audience, `person_directory`) ---
+
+mod person_reads {
+    use super::*;
+    use ciris_persist::ask::produce::{
+        further_voice, key_record, occurrence, KeyRecord, OccurrenceTransport,
+    };
+    use ciris_persist::federation::edition2::names::RowId;
+
+    /// Add `dev` under `p` at `scope` (the person issues the device's record,
+    /// the person and the device voice the occurrence), into `store`.
+    async fn add_device(
+        store: &Engine,
+        p: &Person,
+        dev: &Person,
+        at_ms: u64,
+        scope: BindingScope<'_>,
+        for_key_id: Option<&str>,
+        transport: bool,
+    ) -> RowId {
+        let rec = key_record(&KeyRecord {
+            key: &dev.key,
+            identity_types: &["user"],
+            asserted_at_ms: 1_000,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: Some(&p.pen.iss),
+        })
+        .expect("device record draft");
+        let dev_record = dev.engine.sign_draft(&rec).await.expect("device signs");
+        store
+            .put_edition2_statement(&dev_record, None)
+            .await
+            .expect("device record");
+        let head = RowId::of_statement(&p.record).unwrap();
+        let aspects = ["mesh".to_owned()];
+        let tr = OccurrenceTransport {
+            reticulum_x25519_pubkey: &[1; 32],
+            reticulum_ed25519_pubkey: &[2; 32],
+            app_name: "ciris",
+            aspects: &aspects,
+            transit_xwing_pubkey: None,
+            onion_hop_xwing_pubkey: None,
+        };
+        let occ = occurrence(
+            &p.pen,
+            &Occurrence {
+                kind: OccurrenceKind::DeviceUnderPerson {
+                    bound_key_types: &["user"],
+                },
+                identity_key_id: &p.pen.iss,
+                occurrence_key_id: &dev.pen.iss,
+                device_class: "phone",
+                asserted_at_ms: at_ms,
+                valid_until_ms: None,
+                hardware_attestation: None,
+                encryption_pubkeys: None,
+                transport: transport.then_some(tr),
+                dial_hints: &[],
+                head: &head.0,
+                further_heads: &[],
+                cites: &[],
+                room_binding_xwing_pubkey: None,
+                for_key_id,
+                at: scope,
+            },
+        )
+        .expect("device add");
+        let by_p = p.engine.sign_draft(&occ).await.expect("person signs");
+        let by_d = dev
+            .engine
+            .sign_draft(&further_voice(&by_p, &dev.pen).unwrap())
+            .await
+            .expect("device signs");
+        for st in [&by_p, &by_d] {
+            store
+                .put_edition2_statement(st, None)
+                .await
+                .expect("occurrence voice");
+        }
+        RowId::of_statement(&by_p).unwrap()
+    }
+
+    async fn audience(dsn: &str) {
+        let p = person(0x91, dsn).await;
+        let store = &p.engine;
+        store
+            .put_edition2_statement(&p.record, None)
+            .await
+            .expect("person record");
+        let fed_dev = person(0x92, "sqlite::memory:").await;
+        let room_dev = person(0x93, "sqlite::memory:").await;
+        let addr_dev = person(0x94, "sqlite::memory:").await;
+        let contact = person(0x95, "sqlite::memory:").await;
+        let stranger = person(0x96, "sqlite::memory:").await;
+        let fed = add_device(
+            store,
+            &p,
+            &fed_dev,
+            2_000,
+            BindingScope::Federation,
+            None,
+            false,
+        )
+        .await;
+        let room = add_device(
+            store,
+            &p,
+            &room_dev,
+            2_001,
+            BindingScope::Community("group-8ezU3QIqqrhTRYMAeKoBxdDL3mmvmAnKC1_wsrnJ3hI"),
+            None,
+            false,
+        )
+        .await;
+        let addr = add_device(
+            store,
+            &p,
+            &addr_dev,
+            2_002,
+            BindingScope::SelfScope,
+            Some(&contact.pen.iss),
+            false,
+        )
+        .await;
+        let page = |peer: String| {
+            let who = p.pen.iss.clone();
+            async move {
+                store
+                    .person_rows(&who, &peer, 256, None)
+                    .await
+                    .expect("a page")
+                    .0
+            }
+        };
+        let to_contact = page(contact.pen.iss.clone()).await;
+        assert!(to_contact.contains(&fed), "a federation row is included");
+        assert!(
+            !to_contact.contains(&room),
+            "a community the peer is not in is excluded"
+        );
+        assert!(
+            to_contact.contains(&addr),
+            "an addressed row reaches the named contact"
+        );
+        let to_stranger = page(stranger.pen.iss.clone()).await;
+        assert!(to_stranger.contains(&fed), "a federation row is included");
+        assert!(!to_stranger.contains(&room));
+        assert!(
+            !to_stranger.contains(&addr),
+            "an addressed row is included only for the named contact"
+        );
+        // The key record and every occurrence are held about the person; the
+        // key record is federation-placed.
+        let rec = RowId::of_statement(&p.record).unwrap();
+        assert!(
+            to_stranger.contains(&rec),
+            "the key record: {to_stranger:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn person_rows_are_filtered_by_the_one_audience_sqlite() {
+        audience("sqlite::memory:").await;
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn person_rows_are_filtered_by_the_one_audience_postgres() {
+        let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+            eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        audience(&dsn).await;
+        fresh_pg::drop_pg(&base, &name).await;
+    }
+
+    /// Bind `node` to `owner` at federation, both voices, into `store`.
+    async fn bind_in(store: &Engine, node: &Person, owner: &Person, ts: u64) -> Vec<u8> {
+        let draft = owner_binding(
+            &owner.pen,
+            &node.pen.iss,
+            &["infra:serve".to_owned()],
+            &BindingScope::Federation,
+            ts,
+        )
+        .expect("binding draft");
+        let signed = owner.engine.sign_draft(&draft).await.expect("owner signs");
+        store.put_edition2_statement(&signed, None).await.unwrap();
+        let voice = further_voice(&signed, &node.pen).expect("voice");
+        let voiced = node.engine.sign_draft(&voice).await.expect("node signs");
+        store.put_edition2_statement(&voiced, None).await.unwrap();
+        signed
+    }
+
+    async fn directory(dsn: &str) {
+        let p = person(0xA1, dsn).await;
+        let store = &p.engine;
+        store
+            .put_edition2_statement(&p.record, None)
+            .await
+            .expect("person record");
+        let d1 = person(0xA2, "sqlite::memory:").await;
+        let d2 = person(0xA3, "sqlite::memory:").await;
+        let n1 = person(0xA4, "sqlite::memory:").await;
+        let n2 = person(0xA5, "sqlite::memory:").await;
+        let _occ1 = add_device(store, &p, &d1, 2_000, BindingScope::Federation, None, true).await;
+        let _occ2 = add_device(store, &p, &d2, 2_001, BindingScope::Federation, None, false).await;
+        for n in [&n1, &n2] {
+            let rec = key_record_draft(&n.key, &["node"], 0, None, None).expect("node record");
+            let signed = n.engine.sign_draft(&rec).await.expect("node signs");
+            store.put_edition2_statement(&signed, None).await.unwrap();
+        }
+        let base = now_ms() + 1_000;
+        bind_in(store, &n1, &p, base).await;
+        let b2 = bind_in(store, &n2, &p, base + 1).await;
+        let who = p.pen.iss.clone();
+
+        let before = store.person_directory(&who).await.expect("directory");
+        println!("DIRECTORY BEFORE {before:#?}");
+        let devs: BTreeSet<&String> = before.devices.iter().map(|d| &d.device.key).collect();
+        assert!(
+            devs.contains(&d1.pen.iss) && devs.contains(&d2.pen.iss),
+            "{devs:?}"
+        );
+        assert!(before.key_record.is_some_and(|k| !k.revoked));
+        let nodes: BTreeSet<&String> = before.owned_nodes.iter().map(|n| &n.node).collect();
+        assert_eq!(nodes, BTreeSet::from([&n1.pen.iss, &n2.pen.iss]));
+        let d1e = before
+            .devices
+            .iter()
+            .find(|d| d.device.key == d1.pen.iss)
+            .unwrap();
+        assert_eq!(d1e.scope.as_deref(), Some("federation"));
+        assert!(
+            before
+                .routes
+                .iter()
+                .any(|r| r.device == d1.pen.iss && r.transport_destination.is_some()),
+            "the live occurrence's route: {:?}",
+            before.routes
+        );
+
+        // A withdrawn owner binding is absent.
+        let w = claim_withdraw(&p.pen, &b2, None, base + 100).expect("withdraw draft");
+        let ws = p.engine.sign_draft(&w).await.expect("owner signs");
+        store.put_edition2_statement(&ws, None).await.unwrap();
+        let wv = further_voice(&ws, &n2.pen).expect("voice");
+        let wvs = n2.engine.sign_draft(&wv).await.expect("node signs");
+        store.put_edition2_statement(&wvs, None).await.unwrap();
+        // An evicted device is absent: the device revokes its own key (the
+        // key lane ends it; the self roster's counted eviction needs a window
+        // this fixture does not open).
+        let t = |s: &str| Value::Text(s.to_owned());
+        let payload = Value::Map(vec![
+            (t("asserted_at"), Value::Uint(base + 200)),
+            (t("author"), t(&d2.pen.iss)),
+            (t("cohort_scope"), t("federation")),
+        ]);
+        let rev = ciris_persist::federation::edition2::emit::draft_row(
+            &d2.pen.kid,
+            &d2.pen.iss,
+            &d2.pen.iss,
+            "scores",
+            "key:revocation",
+            &payload,
+        )
+        .expect("revocation draft");
+        let rs = d2.engine.sign_draft(&rev).await.expect("device signs");
+        store.put_edition2_statement(&rs, None).await.unwrap();
+        let after = store.person_directory(&who).await.expect("directory");
+        println!("DIRECTORY AFTER {after:#?}");
+        let nodes: BTreeSet<&String> = after.owned_nodes.iter().map(|n| &n.node).collect();
+        assert_eq!(
+            nodes,
+            BTreeSet::from([&n1.pen.iss]),
+            "a withdrawn owner binding is absent"
+        );
+        let devs: BTreeSet<&String> = after.devices.iter().map(|d| &d.device.key).collect();
+        assert!(devs.contains(&d1.pen.iss), "{devs:?}");
+        assert!(
+            !devs.contains(&d2.pen.iss),
+            "an evicted device is absent: {devs:?}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_directory_omits_a_withdrawn_binding_and_an_evicted_device_sqlite() {
+        directory("sqlite::memory:").await;
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_directory_omits_a_withdrawn_binding_and_an_evicted_device_postgres() {
+        let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+            eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        directory(&dsn).await;
+        fresh_pg::drop_pg(&base, &name).await;
+    }
 }

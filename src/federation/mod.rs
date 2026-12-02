@@ -2120,6 +2120,24 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v62.0.3 (the person reads) — one page of the row ids of the held
+    /// statements `key` AUTHORED or is the `sub` of, in any family, ascending
+    /// by row id, strictly after `after` (`None`: from the first), at most
+    /// `limit`. Indexed by `(author, row_id)` and `(sub, row_id)` (V304).
+    /// Refuses by default (`Unsupported`); the sqlite and postgres backends
+    /// read `ceg_statements`, the proxy routes it (`Edition2RowsOfKey`).
+    async fn edition2_rows_of_key(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        let _ = (key, after, limit);
+        Err(Error::Unsupported {
+            method: "edition2_rows_of_key",
+        })
+    }
+
     /// v62.0.0 (slice E2a, CC 2.6.1.9) — every held voice of one edition-2
     /// row id: the statements over one payload that a counted row's fold
     /// counts (`cosign:{state}` keys on `event_row_id`). Refuses by default

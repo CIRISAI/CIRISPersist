@@ -388,6 +388,86 @@ where
         .collect()
 }
 
+/// The statement [`rows_of_key_sqlite`] runs (the plan witness reads it): one
+/// ordered, bounded, covering-index search per side, merged.
+pub const ROWS_OF_KEY_SQLITE: &str = "SELECT row_id FROM (\
+     SELECT DISTINCT row_id FROM ceg_statements WHERE author = ?1 AND row_id > ?2 \
+     ORDER BY row_id LIMIT ?3) \
+     UNION \
+     SELECT row_id FROM (\
+     SELECT DISTINCT row_id FROM ceg_statements WHERE sub = ?1 AND row_id > ?2 \
+     ORDER BY row_id LIMIT ?3) \
+     ORDER BY row_id LIMIT ?3";
+
+/// The statement [`rows_of_key_postgres`] runs (the plan witness reads it).
+pub const ROWS_OF_KEY_POSTGRES: &str = "SELECT row_id FROM (\
+     SELECT DISTINCT row_id FROM cirislens.ceg_statements WHERE author = $1 AND row_id > $2 \
+     ORDER BY row_id LIMIT $3) a \
+     UNION \
+     SELECT row_id FROM (\
+     SELECT DISTINCT row_id FROM cirislens.ceg_statements WHERE sub = $1 AND row_id > $2 \
+     ORDER BY row_id LIMIT $3) s \
+     ORDER BY row_id LIMIT $3";
+
+/// sqlite: one page of the row ids `key` authored or is the subject of,
+/// ascending, strictly after `after`, at most `limit`.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn rows_of_key_sqlite(
+    conn: &rusqlite::Connection,
+    key: &str,
+    after: Option<&super::names::RowId>,
+    limit: usize,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error> {
+    let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
+    let after: Vec<u8> = after.map(|r| r.0.to_vec()).unwrap_or_default();
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut st = conn.prepare(ROWS_OF_KEY_SQLITE).map_err(be)?;
+    let rows = st
+        .query_map(rusqlite::params![key, after, limit], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })
+        .map_err(be)?;
+    rows.map(|r| {
+        let b = r.map_err(be)?;
+        <[u8; 32]>::try_from(b.as_slice())
+            .map(super::names::RowId)
+            .map_err(|_| crate::federation::Error::Backend("ceg_statements: row_id".into()))
+    })
+    .collect()
+}
+
+/// postgres: one page of the row ids `key` authored or is the subject of.
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn rows_of_key_postgres<C>(
+    client: &C,
+    key: &str,
+    after: Option<&super::names::RowId>,
+    limit: usize,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let after: Vec<u8> = after.map(|r| r.0.to_vec()).unwrap_or_default();
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = client
+        .query(ROWS_OF_KEY_POSTGRES, &[&key, &after, &limit])
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("ceg_statements: {e}")))?;
+    rows.iter()
+        .map(|r| {
+            <[u8; 32]>::try_from(r.get::<_, Vec<u8>>(0).as_slice())
+                .map(super::names::RowId)
+                .map_err(|_| crate::federation::Error::Backend("ceg_statements: row_id".into()))
+        })
+        .collect()
+}
+
 /// sqlite: the rows that name `named` under `role`.
 ///
 /// # Errors
