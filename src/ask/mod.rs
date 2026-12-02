@@ -17,7 +17,8 @@
 //!   WIRE_MAP section 8), read from storage and presented.
 //! - [`route`]: a node's route, read off its `identity:occurrence` row.
 //! - [`disclosures`]: blind members are minted as disclosures and held on the
-//!   bytes plane: kept, fetched under the Kernel's audience reading, erased.
+//!   bytes plane: kept, fetched under the Kernel's audience reading, cut when
+//!   an admitted withdrawal of the row is held.
 //!
 //! Outcomes are answers of the crate over the rows presented, cached in
 //! memory only, keyed by the presented row ids.

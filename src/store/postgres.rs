@@ -7864,6 +7864,71 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         tx.commit().await.map_err(be)
     }
 
+    async fn put_disclosure_seal(
+        &self,
+        digest: &[u8; 32],
+        at_rest_sha256: &[u8; 32],
+        row_id: &str,
+        wrapped_dek: &str,
+        cohort_scope: &str,
+    ) -> Result<(), crate::federation::Error> {
+        let be = |e: tokio_postgres::Error| {
+            crate::federation::Error::Backend(format!("put_disclosure_seal: {e}"))
+        };
+        let mut client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let tx = client.transaction().await.map_err(be)?;
+        let (d, a) = (digest.to_vec(), at_rest_sha256.to_vec());
+        tx.execute(
+            "INSERT INTO cirislens.federation_blob_key_grants \
+                (at_rest_sha256, recipient_key_id, wrap_algorithm, wrapped_dek, cohort_scope) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (at_rest_sha256, recipient_key_id) DO NOTHING",
+            &[
+                &a,
+                &crate::federation::at_rest_cascade::PERSIST_SELF_RECIPIENT,
+                &crate::federation::at_rest_cascade::WRAP_ALGORITHM_CONTENT_MASTER,
+                &wrapped_dek,
+                &cohort_scope,
+            ],
+        )
+        .await
+        .map_err(be)?;
+        tx.execute(
+            "INSERT INTO cirislens.disclosure_seals (digest, at_rest_sha256, row_id) \
+             VALUES ($1, $2, $3) ON CONFLICT (digest) DO NOTHING",
+            &[&d, &a, &row_id],
+        )
+        .await
+        .map_err(be)?;
+        tx.commit().await.map_err(be)
+    }
+
+    async fn disclosure_seal_of(
+        &self,
+        digest: &[u8; 32],
+    ) -> Result<Option<[u8; 32]>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let d = digest.to_vec();
+        let row = client
+            .query_opt(
+                "SELECT at_rest_sha256 FROM cirislens.disclosure_seals WHERE digest = $1",
+                &[&d],
+            )
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("disclosure_seal_of: {e}")))?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let v: Vec<u8> = row.safe_get_with(0, crate::federation::Error::Backend)?;
+        Ok(<[u8; 32]>::try_from(v.as_slice()).ok())
+    }
+
     async fn purge_tombstoned(
         &self,
         plane: &str,

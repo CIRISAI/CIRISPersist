@@ -6,10 +6,13 @@
 //! `body.note` is minted, Verify accepts it and opens its disclosure; the
 //! node holds the statement without it; a member of the room is given the
 //! disclosure and a stranger is not (the Kernel's placement, read through
-//! `ask::audience::may_receive`); erasure tombstones it, the fetch comes back
-//! empty, and the row, its statements and its id stay and still verify; a
-//! re-offer does not bring the bytes back; a clear note is refused at the
-//! door.
+//! `ask::audience::may_receive`), and a later presentation is kept from a
+//! member and not from a stranger; a recant cuts nothing; the author's
+//! withdrawal (admitted by the Kernel's `withdraws::admits`) tombstones it,
+//! the fetch comes back empty, and the row, its statements and its id stay
+//! and still verify; a re-offer or a later presentation does not bring the
+//! bytes back; a clear note is refused at the door. A `self` row's
+//! disclosure is sealed at rest and opens to its digest.
 
 use std::sync::Arc;
 
@@ -21,10 +24,10 @@ use ciris_verify_core::edition2::family::{
 use ciris_verify_core::edition2::keys::KeyRecordDirectory;
 use ed25519_dalek::SigningKey;
 
-use crate::ask::disclosures::{present, Erased, ErasureRoute, Fetched};
+use crate::ask::disclosures::{present, Fetched, KeepOutcome};
 use crate::ask::produce::{
-    content_row, found_room, further_voice, ContentFacts, Founder, Founding, GroupKind, Pen,
-    RoomVoice,
+    content_recant, content_row, content_withdraw, found_room, further_voice, ContentFacts,
+    Founder, Founding, GroupKind, Pen, Retraction, RoomVoice,
 };
 use crate::federation::edition2::emit::{key_record_draft, Draft};
 use crate::federation::edition2::names::RowId;
@@ -214,19 +217,80 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person) {
     let presented = present(&voices[0], &got).expect("presented");
     assert_eq!(verdict(&presented, &kd), (row_id, opened.clone()));
 
-    // Erased: a bytes-plane tombstone. The row and its id stay and verify.
-    let erased = node
-        .erase_disclosures(&row, ErasureRoute::SubjectRequest, &a.pen.iss)
-        .await
-        .expect("erase");
-    let Erased::Tombstoned {
-        digests, deleted, ..
-    } = erased
-    else {
-        panic!("tombstoned: {erased:?}");
+    // A later presentation by a peer: kept (already held) from a member,
+    // refused from a stranger.
+    assert!(matches!(
+        node.put_disclosures(&b.pen.iss, &row, &blind.disclosures)
+            .await
+            .expect("member presents"),
+        KeepOutcome::Kept { ref held, .. } if held.len() == 1
+    ));
+    assert_eq!(
+        node.put_disclosures(&x.pen.iss, &row, &blind.disclosures)
+            .await
+            .expect("stranger presents"),
+        KeepOutcome::NotInAudience
+    );
+
+    // A recant cuts nothing.
+    let retraction = |at| Retraction {
+        target_statement: &bare,
+        head: &head,
+        voice: RoomVoice::Public,
+        asserted_at_ms: at,
     };
-    assert_eq!(digests, blind.disclosures.digests());
-    assert_eq!(deleted, 1);
+    let rc = sign(
+        a,
+        &content_recant(&a.pen, &retraction(2500)).expect("recant"),
+    )
+    .await;
+    node.put_edition2_statement(&rc, None)
+        .await
+        .expect("recant kept");
+    assert_eq!(
+        node.fetch_disclosures(&b.pen.iss, &row)
+            .await
+            .expect("fetch"),
+        Fetched::Disclosed(blind.disclosures.clone()),
+        "a recant does not cut the disclosures"
+    );
+
+    // The author's withdrawal cuts them: a bytes-plane tombstone per digest,
+    // under a header naming the withdrawal. The row and its id stay and verify.
+    let wd = sign(
+        a,
+        &content_withdraw(&a.pen, &retraction(3000)).expect("withdraw"),
+    )
+    .await;
+    node.put_edition2_statement(&wd, None)
+        .await
+        .expect("withdrawal kept");
+    let wd_row = crate::federation::edition2::names::RowId::of_statement(&wd).unwrap();
+    assert_eq!(
+        crate::ask::disclosures::admitted_withdrawal(dir.as_ref(), &row)
+            .await
+            .unwrap()
+            .map(|(w, _)| w),
+        Some(wd_row),
+        "the Kernel admits the author's withdrawal"
+    );
+    let digest = blind.disclosures.digests()[0];
+    let notice = dir
+        .purge_tombstoned("blob", &hex::encode(digest))
+        .await
+        .unwrap()
+        .expect("a tombstone stands for the digest");
+    let header = dir.purge_execution(&notice).await;
+    if let Ok(Some(h)) = header {
+        assert_eq!(
+            h.legal_basis,
+            crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS
+        );
+        assert!(
+            h.notice_jcs.contains(&wd_row.hex()),
+            "the header names the withdrawal"
+        );
+    }
     assert_eq!(
         node.fetch_disclosures(&b.pen.iss, &row)
             .await
@@ -246,7 +310,13 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person) {
         crate::ask::rows::Loaded::Row(_)
     ));
 
-    // A re-offer with the disclosure does not bring the bytes back.
+    // A later presentation is not kept: the withdrawal is held.
+    assert_eq!(
+        node.put_disclosures(&b.pen.iss, &row, &blind.disclosures)
+            .await
+            .expect("member presents"),
+        KeepOutcome::Withdrawn
+    );
     node.put_edition2_statement(&st, None)
         .await
         .expect("re-offer admitted");
@@ -255,7 +325,7 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person) {
             .await
             .expect("fetch"),
         Fetched::Disclosed(erasable::DisclosureSet::default()),
-        "a tombstoned disclosure is refused at the write"
+        "a re-offer does not bring the bytes back"
     );
 }
 
@@ -330,4 +400,118 @@ fn i2610_producers_mint_a_note_blind() {
     let (p, set) = membership_payload(&removal("3"), None).expect("coded");
     assert!(set.is_empty());
     assert_eq!(p.get_text("reason"), Some(&Value::Uint(3)));
+}
+
+/// C19: a `self` row's disclosure is sealed at rest under a content DEK
+/// (its self-retention grant on the at-rest grant table), held at the
+/// envelope's own address, and opens to its digest; the bytes plane holds no
+/// plain copy. The author's withdrawal tombstones the digest and the
+/// envelope, and the bytes are gone.
+async fn sealed_body<D>(d: &D)
+where
+    D: crate::federation::blob_admit::BlobWriteStore,
+{
+    use crate::ask::disclosures::{
+        cut_if_withdrawn, held_disclosures, keep_set, Cut, KeepOutcome, Presenter,
+    };
+    use ciris_verify_core::edition2::{identity_ref, row_ref, sign_row_statement};
+    let key = ciris_crypto::composite::CompositeSigningKey::from_seeds(&[0x44; 32], &[0x11; 32]);
+    let probe = sign_row_statement(
+        &key,
+        "urn:ietf:params:oauth:ckt:sha-256:x",
+        "urn:ietf:params:oauth:ckt:sha-256:x",
+        "scores",
+        "device:label",
+        &Value::Map(vec![(t("asserted_at"), Value::Uint(1))]),
+        vec![],
+    )
+    .unwrap();
+    let me = identity_ref(&crate::ask::rows::decode_statement(&probe).unwrap().kid);
+    let note = "a note about the self";
+    let payload = Value::Map(vec![
+        (t("asserted_at"), Value::Uint(5_000)),
+        (t("author"), t(&me)),
+        (t("cohort_scope"), t("self")),
+        (t("body"), Value::Map(vec![(t("note"), t(note))])),
+    ]);
+    let (sealed, set) = erasable::seal(&payload, &["body.note"]).unwrap();
+    let st = sign_row_statement(&key, &me, &me, "scores", "chat:general", &sealed, vec![]).unwrap();
+    let a = crate::ask::rows::decode_statement(&st).unwrap();
+    let row = a.row_id;
+    d.put_edition2_statement(&a).await.unwrap();
+
+    let out = keep_set(d, &row, &set, Presenter::Local).await.unwrap();
+    assert!(
+        matches!(out, KeepOutcome::Kept { sealed: true, ref stored, .. } if stored.len() == 1),
+        "{out:?}"
+    );
+    let digest = set.digests()[0];
+    assert!(
+        !d.has_blob(&digest).await.unwrap(),
+        "no plain copy at the digest"
+    );
+    let address = d
+        .disclosure_seal_of(&digest)
+        .await
+        .unwrap()
+        .expect("sealed envelope recorded");
+    let Some(crate::federation::BlobBody::Inline(env)) = d.get_blob(&address).await.unwrap() else {
+        panic!("the envelope is held");
+    };
+    assert!(
+        !env.windows(note.len()).any(|w| w == note.as_bytes()),
+        "the envelope carries no plain note"
+    );
+    let held = held_disclosures(d, &sealed).await.unwrap();
+    assert_eq!(held, set, "it opens to its digest");
+
+    // The author's withdrawal.
+    let w = Value::Map(vec![
+        (t("asserted_at"), Value::Uint(6_000)),
+        (t("author"), t(&me)),
+        (t("refs"), Value::Map(vec![(t("target"), row_ref(&row.0))])),
+    ]);
+    let ws = sign_row_statement(&key, &me, &me, "withdraws", "chat:general", &w, vec![]).unwrap();
+    d.put_edition2_statement(&crate::ask::rows::decode_statement(&ws).unwrap())
+        .await
+        .unwrap();
+    let cut = cut_if_withdrawn(d, &row, "node", chrono::Utc::now())
+        .await
+        .unwrap();
+    assert!(
+        matches!(cut, Cut::Tombstoned { deleted: 1, ref digests, .. } if digests == &vec![digest]),
+        "{cut:?}"
+    );
+    assert!(held_disclosures(d, &sealed).await.unwrap().is_empty());
+    assert!(d.get_blob(&address).await.unwrap().is_none());
+    for x in [digest, address] {
+        assert!(d
+            .purge_tombstoned("blob", &hex::encode(x))
+            .await
+            .unwrap()
+            .is_some());
+    }
+    assert_eq!(
+        keep_set(d, &row, &set, Presenter::Local).await.unwrap(),
+        KeepOutcome::Withdrawn
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i2610_sqlite_a_self_rows_disclosure_is_sealed_at_rest() {
+    let p = person(0x94).await;
+    sealed_body(p.engine.sqlite_backend().expect("sqlite").as_ref()).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn i2610_postgres_a_self_rows_disclosure_is_sealed_at_rest() {
+    let Some(dsn) = crate::test_pg::isolated_dsn() else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let node = Engine::with_signer_pre_genesis(signer_of(0x95), &dsn)
+        .await
+        .expect("pg engine");
+    sealed_body(node.postgres_backend().expect("postgres").as_ref()).await;
 }

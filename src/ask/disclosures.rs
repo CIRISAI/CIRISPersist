@@ -10,20 +10,29 @@
 //! - **Held without them.** The store keeps a statement with its commitment
 //!   only (`edition2::receipts::held_bytes` takes `sd_claims` off), so what
 //!   is replicated never carries a disclosure.
-//! - **Kept** ([`keep`]): each disclosure a held row's statement presented,
-//!   opened against the row's payload by CIRISVerify
-//!   (`edition2::disclosure::open`), is kept on the bytes plane at its own
-//!   address, the SHA-256 the payload carries.
+//! - **Kept** ([`keep`], [`keep_set`]): each disclosure that opens against
+//!   the row's payload (CIRISVerify's `edition2::disclosure::open`) is kept,
+//!   unless a tombstone stands for its digest or this node holds an admitted
+//!   withdrawal of the row; the presenter must be in the row's audience. A
+//!   commons or community row's disclosure is kept at its digest; a `self` /
+//!   `family` row's is sealed under a fresh content DEK whose self-retention
+//!   grant rides the at-rest grant table, at the envelope's own address, the
+//!   relation recorded in `disclosure_seals` (V301). The digest is always
+//!   over the plain bytes and is checked after opening.
 //! - **Fetched** ([`fetch`]): a row's disclosures go to a peer only where the
 //!   Kernel places the row for that peer ([`crate::ask::audience::may_receive`]);
-//!   persist keeps no rule of its own. [`present`] puts them in `sd_claims`.
-//! - **Erased** ([`erase`]): one tombstone header and a bytes-plane tombstone
-//!   per disclosure, then the bytes are deleted. The statement, its row id and
-//!   its verdict are unchanged (Verify reads an undisclosed digest as fine);
-//!   a later offer of the same bytes is refused at the write.
-//!
-//! Who may erase is the caller's to have decided (a subject request or a
-//! purge, the family's erasure route); persist records the route it is given.
+//!   persist keeps no rule of its own. Until the Kernel's blob gates read a
+//!   statement's blind digest as naming its bytes (`FileRow::names_digest`,
+//!   Kernel 0.6.10), the audience check is the whole gate. [`present`] puts
+//!   them in `sd_claims`.
+//! - **Cut** ([`cut_if_withdrawn`]): an admitted `withdraws` of the row
+//!   (whoever's, as the Kernel's `withdraws::admits` reads it) makes this node
+//!   write a bytes-plane tombstone per digest the row commits to, under a
+//!   header naming the withdrawal it executed, and delete the bytes. A
+//!   `recants` cuts nothing. The statement, its row id and its verdict are
+//!   unchanged (Verify reads an undisclosed digest as fine).
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use ciris_verify_core::cde::Value;
 use sha2::{Digest, Sha256};
@@ -35,12 +44,8 @@ use crate::federation::edition2::names::RowId;
 use crate::federation::erasable::{self, digest_of, DisclosureDigest, DisclosureSet};
 use crate::federation::steward_purge::{self as sp, PurgeExecution, PurgePlane, PurgeTombstone};
 use crate::federation::{BlobStorage, FederationDirectory};
+use crate::present::k5::withdraws;
 use crate::present::Key;
-
-/// The `legal_basis` column of a disclosure erasure's tombstone header.
-pub const DISCLOSURE_ERASURE_BASIS: &str = "disclosure_erasure";
-/// The `kind` member of a disclosure erasure's notice.
-pub const NOTICE_KIND: &str = "disclosure_erasure";
 
 /// Errors of the disclosure reads and writes.
 #[derive(Debug, thiserror::Error)]
@@ -57,6 +62,20 @@ pub enum DisclosureError {
     /// A directory read or write failed.
     #[error("disclosures: directory: {0}")]
     Directory(#[from] crate::federation::Error),
+    /// Sealing or opening a disclosure at rest failed.
+    #[error("disclosures: at rest: {0}")]
+    AtRest(String),
+}
+
+/// Who presents a disclosure set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Presenter<'a> {
+    /// This node's own host (a statement it admits through its own door).
+    Local,
+    /// A peer node, by its key.
+    Peer(&'a Key),
+    /// Not known (a replicated statement that carried `sd_claims`).
+    Unknown,
 }
 
 /// What [`keep`] did with a statement's disclosures.
@@ -66,21 +85,27 @@ pub enum KeepOutcome {
     NoDisclosures,
     /// The statement's row is not held here: nothing kept.
     NoRow,
+    /// The presenter is not in the row's audience (or is not known):
+    /// nothing kept.
+    NotInAudience,
+    /// This node holds an admitted withdrawal of the row: nothing kept.
+    Withdrawn,
     /// The disclosures do not open against the row's payload (Verify's
     /// label): nothing kept.
     NotOpened(String),
-    /// The row's scope places its bytes under a sealed tier this plane does
-    /// not seal here (`self`, `family`): nothing kept. The scope.
-    SealedScope(String),
-    /// Each disclosure, by digest: kept, already held, or refused because a
-    /// tombstone erased it.
+    /// The row's scope admits neither tier this plane keeps a disclosure at:
+    /// nothing kept. The scope.
+    NoTier(String),
+    /// Each disclosure, by digest.
     Kept {
         /// Newly kept.
         stored: Vec<DisclosureDigest>,
         /// Already held.
         held: Vec<DisclosureDigest>,
-        /// Erased earlier: a tombstone refuses them.
+        /// A tombstone stands for them: not kept.
         erased: Vec<DisclosureDigest>,
+        /// Kept sealed (a `self` / `family` row).
+        sealed: bool,
     },
 }
 
@@ -93,19 +118,33 @@ fn scope_of(payload: &Value) -> String {
         .to_owned()
 }
 
-/// **Keep the disclosures `statement` presents**, on the bytes plane, for
-/// its held row. Called after the statement door admitted it.
+fn at_rest(e: impl std::fmt::Display) -> DisclosureError {
+    DisclosureError::AtRest(e.to_string())
+}
+
+async fn tombstoned<D>(dir: &D, sha: &[u8; 32]) -> Result<bool, DisclosureError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(dir
+        .purge_tombstoned(PurgePlane::Blob.as_str(), &hex::encode(sha))
+        .await?
+        .is_some())
+}
+
+/// **Keep the disclosures `statement` presents**, for its held row.
 ///
 /// # Errors
 /// [`DisclosureError`].
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
-pub(crate) async fn keep<D>(dir: &D, statement: &[u8]) -> Result<KeepOutcome, DisclosureError>
+pub(crate) async fn keep<D>(
+    dir: &D,
+    statement: &[u8],
+    presenter: Presenter<'_>,
+) -> Result<KeepOutcome, DisclosureError>
 where
     D: crate::federation::blob_admit::BlobWriteStore,
 {
-    use crate::federation::blobs::StorageFloor;
-    use crate::federation::types::cohort_scope::CryptoTier;
-
     let Some((_, set)) = erasable::split(statement) else {
         return Ok(KeepOutcome::NoDisclosures);
     };
@@ -115,12 +154,51 @@ where
     let Some(row) = RowId::of_statement(statement) else {
         return Ok(KeepOutcome::NoRow);
     };
-    let Loaded::Row(p) = rows::load_row(dir, &row).await? else {
+    keep_set(dir, &row, &set, presenter).await
+}
+
+/// **Keep `set` for row `row`** (CC 2.6.1.10, C21): kept when each opens
+/// against a digest the row commits to, the presenter is in the row's
+/// audience, no tombstone stands for the digest and this node holds no
+/// admitted withdrawal of the row.
+///
+/// # Errors
+/// [`DisclosureError`].
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn keep_set<D>(
+    dir: &D,
+    row: &RowId,
+    set: &DisclosureSet,
+    presenter: Presenter<'_>,
+) -> Result<KeepOutcome, DisclosureError>
+where
+    D: crate::federation::blob_admit::BlobWriteStore,
+{
+    use crate::federation::at_rest_cascade as arc;
+    use crate::federation::blobs::StorageFloor;
+    use crate::federation::types::cohort_scope::CryptoTier;
+
+    if set.is_empty() {
+        return Ok(KeepOutcome::NoDisclosures);
+    }
+    let Loaded::Row(p) = rows::load_row(dir, row).await? else {
         return Ok(KeepOutcome::NoRow);
     };
     let Some(payload) = p.payload.as_ref() else {
         return Ok(KeepOutcome::NoRow);
     };
+    match presenter {
+        Presenter::Local => {}
+        Presenter::Peer(k) => {
+            if may_receive(dir, row, k).await? != MayReceive::Yes {
+                return Ok(KeepOutcome::NotInAudience);
+            }
+        }
+        Presenter::Unknown => return Ok(KeepOutcome::NotInAudience),
+    }
+    if admitted_withdrawal(dir, row).await?.is_some() {
+        return Ok(KeepOutcome::Withdrawn);
+    }
     let claims: Vec<Value> = set
         .disclosures
         .iter()
@@ -132,39 +210,157 @@ where
         ));
     }
     let scope = scope_of(payload);
-    let floor = StorageFloor::resolved(CryptoTier::Plaintext);
-    if floor.check_scope(&scope).is_err() {
-        return Ok(KeepOutcome::SealedScope(scope));
-    }
+    let plain = StorageFloor::resolved(CryptoTier::Plaintext);
+    let sealed_floor = StorageFloor::resolved(CryptoTier::InvisibleEncrypted);
+    let sealed = if plain.check_scope(&scope).is_ok() {
+        false
+    } else if sealed_floor.check_scope(&scope).is_ok() {
+        true
+    } else {
+        return Ok(KeepOutcome::NoTier(scope));
+    };
     let (mut stored, mut held, mut erased) = (Vec::new(), Vec::new(), Vec::new());
     for d in &set.disclosures {
-        let sha = digest_of(d);
-        if dir.has_blob(&sha).await? {
-            held.push(sha);
+        let digest = digest_of(d);
+        if tombstoned(dir, &digest).await? {
+            erased.push(digest);
             continue;
         }
+        if !sealed {
+            if dir.has_blob(&digest).await? {
+                held.push(digest);
+                continue;
+            }
+            match crate::federation::blob_admit::store_blob_local_planned(
+                dir,
+                &digest,
+                BlobBody::Inline(d.clone()),
+                None,
+                &scope,
+                plain,
+                None,
+                None,
+            )
+            .await
+            {
+                Ok(()) => stored.push(digest),
+                Err(BlobError::Purged { .. }) => erased.push(digest),
+                Err(e) => return Err(e.into()),
+            }
+            continue;
+        }
+        if dir.disclosure_seal_of(&digest).await?.is_some() {
+            held.push(digest);
+            continue;
+        }
+        // Sealed under a fresh content DEK; the digest is the AAD, so an
+        // envelope lifted onto another digest does not open there.
+        let dek = arc::fresh_dek().map_err(at_rest)?;
+        let envelope = arc::seal(&dek, d, Some(&digest))
+            .map_err(at_rest)?
+            .to_bytes();
+        let address: [u8; 32] = Sha256::digest(&envelope).into();
         match crate::federation::blob_admit::store_blob_local_planned(
             dir,
-            &sha,
-            BlobBody::Inline(d.clone()),
+            &address,
+            BlobBody::Inline(envelope),
             None,
             &scope,
-            floor,
+            sealed_floor,
             None,
             None,
         )
         .await
         {
-            Ok(()) => stored.push(sha),
-            Err(BlobError::Purged { .. }) => erased.push(sha),
+            Ok(()) => {}
+            Err(BlobError::Purged { .. }) => {
+                erased.push(digest);
+                continue;
+            }
             Err(e) => return Err(e.into()),
         }
+        let master = dir.load_or_init_content_master().await?;
+        let wrapped = arc::wrap_dek_for_persist(&master, &dek).map_err(at_rest)?;
+        dir.put_disclosure_seal(&digest, &address, &row.hex(), &wrapped, &scope)
+            .await?;
+        stored.push(digest);
     }
     Ok(KeepOutcome::Kept {
         stored,
         held,
         erased,
+        sealed,
     })
+}
+
+/// One disclosure's plain bytes, as this node holds them: `None` where a
+/// tombstone stands for the digest, nothing is held, or what is held does
+/// not open to bytes of this digest.
+async fn disclosure_bytes<D>(
+    dir: &D,
+    digest: &DisclosureDigest,
+) -> Result<Option<Vec<u8>>, DisclosureError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    use crate::federation::at_rest_cascade as arc;
+    if tombstoned(dir, digest).await? {
+        return Ok(None);
+    }
+    if let Some(BlobBody::Inline(b)) = dir.get_blob(digest).await? {
+        return Ok((digest_of(&b) == *digest).then_some(b));
+    }
+    let Some(address) = dir.disclosure_seal_of(digest).await? else {
+        return Ok(None);
+    };
+    if tombstoned(dir, &address).await? {
+        return Ok(None);
+    }
+    let Some(BlobBody::Inline(env)) = dir.get_blob(&address).await? else {
+        return Ok(None);
+    };
+    let Some((_, wrapped)) = dir
+        .get_at_rest_grant(&address, arc::PERSIST_SELF_RECIPIENT)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let master = dir.load_or_init_content_master().await?;
+    let dek = arc::unwrap_dek_for_persist(&master, &wrapped).map_err(at_rest)?;
+    let envelope = arc::AtRestEnvelope::from_bytes(&env).map_err(at_rest)?;
+    let plain = arc::open(&dek, &envelope, Some(digest)).map_err(at_rest)?;
+    // The digest is over the plain bytes, checked after opening.
+    Ok((digest_of(&plain) == *digest).then_some(plain))
+}
+
+/// The disclosures held for `payload`'s digests (and those their disclosed
+/// values carry), skipping any a tombstone names.
+pub(crate) async fn held_disclosures<D>(
+    dir: &D,
+    payload: &Value,
+) -> Result<DisclosureSet, DisclosureError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let mut pending = erasable::digests(payload);
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    while let Some(d) = pending.pop() {
+        if !seen.insert(d) {
+            continue;
+        }
+        let Some(bytes) = disclosure_bytes(dir, &d).await? else {
+            continue;
+        };
+        // A disclosed value may carry further blind members.
+        if let Ok(Value::Array(a)) = ciris_verify_core::cde::decode(&bytes) {
+            if let Some(v) = a.get(1) {
+                pending.extend(erasable::digests(v));
+            }
+        }
+        out.push(bytes);
+    }
+    Ok(DisclosureSet { disclosures: out })
 }
 
 /// What [`fetch`] answers.
@@ -179,45 +375,6 @@ pub enum Fetched {
     Waiting(Vec<RowId>),
     /// The audience read does not answer for this row.
     Undecided(&'static str),
-}
-
-/// The disclosures held for `payload`'s digests (and those their disclosed
-/// values carry), skipping any a tombstone names. Each is checked against
-/// its address.
-async fn held_disclosures<D>(dir: &D, payload: &Value) -> Result<DisclosureSet, DisclosureError>
-where
-    D: FederationDirectory + BlobStorage + ?Sized,
-{
-    let mut pending = erasable::digests(payload);
-    let mut seen = std::collections::BTreeSet::new();
-    let mut out = Vec::new();
-    while let Some(d) = pending.pop() {
-        if !seen.insert(d) {
-            continue;
-        }
-        if dir
-            .purge_tombstoned(PurgePlane::Blob.as_str(), &hex::encode(d))
-            .await?
-            .is_some()
-        {
-            continue;
-        }
-        let Some(BlobBody::Inline(bytes)) = dir.get_blob(&d).await? else {
-            continue;
-        };
-        let got: [u8; 32] = Sha256::digest(&bytes).into();
-        if got != d {
-            continue;
-        }
-        // A disclosed value may carry further blind members.
-        if let Ok(Value::Array(a)) = ciris_verify_core::cde::decode(&bytes) {
-            if let Some(v) = a.get(1) {
-                pending.extend(erasable::digests(v));
-            }
-        }
-        out.push(bytes);
-    }
-    Ok(DisclosureSet { disclosures: out })
 }
 
 /// **May `peer` (a node key) be given row `row`'s disclosures, and which?**
@@ -253,136 +410,250 @@ pub fn present(statement: &[u8], disclosures: &DisclosureSet) -> Option<Vec<u8>>
     erasable::with_disclosures(statement, &disclosures.disclosures)
 }
 
-/// The erasure route of the family whose row is erased (CC 2.6.1.10): a
-/// subject request or a purge.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ErasureRoute {
-    /// The subject's request.
-    SubjectRequest,
-    /// A purge.
-    Purge,
+// ── the withdrawal, as the Kernel reads it ───────────────────────────────
+
+/// A row as `withdraws::admits` reads it.
+struct WRow {
+    id: RowId,
+    signer: Key,
+    subjects: Vec<Key>,
 }
 
-impl ErasureRoute {
-    /// The notice's `route` member.
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::SubjectRequest => "subject_request",
-            Self::Purge => "purge",
-        }
+impl withdraws::WithdrawRow for WRow {
+    type Id = RowId;
+    type Key = Key;
+    fn id(&self) -> &RowId {
+        &self.id
+    }
+    fn signer(&self) -> &Key {
+        &self.signer
+    }
+    fn subjects(&self) -> &[Key] {
+        &self.subjects
     }
 }
 
-/// An erasure of a row's disclosures, as its caller states it.
-#[derive(Clone, Debug)]
-pub struct Erasure<'a> {
-    /// The route that authorised it.
-    pub route: ErasureRoute,
-    /// The requester (an identity-ref), recorded as the header's claimant.
-    pub claimant: &'a str,
-    /// The node recording it (its derived federation key id).
-    pub executed_by: &'a str,
-    /// The instant it executes.
-    pub at: chrono::DateTime<chrono::Utc>,
+/// The past as rules 3 to 5 would ask it. No delegation, proxy or owner
+/// reading is presented here (each `None`), so it is never asked; were it,
+/// it answers "not in the past" (fail closed: nothing more is admitted).
+struct NoPast;
+
+impl crate::present::k5::conferral::Past<RowId> for NoPast {
+    fn in_past(&self, _: &RowId, _: &RowId) -> Result<bool, RowId> {
+        Ok(false)
+    }
 }
 
-/// What [`erase`] did.
+/// **The admitted withdrawal of `row` this node holds, if any**: a held
+/// `withdraws` naming it as `refs.target` that the Kernel's
+/// `withdraws::admits` admits, with its signer. A `recants` is not read.
+///
+/// The readings presented: rule 1 (the same key, or a key of the same
+/// person), rule 2 (a key the target names in `subject_key_ids`, by person;
+/// an affiliation's key barred), the family model's kept list
+/// (`subject_may_withdraw`). Rules 3 to 5 (proxies, delegates, the owner)
+/// are presented as none.
+///
+/// # Errors
+/// [`DisclosureError`].
+pub async fn admitted_withdrawal<D>(
+    dir: &D,
+    row: &RowId,
+) -> Result<Option<(RowId, Key)>, DisclosureError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Loaded::Row(t) = rows::load_row(dir, row).await? else {
+        return Ok(None);
+    };
+    let subjects: Vec<Key> = t
+        .payload
+        .as_ref()
+        .and_then(|p| p.get_text("subject_key_ids"))
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_text)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let target = WRow {
+        id: *row,
+        signer: t.signer.clone(),
+        subjects: subjects.clone(),
+    };
+    let kept =
+        crate::federation::namespace::family_table::subject_may_withdraw(&t.family) != Some(true);
+    for id in dir.edition2_rows_naming(row, "target").await? {
+        let Loaded::Row(w) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        if w.row_type != "withdraws" {
+            continue;
+        }
+        let wr = WRow {
+            id,
+            signer: w.signer.clone(),
+            subjects: Vec::new(),
+        };
+        // The readings, gathered beforehand (the crate asks synchronously).
+        let mut keys: BTreeSet<Key> = subjects.iter().cloned().collect();
+        keys.insert(t.signer.clone());
+        keys.insert(w.signer.clone());
+        let mut person: BTreeMap<Key, Key> = BTreeMap::new();
+        let mut not_aff: BTreeMap<Key, bool> = BTreeMap::new();
+        for k in &keys {
+            if let Ok(Some(p)) = crate::ask::seats::person_of_key(dir, k).await {
+                person.insert(k.clone(), p);
+            }
+            let types = crate::ask::admit::identity_types_of(dir, k)
+                .await
+                .ok()
+                .flatten();
+            not_aff.insert(
+                k.clone(),
+                types.is_some_and(|ts| !ts.iter().any(|x| x == "affiliation")),
+            );
+        }
+        let same = |a: &Key, b: &Key| {
+            a == b || matches!((person.get(a), person.get(b)), (Some(x), Some(y)) if x == y)
+        };
+        let not_affiliation = |k: &Key| not_aff.get(k).copied().unwrap_or(false);
+        let no_row = |_: &Key, _: &Key| -> Option<RowId> { None };
+        let no_owner = |_: &RowId, _: &Key| -> Option<(Key, BTreeSet<RowId>)> { None };
+        let competing = |_: &Key| false;
+        let kept_list = |_: &RowId| kept;
+        let parties = withdraws::Parties {
+            not_affiliation: &not_affiliation,
+            same_person: &same,
+            same_author: &same,
+            proxy_live: &no_row,
+            delegate_live: &no_row,
+            owner_recovery: &no_row,
+            owner_at_head: &no_owner,
+            competing: &competing,
+            kept: &kept_list,
+        };
+        if withdraws::admits(&wr, &target, &NoPast, &parties).is_ok() {
+            return Ok(Some((id, w.signer.clone())));
+        }
+    }
+    Ok(None)
+}
+
+/// What [`cut_if_withdrawn`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Erased {
-    /// The row is not held here.
-    NoRow,
-    /// The row carries no blind member.
-    NothingBlind,
-    /// Tombstoned under `notice_id`: every digest the row (and its held
-    /// disclosures) carries; `deleted` of them had bytes held here.
+pub enum Cut {
+    /// The row is not held here, or carries no blind member.
+    Nothing,
+    /// No admitted withdrawal of the row is held.
+    NotWithdrawn,
+    /// Tombstoned under the header `notice_id`, naming `withdrawal`.
     Tombstoned {
+        /// The withdrawal executed.
+        withdrawal: RowId,
         /// The tombstone header's notice id.
         notice_id: String,
-        /// The digests tombstoned.
+        /// The digests the row commits to (and those its held disclosures
+        /// carry).
         digests: Vec<DisclosureDigest>,
-        /// How many held disclosures were deleted.
+        /// How many held blobs were deleted.
         deleted: usize,
     },
 }
 
-/// **Erase row `row`'s disclosures**: one tombstone header (basis
-/// [`DISCLOSURE_ERASURE_BASIS`], finalized at once) and a bytes-plane
-/// tombstone per digest, then the held bytes are deleted. No signed byte is
-/// touched: the row, its statements and its id stay, and still verify.
+/// **Cut row `row`'s disclosures when this node holds an admitted
+/// withdrawal of it** (CC 2.6.1.10, CC 4.5.3): a bytes-plane tombstone per
+/// digest the row commits to (and per sealed envelope holding one), under
+/// one header naming the withdrawal (basis
+/// [`sp::WITHDRAWAL_DESCENT_BASIS`], `derived_from` the withdrawal, finalized
+/// at once), then the bytes are deleted. No signed byte is touched: the row,
+/// its statements and its id stay, and still verify. `executed_by` is this
+/// node's key.
 ///
 /// # Errors
 /// [`DisclosureError`].
-pub async fn erase<D>(dir: &D, row: &RowId, e: &Erasure<'_>) -> Result<Erased, DisclosureError>
+pub async fn cut_if_withdrawn<D>(
+    dir: &D,
+    row: &RowId,
+    executed_by: &str,
+    at: chrono::DateTime<chrono::Utc>,
+) -> Result<Cut, DisclosureError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     let Loaded::Row(p) = rows::load_row(dir, row).await? else {
-        return Ok(Erased::NoRow);
+        return Ok(Cut::Nothing);
     };
     let Some(payload) = p.payload.as_ref() else {
-        return Ok(Erased::NothingBlind);
+        return Ok(Cut::Nothing);
     };
-    // Every digest the payload carries, and those of disclosures held (a
-    // disclosed value may carry further blind members).
     let mut digests: Vec<DisclosureDigest> = erasable::digests(payload);
+    if digests.is_empty() {
+        return Ok(Cut::Nothing);
+    }
+    let Some((withdrawal, signer)) = admitted_withdrawal(dir, row).await? else {
+        return Ok(Cut::NotWithdrawn);
+    };
     digests.extend(held_disclosures(dir, payload).await?.digests());
     digests.sort_unstable();
     digests.dedup();
-    if digests.is_empty() {
-        return Ok(Erased::NothingBlind);
+    // Every address: each digest, and the sealed envelope holding one.
+    let mut addresses: BTreeSet<[u8; 32]> = digests.iter().copied().collect();
+    for d in &digests {
+        if let Some(a) = dir.disclosure_seal_of(d).await? {
+            addresses.insert(a);
+        }
     }
-    let hexes: Vec<String> = digests.iter().map(hex::encode).collect();
+    let hexes: Vec<String> = addresses.iter().map(hex::encode).collect();
+    // The header's notice names the act it executed, nothing else.
     let notice = serde_json::json!({
-        "kind": NOTICE_KIND,
-        "route": e.route.as_str(),
-        "row": row.hex(),
-        "digests": hexes,
+        "target": row.hex(),
+        "withdraws": withdrawal.hex(),
     });
     let notice_jcs = notice.to_string();
     let notice_id = hex::encode(Sha256::digest(notice_jcs.as_bytes()));
-    let mut record_ids: Vec<String> = hexes
+    let record_ids: Vec<String> = hexes
         .iter()
         .map(|h| format!("{}:{h}", PurgePlane::Blob.as_str()))
         .collect();
-    record_ids.sort();
     let tombstones: Vec<PurgeTombstone> = hexes
         .iter()
-        .map(|h| {
-            let id = format!("{}:{h}", PurgePlane::Blob.as_str());
-            PurgeTombstone {
-                notice_id: notice_id.clone(),
-                ordinal: record_ids.iter().position(|r| *r == id).unwrap_or(0) as u64,
-                plane: PurgePlane::Blob,
-                record_ref: h.clone(),
-                derived_from: Some(row.hex()),
-            }
+        .enumerate()
+        .map(|(i, h)| PurgeTombstone {
+            notice_id: notice_id.clone(),
+            ordinal: i as u64,
+            plane: PurgePlane::Blob,
+            record_ref: h.clone(),
+            derived_from: Some(withdrawal.hex()),
         })
         .collect();
     let execution = PurgeExecution {
         notice_id: notice_id.clone(),
         selection_digest: sp::selection_digest(&record_ids),
-        claimant_key_id: e.claimant.to_owned(),
-        legal_basis: DISCLOSURE_ERASURE_BASIS.to_owned(),
+        claimant_key_id: signer,
+        legal_basis: sp::WITHDRAWAL_DESCENT_BASIS.to_owned(),
         record_count: record_ids.len() as u64,
         notice_jcs,
         cosignatures_json: "[]".to_owned(),
-        executed_by: e.executed_by.to_owned(),
+        executed_by: executed_by.to_owned(),
         origin: sp::origin::LOCAL.to_owned(),
-        executed_at: e.at,
-        admitted_at: e.at,
-        finalized_at: Some(e.at),
+        executed_at: at,
+        admitted_at: at,
+        finalized_at: Some(at),
     };
     // The tombstone first: a re-offer of the bytes is refused from here on,
     // and a fetch skips them even before they are deleted.
     dir.put_erasure_execution(&execution, &tombstones).await?;
     let mut deleted = 0;
-    for d in &digests {
-        if dir.delete_blob(d).await? {
+    for a in &addresses {
+        if dir.delete_blob(a).await? {
             deleted += 1;
         }
     }
-    Ok(Erased::Tombstoned {
+    Ok(Cut::Tombstoned {
+        withdrawal,
         notice_id,
         digests,
         deleted,

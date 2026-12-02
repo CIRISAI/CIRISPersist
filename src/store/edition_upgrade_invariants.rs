@@ -24,6 +24,32 @@ use super::edition_upgrade::{
 };
 use std::collections::BTreeMap;
 
+/// The history a fresh edition-2 store applies: every migration of
+/// `dialect` on disk, the V300 baseline first and each appended after it
+/// (V301 on), and nothing below V300.
+fn edition_two_history(dialect: &str) -> Vec<(i32, String)> {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("migrations")
+        .join(dialect)
+        .join("lens");
+    let mut out: Vec<(i32, String)> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| {
+            let name = e.ok()?.file_name().into_string().ok()?;
+            let stem = name.strip_suffix(".sql")?.strip_prefix('V')?;
+            let (v, n) = stem.split_once("__")?;
+            Some((v.parse().ok()?, n.to_owned()))
+        })
+        .collect();
+    out.sort();
+    assert_eq!(
+        out.first().map(|(v, _)| *v),
+        Some(300),
+        "the baseline first"
+    );
+    out
+}
+
 /// The seeded planes and their row counts (beyond what the baseline seeds).
 fn seeded() -> BTreeMap<&'static str, u64> {
     BTreeMap::from([("hard_case_events", 3), ("cirislens_pseudonyms", 2)])
@@ -182,8 +208,8 @@ mod sqlite {
         drop(b);
         assert_eq!(
             history(&path),
-            vec![(300, "edition2_baseline".to_owned())],
-            "I1953: the baseline alone"
+            edition_two_history("sqlite"),
+            "I1953: the edition-2 history alone"
         );
         assert_eq!(count(&path, "store_edition_deletions"), 0);
     }
@@ -236,7 +262,7 @@ mod sqlite {
         );
         drop(b);
 
-        assert_eq!(history(&path), vec![(300, "edition2_baseline".to_owned())]);
+        assert_eq!(history(&path), edition_two_history("sqlite"));
         assert_eq!(
             count(&path, "hard_case_events"),
             0,
@@ -262,7 +288,12 @@ mod sqlite {
             .unwrap();
         assert_eq!(
             again.last_edition_upgrade().map(|r| (r.finding, r.deleted)),
-            Some((StoreFinding::EditionTwo { head: 300 }, false)),
+            Some((
+                StoreFinding::EditionTwo {
+                    head: edition_two_history("sqlite").last().unwrap().0
+                },
+                false
+            )),
             "I1954: the second open deletes nothing"
         );
         drop(again);
@@ -384,7 +415,7 @@ mod sqlite {
             .await
             .unwrap();
         assert!(r.deleted, "I1956: Delete mode deletes");
-        assert_eq!(history(&path), vec![(300, "edition2_baseline".to_owned())]);
+        assert_eq!(history(&path), edition_two_history("sqlite"));
     }
 
     /// **I1957 (sqlite) — a database persist did not create is never
@@ -572,10 +603,7 @@ mod postgres {
             Some((StoreFinding::Absent, false))
         );
         let c = client(&dsn).await;
-        assert_eq!(
-            history(&c).await,
-            vec![(300, "edition2_baseline".to_owned())]
-        );
+        assert_eq!(history(&c).await, edition_two_history("postgres"));
         assert_eq!(
             one(&c, "SELECT count(*) FROM cirislens.store_edition_deletions").await,
             0
@@ -615,10 +643,7 @@ mod postgres {
         );
         assert_eq!(earlier.rows, earlier.plane_counts.values().sum::<u64>());
         let c = client(&dsn).await;
-        assert_eq!(
-            history(&c).await,
-            vec![(300, "edition2_baseline".to_owned())]
-        );
+        assert_eq!(history(&c).await, edition_two_history("postgres"));
         assert_eq!(
             one(&c, "SELECT count(*) FROM cirislens.hard_case_events").await,
             0
@@ -658,7 +683,12 @@ mod postgres {
         )
         .await
         .unwrap();
-        assert_eq!(r.finding, StoreFinding::EditionTwo { head: 300 });
+        assert_eq!(
+            r.finding,
+            StoreFinding::EditionTwo {
+                head: edition_two_history("postgres").last().unwrap().0
+            }
+        );
     }
 
     /// **I1955 (postgres) — a live legal hold stops it, deleting nothing.**

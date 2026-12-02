@@ -2440,7 +2440,8 @@ impl Engine {
             crate::federation::edition2::ingest::INGEST_TIER,
         )
         .await?;
-        self.keep_disclosures(statement).await;
+        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Local)
+            .await;
         let status = crate::federation::edition2::second_signer_voice::outcome_of(
             directory.as_ref(),
             &outcome,
@@ -5685,7 +5686,8 @@ impl Engine {
             .await?;
         self.cut_retracted_file_bytes(statement).await;
         self.adopt_parked_file_bytes(statement).await;
-        self.keep_disclosures(statement).await;
+        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Unknown)
+            .await;
         Ok(out)
     }
 
@@ -5921,29 +5923,72 @@ impl Engine {
         .await?;
         self.cut_retracted_file_bytes(statement).await;
         self.adopt_parked_file_bytes(statement).await;
-        self.keep_disclosures(statement).await;
+        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Local)
+            .await;
         Ok(out)
     }
 
     /// v62.0.3 (CC 2.6.1.10) — blind members are minted as disclosures and
-    /// held on the bytes plane: keep the disclosures an admitted `statement`
-    /// presented ([`crate::ask::disclosures::keep`]). The statement itself is
-    /// held without them. A failure is logged; the row stands either way.
+    /// held on the bytes plane. After an admission: keep the disclosures the
+    /// `statement` presented ([`crate::ask::disclosures::keep`], by
+    /// `presenter`), and, when it is a `withdraws`, cut the disclosures of
+    /// each row it names as its target that this node now holds an admitted
+    /// withdrawal of ([`crate::ask::disclosures::cut_if_withdrawn`]). The
+    /// statement itself is held without its disclosures. A failure is
+    /// logged; the row stands either way.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    async fn keep_disclosures(&self, statement: &[u8]) {
+    async fn after_admission_disclosures(
+        &self,
+        statement: &[u8],
+        presenter: crate::ask::disclosures::Presenter<'_>,
+    ) {
         let kept = match &self.backend {
             #[cfg(feature = "sqlite")]
             BackendDispatch::Sqlite(b) => {
-                crate::ask::disclosures::keep(b.as_ref(), statement).await
+                crate::ask::disclosures::keep(b.as_ref(), statement, presenter).await
             }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
-                crate::ask::disclosures::keep(b.as_ref(), statement).await
+                crate::ask::disclosures::keep(b.as_ref(), statement, presenter).await
             }
         };
         match kept {
             Ok(o) => tracing::debug!(outcome = ?o, "disclosures kept"),
             Err(e) => tracing::warn!(error = %e, "keeping a statement's disclosures failed"),
+        }
+        let Some((_, row_type)) = crate::federation::edition2::emit::family_of_statement(statement)
+        else {
+            return;
+        };
+        if row_type != "withdraws" {
+            return;
+        }
+        let Some((_, payload)) = crate::federation::edition2::liveness::statement_parts(statement)
+        else {
+            return;
+        };
+        let Ok(names) = crate::federation::edition2::names::names_of(&payload) else {
+            return;
+        };
+        let node = self.local_derived_key_id().await.unwrap_or_default();
+        let at = crate::host::clock::now();
+        for n in names.iter().filter(|n| n.role == "target") {
+            let cut = match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), &n.row, &node, at).await
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), &n.row, &node, at).await
+                }
+            };
+            match cut {
+                Ok(c) => tracing::debug!(cut = ?c, "withdrawn row's disclosures"),
+                Err(e) => {
+                    tracing::warn!(error = %e, "cutting a withdrawn row's disclosures failed")
+                }
+            }
         }
     }
 
@@ -5971,36 +6016,31 @@ impl Engine {
         }
     }
 
-    /// v62.0.3 (CC 2.6.1.10) — erase row `row`'s disclosures on the bytes
-    /// plane under `route`, requested by `claimant`
-    /// ([`crate::ask::disclosures::erase`]). The row, its statements and its
-    /// id are unchanged.
+    /// v62.0.3 (CC 2.6.1.10) — keep a disclosure set `presenter` (a peer
+    /// node) handed this node for held row `row`: the bytes of the row,
+    /// travelling peer to peer ([`crate::ask::disclosures::keep_set`]: the
+    /// presenter must be in the row's audience; nothing is kept where a
+    /// tombstone stands or an admitted withdrawal of the row is held).
     ///
     /// # Errors
     /// [`crate::ask::disclosures::DisclosureError`].
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn erase_disclosures(
+    pub async fn put_disclosures(
         &self,
+        presenter: &crate::present::Key,
         row: &crate::federation::edition2::names::RowId,
-        route: crate::ask::disclosures::ErasureRoute,
-        claimant: &str,
-    ) -> Result<crate::ask::disclosures::Erased, crate::ask::disclosures::DisclosureError> {
-        let executed_by = self
-            .local_derived_key_id()
-            .await
-            .unwrap_or_else(|_| claimant.to_owned());
-        let e = crate::ask::disclosures::Erasure {
-            route,
-            claimant,
-            executed_by: &executed_by,
-            at: crate::host::clock::now(),
-        };
+        set: &crate::federation::erasable::DisclosureSet,
+    ) -> Result<crate::ask::disclosures::KeepOutcome, crate::ask::disclosures::DisclosureError>
+    {
+        let p = crate::ask::disclosures::Presenter::Peer(presenter);
         match &self.backend {
             #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(b) => crate::ask::disclosures::erase(b.as_ref(), row, &e).await,
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::disclosures::keep_set(b.as_ref(), row, set, p).await
+            }
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
-                crate::ask::disclosures::erase(b.as_ref(), row, &e).await
+                crate::ask::disclosures::keep_set(b.as_ref(), row, set, p).await
             }
         }
     }
