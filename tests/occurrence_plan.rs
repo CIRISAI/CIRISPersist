@@ -198,8 +198,8 @@ async fn scenario(dsn: &str) {
     let p = plan(&f);
     assert_eq!(
         p.owed.iter().map(|o| o.scope.clone()).collect::<Vec<_>>(),
-        vec![OwedScope::SelfScope, OwedScope::Federation],
-        "a new device is owed a row per cohort: {p:?}"
+        vec![OwedScope::SelfScope],
+        "a new device is owed its self add alone while the add is held: {p:?}"
     );
 
     // Withdrawn: back to self.
@@ -429,6 +429,19 @@ async fn device_scope_reading(dsn: &str) {
         !occurrence_concluded(d, &row2).await.unwrap(),
         "a device whose record is self-issued does not conclude"
     );
+
+    // The order is a rule: the roster's landed head is the tips of the
+    // concluded self adds (this fixture's two adds both name the person's
+    // record, so both are tips), and a seated key is owed no self row. (The
+    // fixture cannot hold an add open under the seat lane; the open / re-draft
+    // decisions are witnessed over the facts in the plan tests.)
+    let f = read_facts(d, &p.pen.iss, &[]).await.unwrap();
+    assert!(
+        f.landed.contains(&row.0),
+        "the landed head holds the add: {f:?}"
+    );
+    assert!(f.devices.iter().all(|x| x.open_add.is_none()), "{f:?}");
+    assert!(plan(&f).owed.is_empty(), "{f:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -615,10 +628,12 @@ async fn an_occurrence_and_its_revocation_state_every_listed_scope() {
         let o = ciris_persist::ask::occurrence_plan::OwedOccurrence {
             device: dev.pen.iss.clone(),
             scope: scope.clone(),
+            heads: Vec::new(),
         };
         let w = ciris_persist::ask::occurrence_plan::OwedWithdrawal {
             device: dev.pen.iss.clone(),
             scope: scope.clone(),
+            heads: Vec::new(),
         };
         let tmpl = Occurrence {
             kind: OccurrenceKind::DeviceUnderPerson {
@@ -1161,8 +1176,10 @@ fn facts(bindings: &[OwedScope], devices: &[(&str, &[OwedScope])]) -> PlanFacts 
             .map(|(d, h)| DeviceFacts {
                 device: (*d).into(),
                 held: h.iter().cloned().collect(),
+                ..DeviceFacts::default()
             })
             .collect(),
+        landed: Vec::new(),
     }
 }
 
@@ -1229,12 +1246,12 @@ fn the_plan_owes_one_row_per_device_per_cohort_and_self_always() {
             vec![],
         ),
         (
-            "a NEW DEVICE yields a draft per cohort",
+            "a NEW DEVICE yields its self add ONLY (the rest wait for it to land)",
             facts(
                 &[Federation, fam("F")],
                 &[("d1", &[SelfScope, Federation, fam("F")]), ("d2", &[])],
             ),
-            vec![("d2", SelfScope), ("d2", Federation), ("d2", fam("F"))],
+            vec![("d2", SelfScope)],
             vec![],
         ),
         (
@@ -1667,4 +1684,166 @@ mod person_reads {
         directory(&dsn).await;
         fresh_pg::drop_pg(&base, &name).await;
     }
+}
+
+// ---- the order is a rule (CC 3.3.6.4): self add first, one change at a time ----
+
+fn dev(d: &str, held: &[OwedScope]) -> DeviceFacts {
+    DeviceFacts {
+        device: d.into(),
+        held: held.iter().cloned().collect(),
+        ..DeviceFacts::default()
+    }
+}
+
+fn h(n: u8) -> [u8; 32] {
+    [n; 32]
+}
+
+#[test]
+fn a_new_device_is_one_self_draft_first_and_its_other_cohorts_name_the_landed_head() {
+    let bindings: BTreeSet<OwedScope> = [Federation, fam("F")].into();
+    // The add is HELD (an open self row at the landed head): nothing more is
+    // planned, not the other cohorts and not a second add.
+    let mut held = dev("d2", &[]);
+    held.open_add = Some(vec![h(1)]);
+    let f = PlanFacts {
+        bindings: bindings.clone(),
+        devices: vec![dev("d1", &[SelfScope, Federation, fam("F")]), held],
+        landed: vec![h(1)],
+    };
+    assert!(plan(&f).owed.is_empty(), "the add is open: {:?}", plan(&f));
+    // It lands: the other cohorts are owed, naming the landed head.
+    let f = PlanFacts {
+        bindings: bindings.clone(),
+        devices: vec![
+            dev("d1", &[SelfScope, Federation, fam("F")]),
+            dev("d2", &[SelfScope]),
+        ],
+        landed: vec![h(2)],
+    };
+    let p = plan(&f);
+    assert_eq!(
+        p.owed
+            .iter()
+            .map(|o| (o.device.as_str(), o.scope.clone(), o.heads.clone()))
+            .collect::<Vec<_>>(),
+        vec![("d2", Federation, vec![h(2)]), ("d2", fam("F"), vec![h(2)])],
+        "{p:?}"
+    );
+}
+
+#[test]
+fn two_new_devices_are_one_self_draft_and_the_second_waits_for_the_first_to_land() {
+    let f = PlanFacts {
+        bindings: BTreeSet::new(),
+        devices: vec![dev("d2", &[]), dev("d3", &[])],
+        landed: vec![h(1)],
+    };
+    let p = plan(&f);
+    assert_eq!(
+        p.owed.iter().map(|o| o.device.as_str()).collect::<Vec<_>>(),
+        vec!["d2"],
+        "ONE self draft: {p:?}"
+    );
+    assert_eq!(p.owed[0].heads, vec![h(1)]);
+    // d2's add is held at the landed head: d3 is not drafted.
+    let mut d2 = dev("d2", &[]);
+    d2.open_add = Some(vec![h(1)]);
+    let f = PlanFacts {
+        bindings: BTreeSet::new(),
+        devices: vec![d2, dev("d3", &[])],
+        landed: vec![h(1)],
+    };
+    assert!(plan(&f).owed.is_empty(), "{:?}", plan(&f));
+    // d2 lands (the head moves): d3 is drafted on the NEW landed head.
+    let f = PlanFacts {
+        bindings: BTreeSet::new(),
+        devices: vec![dev("d2", &[SelfScope]), dev("d3", &[])],
+        landed: vec![h(2)],
+    };
+    let p = plan(&f);
+    assert_eq!(
+        p.owed
+            .iter()
+            .map(|o| (o.device.as_str(), o.heads.clone()))
+            .collect::<Vec<_>>(),
+        vec![("d3", vec![h(2)])]
+    );
+    // An open add held when ANOTHER lands is re-drafted on the new head.
+    let mut d3 = dev("d3", &[]);
+    d3.open_add = Some(vec![h(1)]);
+    let f = PlanFacts {
+        bindings: BTreeSet::new(),
+        devices: vec![dev("d2", &[SelfScope]), d3],
+        landed: vec![h(2)],
+    };
+    let p = plan(&f);
+    assert_eq!(
+        p.owed
+            .iter()
+            .map(|o| (o.device.as_str(), o.scope.clone(), o.heads.clone()))
+            .collect::<Vec<_>>(),
+        vec![("d3", SelfScope, vec![h(2)])],
+        "{p:?}"
+    );
+}
+
+#[test]
+fn an_eviction_is_the_self_revocation_first_and_the_other_cohort_withdrawals_after_it_lands() {
+    let bindings: BTreeSet<OwedScope> = [Federation].into();
+    let mut d2 = dev("d2", &[SelfScope, Federation]);
+    d2.evict_requested = true;
+    let f = PlanFacts {
+        bindings: bindings.clone(),
+        devices: vec![dev("d1", &[SelfScope, Federation]), d2],
+        landed: vec![h(1)],
+    };
+    let p = plan(&f);
+    assert_eq!(
+        p.withdrawals
+            .iter()
+            .map(|w| (w.device.as_str(), w.scope.clone(), w.heads.clone()))
+            .collect::<Vec<_>>(),
+        vec![("d2", SelfScope, vec![h(1)])],
+        "the revocation at self alone: {p:?}"
+    );
+    // The revocation is held: nothing more.
+    let mut d2 = dev("d2", &[SelfScope, Federation]);
+    d2.open_evict = Some(vec![h(1)]);
+    let f = PlanFacts {
+        bindings: bindings.clone(),
+        devices: vec![dev("d1", &[SelfScope, Federation]), d2],
+        landed: vec![h(1)],
+    };
+    assert!(plan(&f).withdrawals.is_empty(), "{:?}", plan(&f));
+    // It lands: the key's other-cohort rows end, naming the landed head.
+    let mut d2 = dev("d2", &[SelfScope, Federation]);
+    d2.evicted = true;
+    let f = PlanFacts {
+        bindings,
+        devices: vec![dev("d1", &[SelfScope, Federation]), d2],
+        landed: vec![h(2)],
+    };
+    let p = plan(&f);
+    assert_eq!(
+        p.withdrawals
+            .iter()
+            .map(|w| (w.device.as_str(), w.scope.clone(), w.heads.clone()))
+            .collect::<Vec<_>>(),
+        vec![("d2", Federation, vec![h(2)])],
+        "{p:?}"
+    );
+    // One change at a time: an open add blocks a requested eviction.
+    let mut d3 = dev("d3", &[]);
+    d3.open_add = Some(vec![h(1)]);
+    let mut d2 = dev("d2", &[SelfScope]);
+    d2.evict_requested = true;
+    let f = PlanFacts {
+        bindings: BTreeSet::new(),
+        devices: vec![d2, d3],
+        landed: vec![h(1)],
+    };
+    let p = plan(&f);
+    assert!(p.owed.is_empty() && p.withdrawals.is_empty(), "{p:?}");
 }
