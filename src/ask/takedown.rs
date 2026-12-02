@@ -19,7 +19,9 @@
 //! notice itself ([`sweep`]). One header in `purge_executions` (`notice_id`
 //! the notice's row id, hex) and ONE tombstone in `purge_tombstones` on the
 //! bytes plane, `record_ref` the content digest. A duty holder's takedown
-//! reaches the bytes plane only; there is no steward-purge route here.
+//! reaches the bytes plane only. The steward purge (`crate::ask::steward`)
+//! writes the same header and tombstones and reads through the same
+//! withhold, refusal and finalize doors here.
 //!
 //! WITHHELD IS READ, NEVER STORED (CC 4.5.3: "Whether bytes are withheld is
 //! computed when they are read, never stored as a flag"). [`withheld`] asks
@@ -218,6 +220,10 @@ pub struct TakedownReport {
 /// basis (CC 4.5.3, counted from this node's execution).
 #[must_use]
 pub fn settles_at(e: &PurgeExecution) -> chrono::DateTime<chrono::Utc> {
+    if e.legal_basis == sp::STEWARD_PURGE_BASIS {
+        // CC 4.5.3, the purge dwell: W = 72 h after the tombstone.
+        return e.executed_at + chrono::Duration::seconds(sp::PURGE_SETTLE_DWELL_SECS);
+    }
     match basis_disposition(&e.legal_basis) {
         Some(TakedownDisposition::WithholdThenDelete { window_days }) => {
             e.executed_at + chrono::Duration::days(window_days)
@@ -335,34 +341,79 @@ where
     Ok(report)
 }
 
-/// The notices whose bytes-plane tombstone names `sha256`, each with whether
-/// it STANDS now: `false` only where the crate reads the notice and says it
-/// is not in force (reversed, lifted, standing ended). A notice it cannot
-/// read here stands (the deletion duty fails closed).
-async fn tombstones_of<D>(dir: &D, sha256: &[u8; 32]) -> Result<Vec<(String, bool)>, Error>
+/// Whether the tombstones of the notice `n` (hex) STAND now: `false` only
+/// where the notice is read as lifted. A duty holder's notice: the crate
+/// reads it not in force (reversed, lifted, standing ended). A steward purge:
+/// a counted ruling reversed it ([`crate::ask::steward::reversed`]). A notice
+/// that cannot be read here stands (the deletion duty fails closed).
+async fn notice_stands<D>(dir: &D, n: &str) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut id = [0u8; 32];
+    if hex::decode_to_slice(n, &mut id).is_err() {
+        return Ok(true);
+    }
+    let steward = dir
+        .purge_execution(n)
+        .await?
+        .is_some_and(|e| e.legal_basis == sp::STEWARD_PURGE_BASIS);
+    if steward {
+        return Ok(!crate::ask::steward::reversed(dir, &RowId(id)).await?);
+    }
+    Ok(!matches!(
+        seats::takedown_reading(dir, &RowId(id)).await,
+        Ok(TakedownReading {
+            in_force: false,
+            ..
+        })
+    ))
+}
+
+/// The notices whose tombstone on `plane` names `record_ref`, each with
+/// whether it STANDS now ([`notice_stands`]).
+async fn tombstones_on<D>(
+    dir: &D,
+    plane: PurgePlane,
+    record_ref: &str,
+) -> Result<Vec<(String, bool)>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
     let mut out = Vec::new();
     for n in dir
-        .purge_tombstone_notices(PurgePlane::Blob.as_str(), &hex::encode(sha256))
+        .purge_tombstone_notices(plane.as_str(), record_ref)
         .await?
     {
-        let mut id = [0u8; 32];
-        let stands = if hex::decode_to_slice(&n, &mut id).is_ok() {
-            !matches!(
-                seats::takedown_reading(dir, &RowId(id)).await,
-                Ok(TakedownReading {
-                    in_force: false,
-                    ..
-                })
-            )
-        } else {
-            true
-        };
+        let stands = notice_stands(dir, &n).await?;
         out.push((n, stands));
     }
     Ok(out)
+}
+
+/// The notices whose bytes-plane tombstone names `sha256`, each with whether
+/// it STANDS now.
+async fn tombstones_of<D>(dir: &D, sha256: &[u8; 32]) -> Result<Vec<(String, bool)>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    tombstones_on(dir, PurgePlane::Blob, &hex::encode(sha256)).await
+}
+
+/// The steward purge that withholds the ROW `row` now (a standing tombstone
+/// on the attestation plane names its id), or `None`.
+///
+/// # Errors
+/// Directory reads.
+pub async fn withheld_standing<D>(dir: &D, row: &RowId) -> Result<Option<String>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(tombstones_on(dir, PurgePlane::Attestation, &hex_id(row))
+        .await?
+        .into_iter()
+        .find(|(_, stands)| *stands)
+        .map(|(n, _)| n))
 }
 
 /// **`purge_withheld`**: the notice that withholds the bytes `sha256` on this
@@ -421,8 +472,10 @@ where
     })
 }
 
-/// A small file's row (it carries its bytes) whose digest a standing
-/// tombstone names: the notice that withholds the row whole, or `None`.
+/// The notice that withholds the row `row` whole, or `None`: a steward
+/// purge's standing tombstone of the row ([`withheld_standing`]), or, for a
+/// small file's row (it carries its bytes), a standing tombstone of its
+/// digest.
 ///
 /// # Errors
 /// Directory reads.
@@ -430,6 +483,9 @@ pub async fn withheld_row<D>(dir: &D, row: &RowId) -> Result<Option<String>, Err
 where
     D: FederationDirectory + ?Sized,
 {
+    if let Some(n) = withheld_standing(dir, row).await? {
+        return Ok(Some(n));
+    }
     match small_file_digest(dir, row).await? {
         Some(sha) => withheld(dir, &sha).await,
         None => Ok(None),
@@ -446,6 +502,19 @@ pub async fn refuse_tombstoned_statement<D>(dir: &D, statement: &[u8]) -> Result
 where
     D: FederationDirectory + ?Sized,
 {
+    // A row a standing steward purge names (CC 2.4.1.1: a tombstoned record
+    // is refused at every door that could bring it back).
+    if let Some(row) = RowId::of_statement(statement) {
+        if let Some(notice_id) = withheld_standing(dir, &row).await? {
+            return Err(refused(
+                token::TOMBSTONED,
+                serde_json::json!({
+                    "record_id": format!("attestation:{}", hex_id(&row)),
+                    "notice_id": notice_id,
+                }),
+            ));
+        }
+    }
     let Some((family, _)) = crate::federation::edition2::emit::family_of_statement(statement)
     else {
         return Ok(());
@@ -527,40 +596,198 @@ where
 }
 
 /// How [`finalize`] cuts a small file's IN-ROW bytes (a `file:v1` row that
-/// carries `bytes`). AWAITING CC (Kernel K31, 2026-12-01): CC's earlier
-/// ruling drops the whole row; Kernel proposes an id-only stub presented with
-/// the same `room()` / `obj()` / digest, so the notice stays readable and a
-/// later reversal can lift it.
+/// carries `bytes`), at hard delete or at once under an immediate basis.
+/// Inside a withhold window nothing is dropped (the row is held, not served).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InlineFileCut {
-    /// Drop the row whole (CC's ruling as it stands).
+    /// Drop the row whole and keep nothing of it (CC's ruling before
+    /// rc23-pre11; the notice can no longer be read).
     DropRow,
-    /// Keep an id-only stub of the row (Kernel's proposal; not built until
-    /// CC rules: [`stub_inline_file_row`]).
+    /// Drop the row whole and keep CC 2.7.10's set beside the tombstone: the
+    /// row's id, the rows it names, the fields a rule reads, never the
+    /// bytes ([`stub_inline_file_row`]), presented as the content row so the
+    /// notice stays readable (CC v1.0-rc23-pre11, the stub ruling; Kernel
+    /// K31).
     IdOnlyStub,
 }
 
-/// THE SWITCH for a small file's in-row bytes: flip to
-/// [`InlineFileCut::IdOnlyStub`] once CC rules for Kernel's stub.
-pub const INLINE_FILE_CUT: InlineFileCut = InlineFileCut::DropRow;
+/// THE SWITCH for a small file's in-row bytes. [`InlineFileCut::IdOnlyStub`]
+/// is CC's ruling at `v1.0-rc23-pre11`.
+pub const INLINE_FILE_CUT: InlineFileCut = InlineFileCut::IdOnlyStub;
 
-/// The stub path for a small file's in-row bytes (Kernel K31): replace the
-/// row's statements with an id-only stub that presents the same room, object
-/// and digest and carries no bytes. NOT BUILT until CC rules on the stub's
-/// shape: it refuses (`Unsupported`), so the switch cannot select it
-/// silently.
+/// The kept set of a dropped row (CC 2.7.10), as `purge_row_stubs` stores it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RowStub {
+    statement_id: String,
+    signer: String,
+    iss: String,
+    row_type: String,
+    family: String,
+    sub: String,
+    author: Option<String>,
+    asserted_at_ms: i64,
+    refs: Vec<(String, String)>,
+    names: Vec<String>,
+    /// The payload as CDE, hex, with `body.bytes` removed.
+    payload: String,
+}
+
+fn without_bytes(v: &Value) -> Value {
+    let Value::Map(m) = v else { return v.clone() };
+    Value::Map(
+        m.iter()
+            .map(|(k, x)| {
+                if k.as_text() == Some("body") {
+                    let body = match x {
+                        Value::Map(b) => Value::Map(
+                            b.iter()
+                                .filter(|(bk, _)| bk.as_text() != Some("bytes"))
+                                .cloned()
+                                .collect(),
+                        ),
+                        other => other.clone(),
+                    };
+                    (k.clone(), body)
+                } else {
+                    (k.clone(), x.clone())
+                }
+            })
+            .collect(),
+    )
+}
+
+fn unhex32(s: &str) -> Option<[u8; 32]> {
+    let mut out = [0u8; 32];
+    hex::decode_to_slice(s, &mut out).ok()?;
+    Some(out)
+}
+
+/// Drop a small file's row whole and keep its stub (CC rc23-pre11): the row's
+/// kept set is written beside the tombstone, in the same transaction that
+/// deletes its statements. The statements deleted.
 ///
 /// # Errors
-/// [`Error::Unsupported`] until built.
-#[allow(clippy::unused_async)]
-pub async fn stub_inline_file_row<D>(dir: &D, row: &RowId, sha256_hex: &str) -> Result<u64, Error>
+/// Directory reads and writes.
+pub async fn stub_inline_file_row<D>(
+    dir: &D,
+    row: &RowId,
+    sha256_hex: &str,
+    notice_id: &str,
+) -> Result<u64, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    let _ = (dir, row, sha256_hex);
-    Err(Error::Unsupported {
-        method: "stub_inline_file_row (awaiting CC on Kernel K31)",
-    })
+    stub_and_drop_row(dir, row, PurgePlane::Blob, sha256_hex, notice_id).await
+}
+
+/// Drop the row `row` whole and keep its stub, gated on a tombstone on
+/// `plane` naming `record_ref` (a small file's digest; a steward purge's row
+/// id). The statements deleted.
+///
+/// # Errors
+/// Directory reads and writes.
+pub(crate) async fn stub_and_drop_row<D>(
+    dir: &D,
+    row: &RowId,
+    plane: PurgePlane,
+    record_ref: &str,
+    notice_id: &str,
+) -> Result<u64, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Loaded::Row(r) = rows::load_row(dir, row).await.map_err(rows_err)? else {
+        return Ok(0);
+    };
+    let Some(lead) = r.voices.first() else {
+        return Ok(0);
+    };
+    let stub = RowStub {
+        statement_id: hex::encode(lead.statement_id),
+        signer: r.signer.clone(),
+        iss: lead.iss.clone(),
+        row_type: r.row_type.clone(),
+        family: r.family.clone(),
+        sub: r.sub.clone(),
+        author: r.author.clone(),
+        asserted_at_ms: r.asserted_at_ms,
+        refs: r
+            .refs
+            .iter()
+            .map(|n| (n.role.clone(), hex_id(&n.row)))
+            .collect(),
+        names: r.names.iter().map(hex_id).collect(),
+        payload: hex::encode(ciris_verify_core::cde::encode(&without_bytes(
+            r.payload.as_ref().unwrap_or(&Value::Null),
+        ))),
+    };
+    let json = serde_json::to_string(&stub)
+        .map_err(|e| Error::Backend(format!("takedown: stub encode: {e}")))?;
+    dir.purge_drop_tombstoned_row(&row.0, plane.as_str(), record_ref, notice_id, Some(&json))
+        .await
+}
+
+/// The kept set of a row a takedown dropped whole, presented as the row (for
+/// the rule crate only: it is never served, and the row reads not held
+/// everywhere else). `None` when no stub is kept for `row`.
+///
+/// # Errors
+/// Directory reads; a stored stub that no longer decodes.
+pub async fn stub_row<D>(dir: &D, row: &RowId) -> Result<Option<crate::present::PRow>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(json) = dir.purge_row_stub(&hex_id(row)).await? else {
+        return Ok(None);
+    };
+    let bad = |why: &str| Error::Backend(format!("takedown: stub {}: {why}", hex_id(row)));
+    let s: RowStub = serde_json::from_str(&json).map_err(|e| bad(&e.to_string()))?;
+    let payload_bytes = hex::decode(&s.payload).map_err(|e| bad(&e.to_string()))?;
+    let payload =
+        ciris_verify_core::cde::decode(&payload_bytes).map_err(|e| bad(&format!("{e:?}")))?;
+    let statement_id = unhex32(&s.statement_id).ok_or_else(|| bad("statement id"))?;
+    let refs = s
+        .refs
+        .iter()
+        .map(|(role, id)| {
+            unhex32(id)
+                .map(|r| crate::federation::edition2::names::Name {
+                    role: role.clone(),
+                    row: RowId(r),
+                })
+                .ok_or_else(|| bad("a ref"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let names = s
+        .names
+        .iter()
+        .map(|id| unhex32(id).map(RowId).ok_or_else(|| bad("a name")))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Some(crate::present::PRow {
+        id: *row,
+        signer: s.signer.clone(),
+        names,
+        refs,
+        row_type: s.row_type,
+        family: s.family,
+        sub: s.sub,
+        author: s.author,
+        asserted_at_ms: s.asserted_at_ms,
+        payload: Some(payload),
+        voices: vec![crate::present::row::PVoice {
+            statement_id,
+            key: s.signer,
+            iss: s.iss,
+            iat: u64::try_from(s.asserted_at_ms / 1000).ok(),
+            first_held_us: None,
+        }],
+        seat: Default::default(),
+        win: Default::default(),
+        key: Default::default(),
+        content: Default::default(),
+        aud: Default::default(),
+        standing: Default::default(),
+    }))
 }
 
 /// **`purge_finalize`** for a takedown: once its window has closed on THIS
@@ -607,6 +834,9 @@ where
             }),
         ));
     }
+    if e.legal_basis == sp::STEWARD_PURGE_BASIS {
+        return crate::ask::steward::finalize_settled(dir, notice, out, now).await;
+    }
     let reading = seats::takedown_reading(dir, notice).await;
     if let Ok(TakedownReading {
         in_force: false, ..
@@ -641,13 +871,21 @@ where
                 match INLINE_FILE_CUT {
                     InlineFileCut::DropRow => {
                         out.rows_dropped += u64::from(
-                            dir.purge_drop_tombstoned_file_row(&row.0, &t.record_ref)
-                                .await?
+                            dir.purge_drop_tombstoned_row(
+                                &row.0,
+                                PurgePlane::Blob.as_str(),
+                                &t.record_ref,
+                                &notice_id,
+                                None,
+                            )
+                            .await?
                                 > 0,
                         );
                     }
                     InlineFileCut::IdOnlyStub => {
-                        stub_inline_file_row(dir, row, &t.record_ref).await?;
+                        out.rows_dropped += u64::from(
+                            stub_inline_file_row(dir, row, &t.record_ref, &notice_id).await? > 0,
+                        );
                     }
                 }
             }
@@ -693,6 +931,11 @@ where
         .map_err(rows_err)?
     {
         if dir.purge_execution(&hex_id(&n)).await?.is_some() {
+            continue;
+        }
+        // A steward purge is executed with its selection
+        // (`crate::ask::steward::execute`), never by this sweep.
+        if matches!(notice_facts(dir, &n).await, Ok(f) if f.basis == sp::STEWARD_PURGE_BASIS) {
             continue;
         }
         match execute(dir, &n, executed_by, origin::REPLICATED, now).await {

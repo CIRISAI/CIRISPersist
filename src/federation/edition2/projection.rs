@@ -300,23 +300,23 @@ where
     Ok(Some(key))
 }
 
-/// v62.0.3 (CIRISServer#915; the Kernel's answer K36) — **project `kid`'s
-/// revocations into `federation_revocations`**: the revocation entries of the
-/// crate's `key_end::key_ends` over the key's concluded key lane (a
-/// `key:revocation` signed by the key itself that no rotation stands in the
-/// way of), each with its bound: `revoked_after` as stated, `None` for a
-/// revoke-all (the crate's bound is carried as an `Option`, as kernel 0.6.10
-/// states it). `revoked_at` is the revocation's `asserted_at`; `effective_at`
-/// its bound, or `revoked_at` for a revoke-all. The key's own row is
-/// projected first ([`project_recorded_key`]: the revocations' FK target).
-/// "Revoked at t" is `ask::scoring::key_revoked_at`, the crate's
-/// `key_end::revoked_at` over the same set.
+/// v62.0.3 (CIRISServer#915; the Kernel's answers K36, K45) — **project
+/// `kid`'s revocations into `federation_revocations`**: the revocation
+/// entries of the crate's `key_end::key_ends(c, kid, roster)`
+/// ([`crate::ask::seats::key_ends_of`]: the key lane and the person's self
+/// roster under the one key view every seat answer reads; `roster` is
+/// `seat::self_roster_ends`, the set `KeyReading::roster` takes): each a
+/// `key:revocation` signed by the key itself that no unvoided rotation stands
+/// in the way of, with its bound: `revoked_after` as stated, `None` for a
+/// revoke-all (carried as an `Option`, as kernel 0.6.10 states it).
+/// `revoked_at` is the revocation's `asserted_at`; `effective_at` its bound,
+/// or `revoked_at` for a revoke-all. The key's own row is projected first
+/// ([`project_recorded_key`]: the revocations' FK target). "Revoked at t" is
+/// [`crate::ask::seats::key_revoked_at`] over the same set.
 ///
-/// The self roster's voids are not read (no roster acts are presented), so a
-/// rotation the roster voided still stands in the way of a revocation here.
-///
-/// Empty (nothing written) when the key has no projectable record or its
-/// key lane is not all held.
+/// Empty (nothing written) when the key has no projectable record, or the
+/// crate is not asked (the lane is not all held, or a row of it is not
+/// presentable or undecided).
 ///
 /// # Errors
 /// Directory failures; a held revocation whose mapping does not build.
@@ -327,33 +327,28 @@ pub async fn project_key_revocations<F>(
 where
     F: FederationDirectory + ?Sized,
 {
-    use crate::present::k5;
+    use crate::ask::seats::{key_ends_of, AskError};
     let Some(key) = project_recorded_key(dir, kid).await? else {
         return Ok(Vec::new());
     };
-    let rows_err = |e: crate::ask::rows::Error| Error::Backend(format!("key lane: {e}"));
-    let Some(rows_v) = crate::ask::scoring::key_lane_rows(dir, &key.key_id)
-        .await
-        .map_err(rows_err)?
-    else {
-        return Ok(Vec::new());
+    let ends = match key_ends_of(dir, &key.key_id).await {
+        Ok(ends) => ends,
+        Err(AskError::Directory(e)) => return Err(*e),
+        Err(e @ (AskError::Gather(_) | AskError::Law(_))) => {
+            return Err(Error::Backend(format!("key ends of {}: {e}", key.key_id)));
+        }
+        // Not asked: the lane is not all held, or a row of it is not
+        // presentable or undecided. The next kept row of the lane projects.
+        Err(_) => return Ok(Vec::new()),
     };
-    let kept = k5::layers::kept(&rows_v, |_| true);
-    let c = k5::layers::conclude(kept, k5::key_end::conclude_rule_with_seat, None);
-    let ends = k5::key_end::key_ends(&c, &key.key_id, &std::collections::BTreeSet::new());
     let ed = base64::engine::general_purpose::STANDARD
         .decode(&key.pubkey_ed25519_base64)
         .map_err(|e| Error::Backend(format!("projected Ed25519 half: {e}")))?;
     let subject_digest = hex::encode(sha2::Sha256::digest(&ed));
     let mut out = Vec::new();
-    for (e, bound) in ends {
-        let r = c.g.row(e);
-        if r.key.revocation.is_none() {
-            continue;
-        }
-        // The presentation states a revoke-all as `Ms::MIN` (WIRE_MAP 5).
-        let bound = bound.filter(|b| *b != crate::present::Ms::MIN);
-        let Some(statement) = dir.edition2_voices(&r.id).await?.into_iter().next() else {
+    for end in ends.into_iter().filter(|e| e.revocation) {
+        let bound = end.bound;
+        let Some(statement) = dir.edition2_voices(&end.row).await?.into_iter().next() else {
             continue;
         };
         let admitted = crate::ask::rows::decode_statement(&statement).map_err(|why| {

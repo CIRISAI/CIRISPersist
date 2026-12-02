@@ -357,7 +357,7 @@ pub fn pure_statement_gates(bytes: &[u8], keys: &dyn KeyDirectory) -> Result<(),
     // cosigned event (a supersedes there would read as a revocation of the
     // revocation, a cosign of the cosign).
     if row_type == crate::federation::types::attestation_type::SUPERSEDES
-        && super::typed::never_replaced(family, &payload)
+        && super::typed::never_replaced(family)
     {
         return Err(refuse(
             crate::federation::malformed_row::SUPERSEDES_NOT_A_REPLACEMENT,

@@ -607,6 +607,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("count_identity_changes", ConnClass::Read),
     ("count_overrides", ConnClass::Read),
     ("count_traces", ConnClass::Read),
+    ("delete_traces_for_agent_id_hash", ConnClass::Write),
     ("cross_agent_divergence", ConnClass::Read),
     ("delete_blob_guarded", ConnClass::Write),
     ("enqueue_outbound", ConnClass::Write),
@@ -882,6 +883,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("put_erasure_execution", ConnClass::Write),
     ("put_disclosure_seal", ConnClass::Write),
     ("disclosure_seal_of", ConnClass::Read),
+    ("list_disclosure_seals", ConnClass::Read),
     ("purge_tombstone_notices", ConnClass::Read),
     ("list_purge_executions_since", ConnClass::Read),
     ("purge_delete_tombstoned_attestation", ConnClass::Write),
@@ -893,7 +895,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v62.0.3 (lane-takedown) — the restored purge write and a small file's
     // whole-row drop.
     ("purge_put_execution", ConnClass::Write),
-    ("purge_drop_tombstoned_file_row", ConnClass::Write),
+    ("purge_drop_tombstoned_row", ConnClass::Write),
+    ("purge_row_stub", ConnClass::Read),
     ("purge_mark_finalized", ConnClass::Write),
     ("test_seam_set_key_identity_type", ConnClass::Write),
     ("test_seam_drop_purge_tombstone", ConnClass::Write),
@@ -1011,6 +1014,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // hard_case write transaction it is handed (a helper over that `tx`).
     ("sqlite_hard_case_signer", ConnClass::HelperRead),
     ("sqlite_record_hard_case_in_tx", ConnClass::HelperWrite),
+    ("sqlite_erase_trace_in_tx", ConnClass::HelperWrite),
     ("sqlite_project_hard_case", ConnClass::HelperWrite),
     ("sqlite_project_detection", ConnClass::HelperWrite),
     // v60.0.0 (CIRISPersist#988 item 1) — the ledger projection's writer and

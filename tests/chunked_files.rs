@@ -1,19 +1,27 @@
 //! v62.0.3 (CIRISPersist#1283) — a large file's chunks, on BOTH backends.
 //!
 //! (1) A file over 16,384 bytes, cut into chunks ([`plan_file`]), is kept
-//!     manifest first, then chunk by chunk, each checked against the
-//!     manifest the file row's stream names; it reads back byte-identical,
-//!     whole and by chunk. A chunk that is not the manifest's at its position
-//!     is refused; a chunk before its manifest is a wait.
+//!     manifest first (with the head that seals its stream, signed by the
+//!     file row's signer: the manifest's chunk digests must recompute to the
+//!     head's RFC 6962 root, CC C47), then chunk by chunk, each checked
+//!     against the manifest; it reads back byte-identical, whole and by
+//!     chunk. A manifest that does not bind to the head, a head of another
+//!     signer, and a chunk that is not the manifest's at its position are
+//!     refused; a chunk before its manifest is a wait. The row's `size` is
+//!     the STORED size (CC C45).
 //! (2) The Kernel's blob gates over a chunk of the stream: no receipt is
-//!     `own_receipt_pending`; the holder's own `here` makes it `go` to a room
-//!     member; a stranger's node gets no `go`; a blob that is not the
-//!     stream's has no file row.
+//!     `own_receipt_pending`; the holder's own `here` FOR THAT CHUNK makes it
+//!     `go` to a room member (a receipt for another chunk, or for the
+//!     manifest, does not: per chunk, K42 / CC C46); a stranger's node gets no
+//!     `go`; a blob the verified manifest does not name has no file row; the
+//!     manifest digest is named too (K41).
 //! (3) An admitted withdrawal of the file row cuts the manifest and every
 //!     chunk; a chunk offered again is refused.
 //! (4) A private room's file: its chunks are sealed at rest (STREAM nonce,
 //!     stream-epoch DEK), their digests are the manifest's, and they open to
-//!     the file; under another key, or moved, they do not.
+//!     the file at the slot their position and the head give them (`last` on
+//!     the head's final chunk only, CC C48); under another key, moved, or
+//!     claimed `last` elsewhere, they do not.
 //! (5) The inline verbs Edge pins keep their answers (an inline file put,
 //!     held, got, served to a member), and a chunked file stays
 //!     `ChunkedNotServed` / `Undecided` through them.
@@ -25,7 +33,10 @@
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::blobs::{self, MayServe, PutOutcome};
-use ciris_persist::ask::chunks::{open_chunk, plan_file, ChunkOutcome, ManifestOutcome, StreamKey};
+use ciris_persist::ask::chunks::{
+    open_chunk, plan_file, ChunkOutcome, ManifestOutcome, StreamKey, HEAD_NOT_THE_PRODUCERS,
+    MANIFEST_NOT_BOUND,
+};
 use ciris_persist::ask::produce::{
     content_withdraw, file_row, found_room, further_voice, ContentFacts, FileAddress, FileBody,
     Founder, Founding, GroupKind, Pen, Retraction, RoomVoice,
@@ -170,12 +181,18 @@ async fn run(dsn: &str, base: u64) {
     let sid = stream_id(&a.pen.iss, &sha(&(base ^ 1).to_be_bytes()));
     let plan = plan_file(&sid, &big, 10_000, None).expect("plan");
     assert_eq!(plan.chunks.len(), 5);
+    assert_eq!(plan.size, big.len() as u64, "a clear file stores its bytes");
+    let n = plan.chunks.len() as u64;
+    let sth = e
+        .sign_stream_sth(&sid, &plan.leaves(), n)
+        .await
+        .expect("a's head");
     let fr = sign(
         &a,
         &file_row(
             &a.pen,
             FileAddress::Stream(&sid),
-            big.len() as u64,
+            plan.size,
             None,
             &body,
             &facts(base + 1000),
@@ -195,16 +212,78 @@ async fn run(dsn: &str, base: u64) {
     // A manifest that is not the row's (another size) is refused.
     let other = plan_file(&sid, &big[..30_000], 10_000, None).unwrap();
     assert!(matches!(
-        e.put_file_manifest(&file, &other.manifest).await.unwrap(),
+        e.put_file_manifest(&file, &other.manifest, &sth)
+            .await
+            .unwrap(),
         ManifestOutcome::NotTheManifest(_)
     ));
+    // A manifest of the row's size whose chunks are not the head's leaves
+    // does not bind to the head (CC C47), by the local token.
+    let mut swapped = big.clone();
+    swapped[0] ^= 0xFF;
+    let swapped = plan_file(&sid, &swapped, 10_000, None).unwrap();
+    match e
+        .put_file_manifest(&file, &swapped.manifest, &sth)
+        .await
+        .unwrap()
+    {
+        ManifestOutcome::NotTheManifest(why) => {
+            assert!(why.starts_with(MANIFEST_NOT_BOUND), "{why}")
+        }
+        o => panic!("an unbound manifest: {o:?}"),
+    }
+    // A head over fewer leaves (tree_size is not the chunk count) does not bind.
+    let short = e
+        .sign_stream_sth(&sid, &plan.leaves(), n - 1)
+        .await
+        .unwrap();
+    match e
+        .put_file_manifest(&file, &plan.manifest, &short)
+        .await
+        .unwrap()
+    {
+        ManifestOutcome::NotTheManifest(why) => {
+            assert!(why.starts_with(MANIFEST_NOT_BOUND), "{why}")
+        }
+        o => panic!("a head of another tree_size: {o:?}"),
+    }
+    // A head signed by another key (b's) is not the producer's.
+    let b_head = b
+        .engine
+        .sign_stream_sth(&sid, &plan.leaves(), n)
+        .await
+        .unwrap();
+    match e
+        .put_file_manifest(&file, &plan.manifest, &b_head)
+        .await
+        .unwrap()
+    {
+        ManifestOutcome::NotTheHead(why) => {
+            assert!(why.starts_with(HEAD_NOT_THE_PRODUCERS), "{why}")
+        }
+        o => panic!("another signer's head: {o:?}"),
+    }
     assert_eq!(
-        e.put_file_manifest(&file, &plan.manifest).await.unwrap(),
+        e.file_manifest(&file).await.unwrap(),
+        None,
+        "nothing is held from a refused manifest"
+    );
+    assert_eq!(
+        e.put_file_manifest(&file, &plan.manifest, &sth)
+            .await
+            .unwrap(),
         ManifestOutcome::Stored(plan.manifest_sha256)
     );
     assert_eq!(
-        e.put_file_manifest(&file, &plan.manifest).await.unwrap(),
+        e.put_file_manifest(&file, &plan.manifest, &sth)
+            .await
+            .unwrap(),
         ManifestOutcome::AlreadyHeld(plan.manifest_sha256)
+    );
+    let fwd = e.file_head(&file).await.unwrap().expect("the head is held");
+    assert_eq!(
+        (fwd.tree_size, fwd.root_hash),
+        (sth.tree_size, sth.root_hash)
     );
     assert_eq!(
         e.put_file_chunk(&file, 1, &plan.chunks[2]).await.unwrap(),
@@ -242,6 +321,7 @@ async fn run(dsn: &str, base: u64) {
     let held = e.file_holdings(&file).await.unwrap().unwrap();
     assert!(held.whole() && held.missing().is_empty());
     assert_eq!(held.stream_id, sid);
+    assert_eq!(held.manifest, Some(plan.manifest_sha256));
     assert_eq!(
         e.read_file(&file, &[]).await.unwrap().as_deref(),
         Some(&big[..]),
@@ -315,42 +395,68 @@ async fn run(dsn: &str, base: u64) {
         MayServe::Yes
     );
     assert_eq!(
-        e.put_file_manifest(&irow, &plan.manifest).await.unwrap(),
+        e.put_file_manifest(&irow, &plan.manifest, &sth)
+            .await
+            .unwrap(),
         ManifestOutcome::NotChunked
     );
 
     // ── (2) the Kernel's blob gates over a chunk of the stream ──
-    let size = big.len() as u64;
+    let size = plan.size;
     let c0 = sha(&plan.chunks[0]);
-    let offer = |to: &Person| {
+    let c1 = sha(&plan.chunks[1]);
+    let offer_of = |to: &Person, blob: [u8; 32]| {
         let l = link(&to.pen.iss, size);
         let to = to.pen.iss.clone();
         let me = a.pen.iss.clone();
         let sid = sid.clone();
         async move {
-            e.may_offer_file_blob(&me, &to, &sid, &c0, &l, true)
+            e.may_offer_file_blob(&me, &to, &sid, &blob, &l, true)
                 .await
                 .unwrap()
                 .word()
         }
     };
+    let offer = |to: &Person| offer_of(to, c0);
     assert_eq!(offer(&b).await, "own_receipt_pending");
-    let here = sign(
-        &a,
-        &e.own_file_blob_receipt(
-            &a.pen,
-            &file,
-            &c0,
-            CustodyState::Here,
-            RoomVoice::Public,
-            base + 2000,
-        )
-        .await
-        .expect("here draft"),
-    )
-    .await;
-    e.put_edition2_statement(&here, None).await.expect("here");
+    let pa = &a;
+    let receipt = |blob: [u8; 32], at: u64| async move {
+        let d = e
+            .own_file_blob_receipt(
+                &pa.pen,
+                &file,
+                &blob,
+                CustodyState::Here,
+                RoomVoice::Public,
+                at,
+            )
+            .await
+            .expect("here draft");
+        let s = sign(pa, &d).await;
+        e.put_edition2_statement(&s, None).await.expect("here");
+    };
+    // A receipt for the manifest, and one for chunk 1, are not a receipt for
+    // chunk 0 (K42 / CC C46: per stored object).
+    receipt(plan.manifest_sha256, base + 1990).await;
+    receipt(c1, base + 1995).await;
+    assert_eq!(
+        offer(&b).await,
+        "own_receipt_pending",
+        "a receipt for another blob does not cover chunk 0"
+    );
+    assert_eq!(offer_of(&b, c1).await, "go", "chunk 1's own receipt");
+    assert_eq!(
+        offer_of(&b, plan.manifest_sha256).await,
+        "go",
+        "the manifest digest is named and has its own receipt"
+    );
+    receipt(c0, base + 2000).await;
     assert_eq!(offer(&b).await, "go", "a room member's node may take it");
+    assert_eq!(
+        offer_of(&b, sha(&plan.chunks[2])).await,
+        "own_receipt_pending",
+        "chunk 2 has no receipt yet"
+    );
     let stranger = offer(&x).await;
     assert_ne!(stranger, "go", "a stranger's node may not");
     println!("offer to a stranger: {stranger}");
@@ -416,7 +522,9 @@ async fn run(dsn: &str, base: u64) {
         ChunkOutcome::Withdrawn
     );
     assert_eq!(
-        e.put_file_manifest(&file, &plan.manifest).await.unwrap(),
+        e.put_file_manifest(&file, &plan.manifest, &sth)
+            .await
+            .unwrap(),
         ManifestOutcome::Withdrawn
     );
     assert!(
@@ -431,13 +539,22 @@ async fn run(dsn: &str, base: u64) {
         epoch: 4,
     };
     let pplan = plan_file(&psid, &big, 10_000, Some(&key)).expect("sealed plan");
+    assert!(
+        pplan.size > big.len() as u64,
+        "a sealed file's size is its stored bytes (CC C45)"
+    );
+    let pn = pplan.chunks.len() as u64;
+    let phead = e
+        .sign_stream_sth(&psid, &pplan.leaves(), pn)
+        .await
+        .expect("a's head");
     let voice_head = sha(b"a voice head");
     let pr = sign(
         &a,
         &file_row(
             &a.pen,
             FileAddress::Stream(&psid),
-            big.len() as u64,
+            pplan.size,
             None,
             &FileBody::Private {
                 epoch: 0,
@@ -465,11 +582,22 @@ async fn run(dsn: &str, base: u64) {
     assert!(pf.sealed);
     // A clear manifest is not a private room's.
     assert!(matches!(
-        e.put_file_manifest(&prow, &plan.manifest).await.unwrap(),
+        e.put_file_manifest(&prow, &plan.manifest, &phead)
+            .await
+            .unwrap(),
         ManifestOutcome::NotTheManifest(_)
     ));
+    // The clear file's head is of another stream.
+    assert!(matches!(
+        e.put_file_manifest(&prow, &pplan.manifest, &sth)
+            .await
+            .unwrap(),
+        ManifestOutcome::NotTheHead(_)
+    ));
     assert_eq!(
-        e.put_file_manifest(&prow, &pplan.manifest).await.unwrap(),
+        e.put_file_manifest(&prow, &pplan.manifest, &phead)
+            .await
+            .unwrap(),
         ManifestOutcome::Stored(pplan.manifest_sha256)
     );
     for (i, c) in pplan.chunks.iter().enumerate() {
@@ -489,19 +617,25 @@ async fn run(dsn: &str, base: u64) {
                 .any(|w| w == &plain[..plain.len().min(64)]),
             "chunk {i} is sealed at rest"
         );
-        let last = i + 1 == pplan.chunks.len();
+        assert_eq!(stored.len() as u64, u64::from(entry.size), "a stored size");
+        // `last` is the holder's, from the head: the chunk at tree_size - 1.
+        let last = (i as u64) + 1 == m.head_tree_size;
         assert_eq!(
-            open_chunk(&psid, &key, seq, Some((i as u32, last)), &stored).unwrap(),
+            open_chunk(&psid, &key, seq, (i as u32, last), &stored).unwrap(),
             plain,
             "chunk {i} opens to its plaintext"
+        );
+        assert!(
+            open_chunk(&psid, &key, seq, (i as u32, !last), &stored).is_err(),
+            "chunk {i} does not open at a slot the head does not give it"
         );
         let wrong = StreamKey {
             dek: [9; 32],
             epoch: 4,
         };
-        assert!(open_chunk(&psid, &wrong, seq, None, &stored).is_err());
+        assert!(open_chunk(&psid, &wrong, seq, (i as u32, last), &stored).is_err());
         assert!(
-            open_chunk(&psid, &key, seq + 1, None, &stored).is_err(),
+            open_chunk(&psid, &key, seq + 1, (i as u32 + 1, last), &stored).is_err(),
             "a chunk moved to another position does not open"
         );
     }
@@ -527,6 +661,34 @@ fn fresh_base() -> u64 {
     now - 3_600_000
 }
 
+/// A database of the test's own on `CIRIS_PERSIST_TEST_PG_URL`'s server
+/// (never the shared one: a seat question over every other test's rooms is
+/// not this test's), dropped by [`drop_pg`].
+async fn fresh_pg() -> Option<(String, String, String)> {
+    let base = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok()?;
+    let name = format!("t_{}", uuid::Uuid::new_v4().simple());
+    let (client, conn) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
+        .await
+        .expect("connect base");
+    tokio::spawn(conn);
+    client
+        .batch_execute(&format!("CREATE DATABASE {name}"))
+        .await
+        .expect("create db");
+    let (head, _) = base.rsplit_once('/').expect("a DSN with a database");
+    Some((format!("{head}/{name}"), base, name))
+}
+
+async fn drop_pg(base: &str, name: &str) {
+    let (client, conn) = tokio_postgres::connect(base, tokio_postgres::NoTls)
+        .await
+        .expect("connect base");
+    tokio::spawn(conn);
+    let _ = client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn chunked_files_sqlite() {
     run("sqlite::memory:", fresh_base()).await;
@@ -534,9 +696,10 @@ async fn chunked_files_sqlite() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn chunked_files_postgres() {
-    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+    let Some((dsn, base, name)) = fresh_pg().await else {
         eprintln!("chunked_files_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
     run(&dsn, fresh_base()).await;
+    drop_pg(&base, &name).await;
 }

@@ -59,7 +59,7 @@ use crate::federation::erasable::{self, digest_of, DisclosureDigest, DisclosureS
 use crate::federation::namespace::family_table::{self, WithdrawalDescent};
 use crate::federation::steward_purge::{self as sp, PurgeExecution, PurgePlane, PurgeTombstone};
 use crate::federation::{BlobStorage, FederationDirectory};
-use crate::present::k5::withdraws;
+use crate::present::k5::{erasure, withdraws};
 use crate::present::Key;
 
 /// Errors of the disclosure reads and writes.
@@ -392,10 +392,14 @@ pub enum Fetched {
     Waiting(Vec<RowId>),
     /// The audience read does not answer for this row.
     Undecided(&'static str),
-    /// Not held for this peer: a `self` / `family` row's disclosures are
-    /// sealed at rest and served to no peer until the recipients'
-    /// `key_grant:content:v1` grants exist (being in a row's audience as a
-    /// holder is not being a reader).
+    /// A `self` / `family` row's disclosures, sealed: the envelope and the
+    /// peer's own wrap of each DEK, for a peer the Kernel reads as a live
+    /// recipient of the row's cohort that holds a `key_grant:content:v1`
+    /// ([`crate::ask::content_grants::fetch_sealed`]). Never plaintext.
+    Sealed(Vec<crate::ask::content_grants::SealedDisclosure>),
+    /// A `self` / `family` row, and the peer holds no live grant: nothing
+    /// leaves this node (bytes at those scopes leave sealed under a DEK the
+    /// recipient was granted, or not at all).
     NotHeld,
 }
 
@@ -421,13 +425,26 @@ pub async fn fetch<D>(dir: &D, peer: &Key, row: &RowId) -> Result<Fetched, Discl
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    // A sealed row's disclosures go to no peer, in its audience or not.
+    // At `self` / `family` the bytes leave sealed to a live grantee, or not
+    // at all; asked before the audience, and never in clear.
     if let Loaded::Row(p) = rows::load_row(dir, row).await? {
-        if p.payload
-            .as_ref()
-            .is_some_and(|v| sealed_scope(&scope_of(v)))
-        {
-            return Ok(Fetched::NotHeld);
+        if let Some(payload) = p.payload.as_ref() {
+            use crate::federation::blobs::StorageFloor;
+            use crate::federation::types::cohort_scope::CryptoTier;
+            if StorageFloor::resolved(CryptoTier::Plaintext)
+                .check_scope(&scope_of(payload))
+                .is_err()
+            {
+                return Ok(
+                    match crate::ask::content_grants::fetch_sealed(dir, peer, row)
+                        .await
+                        .map_err(|e| DisclosureError::AtRest(e.to_string()))?
+                    {
+                        Some(items) => Fetched::Sealed(items),
+                        None => Fetched::NotHeld,
+                    },
+                );
+            }
         }
     }
     match may_receive(dir, row, peer).await? {
@@ -442,6 +459,12 @@ where
     let Some(payload) = p.payload.as_ref() else {
         return Ok(Fetched::Disclosed(DisclosureSet::default()));
     };
+    // An admitted withdrawal ends serving: where the crate keeps the copy
+    // (the signer's or a named party's own, `erasure::may_erase` `Keeps`)
+    // its disclosures stay at `self` and are served to no one (CC 2.4.1.1).
+    if admitted_withdrawal(dir, row).await?.is_some() {
+        return Ok(Fetched::Disclosed(DisclosureSet::default()));
+    }
     Ok(Fetched::Disclosed(held_disclosures(dir, payload).await?))
 }
 
@@ -594,6 +617,9 @@ struct WRow {
     id: RowId,
     signer: Key,
     subjects: Vec<Key>,
+    /// The target's family as held: presented so the crate reads the
+    /// family model's descent and kept cells (`None` on a withdrawal).
+    family: Option<String>,
 }
 
 impl withdraws::WithdrawRow for WRow {
@@ -607,6 +633,9 @@ impl withdraws::WithdrawRow for WRow {
     }
     fn subjects(&self) -> &[Key] {
         &self.subjects
+    }
+    fn family(&self) -> Option<&str> {
+        self.family.as_deref()
     }
 }
 
@@ -640,6 +669,23 @@ pub async fn admitted_withdrawal<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    Ok(withdrawal_reading(dir, row, None)
+        .await?
+        .map(|(w, signer, _)| (w, signer)))
+}
+
+/// [`admitted_withdrawal`], and with `node` (this holder's key) the crate's
+/// `erasure::may_erase` for that withdrawal at `node`'s copy (CC 2.4.1.1,
+/// CC 6.1.5; kernel 0.6.10): the family's descent, or `Keeps` for the
+/// signer's or a named party's own copy.
+async fn withdrawal_reading<D>(
+    dir: &D,
+    row: &RowId,
+    node: Option<&Key>,
+) -> Result<Option<(RowId, Key, Option<erasure::Erase<RowId>>)>, DisclosureError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let Loaded::Row(t) = rows::load_row(dir, row).await? else {
         return Ok(None);
     };
@@ -659,6 +705,7 @@ where
         id: *row,
         signer: t.signer.clone(),
         subjects: subjects.clone(),
+        family: Some(crate::present::audience::registry_pattern(&t.family)),
     };
     let kept =
         crate::federation::namespace::family_table::subject_may_withdraw(&t.family) != Some(true);
@@ -673,6 +720,7 @@ where
             id,
             signer: w.signer.clone(),
             subjects: Vec::new(),
+            family: None,
         };
         // The readings, gathered beforehand (the crate asks synchronously).
         let mut keys: BTreeSet<Key> = subjects.iter().cloned().collect();
@@ -713,7 +761,19 @@ where
             kept: &kept_list,
         };
         if withdraws::admits(&wr, &target, &NoPast, &parties).is_ok() {
-            return Ok(Some((id, w.signer.clone())));
+            let erase = node.map(|n| {
+                erasure::may_erase(
+                    &target,
+                    &erasure::Act::Withdraws(&wr),
+                    erasure::Plane::Row,
+                    &NoPast,
+                    &parties,
+                    n,
+                    false,
+                    false,
+                )
+            });
+            return Ok(Some((id, w.signer.clone(), erase)));
         }
     }
     Ok(None)
@@ -731,6 +791,22 @@ pub enum Cut {
     /// cell, or a family the table does not carry): the withdrawal changes
     /// standing only, and nothing is dropped.
     Stands,
+    /// The whole row dropped (its family descends `row` on withdrawal):
+    /// tombstoned under the local header `notice_id` (its disclosures on
+    /// the bytes plane, its id on the attestation plane), its bytes and its
+    /// statements deleted. The withdrawal `by` stays as the record.
+    Dropped {
+        /// The withdrawal's row id.
+        by: String,
+        /// The local header's notice id.
+        notice_id: String,
+        /// The digests the row committed to.
+        digests: Vec<DisclosureDigest>,
+        /// How many held blobs were deleted.
+        deleted: usize,
+        /// How many statements were deleted.
+        statements: u64,
+    },
     /// Tombstoned under the local header `notice_id`, naming the act `by`
     /// (the withdrawal's row id, or the notice id, lowercase hex).
     Tombstoned {
@@ -815,13 +891,27 @@ where
     Ok((descent_of(dir, row).await? != WithdrawalDescent::Nothing).then_some(w))
 }
 
-/// **Cut row `row`'s disclosures when this node holds an admitted
-/// withdrawal of it** (CC 2.6.1.10, CC 4.5.3, CC 6.1.5):
-/// [`cut_disclosures_for`] under that withdrawal, as the row's family's
-/// `descends_on_withdrawal` cell reads ([`descent_of`]): `bytes_and_words`
-/// and `row` drop the row's disclosures; `nothing` drops nothing
-/// ([`Cut::Stands`]). Which rule admitted the withdrawal does not matter. A
-/// `recants` cuts nothing.
+/// **Drop what an admitted withdrawal of row `row` takes from this holder**
+/// (CC 2.6.1.10, CC 4.5.3, CC 6.1.5), as the row's family's
+/// `descends_on_withdrawal` cell reads ([`descent_of`]):
+///
+/// - `bytes_and_words`: the row's disclosures ([`cut_disclosures_for`]
+///   under that withdrawal); the statement stays;
+/// - `row`: the whole row with its disclosures ([`Cut::Dropped`]): an
+///   `attestation` tombstone for the row id beside the bytes-plane ones,
+///   under the same local header, then its statements, names and fold
+///   record are deleted ([`FederationDirectory::drop_erased_row`]). The
+///   withdrawal stays as the record, and the tombstone refuses a re-offer of
+///   the row at the door (`purge_tombstoned`, a deletion duty and not a
+///   verdict on the row);
+/// - `nothing`: nothing ([`Cut::Stands`]): the withdrawal changes standing
+///   only.
+///
+/// The crate decides (`erasure::may_erase`, kernel 0.6.10): which rule
+/// admitted the withdrawal does not matter, and the signer's or a named
+/// party's own copy is kept (CC 2.4.1.1: kept at `self`, served to nobody,
+/// yielding to a notice, a purge or a subject request). A `recants` drops
+/// nothing.
 ///
 /// # Errors
 /// [`DisclosureError`].
@@ -837,26 +927,26 @@ where
     let Loaded::Row(p) = rows::load_row(dir, row).await? else {
         return Ok(Cut::Nothing);
     };
-    if p.payload
+    let blind = p
+        .payload
         .as_ref()
-        .is_none_or(|v| erasable::digests(v).is_empty())
-    {
-        return Ok(Cut::Nothing);
-    }
-    let Some((w, signer)) = admitted_withdrawal(dir, row).await? else {
+        .is_some_and(|v| !erasable::digests(v).is_empty());
+    let node: Key = executed_by.to_owned();
+    let Some((w, signer, Some(erase))) = withdrawal_reading(dir, row, Some(&node)).await? else {
         return Ok(Cut::NotWithdrawn);
     };
-    if descent_of(dir, row).await? == WithdrawalDescent::Nothing {
-        return Ok(Cut::Stands);
+    let act = CutAct::Withdrawal { row: w, signer };
+    match erase {
+        erasure::Erase::Erase(erasure::Plane::Row) => {
+            execute_cut(dir, row, &act, executed_by, at, true).await
+        }
+        erasure::Erase::Erase(_) if !blind => Ok(Cut::Nothing),
+        erasure::Erase::Erase(_) => cut_disclosures_for(dir, row, &act, executed_by, at).await,
+        // `nothing`, or this node's copy is the signer's (or a named
+        // party's) own, kept at `self` and served to no one.
+        erasure::Erase::Keeps => Ok(Cut::Stands),
+        erasure::Erase::Wait(_) | erasure::Erase::Refuse(_) => Ok(Cut::Stands),
     }
-    cut_disclosures_for(
-        dir,
-        row,
-        &CutAct::Withdrawal { row: w, signer },
-        executed_by,
-        at,
-    )
-    .await
 }
 
 /// **Cut row `row`'s disclosures for the act `by`** (CC 2.6.1.10, CC 4.5.3):
@@ -884,17 +974,35 @@ pub async fn cut_disclosures_for<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
+    execute_cut(dir, row, by, executed_by, at, false).await
+}
+
+/// [`cut_disclosures_for`], and with `drop_row` the whole row too
+/// ([`cut_if_withdrawn`]'s `row` descent): one local header carries the
+/// bytes-plane tombstones and, for a dropped row, an `attestation`
+/// tombstone for its id; the bytes are deleted, then the row.
+async fn execute_cut<D>(
+    dir: &D,
+    row: &RowId,
+    by: &CutAct<'_>,
+    executed_by: &str,
+    at: chrono::DateTime<chrono::Utc>,
+    drop_row: bool,
+) -> Result<Cut, DisclosureError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
     let Loaded::Row(p) = rows::load_row(dir, row).await? else {
         return Ok(Cut::Nothing);
     };
-    let Some(payload) = p.payload.as_ref() else {
-        return Ok(Cut::Nothing);
-    };
-    let mut digests: Vec<DisclosureDigest> = erasable::digests(payload);
-    if digests.is_empty() {
+    let payload = p.payload.as_ref();
+    let mut digests: Vec<DisclosureDigest> = payload.map(erasable::digests).unwrap_or_default();
+    if digests.is_empty() && !drop_row {
         return Ok(Cut::Nothing);
     }
-    digests.extend(held_disclosures(dir, payload).await?.digests());
+    if let Some(payload) = payload {
+        digests.extend(held_disclosures(dir, payload).await?.digests());
+    }
     digests.sort_unstable();
     digests.dedup();
     // Every address: each digest, and the sealed envelope holding one.
@@ -926,17 +1034,26 @@ where
     };
     let notice_jcs = notice.to_string();
     let notice_id = hex::encode(Sha256::digest(notice_jcs.as_bytes()));
-    let record_ids: Vec<String> = hexes
+    // Every record the header tombstones: each address on the bytes plane,
+    // and a dropped row's id on the attestation plane.
+    let mut records: Vec<(PurgePlane, String)> = hexes
         .iter()
-        .map(|h| format!("{}:{h}", PurgePlane::Blob.as_str()))
+        .map(|h| (PurgePlane::Blob, h.clone()))
         .collect();
-    let tombstones: Vec<PurgeTombstone> = hexes
+    if drop_row {
+        records.push((PurgePlane::Attestation, row.hex()));
+    }
+    let record_ids: Vec<String> = records
+        .iter()
+        .map(|(plane, h)| format!("{}:{h}", plane.as_str()))
+        .collect();
+    let tombstones: Vec<PurgeTombstone> = records
         .iter()
         .enumerate()
-        .map(|(i, h)| PurgeTombstone {
+        .map(|(i, (plane, h))| PurgeTombstone {
             notice_id: notice_id.clone(),
             ordinal: i as u64,
-            plane: PurgePlane::Blob,
+            plane: *plane,
             record_ref: h.clone(),
             derived_from: Some(act.clone()),
         })
@@ -963,6 +1080,26 @@ where
         if dir.delete_blob(a).await? {
             deleted += 1;
         }
+    }
+    if drop_row {
+        // The row goes whole and its kept set (CC 2.7.10) stays, as a
+        // takedown's drop keeps it: the withdrawal still names a row the
+        // rule crate reads (`rows::RowSet::gather` presents the stub).
+        let statements = crate::ask::takedown::stub_and_drop_row(
+            dir,
+            row,
+            PurgePlane::Attestation,
+            &row.hex(),
+            &notice_id,
+        )
+        .await?;
+        return Ok(Cut::Dropped {
+            by: act,
+            notice_id,
+            digests,
+            deleted,
+            statements,
+        });
     }
     Ok(Cut::Tombstoned {
         by: act,

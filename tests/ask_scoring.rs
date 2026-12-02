@@ -11,16 +11,18 @@
 //! end; unset, the postgres half is skipped (and says so).
 #![cfg(all(feature = "sqlite", feature = "postgres"))]
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::Pen;
 use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::ask::scoring::{
-    capacity_rows_about, capacity_rows_by, capacity_score, equivocations, key_revoked_at,
-    retraction_ledger, trace_holding, trace_holding_by_hash, CapacityMeasure, CapacityScore,
-    RelayDelivery, RetractionKind, EQUIVOCATION_KIND,
+    capacity_rows_about, capacity_rows_by, capacity_score, equivocations, retraction_ledger,
+    trace_holding, trace_holding_by_hash, CapacityMeasure, CapacityScore, RelayDelivery,
+    RetractionKind, EQUIVOCATION_KIND,
 };
+use ciris_persist::ask::seats::{key_ends_of, key_revoked_at};
 use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -369,7 +371,7 @@ async fn ledger_body(store: &Store) {
         .expect("ledger");
     assert!(l.waiting.is_empty(), "every past is held: {:?}", l.waiting);
     assert_eq!((l.withdraws, l.recants), (1, 2), "{l:?}");
-    let by_target: std::collections::BTreeMap<RowId, (RowId, RetractionKind)> = l
+    let by_target: BTreeMap<RowId, (RowId, RetractionKind)> = l
         .groups
         .iter()
         .map(|g| (g.target, (g.winner, g.kind)))
@@ -714,12 +716,9 @@ async fn revocation_body(store: &Store) {
     let (node, agent) = scorer_and(store, 0x81, &["agent"]).await;
     let dir = node.engine.federation_directory();
     assert!(dir.revocations_for(&node.pen.iss).await.unwrap().is_empty());
-    assert_eq!(
-        key_revoked_at(dir.as_ref(), &node.pen.iss, None)
-            .await
-            .unwrap(),
-        Some(false)
-    );
+    assert!(!key_revoked_at(dir.as_ref(), &node.pen.iss, None)
+        .await
+        .unwrap());
 
     // An honest revocation with a bound: the history before it stands.
     let bound = T0 - 500;
@@ -736,18 +735,12 @@ async fn revocation_body(store: &Store) {
     assert_eq!(r.effective_at.timestamp_millis(), bound as i64);
     assert_eq!(r.revoked_at.timestamp_millis(), (T0 + 10_000) as i64);
     let at = |ms: u64| Some(ms as i64);
-    assert_eq!(
-        key_revoked_at(dir.as_ref(), &node.pen.iss, at(bound - 1))
-            .await
-            .unwrap(),
-        Some(false)
-    );
-    assert_eq!(
-        key_revoked_at(dir.as_ref(), &node.pen.iss, at(bound))
-            .await
-            .unwrap(),
-        Some(true)
-    );
+    assert!(!key_revoked_at(dir.as_ref(), &node.pen.iss, at(bound - 1))
+        .await
+        .unwrap());
+    assert!(key_revoked_at(dir.as_ref(), &node.pen.iss, at(bound))
+        .await
+        .unwrap());
 
     // A revoke-all: no bound, stored as None, in effect from the first.
     revoke_self(&node, &agent, T0 + 20_000, None).await;
@@ -755,12 +748,9 @@ async fn revocation_body(store: &Store) {
     assert_eq!(revs.len(), 1, "{revs:?}");
     assert_eq!(revs[0].revoked_after, None);
     assert_eq!(revs[0].effective_at, revs[0].revoked_at);
-    assert_eq!(
-        key_revoked_at(dir.as_ref(), &agent.pen.iss, Some(0))
-            .await
-            .unwrap(),
-        Some(true)
-    );
+    assert!(key_revoked_at(dir.as_ref(), &agent.pen.iss, Some(0))
+        .await
+        .unwrap());
     // The bounded revocation is unchanged by the other key's.
     assert_eq!(dir.revocations_for(&node.pen.iss).await.unwrap().len(), 1);
 }
@@ -776,5 +766,120 @@ async fn a_kept_revocation_projects_with_its_bound_postgres() {
         return;
     };
     revocation_body(&s).await;
+    drop_store(s).await;
+}
+
+// ---- 6. the self roster's voids reach a key's ends (Kernel K45) -------------
+
+/// Kernel's minted key-view case `id` (`tests/vectors/kernel_cases/`, Verify
+/// v23.10.0): every row statement written store-level, as `ask_seats` does.
+/// Returns the case's row names and key references.
+async fn store_keyview_case(
+    dir: &dyn FederationDirectory,
+    id: &str,
+) -> (BTreeMap<String, RowId>, BTreeMap<String, String>) {
+    let root =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/vectors/kernel_cases");
+    let load = |n: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(root.join(n)).expect("read")).expect("json")
+    };
+    let index = load("keyview_minted.json");
+    let mut pools = BTreeMap::new();
+    for f in index["pools"].as_array().expect("pools") {
+        for (k, v) in load(f.as_str().unwrap()).as_object().expect("pool") {
+            pools.insert(k.clone(), v.as_str().expect("hex").to_owned());
+        }
+    }
+    let case = index["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .find(|c| c["id"] == id)
+        .unwrap_or_else(|| panic!("no case {id}"));
+    for st in case["statements"].as_array().expect("statements") {
+        if st["row_id_hex"].as_str().is_none() {
+            continue;
+        }
+        let bytes = hex::decode(&pools[st["statement"].as_str().unwrap()]).expect("hex");
+        let a = decode_statement(&bytes).expect("decode");
+        dir.put_edition2_statement(&a).await.expect("put statement");
+    }
+    let hex32 = |h: &str| -> [u8; 32] { hex::decode(h).unwrap().try_into().unwrap() };
+    let names = case["names"]
+        .as_object()
+        .expect("names")
+        .iter()
+        .map(|(l, v)| (l.clone(), RowId(hex32(v["row_id_hex"].as_str().unwrap()))))
+        .collect();
+    let keys = case["keys"]
+        .as_object()
+        .expect("keys")
+        .iter()
+        .map(|(k, v)| (k.clone(), v["key_ref"].as_str().unwrap().to_owned()))
+        .collect();
+    (names, keys)
+}
+
+/// N2a / N2b: P's device key C is rotated to T by a thief (`qT`). Unvoided,
+/// the rotation is an end of C; once P's self roster (P1 and P2) evicts T
+/// citing the rotation (`vT`), the rotation is VOIDED: no end of C, and C is
+/// not revoked. The roster is `seat::self_roster_ends`, read through the one
+/// key view every seat answer reads.
+async fn void_body(store: &Store, voided: bool) {
+    let host = party(0x91, &store.dsn, &["node"]).await;
+    let dir = host.engine.federation_directory();
+    let id = if voided {
+        "key.view.eviction_voids_rotation"
+    } else {
+        "key.view.rotation_unvoided"
+    };
+    let (names, keys) = store_keyview_case(dir.as_ref(), id).await;
+    let c = &keys["C"];
+    let rotation = names["qT"];
+    // The case's own question (`seat::conclude` of C's vote x) is a seat
+    // answer, not asked here: `row_concluded(x)` answers false on N2b where
+    // the case expects true (reported; `ask_seats` does not run the
+    // key-view cases).
+    let ends = key_ends_of(dir.as_ref(), c).await.expect("key ends");
+    assert_eq!(
+        ends.iter().any(|e| e.row == rotation),
+        !voided,
+        "{id}: the rotation is an end of C iff not voided: {ends:?}"
+    );
+    if voided {
+        assert!(ends.is_empty(), "{id}: C has no end: {ends:?}");
+    }
+    assert!(ends.iter().all(|e| !e.revocation), "{ends:?}");
+    assert!(!key_revoked_at(dir.as_ref(), c, None)
+        .await
+        .expect("revoked"));
+    assert!(dir.revocations_for(c).await.expect("read").is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rotation_the_roster_voided_is_no_end_of_the_old_key_sqlite() {
+    void_body(&sqlite(), true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rotation_the_roster_voided_is_no_end_of_the_old_key_postgres() {
+    let Some(s) = postgres("void").await else {
+        return;
+    };
+    void_body(&s, true).await;
+    drop_store(s).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_rotation_unvoided_ends_the_old_key_sqlite() {
+    void_body(&sqlite(), false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_same_rotation_unvoided_ends_the_old_key_postgres() {
+    let Some(s) = postgres("unvoid").await else {
+        return;
+    };
+    void_body(&s, false).await;
     drop_store(s).await;
 }

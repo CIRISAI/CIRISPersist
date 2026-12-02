@@ -34,20 +34,28 @@
 //! `present::seat` presents them. The flag's shape rests on Server 0.5's row
 //! (`about` the item's author, the item named, `community_id` the room) with
 //! the item under `refs.also.cites`, the closed also-role registry's role for
-//! "the row a row cites" (`signed_object_v2.cddl`). The peer de-admission is
-//! the CDDL rule `entity-revocation`, shaped to CC's ruling on #914.
+//! "the row a row cites" (`signed_object_v2.cddl`). A node's refused peers
+//! are its own configuration, `config:admission:v1` (CC's ruling on #914),
+//! made by the one config producer (`produce::config_set`) and read through
+//! the slot rule (`claims::live_config`): never a `revocation:*` row.
+//! A carried members' vote (CC 4.5.13) is a CC 2.3 bytes-plane tombstone
+//! naming the proposal ([`members_action_tombstone`]); its count is the
+//! Kernel's ([`members_action_carried`], Waiting until Kernel 0.6.11).
 //!
 //! WHAT DOES NOT COME ACROSS (CC ruling on the 0.5 rows): THROTTLE has no
 //! family and no producer here; DESCEND has no family and no
 //! `hard_case:admin_action:descend` row — its v62 form is the existing
 //! counted removals (a steward purge across a mesh; in a room the members'
-//! action or the moderator's notice); the 0.5 key-plane "deadmit" is not
-//! restored. No `delegation_id` member is written (CC 4.5.5).
+//! action or the moderator's notice); the 0.5 key-plane "deadmit" and the
+//! `revocation:peer_admission` row are not restored. No `delegation_id`
+//! member is written (CC 4.5.5).
 
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::{row_ref, Digest32};
 
-use super::produce::{GroupKind, Pen, RoomVoice};
+use std::collections::BTreeSet;
+
+use super::produce::{config_set, ClaimScope, ConfigSet, GroupKind, Pen, RoomVoice};
 use super::rows::Scan;
 use super::seats::{self, AskError, GroupId32};
 use crate::federation::edition2::emit::{
@@ -399,130 +407,273 @@ pub fn reveal(pen: &Pen, item: &Digest32, asserted_at_ms: u64) -> Result<Draft, 
     )
 }
 
-/// The dimension of a peer de-admission (CC ruling on CIRISServer#914):
-/// exactly this, with NO `{reason}` leaf.
-pub const PEER_ADMISSION_DIMENSION: &str = "revocation:peer_admission:v1";
+// ---------------------------------------------------------------------------
+// The node's refused peers: `config:admission` (CC 3.1.9 / 3.4.5)
+// ---------------------------------------------------------------------------
 
-/// What a peer de-admission states (the inputs of [`peer_deadmission`]).
+/// The config key of a node's refused peers: the row is `config:admission:v1`.
+pub const ADMISSION_CONFIG_KEY: &str = "admission";
+
+/// The `body` member listing the refused peers.
+const REFUSED_PEERS: &str = "refused_peers";
+
+/// A node's refused peers as one `config:admission:v1` row states them (the
+/// inputs of [`peer_refusal`], [`peer_refusal_update`], [`peer_readmission`]).
 #[derive(Clone, Copy, Debug)]
-pub struct Deadmission<'a> {
-    /// The peer's key (the row's `sub`, the revoked entity).
-    pub peer: &'a str,
-    /// `revoked_at`, POSIX milliseconds.
-    pub revoked_at_ms: u64,
-    /// `effective_at`, POSIX milliseconds.
-    pub effective_at_ms: u64,
-    /// `revoked_after`: where the de-admission bounds what it ends.
-    pub revoked_after_ms: Option<u64>,
+pub struct PeerRefusal<'a> {
+    /// The node the configuration is for (`sub`).
+    pub node: &'a str,
+    /// The refused peers' identity references (`body.refused_peers`, a set).
+    pub refused: &'a BTreeSet<String>,
+    /// `refs.head`: on the node's OWNER's row, the owner binding it stands
+    /// on (else `act_names_no_head`); `None` on the node's own row.
+    pub head: Option<&'a Digest32>,
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,
 }
 
-/// **DE-ADMIT A PEER** (0.5 `/v1/admin/refuse-writes`, tier 4): a
-/// `revocation:peer_admission:v1` row ([`PEER_ADMISSION_DIMENSION`];
-/// `scores`, CDDL rule `entity-revocation`), signed by this node (`pen`)
-/// about the peer (`sub`), placed at `self`. Per the CC ruling it carries no
-/// `{reason}` leaf, no `score`/`confidence` and no `delegation_id` (no such
-/// member decides anything, CC 4.5.5), and no `slash` or chain check is
-/// made: it is the node's own row. It ends by the node's `withdraws`
-/// ([`peer_readmission`]).
-///
-/// TODO(lane-disclosure merge): the operator's free-text reason goes in
-/// `body.note`, minted BLIND with lane-disclosure's `blind` option. Until
-/// that option is on this branch the producer writes no note.
-///
-/// What the row DOES is not decided here: no crate reading names this
-/// family, so the row is kept and concludes nothing until one does. The
-/// 0.5 key-plane "deadmit" (a key-plane `Revocation`) does not come across.
-///
-/// BLOCKED ON THE REGISTRY: the vendored registry (Verify v23.10.0; the
-/// Constitution tip) registers only `revocation:{entity_type}:{reason}`, so
-/// the leafless dimension resolves to no family and this producer refuses
-/// (`edition2_payload_invalid`) rather than name one, until the registry
-/// carries the ruled form.
-///
-/// # Errors
-/// `InvalidArgument` for an empty peer; `edition2_payload_invalid` while the
-/// registry names no family for [`PEER_ADMISSION_DIMENSION`].
-pub fn peer_deadmission(pen: &Pen, d: &Deadmission<'_>) -> Result<Draft, Error> {
-    if d.peer.is_empty() {
-        return Err(bad("peer_deadmission: no peer"));
+fn refusal_row(pen: &Pen, r: &PeerRefusal<'_>, replaces: Option<&[u8]>) -> Result<Draft, Error> {
+    if r.refused.iter().any(String::is_empty) {
+        return Err(bad("peer_refusal: an empty identity reference"));
     }
-    let mut m = vec![
-        (t("author"), t(&pen.iss)),
-        (t("dimension"), t(PEER_ADMISSION_DIMENSION)),
-        (t("revoked_at"), Value::Uint(d.revoked_at_ms)),
-        (t("effective_at"), Value::Uint(d.effective_at_ms)),
-        (t("asserted_at"), Value::Uint(d.asserted_at_ms)),
-        (t("cohort_scope"), t("self")),
-    ];
-    if let Some(a) = d.revoked_after_ms {
-        m.push((t("revoked_after"), Value::Uint(a)));
-    }
-    finish(
+    let value = sorted_map(vec![(
+        t(REFUSED_PEERS),
+        Value::Array(r.refused.iter().map(|p| t(p)).collect()),
+    )]);
+    config_set(
         pen,
-        d.peer,
-        attestation_type::SCORES,
-        &family_of(PEER_ADMISSION_DIMENSION)?,
-        m,
-        "peer_deadmission",
+        &ConfigSet {
+            node: r.node,
+            key: ADMISSION_CONFIG_KEY,
+            value: &value,
+            scope: ClaimScope::SelfCollective,
+            head: r.head,
+            replaces,
+            asserted_at_ms: r.asserted_at_ms,
+        },
     )
 }
 
-/// **RE-ADMIT A PEER** (0.5 `/v1/admin/accept-writes`): a `withdraws` of a
-/// de-admission (`refs.target`), its family, `sub` and `cohort_scope` copied
-/// from it, authored by `pen`. The de-admission's statement is the caller's;
-/// its row id is computed from it.
+/// **REFUSE PEERS** (0.5 `/v1/admin/refuse-writes`; CC's ruling on
+/// CIRISServer#914): the node's own configuration, a `config:admission:v1`
+/// row ([`config_set`], the one config producer) about the node, authored by
+/// the node or its owner, placed at `self`, `body.refused_peers` the set. A
+/// peer refusal is not a `revocation:*` row. Which of the node's and its
+/// owner's rows is in force is the slot rule's
+/// ([`live_config`](super::claims::live_config)), read by [`refused_peers`].
 ///
 /// # Errors
-/// `InvalidArgument` for a statement that is not a de-admission row.
+/// As [`config_set`]; `InvalidArgument` for an empty identity reference.
+pub fn peer_refusal(pen: &Pen, r: &PeerRefusal<'_>) -> Result<Draft, Error> {
+    refusal_row(pen, r, None)
+}
+
+/// **CHANGE THE REFUSED PEERS**: a `supersedes` of the signer's own earlier
+/// `config:admission:v1` row (`replaces`, its statement) stating the whole
+/// new set.
+///
+/// # Errors
+/// As [`peer_refusal`]; `InvalidArgument` for a `replaces` that is not the
+/// signer's own row of this node and key.
+pub fn peer_refusal_update(
+    pen: &Pen,
+    r: &PeerRefusal<'_>,
+    replaces: &[u8],
+) -> Result<Draft, Error> {
+    refusal_row(pen, r, Some(replaces))
+}
+
+/// **RE-ADMIT A PEER** (0.5 `/v1/admin/accept-writes`): a superseding
+/// `config:admission:v1` row stating `r.refused` without `peer`.
+///
+/// # Errors
+/// As [`peer_refusal_update`]; `InvalidArgument` when `peer` is not in the
+/// set.
 pub fn peer_readmission(
     pen: &Pen,
-    deadmission: &[u8],
-    asserted_at_ms: u64,
+    r: &PeerRefusal<'_>,
+    peer: &str,
+    replaces: &[u8],
 ) -> Result<Draft, Error> {
-    use crate::federation::edition2::emit::family_of_statement;
-    use crate::federation::edition2::liveness::statement_parts;
-    let (family, _) =
-        family_of_statement(deadmission).ok_or_else(|| bad("re-admission: not a row statement"))?;
-    let want = family_id("revocation:{entity_type}:{reason}");
-    if family != want {
-        return Err(bad("re-admission: the target is not a revocation row"));
+    let mut rest = r.refused.clone();
+    if !rest.remove(peer) {
+        return Err(bad("peer_readmission: the peer is not refused"));
     }
-    let (protected, payload) =
-        statement_parts(deadmission).ok_or_else(|| bad("re-admission: undecodable"))?;
-    let dim = payload
-        .get_text("dimension")
-        .and_then(Value::as_text)
-        .unwrap_or_default();
-    if dim != PEER_ADMISSION_DIMENSION {
-        return Err(bad("re-admission: the target is not a peer de-admission"));
-    }
-    let sub = protected
-        .get_int(15)
-        .and_then(|c| c.get_int(2))
-        .and_then(Value::as_text)
-        .ok_or_else(|| bad("re-admission: no sub"))?
-        .to_owned();
-    let id = RowId::of_statement(deadmission)
-        .ok_or_else(|| bad("re-admission: no row id"))?
-        .0;
-    let mut m = vec![
-        (t("author"), t(&pen.iss)),
-        (t("asserted_at"), Value::Uint(asserted_at_ms)),
-        (t("refs"), sorted_map(vec![(t("target"), row_ref(&id))])),
-    ];
-    if let Some(s) = payload.get_text("cohort_scope").and_then(Value::as_text) {
-        m.push((t("cohort_scope"), t(s)));
-    }
-    finish(
+    refusal_row(
         pen,
-        &sub,
-        attestation_type::WITHDRAWS,
-        &family,
-        m,
-        "peer_readmission",
+        &PeerRefusal {
+            refused: &rest,
+            ..*r
+        },
+        Some(replaces),
     )
+}
+
+/// **THE NODE'S REFUSED PEERS**: `body.refused_peers` of the `admission`
+/// row in force in the node's live config ([`live_config`](super::claims::live_config),
+/// the slot rule between the node and its owner). No row in force: none.
+///
+/// # Errors
+/// As `live_config`; [`AskError::UndecidedAt`]/[`AskError::Undecided`] when
+/// the slot rule gives no single row; [`AskError::Waiting`] when the row in
+/// force is not held.
+pub async fn refused_peers<D>(dir: &D, node: &str) -> Result<BTreeSet<String>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use super::claims::ConfigLive;
+    let live = super::claims::live_config(dir, node).await?;
+    let row = match live.live.get(ADMISSION_CONFIG_KEY) {
+        None | Some(ConfigLive::Unset) => return Ok(BTreeSet::new()),
+        Some(ConfigLive::InForce { row, .. }) => *row,
+        Some(ConfigLive::Undecided(_)) => {
+            return Err(AskError::Undecided {
+                what: "config:admission: the slot rule gives no single row in force",
+            })
+        }
+    };
+    let set = super::rows::RowSet::gather(dir, &[row]).await?;
+    let Some(payload) = set.rows.get(&row).and_then(|r| r.payload.as_ref()) else {
+        return Err(AskError::Waiting {
+            lacks: vec![row],
+            not_presentable: set.not_presentable,
+        });
+    };
+    Ok(payload
+        .get_text("body")
+        .and_then(|b| b.get_text(REFUSED_PEERS))
+        .and_then(Value::as_array)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Value::as_text)
+        .map(str::to_owned)
+        .collect())
+}
+
+// ---------------------------------------------------------------------------
+// The members' moderation action: the tombstone of a carried vote (CC 4.5.13)
+// ---------------------------------------------------------------------------
+
+/// The basis a carried members' vote withholds under: `community_standards`
+/// (a 30-day counter-notice window, `COUNTER_NOTICE_BASES`).
+pub const MEMBERS_ACTION_BASIS: &str = "community_standards";
+
+/// **DID THE MEMBERS' VOTE CARRY** on a `content_class:reported` proposal in
+/// `room`? The count is Kernel 0.6.11's window reading (K26: the window, the
+/// ballots naming the proposal in `refs.answers`, the moderator's signature
+/// inside it, its signer's withdrawal). Until the pin reaches 0.6.11 this
+/// answers [`AskError::Waiting`]: persist does not count.
+///
+/// # Errors
+/// [`AskError::Waiting`] (no reading yet; `lacks` is empty: nothing a peer
+/// could send would answer it).
+pub async fn members_action_carried<D>(
+    dir: &D,
+    room: &GroupId32,
+    proposal: &RowId,
+) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // NEEDS FROM KERNEL 0.6.11: the window reading. Swap this body for it.
+    let _ = (dir, room, proposal);
+    Err(AskError::Waiting {
+        lacks: Vec::new(),
+        not_presentable: Vec::new(),
+    })
+}
+
+/// What [`members_action_tombstone`] wrote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MembersTombstone {
+    /// The tombstone's notice id: the proposal's row id (hex).
+    pub notice_id: String,
+    /// The bytes-plane record: the content digest (hex).
+    pub content_sha256: String,
+    /// `true` when this call wrote the tombstone (`false`: already held).
+    pub tombstoned: bool,
+    /// When the 30-day window ends and `purge_finalize` may delete the bytes.
+    pub settles_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// **TOMBSTONE A CARRIED MEMBERS' VOTE** (CC 4.5.13; CC's ruling): when the
+/// vote on `proposal` carried ([`members_action_carried`]), the CC 2.3
+/// tombstone on the bytes plane for `content_sha256` (the flagged item's
+/// bytes), naming the proposal's row id where a notice id stands, basis
+/// [`MEMBERS_ACTION_BASIS`] (withheld at once, settling after 30 days). Every
+/// node computing the count writes the same tombstone (the header is keyed
+/// by the proposal id, so a re-run writes nothing). No claimant and no
+/// notice JCS: the vote is counted, not authored. A vote not (yet) counted
+/// writes nothing.
+///
+/// # Errors
+/// [`AskError::Waiting`] while the count has no reading;
+/// [`AskError::Undecided`] when the vote did not carry; `InvalidArgument`
+/// (as a directory error) for a digest that is not 64 lowercase hex; the
+/// store door's errors.
+pub async fn members_action_tombstone<D>(
+    dir: &D,
+    room: &GroupId32,
+    proposal: &RowId,
+    content_sha256: &str,
+    executed_by: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<MembersTombstone, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::federation::steward_purge::{
+        origin, selection_digest, PurgeExecution, PurgePlane, PurgeTombstone,
+    };
+    if content_sha256.len() != 64
+        || !content_sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(bad("members_action_tombstone: the digest is 64 lowercase hex").into());
+    }
+    if !members_action_carried(dir, room, proposal).await? {
+        return Err(AskError::Undecided {
+            what: "members' action: the vote did not carry",
+        });
+    }
+    let days = crate::federation::takedown_tombstone::COUNTER_NOTICE_BASES
+        .iter()
+        .find(|(b, _)| *b == MEMBERS_ACTION_BASIS)
+        .map_or(30, |(_, d)| *d);
+    let notice_id = hex::encode(proposal.0);
+    let record_id = format!("{}:{content_sha256}", PurgePlane::Blob.as_str());
+    let put = dir
+        .purge_put_execution(
+            &PurgeExecution {
+                notice_id: notice_id.clone(),
+                selection_digest: selection_digest(&[record_id.as_str()]),
+                claimant_key_id: String::new(),
+                legal_basis: MEMBERS_ACTION_BASIS.to_owned(),
+                record_count: 1,
+                notice_jcs: String::new(),
+                cosignatures_json: "[]".to_owned(),
+                executed_by: executed_by.to_owned(),
+                origin: origin::LOCAL.to_owned(),
+                executed_at: now,
+                admitted_at: now,
+                finalized_at: None,
+            },
+            &[PurgeTombstone {
+                notice_id: notice_id.clone(),
+                ordinal: 0,
+                plane: PurgePlane::Blob,
+                record_ref: content_sha256.to_owned(),
+                derived_from: None,
+            }],
+        )
+        .await?;
+    Ok(MembersTombstone {
+        notice_id,
+        content_sha256: content_sha256.to_owned(),
+        tombstoned: put.tombstones_inserted.first().copied().unwrap_or(false),
+        settles_at: now + chrono::Duration::days(days),
+    })
 }
 
 // ---------------------------------------------------------------------------

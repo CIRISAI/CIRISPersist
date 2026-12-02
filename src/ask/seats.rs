@@ -547,6 +547,16 @@ where
     let all = close(&scan, all);
     let mut set = RowSet::gather(dir, &all.into_iter().collect::<Vec<_>>()).await?;
     let over = set.key();
+    // v62.0.3 (CC rc23-pre11, the stub ruling) — a content row a takedown
+    // dropped whole (a small file's in-row bytes, at hard delete) is
+    // presented as the kept set CC 2.7.10 names, so the notice naming it
+    // stays readable.
+    for id in set.lacks.clone() {
+        if let Some(stub) = crate::ask::takedown::stub_row(dir, &id).await? {
+            set.rows.insert(id, stub);
+            set.lacks.remove(&id);
+        }
+    }
     let founding_stalls = seed.founding.is_some_and(|f| {
         set.lacks.contains(&f) || set.not_presentable.iter().any(|(id, _)| *id == f)
     });
@@ -554,29 +564,11 @@ where
     // acceptance...) is left out: Kernel's ruling is that a pending change is
     // shown as pending, never as a member. Any other row with an unheld past
     // (a root-lane row naming an unheld bundle, a key-lane row) still waits.
-    // v62.0.3 (Kernel K30/K31) — so is a takedown notice, and a ruling on
-    // it, that waits ONLY on a content row a gathered notice names and this
-    // node does not hold (a small file's row dropped whole when its
-    // takedown finalized): it concludes nothing, and one dropped file never
-    // stalls its room. Any other wait of theirs still waits.
     let membership = family_id(P_MEMBERSHIP);
-    let lone = [family_id(P_TAKEDOWN), family_id(P_RECONSIDERATION)];
-    let unheld_targets: BTreeSet<RowId> = set
-        .rows
-        .values()
-        .filter(|r| fam(r, P_TAKEDOWN))
-        .flat_map(|r| names_of(r, &[ROLE_TARGET]))
-        .filter(|t| set.lacks.contains(t))
-        .collect();
     let only_membership_stalls = {
         let mut probe = set.clone();
         let st = prune_stalled(&mut probe);
-        !st.is_empty()
-            && st.iter().all(|s| {
-                s.row.family == membership
-                    || (lone.contains(&s.row.family)
-                        && s.lacks.iter().all(|l| unheld_targets.contains(l)))
-            })
+        !st.is_empty() && st.iter().all(|s| s.row.family == membership)
     };
     let stalled = if seed.prune_stalled && !founding_stalls && only_membership_stalls {
         let stalled = prune_stalled(&mut set);
@@ -1249,6 +1241,25 @@ fn with_concluded<T>(
     law: &SeatLaw,
     f: impl FnOnce(&Concluded<'_, PRow>, &PersistCut<'_>) -> T,
 ) -> T {
+    with_reading(rows, law, |reading, refs| {
+        let spec = PersistCut {
+            key_view: Some(reading),
+            trust_root: None,
+        };
+        let sc = lane_conclude(refs, law, &spec);
+        f(&sc, &spec)
+    })
+}
+
+/// The crate's key view over `rows` (the first half of [`with_concluded`]):
+/// the key lane concluded alone, and `roster` = `seat::self_roster_ends` over
+/// the seat rows concluded with no key view. Every key reading (the seat
+/// answers, a key's ends, "revoked at t") is read from this one set.
+fn with_reading<T>(
+    rows: &[PRow],
+    law: &SeatLaw,
+    f: impl FnOnce(&KeyReading<'_, '_, PRow>, &[&PRow]) -> T,
+) -> T {
     let refs: Vec<&PRow> = rows.iter().collect();
     let kc = layers::conclude(
         refs.iter().copied(),
@@ -1271,12 +1282,7 @@ fn with_concluded<T>(
         final_,
         roster,
     };
-    let spec = PersistCut {
-        key_view: Some(&reading),
-        trust_root: None,
-    };
-    let sc = lane_conclude(&refs, law, &spec);
-    f(&sc, &spec)
+    f(&reading, &refs)
 }
 
 /// Rows presented and ready to conclude: the crate is asked through
@@ -1288,6 +1294,9 @@ pub struct Presented {
     law: &'static SeatLaw,
     /// Rows left out because their past is not all held (room reads only).
     stalled: Vec<Stalled>,
+    /// v62.0.3 (K39 stand-in) — geographic roster versions held, not
+    /// presented ([`crate::present::seat::geographic_unlocated`]).
+    geographic_held: BTreeSet<RowId>,
 }
 
 impl Presented {
@@ -1313,6 +1322,13 @@ impl Presented {
     #[must_use]
     pub fn law(&self) -> &'static SeatLaw {
         self.law
+    }
+
+    /// The crate's key view over the set (`key_end::KeyReading`: the key lane
+    /// concluded alone, the self roster's ends), the one [`Presented::read`]
+    /// concludes the seat rows under.
+    pub fn read_keys<T>(&self, f: impl FnOnce(&KeyReading<'_, '_, PRow>) -> T) -> T {
+        with_reading(&self.rows, self.law, |reading, _| f(reading))
     }
 }
 
@@ -1444,15 +1460,20 @@ where
             row: *n,
         });
     }
+    // v62.0.3 — the fail-closed stand-in for K39 (`ciris-kernel` 0.6.11's
+    // seat-lane arm): a geographic roster version that adds a member is
+    // held, not presented, so it concludes nothing. Delete with the arm.
+    let geographic_held = crate::present::seat::geographic_unlocated(&rows);
     let rows: Vec<PRow> = rows
         .into_iter()
-        .filter(|r| !unproven.contains(&r.id))
+        .filter(|r| !unproven.contains(&r.id) && !geographic_held.contains(&r.id))
         .collect();
     Ok(Presented {
         rows,
         over,
         law,
         stalled,
+        geographic_held,
     })
 }
 
@@ -1870,6 +1891,84 @@ where
     Ok(p.read(|sc, spec| seat::person_keys(sc, law, spec, person)))
 }
 
+/// One end of a key, as the crate's `key_end::key_ends` reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyEnd {
+    /// The row that ends the key: its own revocation, an unvoided rotation
+    /// of it, the self roster's void of a rotation to it, or its concluded
+    /// unseat of its own `registered` seat.
+    pub row: RowId,
+    /// The row's family as held (`key:revocation`, `key:record`, ...).
+    pub family: String,
+    /// Whether the row is a key-lane revocation (`key:revocation` by the key
+    /// itself): the rows `federation_revocations` holds.
+    pub revocation: bool,
+    /// The instant the end takes effect from, POSIX ms: a revocation's
+    /// `revoked_after`; `None` for a revoke-all and for every other end
+    /// (each ends the key from the first): the crate's `Reach::After` is
+    /// `Some`, `Reach::All` and `Reach::Past` are `None`.
+    pub bound: Option<i64>,
+}
+
+/// `key_end::key_ends(c, key, roster)`: the ends of `key` over its key lane
+/// and its person's self roster (WIRE_MAP section 8 item 2, the PERSON
+/// gather), read under the one key view every seat answer reads
+/// ([`Presented::read_keys`]): `roster` is `seat::self_roster_ends`, so a
+/// rotation the roster voided (CC 2.4.1.1 T3) is no end of the old key.
+/// Empty for a key with no end.
+///
+/// # Errors
+/// As [`person_keys`].
+pub async fn key_ends_of<D>(dir: &D, key: &Key) -> Result<Vec<KeyEnd>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let seed = Seed {
+        keys: vec![key.clone()],
+        ..Seed::default()
+    };
+    let p = present_for(dir, &seed).await?;
+    Ok(p.read_keys(|kr| {
+        key_end::key_ends(kr.c, key, &kr.roster)
+            .into_iter()
+            .map(|(e, bound)| {
+                let r = kr.c.g.row(e);
+                KeyEnd {
+                    row: r.id,
+                    family: r.family.clone(),
+                    revocation: r.key.revocation.is_some(),
+                    bound: match bound {
+                        key_end::Reach::After(t) => Some(t),
+                        key_end::Reach::Past | key_end::Reach::All => None,
+                    },
+                }
+            })
+            .collect()
+    }))
+}
+
+/// `key_end::revoked_at(c, key, at)`: whether `key` has revoked itself, read
+/// at `at_ms` (`None`: any revocation), over the same key view as
+/// [`key_ends_of`].
+///
+/// NOTE (listed for Kernel): kernel 0.6.7's `revoked_at` reads `key_ends`
+/// with an EMPTY roster, so a revocation that stands only because the self
+/// roster voided a rotation (TR1v2) is in [`key_ends_of`] and not here.
+///
+/// # Errors
+/// As [`person_keys`].
+pub async fn key_revoked_at<D>(dir: &D, key: &Key, at_ms: Option<i64>) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let seed = Seed {
+        keys: vec![key.clone()],
+        ..Seed::default()
+    };
+    let p = present_for(dir, &seed).await?;
+    Ok(p.read_keys(|kr| key_end::revoked_at(kr.c, key, at_ms)))
+}
+
 /// `seat::person_at`: the person key `key` is at row `at` (the crate's
 /// answer, as is: `Obj::Key` of the genesis key, or `None`).
 ///
@@ -1934,12 +2033,43 @@ pub async fn row_concluded<D>(dir: &D, row: &RowId) -> Result<bool, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
+    Ok(row_reading(dir, row).await? == RowReading::Concluded)
+}
+
+/// What the seat lane reads of one row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowReading {
+    /// The crate concludes it.
+    Concluded,
+    /// v62.0.3 — the K39 stand-in: a geographic roster version that adds a
+    /// member, held until `ciris-kernel` 0.6.11's seat-lane arm reads its
+    /// location proofs ([`crate::present::seat::GEOGRAPHIC_MEMBER_UNLOCATED`]).
+    GeographicMemberUnlocated,
+    /// Not concluded.
+    NotConcluded,
+}
+
+/// [`row_concluded`], telling the K39 hold apart.
+///
+/// # Errors
+/// As [`row_concluded`].
+pub async fn row_reading<D>(dir: &D, row: &RowId) -> Result<RowReading, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let seed = Seed {
         rows: vec![*row],
         ..Seed::default()
     };
     let p = present_for(dir, &seed).await?;
-    Ok(p.read(|sc, _| sc.concluded_id(row)))
+    if p.geographic_held.contains(row) {
+        return Ok(RowReading::GeographicMemberUnlocated);
+    }
+    Ok(if p.read(|sc, _| sc.concluded_id(row)) {
+        RowReading::Concluded
+    } else {
+        RowReading::NotConcluded
+    })
 }
 
 /// True iff the crate reads that occurrence's add as counted AND its seat as

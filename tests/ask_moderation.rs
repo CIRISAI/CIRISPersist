@@ -12,15 +12,18 @@
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::moderation::{
-    content_class_flag, content_class_flags, lone_act_in_force, moderation_ballot,
-    peer_deadmission, quarantine_release, quarantine_withhold, reveal, slashing_verdict,
-    Deadmission, Flag, RoomAct, PEER_ADMISSION_DIMENSION,
+    content_class_flag, content_class_flags, lone_act_in_force, members_action_carried,
+    members_action_tombstone, moderation_ballot, peer_readmission, peer_refusal,
+    peer_refusal_update, quarantine_release, quarantine_withhold, refused_peers, reveal,
+    slashing_verdict, Flag, PeerRefusal, RoomAct, MEMBERS_ACTION_BASIS,
 };
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, found_room, further_voice, ContentFacts, Founder, Founding,
     GroupKind, Pen, Retraction, RoomVoice,
 };
 use ciris_persist::ask::seats::group_id32;
+use ciris_persist::ask::seats::AskError;
+use ciris_persist::federation::edition2::emit::{draft_row, sorted_map};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -28,6 +31,7 @@ use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ciris_verify_core::cde::Value;
 use ed25519_dalek::SigningKey;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 fn fresh() -> [u8; 32] {
@@ -221,29 +225,26 @@ async fn ladder_body(dsn: &str) {
         Err(ciris_persist::ask::seats::AskError::Waiting { .. })
     ));
 
-    // The de-admission as CC ruled it on #914: exactly
-    // `revocation:peer_admission:v1`, no reason leaf. The vendored registry
-    // (Verify v23.10.0, Constitution tip) registers only
-    // `revocation:{entity_type}:{reason}`, so the leafless dimension names
-    // no family and the producer refuses rather than invent one. When the
-    // registry carries the ruled form this assertion goes red: replace it
-    // with the shape checks and the door round trip (de-admit, re-admit).
-    let refused = peer_deadmission(
-        &a.pen,
-        &Deadmission {
-            peer: &b.pen.iss,
-            revoked_at_ms: 2500,
-            effective_at_ms: 2500,
-            revoked_after_ms: None,
-            asserted_at_ms: 2500,
-        },
+    // A peer refusal is not a `revocation:*` row (CC's ruling on #914): a
+    // `revocation:peer_admission:v1` row is refused at the door.
+    let t = |x: &str| Value::Text(x.to_owned());
+    let payload = sorted_map(vec![
+        (t("author"), t(&a.pen.iss)),
+        (t("dimension"), t("revocation:peer_admission:v1")),
+        (t("revoked_at"), Value::Uint(2500)),
+        (t("effective_at"), Value::Uint(2500)),
+        (t("asserted_at"), Value::Uint(2500)),
+        (t("cohort_scope"), t("self")),
+    ]);
+    let family = ciris_verify_core::namespace_match::family_id("revocation:{entity_type}:{reason}");
+    let rev = draft_row(
+        &a.pen.kid, &a.pen.iss, &b.pen.iss, "scores", &family, &payload,
     )
-    .map(|_| ())
-    .unwrap_err()
-    .to_string();
+    .expect("draft");
+    let rev = sign(a, &rev).await;
     assert!(
-        refused.contains(PEER_ADMISSION_DIMENSION) && refused.contains("no registered family"),
-        "{refused}"
+        e.put_edition2_statement(&rev, None).await.is_err(),
+        "a revocation:peer_admission:v1 row must be refused"
     );
 }
 
@@ -385,4 +386,249 @@ async fn postgres_flags_name_their_item_and_the_crate_reads_the_moderator() {
         return;
     };
     flags_body(&dsn).await;
+}
+
+// ------------------------------------------------------------ peer refusal
+
+async fn refusal_body(dsn: &str) {
+    let ps = people(dsn, 3).await;
+    let (n, b, c) = (&ps[0], &ps[1], &ps[2]);
+    let e = &n.engine;
+    let dir = e.federation_directory();
+    let set =
+        |xs: &[&Person]| -> BTreeSet<String> { xs.iter().map(|p| p.pen.iss.clone()).collect() };
+
+    // Nothing configured: nobody is refused.
+    assert!(refused_peers(dir.as_ref(), &n.pen.iss)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // The node refuses b and c: its own `config:admission` row at self.
+    let both = set(&[b, c]);
+    let first = sign(
+        n,
+        &peer_refusal(
+            &n.pen,
+            &PeerRefusal {
+                node: &n.pen.iss,
+                refused: &both,
+                head: None,
+                asserted_at_ms: 1000,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    put(e, &first).await;
+    assert_eq!(refused_peers(dir.as_ref(), &n.pen.iss).await.unwrap(), both);
+
+    // An owner-less node's row naming a head is refused by the producer
+    // (the node's own row names none).
+    assert!(peer_refusal(
+        &n.pen,
+        &PeerRefusal {
+            node: &n.pen.iss,
+            refused: &both,
+            head: Some(&fresh()),
+            asserted_at_ms: 1000,
+        },
+    )
+    .is_err());
+
+    // Re-admitting b supersedes the row with the set without b.
+    let r = PeerRefusal {
+        node: &n.pen.iss,
+        refused: &both,
+        head: None,
+        asserted_at_ms: 2000,
+    };
+    assert!(peer_readmission(&n.pen, &r, "nobody", &first).is_err());
+    let second = sign(
+        n,
+        &peer_readmission(&n.pen, &r, &b.pen.iss, &first).unwrap(),
+    )
+    .await;
+    put(e, &second).await;
+    assert_eq!(
+        refused_peers(dir.as_ref(), &n.pen.iss).await.unwrap(),
+        set(&[c])
+    );
+
+    // A change states the whole new set.
+    let none = BTreeSet::new();
+    let third = sign(
+        n,
+        &peer_refusal_update(
+            &n.pen,
+            &PeerRefusal {
+                node: &n.pen.iss,
+                refused: &none,
+                head: None,
+                asserted_at_ms: 3000,
+            },
+            &second,
+        )
+        .unwrap(),
+    )
+    .await;
+    put(e, &third).await;
+    assert!(refused_peers(dir.as_ref(), &n.pen.iss)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_peer_refusal_is_the_nodes_admission_config() {
+    refusal_body("sqlite::memory:").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_peer_refusal_is_the_nodes_admission_config() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    refusal_body(&dsn).await;
+}
+
+// ------------------------------------------- the members' action tombstone
+
+/// Until Kernel 0.6.11's window reading, the count waits and no tombstone
+/// is written.
+async fn tombstone_waits_body(dsn: &str) {
+    let ps = people(dsn, 2).await;
+    let (a, b) = (&ps[0], &ps[1]);
+    let (group, _) = room(a, b).await;
+    let gid = group_id32(&group).expect("group id");
+    let dir = a.engine.federation_directory();
+    let proposal = RowId(fresh());
+    assert!(matches!(
+        members_action_carried(dir.as_ref(), &gid, &proposal).await,
+        Err(AskError::Waiting { .. })
+    ));
+    let sha = hex::encode(fresh());
+    assert!(matches!(
+        members_action_tombstone(
+            dir.as_ref(),
+            &gid,
+            &proposal,
+            &sha,
+            &a.pen.iss,
+            chrono::Utc::now()
+        )
+        .await,
+        Err(AskError::Waiting { .. })
+    ));
+    // A malformed digest is refused before anything is asked.
+    assert!(matches!(
+        members_action_tombstone(
+            dir.as_ref(),
+            &gid,
+            &proposal,
+            "XY",
+            &a.pen.iss,
+            chrono::Utc::now()
+        )
+        .await,
+        Err(AskError::Directory(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_the_members_tombstone_waits_for_the_count() {
+    tombstone_waits_body("sqlite::memory:").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_the_members_tombstone_waits_for_the_count() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    tombstone_waits_body(&dsn).await;
+}
+
+/// COUNT-DEPENDENT: a carried vote writes the same tombstone on every node
+/// (the proposal id where a notice id stands, the bytes plane, the content
+/// digest, `community_standards`, 30 days), and a re-run writes nothing.
+/// Needs Kernel 0.6.11's window reading behind `members_action_carried`.
+async fn tombstone_written_body(dsn: &str) {
+    let ps = people(dsn, 2).await;
+    let (a, b) = (&ps[0], &ps[1]);
+    let (group, head) = room(a, b).await;
+    let gid = group_id32(&group).expect("group id");
+    let dir = a.engine.federation_directory();
+    // The proposal and its carrying ballots: a member's `reported` flag on
+    // b's item, both members voting `for`.
+    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 1500,
+    };
+    let msg = sign(
+        b,
+        &content_row(&b.pen, "chat:message:v1", &body, &facts, &[]).unwrap(),
+    )
+    .await;
+    let item = put(&a.engine, &msg).await;
+    let flag = sign(
+        b,
+        &content_class_flag(
+            &b.pen,
+            &act(&group, &head, 1600),
+            &Flag {
+                item: &item.0,
+                author: &b.pen.iss,
+                class: "reported",
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let proposal = put(&a.engine, &flag).await;
+    for p in [a, b] {
+        let v = sign(
+            p,
+            &moderation_ballot(&p.pen, &act(&group, &head, 1700), &proposal.0, "for").unwrap(),
+        )
+        .await;
+        put(&a.engine, &v).await;
+    }
+    let sha = hex::encode(fresh());
+    let now = chrono::Utc::now();
+    let t = members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, now)
+        .await
+        .expect("carried");
+    assert_eq!(t.notice_id, hex::encode(proposal.0));
+    assert!(t.tombstoned);
+    assert_eq!(t.settles_at, now + chrono::Duration::days(30));
+    assert_eq!(MEMBERS_ACTION_BASIS, "community_standards");
+    let again = members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, now)
+        .await
+        .expect("carried");
+    assert!(!again.tombstoned);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "count-dependent: needs Kernel 0.6.11's window reading (members_action_carried)"]
+async fn sqlite_a_carried_vote_writes_the_tombstone() {
+    tombstone_written_body("sqlite::memory:").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "count-dependent: needs Kernel 0.6.11's window reading (members_action_carried)"]
+async fn postgres_a_carried_vote_writes_the_tombstone() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    tombstone_written_body(&dsn).await;
 }

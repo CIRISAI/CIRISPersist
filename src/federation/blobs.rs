@@ -2447,6 +2447,24 @@ pub trait BlobStorage: Send + Sync {
         attestation_id: &str,
     ) -> impl Future<Output = Result<(), BlobError>> + Send;
 
+    /// v4.14.0 (CIRISPersist#152, CEG 0.18 §10.1.4) — record one at-rest
+    /// grant row for the self/family DEK cascade. v62.0.3: restored, the
+    /// local projection of a `key_grant:content:v1` row
+    /// ([`crate::ask::content_grants`]).
+    ///
+    /// `at_rest_sha256` is the SHA-256 of the stored ciphertext envelope;
+    /// `recipient_key_id` the recipient device key; `wrapped_dek` the
+    /// `KeyGrantWrapV2` JSON. Idempotent on the `(at_rest_sha256,
+    /// recipient_key_id)` key: a re-record is a no-op (first write wins).
+    fn put_at_rest_grant(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+        wrap_algorithm: &str,
+        wrapped_dek: &str,
+        cohort_scope: &str,
+    ) -> impl Future<Output = Result<(), BlobError>> + Send;
+
     /// v4.14.0 (CIRISPersist#152) — fetch the at-rest grant for
     /// `(at_rest_sha256, recipient_key_id)`, returning
     /// `(wrap_algorithm, wrapped_dek)` or `None` if no grant exists (the

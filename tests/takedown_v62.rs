@@ -479,8 +479,13 @@ async fn scenario(nodes: NodeMaker) {
             .unwrap()
             .already_finalized
     );
-    // The tombstone outlives the row: a re-offer is still refused, and the
-    // room still reads.
+    // The tombstone outlives the row: its kept set (CC 2.7.10, the stub
+    // ruling) keeps the notice readable, a re-offer is still refused, and
+    // the room still reads.
+    let r = takedown_reading(dir.as_ref(), &n2)
+        .await
+        .expect("read over the stub");
+    assert!(r.in_force && r.of == Some(small_row), "{r:?}");
     let e = node
         .put_edition2_statement(&small_row_st, None)
         .await
@@ -489,6 +494,39 @@ async fn scenario(nodes: NodeMaker) {
     assert!(matches!(
         room_member(dir.as_ref(), &gid, c.pen.kid).await.unwrap(),
         Member::Member { .. }
+    ));
+    let ruling = |by: &Person, notice: &RowId, outcome: Option<&'static str>, at: u64| {
+        reconsideration(
+            &by.pen,
+            &Reconsideration {
+                grounds: "procedural_error",
+                outcome,
+                kind: GroupKind::Community,
+                group: &founded.group,
+                head: outcome.map(|_| &head),
+                notice: &notice.0,
+                voice: RoomVoice::Public,
+                asserted_at_ms: at,
+            },
+        )
+        .expect("reconsideration draft")
+    };
+    // After a reversal the dropped row reads not held and may be fetched
+    // (re-offered) again.
+    let lift_small = sign(&b, &ruling(&b, &n2, Some("reversed"), 3900)).await;
+    verdict(
+        "the reviewer's reversal of the small file",
+        &lift_small,
+        &kd,
+    );
+    put(&node, &lift_small).await;
+    assert_eq!(node.purge_withheld(&sha(&small)).await.unwrap(), None);
+    put(&node, &small_row_st).await;
+    assert!(matches!(
+        ciris_persist::ask::rows::load_row(dir.as_ref(), &small_row)
+            .await
+            .unwrap(),
+        ciris_persist::ask::rows::Loaded::Row(_)
     ));
 
     // (6) A reversal lifts it: a `review` holder's counts, a non-holder's not.
@@ -505,30 +543,19 @@ async fn scenario(nodes: NodeMaker) {
     node.takedown_tombstone(&n3).await.expect("executed");
     let third_sha = sha(&third);
     assert!(node.purge_withheld(&third_sha).await.unwrap().is_some());
-    let ruling = |by: &Person, at: u64| {
-        reconsideration(
-            &by.pen,
-            &Reconsideration {
-                grounds: "procedural_error",
-                outcome: "reversed",
-                kind: GroupKind::Community,
-                group: &founded.group,
-                head: &head,
-                notice: &n3.0,
-                voice: RoomVoice::Public,
-                asserted_at_ms: at,
-            },
-        )
-        .expect("ruling draft")
-    };
-    let wrong = sign(&a, &ruling(&a, 4200)).await;
+    // The subject's FILING (no outcome) passes Verify and lifts nothing.
+    let filing = sign(&c, &ruling(&c, &n3, None, 4150)).await;
+    verdict("the subject's filing", &filing, &kd);
+    put(&node, &filing).await;
+    assert!(node.purge_withheld(&third_sha).await.unwrap().is_some());
+    let wrong = sign(&a, &ruling(&a, &n3, Some("reversed"), 4200)).await;
     verdict("a non-reviewer's ruling", &wrong, &kd);
     put(&node, &wrong).await;
     assert!(
         node.purge_withheld(&third_sha).await.unwrap().is_some(),
         "a non-reviewer's reversal does not lift it"
     );
-    let right = sign(&b, &ruling(&b, 4300)).await;
+    let right = sign(&b, &ruling(&b, &n3, Some("reversed"), 4300)).await;
     verdict("the reviewer's ruling", &right, &kd);
     put(&node, &right).await;
     let r = takedown_reading(dir.as_ref(), &n3).await.expect("reading");

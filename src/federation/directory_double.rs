@@ -134,7 +134,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 202 delegations, generated. Every one: fault first, then delegate.
+// 204 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -834,6 +834,12 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.list_dial_hints().await
     }
+    async fn list_disclosure_seals(&self) -> Result<Vec<([u8; 32], [u8; 32], String)>, Error> {
+        if let Some(e) = self.faulted("list_disclosure_seals") {
+            return Err(e);
+        }
+        self.inner.list_disclosure_seals().await
+    }
     async fn list_expired_attestation_ids(
         &self,
         now: chrono::DateTime<chrono::Utc>,
@@ -1480,16 +1486,19 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.purge_delete_tombstoned_trace(trace_id).await
     }
-    async fn purge_drop_tombstoned_file_row(
+    async fn purge_drop_tombstoned_row(
         &self,
         row_id: &[u8; 32],
-        sha256_hex: &str,
+        plane: &str,
+        record_ref: &str,
+        notice_id: &str,
+        stub: Option<&str>,
     ) -> Result<u64, Error> {
-        if let Some(e) = self.faulted("purge_drop_tombstoned_file_row") {
+        if let Some(e) = self.faulted("purge_drop_tombstoned_row") {
             return Err(e);
         }
         self.inner
-            .purge_drop_tombstoned_file_row(row_id, sha256_hex)
+            .purge_drop_tombstoned_row(row_id, plane, record_ref, notice_id, stub)
             .await
     }
     async fn purge_execution(
@@ -1520,6 +1529,12 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.purge_put_execution(execution, tombstones).await
+    }
+    async fn purge_row_stub(&self, row_id_hex: &str) -> Result<Option<String>, Error> {
+        if let Some(e) = self.faulted("purge_row_stub") {
+            return Err(e);
+        }
+        self.inner.purge_row_stub(row_id_hex).await
     }
     async fn purge_scan_attestations(
         &self,

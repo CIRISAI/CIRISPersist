@@ -1044,9 +1044,6 @@ pub enum Leaves {
     /// The table maps these leaves; a payload at another registered leaf
     /// is not this table's (its forward payload is OPEN) and passes.
     Mapped(&'static [&'static str]),
-    /// v62.0.0 (wave P1e) — the table maps every leaf but these; a payload at
-    /// one of these is not this table's and passes.
-    Except(&'static [&'static str]),
 }
 
 /// v62.0.0 (wave P1) — the leaves each parameterised family's table
@@ -1063,14 +1060,6 @@ pub const LEAVES: &[(&str, Leaves)] = &[
     (
         "deferral:response:{outcome}",
         Leaves::Closed(&["approved", "rejected"]),
-    ),
-    // v62.0.0 (wave P1e, E3) — a peer de-admission
-    // (`revocation:peer_admission:{reason}:v1`) is a `scores` denial (a
-    // negative score about the peer), not an entity revocation: its payload
-    // is not this table's (no `revoked_at` / `effective_at`).
-    (
-        "revocation:{entity_type}:{reason}",
-        Leaves::Except(&["peer_admission"]),
     ),
 ];
 
@@ -2028,7 +2017,6 @@ pub fn check(family_id: &str, payload: &Value) -> Result<(), Error> {
                 return Err(fail(format!("`{l}` is not a leaf of this family")));
             }
             (Leaves::Mapped(set), Some(l)) if !set.contains(&l) => return Ok(()),
-            (Leaves::Except(set), Some(l)) if set.contains(&l) => return Ok(()),
             _ => {}
         }
     }
@@ -2119,10 +2107,6 @@ pub fn render_markdown() -> String {
                 Leaves::Closed(set) => {
                     out.push_str(&format!("- **Leaves (closed):** {}\n", codes(set)));
                 }
-                Leaves::Except(set) => out.push_str(&format!(
-                    "- **Leaves not mapped:** {} (that leaf's payload is not this table's)\n",
-                    codes(set)
-                )),
                 Leaves::Mapped(set) => out.push_str(&format!(
                     "- **Leaves mapped:** {} (another leaf's payload is OPEN, not this table's)\n",
                     codes(set)

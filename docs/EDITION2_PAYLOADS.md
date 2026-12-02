@@ -203,7 +203,6 @@ Members of its own: none.
 - **Authorship:** authored
 - **`sub`:** the revoked entity's identity-ref (an entity with a key)
 - **Lands in:** federation_revocations (an entity with a key); ceg_statements only otherwise
-- **Leaves not mapped:** `peer_admission` (that leaf's payload is not this table's)
 
 | member | CBOR type | presence | maps from |
 |---|---|---|---|

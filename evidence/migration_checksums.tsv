@@ -34,3 +34,5 @@ sqlite	300	edition2_baseline	5285564693650613600
 postgres	300	edition2_baseline	6253439079050318119
 sqlite	301	disclosure_seals	12343150736217096034
 postgres	301	disclosure_seals	1451118572175955293
+sqlite	302	purge_row_stubs	11372860386100636052
+postgres	302	purge_row_stubs	17449031153258639906

@@ -401,6 +401,34 @@ struct RowPlacement {
     strip: Vec<String>,
 }
 
+/// v62.0.3 — a content-grant walk's report in the shape the 0.5 re-key
+/// surface (`rekey_*_json`) answers: envelopes visited, grants written per
+/// recipient, keyless recipients, envelopes that gained a grant. No stream
+/// epoch is walked on this layer.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+fn rekey_result_of(
+    r: &crate::ask::content_grants::GrantReport,
+) -> crate::federation::at_rest_cascade::orchestrate::RekeyResult {
+    let mut granted: Vec<(String, usize)> = Vec::new();
+    let mut changed: Vec<[u8; 32]> = Vec::new();
+    for g in &r.granted {
+        match granted.iter_mut().find(|(k, _)| *k == g.recipient) {
+            Some((_, n)) => *n += 1,
+            None => granted.push((g.recipient.clone(), 1)),
+        }
+        if !changed.contains(&g.at_rest_sha256) {
+            changed.push(g.at_rest_sha256);
+        }
+    }
+    crate::federation::at_rest_cascade::orchestrate::RekeyResult {
+        blobs_scanned: r.envelopes,
+        granted,
+        excluded: r.keyless.clone(),
+        changed_blobs: changed,
+        changed_streams: Vec::new(),
+    }
+}
+
 /// v62.0.0 (v62 P8-fix15) — is a held crossing's `reason` an absent or
 /// unresolved roster (CIRISPersist#797's `awaiting_roster`)? Any other fold
 /// condition is counted `awaiting_voices`.
@@ -3563,14 +3591,26 @@ impl Engine {
             None => None,
             Some(t) => {
                 let rid = Self::voice_row_id(t)?;
-                let st = crate::federation::edition2::second_signer_voice::held_statement(
-                    &*self.federation_directory(),
-                    &rid,
+                let dir = self.federation_directory();
+                let family = match crate::federation::edition2::second_signer_voice::held_statement(
+                    &*dir, &rid,
                 )
                 .await?
-                .ok_or_else(|| bad(&format!("no statement of the target {t} is held")))?;
-                let (family, _) = crate::federation::edition2::emit::family_of_statement(&st)
-                    .ok_or_else(|| bad("the held target is not a row statement"))?;
+                {
+                    Some(st) => {
+                        crate::federation::edition2::emit::family_of_statement(&st)
+                            .ok_or_else(|| bad("the held target is not a row statement"))?
+                            .0
+                    }
+                    // v62.0.3 (CC 2.7.10) — a target dropped whole (a
+                    // withdrawal its family descends to `row`, a takedown)
+                    // is named by its kept set: a recants of a withdrawn row
+                    // still names it.
+                    None => crate::ask::takedown::stub_row(&*dir, &rid)
+                        .await?
+                        .map(|stub| stub.family)
+                        .ok_or_else(|| bad(&format!("no statement of the target {t} is held")))?,
+                };
                 Some((rid.0, family))
             }
         };
@@ -4611,39 +4651,18 @@ impl Engine {
         crate::federation::at_rest_cascade::orchestrate::RekeyResult,
         crate::federation::BlobError,
     > {
-        use crate::federation::at_rest_cascade::orchestrate::rekey_family_member_add;
-        let now = crate::host::clock::now();
-        let r = match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => {
-                rekey_family_member_add(
-                    arc.as_ref(),
-                    family_key_id,
-                    new_member_identity_key_id,
-                    now,
-                )
-                .await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => {
-                rekey_family_member_add(
-                    arc.as_ref(),
-                    family_key_id,
-                    new_member_identity_key_id,
-                    now,
-                )
-                .await
-            }
-        }?;
-        // #848 §14 (CIRISPersist#850 review) — a retroactive ADD writes new
-        // per-blob wraps for existing self/family ciphertext; each changed
-        // blob's FULL content-axis set is emitted so the newcomer's remote
-        // node receives the key for historical bytes through the same path a
-        // fresh write uses.
-        for _sha in &r.changed_blobs {}
-        // #969 — and each stream epoch the walk widened: one set per epoch.
-        for (_stream_id, _epoch, _group) in &r.changed_streams {}
-        Ok(r)
+        // v62.0.3: the family's recipients are the Kernel's (the concluded
+        // room's seated keys and their live keys), not the member named here;
+        // the walk is `regrant_content` over the family, which runs by itself
+        // when the seating is admitted. Kept as the host's explicit re-run.
+        let _ = new_member_identity_key_id;
+        let report = self
+            .regrant_content(Some(&crate::ask::content_grants::Cohort::Family(
+                family_key_id.to_owned(),
+            )))
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        Ok(rekey_result_of(&report))
     }
 
     /// v50.0.0 (CIRISPersist#916 review, N1) — an `Engine` over a shared
@@ -4731,39 +4750,18 @@ impl Engine {
         crate::federation::at_rest_cascade::orchestrate::RekeyResult,
         crate::federation::BlobError,
     > {
-        use crate::federation::at_rest_cascade::orchestrate::rekey_self_occurrence_add;
-        let now = crate::host::clock::now();
-        let r = match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => {
-                rekey_self_occurrence_add(
-                    arc.as_ref(),
-                    identity_key_id,
-                    new_occurrence_key_ids,
-                    now,
-                )
-                .await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => {
-                rekey_self_occurrence_add(
-                    arc.as_ref(),
-                    identity_key_id,
-                    new_occurrence_key_ids,
-                    now,
-                )
-                .await
-            }
-        }?;
-        // #848 §14 (CIRISPersist#850 review) — a retroactive ADD writes new
-        // per-blob wraps for existing self/family ciphertext; each changed
-        // blob's FULL content-axis set is emitted so the newcomer's remote
-        // node receives the key for historical bytes through the same path a
-        // fresh write uses.
-        for _sha in &r.changed_blobs {}
-        // #969 — and each stream epoch the walk widened: one set per epoch.
-        for (_stream_id, _epoch, _group) in &r.changed_streams {}
-        Ok(r)
+        // v62.0.3: the person's recipients are the Kernel's live devices
+        // (`seat::person_keys`), not the keys named here; the walk is
+        // `regrant_content` over the person, which runs by itself when the
+        // device add is admitted. Kept as the host's explicit re-run.
+        let _ = new_occurrence_key_ids;
+        let report = self
+            .regrant_content(Some(&crate::ask::content_grants::Cohort::Person(
+                identity_key_id.to_owned(),
+            )))
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        Ok(rekey_result_of(&report))
     }
 
     /// v6.5.0 (CIRISPersist#183, CEG §8.1.12.7) — drive the full
@@ -5505,6 +5503,51 @@ impl Engine {
         }
     }
 
+    /// v62.0.3 (CC 2.4.1.1, CC 4.5.3) — **execute a steward purge** on this
+    /// node: `notice` is a held `takedown_notice:steward_purge:v1` row,
+    /// `selection` its `"plane:id"` record ids (the tombstone bundle's; their
+    /// digest must be the notice's). Where the rule crate counts the notice's
+    /// voices (a strict majority of the holders of the bundle in force) this
+    /// node records its tombstones; the hard delete is
+    /// [`Self::purge_finalize`] after the 72 h dwell. `from` is
+    /// [`origin::LOCAL`](crate::ask::takedown::origin::LOCAL) or
+    /// [`origin::REPLICATED`](crate::ask::takedown::origin::REPLICATED).
+    ///
+    /// # Errors
+    /// `purge_selection_digest_mismatch`, `purge_selection_malformed`,
+    /// `purge_retraction_inadmissible`, `purge_unauthorised`,
+    /// `purge_count_waiting` (retryable; until the Kernel K44 re-pin every
+    /// notice waits), `takedown_not_a_notice`; directory errors.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn steward_purge_execute(
+        &self,
+        notice: &crate::federation::edition2::names::RowId,
+        selection: &[String],
+        from: &str,
+    ) -> Result<crate::ask::steward::StewardReport, crate::federation::Error> {
+        let node = self.local_derived_key_id().await.map_err(|e| {
+            crate::federation::Error::Backend(format!("steward_purge_execute signer: {e}"))
+        })?;
+        let now = crate::host::clock::now();
+        let directory = self.federation_directory();
+        crate::ask::steward::execute(directory.as_ref(), notice, selection, &node, from, now).await
+    }
+
+    /// v62.0.3 — **does a counted steward row count?** (a purge notice, or
+    /// a ruling on one): the rule crate's answer over the root lane held
+    /// here. Until the Kernel K44 re-pin it answers `Waiting`.
+    ///
+    /// # Errors
+    /// Directory reads.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn steward_purge_counted(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::steward::StewardCount, crate::federation::Error> {
+        let directory = self.federation_directory();
+        crate::ask::steward::steward_purge_counted(directory.as_ref(), row).await
+    }
+
     /// v2.6.0 (CIRISPersist#106) — Rust-tier accessor returning an
     /// `Arc<dyn FederationDirectory>` over the Engine's underlying
     /// backend.
@@ -5679,7 +5722,7 @@ impl Engine {
             self.federation_directory().as_ref(),
             key_id,
             None,
-            Some(chrono::Utc::now().timestamp_millis()),
+            Some(crate::host::clock::now().timestamp_millis()),
         )
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("consent_peers_by_principals: {e}")))
@@ -6358,15 +6401,206 @@ impl Engine {
         self.adopt_parked_file_bytes(statement).await;
         self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Local)
             .await;
+        self.after_admission_content_grants(statement).await;
         Ok(out)
+    }
+
+    /// v62.0.3 — the self/family content-grant cascade after an admission
+    /// ([`crate::ask::content_grants`]): an admitted `key_grant:content:v1`
+    /// is projected into the grant table; a row that may have grown a
+    /// cohort's recipients (a device added to a person, a member seated in a
+    /// family) re-grants every DEK this node self-retains for that cohort to
+    /// the recipients the Kernel reads now, and the new grants are emitted.
+    /// Best effort: a failure is logged; the row stands either way, and the
+    /// next walk (idempotent) completes it.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn after_admission_content_grants(&self, statement: &[u8]) {
+        use crate::ask::content_grants as cg;
+        let Some(row) = crate::federation::edition2::names::RowId::of_statement(statement) else {
+            return;
+        };
+        let directory = self.federation_directory();
+        let Ok(crate::ask::rows::Loaded::Row(p)) =
+            crate::ask::rows::load_row(directory.as_ref(), &row).await
+        else {
+            return;
+        };
+        let projected = match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => cg::project_grant_row(b.as_ref(), &row).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => cg::project_grant_row(b.as_ref(), &row).await,
+        };
+        match projected {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "projecting a content grant failed");
+                return;
+            }
+        }
+        let Some(cohort) = cg::cohort_touched(&p) else {
+            return;
+        };
+        if let Err(e) = self.regrant_content(Some(&cohort)).await {
+            tracing::warn!(error = %e, ?cohort, "re-granting a cohort's content failed");
+        }
+    }
+
+    /// v62.0.3 — **re-grant every sealed `self` / `family` disclosure this
+    /// node self-retains** for `cohort` (every cohort when `None`) to the
+    /// recipients the Kernel's seat lane reads now, and emit each new grant
+    /// as a `key_grant:content:v1` row this node signs. Idempotent: a
+    /// recipient already holding a grant is skipped. Runs by itself after an
+    /// admitted device add or family seating ([`Self::put_edition2_statement`]);
+    /// a host may call it at any time (a boot sweep).
+    ///
+    /// # Errors
+    /// [`crate::ask::content_grants::GrantError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn regrant_content(
+        &self,
+        cohort: Option<&crate::ask::content_grants::Cohort>,
+    ) -> Result<crate::ask::content_grants::GrantReport, crate::ask::content_grants::GrantError>
+    {
+        use crate::ask::content_grants as cg;
+        let report = match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => cg::regrant(b.as_ref(), cohort).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => cg::regrant(b.as_ref(), cohort).await,
+        }?;
+        self.emit_content_grants(&report.granted).await;
+        Ok(report)
+    }
+
+    /// v62.0.3 — each grant this node just wrote, as a `key_grant:content:v1`
+    /// row (`ask::produce::key_grant`) signed by this node and admitted
+    /// through the statement door, so it replicates to its recipient. Placed
+    /// at `self`, or at the family with its roster head (the Kernel's tips;
+    /// a family whose head the Kernel does not answer is not emitted, its
+    /// local grant stands). Best effort, logged.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn emit_content_grants(&self, granted: &[crate::ask::content_grants::NewGrant]) {
+        use crate::ask::content_grants::Cohort;
+        use crate::ask::produce::{key_grant, GrantAt, GrantAxis, GroupKind};
+        if granted.is_empty() {
+            return;
+        }
+        let pen = match self.own_pen("emit_content_grants").await {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(error = %e, "content grants are not emitted: no composite key");
+                return;
+            }
+        };
+        let directory = self.federation_directory();
+        let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+        for g in granted {
+            let head = match &g.cohort {
+                Cohort::Person(_) => None,
+                Cohort::Family(f) => {
+                    let heads = match crate::ask::seats::group_id32(f) {
+                        Some(gid) => crate::ask::seats::roster_heads(directory.as_ref(), &gid)
+                            .await
+                            .ok(),
+                        None => None,
+                    };
+                    match heads.and_then(|h| h.heads.first().copied()) {
+                        Some(h) => Some(h.0),
+                        None => {
+                            tracing::warn!(family = %f, "no roster head: content grant not emitted");
+                            continue;
+                        }
+                    }
+                }
+            };
+            let placement = match (&g.cohort, head.as_ref()) {
+                (Cohort::Family(f), Some(h)) => GrantAt::Room {
+                    kind: GroupKind::Family,
+                    id: f,
+                    head: h,
+                },
+                _ => GrantAt::SelfScope,
+            };
+            let draft = match key_grant(
+                &pen,
+                &g.recipient,
+                &GrantAxis::Content {
+                    at_rest_sha256: g.at_rest_sha256,
+                    owner: g.cohort.owner(),
+                },
+                &placement,
+                crate::federation::at_rest_cascade::WRAP_ALGORITHM_V2,
+                g.wrapped_dek.as_bytes(),
+                now_ms,
+            ) {
+                Ok(d) => d,
+                Err(e) => {
+                    tracing::warn!(error = %e, "content grant draft refused");
+                    continue;
+                }
+            };
+            let st = match self.sign_draft(&draft).await {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(error = %e, "content grant not signed");
+                    continue;
+                }
+            };
+            if let Err(e) = crate::federation::edition2::ingest::put_statement(
+                directory.as_ref(),
+                &st,
+                None,
+                crate::federation::edition2::ingest::INGEST_TIER,
+            )
+            .await
+            {
+                tracing::warn!(error = %e, "content grant row not admitted");
+            }
+        }
+    }
+
+    /// v62.0.3 — **keep sealed disclosures a peer served this node**
+    /// ([`crate::ask::disclosures::Fetched::Sealed`]) for held row `row`:
+    /// each wrap is opened with this node's content-KEM key (addressed to
+    /// this node's own key), the plain bytes checked against their digest and
+    /// the row ([`crate::ask::content_grants::keep_sealed`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::content_grants::GrantError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn put_sealed_disclosures(
+        &self,
+        presenter: &crate::present::Key,
+        row: &crate::federation::edition2::names::RowId,
+        items: &[crate::ask::content_grants::SealedDisclosure],
+    ) -> Result<crate::ask::content_grants::KeepSealed, crate::ask::content_grants::GrantError>
+    {
+        let me = self.local_derived_key_id().await.map_err(|e| {
+            crate::ask::content_grants::GrantError::AtRest(format!("local key: {e}"))
+        })?;
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::content_grants::keep_sealed(b.as_ref(), &me, presenter, row, items)
+                    .await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::content_grants::keep_sealed(b.as_ref(), &me, presenter, row, items)
+                    .await
+            }
+        }
     }
 
     /// v62.0.3 (CC 2.6.1.10) — blind members are minted as disclosures and
     /// held on the bytes plane. After an admission: keep the disclosures the
     /// `statement` presented ([`crate::ask::disclosures::keep`], by
-    /// `presenter`), and, when it is a `withdraws`, cut the disclosures of
-    /// each row it names as its target that this node now holds an admitted
-    /// withdrawal of ([`crate::ask::disclosures::cut_if_withdrawn`]). The
+    /// `presenter`), and drop what an admitted withdrawal now held takes from
+    /// the statement's own row and, when it is a `withdraws`, from each row
+    /// it names as its target, as the row's family descends
+    /// ([`crate::ask::disclosures::cut_if_withdrawn`]). The
     /// statement itself is held without its disclosures. A failure is
     /// logged; the row stands either way.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
@@ -6385,35 +6619,64 @@ impl Engine {
                 crate::ask::disclosures::keep(b.as_ref(), statement, presenter).await
             }
         };
+        let sealed_now = matches!(
+            &kept,
+            Ok(crate::ask::disclosures::KeepOutcome::Kept { sealed: true, stored, .. })
+                if !stored.is_empty()
+        );
         match kept {
             Ok(o) => tracing::debug!(outcome = ?o, "disclosures kept"),
             Err(e) => tracing::warn!(error = %e, "keeping a statement's disclosures failed"),
         }
-        let Some((_, row_type)) = crate::federation::edition2::emit::family_of_statement(statement)
-        else {
-            return;
-        };
-        if row_type != "withdraws" {
-            return;
+        // A `self` / `family` row's disclosures were sealed: each DEK is
+        // wrapped to the cohort's recipients and the grants emitted.
+        if sealed_now {
+            if let Some(row) = crate::federation::edition2::names::RowId::of_statement(statement) {
+                let granted = match &self.backend {
+                    #[cfg(feature = "sqlite")]
+                    BackendDispatch::Sqlite(b) => {
+                        crate::ask::content_grants::grant_row(b.as_ref(), &row).await
+                    }
+                    #[cfg(feature = "postgres")]
+                    BackendDispatch::Postgres(b) => {
+                        crate::ask::content_grants::grant_row(b.as_ref(), &row).await
+                    }
+                };
+                match granted {
+                    Ok(r) => self.emit_content_grants(&r.granted).await,
+                    Err(e) => tracing::warn!(error = %e, "granting a sealed row's content failed"),
+                }
+            }
         }
-        let Some((_, payload)) = crate::federation::edition2::liveness::statement_parts(statement)
-        else {
-            return;
-        };
-        let Ok(names) = crate::federation::edition2::names::names_of(&payload) else {
-            return;
-        };
+        // The rows a withdrawal now held may take: the statement's own row
+        // (its withdrawal may have arrived first), and, for a `withdraws`,
+        // each row it names as its target.
+        let mut rows: Vec<crate::federation::edition2::names::RowId> =
+            crate::federation::edition2::names::RowId::of_statement(statement)
+                .into_iter()
+                .collect();
+        let withdraws = crate::federation::edition2::emit::family_of_statement(statement)
+            .is_some_and(|(_, row_type)| row_type == "withdraws");
+        if withdraws {
+            if let Some((_, payload)) =
+                crate::federation::edition2::liveness::statement_parts(statement)
+            {
+                if let Ok(names) = crate::federation::edition2::names::names_of(&payload) {
+                    rows.extend(names.iter().filter(|n| n.role == "target").map(|n| n.row));
+                }
+            }
+        }
         let node = self.local_derived_key_id().await.unwrap_or_default();
         let at = crate::host::clock::now();
-        for n in names.iter().filter(|n| n.role == "target") {
+        for row in &rows {
             let cut = match &self.backend {
                 #[cfg(feature = "sqlite")]
                 BackendDispatch::Sqlite(b) => {
-                    crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), &n.row, &node, at).await
+                    crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), row, &node, at).await
                 }
                 #[cfg(feature = "postgres")]
                 BackendDispatch::Postgres(b) => {
-                    crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), &n.row, &node, at).await
+                    crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), row, &node, at).await
                 }
             };
             match cut {

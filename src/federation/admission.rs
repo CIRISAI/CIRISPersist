@@ -4783,7 +4783,7 @@ pub fn consent_gated_family(dimension: &str) -> Option<ConsentGatedFamily> {
     // integrity, log infrastructure, self-reports, and the `rollback_detected:`
     // adversarial detector) per CC 3.4.5's per-family disposition, plus every
     // role-gated abuse-response family outside it (`detection:*` /
-    // `moderation:*` / `slashing:*`, `revocation:peer_admission:*`).
+    // `moderation:*` / `slashing:*`).
     None
 }
 
@@ -9916,72 +9916,6 @@ pub async fn check_co_steward_role_admission(
         &accord_holder_roster(directory).await?,
     )
     .await
-}
-
-/// v22.0.0 (CIRISPersist#543 finding 5 / AV-77) — the CEG dimension a node
-/// emits to **de-admit a peer from its own corpus**.
-///
-/// Shape: a `scores` row, `attesting_key_id` = the de-admitting node,
-/// `attested_key_id` = the de-admitted key, `score < 0` (the denial), live
-/// unless the node `withdraws` it.
-///
-/// v62.0.0 (wave P1e, E3's finding) — the registered shape. The family is
-/// `revocation:{entity_type}:{reason}` (CC 3.1.1), so the dimension names
-/// the entity type (`peer_admission`), a reason leaf and the version; the
-/// earlier `revocation:peer_admission:v1` lacked the reason and CC's matcher
-/// refused it (`missing_version_segment`), so no edition-2 de-admission row
-/// could be stated. CC's registry leaves `{reason}` open (no vocabulary),
-/// and its `reason` codes are the payload's `uint` (CC 2.6.1.10), not a
-/// segment; `deadmitted` names the act, neutrally. Readers match the STEM
-/// ([`PEER_DEADMISSION_STEM`], [`is_peer_deadmission_dimension`]), so any
-/// reason leaf and version, and a row stored under the earlier spelling,
-/// still read as a de-admission.
-pub const PEER_DEADMISSION_DIMENSION: &str = "revocation:peer_admission:deadmitted:v1";
-
-/// v62.0.0 (wave P1e) — the de-admission family stem: `revocation:` with the
-/// `peer_admission` entity type. The gate and the family inventory read it.
-pub const PEER_DEADMISSION_STEM: &str = "revocation:peer_admission:";
-
-/// v62.0.0 (wave P1e) — is `dimension` a peer de-admission (any reason leaf,
-/// any version, the earlier spelling included)?
-#[must_use]
-pub fn is_peer_deadmission_dimension(dimension: &str) -> bool {
-    dimension.starts_with(PEER_DEADMISSION_STEM)
-}
-
-/// v62.0.0 (wave GC1; the lead's ruling on G0's gap (b)) — an edition-2
-/// peer de-admission (`revocation:peer_admission:{reason}:v1`, a `scores`
-/// of the `revocation:{entity_type}:{reason}` family) routes to T2's typed
-/// REVOCATION plane, which lands it in `federation_revocations` under the
-/// peer's key digest, never in `federation_attestations`. So the gate also
-/// reads that concluded plane: a revocation THIS node issued about the
-/// writer's key whose envelope `dimension` is under
-/// `revocation:peer_admission:`, in effect at `now`. A revocation is never
-/// withdrawn (CC 2.4.1.1 rule 0); a lift is a later act, not a retraction.
-/// The writer's key record is read under the `key:<writer>` read
-/// [`check_peer_deadmission`] declares, and a de-admission statement's
-/// `sub` is that writer, so it touches the read.
-async fn deadmitted_on_the_revocation_plane(
-    directory: &dyn super::FederationDirectory,
-    row: &super::Attestation,
-    self_key_id: &str,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<bool, Error> {
-    const STEM: &str = "revocation:peer_admission:";
-    let Some(writer) = directory.lookup_public_key(&row.attesting_key_id).await? else {
-        return Ok(false);
-    };
-    let Ok(digest) =
-        super::key_digest::Sha256Ed25519Raw::from_pubkey_base64(&writer.pubkey_ed25519_base64)
-    else {
-        return Ok(false);
-    };
-    let held = directory.revocations_for_subject(&digest.to_hex()).await?;
-    Ok(held.iter().any(|r| {
-        r.revoking_key_id == self_key_id
-            && r.effective_at <= now
-            && envelope_dimension(&r.revocation_envelope).is_some_and(|d| d.starts_with(STEM))
-    }))
 }
 
 /// v22.0.0 (CIRISPersist#543 finding 3) — **THE CLOSED AUTHORITY-CLAIM GATE**:

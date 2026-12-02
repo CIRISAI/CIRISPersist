@@ -2794,8 +2794,8 @@ pub fn identity_amendment(
 }
 
 /// v62.0.3 — the legal bases a duty holder's notice may rest on (CC 3.3.2's
-/// closed `legal-basis` set less `steward_purge`, which is a counted row and
-/// has no route this release).
+/// closed `legal-basis` set less `steward_purge`, which is a counted row:
+/// [`steward_purge_notice`]).
 pub const DUTY_HOLDER_BASES: [&str; 10] = [
     "dmca512",
     "dsa_article16",
@@ -2880,15 +2880,7 @@ pub fn takedown_notice(pen: &Pen, n: &TakedownNotice<'_>) -> Result<Draft, Error
             n.legal_basis
         )));
     }
-    let mut holders: Vec<Value> = n.content_holders.iter().map(|k| t(k)).collect();
-    holders.sort_by_key(cde::encode);
-    let before = holders.len();
-    holders.dedup();
-    if holders.len() != before {
-        return Err(Error::InvalidArgument(
-            "takedown_notice: `content_holders` is a set".into(),
-        ));
-    }
+    let holders = holders_set("takedown_notice", n.content_holders)?;
     let dimension = format!("takedown_notice:{}:v1", n.legal_basis);
     let mut m = vec![
         (t("dimension"), t(&dimension)),
@@ -2899,7 +2891,7 @@ pub fn takedown_notice(pen: &Pen, n: &TakedownNotice<'_>) -> Result<Draft, Error
             t("content_sha256"),
             ciris_verify_core::edition2::hash_digest_value(n.content_sha256),
         ),
-        (t("content_holders"), Value::Array(holders)),
+        (t("content_holders"), holders),
         (t("jurisdiction"), t(n.jurisdiction)),
         (t("good_faith_statement"), t(n.good_faith_statement)),
         (t("claim_text"), t(n.claim_text)),
@@ -2938,20 +2930,27 @@ pub const RECONSIDERATION_GROUNDS: [&str; 3] =
 /// The rulings a reconsideration states (`outcome`).
 pub const RECONSIDERATION_OUTCOMES: [&str; 3] = ["reversed", "partial", "upheld"];
 
-/// What a `review` holder's ruling on a takedown states.
+/// A reconsideration of a takedown (CC 4.5.3, CC 4.5.5; CC ruling C35 at
+/// `v1.0-rc23-pre11`): a FILING (the content's subject contests the action:
+/// no `outcome`, no head) or a RULING (a `review` holder decides it: an
+/// `outcome`, the review standing's head).
 #[derive(Clone, Copy, Debug)]
 pub struct Reconsideration<'a> {
     /// One of [`RECONSIDERATION_GROUNDS`].
     pub grounds: &'a str,
-    /// One of [`RECONSIDERATION_OUTCOMES`]; `reversed` lifts the takedown.
-    pub outcome: &'a str,
-    /// The room's kind (the notice's).
+    /// A ruling's outcome, one of [`RECONSIDERATION_OUTCOMES`] (`reversed`
+    /// lifts the takedown); `None` on a filing.
+    pub outcome: Option<&'a str>,
+    /// The room's kind (the action's).
     pub kind: GroupKind,
-    /// The room (the notice's).
+    /// The room (the action's).
     pub group: &'a str,
-    /// The room's roster head the ruling is made at (`refs.head`). REQUIRED.
-    pub head: &'a Digest32,
-    /// The takedown notice ruled on (`refs.also.cites`, exactly one).
+    /// A ruling's `refs.head`: the head of the review standing it is made
+    /// under (the room's roster version). REQUIRED on a ruling, absent on a
+    /// filing.
+    pub head: Option<&'a Digest32>,
+    /// The action contested, a takedown notice (`refs.target`: a reversal
+    /// cuts it).
     pub notice: &'a Digest32,
     /// The room's privacy; in a private room the signer's voice head.
     pub voice: RoomVoice<'a>,
@@ -2959,17 +2958,17 @@ pub struct Reconsideration<'a> {
     pub asserted_at_ms: u64,
 }
 
-/// **A RECONSIDERATION RULING**: `reconsideration:{grounds}:v1` (row type
-/// `scores`), a `review` holder's lone act on a takedown (CC 4.5.3, CC
-/// 4.5.5): `outcome`, the notice under `refs.also.cites`, the head under
-/// `refs.head`, placed in the notice's room. The family has no CDDL body at
-/// the pin; the members are those the rule crate reads (WIRE_MAP G23: the
-/// notice under `also.cites`, the ruling in `outcome`). Whether the signer
-/// holds `review` is the rule crate's answer, never this function's.
+/// **A RECONSIDERATION**: `reconsideration:{grounds}:v1` (row type
+/// `scores`), authored: `author`, `outcome` on a ruling (absent on a
+/// filing), `refs.target` the action contested, `refs.head` the review
+/// standing's head on a ruling, placed as the action is (CC ruling C35).
+/// Whether the signer is the subject (a filing) or holds `review` (a ruling)
+/// is the rule crate's answer, never this function's.
 ///
 /// # Errors
-/// `InvalidArgument` for grounds or an outcome outside the closed sets;
-/// `edition2_payload_invalid` when persist's own payload check refuses it.
+/// `InvalidArgument` for grounds or an outcome outside the closed sets, or a
+/// ruling without its head (a filing with one); `edition2_payload_invalid`
+/// when persist's own payload check refuses it.
 pub fn reconsideration(pen: &Pen, r: &Reconsideration<'_>) -> Result<Draft, Error> {
     if !RECONSIDERATION_GROUNDS.contains(&r.grounds) {
         return Err(Error::InvalidArgument(format!(
@@ -2977,31 +2976,226 @@ pub fn reconsideration(pen: &Pen, r: &Reconsideration<'_>) -> Result<Draft, Erro
             r.grounds
         )));
     }
+    if let Some(o) = r.outcome {
+        if !RECONSIDERATION_OUTCOMES.contains(&o) {
+            return Err(Error::InvalidArgument(format!(
+                "reconsideration: {o:?} is not an outcome (CC 3.1.9.2)"
+            )));
+        }
+    }
+    if r.outcome.is_some() != r.head.is_some() {
+        return Err(Error::InvalidArgument(
+            "reconsideration: a ruling names the review standing's head; a filing names none"
+                .into(),
+        ));
+    }
+    let dimension = format!("reconsideration:{}:v1", r.grounds);
+    let mut m = vec![
+        (t("dimension"), t(&dimension)),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(r.asserted_at_ms)),
+        (
+            t("refs"),
+            Refs {
+                head: r.head,
+                target: Some(r.notice),
+                voice: r.voice.value(),
+                ..Refs::default()
+            }
+            .value(),
+        ),
+    ];
+    if let Some(o) = r.outcome {
+        m.push((t("outcome"), t(o)));
+    }
+    m.extend(room_placement(r.kind, r.group));
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(&dimension)?,
+        m,
+    )
+}
+
+/// v62.0.3 — what a STEWARD PURGE notice states (CDDL rule
+/// `takedown-notice`, "on a steward purge"; CC 2.4.1.1, CC 3.3.2, CC 4.5.3):
+/// a counted row over the holders of the genesis bundle in force, with no
+/// author and no claimant, `sub` the lineage's name and the bundle in
+/// `refs.head`.
+#[derive(Clone, Copy, Debug)]
+pub struct StewardPurgeNotice<'a> {
+    /// The lineage's name (the bundle's `family_key_id`): the row's `sub`.
+    pub lineage: &'a str,
+    /// The bundle in force (its object id): `refs.head`, the bundle whose
+    /// holders count the purge (the root lane's head on this node).
+    pub bundle: &'a Digest32,
+    /// The selection: every purged record's `"plane:id"` string, derived
+    /// included (`crate::ask::steward::row_record`, `blob_record`). Its
+    /// digest is `content_sha256`; the strings themselves travel beside the
+    /// notice, never in it.
+    pub selection: &'a [String],
+    /// The counts of the selection by plane, where the notice states them
+    /// (`selection_counts`).
+    pub selection_counts: Option<&'a [(&'a str, u64)]>,
+    /// Peers known to hold the bytes (identity references): a set.
+    pub content_holders: &'a [&'a str],
+    /// ISO 3166-1 alpha-2 with an optional subdivision.
+    pub jurisdiction: &'a str,
+    /// The good-faith assertion.
+    pub good_faith_statement: &'a str,
+    /// The claim made.
+    pub claim_text: &'a str,
+    /// The notice's own end, POSIX milliseconds, where it states one.
+    pub expires_at_ms: Option<u64>,
+    /// `asserted_at`, POSIX milliseconds.
+    pub asserted_at_ms: u64,
+}
+
+fn holders_set(what: &str, holders: &[&str]) -> Result<Value, Error> {
+    let mut v: Vec<Value> = holders.iter().map(|k| t(k)).collect();
+    v.sort_by_key(cde::encode);
+    let before = v.len();
+    v.dedup();
+    if v.len() != before {
+        return Err(Error::InvalidArgument(format!(
+            "{what}: `content_holders` is a set"
+        )));
+    }
+    Ok(Value::Array(v))
+}
+
+/// **A STEWARD PURGE NOTICE**: `takedown_notice:steward_purge:v1` (row type
+/// `scores`), the first voice of a counted row. `pen` is one holder of the
+/// bundle in force; the other holders' voices are [`further_voice`] drafts
+/// over the assembled statement. Whether the voices count (a strict majority
+/// of the bundle's holders) is the rule crate's answer
+/// (`crate::ask::steward::steward_purge_counted`), never this function's.
+///
+/// Members: `dimension`, `legal_basis` (`steward_purge`), `content_sha256`
+/// (the selection digest, `steward_purge::selection_digest_bytes`),
+/// `content_holders`, `jurisdiction`, `good_faith_statement`, `claim_text`,
+/// the optional `selection_counts` and `expires_at`, `asserted_at`, and
+/// `refs.head` the bundle. No `author`, no `claimant`, no `refs.target` (the
+/// CDDL names the bundle alone; the selection is bound by its digest), and
+/// no placement members (the CDDL states none for a steward purge).
+///
+/// # Errors
+/// `InvalidArgument` for an empty selection, a malformed record id (a key is
+/// refused by name) or a `content_holders` that repeats a key;
+/// `edition2_payload_invalid` when persist's own payload check refuses it.
+pub fn steward_purge_notice(pen: &Pen, n: &StewardPurgeNotice<'_>) -> Result<Draft, Error> {
+    use crate::federation::steward_purge::{
+        parse_record_id, selection_digest_bytes, STEWARD_PURGE_BASIS,
+    };
+    if n.selection.is_empty() {
+        return Err(Error::InvalidArgument(
+            "steward_purge_notice: the selection is empty".into(),
+        ));
+    }
+    for r in n.selection {
+        parse_record_id(r)?;
+    }
+    let dimension = format!("takedown_notice:{STEWARD_PURGE_BASIS}:v1");
+    let digest = selection_digest_bytes(n.selection);
+    let mut m = vec![
+        (t("dimension"), t(&dimension)),
+        (t("legal_basis"), t(STEWARD_PURGE_BASIS)),
+        (
+            t("content_sha256"),
+            ciris_verify_core::edition2::hash_digest_value(&digest),
+        ),
+        (
+            t("content_holders"),
+            holders_set("steward_purge_notice", n.content_holders)?,
+        ),
+        (t("jurisdiction"), t(n.jurisdiction)),
+        (t("good_faith_statement"), t(n.good_faith_statement)),
+        (t("claim_text"), t(n.claim_text)),
+        (t("asserted_at"), Value::Uint(n.asserted_at_ms)),
+        (
+            t("refs"),
+            Refs {
+                head: Some(n.bundle),
+                ..Refs::default()
+            }
+            .value(),
+        ),
+    ];
+    if let Some(c) = n.selection_counts {
+        m.push((
+            t("selection_counts"),
+            sorted_map(c.iter().map(|(k, v)| (t(k), Value::Uint(*v))).collect()),
+        ));
+    }
+    if let Some(e) = n.expires_at_ms {
+        m.push((t("expires_at"), Value::Uint(e)));
+    }
+    finish(
+        pen,
+        n.lineage,
+        attestation_type::SCORES,
+        &stage_family(&dimension)?,
+        m,
+    )
+}
+
+/// v62.0.3 — a RULING on a steward purge (CC 4.5.5; CC ruling C35): the
+/// holders' reconsideration of the purge, `refs.target` the notice and
+/// `refs.head` the bundle in force (the standing the ruling is made under).
+/// No placement: the action has none.
+#[derive(Clone, Copy, Debug)]
+pub struct StewardPurgeRuling<'a> {
+    /// One of [`RECONSIDERATION_GROUNDS`].
+    pub grounds: &'a str,
+    /// One of [`RECONSIDERATION_OUTCOMES`]: `reversed` restores the purged
+    /// rows' standing (never their bytes, CC 4.5.3).
+    pub outcome: &'a str,
+    /// The bundle in force: `refs.head`.
+    pub bundle: &'a Digest32,
+    /// The steward purge notice ruled on: `refs.target`.
+    pub notice: &'a Digest32,
+    /// `asserted_at`, POSIX milliseconds.
+    pub asserted_at_ms: u64,
+}
+
+/// **A RULING ON A STEWARD PURGE**: `reconsideration:{grounds}:v1` (row type
+/// `scores`), authored by `pen` (one holder; C35: a reconsideration has an
+/// author), the other holders' voices [`further_voice`] drafts. Whether it
+/// counts is the rule crate's answer, as the purge's.
+///
+/// # Errors
+/// `InvalidArgument` for grounds or an outcome outside the closed sets;
+/// `edition2_payload_invalid` when persist's own payload check refuses it.
+pub fn steward_purge_ruling(pen: &Pen, r: &StewardPurgeRuling<'_>) -> Result<Draft, Error> {
+    if !RECONSIDERATION_GROUNDS.contains(&r.grounds) {
+        return Err(Error::InvalidArgument(format!(
+            "steward_purge_ruling: {:?} is not a ground (CC 3.1.9.2)",
+            r.grounds
+        )));
+    }
     if !RECONSIDERATION_OUTCOMES.contains(&r.outcome) {
         return Err(Error::InvalidArgument(format!(
-            "reconsideration: {:?} is not an outcome (CC 3.1.9.2)",
+            "steward_purge_ruling: {:?} is not an outcome (CC 3.1.9.2)",
             r.outcome
         )));
     }
     let dimension = format!("reconsideration:{}:v1", r.grounds);
-    let mut also = vec![(t("cites"), set_of(&[*r.notice]))];
-    if let Some(v) = r.voice.value() {
-        also.push((t("voice"), v));
-    }
-    let mut m = vec![
+    let m = vec![
         (t("dimension"), t(&dimension)),
         (t("author"), t(&pen.iss)),
-        (t("outcome"), t(r.outcome)),
         (t("asserted_at"), Value::Uint(r.asserted_at_ms)),
+        (t("outcome"), t(r.outcome)),
         (
             t("refs"),
-            sorted_map(vec![
-                (t("head"), row_ref(r.head)),
-                (t("also"), sorted_map(also)),
-            ]),
+            Refs {
+                head: Some(r.bundle),
+                target: Some(r.notice),
+                ..Refs::default()
+            }
+            .value(),
         ),
     ];
-    m.extend(room_placement(r.kind, r.group));
     finish(
         pen,
         &pen.iss,
@@ -3700,7 +3894,8 @@ pub fn file_revision_of(pen: &Pen, old_statement: &[u8]) -> Result<Digest32, Err
 /// file row). A RENAME states the same address and size with a new name; a
 /// REPLACE states a new address. `refs.prev` is set from the old row (a
 /// `facts.prev` naming another row is refused). Which revision is the head
-/// is the crate's ([`crate::ask::claims::file_heads`]).
+/// is the crate's ([`crate::ask::claims::file_heads`]). `blind` names the
+/// body members minted as disclosures, as [`file_row`]'s does.
 ///
 /// # Errors
 /// As [`file_revision_of`] and [`file_row`].
@@ -3739,6 +3934,7 @@ pub fn file_revise(
 /// (`facts`, its placement) citing the old row in `refs.prev`, and a
 /// withdrawal of the old row in its own room (its head and privacy:
 /// `old_room_head`, `old_room_voice`). The caller signs and submits both.
+/// `blind` names the new row's body members minted as disclosures.
 ///
 /// # Errors
 /// As [`file_revise`] and [`content_withdraw`].

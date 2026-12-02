@@ -77,7 +77,7 @@
 //!    evidence to have survived somewhere too. "Recoverable in principle" is
 //!    not "safe to delete".
 //! 3. The exclusions that DO live in `federation_attestations` — peer
-//!    de-admission ([`PEER_DEADMISSION_DIMENSION`]), quarantine markers,
+//!    de-admission (`revocation:peer_admission`), quarantine markers,
 //!    moderation / reconsideration / slashing / objection reports, and the
 //!    `delegates_to` plane that AUTHORIZES all of them — are ordinary rows a
 //!    naive purge would take with everything else. Their refill is
@@ -121,7 +121,6 @@
 //! Each row's write is a single-row statement, so a crash mid-run cannot leave
 //! a row half-sealed.
 //!
-//! [`PEER_DEADMISSION_DIMENSION`]: super::admission::PEER_DEADMISSION_DIMENSION
 
 use std::collections::{BTreeMap, BTreeSet};
 

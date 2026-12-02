@@ -24,7 +24,7 @@
 //! `minted_by_persist` entries — scoped to the three families persist is the
 //! PRODUCER of, because CC 3.1.7 R2(a) is a producer obligation. R2(a) is not
 //! the whole exposure. Measured on the vendored rc5 @ 4b624513 cut, the minted
-//! set is **4 of 26** (three from #590, plus `mesh_config:` — CIRISPersist#570
+//! set is **4 of 25** (three from #590, plus `mesh_config:` — CIRISPersist#570
 //! ask 1; v60.0.0 added `goal:`, CIRISPersist#988 item 4; v60.1.0 added
 //! `identity_amendment:`, CIRISPersist#1120). v50.0.0 (CIRISPersist#924): CC's `_meta.case_rule.reserved_stems`
 //! now states the `capacity:` and `detection:` rules at the FAMILY (the
@@ -42,7 +42,9 @@
 //! enforces join it — `watchlist:`, `attestation:self_verify`,
 //! `hardware_custody:` (their registry rows carry no `reserved_rule`; the
 //! rule is the rc22-pre3 `family_model.json` signer cell): 25. FS-sig-b adds
-//! `evidence:` (`infra:attest`): 26.
+//! `evidence:` (`infra:attest`): 26. v62.0.3 (CC's ruling on
+//! CIRISServer#914): a peer refusal is the node's `config:admission`, not a
+//! `revocation:peer_admission` row, so that pin and its gate retired: 25.
 //!
 //! # What is derived and what is pinned
 //!
@@ -61,7 +63,6 @@
 //!   on: [`super::admission::MODERATION_DIMENSION_PREFIX`],
 //!   [`super::admission::RECONSIDERATION_DIMENSION_PREFIX`],
 //!   [`super::admission::QUARANTINE_DIMENSION_PREFIX`],
-//!   [`super::admission::PEER_DEADMISSION_DIMENSION`],
 //!   [`super::admission::ATTESTATION_LADDER_DEPRECATED_PREFIX`],
 //!   [`super::invariant::NEWLY_ENFORCED_SELF_EMISSION_PREFIXES`] and
 //!   [`registry::ACCORD_CO_SCRUB_MATCH_PREFIX`].
@@ -568,18 +569,6 @@ pub const RULES_NOT_ON_THE_ROW: &[PersistFamilyRule] = &[
                  nothing)",
     },
     PersistFamilyRule {
-        prefix: "revocation:peer_admission:",
-        rule: "self-authored, asked at BOTH ends — a de-admission is honoured on this node only \
-               if THIS node authored it (consumption), and since v31.0.0 (#608) a de-admitted \
-               peer cannot AUTHOR one either. The admission exemption used to key on the \
-               dimension, so the sanction did not cover the sanctioning dimension (AV-77)",
-        enforced_at: &["federation::admission::check_peer_deadmission"],
-        gap: RowRuleGap::NoRuleOnTheRow,
-        minted_by_persist: false,
-        cc_ask: "CIRISConstitution#67 (the `revocation:{entity_type}:{reason}` row states no \
-                 emitter or whose-copy-counts rule)",
-    },
-    PersistFamilyRule {
         prefix: "wa_adjudication:",
         rule: "CC 4.3 WA-quorum finding, re-derived from persist's own verified state",
         enforced_at: &["federation::ownership_reclaim::check_ownership_reclaim_admission"],
@@ -1022,9 +1011,6 @@ pub fn persist_ruled_prefixes() -> Vec<String> {
         .chain(std::iter::once(
             admission::PRIVATE_USE_FAMILY_STEM.to_owned(),
         ))
-        // v62.0.0 (wave P1e) — the de-admission family stem the gate reads
-        // (`revocation:peer_admission:`, any reason leaf and version).
-        .chain(std::iter::once(admission::PEER_DEADMISSION_STEM.to_owned()))
         .chain(
             crate::federation::invariant::NEWLY_ENFORCED_SELF_EMISSION_PREFIXES
                 .iter()
@@ -1171,9 +1157,9 @@ mod tests {
         // stop, so it is checked here rather than trusted.
         assert_eq!(
             RULES_NOT_ON_THE_ROW.len(),
-            26,
+            25,
             "the inventory now has {} entries; this module's doc says the minted set is \"4 of \
-             26\". Update BOTH numbers so the claim a reader acts on is the claim the build \
+             25\". Update BOTH numbers so the claim a reader acts on is the claim the build \
              checked.",
             RULES_NOT_ON_THE_ROW.len()
         );

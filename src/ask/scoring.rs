@@ -812,49 +812,6 @@ pub(crate) fn present_key_lane(set: &BTreeMap<RowId, PRow>) -> Vec<PRow> {
     out
 }
 
-/// `key`'s key lane (its records, rotations, revocations and self-roster
-/// rows, with their pasts), presented for the crate's key view
-/// ([`present_key_lane`]); `None` when any of it is not all held.
-///
-/// # Errors
-/// [`rows::Error`].
-pub(crate) async fn key_lane_rows<D>(dir: &D, key: &str) -> Result<Option<Vec<PRow>>, rows::Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let lane = rows::key_lane_of(dir, &[key.to_owned()]).await?;
-    let (set, waiting) = with_pasts(dir, &lane).await?;
-    if !waiting.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(present_key_lane(&set)))
-}
-
-/// **Has `key` revoked itself, as read at `at_ms`?** The crate's
-/// `key_end::revoked_at` over the key's concluded key lane (a revocation by
-/// the key itself that no rotation stands in the way of; it takes effect at
-/// its `revoked_after`, a revoke-all from the first; with `at_ms` `None`, any
-/// revocation). The same set `projection::project_key` writes to
-/// `federation_revocations`. `None` when the lane is not all held.
-///
-/// # Errors
-/// [`rows::Error`].
-pub async fn key_revoked_at<D>(
-    dir: &D,
-    key: &str,
-    at_ms: Option<i64>,
-) -> Result<Option<bool>, rows::Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let Some(rows_v) = key_lane_rows(dir, key).await? else {
-        return Ok(None);
-    };
-    let kept = k5::layers::kept(&rows_v, |_| true);
-    let c = k5::layers::conclude(kept, k5::key_end::conclude_rule_with_seat, None);
-    Ok(Some(k5::key_end::revoked_at(&c, &key.to_owned(), at_ms)))
-}
-
 /// **Every equivocation among the rows this node holds** (0.5 Server's
 /// detector, now persist's): rows that state a `dimension`, grouped by
 /// signer, subject, dimension and signed instant; the crate's

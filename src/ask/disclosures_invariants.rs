@@ -103,7 +103,10 @@ fn t(s: &str) -> Value {
 }
 
 /// The one body, on `node` (an engine over the backend under test).
-async fn run(node: &Engine, a: &Person, b: &Person, x: &Person) {
+/// `own`: `node` is the author's own node, which keeps its copy (the
+/// crate's `erasure::may_erase` `Keeps`) and serves it to no one; any other
+/// holder tombstones the bytes.
+async fn run(node: &Engine, a: &Person, b: &Person, x: &Person, own: bool) {
     let mut kd = KeyRecordDirectory::new();
     for p in [a, b, x] {
         kd.insert(p.record.clone()).expect("record filed");
@@ -275,21 +278,26 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person) {
         "the Kernel admits the author's withdrawal"
     );
     let digest = blind.disclosures.digests()[0];
-    let notice = dir
+    let tombstone = dir
         .purge_tombstoned("blob", &hex::encode(digest))
         .await
-        .unwrap()
-        .expect("a tombstone stands for the digest");
-    let header = dir.purge_execution(&notice).await;
-    if let Ok(Some(h)) = header {
-        assert_eq!(
-            h.legal_basis,
-            crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS
-        );
-        assert!(
-            h.notice_jcs.contains(&wd_row.hex()),
-            "the header names the withdrawal"
-        );
+        .unwrap();
+    if own {
+        assert!(tombstone.is_none(), "the author's own copy is kept");
+    } else {
+        let notice = tombstone.expect("a tombstone stands for the digest");
+
+        let header = dir.purge_execution(&notice).await;
+        if let Ok(Some(h)) = header {
+            assert_eq!(
+                h.legal_basis,
+                crate::federation::steward_purge::WITHDRAWAL_DESCENT_BASIS
+            );
+            assert!(
+                h.notice_jcs.contains(&wd_row.hex()),
+                "the header names the withdrawal"
+            );
+        }
     }
     assert_eq!(
         node.fetch_disclosures(&b.pen.iss, &row)
@@ -332,7 +340,9 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person) {
 #[tokio::test(flavor = "multi_thread")]
 async fn i2610_sqlite_a_blind_note_is_held_fetched_by_audience_and_erased() {
     let (a, b, x) = (person(0x91).await, person(0x92).await, person(0x93).await);
-    run(&a.engine, &a, &b, &x).await;
+    run(&a.engine, &a, &b, &x, true).await;
+    let (a, b, x) = (person(0x94).await, person(0x95).await, person(0x96).await);
+    run(&b.engine, &a, &b, &x, false).await;
 }
 
 #[cfg(feature = "postgres")]
@@ -346,7 +356,15 @@ async fn i2610_postgres_a_blind_note_is_held_fetched_by_audience_and_erased() {
     let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
         .await
         .expect("pg engine");
-    run(&node, &a, &b, &x).await;
+    run(&node, &a, &b, &x, true).await;
+    let Some(dsn) = crate::test_pg::isolated_dsn() else {
+        return;
+    };
+    let (a, b, x) = (person(0x94).await, person(0x95).await, person(0x96).await);
+    let node = Engine::with_signer_pre_genesis(b.signer.clone(), &dsn)
+        .await
+        .expect("pg engine");
+    run(&node, &a, &b, &x, false).await;
 }
 
 /// A chat message's words are minted blind (`content_row`'s `blind`): a
@@ -976,9 +994,11 @@ async fn i2610_postgres_a_self_rows_disclosure_is_sealed_at_rest() {
 }
 
 /// CC 6.1.5: what an admitted withdrawal drops here is the target family's
-/// `descends_on_withdrawal` cell. `bytes_and_words` (a chat row) and `row`
-/// (a `config:` row) drop the row's disclosures; `nothing` (a `consent:scope:`
-/// row) drops nothing, and a later presentation is still kept. A duty
+/// `descends_on_withdrawal` cell. `bytes_and_words` (a chat row) drops the
+/// row's disclosures; `row` (a `config:` row) drops the whole row, keeps
+/// the withdrawal and refuses a re-offer (`purge_tombstoned`);
+/// `nothing` (a `consent:scope:` row) drops nothing, and a later
+/// presentation is still kept. A duty
 /// holder's notice reaches the bytes whatever the cell says.
 async fn descent_body<D>(d: &D)
 where
@@ -1088,6 +1108,58 @@ where
                 "{dimension}: {cut:?}"
             );
             assert!(held_disclosures(d, &sealed).await.unwrap().is_empty());
+        } else if want == WithdrawalDescent::Row {
+            // The whole row goes with its disclosures; the withdrawal stays
+            // as the record, and a re-offer is refused under the tombstone.
+            assert!(
+                matches!(
+                    cut,
+                    Cut::Dropped {
+                        deleted: 1,
+                        statements: 1,
+                        ..
+                    }
+                ),
+                "{dimension}: {cut:?}"
+            );
+            assert!(held_disclosures(d, &sealed).await.unwrap().is_empty());
+            assert!(
+                matches!(
+                    crate::ask::rows::load_row(d, &row).await.unwrap(),
+                    crate::ask::rows::Loaded::Absent
+                ),
+                "{dimension}: the read no longer returns the row"
+            );
+            assert!(d.edition2_voices(&row).await.unwrap().is_empty());
+            let w_row = crate::ask::rows::decode_statement(&ws).unwrap().row_id;
+            assert_eq!(
+                d.edition2_voices(&w_row).await.unwrap().len(),
+                1,
+                "{dimension}: the withdrawal stays"
+            );
+            assert!(d
+                .purge_tombstoned("attestation", &row.hex())
+                .await
+                .unwrap()
+                .is_some());
+            let now = u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap();
+            let refused = crate::ask::admit::admit(
+                d,
+                &st,
+                Some(&row.0),
+                &crate::ask::admit::NothingConcluded,
+                now,
+            )
+            .await;
+            assert!(
+                matches!(
+                    refused,
+                    Err(crate::federation::Error::MalformedRow { reason, ref message, .. })
+                        if reason == "purge_tombstoned" && message.contains("a withdrawal stands")
+                ),
+                "{dimension}: a re-offer is refused: {refused:?}"
+            );
+            assert!(d.edition2_voices(&row).await.unwrap().is_empty());
         } else {
             assert!(
                 matches!(cut, Cut::Tombstoned { deleted: 1, .. }),

@@ -37,11 +37,16 @@ macro_rules! on_backend {
 }
 
 impl Engine {
-    /// **Keep the manifest of the chunked file `row`** ([`chunks::plan_file`]
-    /// makes it; a receiving node takes it from a peer). Checked against the
-    /// row: canonical, the row's `size`, the row's stream (a sealed manifest
-    /// names it), sealed exactly when the row is a private room's, one per
-    /// stream.
+    /// **Keep the manifest of the chunked file `row`, with the head that
+    /// seals its stream** ([`chunks::plan_file`] makes the manifest; the
+    /// producer signs the head with [`Engine::sign_stream_sth`] over
+    /// [`chunks::PlannedFile::leaves`]; a receiving node takes both from a
+    /// peer, [`Engine::file_manifest`] and [`Engine::file_head`]). Checked
+    /// against the row: canonical, `total_size` the row's `size` (stored
+    /// bytes), the row's stream (a sealed manifest names it), sealed exactly
+    /// when the row is a private room's, one per stream; the head signed by
+    /// the file row's signer, and the manifest bound to it
+    /// ([`chunks::binds_to_head`], [`chunks::MANIFEST_NOT_BOUND`]).
     ///
     /// # Errors
     /// [`ChunkError`] for a read or store failure.
@@ -49,12 +54,25 @@ impl Engine {
         &self,
         row: &RowId,
         manifest: &[u8],
+        head: &ciris_verify_core::transparency::SignedTreeHead,
     ) -> Result<ManifestOutcome, ChunkError> {
-        on_backend!(self, b => chunks::put_manifest(b, row, manifest).await)
+        on_backend!(self, b => chunks::put_manifest(b, row, manifest, head).await)
+    }
+
+    /// **The head that seals the chunked file `row`'s stream**, when a
+    /// manifest bound to it is held: what a node forwards with the manifest.
+    ///
+    /// # Errors
+    /// [`ChunkError`] for a read failure.
+    pub async fn file_head(
+        &self,
+        row: &RowId,
+    ) -> Result<Option<ciris_verify_core::transparency::SignedTreeHead>, ChunkError> {
+        on_backend!(self, b => chunks::head(b, row).await)
     }
 
     /// **Keep chunk `seq` of the chunked file `row`**, only when it is the
-    /// chunk the held manifest names at `seq` (a wait,
+    /// chunk the verified manifest names at `seq` (a wait,
     /// [`ChunkOutcome::NoManifest`], before the manifest is held).
     ///
     /// # Errors
@@ -68,7 +86,8 @@ impl Engine {
         on_backend!(self, b => chunks::put_chunk(b, row, seq, bytes).await)
     }
 
-    /// **The held manifest of the chunked file `row`**, if any.
+    /// **The held manifest of the chunked file `row`**, when it binds to the
+    /// held head of its stream (an unverified manifest is never returned).
     ///
     /// # Errors
     /// [`ChunkError`] for a read failure.

@@ -686,8 +686,7 @@ where
 /// the edition-2 statement store is read under the same id, on every plane.
 /// Answers the held statement's family when it is one of:
 ///
-/// - an entity revocation (`revocation:{entity_type}:{reason}`; a peer
-///   DE-ADMISSION, which rides the attestation plane, is not one);
+/// - an entity revocation (`revocation:{entity_type}:{reason}`);
 /// - an occurrence revocation (`identity:occurrence_revocation`);
 /// - a cosignature (`cosign:{state}`);
 /// - a key grant (`key_grant:{axis}`).
@@ -721,17 +720,12 @@ where
             continue;
         };
         let never_withdrawn = match typed_plane_of(&row_type, &family) {
-            Some(TypedPlane::Revocation) => !super::edition2::liveness::statement_parts(&statement)
-                .and_then(|(_, payload)| {
-                    payload
-                        .get_text("dimension")
-                        .and_then(ciris_verify_core::cde::Value::as_text)
-                        .map(super::admission::is_peer_deadmission_dimension)
-                })
-                .unwrap_or(false),
-            Some(TypedPlane::OccurrenceRevocation | TypedPlane::Cosign | TypedPlane::KeyGrant) => {
-                true
-            }
+            Some(
+                TypedPlane::Revocation
+                | TypedPlane::OccurrenceRevocation
+                | TypedPlane::Cosign
+                | TypedPlane::KeyGrant,
+            ) => true,
             Some(TypedPlane::Takedown | TypedPlane::Custody | TypedPlane::DeliveryReceipt)
             | None => false,
         };

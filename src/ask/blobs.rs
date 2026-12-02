@@ -17,6 +17,7 @@
 //! read, gated and cut through [`crate::ask::chunks`].
 
 use crate::ask::audience::{live_owner_of, may_receive, room_keys_of, AudienceError, MayReceive};
+use crate::ask::chunks::NamedDigests;
 use crate::ask::rows::{self, Loaded};
 use crate::ask::withdrawals::{withdrawn_held, Withdrawn};
 use crate::federation::blobs::{BlobBody, BlobError, StorageFloor};
@@ -523,28 +524,52 @@ fn stream_of(r: &PRow) -> Option<&str> {
         .as_text()
 }
 
+/// Kernel K41 under the Kernel 0.6.9 `FileRow` shape (one `digest()`): a
+/// chunked file row's digest is its manifest's, and a row whose VERIFIED
+/// manifest names `d` ([`NamedDigests::names_digest`]) is presented with `d`
+/// as its digest, so the gate reads it as naming the blob. With Kernel
+/// 0.6.10's `names_digest` on the row this goes: the row keeps its manifest
+/// digest and the Kernel asks `names_digest`.
+fn present_names_digest_pre_0_6_10(r: &mut PRow, named: &NamedDigests, d: &[u8; 32]) {
+    r.aud.digest = Some(named.manifest);
+    if named.names_digest(d) {
+        r.aud.digest = Some(*d);
+    }
+}
+
+/// The verified names of the chunked file row `r`, if `r` names one of the
+/// streams in `named`.
+fn names_of<'a>(r: &PRow, named: &'a [NamedDigests]) -> Option<&'a NamedDigests> {
+    let s = stream_of(r)?;
+    named.iter().find(|n| n.stream_id == s)
+}
+
 /// Gather what the gates read for `sha`, for `parties`. v62.0.3
-/// (CIRISPersist#1283) — a file row naming one of `streams` (a chunked file
-/// whose held manifest names `sha`, as [`crate::ask::chunks`] reads it) is
-/// presented as naming `sha`: the blob is that file's.
+/// (CIRISPersist#1283) — a chunked file row is presented when its VERIFIED
+/// manifest names `sha` (`named`, as [`crate::ask::chunks`] reads it; Kernel
+/// K41): the manifest's digest or one of its chunks'. The stream address is
+/// never presented; a row whose stream has no verified manifest names
+/// nothing.
 async fn gather<D>(
     dir: &D,
     sha: &[u8; 32],
     parties: &[&Key],
-    streams: &[String],
+    named: &[NamedDigests],
 ) -> Result<BlobRows, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
 {
     let want = Some(*sha);
     let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
-    let named = |r: &PRow| stream_of(r).is_some_and(|s| streams.iter().any(|x| x == s));
     let mut files = rows_for(dir, FILE_FAMILY, &mut rooms, |r| {
-        r.aud.digest == want || named(r)
+        r.aud.digest == want || names_of(r, named).is_some_and(|n| n.names_digest(sha))
     })
     .await?;
     for f in &mut files {
-        f.aud.digest = want;
+        if let Some(n) = names_of(f, named) {
+            let n = n.clone();
+            present_names_digest_pre_0_6_10(f, &n, sha);
+        }
     }
     let mut custody = Vec::new();
     for r in rows_for(dir, &custody_family(), &mut rooms, |_| true).await? {
@@ -694,8 +719,8 @@ where
     may_offer_named(dir, me, peer, sha256, link, bytes_held, &[]).await
 }
 
-/// [`may_offer_blob`], with the file rows naming one of `streams` presented
-/// as naming `sha256` (v62.0.3, a chunked file's blob: [`crate::ask::chunks`]).
+/// [`may_offer_blob`], with the chunked file rows `named` presents (v62.0.3,
+/// a chunked file's blob: [`crate::ask::chunks`]).
 pub(crate) async fn may_offer_named<D>(
     dir: &D,
     me: &Key,
@@ -703,12 +728,12 @@ pub(crate) async fn may_offer_named<D>(
     sha256: &[u8; 32],
     link: &LinkFacts<Key>,
     bytes_held: bool,
-    streams: &[String],
+    named: &[NamedDigests],
 ) -> Result<Verdict<Id>, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let g = gather(dir, sha256, &[me, peer], streams).await?;
+    let g = gather(dir, sha256, &[me, peer], named).await?;
     let holding = holding_keys(dir, me, &g.files).await?;
     let files: Vec<&PRow> = g.files.iter().collect();
     let custody: Vec<&PCustody> = g.custody.iter().collect();
@@ -748,20 +773,20 @@ where
     may_receive_named(dir, me, from, sha256, link, &[]).await
 }
 
-/// [`may_receive_blob`], with the file rows naming one of `streams` presented
-/// as naming `sha256` (v62.0.3, a chunked file's blob: [`crate::ask::chunks`]).
+/// [`may_receive_blob`], with the chunked file rows `named` presents
+/// (v62.0.3, a chunked file's blob: [`crate::ask::chunks`]).
 pub(crate) async fn may_receive_named<D>(
     dir: &D,
     me: &Key,
     from: &Key,
     sha256: &[u8; 32],
     link: &LinkFacts<Key>,
-    streams: &[String],
+    named: &[NamedDigests],
 ) -> Result<Verdict<Id>, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let g = gather(dir, sha256, &[me, from], streams).await?;
+    let g = gather(dir, sha256, &[me, from], named).await?;
     let holding = holding_keys(dir, from, &g.files).await?;
     let files: Vec<&PRow> = g.files.iter().collect();
     let custody: Vec<&PCustody> = g.custody.iter().collect();
@@ -816,7 +841,7 @@ pub const PARK_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 /// is dropped. Never written to the store: unreferenced bytes are not kept.
 #[derive(Debug, Default)]
 pub struct FilePark {
-    items: std::collections::BTreeMap<[u8; 32], (Vec<u8>, std::time::Instant)>,
+    items: std::collections::BTreeMap<[u8; 32], (Vec<u8>, crate::host::clock::Instant)>,
     bytes: usize,
 }
 
@@ -832,7 +857,7 @@ pub enum ParkRefusal {
 
 impl FilePark {
     fn expire(&mut self) {
-        let now = std::time::Instant::now();
+        let now = crate::host::clock::monotonic_now();
         let gone: Vec<[u8; 32]> = self
             .items
             .iter()
@@ -865,7 +890,7 @@ impl FilePark {
         }
         self.bytes += bytes.len();
         self.items
-            .insert(sha, (bytes.to_vec(), std::time::Instant::now()));
+            .insert(sha, (bytes.to_vec(), crate::host::clock::monotonic_now()));
         Ok(sha)
     }
 

@@ -483,8 +483,14 @@ fn i1852_manifest_target_tables_are_host_only_and_vetted() {
             "cfg(target_os = \"android\")",
             &["rusqlite", "ciris-keyring"],
         ),
+        // v62.0.0 — DEV-dependencies only (rusqlite's `hooks` for the update-hook
+        // witnesses, off on macOS's system SQLite). A dev table never enters a
+        // library build, node or host, so it is vetted by name and exempt from
+        // the node-target predicate below; any other table is not.
+        ("cfg(not(target_os = \"macos\"))", &["rusqlite"]),
     ];
     let mut seen: Vec<(String, Vec<String>)> = Vec::new();
+    let mut dev: Vec<String> = Vec::new();
     let mut current: Option<usize> = None;
     for line in manifest.lines() {
         let t = line.trim();
@@ -492,6 +498,9 @@ fn i1852_manifest_target_tables_are_host_only_and_vetted() {
             current = None;
             if let Some(rest) = t.strip_prefix("[target.'") {
                 let pred = rest.split('\'').next().unwrap_or("").to_owned();
+                if t.ends_with(".dev-dependencies]") {
+                    dev.push(pred.clone());
+                }
                 seen.push((pred, Vec::new()));
                 current = Some(seen.len() - 1);
             }
@@ -511,6 +520,9 @@ fn i1852_manifest_target_tables_are_host_only_and_vetted() {
     );
     for ((pred, deps), (_, vetted)) in seen.iter().zip(VETTED_TABLES) {
         assert_eq!(deps, vetted, "I1852: {pred} carries {deps:?}");
+        if dev.contains(pred) {
+            continue;
+        }
         assert!(
             pred.starts_with("cfg(target_os = ") && !pred.contains("unknown"),
             "I1852: {pred} could match the node target"

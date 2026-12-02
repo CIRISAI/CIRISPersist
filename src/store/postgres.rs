@@ -7930,15 +7930,18 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .await
     }
 
-    async fn purge_drop_tombstoned_file_row(
+    async fn purge_drop_tombstoned_row(
         &self,
         row_id: &[u8; 32],
-        sha256_hex: &str,
+        plane: &str,
+        record_ref: &str,
+        notice_id: &str,
+        stub: Option<&str>,
     ) -> Result<u64, crate::federation::Error> {
         // v62.0.3 — the door's own gate, in the statement: only while a
-        // bytes-plane tombstone names the digest the row carries.
+        // tombstone on `plane` names `record_ref`.
         let err = |e: tokio_postgres::Error| {
-            crate::federation::Error::Backend(format!("purge_drop_tombstoned_file_row: {e}"))
+            crate::federation::Error::Backend(format!("purge_drop_tombstoned_row: {e}"))
         };
         let mut client = self
             .get_client()
@@ -7948,8 +7951,8 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         let gated = tx
             .query_opt(
                 "SELECT 1 FROM cirislens.purge_tombstones \
-                 WHERE plane = 'blob' AND record_ref = $1 LIMIT 1",
-                &[&sha256_hex],
+                 WHERE plane = $1 AND record_ref = $2 LIMIT 1",
+                &[&plane, &record_ref],
             )
             .await
             .map_err(err)?
@@ -7958,6 +7961,16 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             return Ok(0);
         }
         let row = row_id.as_slice();
+        if let Some(stub) = stub {
+            let row_hex = hex::encode(row_id);
+            tx.execute(
+                "INSERT INTO cirislens.purge_row_stubs (row_id, notice_id, stub) \
+                 VALUES ($1, $2, $3) ON CONFLICT (row_id) DO NOTHING",
+                &[&row_hex, &notice_id, &stub],
+            )
+            .await
+            .map_err(err)?;
+        }
         let n = tx
             .execute(
                 "DELETE FROM cirislens.ceg_statements WHERE row_id = $1",
@@ -7979,6 +7992,25 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         .map_err(err)?;
         tx.commit().await.map_err(err)?;
         Ok(n)
+    }
+
+    async fn purge_row_stub(
+        &self,
+        row_id_hex: &str,
+    ) -> Result<Option<String>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        client
+            .query_opt(
+                "SELECT stub FROM cirislens.purge_row_stubs WHERE row_id = $1",
+                &[&row_id_hex],
+            )
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("purge_row_stub: {e}")))?
+            .map(|r| r.safe_get_with::<String, _, _, _>("stub", crate::federation::Error::Backend))
+            .transpose()
     }
 
     async fn purge_execution(
@@ -8106,6 +8138,38 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         };
         let v: Vec<u8> = row.safe_get_with(0, crate::federation::Error::Backend)?;
         Ok(<[u8; 32]>::try_from(v.as_slice()).ok())
+    }
+
+    async fn list_disclosure_seals(
+        &self,
+    ) -> Result<Vec<([u8; 32], [u8; 32], String)>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let rows = client
+            .query(
+                "SELECT digest, at_rest_sha256, row_id FROM cirislens.disclosure_seals \
+                 ORDER BY row_id, digest",
+                &[],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!("list_disclosure_seals: {e}"))
+            })?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let d: Vec<u8> = row.safe_get_with(0, crate::federation::Error::Backend)?;
+            let a: Vec<u8> = row.safe_get_with(1, crate::federation::Error::Backend)?;
+            let r: String = row.safe_get_with(2, crate::federation::Error::Backend)?;
+            if let (Ok(d), Ok(a)) = (
+                <[u8; 32]>::try_from(d.as_slice()),
+                <[u8; 32]>::try_from(a.as_slice()),
+            ) {
+                out.push((d, a, r));
+            }
+        }
+        Ok(out)
     }
 
     async fn purge_tombstoned(
@@ -13214,6 +13278,41 @@ impl crate::federation::BlobStorage for PostgresBackend {
     }
 
     // v4.14.0 (CIRISPersist#152) — at-rest self/family DEK cascade grants.
+
+    // v62.0.3 — restored (v4.14.0, CIRISPersist#152): the at-rest grant row.
+    async fn put_at_rest_grant(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+        wrap_algorithm: &str,
+        wrapped_dek: &str,
+        cohort_scope: &str,
+    ) -> Result<(), crate::federation::BlobError> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        let sha_vec = at_rest_sha256.to_vec();
+        client
+            .execute(
+                "INSERT INTO cirislens.federation_blob_key_grants (\
+                    at_rest_sha256, recipient_key_id, wrap_algorithm, wrapped_dek, cohort_scope\
+                 ) VALUES ($1, $2, $3, $4, $5) \
+                 ON CONFLICT (at_rest_sha256, recipient_key_id) DO NOTHING",
+                &[
+                    &sha_vec,
+                    &recipient_key_id,
+                    &wrap_algorithm,
+                    &wrapped_dek,
+                    &cohort_scope,
+                ],
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::BlobError::Backend(format!("put_at_rest_grant: {e}"))
+            })?;
+        Ok(())
+    }
 
     async fn get_at_rest_grant(
         &self,

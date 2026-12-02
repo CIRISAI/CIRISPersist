@@ -160,9 +160,25 @@ where
     {
         return Ok(RowState::Concluded);
     }
-    match crate::ask::seats::row_concluded(dir, row_id).await {
-        Ok(true) => return Ok(RowState::Concluded),
-        Ok(false) | Err(crate::ask::seats::AskError::Waiting { .. }) => {}
+    match crate::ask::seats::row_reading(dir, row_id).await {
+        Ok(crate::ask::seats::RowReading::Concluded) => return Ok(RowState::Concluded),
+        // v62.0.3 — the K39 stand-in: held as waiting, by name.
+        Ok(crate::ask::seats::RowReading::GeographicMemberUnlocated) => {
+            return Ok(RowState::Held(super::fold::HeldReason {
+                row_id: *row_id,
+                family,
+                tier: String::new(),
+                replicated: false,
+                plane: String::new(),
+                reason: crate::present::seat::GEOGRAPHIC_MEMBER_UNLOCATED.to_owned(),
+                detail: "a geographic room's version adds a member; held until the rule \
+                         crate reads location proofs (K39)"
+                    .to_owned(),
+                since_us: 0,
+            }))
+        }
+        Ok(crate::ask::seats::RowReading::NotConcluded)
+        | Err(crate::ask::seats::AskError::Waiting { .. }) => {}
         Err(_) => return Ok(RowState::KeptUnconcluded),
     }
     let lacks = crate::ask::admit::lacks(dir, row_id).await?;

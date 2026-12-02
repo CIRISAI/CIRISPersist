@@ -3192,26 +3192,41 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             .await
     }
 
-    async fn purge_drop_tombstoned_file_row(
+    async fn purge_drop_tombstoned_row(
         &self,
         row_id: &[u8; 32],
-        sha256_hex: &str,
+        plane: &str,
+        record_ref: &str,
+        notice_id: &str,
+        stub: Option<&str>,
     ) -> Result<u64, crate::federation::Error> {
         // v62.0.3 — the door's own gate, in the statement: only while a
-        // bytes-plane tombstone names the digest the row carries.
-        let (row, sha) = (row_id.to_vec(), sha256_hex.to_owned());
+        // tombstone on `plane` names `record_ref`.
+        let (row, plane, record_ref) = (row_id.to_vec(), plane.to_owned(), record_ref.to_owned());
+        let (row_hex, notice, stub) = (
+            hex::encode(row_id),
+            notice_id.to_owned(),
+            stub.map(str::to_owned),
+        );
         self.write(move |conn| -> Result<usize, rusqlite::Error> {
             let tx = write_tx(conn)?;
             let gated: bool = tx
                 .query_row(
-                    "SELECT 1 FROM purge_tombstones WHERE plane = 'blob' AND record_ref = ?1",
-                    [&sha],
+                    "SELECT 1 FROM purge_tombstones WHERE plane = ?1 AND record_ref = ?2",
+                    [&plane, &record_ref],
                     |_| Ok(true),
                 )
                 .optional()?
                 .unwrap_or(false);
             if !gated {
                 return Ok(0);
+            }
+            if let Some(stub) = &stub {
+                tx.execute(
+                    "INSERT INTO purge_row_stubs (row_id, notice_id, stub) VALUES (?1, ?2, ?3) \
+                     ON CONFLICT (row_id) DO NOTHING",
+                    rusqlite::params![row_hex, notice, stub],
+                )?;
             }
             let n = tx.execute("DELETE FROM ceg_statements WHERE row_id = ?1", [&row])?;
             tx.execute("DELETE FROM ceg_row_names WHERE row_id = ?1", [&row])?;
@@ -3221,9 +3236,24 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         })
         .await
         .map(|n| n as u64)
-        .map_err(|e| {
-            crate::federation::Error::Backend(format!("purge_drop_tombstoned_file_row: {e}"))
+        .map_err(|e| crate::federation::Error::Backend(format!("purge_drop_tombstoned_row: {e}")))
+    }
+
+    async fn purge_row_stub(
+        &self,
+        row_id_hex: &str,
+    ) -> Result<Option<String>, crate::federation::Error> {
+        let id = row_id_hex.to_owned();
+        self.read(move |conn| {
+            conn.query_row(
+                "SELECT stub FROM purge_row_stubs WHERE row_id = ?1",
+                [&id],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
         })
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("purge_row_stub: {e}")))
     }
 
     async fn purge_execution(
@@ -3336,6 +3366,38 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             .await
             .map_err(|e| crate::federation::Error::Backend(format!("disclosure_seal_of: {e}")))?;
         Ok(got.and_then(|v| <[u8; 32]>::try_from(v.as_slice()).ok()))
+    }
+
+    async fn list_disclosure_seals(
+        &self,
+    ) -> Result<Vec<([u8; 32], [u8; 32], String)>, crate::federation::Error> {
+        let rows: Vec<(Vec<u8>, Vec<u8>, String)> = self
+            .read(
+                move |conn| -> Result<Vec<(Vec<u8>, Vec<u8>, String)>, rusqlite::Error> {
+                    let mut stmt = conn.prepare(
+                        "SELECT digest, at_rest_sha256, row_id FROM disclosure_seals \
+                         ORDER BY row_id, digest",
+                    )?;
+                    let out = stmt
+                        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    Ok(out)
+                },
+            )
+            .await
+            .map_err(|e| {
+                crate::federation::Error::Backend(format!("list_disclosure_seals: {e}"))
+            })?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|(d, a, r)| {
+                Some((
+                    <[u8; 32]>::try_from(d.as_slice()).ok()?,
+                    <[u8; 32]>::try_from(a.as_slice()).ok()?,
+                    r,
+                ))
+            })
+            .collect())
     }
 
     async fn purge_tombstoned(
@@ -8421,6 +8483,34 @@ impl crate::federation::BlobStorage for SqliteBackend {
     }
 
     // v4.14.0 (CIRISPersist#152) — at-rest self/family DEK cascade grants.
+
+    // v62.0.3 — restored (v4.14.0, CIRISPersist#152): the at-rest grant row.
+    async fn put_at_rest_grant(
+        &self,
+        at_rest_sha256: &[u8; 32],
+        recipient_key_id: &str,
+        wrap_algorithm: &str,
+        wrapped_dek: &str,
+        cohort_scope: &str,
+    ) -> Result<(), crate::federation::BlobError> {
+        let sha_vec = at_rest_sha256.to_vec();
+        let recipient = recipient_key_id.to_owned();
+        let wrap_alg = wrap_algorithm.to_owned();
+        let wrapped = wrapped_dek.to_owned();
+        let scope = cohort_scope.to_owned();
+        self.write(move |conn| -> Result<(), rusqlite::Error> {
+            conn.execute(
+                "INSERT INTO federation_blob_key_grants (\
+                    at_rest_sha256, recipient_key_id, wrap_algorithm, wrapped_dek, cohort_scope\
+                 ) VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT (at_rest_sha256, recipient_key_id) DO NOTHING",
+                rusqlite::params![sha_vec, recipient, wrap_alg, wrapped, scope],
+            )?;
+            Ok(())
+        })
+        .await
+        .map_err(|e| crate::federation::BlobError::Backend(format!("put_at_rest_grant: {e}")))
+    }
 
     async fn get_at_rest_grant(
         &self,

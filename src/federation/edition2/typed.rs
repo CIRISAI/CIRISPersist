@@ -159,10 +159,9 @@ pub fn typed_plane_of(row_type: &str, family: &str) -> Option<TypedPlane> {
 /// by a LATER revocation in its own right (the effective bound is the
 /// minimum across them), a second row beside the first. So `refs.target`
 /// keeps ONE meaning on each of these planes (the revoked row, the
-/// cosigned event). A peer DE-ADMISSION rides the revocation family but is a
-/// retractable `scores` denial ([`typed_plane_of_row`]): not one of these.
+/// cosigned event).
 #[must_use]
-pub fn never_replaced(family: &str, payload: &Value) -> bool {
+pub fn never_replaced(family: &str) -> bool {
     if family == super::liveness::KEY_REVOCATION_FAMILY {
         return true;
     }
@@ -174,34 +173,12 @@ pub fn never_replaced(family: &str, payload: &Value) -> bool {
         return false;
     };
     match plane {
-        TypedPlane::Revocation => !payload
-            .get_text("dimension")
-            .and_then(Value::as_text)
-            .is_some_and(crate::federation::admission::is_peer_deadmission_dimension),
-        TypedPlane::OccurrenceRevocation | TypedPlane::Cosign | TypedPlane::KeyGrant => true,
+        TypedPlane::Revocation
+        | TypedPlane::OccurrenceRevocation
+        | TypedPlane::Cosign
+        | TypedPlane::KeyGrant => true,
         TypedPlane::Takedown | TypedPlane::Custody | TypedPlane::DeliveryReceipt => false,
     }
-}
-
-/// v62.0.0 (P1-fix4, E3's finding) — [`typed_plane_of`] for an admitted row:
-/// a peer DE-ADMISSION (`revocation:peer_admission:{reason}:v1`) carries the
-/// revocation family but is a `scores` denial about a peer, read by
-/// `admission::check_peer_deadmission` from the attestation plane; it is no
-/// entity revocation, so it rides no typed plane (no `revoked_at` to
-/// project). Every other row as [`typed_plane_of`].
-#[must_use]
-pub fn typed_plane_of_row(row: &AdmittedRow) -> Option<TypedPlane> {
-    let plane = typed_plane_of(&row.row_type, &row.family)?;
-    if plane == TypedPlane::Revocation
-        && row
-            .payload
-            .get_text("dimension")
-            .and_then(Value::as_text)
-            .is_some_and(crate::federation::admission::is_peer_deadmission_dimension)
-    {
-        return None;
-    }
-    Some(plane)
 }
 
 /// v62.0.0 (SL-fix1) — the `slashing:{outcome}` family, as CC's registry
@@ -447,7 +424,7 @@ fn put_digests_hex(row: &AdmittedRow, o: &mut serde_json::Map<String, serde_json
 ///   2), `family_id` → `family_key_id`.
 /// - `delivery_receipt`: `chunk_root` as hex.
 pub fn project_envelope(row: &AdmittedRow, o: &mut serde_json::Map<String, serde_json::Value>) {
-    let Some(plane) = typed_plane_of_row(row) else {
+    let Some(plane) = typed_plane_of(&row.row_type, &row.family) else {
         return;
     };
     match plane {

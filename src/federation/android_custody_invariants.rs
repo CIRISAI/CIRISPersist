@@ -133,6 +133,8 @@ fn is_android_refusal(e: &Error, needle: &str) -> bool {
     matches!(e, Error::AccordHolderRequiresAttestationEvidence { detail, .. } if detail.contains(needle))
 }
 
+// The chain walker is the `host` tier (Verify's device_attestation).
+#[cfg(feature = "host")]
 #[test]
 fn i185_a_genuine_chain_admits_at_the_measured_class() {
     let ca = MockGoogleCa::new();
@@ -152,6 +154,8 @@ fn i185_a_genuine_chain_admits_at_the_measured_class() {
     }
 }
 
+// The chain walker is the `host` tier (Verify's device_attestation).
+#[cfg(feature = "host")]
 #[test]
 fn i185_the_same_chain_for_another_key_is_refused_anti_lift() {
     let ca = MockGoogleCa::new();
@@ -166,6 +170,8 @@ fn i185_the_same_chain_for_another_key_is_refused_anti_lift() {
     );
 }
 
+// The chain walker is the `host` tier (Verify's device_attestation).
+#[cfg(feature = "host")]
 #[test]
 fn i185_a_chain_rooted_outside_the_anchors_is_refused() {
     // The DEFAULT policy: verify's baked Google anchors. A mock chain is
@@ -191,6 +197,8 @@ fn i185_a_chain_rooted_outside_the_anchors_is_refused() {
     );
 }
 
+// The chain walker is the `host` tier (Verify's device_attestation).
+#[cfg(feature = "host")]
 #[test]
 fn i185_the_default_anchor_set_is_googles_two_roots() {
     // An empty default would refuse every Android chain and every witness
@@ -212,6 +220,8 @@ fn i185_the_default_anchor_set_is_googles_two_roots() {
     assert!(is_android_refusal(&err, "fail closed"), "{err}");
 }
 
+// The chain walker is the `host` tier (Verify's device_attestation).
+#[cfg(feature = "host")]
 #[test]
 fn i185_a_software_held_key_meets_the_software_floor() {
     let ca = MockGoogleCa::new();
@@ -227,6 +237,24 @@ fn i185_a_software_held_key_meets_the_software_floor() {
     assert!(
         matches!(&err, Error::HardwareTypeNotAccepted { got, .. } if got == "SoftwareOnly"),
         "the measured class is SoftwareOnly, which the default floor refuses: {err}"
+    );
+}
+
+/// v62.0.3 — a node build carries no chain walker: a genuine chain is refused
+/// BY NAME (`android_chain_walk_unavailable`), never admitted unwalked.
+#[cfg(not(feature = "host"))]
+#[test]
+fn i185_a_node_build_refuses_android_evidence_by_name() {
+    let ca = MockGoogleCa::new();
+    let p = ca.policy();
+    let k = record_key("i185-node");
+    let ev = ca.evidence_for(&k, STRONGBOX);
+    let err = p
+        .check_structure("i185-node", Some(&k), Some(&ev))
+        .expect_err("a node build admits no Android chain");
+    assert!(
+        is_android_refusal(&err, "android_chain_walk_unavailable"),
+        "{err}"
     );
 }
 

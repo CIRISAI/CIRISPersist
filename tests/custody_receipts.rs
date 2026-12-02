@@ -421,6 +421,34 @@ fn fresh_base() -> u64 {
     now - 3_600_000
 }
 
+/// A database of the test's own on `CIRIS_PERSIST_TEST_PG_URL`'s server
+/// (never the shared one: a seat question over every other test's rooms is
+/// not this test's), dropped by [`drop_pg`].
+async fn fresh_pg() -> Option<(String, String, String)> {
+    let base = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok()?;
+    let name = format!("t_{}", uuid::Uuid::new_v4().simple());
+    let (client, conn) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
+        .await
+        .expect("connect base");
+    tokio::spawn(conn);
+    client
+        .batch_execute(&format!("CREATE DATABASE {name}"))
+        .await
+        .expect("create db");
+    let (head, _) = base.rsplit_once('/').expect("a DSN with a database");
+    Some((format!("{head}/{name}"), base, name))
+}
+
+async fn drop_pg(base: &str, name: &str) {
+    let (client, conn) = tokio_postgres::connect(base, tokio_postgres::NoTls)
+        .await
+        .expect("connect base");
+    tokio::spawn(conn);
+    let _ = client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+        .await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn custody_receipts_and_small_file_erasure_sqlite() {
     run("sqlite::memory:", fresh_base()).await;
@@ -428,11 +456,12 @@ async fn custody_receipts_and_small_file_erasure_sqlite() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn custody_receipts_and_small_file_erasure_postgres() {
-    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+    let Some((dsn, base, name)) = fresh_pg().await else {
         eprintln!("custody_receipts_and_small_file_erasure_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
     run(&dsn, fresh_base()).await;
+    drop_pg(&base, &name).await;
 }
 
 // ── C16: every admitted withdrawal erases; who may withdraw is the crate's ──
@@ -745,11 +774,12 @@ async fn withdrawal_parties_erase_sqlite() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn withdrawal_parties_erase_postgres() {
-    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+    let Some((dsn, base, name)) = fresh_pg().await else {
         eprintln!("withdrawal_parties_erase_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
     run_parties(&dsn, fresh_base()).await;
+    drop_pg(&base, &name).await;
 }
 
 // ── a receipt reaches whoever its file row reaches (Kernel K16/K17) ──
@@ -840,20 +870,19 @@ async fn run_reach(dsn: &str, base: u64) {
 /// own audience (the roster and its signer) must EQUAL the file row's, so a
 /// file row that reaches a key outside the roster leaves the receipt refused.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "Kernel 0.6.9 (K16/K17): un-ignore when staging pins it"]
 async fn a_receipt_reaches_whoever_its_file_row_reaches_sqlite() {
     run_reach("sqlite::memory:", fresh_base()).await;
 }
 
 /// As the sqlite case.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "Kernel 0.6.9 (K16/K17): un-ignore when staging pins it"]
 async fn a_receipt_reaches_whoever_its_file_row_reaches_postgres() {
-    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+    let Some((dsn, base, name)) = fresh_pg().await else {
         eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
     run_reach(&dsn, fresh_base()).await;
+    drop_pg(&base, &name).await;
 }
 
 // ── C24: the kept list binds rules 2 to 4, never the signer ──

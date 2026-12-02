@@ -193,6 +193,18 @@ where
     if ids.is_empty() {
         return Ok(out);
     }
+    // The rows a held row names come too: a withdrawn row its family drops
+    // whole (`config` descends to `row`, CC 6.1.5) is no longer about the
+    // node, and is read from its kept set through the withdrawal naming it.
+    let mut ids = ids;
+    let first = RowSet::gather(dir, &ids).await?;
+    let named_ids: Vec<RowId> = first
+        .rows
+        .values()
+        .flat_map(|r| r.refs.iter().map(|n| n.row))
+        .filter(|id| !ids.contains(id))
+        .collect();
+    ids.extend(named_ids);
     let set = gather(dir, &ids).await?;
     let rows: Vec<&PRow> = set.rows.values().filter(|r| r.family == family).collect();
     let may_set = |r: &PRow| {

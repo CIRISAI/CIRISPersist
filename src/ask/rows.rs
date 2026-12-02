@@ -854,9 +854,20 @@ impl RowSet {
                 Loaded::Row(p) => {
                     set.rows.insert(id, *p);
                 }
-                Loaded::Absent => {
-                    set.lacks.insert(id);
-                }
+                // v62.0.3 (CC 2.7.10) — a row dropped whole (a takedown, a
+                // withdrawal its family descends to `row`) is presented as
+                // its kept set, for the rule crate only.
+                Loaded::Absent => match crate::ask::takedown::stub_row(dir, &id)
+                    .await
+                    .map_err(|e| Error::Directory(Box::new(e)))?
+                {
+                    Some(stub) => {
+                        set.rows.insert(id, stub);
+                    }
+                    None => {
+                        set.lacks.insert(id);
+                    }
+                },
                 Loaded::NotPresentable {
                     error, statements, ..
                 } => {

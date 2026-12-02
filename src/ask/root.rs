@@ -322,6 +322,73 @@ where
     })
 }
 
+/// The valid bundles of a reading, presented, with each one's `asserted_at`.
+fn present_valid(l: &Lineage) -> Result<(Vec<PBundle>, BTreeMap<Id, i64>), RootError> {
+    let mut bundles: Vec<PBundle> = Vec::with_capacity(l.legacy.valid.len());
+    let mut asserted_ms: BTreeMap<Id, i64> = BTreeMap::new();
+    for p in &l.legacy.valid {
+        let oid = RowId(p.object_id);
+        let group = l
+            .voices
+            .get(&oid)
+            .ok_or_else(|| not_presentable(Some(oid), "a valid bundle with no held voice"))?;
+        let held: Vec<HeldObject> = group.iter().map(|(h, _)| h.clone()).collect();
+        bundles.push(
+            PBundle::from_object(&held, &BundleCtx::default())
+                .map_err(|e| not_presentable(Some(oid), e.to_string()))?,
+        );
+        let ms = group[0]
+            .1
+            .get_text("asserted_at")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| not_presentable(Some(oid), "a bundle states no asserted_at"))?;
+        asserted_ms.insert(oid, ms);
+    }
+    Ok((bundles, asserted_ms))
+}
+
+/// The root lane's inputs as this node holds them: the valid bundles
+/// presented, every held holder revocation, and the node's reader. What a
+/// reading of the root lane beside [`in_force`] is asked over (v62.0.3: the
+/// steward purge's count, `crate::ask::steward`). No grant and no halt is
+/// presented.
+pub struct RootLane {
+    /// The valid bundles, presented.
+    pub bundles: Vec<PBundle>,
+    /// Every held own-revocation of a seated holder key.
+    pub revocations: HolderRevocations,
+    /// The node's reader (anchored at the one valid bundle where none is
+    /// supplied).
+    pub reader: ReaderAcks,
+}
+
+impl RootLane {
+    /// The crate's root over these inputs.
+    #[must_use]
+    pub fn root(&self) -> k5::root::Root<'_, PBundle, PGrant> {
+        root_of(&self.bundles, &[], &self.revocations)
+    }
+}
+
+/// [`RootLane`] on this node: `reader` as [`in_force`] takes it.
+///
+/// # Errors
+/// [`RootError`]; [`RootError::Undecided`] with no valid bundle held.
+pub async fn root_lane<D>(dir: &D, reader: Option<&ReaderAcks>) -> Result<RootLane, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let l = lineage(dir, None).await?;
+    let (bundles, asserted_ms) = present_valid(&l)?;
+    let reader = reader_for(&bundles, reader)?;
+    let revocations = holder_revocations(dir, &bundles, &asserted_ms).await?;
+    Ok(RootLane {
+        bundles,
+        revocations,
+        reader,
+    })
+}
+
 /// The object ids of every held bundle Verify reads Valid on this node (the
 /// store's root family; the one in force and any superseded one): the bundles
 /// that COUNT. No kernel input.

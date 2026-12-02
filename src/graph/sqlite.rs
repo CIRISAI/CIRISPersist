@@ -806,13 +806,26 @@ impl GraphService for SqliteGraphBackend {
             if let Some(obj) = contains.as_object() {
                 for (k, v) in obj {
                     let json_path = format!("$.{k}");
+                    // v62.0.3 (CIRISServer rev 21) — both sides unwrapped the
+                    // same way: `json(?)` is the JSON TEXT (`"x"`, `'3'`)
+                    // while `json_extract` yields the SQL value (`x`, 3), so
+                    // a string or number never matched. `json_extract(json(?),
+                    // '$')` unwraps the bound value as the column's is; a
+                    // JSON `null` (which `=` never matches) is read by type,
+                    // as PG's `@>` matches `{k: null}`.
+                    if v.is_null() {
+                        params.push(SqlValue::Text(json_path));
+                        where_parts
+                            .push(format!("json_type(attributes, ?{}) = 'null'", params.len()));
+                        continue;
+                    }
                     let v_str = serde_json::to_string(v).map_err(|e| {
                         Error::Internal(format!("attributes_contains serialize: {e}"))
                     })?;
                     params.push(SqlValue::Text(json_path));
                     params.push(SqlValue::Text(v_str));
                     where_parts.push(format!(
-                        "json_extract(attributes, ?{}) = json(?{})",
+                        "json_extract(attributes, ?{}) = json_extract(json(?{}), '$')",
                         params.len() - 1,
                         params.len()
                     ));
@@ -905,13 +918,26 @@ impl GraphService for SqliteGraphBackend {
             if let Some(obj) = contains.as_object() {
                 for (k, v) in obj {
                     let json_path = format!("$.{k}");
+                    // v62.0.3 (CIRISServer rev 21) — both sides unwrapped the
+                    // same way: `json(?)` is the JSON TEXT (`"x"`, `'3'`)
+                    // while `json_extract` yields the SQL value (`x`, 3), so
+                    // a string or number never matched. `json_extract(json(?),
+                    // '$')` unwraps the bound value as the column's is; a
+                    // JSON `null` (which `=` never matches) is read by type,
+                    // as PG's `@>` matches `{k: null}`.
+                    if v.is_null() {
+                        params.push(SqlValue::Text(json_path));
+                        where_parts
+                            .push(format!("json_type(attributes, ?{}) = 'null'", params.len()));
+                        continue;
+                    }
                     let v_str = serde_json::to_string(v).map_err(|e| {
                         Error::Internal(format!("attributes_contains serialize: {e}"))
                     })?;
                     params.push(SqlValue::Text(json_path));
                     params.push(SqlValue::Text(v_str));
                     where_parts.push(format!(
-                        "json_extract(attributes, ?{}) = json(?{})",
+                        "json_extract(attributes, ?{}) = json_extract(json(?{}), '$')",
                         params.len() - 1,
                         params.len()
                     ));
@@ -1671,6 +1697,74 @@ mod tests {
             ours.iter().map(|n| n.node_id.as_str()).collect();
         assert!(names.iter().any(|n| n.starts_with("alice-")));
         assert!(names.iter().any(|n| n.starts_with("bob-")));
+    }
+
+    /// v62.0.3 (CIRISServer rev 21) — `attributes_contains` matches every
+    /// JSON value kind as PG's `@>` does: a string, a number, a bool, an
+    /// object and a null each find their node, and the string `"3"` never
+    /// matches the number 3.
+    #[tokio::test]
+    async fn attributes_contains_matches_every_value_kind() {
+        let (_b, graph) = fresh_backend().await;
+        let suffix = Uuid::new_v4().simple().to_string();
+        let a = format!("a-{suffix}");
+        let b = format!("b-{suffix}");
+        for (id, attrs) in [
+            (
+                &a,
+                serde_json::json!({"content": "bananas", "n": 3, "b": true, "o": {"x": 1}, "z": null}),
+            ),
+            (
+                &b,
+                serde_json::json!({"content": "apples", "n": "3", "b": false, "o": {"x": 2}, "z": 0}),
+            ),
+        ] {
+            graph
+                .upsert_node(fixture_node_with_attrs(id, "memory", attrs), 0, false)
+                .await
+                .unwrap();
+        }
+        let hits = |contains: serde_json::Value| {
+            let graph = &graph;
+            let suffix = &suffix;
+            async move {
+                let mut ids: Vec<String> = graph
+                    .query_nodes(
+                        NodeFilter {
+                            scope: Some(GraphScope::Local),
+                            attributes_contains: Some(contains),
+                            ..Default::default()
+                        },
+                        None,
+                        100,
+                    )
+                    .await
+                    .unwrap()
+                    .items
+                    .into_iter()
+                    .map(|n| n.node_id)
+                    .filter(|id| id.contains(suffix.as_str()))
+                    .collect();
+                ids.sort();
+                ids
+            }
+        };
+        assert_eq!(
+            hits(serde_json::json!({"content": "bananas"})).await,
+            vec![a.clone()]
+        );
+        assert_eq!(hits(serde_json::json!({"n": 3})).await, vec![a.clone()]);
+        assert_eq!(hits(serde_json::json!({"n": "3"})).await, vec![b.clone()]);
+        assert_eq!(hits(serde_json::json!({"b": true})).await, vec![a.clone()]);
+        assert_eq!(
+            hits(serde_json::json!({"o": {"x": 1}})).await,
+            vec![a.clone()]
+        );
+        assert_eq!(hits(serde_json::json!({"z": null})).await, vec![a.clone()]);
+        assert_eq!(
+            hits(serde_json::json!({"content": "apples", "b": false})).await,
+            vec![b.clone()]
+        );
     }
 
     #[tokio::test]

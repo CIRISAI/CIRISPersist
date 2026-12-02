@@ -212,7 +212,9 @@ pub mod scope_classifier_invariants;
 pub mod self_collective;
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod self_collective_invariants;
-// v49.0.0 (CIRISPersist#915) — I185, Android generation custody.
+// v49.0.0 (CIRISPersist#915) — I185, Android generation custody. v62.0.3: the
+// chain walker is the `host` tier (Verify's device_attestation); a node build
+// refuses Android evidence by name, so these witnesses run where the walker is.
 #[cfg(test)]
 mod android_custody_invariants;
 // v50.0.0 (CIRISPersist#920) — I187, the MLS-state root follows the content
@@ -5526,6 +5528,16 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v62.0.3 (CC 2.6.1.10, V301) — every recorded seal, as `(digest,
+    /// at_rest_sha256, row_id)`, ordered by row then digest: what the content
+    /// grant cascade walks when a cohort gains a recipient
+    /// (`crate::ask::content_grants::regrant`). Refuses by default.
+    async fn list_disclosure_seals(&self) -> Result<Vec<([u8; 32], [u8; 32], String)>, Error> {
+        Err(Error::Unsupported {
+            method: "list_disclosure_seals",
+        })
+    }
+
     /// Execution headers since a `(admitted_at, notice_id)` cursor, ordered
     /// by it — the tombstone plane's serve read.
     async fn list_purge_executions_since(
@@ -5581,19 +5593,36 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v62.0.3 (CC 4.5.3, CC 5.3) — drop a small file's row WHOLE (its row
+    /// v62.0.3 (CC 4.5.3, CC 5.3, CC 2.4.1.1) — drop a row WHOLE (its row
     /// statement and every further voice, with its name and room-content
-    /// index entries): a `file:v1` row carrying its `bytes` is its bytes.
-    /// Only while a bytes-plane tombstone names `sha256_hex` (the door's own
-    /// gate, in the same transaction). The statements deleted.
-    async fn purge_drop_tombstoned_file_row(
+    /// index entries): a small file's row (a `file:v1` row carrying its
+    /// `bytes` is its bytes; `plane` `blob`, `record_ref` its digest) or a
+    /// row a steward purge selected (`plane` `attestation`, `record_ref` the
+    /// row id, hex). Only while a tombstone on `plane` names `record_ref`
+    /// (the door's own gate, in the same transaction). With `stub`, the row's
+    /// kept set (CC 2.7.10; the stub ruling of CC rc23-pre11) is written in
+    /// the same transaction under `notice_id` (`purge_row_stubs`, V301). The
+    /// statements deleted.
+    async fn purge_drop_tombstoned_row(
         &self,
         row_id: &[u8; 32],
-        sha256_hex: &str,
+        plane: &str,
+        record_ref: &str,
+        notice_id: &str,
+        stub: Option<&str>,
     ) -> Result<u64, Error> {
-        let _ = (row_id, sha256_hex);
+        let _ = (row_id, plane, record_ref, notice_id, stub);
         Err(Error::Unsupported {
-            method: "purge_drop_tombstoned_file_row",
+            method: "purge_drop_tombstoned_row",
+        })
+    }
+
+    /// v62.0.3 — the kept set of a row a takedown dropped whole
+    /// (`purge_row_stubs`), by row id (lowercase hex), if held.
+    async fn purge_row_stub(&self, row_id_hex: &str) -> Result<Option<String>, Error> {
+        let _ = row_id_hex;
+        Err(Error::Unsupported {
+            method: "purge_row_stub",
         })
     }
 

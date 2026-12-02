@@ -546,6 +546,49 @@ where
     Ok(matches!(read, Ok(Some(_))))
 }
 
+/// v62.0.3 (CC 4.5.3) — refuse a row a tombstone stands for on the
+/// attestation plane: `purge_tombstoned`, its detail naming the row, the
+/// record that stands (`withdrawal`: an admitted withdrawal's descent;
+/// `purge`: a steward purge; `notice`: any other notice) and the header's
+/// notice id.
+async fn tombstoned_row<D>(dir: &D, row_id: &RowId) -> Result<(), Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::federation::steward_purge::{
+        self as sp, PurgePlane, STEWARD_PURGE_BASIS, WITHDRAWAL_DESCENT_BASIS,
+    };
+    // A directory with no tombstone store holds no tombstone.
+    let Some(notice_id) = (match dir
+        .purge_tombstoned(PurgePlane::Attestation.as_str(), &row_id.hex())
+        .await
+    {
+        Err(Error::Unsupported { .. }) => None,
+        r => r?,
+    }) else {
+        return Ok(());
+    };
+    let basis = match dir.purge_execution(&notice_id).await {
+        Err(Error::Unsupported { .. }) => None,
+        r => r?,
+    }
+    .map(|e| e.legal_basis)
+    .unwrap_or_default();
+    let record = match basis.as_str() {
+        WITHDRAWAL_DESCENT_BASIS => "withdrawal",
+        STEWARD_PURGE_BASIS => "purge",
+        _ => "notice",
+    };
+    Err(refuse(
+        sp::token::TOMBSTONED,
+        format!(
+            "row {} was dropped here and is not kept again: a {record} stands for it \
+             (notice_id={notice_id}); a deletion duty, not a verdict on the row (CC 4.5.3)",
+            row_id.hex()
+        ),
+    ))
+}
+
 fn unregistered(family: &str) -> Error {
     Error::NamespaceFamilyUnregistered {
         namespace: family.to_owned(),
@@ -652,6 +695,13 @@ where
             ));
         }
     }
+
+    // v62.0.3 (CC 4.5.3, CC 6.1.5): a row this node dropped (its family
+    // descends `row` on an admitted withdrawal, or a notice or purge took it
+    // down) is refused when offered again, under the tombstone that stands
+    // for its id. A deletion duty, not a verdict on the row: nothing is
+    // stored and the row is never read Invalid.
+    tombstoned_row(dir, &row_id).await?;
 
     // v62.0.3 (CC 3.1.3.4): an erased small file is not kept again. Not a
     // refusal: a deletion duty, answered before anything is stored.
@@ -863,7 +913,12 @@ where
     // N4: a floor family's group and seats are a count over other rows; the
     // row's own bytes must not assert them (`fill_context_from_bytes` would).
     // DRY(lead): typed::fill_context_from_bytes without its floor arm.
-    if !family.is_some_and(typed::is_floor_family) {
+    // v62.0.3 (CC ruling C36, rc23-pre11): an AUTHORED notice is not Held
+    // for want of a group: the door checks its signature and shape and admits
+    // it under the authored arm (no deciding seats), and the rule crate says
+    // whether it counts. Only a COUNTED floor-family row's group and seats
+    // stay unread here (N4).
+    if !family.is_some_and(typed::is_floor_family) || payload.get_text("author").is_some() {
         typed::fill_context_from_bytes(statement, &mut ctx);
     }
     Ok(ctx)
