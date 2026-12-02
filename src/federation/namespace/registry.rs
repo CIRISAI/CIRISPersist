@@ -165,11 +165,11 @@ pub const VENDORED_CC_COMMIT: &str = "8bf8e0d98156bb157e80cc65fa1bc1e3ecbc95a6";
 /// unlike [`VENDORED_REGISTRY_SHA256`], which is CC's hash of the grammar).
 /// What `scripts/check_vendored_cc.sh` compares against the tag.
 pub const VENDORED_REGISTRY_FILE_SHA256: &str =
-    "b778b7e1afab10ccaab567efeef83860762c5aead72da1b4310c70cacc607ce5";
+    "c97776b4ed144f361188c39f2d7b4140694c025d9a2520f9187b8344df027285";
 
 /// SHA-256 of the vendored `namespace_match_vectors.json` FILE bytes.
 pub const VENDORED_VECTORS_FILE_SHA256: &str =
-    "7273c0d426550a38c25c4426b6fba0cc7dfc632fe25edf893485459d4061e270";
+    "0be0c77a8857044e8e00517898da47b2ec463fee80d63179274d152920552baf";
 
 /// v42.0.0 (CC 3.1.7 R3, CIRISPersist#815) — the case class of one dimension
 /// SEGMENT, read from the manifest rather than inferred from `{...}` in prose.
@@ -1909,9 +1909,11 @@ mod tests {
             .iter()
             .filter(|e| e.cc_section == "3.1.9.2")
             .collect();
+        // pre12 adds `view_consent:{class}` (CC 4.5.13, a viewer's consent behind
+        // the interstitial), whose rule (`self: attester == subject`) parses.
         assert_eq!(
             section.len(),
-            12,
+            13,
             "CC 3.1.9.2's family count moved — re-check the generator ask"
         );
         assert!(

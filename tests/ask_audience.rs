@@ -732,6 +732,9 @@ fn enc(p: &Placed<Id, String>) -> serde_json::Value {
         Placed::Refused(r) => json!(["refused", r.as_str()]),
         Placed::Undecided(f) => json!(["undecided", f]),
         Placed::Wait(w) => json!(["wait", hex::encode(w.0 .0)]),
+        // Kernel 0.6.11: no cohort scope stated, and no Valid bundle naming the
+        // row held yet; the crate's own `tests/audience.rs` encodes it so.
+        Placed::WaitBundle => json!(["wait", "genesis_bundle"]),
     }
 }
 
