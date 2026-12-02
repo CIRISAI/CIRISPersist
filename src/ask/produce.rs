@@ -2357,6 +2357,10 @@ pub struct ConfigSet<'a> {
     pub value: &'a Value,
     /// The placement.
     pub scope: ClaimScope,
+    /// `refs.head`: on an OWNER's row about its node, the owner binding it
+    /// stands on (REQUIRED, else `act_names_no_head`, CC 3.3.1); `None` on
+    /// the node's own self-report.
+    pub head: Option<&'a Digest32>,
     /// The node's earlier config row of this key, by this signer, that this one
     /// replaces (a renewal is a `supersedes` naming it in `refs.target`).
     /// `None` for a first setting.
@@ -2384,6 +2388,14 @@ pub fn config_set(pen: &Pen, c: &ConfigSet<'_>) -> Result<Draft, Error> {
             "config_set: the key is one non-empty leaf (no `:`)".into(),
         ));
     }
+    let self_report = pen.iss == c.node;
+    if self_report == c.head.is_some() {
+        return Err(Error::InvalidArgument(if self_report {
+            "config_set: the node's own self-report names no head".into()
+        } else {
+            "config_set: act_names_no_head: an owner's row about its node names the owner binding in `refs.head`".into()
+        }));
+    }
     let dimension = format!("config:{}:v1", c.key);
     let family = stage_family(&dimension)?;
     let mut m = vec![
@@ -2393,20 +2405,25 @@ pub fn config_set(pen: &Pen, c: &ConfigSet<'_>) -> Result<Draft, Error> {
         (t("cohort_scope"), t(c.scope.word())),
         (t("body"), claim_body(c.value)?),
     ];
-    let row_type = match c.replaces {
-        None => attestation_type::SCORES,
-        Some(st) => {
-            let target = renewal_target(pen, &family, c.node, &dimension, st)?;
-            m.push((
-                t("refs"),
-                Refs {
-                    target: Some(&target),
-                    ..Refs::default()
-                }
-                .value(),
-            ));
-            attestation_type::SUPERSEDES
-        }
+    let target = match c.replaces {
+        None => None,
+        Some(st) => Some(renewal_target(pen, &family, c.node, &dimension, st)?),
+    };
+    if target.is_some() || c.head.is_some() {
+        m.push((
+            t("refs"),
+            Refs {
+                head: c.head,
+                target: target.as_ref(),
+                ..Refs::default()
+            }
+            .value(),
+        ));
+    }
+    let row_type = if target.is_some() {
+        attestation_type::SUPERSEDES
+    } else {
+        attestation_type::SCORES
     };
     finish(pen, c.node, row_type, &family, m)
 }
@@ -2631,8 +2648,9 @@ pub fn consent_grant(pen: &Pen, g: &ReplicationGrant<'_>) -> Result<Draft, Error
 }
 
 /// The `consent:{kind}` rows a person authors as their subject (CC 3.3.1;
-/// the Constitution's answer C12). `consent:scope:{kind}` is no row: the
-/// scope is the `scope` member of `consent:state:granted`.
+/// the Constitution's answer C12). The scope a grant is for is the `scope`
+/// member of `consent:state:granted`; a `consent:scope:{kind}` row is
+/// admitted as any row and no fold reads it.
 const PERSON_CONSENT: [&str; 4] = [
     "consent:state:granted",
     "consent:state:revoked",
@@ -2678,18 +2696,19 @@ pub struct ConsentStatement<'a> {
 /// the row it replaces.
 ///
 /// # Errors
-/// `InvalidArgument` for a dimension outside the table (`consent:scope:*`
-/// among them), a person's row whose subject is not the signer, a `granted`
+/// `InvalidArgument` for a dimension outside the table, a person's row whose subject is not the signer, a `granted`
 /// without `scope`, a body with `note`; `edition2_payload_invalid` for a
 /// dimension of no registered family.
 pub fn consent_row(pen: &Pen, c: &ConsentStatement<'_>) -> Result<Draft, Error> {
     let bad = |m: &str| Error::InvalidArgument(format!("consent_row: {m}"));
     let person = PERSON_CONSENT.iter().any(|p| c.dimension.starts_with(p));
-    if !person && !c.dimension.starts_with(OWNER_CONSENT) {
+    // CC 3.3.1 (corrected): a `consent:scope:{kind}` row is admitted as any
+    // row; no fold reads it.
+    let scope_row = c.dimension.starts_with("consent:scope:");
+    if !person && !scope_row && !c.dimension.starts_with(OWNER_CONSENT) {
         return Err(bad(
             "the dimension is consent:state:granted|revoked, consent:stream:{kind}, \
-             consent:partnership_grant or consent:community_trust (consent:scope is the \
-             `scope` member of consent:state:granted, no row)",
+             consent:partnership_grant, consent:community_trust or consent:scope:{kind}",
         ));
     }
     if person && c.subject != pen.iss {

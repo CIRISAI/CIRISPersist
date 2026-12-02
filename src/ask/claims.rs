@@ -379,6 +379,8 @@ struct CRow<'a> {
     withdraws: Option<Id>,
     for_key: Option<Key>,
     signer: Key,
+    announces: Option<Key>,
+    cites: Vec<Id>,
 }
 
 impl<'a> CRow<'a> {
@@ -431,14 +433,20 @@ impl<'a> CRow<'a> {
                 None
             },
             for_key: text(row, "for_key_id"),
-            // An announcement is the NODE's: the binding is signed in both
-            // voices, and `consent::placed` asks for the node's (its `sub`),
-            // read by the key view.
+            // Kernel 0.6.9: an announcement's signer is the OWNER, as on the
+            // wire (the binding's author); `announces` is the node (its `sub`).
             signer: if kind == CKind::Announcement {
-                row.sub.clone()
+                row.author.clone().unwrap_or_else(|| row.signer.clone())
             } else {
                 row.signer.clone()
             },
+            announces: (kind == CKind::Announcement).then(|| row.sub.clone()),
+            cites: row
+                .refs
+                .iter()
+                .filter(|n| n.role == "also:cites")
+                .map(|n| n.row)
+                .collect(),
         }
     }
 }
@@ -483,6 +491,12 @@ impl ConsentRow for CRow<'_> {
     }
     fn for_key(&self) -> Option<&Key> {
         self.for_key.as_ref()
+    }
+    fn announces(&self) -> Option<&Key> {
+        self.announces.as_ref()
+    }
+    fn cites(&self) -> &[Id] {
+        &self.cites
     }
 }
 

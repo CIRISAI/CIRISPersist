@@ -2793,6 +2793,7 @@ async fn config_rows_pass_verify_and_a_clear_note_is_refused() {
         key: "load",
         value: &v,
         scope: ClaimScope::SelfCollective,
+        head: None,
         replaces: None,
         asserted_at_ms: 1000,
     };
@@ -2839,6 +2840,38 @@ async fn config_rows_pass_verify_and_a_clear_note_is_refused() {
         .is_err(),
         "a renewal of another key's row"
     );
+    let owner = person(0x99).await;
+    let binding = hash(0xB9);
+    assert!(
+        config_set(&owner.pen, &set).is_err(),
+        "act_names_no_head: an owner's row names its binding"
+    );
+    assert!(
+        config_set(
+            &node.pen,
+            &ConfigSet {
+                head: Some(&binding),
+                ..set
+            }
+        )
+        .is_err(),
+        "a self-report names no head"
+    );
+    let kd2 = keys_of(&[&node, &owner]);
+    let od = config_set(
+        &owner.pen,
+        &ConfigSet {
+            head: Some(&binding),
+            ..set
+        },
+    )
+    .expect("owner row");
+    let (_, p) = parts(&sign(&owner, &od).await);
+    assert!(p
+        .get_text("refs")
+        .and_then(|r| r.get_text("head"))
+        .is_some());
+    verdict("owner's config row", &sign(&owner, &od).await, &kd2, None);
 }
 
 /// CIRISServer#900: a node's grant at `self`, an owner's grant for its node
@@ -3046,6 +3079,17 @@ async fn consent_rows_pass_verify() {
     )
     .await;
     verdict("consent:state:revoked", &rv, &kd, None);
+    // CC 3.3.1: a `consent:scope:{kind}` row is admitted as any row.
+    let sr = consent_row(
+        &owner.pen,
+        &ConsentStatement {
+            dimension: "consent:scope:traces:v1",
+            consent_scope: None,
+            ..cs
+        },
+    )
+    .expect("a consent:scope row");
+    verdict("consent:scope row", &sign(&owner, &sr).await, &kd, None);
     for (bad, why) in [
         (
             ConsentStatement {
@@ -3053,13 +3097,6 @@ async fn consent_rows_pass_verify() {
                 ..cs
             },
             "granted without scope",
-        ),
-        (
-            ConsentStatement {
-                dimension: "consent:scope:traces:v1",
-                ..cs
-            },
-            "consent:scope is no row",
         ),
         (
             ConsentStatement {

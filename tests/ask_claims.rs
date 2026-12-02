@@ -105,6 +105,7 @@ async fn config_body(dsn: &str) {
         key: "load",
         value: &v1,
         scope: ClaimScope::SelfCollective,
+        head: None,
         replaces: None,
         asserted_at_ms: 1000,
     };
@@ -144,6 +145,8 @@ async fn config_body(dsn: &str) {
             &stranger.pen,
             &ConfigSet {
                 value: &v3,
+                // A stranger states a head (a row it holds); it owns nothing.
+                head: Some(&first_id.0),
                 asserted_at_ms: 2500,
                 ..set
             },
@@ -218,7 +221,7 @@ async fn config_body(dsn: &str) {
     // owner's row (CC 2.4.1.1 rule 2): nothing stands.
     let owner = person(dsn).await;
     put(e, &owner.record).await;
-    bind(e, &owner, node).await;
+    let binding = bind(e, &owner, node).await;
     let live = live_config(dir.as_ref(), &node.pen.iss)
         .await
         .expect("read");
@@ -233,6 +236,7 @@ async fn config_body(dsn: &str) {
             &owner.pen,
             &ConfigSet {
                 key: "mode",
+                head: Some(&binding.0),
                 asserted_at_ms: 5000,
                 ..set
             },
@@ -706,28 +710,32 @@ async fn postgres_a_federation_grant_moves_rows_once_both_nodes_are_announced() 
 }
 
 /// A key's own `key:revocation` naming its last trusted rows
-/// (`refs.trusted_through`) and revoking after `at`: an honest revocation.
-async fn revoke(p: &Person, last: &[RowId], at: u64) -> Vec<u8> {
+/// (`refs.trusted_through`), at `at`. `bound`: `revoked_after`, the instant
+/// before which the key's rows in the revocation's past keep their voice;
+/// `None` revokes all (well formed: the honest choice when the revoker cannot
+/// vouch for the past, CC).
+async fn revoke(p: &Person, last: &[RowId], at: u64, bound: Option<u64>) -> Vec<u8> {
     use ciris_persist::federation::edition2::emit::{draft_row, sorted_map};
     let t = |s: &str| Value::Text(s.to_owned());
-    let payload = sorted_map(vec![
+    let mut members = vec![
         (t("asserted_at"), Value::Uint(at)),
         (t("author"), t(&p.pen.iss)),
-        // The key's rows stated before this instant and in the revocation's
-        // past keep their voice (an absent `revoked_after` revokes all).
-        (t("revoked_after"), Value::Uint(at)),
-        (
-            t("refs"),
-            sorted_map(vec![(
-                t("trusted_through"),
-                Value::Array(
-                    last.iter()
-                        .map(|r| ciris_verify_core::edition2::row_ref(&r.0))
-                        .collect(),
-                ),
-            )]),
-        ),
-    ]);
+    ];
+    if let Some(b) = bound {
+        members.push((t("revoked_after"), Value::Uint(b)));
+    }
+    members.push((
+        t("refs"),
+        sorted_map(vec![(
+            t("trusted_through"),
+            Value::Array(
+                last.iter()
+                    .map(|r| ciris_verify_core::edition2::row_ref(&r.0))
+                    .collect(),
+            ),
+        )]),
+    ));
+    let payload = sorted_map(members);
     let d = draft_row(
         &p.pen.kid,
         &p.pen.iss,
@@ -774,7 +782,7 @@ async fn revocation_body(dsn: &str) {
     // owner's withdrawal of the revoked node's grant, standing on its binding.
     let ng = sign(node, &consent_grant(&node.pen, &g).unwrap()).await;
     let ng_id = put(e, &ng).await;
-    put(e, &revoke(node, &[ng_id], 1500).await).await;
+    put(e, &revoke(node, &[ng_id], 1500, Some(1500)).await).await;
     assert_eq!(
         read("trace:x:v1").await,
         Some(ng_id),
@@ -811,12 +819,44 @@ async fn revocation_body(dsn: &str) {
     )
     .await;
     let og_id = put(e, &og).await;
-    put(e, &revoke(owner, &[og_id], 3500).await).await;
+    put(e, &revoke(owner, &[og_id], 3500, Some(3500)).await).await;
     assert_eq!(
         read("capacity:cpu:v1").await,
         Some(og_id),
         "an honest revocation names the key's last rows: the owner's grant in its past keeps its voice"
     );
+    // A revocation with no bound revokes all (well formed): the peer's own
+    // grant to the node, named by it, loses its voice.
+    let pg = sign(
+        peer,
+        &consent_grant(
+            &peer.pen,
+            &ReplicationGrant {
+                peer: &node.pen.iss,
+                asserted_at_ms: 4000,
+                ..g
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let pg_id = put(e, &pg).await;
+    let peer_read = || async {
+        consent_may_send(
+            dir.as_ref(),
+            &peer.pen.iss,
+            &node.pen.iss,
+            "trace:x:v1",
+            None,
+            Some(10_000),
+        )
+        .await
+        .expect("coverage")
+        .grant
+    };
+    assert_eq!(peer_read().await, Some(pg_id), "before the revocation");
+    put(e, &revoke(peer, &[pg_id], 4500, None).await).await;
+    assert_eq!(peer_read().await, None, "an absent bound revokes all");
 }
 
 #[tokio::test(flavor = "multi_thread")]

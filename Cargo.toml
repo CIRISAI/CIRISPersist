@@ -703,13 +703,13 @@ ciris-host-abi    = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v23
 # kernel's `Row` / `SeatRow` views).
 # v62.0.0 (the kernel swap) — `ciris-kernel` 0.5.0 beside 0.2.2 until the
 # doors ask it and `src/kernel/` goes. Pinned to Kernel 0.6.0, commit
-# the kernel-v0.6.6 tag: 0.5.2's named-party retraction, route in force, kind of a concluded
+# the kernel-v0.6.9 tag (v62.0.3 lane-producers: consent announcements by owner, `ConsentRow::announces`): 0.5.2's named-party retraction, route in force, kind of a concluded
 # roster change and epoch answers; 0.5.3's placement of a key record and of a
 # bundle's cited rows; 0.5.4's placement of an identity occurrence by its owner
 # bindings and the strict two-thirds count; 0.5.5: an agent's voice is out of
 # every count in a private room. `src/present/` and `src/ask/` are
 # its only consumers.
-ciris-kernel5 = { package = "ciris-kernel", git = "https://github.com/CIRISAI/CIRISKernel", tag = "kernel-v0.6.6", version = "0.6" }
+ciris-kernel5 = { package = "ciris-kernel", git = "https://github.com/CIRISAI/CIRISKernel", tag = "kernel-v0.6.9", version = "0.6" }
 # v0.3.6 (CIRISPersist#14) — direct ciris-crypto dep for HybridVerifier
 # in `Engine.verify_hybrid`. Same git source / tag as ciris-keyring +
 # ciris-verify-core so versions are workspace-coherent. Features
