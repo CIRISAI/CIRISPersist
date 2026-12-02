@@ -259,15 +259,31 @@ impl KeyDirectory for KeysInHand {
             .cloned()
             .map_or(KeyLookup::NotHeld, |k| KeyLookup::Held(Box::new(k)))
     }
+
+    /// The row under check is one a bundle is about to name (CC 2.6.1.11 at
+    /// pre12: a first bundle's record or seat binding states no
+    /// `cohort_scope` and waits until a Valid bundle places it), so it is read
+    /// as placed: the ceremony asks whether the door would read it Valid once
+    /// its bundle places it. The bundle itself is judged at seating
+    /// ([`check_genesis_offer`]).
+    fn placed_by_genesis(&self, _row_id: &Digest32) -> bool {
+        true
+    }
 }
 
 /// A row through the edition-2 door's pure reading under `keys`: the
-/// statement form, Verify's verdict in its family, the key-of-issuer
-/// check, the row id, the key-record end rule (`door::admit_row`), then
-/// the family's closed payload (`payloads::check`).
-fn admit(_statement: &[u8], _keys: &KeysInHand) -> Result<door::AdmittedRow, Error> {
-    // v62: re-sourced on ask::* (was deleted code)
-    Err(crate::federation::Error::Unsupported { method: "admit" })
+/// statement form, the family's closed payload, Verify's verdict in its
+/// family, the key-of-issuer check, the row id, the key-record end rule
+/// (`door::admit_row`, the pure reading the halt's
+/// [`halt::read_invocation`] stands on). No store, no clock: what an offline
+/// ceremony checks a signed row against before it is carried to a node.
+fn admit(statement: &[u8], keys: &KeysInHand) -> Result<door::AdmittedRow, Error> {
+    door::admit_row(
+        statement,
+        keys,
+        None,
+        ciris_verify_core::edition2::family::select::SelectContext::default(),
+    )
 }
 
 /// **Check a signed `key:record`** (steps 1, 2a) as the door reads it,
