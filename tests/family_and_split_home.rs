@@ -56,6 +56,17 @@ async fn person(seed: u8) -> Person {
     }
 }
 
+/// The signer of the store engine: it signs nothing under test.
+fn signer_for_store() -> Arc<LocalSigner> {
+    signer(0xEE)
+}
+
+/// 32 fresh bytes, so a run on a shared postgres database founds a group of
+/// its own.
+fn run_nonce() -> [u8; 32] {
+    ciris_persist::federation::edition2::group_id::fresh_nonce().expect("nonce")
+}
+
 async fn sign(p: &Person, d: &Draft) -> Vec<u8> {
     p.engine.sign_draft(d).await.expect("sign draft")
 }
@@ -74,16 +85,35 @@ fn kept(what: &str, o: &StatementOutcome) -> Digest32 {
 /// Two founders found a FAMILY (`GroupKind::Family`, majority); a
 /// founder proposes a third person, who accepts; one founder's voice on the
 /// counted widening is held, pending (`seats::pending_of`), and the second
-/// voice seats the invitee. No `role` is stated on the invitation rows: a
-/// stated `role: "member"` leaves the widening concluding nothing (community
-/// and family alike, reported to the Kernel lane). The room is the crate's `CommunityKind::Family`
-/// and the caller admission keeps it in the family set.
+/// voice seats the invitee. The invitation rows state `role: "member"`, as
+/// CIRISServer's invite does (presented as no role, Kernel 2026-12-01). The
+/// room is the crate's `CommunityKind::Family` and the caller admission keeps
+/// it in the family set.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_family_is_founded_widened_and_read_on_the_seat_lane() {
+    a_family_is_founded_widened_and_read_on_the_seat_lane_on("sqlite::memory:").await;
+}
+
+/// The same on postgres (`CIRIS_PERSIST_TEST_PG_URL`; skipped when unset).
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_family_is_founded_widened_and_read_on_the_seat_lane_postgres() {
+    let Some(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
+        eprintln!("a_family_is_founded_widened_and_read_on_the_seat_lane_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_family_is_founded_widened_and_read_on_the_seat_lane_on(&dsn).await;
+}
+
+async fn a_family_is_founded_widened_and_read_on_the_seat_lane_on(dsn: &str) {
     let a = person(0x41).await;
     let b = person(0x42).await;
     let c = person(0x43).await;
-    let e = &a.engine;
+    // The store under test (sqlite or postgres); the persons sign.
+    let store = Engine::with_signer_pre_genesis(signer_for_store(), dsn)
+        .await
+        .expect("store engine");
+    let e = &store;
     for p in [&a, &b, &c] {
         e.put_edition2_statement(&p.record, None)
             .await
@@ -114,7 +144,7 @@ async fn a_family_is_founded_widened_and_read_on_the_seat_lane() {
             duty_holders: &[],
             consensus_protocol: "majority",
             founded_at_ms: 1000,
-            nonce: &[0x46; 32],
+            nonce: &run_nonce(),
             membership: None,
             cites: &[],
             voice: None,
@@ -154,7 +184,7 @@ async fn a_family_is_founded_widened_and_read_on_the_seat_lane() {
             kind: GroupKind::Family,
             group: &founded.group,
             head: &founding,
-            role: None,
+            role: Some("member"),
             asserted_at_ms: 2000,
             expires_at_ms: 9_000_000_000_000,
             voice: RoomVoice::Public,
@@ -171,7 +201,7 @@ async fn a_family_is_founded_widened_and_read_on_the_seat_lane() {
         GroupKind::Family,
         &founded.group,
         &proposal,
-        None,
+        Some("member"),
         &RoomVoice::Public,
         3000,
     )
@@ -195,7 +225,7 @@ async fn a_family_is_founded_widened_and_read_on_the_seat_lane() {
             voice: RoomVoice::Public,
         },
         &acceptance,
-        None,
+        Some("member"),
         4000,
     )
     .expect("widening");
@@ -270,10 +300,29 @@ async fn a_family_is_founded_widened_and_read_on_the_seat_lane() {
 /// agent. A third key is refused.
 #[tokio::test(flavor = "multi_thread")]
 async fn the_split_home_node_engine_takes_the_node_seat_from_the_agent() {
+    the_split_home_node_engine_takes_the_node_seat_from_the_agent_on("sqlite::memory:").await;
+}
+
+/// The same on postgres (`CIRIS_PERSIST_TEST_PG_URL`; skipped when unset).
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_split_home_node_engine_takes_the_node_seat_from_the_agent_postgres() {
+    let Some(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
+        eprintln!("the_split_home_node_engine_takes_the_node_seat_from_the_agent_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    the_split_home_node_engine_takes_the_node_seat_from_the_agent_on(&dsn).await;
+}
+
+async fn the_split_home_node_engine_takes_the_node_seat_from_the_agent_on(dsn: &str) {
     let agent = person(0x51).await;
     let node = signer(0x52);
     let node_ref = node.federation_id().await;
-    let e = &agent.engine;
+    // The agent's engine over the store under test.
+    let agent_engine = Engine::with_signer_pre_genesis(signer(0x51), dsn)
+        .await
+        .expect("agent engine");
+    let e = &agent_engine;
     let dir = e.federation_directory();
     assert_eq!(
         dir.node_key_id().as_deref(),

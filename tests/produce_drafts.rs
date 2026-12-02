@@ -2778,6 +2778,17 @@ async fn the_door_holds_a_file_row_to_the_in_row_bytes_rule() {
     assert_eq!(f.bytes.as_deref(), Some(&small[..]));
 }
 
+/// The signer of a store engine: it signs nothing under test.
+fn store_signer() -> Arc<LocalSigner> {
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[0xEE; 32], "produce-drafts").unwrap();
+    Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&[0xEE; 32]),
+        "produce-drafts-store".into(),
+        Some(Arc::new(mldsa)),
+        Some("produce-drafts".into()),
+    ))
+}
+
 /// The row id the door kept a statement under.
 fn kept_row(
     what: &str,
@@ -2798,6 +2809,22 @@ fn kept_row(
 /// and no `duty_holders` (the founding refuses them on a family).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions() {
+    a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on("sqlite::memory:")
+        .await;
+}
+
+/// The same on postgres (`CIRIS_PERSIST_TEST_PG_URL`; skipped when unset).
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions_postgres() {
+    let Some(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
+        eprintln!("a_record_change_and_a_signed_dissolution_are_counted_roster_versions_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on(&dsn).await;
+}
+
+async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on(dsn: &str) {
     use ciris_persist::ask::produce::{dissolve_room, roster_version, RecordChange, RosterMember};
     use ciris_persist::ask::seats::{concluded_room, group_id32, row_concluded};
     use ciris_persist::federation::edition2::names::RowId;
@@ -2805,23 +2832,24 @@ async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions() 
     let a = person(0x61).await;
     let b = person(0x62).await;
     let kd = keys_of(&[&a, &b]);
-    let e = &a.engine;
+    // The store under test (sqlite or postgres); the persons sign.
+    let store = Engine::with_signer_pre_genesis(store_signer(), dsn)
+        .await
+        .expect("store engine");
+    let e = &store;
+    let fresh_nonce = ciris_persist::federation::edition2::group_id::fresh_nonce().expect("nonce");
     for p in [&a, &b] {
         e.put_edition2_statement(&p.record, None)
             .await
             .expect("record");
     }
-    let founders_as = |role: Option<&str>| -> Vec<Founder> {
-        [&a, &b]
-            .iter()
-            .map(|p| Founder {
-                key: p.pen.iss.clone(),
-                role: role.map(str::to_owned),
-            })
-            .collect()
-    };
-    let with_roles = founders_as(Some("founder"));
-    let plain = founders_as(None);
+    let with_roles: Vec<Founder> = [&a, &b]
+        .iter()
+        .map(|p| Founder {
+            key: p.pen.iss.clone(),
+            role: Some("founder".into()),
+        })
+        .collect();
     let founding = |founders: &[Founder], duty: &[(&str, &[&str])]| {
         found_room(
             &a.pen,
@@ -2832,7 +2860,7 @@ async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions() 
                 duty_holders: duty,
                 consensus_protocol: "majority",
                 founded_at_ms: 1000,
-                nonce: &[0x61; 32],
+                nonce: &fresh_nonce,
                 membership: None,
                 cites: &[],
                 voice: None,
@@ -2859,11 +2887,10 @@ async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions() 
         .collect();
     assert_eq!(roles, vec![Some("founder".to_owned()); 2], "members[].role");
     assert!(fp.get_text("duty_holders").is_none());
-    // Landed and counted below: a family whose members state no role. A
-    // later version restating `role: founder` members is presented as a
-    // founders' amendment and concludes nothing at Kernel 0.6.6 (noted for
-    // 0.6.8, which reads founders from `members[].role`).
-    let founded = founding(&plain, &[]).expect("found");
+    // Landed and counted below. Its record change restates the founders
+    // (`role: founder`) and is presented with no role: a family's founders
+    // change only by seat acts, so a rename concludes (Kernel, 2026-12-01).
+    let founded = founding(&with_roles, &[]).expect("found");
 
     // Land a counted row with both voices; return (row id, A's statement).
     let (ra, rb, rkd) = (&a, &b, &kd);
@@ -2887,7 +2914,7 @@ async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions() 
         .map(|p| RosterMember {
             key: p.pen.iss.clone(),
             joined_at_ms: 1000,
-            role: None,
+            role: Some("founder".into()),
         })
         .collect();
     let change = roster_version(
@@ -2950,18 +2977,37 @@ async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions() 
 }
 
 /// v62.0.3 — a `founder_only` family: one founder (`members[].role`
-/// `founder`, no `duty_holders`) seats an invitee alone. Asked of Kernel
-/// 0.6.6 on a real store, the invitee is NOT seated: the crate counts a
-/// family's founders from `duty_holders`, which CC 2.6.1.4 refuses on a
-/// family (ruled 2026-12-01). Kernel 0.6.8 reads them from `members[].role`;
-/// un-ignore on that pin.
+/// `founder`, no `duty_holders`) seats an invitee alone. The wire carries no
+/// `duty_holders` on a family (CC 2.6.1.4); the presentation derives the
+/// `founder` entry from `members[].role` on the first version (Kernel,
+/// 2026-12-01), which the crate counts under `founder_only`. Passes at
+/// Kernel 0.6.6 (the pin) and 0.6.7.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "Kernel 0.6.8: founders from members[].role (0.6.6 reads duty_holders)"]
 async fn a_founder_only_family_seats_by_its_founder() {
+    a_founder_only_family_seats_by_its_founder_on("sqlite::memory:").await;
+}
+
+/// The same on postgres (`CIRIS_PERSIST_TEST_PG_URL`; skipped when unset).
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_founder_only_family_seats_by_its_founder_postgres() {
+    let Some(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok() else {
+        eprintln!("a_founder_only_family_seats_by_its_founder_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_founder_only_family_seats_by_its_founder_on(&dsn).await;
+}
+
+async fn a_founder_only_family_seats_by_its_founder_on(dsn: &str) {
     use ciris_persist::ask::seats::{concluded_room, group_id32};
     let a = person(0x71).await;
     let c = person(0x73).await;
-    let e = &a.engine;
+    // The store under test (sqlite or postgres); the persons sign.
+    let store = Engine::with_signer_pre_genesis(store_signer(), dsn)
+        .await
+        .expect("store engine");
+    let e = &store;
+    let fresh_nonce = ciris_persist::federation::edition2::group_id::fresh_nonce().expect("nonce");
     for p in [&a, &c] {
         e.put_edition2_statement(&p.record, None)
             .await
@@ -2980,7 +3026,7 @@ async fn a_founder_only_family_seats_by_its_founder() {
             duty_holders: &[],
             consensus_protocol: "founder_only",
             founded_at_ms: 1000,
-            nonce: &[0x71; 32],
+            nonce: &fresh_nonce,
             membership: None,
             cites: &[],
             voice: None,

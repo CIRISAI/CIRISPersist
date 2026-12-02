@@ -1062,6 +1062,15 @@ fn present_rows(raw: &BTreeMap<RowId, PRow>, law: &SeatLaw) -> Result<Vec<PRow>,
                 .and_then(|f| done.get(&f))
                 .is_some_and(carries_room);
         }
+        if fam(&row, P_ROSTER) {
+            // A later version: its head's founder set, read off the held
+            // head row (a lookup; the presentation compares the two).
+            ctx.head_founders = names_of(&row, &[ROLE_HEAD])
+                .first()
+                .and_then(|h| done.get(h))
+                .and_then(|h| h.payload.as_ref())
+                .map(crate::present::seat::roster_founders);
+        }
         if fam(&row, P_MEMBERSHIP) {
             // the subject: the member a widening or removal names; an
             // acceptance names none and is the subject's own (`sub`)

@@ -1305,6 +1305,82 @@ fn founders_amendment_names_every_founder() {
     assert!(!r.merge());
 }
 
+/// Kernel, 2026-12-01: a version is a founders' amendment only where its
+/// founder set CHANGES from its head's (an unchanged set is a plain record
+/// change); a family's version never carries a role (its founders change by
+/// seat acts); a family's FIRST version presents its `role: founder` members
+/// as the `founder` duty entry (the wire carries no `duty_holders`).
+#[test]
+fn founders_amendment_only_on_a_changed_set_and_never_on_a_family() {
+    let later = |kind: &str, head_founders: Option<Vec<String>>| {
+        let p = m(vec![
+            ("group_kind", t(kind)),
+            ("group", t(GX)),
+            ("version", Value::Uint(2)),
+            (
+                "members",
+                Value::Array(vec![
+                    member(0, Some("founder")),
+                    member(1, Some("founder")),
+                    member(2, None),
+                ]),
+            ),
+            ("consensus_protocol", t("majority")),
+        ]);
+        derived(
+            row(
+                "scores",
+                "group:roster",
+                GX,
+                None,
+                p,
+                &[("head", 1)],
+                &[0, 1],
+            ),
+            &SeatCtx {
+                head_founders,
+                ..Default::default()
+            },
+        )
+    };
+    // Unchanged (any order): a plain record change.
+    let r = later("community", Some(vec![key(1), key(0)]));
+    assert_eq!(r.scope(), Some(&s("record")));
+    assert_eq!(r.role(), None);
+    // Changed: the amendment, `to` the founders.
+    let r = later("community", Some(vec![key(0)]));
+    assert_eq!(r.role(), Some(&s("founder")));
+    assert_eq!(r.to(), &[key(0), key(1)]);
+    // A family: never a role, changed or not.
+    for h in [Some(vec![key(0)]), Some(vec![key(0), key(1)]), None] {
+        let r = later("family", h);
+        assert_eq!(r.scope(), Some(&s("record")));
+        assert_eq!(r.role(), None);
+    }
+    // A family's first version: the founders as the `founder` entry.
+    let r = d(roster_first(
+        vec![
+            ("group_kind", t("family")),
+            (
+                "members",
+                Value::Array(vec![member(0, Some("founder")), member(1, None)]),
+            ),
+            ("consensus_protocol", t("founder_only")),
+        ],
+        &[0, 1],
+    ));
+    assert_eq!(r.duty_holders(), &[(s("founder"), vec![key(0)])]);
+    // A community's first version derives none from roles.
+    let r = d(roster_first(
+        vec![(
+            "members",
+            Value::Array(vec![member(0, Some("founder")), member(1, None)]),
+        )],
+        &[0, 1],
+    ));
+    assert!(r.duty_holders().is_empty());
+}
+
 #[test]
 fn one_head_version_is_never_a_merge_and_two_heads_always() {
     let mk = |refs: &[(&str, u8)]| {
