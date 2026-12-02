@@ -2724,6 +2724,187 @@ pub fn identity_amendment(
 }
 
 // ---------------------------------------------------------------------------
+// A location proof (CC 3.3.3; CIRISServer#912)
+// ---------------------------------------------------------------------------
+
+/// Where a location proof is placed. The family's cell is `commons |
+/// targeted_room` (`ciris-kernel`'s `audience_table`, CC 3.3.3).
+#[derive(Clone, Copy, Debug)]
+pub enum LocationPlacement<'a> {
+    /// The commons: `cohort_scope` `federation`, served to anyone.
+    Commons,
+    /// One room: `cohort_scope` `community` and its `community_id`, with the
+    /// room's privacy ([`RoomVoice`]).
+    Room {
+        /// The room (`community_id`).
+        community_id: &'a str,
+        /// The room's privacy and, for a private room, the signer's voice head.
+        voice: RoomVoice<'a>,
+    },
+}
+
+/// What a `location_proof:v1` row states (CC ruling C38): `cell_id` (15
+/// lower-case hex characters, an H3 cell), `cell_resolution` (at most 7 and
+/// the cell's own), `asserted_at`, and `valid_until` (optional: absent is
+/// indefinite, live wherever liveness is read). `author` = `sub` = the
+/// subject, `pen.iss`.
+///
+/// `attestation_evidence` is NOT written: it is a BLIND member (ruling C39,
+/// other-authored evidence), carried only through the producers' blind
+/// option (`blind: &[&str]`, `erasable::seal`, lane-disclosure), never in
+/// clear.
+#[derive(Clone, Copy, Debug)]
+pub struct LocationProofFacts<'a> {
+    /// The H3 cell, lowercase hex.
+    pub cell_id: &'a str,
+    /// The cell's resolution: at most
+    /// [`MAX_LOCATION_PROOF_RESOLUTION`](crate::federation::location::MAX_LOCATION_PROOF_RESOLUTION)
+    /// (rough-only, CC 2.6.6.1), and equal to the cell's own.
+    pub cell_resolution: u8,
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+    /// `valid_until`, POSIX ms. Whether a held proof is in force at an
+    /// instant is the rule crate's reading, not this row's.
+    pub valid_until_ms: Option<u64>,
+    /// Where the row is placed.
+    pub placement: LocationPlacement<'a>,
+}
+
+/// **A LOCATION PROOF** (v62.0.3, CIRISServer#912; restores v61's
+/// `put_location_proof` producer): `location_proof:v1`, row type `scores`,
+/// subject-only (CC 4.5.9: `sub` = `author` = `pen.iss`, signed by the
+/// subject's own key).
+///
+/// The cell passes persist's one-row gate before anything is drafted
+/// ([`validate_location_cell`](crate::federation::location::validate_location_cell):
+/// lowercase hex, a valid H3 cell, its own resolution equal to
+/// `cell_resolution`, at most 7), the gate the door runs, so a refusal
+/// surfaces here rather than after a signature.
+///
+/// Whether the proof is in force, whether its cell is inside a geographic
+/// room's constraint, and whether a room's admission needs one are NOT read
+/// here: they are rules over rows.
+///
+/// # Errors
+/// `InvalidArgument` for a cell the gate refuses, a `valid_until` not after
+/// `asserted_at`, or a room placement with an empty room;
+/// `edition2_payload_invalid` when persist's own payload check refuses it.
+pub fn location_proof(pen: &Pen, p: &LocationProofFacts<'_>) -> Result<Draft, Error> {
+    const DIM: &str = "location_proof:v1";
+    crate::federation::location::validate_location_cell(p.cell_id, p.cell_resolution)?;
+    if p.valid_until_ms.is_some_and(|u| u <= p.asserted_at_ms) {
+        return Err(Error::InvalidArgument(
+            "location_proof: `valid_until` is not after `asserted_at`".into(),
+        ));
+    }
+    let mut m: Vec<(Value, Value)> = vec![
+        (t("dimension"), t(DIM)),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(p.asserted_at_ms)),
+        (t("cell_id"), t(p.cell_id)),
+        (
+            t("cell_resolution"),
+            Value::Uint(u64::from(p.cell_resolution)),
+        ),
+    ];
+    if let Some(u) = p.valid_until_ms {
+        m.push((t("valid_until"), Value::Uint(u)));
+    }
+    match p.placement {
+        LocationPlacement::Commons => m.push((t("cohort_scope"), t("federation"))),
+        LocationPlacement::Room {
+            community_id,
+            voice,
+        } => {
+            if community_id.is_empty() {
+                return Err(Error::InvalidArgument(
+                    "location_proof: a room placement names its room".into(),
+                ));
+            }
+            m.push((t("cohort_scope"), t("community")));
+            m.push((t("community_id"), t(community_id)));
+            if let Some(v) = voice.value() {
+                m.push((
+                    t("refs"),
+                    Refs {
+                        voice: Some(v),
+                        ..Refs::default()
+                    }
+                    .value(),
+                ));
+            }
+        }
+    }
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(DIM)?,
+        m,
+    )
+}
+
+/// **WITHDRAW A LOCATION PROOF** (v62.0.3; restores v61's
+/// `withdraw_location_proof`): a `withdraws` naming the proof
+/// (`refs.target`), its family, `sub` and placement copied from the target
+/// statement, signed by the proof's own author (CC 3.3.3: only the proof's
+/// attester ends it). No `refs.head`: the family keeps none (`head_rule`:
+/// `location_proof:{version}` is `NoHead`). A private room's withdrawal names
+/// the signer's voice head (`voice`), as the target did.
+///
+/// # Errors
+/// `InvalidArgument` when the target does not decode, is not a
+/// `location_proof` `scores` row, `pen.iss` is not its author, or the
+/// privacy differs from the target's; `edition2_payload_invalid` when
+/// persist's own payload check refuses it.
+pub fn location_proof_withdraw(
+    pen: &Pen,
+    target_statement: &[u8],
+    voice: RoomVoice<'_>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    let target = TargetRow::read(target_statement)?;
+    if target.family != ciris_verify_core::namespace_match::family_id("location_proof:{version}")
+        || target.row_type != attestation_type::SCORES
+    {
+        return Err(Error::InvalidArgument(
+            "target statement: not a location_proof row".into(),
+        ));
+    }
+    target.require_author(pen)?;
+    if voice.value().is_some() != target.voice().is_some() {
+        return Err(Error::InvalidArgument(
+            "target statement: the withdrawal's room privacy differs from the target's".into(),
+        ));
+    }
+    let mut m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+    ];
+    for member in ["cohort_scope", "community_id"] {
+        if let Some(v) = target.text(member) {
+            m.push((t(member), t(&v)));
+        }
+    }
+    m.push((
+        t("refs"),
+        Refs {
+            target: Some(&target.id),
+            voice: voice.value(),
+            ..Refs::default()
+        }
+        .value(),
+    ));
+    finish(
+        pen,
+        &target.sub,
+        attestation_type::WITHDRAWS,
+        &target.family,
+        m,
+    )
+}
+
+// ---------------------------------------------------------------------------
 // v62.0.3 — the claim producers Server calls (CIRISServer#899, #900): a node's
 // config, a consent grant, a person's consent row; and a file's revision.
 // Restored from the earlier envelope path (`config:{leaf}:v1` rows about the

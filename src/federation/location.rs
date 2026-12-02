@@ -41,6 +41,14 @@ pub fn parse_canonical_cell(cell_id: &str, cell_resolution: u8) -> Result<CellIn
             "location_proof cell_id must be lowercase hex (got {cell_id:?})"
         )));
     }
+    // v62.0.3 (CC ruling C38) — exactly 15 characters, the H3 index's one
+    // spelling: a leading zero would be a second encoding of the same cell.
+    if cell_id.len() != 15 {
+        return Err(Error::InvalidArgument(format!(
+            "location_proof cell_id is 15 lowercase hex characters (got {} in {cell_id:?})",
+            cell_id.len()
+        )));
+    }
     let raw = u64::from_str_radix(cell_id, 16).map_err(|_| {
         Error::InvalidArgument(format!("location_proof cell_id is not hex: {cell_id:?}"))
     })?;
@@ -119,153 +127,6 @@ pub fn geographic_constraint_cell(policy_blob: Option<&serde_json::Value>) -> Op
         .get("cell_id")?
         .as_str()
         .map(str::to_owned)
-}
-
-/// v53.1.2 (CIRISPersist#984 row 16, CC 3.3.3) — what a withdrawal of a held
-/// location proof resolves to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LocationProofWithdrawal {
-    /// The held row is already withdrawn: a re-offer is a no-op (the first
-    /// withdrawal's instant stands).
-    AlreadyWithdrawn,
-    /// Apply the offered row's `withdrawn_at` (and its signature) to the held
-    /// row.
-    Apply,
-}
-
-/// v53.1.2 (CIRISPersist#984 row 16, CC 3.3.3 "a `withdraws` ends a proof")
-/// — **the one check every backend's `withdraw_location_proof` runs**, after
-/// the signature and standing legs (`verify_location_proof_admission`):
-/// the offered row IS a withdrawal (`withdrawn_at` set); it is the held proof
-/// (same cell, resolution, validity and evidence — only `withdrawn_at`
-/// differs), and it is signed by the proof's own attester (the held row's
-/// `authority_key_id`): a delegate who did not sign the proof cannot end it,
-/// nor can the subject end a delegate's.
-///
-/// The withdrawal is a RE-SIGNED row rather than a server-stamped column
-/// because the signing envelope covers `withdrawn_at`: a column written
-/// behind the signature would leave a held row whose stored signature no
-/// longer verifies, and the replication plane serves signed rows only.
-///
-/// # Errors
-///
-/// [`Error::InvalidArgument`] carrying `location_proof_withdraw_not_a_withdrawal`,
-/// `location_proof_withdraw_not_the_attester` or
-/// `location_proof_withdraw_mismatch`.
-pub fn check_location_proof_withdrawal(
-    held: &crate::federation::SignedLocationProof,
-    offered: &crate::federation::SignedLocationProof,
-) -> Result<LocationProofWithdrawal, Error> {
-    if offered.location_proof.withdrawn_at.is_none() {
-        return Err(Error::InvalidArgument(
-            "location_proof_withdraw_not_a_withdrawal: the offered row carries no `withdrawn_at` \
-             (CC 3.3.3)"
-                .into(),
-        ));
-    }
-    // v62.0.0 (wave GC5; CC 2.7.3) — the two checks below compare the
-    // offered row with the HELD proof (another row): unmet, the withdrawal
-    // is held, concluding nothing, never refused. The `withdrawn_at` check
-    // above reads only the offered row: a door refusal.
-    if offered.authority_key_id != held.authority_key_id {
-        return Err(super::edition2::fold::hold(
-            super::edition2::fold::reason::LOCATION_PROOF_WITHDRAW_NOT_THE_ATTESTER,
-            Error::InvalidArgument(format!(
-                "location_proof_withdraw_not_the_attester: {} did not attest the held proof ({} \
-                 did); only the proof's own attester ends it (CC 3.3.3)",
-                offered.authority_key_id, held.authority_key_id
-            )),
-        ));
-    }
-    let (h, o) = (&held.location_proof, &offered.location_proof);
-    if h.subject_key_id != o.subject_key_id
-        || h.asserted_at != o.asserted_at
-        || h.cell_id != o.cell_id
-        || h.cell_resolution != o.cell_resolution
-        || h.valid_until != o.valid_until
-        || h.attestation_evidence != o.attestation_evidence
-    {
-        return Err(super::edition2::fold::hold(
-            super::edition2::fold::reason::LOCATION_PROOF_WITHDRAW_MISMATCH,
-            Error::InvalidArgument(
-                "location_proof_withdraw_mismatch: the offered row is not the held proof with \
-                 `withdrawn_at` set — a withdrawal changes nothing else"
-                    .into(),
-            ),
-        ));
-    }
-    Ok(if h.withdrawn_at.is_some() {
-        LocationProofWithdrawal::AlreadyWithdrawn
-    } else {
-        LocationProofWithdrawal::Apply
-    })
-}
-
-/// v4.11.0 (CIRISPersist#154 Ask 4 / §8.1.13.2 geographic predicate) —
-/// is `member_proofs` sufficient to admit a member into a geographic
-/// community bounded by `constraint_cell`? True iff the member has at
-/// least one **in-force** (`withdrawn_at` unset), **unexpired**
-/// (`valid_until` unset or `> now`) `location_proof` whose cell is
-/// [`h3_cell_contained`] within `constraint_cell`. No valid contained
-/// proof → not admissible (the §8.1.13.2 `return Ok(false)` path).
-pub fn member_in_geographic_constraint(
-    constraint_cell: &str,
-    member_proofs: &[crate::federation::LocationProof],
-    now: chrono::DateTime<chrono::Utc>,
-) -> bool {
-    member_proofs.iter().any(|p| {
-        p.withdrawn_at.is_none()
-            && p.valid_until.is_none_or(|vu| vu > now)
-            && h3_cell_contained(&p.cell_id, constraint_cell)
-    })
-}
-
-/// v4.11.0 (CIRISPersist#154 Ask 4, CEG 0.8 §8.1.13.2) — the geographic
-/// `cohort_subkind` admission predicate, run on `put_community`. For a
-/// geographic community (per [`geographic_constraint_cell`]), **every**
-/// member of the submitted roster MUST hold an in-force, contained
-/// `location_proof` ([`member_in_geographic_constraint`]) — else the
-/// community is refused. Non-geographic communities pass through (admit
-/// on `consensus_protocol` alone). Reads each member's proofs through the
-/// directory, so it runs before the write on every backend.
-pub async fn check_geographic_community_admission<D>(
-    dir: &D,
-    community: &crate::federation::Community,
-    now: chrono::DateTime<chrono::Utc>,
-) -> Result<(), Error>
-where
-    D: crate::federation::FederationDirectory + ?Sized,
-{
-    let Some(constraint_cell) = geographic_constraint_cell(community.policy_blob.as_ref()) else {
-        return Ok(());
-    };
-    // v62.0.0 (wave GC5; CC rc21 3.2, CC27 items 4 and 5) — an edition-2
-    // version (the typed door under the group vouch) is judged on the
-    // location proofs it NAMES, at its own `asserted_at`
-    // (`edition2::group`'s named-proof fold), never on the proofs this node
-    // happens to hold at `now`.
-    if super::edition2::group::vouched() {
-        return Ok(());
-    }
-    for m in &community.members {
-        // v62.0.0 (wave GC5; CC 2.7.3) — each member's proofs are other rows:
-        // declared, and a member with no contained proof yet HOLDS the
-        // roster (`geographic_member_unlocated`), concluding nothing, until
-        // its proof is replicated here; never refused.
-        super::edition2::fold::reads(super::edition2::fold::Dep::key(&m.key_id));
-        let proofs = dir.list_location_proofs_for(&m.key_id).await?;
-        if !member_in_geographic_constraint(&constraint_cell, &proofs, now) {
-            return Err(super::edition2::fold::hold(
-                super::edition2::fold::reason::GEOGRAPHIC_MEMBER_UNLOCATED,
-                Error::InvalidArgument(format!(
-                    "geographic community member {} has no in-force location_proof contained in \
-                     the constraint cell {constraint_cell} (CEG §8.1.13.2)",
-                    m.key_id
-                )),
-            ));
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -365,56 +226,6 @@ mod tests {
         let other = serde_json::json!({"cohort_subkind": "operator_defined"});
         assert_eq!(geographic_constraint_cell(Some(&other)), None);
         assert_eq!(geographic_constraint_cell(None), None);
-    }
-
-    #[test]
-    fn member_admission_requires_in_force_contained_unexpired_proof() {
-        use crate::federation::LocationProof;
-        let ll = h3o::LatLng::new(37.0, -122.0).unwrap();
-        let constraint = ll.to_cell(h3o::Resolution::Three).to_string();
-        let inside7 = ll.to_cell(h3o::Resolution::Seven).to_string();
-        let now: chrono::DateTime<chrono::Utc> = "2026-06-09T00:00:00Z".parse().unwrap();
-        let proof =
-            |cell: &str, withdrawn: Option<&str>, valid_until: Option<&str>| LocationProof {
-                subject_key_id: "m".into(),
-                cell_id: cell.into(),
-                cell_resolution: 7,
-                asserted_at: "2026-06-01T00:00:00Z".parse().unwrap(),
-                valid_until: valid_until.map(|s| s.parse().unwrap()),
-                attestation_evidence: None,
-                withdrawn_at: withdrawn.map(|s| s.parse().unwrap()),
-                persist_row_hash: String::new(),
-            };
-        // in-force, contained, unexpired → admit.
-        assert!(member_in_geographic_constraint(
-            &constraint,
-            &[proof(&inside7, None, None)],
-            now
-        ));
-        // withdrawn → not.
-        assert!(!member_in_geographic_constraint(
-            &constraint,
-            &[proof(&inside7, Some("2026-06-05T00:00:00Z"), None)],
-            now
-        ));
-        // expired → not.
-        assert!(!member_in_geographic_constraint(
-            &constraint,
-            &[proof(&inside7, None, Some("2026-06-05T00:00:00Z"))],
-            now
-        ));
-        // outside the constraint (Sydney res-7) → not.
-        let outside = h3o::LatLng::new(-33.8, 151.2)
-            .unwrap()
-            .to_cell(h3o::Resolution::Seven)
-            .to_string();
-        assert!(!member_in_geographic_constraint(
-            &constraint,
-            &[proof(&outside, None, None)],
-            now
-        ));
-        // no proofs → not.
-        assert!(!member_in_geographic_constraint(&constraint, &[], now));
     }
 
     #[test]

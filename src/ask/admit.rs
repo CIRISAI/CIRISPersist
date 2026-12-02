@@ -364,6 +364,46 @@ fn one_row_checks(bytes: &[u8]) -> Result<(), Error> {
                 }
             }
         }
+        // (b4) v62.0.3 (CIRISServer#912; CC 2.6.6, 2.6.6.1) — a location
+        // proof's cell, the v61 door's one-row gate restored: lowercase hex,
+        // a valid H3 cell, its own resolution equal to `cell_resolution`,
+        // and at most 7 (rough-only). Its `withdraws` carries no cell.
+        if crate::present::audience::registry_pattern(family) == "location_proof:{version}"
+            && protected.get_int(-70001).and_then(Value::as_text)
+                == Some(crate::federation::types::attestation_type::SCORES)
+        {
+            let res = payload
+                .get_text("cell_resolution")
+                .and_then(Value::as_u64)
+                .and_then(|r| u8::try_from(r).ok());
+            let cell = payload.get_text("cell_id").and_then(Value::as_text);
+            let checked = match (cell, res) {
+                (Some(c), Some(r)) => crate::federation::location::validate_location_cell(c, r)
+                    .map_err(|e| e.to_string()),
+                _ => Err("`cell_id` and `cell_resolution` are required".to_owned()),
+            };
+            if let Err(why) = checked {
+                return Err(refuse(
+                    crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+                    format!("location_proof: {why}"),
+                ));
+            }
+            // CC 4.5.9, ruling C38: subject-only. The attester (`iss`), the
+            // `author` and the subject (`sub`) are one.
+            let claims = protected.get_int(15);
+            let iss = claims.and_then(|c| c.get_int(1)).and_then(Value::as_text);
+            let sub = claims.and_then(|c| c.get_int(2)).and_then(Value::as_text);
+            let author = payload.get_text("author").and_then(Value::as_text);
+            if iss.is_none() || iss != sub || iss != author {
+                return Err(refuse(
+                    crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+                    format!(
+                        "location_proof: a proof is its subject's own (CC 4.5.9): iss {iss:?}, \
+                         author {author:?}, sub {sub:?}"
+                    ),
+                ));
+            }
+        }
         // (b4) v62.0.3 (CC 2.1, CC 3.1.2.1) — a root grant is placed: every
         // row carries `cohort_scope`, and a grant with none is malformed.
         let dimension = payload.get_text("dimension").and_then(Value::as_text);

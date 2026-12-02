@@ -747,3 +747,199 @@ where
         amendments: rows_about_in_family(dir, &family_id("identity_amendment"), agent).await?,
     })
 }
+
+// ---- location proofs (CC 3.3.3; CIRISServer#912) ---------------------------
+
+/// The family id a `location_proof:{version}` row is stated under (header
+/// -70002), and that its `withdraws` carries.
+#[must_use]
+pub fn location_proof_family() -> String {
+    ciris_verify_core::namespace_match::family_id("location_proof:{version}")
+}
+
+/// One held `location_proof` row, read off its statement. `withdrawn_by` is
+/// a FACT about held rows, not a verdict: whether the proof is in force at an
+/// instant (its `valid_until`, a withdrawal by its attester) is the rule
+/// crate's reading, and so is whether its cell is inside a geographic room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeldLocationProof {
+    /// The proof's row.
+    pub row: RowId,
+    /// Its first held statement, as signed (what v61's signed wrapper carried).
+    pub statement: Vec<u8>,
+    /// The subject (`sub`, = the author: a proof is subject-only).
+    pub subject: String,
+    /// The H3 cell, lowercase hex.
+    pub cell_id: String,
+    /// The cell's resolution.
+    pub cell_resolution: u8,
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+    /// `valid_until`, POSIX ms, where stated.
+    pub valid_until_ms: Option<u64>,
+    /// `attestation_evidence`, where stated.
+    pub attestation_evidence: Option<Vec<u8>>,
+    /// `cohort_scope` as stated.
+    pub cohort_scope: Option<String>,
+    /// `community_id` as stated (a room placement).
+    pub community_id: Option<String>,
+    /// Held `withdraws` rows of this family naming this row as `refs.target`.
+    pub withdrawn_by: Vec<RowId>,
+}
+
+/// A page of location-proof rows from the statement feed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocationProofPage {
+    /// The proofs this page examined, in feed order, each row once.
+    pub proofs: Vec<HeldLocationProof>,
+    /// The withdrawals this page examined: `(withdrawal row, the proof it
+    /// names as refs.target)`, in feed order.
+    pub withdrawals: Vec<(RowId, RowId)>,
+    /// The cursor of the LAST statement examined (not the last kept); `None`
+    /// only when nothing was examined. Pass it back to read on.
+    pub next: Option<StatementCursor>,
+}
+
+fn undecodable(row: RowId, why: &'static str) -> ReadError {
+    ReadError::Undecodable {
+        row: Some(row),
+        statement: None,
+        why,
+    }
+}
+
+/// Read one decoded `location_proof` `scores` row's members. A member the
+/// door required that does not read is an error naming the row.
+async fn held_location_proof<D>(
+    dir: &D,
+    a: crate::federation::edition2::door::AdmittedRow,
+) -> Result<HeldLocationProof, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use ciris_verify_core::cde::Value;
+    let p = &a.payload;
+    let text = |m: &str| p.get_text(m).and_then(Value::as_text).map(str::to_owned);
+    let uint = |m: &str| p.get_text(m).and_then(Value::as_u64);
+    let cell_id = text("cell_id").ok_or_else(|| undecodable(a.row_id, "cell_id"))?;
+    let cell_resolution = uint("cell_resolution")
+        .and_then(|r| u8::try_from(r).ok())
+        .ok_or_else(|| undecodable(a.row_id, "cell_resolution"))?;
+    let family = location_proof_family();
+    let mut withdrawn_by = Vec::new();
+    let named: BTreeSet<RowId> = dir
+        .edition2_rows_naming(&a.row_id, "target")
+        .await?
+        .into_iter()
+        .collect();
+    for n in named {
+        let Some(bytes) = dir.edition2_voices(&n).await?.into_iter().next() else {
+            continue;
+        };
+        let w = decode_statement(&bytes).map_err(|why| undecodable(n, why))?;
+        if w.family == family && w.row_type == crate::federation::types::attestation_type::WITHDRAWS
+        {
+            withdrawn_by.push(n);
+        }
+    }
+    Ok(HeldLocationProof {
+        row: a.row_id,
+        subject: a.sub.clone(),
+        cell_id,
+        cell_resolution,
+        asserted_at_ms: a.asserted_at_ms,
+        valid_until_ms: uint("valid_until"),
+        attestation_evidence: p
+            .get_text("attestation_evidence")
+            .and_then(Value::as_bytes)
+            .map(<[u8]>::to_vec),
+        cohort_scope: text("cohort_scope"),
+        community_id: text("community_id"),
+        withdrawn_by,
+        statement: a.bytes,
+    })
+}
+
+/// **Every held location proof about `subject`** (v62.0.3, CIRISServer#912;
+/// v61's `list_location_proofs_for`, on the statement layer): in-force and
+/// ended alike, each with the held withdrawals naming it. By the indexed read
+/// (`edition2_statements_about`: family, `sub`); ordered by row id, which
+/// means nothing.
+///
+/// # Errors
+/// [`ReadError`]; a held statement that does not read is an error naming it,
+/// never skipped.
+pub async fn location_proofs_of<D>(
+    dir: &D,
+    subject: &str,
+) -> Result<Vec<HeldLocationProof>, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let family = location_proof_family();
+    let mut rows: BTreeMap<RowId, crate::federation::edition2::door::AdmittedRow> = BTreeMap::new();
+    for b in dir.edition2_statements_about(&family, subject).await? {
+        let a = decode_statement(&b).map_err(|why| ReadError::Undecodable {
+            row: None,
+            statement: None,
+            why,
+        })?;
+        if a.row_type == crate::federation::types::attestation_type::SCORES {
+            rows.entry(a.row_id).or_insert(a);
+        }
+    }
+    let mut out = Vec::with_capacity(rows.len());
+    for (_, a) in rows {
+        out.push(held_location_proof(dir, a).await?);
+    }
+    Ok(out)
+}
+
+/// **Location proofs and their withdrawals since a cursor** (v62.0.3,
+/// CIRISServer#912; v61's `list_signed_location_proofs_since`, on the
+/// statement layer). Pages the statement feed from `cursor` (at most `limit`,
+/// which the store clamps) and keeps the rows of the location-proof family.
+/// A row appears at most once per page; a row held as several statements may
+/// appear on more than one page, so a caller treats a repeated row id as
+/// idempotent.
+///
+/// # Errors
+/// [`ReadError`].
+pub async fn location_proofs_since<D>(
+    dir: &D,
+    cursor: Option<&StatementCursor>,
+    limit: u32,
+) -> Result<LocationProofPage, ReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let family = location_proof_family();
+    let page = dir.edition2_statements_since(cursor, limit).await?;
+    let mut out = LocationProofPage {
+        proofs: Vec::new(),
+        withdrawals: Vec::new(),
+        next: page.last().map(|s| s.cursor),
+    };
+    let mut seen: BTreeSet<RowId> = BTreeSet::new();
+    for s in page {
+        if RowId::of_statement(&s.bytes).is_none() {
+            continue;
+        }
+        let a = decode_statement(&s.bytes).map_err(|why| ReadError::Undecodable {
+            row: None,
+            statement: Some(s.cursor.statement_id),
+            why,
+        })?;
+        if a.family != family || !seen.insert(a.row_id) {
+            continue;
+        }
+        if a.row_type == crate::federation::types::attestation_type::WITHDRAWS {
+            if let Some(n) = a.names.iter().find(|n| n.role == "target") {
+                out.withdrawals.push((a.row_id, n.row));
+            }
+        } else {
+            out.proofs.push(held_location_proof(dir, a).await?);
+        }
+    }
+    Ok(out)
+}
