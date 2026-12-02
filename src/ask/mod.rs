@@ -32,4 +32,5 @@ pub mod root;
 pub mod route;
 pub mod route_read;
 pub mod rows;
+pub mod scoring;
 pub mod seats;
