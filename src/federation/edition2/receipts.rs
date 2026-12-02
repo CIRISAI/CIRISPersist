@@ -334,8 +334,16 @@ pub fn with_receipts(statement: &[u8], receipts: &[Vec<u8>]) -> Option<Vec<u8>> 
 /// [`receipts_of`] (removed when nothing in it is held). The row id and the
 /// statement id are those of the offered bytes (the parameter is outside
 /// both). Bytes that are no `COSE_Sign1` are returned as they are.
+///
+/// v62.0.3 (CC 2.6.1.10): blind members are minted as disclosures and held on
+/// the bytes plane. A statement is held with its commitment and without its
+/// disclosures: any `sd_claims` it presents is taken off first
+/// ([`crate::federation::erasable::split`]; outside both ids too), so what is
+/// held, and served to peers, never carries one.
 #[must_use]
 pub fn held_bytes(statement: &[u8]) -> Vec<u8> {
+    let bare = crate::federation::erasable::split(statement).map(|(b, _)| b);
+    let statement = bare.as_deref().unwrap_or(statement);
     let has_parameter =
         sign1(statement).is_some_and(|s| s.unprotected.iter().any(|(k, _)| is_receipts_key(k)));
     if !has_parameter {

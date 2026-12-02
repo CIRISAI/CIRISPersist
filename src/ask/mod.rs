@@ -16,6 +16,9 @@
 //! - [`rows`]: gathering. The set of held rows an answer needs (Kernel's
 //!   WIRE_MAP section 8), read from storage and presented.
 //! - [`route`]: a node's route, read off its `identity:occurrence` row.
+//! - [`disclosures`]: blind members are minted as disclosures and held on the
+//!   bytes plane: kept, fetched under the Kernel's audience reading, cut when
+//!   an admitted withdrawal of the row is held.
 //!
 //! Outcomes are answers of the crate over the rows presented, cached in
 //! memory only, keyed by the presented row ids.
@@ -25,6 +28,9 @@ pub mod admit;
 pub mod audience;
 pub mod blobs;
 pub mod concluded;
+pub mod disclosures;
+#[cfg(all(test, feature = "sqlite"))]
+mod disclosures_invariants;
 pub mod hello;
 pub mod produce;
 pub mod reads;

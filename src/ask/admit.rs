@@ -19,7 +19,9 @@
 //!    vendored registry, and `delegation_purpose = owner_binding` only under
 //!    the ownership family.
 //!
-//! Then the bytes are stored as received with the names they carry
+//! Then the bytes are stored as received, less any disclosures they present
+//! (`receipts::held_bytes`: blind members are minted as disclosures and held
+//! on the bytes plane, [`crate::ask::disclosures`]), with the names they carry
 //! ([`FederationDirectory::put_edition2_statement`]), and the row is reported
 //! [`Admitted::Kept`] or, when it names a row or object this node does not
 //! hold or waits on a key, [`Admitted::Held`]. A held row is kept, never

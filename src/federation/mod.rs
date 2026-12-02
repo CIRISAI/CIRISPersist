@@ -514,6 +514,11 @@ mod purge_digest_v2_invariants;
 pub mod takedown_tombstone;
 /// v62.0.0 (WD-fix1) — an admitted withdrawal's target descends.
 pub mod withdrawn_content;
+
+/// v62.0.3 (CC 2.6.1.10) — blind members are minted as disclosures and held
+/// on the bytes plane: the producer's half.
+pub mod erasable;
+
 // CIRISPersist#210 — cross-process leader election (RNS shared-instance
 // owner; CIRISEdge#100). Backend-agnostic types + staleness helper; the
 // atomic acquire/heartbeat/release live in the backends.
@@ -5446,6 +5451,55 @@ pub trait FederationDirectory: Send + Sync {
         let _ = (plane, record_ref);
         Err(Error::Unsupported {
             method: "purge_tombstone_notices",
+        })
+    }
+
+    /// v62.0.3 (CC 2.6.1.10, CC 4.5.3) — write an erasure's tombstone header
+    /// (finalized at once; an informational ledger entry naming the act it
+    /// executed) and its bytes-plane tombstones in ONE transaction: the cut
+    /// of a withdrawn row's disclosures
+    /// (`crate::ask::disclosures::cut_if_withdrawn`). The header is inserted
+    /// unless held (its notice id is the hash of its notice), each tombstone
+    /// unless held. Nothing else is written or deleted here. Refuses by
+    /// default.
+    async fn put_erasure_execution(
+        &self,
+        execution: &steward_purge::PurgeExecution,
+        tombstones: &[steward_purge::PurgeTombstone],
+    ) -> Result<(), Error> {
+        let _ = (execution, tombstones);
+        Err(Error::Unsupported {
+            method: "put_erasure_execution",
+        })
+    }
+
+    /// v62.0.3 (CC 2.6.1.10, V301) — record, in ONE transaction, that the
+    /// sealed blob at `at_rest_sha256` holds the disclosure whose plain bytes
+    /// hash to `digest` (row `row_id`, lowercase hex), and persist's
+    /// self-retention grant of its content DEK (`wrapped_dek`, the
+    /// content-master wrap, at `cohort_scope`). Each is inserted unless held.
+    /// Refuses by default.
+    async fn put_disclosure_seal(
+        &self,
+        digest: &[u8; 32],
+        at_rest_sha256: &[u8; 32],
+        row_id: &str,
+        wrapped_dek: &str,
+        cohort_scope: &str,
+    ) -> Result<(), Error> {
+        let _ = (digest, at_rest_sha256, row_id, wrapped_dek, cohort_scope);
+        Err(Error::Unsupported {
+            method: "put_disclosure_seal",
+        })
+    }
+
+    /// v62.0.3 (CC 2.6.1.10, V301) — the sealed blob holding the disclosure
+    /// whose plain bytes hash to `digest`, if one is recorded. Refuses by
+    /// default.
+    async fn disclosure_seal_of(&self, digest: &[u8; 32]) -> Result<Option<[u8; 32]>, Error> {
+        let _ = digest;
+        Err(Error::Unsupported {
+            method: "disclosure_seal_of",
         })
     }
 
