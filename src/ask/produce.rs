@@ -2483,7 +2483,11 @@ pub struct Occurrence<'a> {
     /// Where the row is placed (CC 2.1 at pre12: `cohort_scope` REQUIRED; the
     /// first bundle's seat bindings alone state none). The CALLER says which:
     /// an occurrence may sit at self, a family, a room, or the commons
-    /// (`manifests/family_placement.tsv`), and a self route is `Federation`.
+    /// (`manifests/family_placement.tsv`). A node's own route is `self` unless
+    /// a LIVE owner binding of that node sits at `federation` (CC 5.4.6): a
+    /// caller that places its own route decides nothing, it asks
+    /// [`crate::ask::occurrence_plan::self_route`] (or `own_route_scope`),
+    /// which reads the held bindings.
     pub at: BindingScope<'a>,
 }
 
