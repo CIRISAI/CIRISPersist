@@ -1001,7 +1001,12 @@ fn takedown_of(notice: &PRow, done: &BTreeMap<RowId, PRow>) -> Option<RowId> {
     };
     let want = member(notice, "content_sha256").and_then(hash_digest_of)?;
     let content = done.get(&target)?;
-    (file_digest_of(content) == Some(want)).then_some(target)
+    // The row names the digest as the Kernel's `FileRow::names_digest` reads
+    // it: the bytes its `digest` addresses, or one of its blind members'
+    // digests (CC C18).
+    (file_digest_of(content) == Some(want)
+        || crate::present::audience::blind_digests(content).contains(&want))
+    .then_some(target)
 }
 
 /// A key-lane row: a record, a revocation, an occurrence or its revocation.

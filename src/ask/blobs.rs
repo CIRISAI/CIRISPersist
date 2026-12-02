@@ -586,7 +586,8 @@ where
     let want = Some(*sha);
     let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
     let mut files = rows_for(dir, FILE_FAMILY, &mut rooms, |r| {
-        r.aud.digest == want || names_of(r, named).is_some_and(|n| n.names_digest(sha))
+        kblob::FileRow::names_digest(r, &want)
+            || names_of(r, named).is_some_and(|n| n.names_digest(sha))
     })
     .await?;
     for f in &mut files {

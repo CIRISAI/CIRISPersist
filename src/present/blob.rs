@@ -23,6 +23,13 @@ impl FileRow for PRow {
     fn digest(&self) -> &BlobDigest {
         &self.aud.digest
     }
+    /// A file row names the blob its `body.digest` addresses, and each digest
+    /// of its blind members (`redacted_claim_keys`, CC C18): the SHA-256 of a
+    /// disclosure as CIRISVerify's `edition2::disclosure::open` yields it,
+    /// which a takedown cites as its `content_sha256`.
+    fn names_digest(&self, d: &BlobDigest) -> bool {
+        self.aud.digest == *d || d.is_some_and(|x| self.aud.blind.contains(&x))
+    }
 }
 
 /// A held `custody:ack:v1` row, decoded for `blob::CustodyRow`.

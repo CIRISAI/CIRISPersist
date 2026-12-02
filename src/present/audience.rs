@@ -58,6 +58,13 @@ pub struct AudFacts {
     /// addressed by `digest`, the SHA-256 it names; `None` on every other row
     /// (and on a chunked file, which names a stream).
     pub digest: Option<[u8; 32]>,
+    /// v62.0.3 (Kernel 0.6.10 `blob::FileRow::names_digest`, CC C18): on a
+    /// `file:v1` row, the digests of its blind members (the SD-CWT
+    /// `redacted_claim_keys` of its payload and its body, CC 2.6.1.10): the
+    /// SHA-256 of each disclosure's bytes, as CIRISVerify's
+    /// `edition2::disclosure::open` yields it. A takedown may cite one as its
+    /// `content_sha256`. Empty on every other row.
+    pub blind: Vec<[u8; 32]>,
 }
 
 /// What a key row says of its room, owned (the crate's `KeyRoom` borrows).
@@ -211,6 +218,38 @@ fn file_digest(r: &PRow) -> Option<[u8; 32]> {
     <[u8; 32]>::try_from(hex::decode(d.strip_prefix("sha256:")?).ok()?.as_slice()).ok()
 }
 
+/// The CDE simple value whose map entry holds a map's redacted-key digests
+/// (SD-CWT `redacted_claim_keys`).
+const SIMPLE_REDACTED_KEYS: u8 = 59;
+
+/// The digests of a `file:v1` row's blind members: the 32-byte entries of the
+/// `redacted_claim_keys` array of its payload and of its `body`. Empty on
+/// any other row, and on an entry that is not 32 bytes.
+#[must_use]
+pub fn blind_digests(r: &PRow) -> Vec<[u8; 32]> {
+    if registry_pattern(&r.family) != "file:{version}" {
+        return Vec::new();
+    }
+    let Some(p) = r.payload.as_ref() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for map in [Some(p), p.get_text("body")].into_iter().flatten() {
+        let Some(a) = map
+            .get(&ciris_verify_core::cde::Value::Simple(SIMPLE_REDACTED_KEYS))
+            .and_then(ciris_verify_core::cde::Value::as_array)
+        else {
+            continue;
+        };
+        out.extend(
+            a.iter()
+                .filter_map(ciris_verify_core::cde::Value::as_bytes)
+                .filter_map(|b| <[u8; 32]>::try_from(b).ok()),
+        );
+    }
+    out
+}
+
 /// Fill `row.aud` from its own bytes and `ctx`. Reads nothing else.
 /// # Errors
 /// [`ContentError::RoomUnresolved`] where the row names a room (or a seat
@@ -307,6 +346,7 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
         cited_by_bundle: false,
         binding_owner: binding_owner(r),
         digest: file_digest(r),
+        blind: blind_digests(r),
     };
     row.aud = facts;
     Ok(())

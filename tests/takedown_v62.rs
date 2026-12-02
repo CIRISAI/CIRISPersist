@@ -270,7 +270,18 @@ async fn scenario(nodes: NodeMaker) {
     };
     // A large file (its bytes a blob) and a small one (its bytes in its row).
     let big = big_bytes(b"large file ");
-    let big_row_st = sign(&c, &file(&big, false, 2000)).await;
+    let big_draft = file(&big, false, 2000);
+    // The digest of the file's blind name (CC 2.6.1.10: `name` is minted as a
+    // disclosure): what CIRISVerify's `disclosure::open` yields, and what a
+    // takedown may cite as its `content_sha256` (CC C18).
+    let name_digests = big_draft.disclosures.digests();
+    assert_eq!(
+        name_digests.len(),
+        1,
+        "the file's name is its one blind member"
+    );
+    let name_digest = name_digests[0];
+    let big_row_st = sign(&c, &big_draft).await;
     let big_row = RowId(verdict("big file row", &big_row_st, &kd));
     put(&node, &big_row_st).await;
     replicated.push(big_row_st.clone());
@@ -283,8 +294,8 @@ async fn scenario(nodes: NodeMaker) {
     put(&node, &small_row_st).await;
     replicated.push(small_row_st.clone());
 
-    let notice = |by: &Person, row: &RowId, bytes: &[u8], at: u64| {
-        let s = sha(bytes);
+    let notice_of = |by: &Person, row: &RowId, s: &[u8; 32], at: u64| {
+        let s = *s;
         let holders: Vec<&str> = vec![c.pen.iss.as_str()];
         takedown_notice(
             &by.pen,
@@ -308,6 +319,8 @@ async fn scenario(nodes: NodeMaker) {
         )
         .expect("notice draft")
     };
+    let notice =
+        |by: &Person, row: &RowId, bytes: &[u8], at: u64| notice_of(by, row, &sha(bytes), at);
 
     // (1) A NON-HOLDER's notice passes Verify and does not count.
     let bad_st = sign(&b, &notice(&b, &big_row, &big, 3000)).await;
@@ -337,6 +350,33 @@ async fn scenario(nodes: NodeMaker) {
         "the moderator's notice is in force: {r:?}"
     );
     assert_eq!(r.of, Some(big_row));
+    // A takedown citing the file's BLIND name digest names the same file row
+    // (Kernel `FileRow::names_digest`); one citing a digest the row neither
+    // addresses nor commits to names none, and concludes nothing.
+    let by_name = sign(&a, &notice_of(&a, &big_row, &name_digest, 3120)).await;
+    let by_name_id = RowId(verdict("a notice citing the blind name", &by_name, &kd));
+    put(&node, &by_name).await;
+    let r = takedown_reading(node.federation_directory().as_ref(), &by_name_id)
+        .await
+        .expect("reading");
+    assert_eq!(
+        r.of,
+        Some(big_row),
+        "the blind name digest names the file row"
+    );
+    assert!(r.concluded && r.in_force, "{r:?}");
+    let strange = sign(&a, &notice_of(&a, &big_row, &[0x5A; 32], 3130)).await;
+    let strange_id = RowId(verdict(
+        "a notice citing no digest of the row",
+        &strange,
+        &kd,
+    ));
+    put(&node, &strange).await;
+    let r = takedown_reading(node.federation_directory().as_ref(), &strange_id)
+        .await
+        .expect("reading");
+    assert_eq!(r.of, None, "a digest the row does not name names no row");
+    assert!(!r.concluded, "{r:?}");
     let big_sha = sha(&big);
     let dir = node.federation_directory();
     assert_eq!(
