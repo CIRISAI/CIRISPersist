@@ -981,6 +981,76 @@ pub(crate) async fn reopen_phase_two(d: &dyn FederationDirectory) {
     );
 }
 
+/// **I2481** (CC 4.2.1.1; CC 2.6.1.11 at pre12) — **the producer's row is
+/// the table's row.** `halt::invocation_draft` builds each kind's payload
+/// (`author`, `accord_root`, `invocation_id`, `nonce`, `asserted_at`,
+/// `valid_until`, and `payload_digest` on a notify only); the holder signs
+/// its `sig_structure`; the assembled statement states NO `cohort_scope`
+/// and is admitted unplaced, read by Verify's reader as `valid`, and kept
+/// through the store door. A constitutional halt latches; a notify and a
+/// drill are kept and latch nothing.
+pub(crate) async fn the_producer_row_is_the_tables_row(d: &dyn FederationDirectory) {
+    use super::halt::{invocation_draft, InvocationTerms, InvokeKind};
+    install_v2(d).await.unwrap();
+    let s = bundle_v2();
+    let at = now_ms();
+    for (i, kind) in [
+        InvokeKind::Drill,
+        InvokeKind::Notify,
+        InvokeKind::Constitutional,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let k = s.holder_key(i);
+        let terms = InvocationTerms {
+            kind,
+            holder: s.holder_identity_ref(i).to_owned(),
+            accord_root: ACCORD.to_owned(),
+            invocation_id: format!("i2481-{i}"),
+            nonce: [0xb0 + u8::try_from(i).unwrap(); 32],
+            asserted_at_ms: at,
+            valid_until_ms: at + HOUR_MS,
+            payload_digest: (kind == InvokeKind::Notify).then_some([0x42; 32]),
+        };
+        let kid = ciris_verify_core::edition2::thumbprint(k.public_key());
+        let draft = invocation_draft(&terms, &kid).expect("I2481: a draft");
+        // The payload carries exactly the table's members, and no placement.
+        let payload = ciris_verify_core::cde::decode(&draft.payload).expect("I2481: CDE");
+        let mut members: Vec<&str> = payload
+            .as_map()
+            .expect("I2481: a map")
+            .iter()
+            .filter_map(|(k, _)| k.as_text())
+            .collect();
+        members.sort_unstable();
+        let mut want = vec![
+            "accord_root",
+            "asserted_at",
+            "author",
+            "invocation_id",
+            "nonce",
+            "valid_until",
+        ];
+        if kind == InvokeKind::Notify {
+            want.push("payload_digest");
+        }
+        want.sort_unstable();
+        assert_eq!(members, want, "I2481 {kind:?}: the table's members only");
+        let st = draft.assemble(k.sign(&draft.sig_structure).unwrap());
+        let out = match put_accord_row(d, &st).await.expect("I2481: admitted") {
+            AccordRowOutcome::Invocation(o) => o,
+            other => panic!("I2481: {other:?}"),
+        };
+        assert!(out.new && !out.held, "I2481 {kind:?}: kept: {out:?}");
+        assert_eq!(
+            out.latched,
+            kind == InvokeKind::Constitutional,
+            "I2481 {kind:?}: only a constitutional halt latches"
+        );
+    }
+}
+
 #[cfg(feature = "sqlite")]
 mod sqlite {
     use crate::store::Backend as _;
@@ -1036,6 +1106,11 @@ mod sqlite {
     #[tokio::test]
     async fn i2479_upgrade_relatches_sqlite() {
         Box::pin(super::the_upgrade_relatches(&store().await)).await;
+    }
+
+    #[tokio::test]
+    async fn i2481_producer_row_is_the_tables_row_sqlite() {
+        Box::pin(super::the_producer_row_is_the_tables_row(&store().await)).await;
     }
 
     #[tokio::test]
@@ -1121,6 +1196,12 @@ mod postgres {
     async fn i2479_upgrade_relatches_postgres() {
         let Some(b) = store().await else { return };
         Box::pin(super::the_upgrade_relatches(&b)).await;
+    }
+
+    #[tokio::test]
+    async fn i2481_producer_row_is_the_tables_row_postgres() {
+        let Some(b) = store().await else { return };
+        Box::pin(super::the_producer_row_is_the_tables_row(&b)).await;
     }
 
     #[tokio::test]
