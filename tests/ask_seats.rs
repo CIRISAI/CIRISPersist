@@ -407,11 +407,11 @@ fn crate_expected(c: &Case, q: &Value, seats: &Value, key_person: &Value) -> Opt
 fn the_expected_answer_files_are_the_pinned_ones() {
     assert_eq!(
         sha256_of("kernel_expected", "seats.json"),
-        "d28138bb1c7f2d6b928c95495fb13c3bb7ac7ddafa262a78814073b20b71da85"
+        "8cb3e11e1201a51c7c5fd889246925600758ce42df4fe032909a21cf01562d04"
     );
     assert_eq!(
         sha256_of("kernel_expected", "key_person.json"),
-        "fffb87cb2883b327e5896832530aa496fae271ee7bd7c2bd48e4cfc2c0f941ee"
+        "d473eb6c744278ef7e92bc381194a789200ac2819d83b630f2e87dec03a9acc7"
     );
     assert_eq!(
         sha256_of("kernel_cases", "kernel_voices_0b1ba7f.json"),

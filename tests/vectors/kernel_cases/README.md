@@ -26,6 +26,6 @@ from the RELEASE TAG CIRISVerify v23.11.0 (commit a51f237d0519e4efa76861762a5fda
 every vector with placement at Kernel kernel-v0.6.11 (0b1ba7f). The Kernel
 sources are now `kernel_voices_0b1ba7f.json` and `kernel_persons_0b1ba7f.json`
 (replacing `kernel_voices_9f53537.json`, `kernel_persons_6f7222d.json`).
-`tests/vectors/kernel_expected/` is Kernel kernel-v0.6.11's own tests. The
+`tests/vectors/kernel_expected/` is Kernel kernel-v0.6.12's own tests. The
 sha256 pins in `ask_seats`, `present_voices` and `door_admit` moved together
 with these bytes.

@@ -444,8 +444,8 @@ pub fn joins<'a>(
 #[must_use]
 pub fn refusal_token(r: &super::k5::audience::Refusal) -> String {
     match r {
-        super::k5::audience::Refusal::PlacementUnstated => {
-            "edition2_payload_invalid:cohort_scope".to_owned()
+        super::k5::audience::Refusal::PayloadInvalid(d) => {
+            format!("edition2_payload_invalid:{d}")
         }
         other => other.as_str().to_owned(),
     }

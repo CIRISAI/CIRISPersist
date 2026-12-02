@@ -2,7 +2,7 @@
 //! decoded into the crate's values.
 
 use ciris_persist::federation::edition2::names::{Name, RowId};
-use ciris_persist::present::k5::seat::Policy;
+use ciris_persist::present::k5::seat::{Policy, SeatRow};
 use ciris_persist::present::k5::window::{Active, WinKind, WindowRow};
 use ciris_persist::present::tables::{
     acts_rows, law_cells, policy_rows, policy_table, protocol_rows, window_spec, SpecError,
@@ -183,12 +183,12 @@ fn an_opener_takes_its_window_from_the_caller_and_its_key_target_from_sub() {
     derive(&mut r, &ctx);
     assert_eq!(r.win_kind(), Some(WinKind::Open));
     assert_eq!(r.window().map(String::as_str), Some("default_standing"));
-    assert_eq!(r.target_key().map(String::as_str), Some(KEY));
+    assert_eq!(WindowRow::target_key(&r).map(String::as_str), Some(KEY));
     // a sub that is not a key gives no target key
     let mut r = row(Some("membership:widening:v1"), "a group id", vec![], 5);
     derive(&mut r, &ctx);
     assert_eq!(r.win_kind(), Some(WinKind::Open));
-    assert_eq!(r.target_key(), None);
+    assert_eq!(WindowRow::target_key(&r), None);
 }
 
 #[test]

@@ -1368,6 +1368,9 @@ impl super::k5::seat::SeatRow for PRow {
     fn answers(&self) -> Option<&Id> {
         self.seat.answers.as_ref()
     }
+    fn says(&self) -> Option<&Word> {
+        self.win.says.as_ref()
+    }
     fn expires(&self) -> Option<i64> {
         self.seat.expires
     }
