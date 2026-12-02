@@ -1,12 +1,11 @@
 //! v62.0.3 lane ACCORD: the accord's pipeline grant (the CI-key co-scrub of
 //! CC 3.1.2.1 on v62) and the owner's acceptance of it.
 //!
-//! (a) PRODUCER: `ask::produce::pipeline_grant` and `grant_acceptance` are
-//!     judged by CIRISVerify's row check AND family check
-//!     (`verify_row_in_family_with`): Valid passes, anything else fails with
-//!     Verify's answer. No minted vector of either row exists; the CDDL
-//!     (`trust-confers`, `membership-reply`) and Verify's family model are
-//!     the authority.
+//! (a) PRODUCER: `ask::produce::pipeline_grant` and `grant_acceptance` state
+//!     the members of the CDDL rules `trust-confers` and `membership-reply`
+//!     as the Constitution rules them (CC 3.1.2.1), and are well formed rows.
+//!     No minted vector of either row exists. The door's own refusals are
+//!     stated by the rule they enforce.
 //! (b) READ: `Engine::root_grant_confers` asks the kernel
 //!     (`Root::grant_in_force`) on the REAL genesis. A grant voiced by a key
 //!     that is no holder of the bundle concludes nothing, so it is refused;
@@ -17,7 +16,8 @@
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::accord_root::GrantRefusal;
 use ciris_persist::ask::produce::{
-    grant_acceptance, pipeline_grant, Pen, GRANT_ACCEPTANCE_BY_GRANTEE, PIPELINE_GRANT_OUT_OF_ROLE,
+    grant_acceptance, pipeline_grant, Pen, ACCEPTANCE_BY_GRANTEE, ACCEPTANCE_OTHER_GRANTEE,
+    PIPELINE_GRANT_OUT_OF_ROLE,
 };
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -116,10 +116,10 @@ fn a_pipeline_grant_holds_only_its_role_and_names_a_project() {
     }
 }
 
-/// The grant and the owner's acceptance pass Verify's row and family
-/// checks, and state exactly the CDDL's members.
+/// The grant and the owner's acceptance are well formed rows and state
+/// exactly the members the Constitution rules (CC 3.1.2.1).
 #[tokio::test(flavor = "multi_thread")]
-async fn the_grant_and_its_acceptance_pass_verify() {
+async fn the_grant_and_its_acceptance_state_the_ruled_members() {
     let holder = person(0x41, false).await;
     let owner = person(0x42, false).await;
     let pipeline = person(0x43, false).await;
@@ -192,7 +192,7 @@ fn an_acceptance_signed_by_the_grantee_is_refused() {
     let e = grant_acceptance(&pipeline, "urn:pipeline", &head(), &[9u8; 32], 1)
         .unwrap_err()
         .to_string();
-    assert!(e.contains(GRANT_ACCEPTANCE_BY_GRANTEE), "{e}");
+    assert!(e.contains(ACCEPTANCE_BY_GRANTEE), "{e}");
 }
 
 /// On the real genesis, a grant voiced by a key that is no holder of the
@@ -237,4 +237,118 @@ async fn a_grant_by_no_holder_confers_nothing() {
         "{r}"
     );
     println!("refused as: {r}");
+}
+
+/// The statement's protected `row_type` and `family`.
+fn row_type_family(statement: &[u8]) -> (String, String) {
+    let Value::Tag(18, inner) = cde::decode(statement).expect("cbor") else {
+        panic!("not a tag-18 statement");
+    };
+    let a = inner.as_array().expect("array");
+    let p = cde::decode(a[0].as_bytes().expect("protected")).expect("protected cbor");
+    (
+        p.get_int(-70001)
+            .and_then(Value::as_text)
+            .unwrap()
+            .to_owned(),
+        p.get_int(-70002)
+            .and_then(Value::as_text)
+            .unwrap()
+            .to_owned(),
+    )
+}
+
+/// `payload` with `drop` removed, re-drafted by `pen` about `sub`.
+fn redraft(statement: &[u8], pen: &Pen, sub: &str, drop: &[&str]) -> Draft {
+    let Value::Map(m) = payload(statement) else {
+        panic!("payload is a map")
+    };
+    let kept: Vec<(Value, Value)> = m
+        .into_iter()
+        .filter(|(k, _)| !k.as_text().is_some_and(|k| drop.contains(&k)))
+        .collect();
+    let (row_type, family) = row_type_family(statement);
+    ciris_persist::federation::edition2::emit::draft_row(
+        &pen.kid,
+        &pen.iss,
+        sub,
+        &row_type,
+        &family,
+        &ciris_persist::federation::edition2::emit::sorted_map(kept),
+    )
+    .expect("redraft")
+}
+
+/// The door refuses the three by their names: a grant with no
+/// `cohort_scope` (malformed, CC 2.1), a reply to a grant signed by the
+/// grantee (`acceptance_by_grantee`), and a reply about another grantee
+/// than the grant names (`acceptance_other_grantee`).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_door_refuses_an_unplaced_grant_and_a_reply_by_or_about_another() {
+    let node = person(0x61, true).await;
+    let holder = person(0x62, false).await;
+    let owner = person(0x63, false).await;
+    let pipeline = person(0x64, false).await;
+    for p in [&holder, &owner, &pipeline] {
+        let _ = node.engine.submit_voice(&p.record).await;
+    }
+    let g = pipeline_grant(
+        &holder.pen,
+        &pipeline.pen.iss,
+        &["infra:attest"],
+        &["agent"],
+        &head(),
+        10,
+    )
+    .unwrap();
+    let grant = holder.engine.sign_draft(&g).await.unwrap();
+
+    // a grant with no cohort_scope
+    let bare = redraft(&grant, &holder.pen, &pipeline.pen.iss, &["cohort_scope"]);
+    let bare = holder.engine.sign_draft(&bare).await.unwrap();
+    let e = node
+        .engine
+        .submit_voice(&bare)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("cohort_scope"), "{e}");
+
+    // the grant itself is taken (held or kept)
+    node.engine.submit_voice(&grant).await.expect("grant taken");
+    let grant_id = ciris_persist::federation::edition2::names::RowId::of_statement(&grant)
+        .unwrap()
+        .0;
+
+    // a reply signed by the grantee
+    let ok = grant_acceptance(&owner.pen, &pipeline.pen.iss, &grant_id, &[9u8; 32], 11).unwrap();
+    let ok = owner.engine.sign_draft(&ok).await.unwrap();
+    let by = redraft(&ok, &pipeline.pen, &pipeline.pen.iss, &["author"]);
+    let by = pipeline.engine.sign_draft(&by).await.unwrap();
+    let e = node.engine.submit_voice(&by).await.unwrap_err().to_string();
+    assert!(e.contains(ACCEPTANCE_BY_GRANTEE), "{e}");
+
+    // a reply about another grantee than the grant names
+    let other = redraft(&ok, &owner.pen, &owner.pen.iss, &[]);
+    let other = owner.engine.sign_draft(&other).await.unwrap();
+    let e = node
+        .engine
+        .submit_voice(&other)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains(ACCEPTANCE_BY_GRANTEE) || e.contains(ACCEPTANCE_OTHER_GRANTEE),
+        "{e}"
+    );
+    // about a third key, not the owner: only the other-grantee rule applies
+    let third = redraft(&ok, &owner.pen, &holder.pen.iss, &[]);
+    let third = owner.engine.sign_draft(&third).await.unwrap();
+    let e = node
+        .engine
+        .submit_voice(&third)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains(ACCEPTANCE_OTHER_GRANTEE), "{e}");
 }

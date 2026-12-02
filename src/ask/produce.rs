@@ -2054,7 +2054,7 @@ pub fn pipeline_grant(
 /// key the grant names (CC ruling C22, 2026-12-01).
 ///
 /// # Errors
-/// [`GRANT_ACCEPTANCE_BY_GRANTEE`] when `pen` is the grantee's own key;
+/// [`ACCEPTANCE_BY_GRANTEE`] when `pen` is the grantee's own key;
 /// `edition2_payload_invalid` when the row fails persist's own payload check.
 pub fn grant_acceptance(
     pen: &Pen,
@@ -2066,7 +2066,7 @@ pub fn grant_acceptance(
     const DIM: &str = "membership:acceptance:v1";
     if pen.iss == grantee {
         return Err(Error::InvalidArgument(format!(
-            "{GRANT_ACCEPTANCE_BY_GRANTEE}: the grantee {grantee} never signs the acceptance of its own grant"
+            "{ACCEPTANCE_BY_GRANTEE}: the grantee {grantee} never signs the acceptance of its own grant"
         )));
     }
     let refs = sorted_map(vec![
@@ -2094,7 +2094,24 @@ pub fn grant_acceptance(
 
 /// The refusal of a grant's acceptance signed by the grantee's own key (CC
 /// 3.1.2.1: the pipeline's own key never signs it).
-pub const GRANT_ACCEPTANCE_BY_GRANTEE: &str = "grant_acceptance_by_grantee";
+pub const ACCEPTANCE_BY_GRANTEE: &str = "acceptance_by_grantee";
+
+/// The refusal of a grant's acceptance whose `sub` is not the grantee the
+/// grant names (CC 3.1.2.1).
+pub const ACCEPTANCE_OTHER_GRANTEE: &str = "acceptance_other_grantee";
+
+/// The dimension of a root grant (`trust-confers`).
+pub const GRANT_DIMENSION: &str = "trust:confers:v1";
+
+/// Is this payload a reply to a GRANT (an acceptance or decline that names
+/// no group: a reply to a membership proposal names its group)?
+#[must_use]
+pub fn is_grant_reply(payload: &Value) -> bool {
+    matches!(
+        payload.get_text("dimension").and_then(Value::as_text),
+        Some("membership:acceptance:v1" | "membership:decline:v1")
+    ) && payload.get_text("group").is_none()
+}
 
 // ---------------------------------------------------------------------------
 // Key records, owner bindings, occurrences (round 10)
