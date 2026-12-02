@@ -3656,7 +3656,10 @@ async fn file_revisions_pass_verify() {
         file_revise(&b.pen, &old, addr, 20_000, None, &body("a.txt"), &facts).is_err(),
         "only the author revises its file"
     );
-    let other = "group-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+    // A group id is `group-` and 32 bytes in unpadded base64url: 43 characters
+    // whose last carries two zero bits, so it is one of A, E, I, M, Q, U, Y, c,
+    // g, k, o, s, w, 0, 4, 8. A `B` there is not a canonical encoding.
+    let other = "group-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBE";
     let head2 = hash(0xE6);
     let mv = file_move(
         &a.pen,
