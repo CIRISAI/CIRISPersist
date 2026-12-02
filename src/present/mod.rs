@@ -31,6 +31,7 @@ pub mod content;
 pub mod keys;
 pub mod kind;
 pub mod location;
+pub mod mls;
 pub mod moderation;
 pub mod root;
 pub mod route;

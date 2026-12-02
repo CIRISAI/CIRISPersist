@@ -102,6 +102,10 @@ mod chunk_doors;
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 mod person_doors;
 
+// v62.0.3 — the MLS reads.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod mls_doors;
+
 /// v1.1.0 (CIRISPersist#43) — public dispatch enum over the
 /// substrate's storage backends.
 ///

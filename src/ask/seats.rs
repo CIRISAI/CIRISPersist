@@ -1390,6 +1390,18 @@ impl Presented {
         with_concluded(&self.rows, self.law, f)
     }
 
+    /// v62.0.3 (lane mls) — as [`Presented::read`], over `rows`: this set's
+    /// rows with a reader's inputs set on them (the MLS facts no single row
+    /// carries). `rows` is this set's rows in this set's order, changed only
+    /// in those inputs.
+    pub fn read_over<T>(
+        &self,
+        rows: &[PRow],
+        f: impl FnOnce(&Concluded<'_, PRow>, &PersistCut<'_>) -> T,
+    ) -> T {
+        with_concluded(rows, self.law, f)
+    }
+
     /// The seat law the set is concluded under (the vendored tables).
     #[must_use]
     pub fn law(&self) -> &'static SeatLaw {

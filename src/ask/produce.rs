@@ -40,6 +40,8 @@ use crate::federation::erasable::{BlindDraft, DisclosureSet};
 use crate::federation::types::attestation_type;
 use crate::federation::Error;
 
+pub mod mls;
+
 /// The pen a draft is made for: the signer's key id (`kid`, header label 4:
 /// the RFC 9679 thumbprint of the key that will sign) and identity reference
 /// (`iss`, the person's stable identity, its genesis key's thumbprint URI).
@@ -130,6 +132,9 @@ struct Refs<'a> {
     target: Option<&'a Digest32>,
     trusted_through: &'a [Digest32],
     voice: Option<Value>,
+    /// `also.cites`: the rows a row cites (a Commit's KeyPackages, a
+    /// Welcome's Commit).
+    cites: &'a [Digest32],
 }
 
 impl Refs<'_> {
@@ -153,8 +158,15 @@ impl Refs<'_> {
         if !self.trusted_through.is_empty() {
             m.push((t("trusted_through"), set_of(self.trusted_through)));
         }
+        let mut also: Vec<(Value, Value)> = Vec::new();
         if let Some(v) = &self.voice {
-            m.push((t("also"), sorted_map(vec![(t("voice"), v.clone())])));
+            also.push((t("voice"), v.clone()));
+        }
+        if !self.cites.is_empty() {
+            also.push((t("cites"), set_of(self.cites)));
+        }
+        if !also.is_empty() {
+            m.push((t("also"), sorted_map(also)));
         }
         sorted_map(m)
     }
