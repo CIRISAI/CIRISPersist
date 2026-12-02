@@ -954,6 +954,181 @@ async fn the_engine_owner_binding_draft_states_any_scope_and_the_addressed_form(
         .is_err());
 }
 
+/// The same three readers for an ADDRESSED OCCURRENCE (a device add at `self`
+/// plus a signed `for_key_id`) and its REVOCATION (the same pair): the owner's
+/// other node and the contact hold both, a third node refuses each with
+/// `federation_addressed_not_recipient` and keeps nothing.
+async fn an_addressed_occurrence_and_its_revocation_reach_two_readers(dsns: [&str; 3]) {
+    use ciris_persist::ask::produce::{
+        evict_device, further_voice, key_record, occurrence, Eviction, GrantPlacement, KeyRecord,
+    };
+    use ciris_persist::federation::edition2::names::RowId;
+    let p = person(0x71, "sqlite::memory:").await; // the person (owner)
+    let dev = person(0x72, "sqlite::memory:").await; // the device
+    let b = person(0x73, dsns[0]).await; // the person's other node
+    let c = person(0x74, dsns[1]).await; // the contact
+    let t = person(0x75, dsns[2]).await; // a third node
+    let dev_rec = dev
+        .engine
+        .sign_draft(
+            &key_record(&KeyRecord {
+                key: &dev.key,
+                identity_types: &["user"],
+                asserted_at_ms: 1_000,
+                valid_until_ms: None,
+                evidence: None,
+                room: None,
+                issuer: Some(&p.pen.iss),
+            })
+            .expect("device record draft"),
+        )
+        .await
+        .expect("device signs");
+    for n in [&b, &c] {
+        n.engine
+            .register_self_federation_key("node", None, None)
+            .await
+            .expect("node key");
+        n.engine
+            .put_edition2_statement(&p.record, None)
+            .await
+            .expect("person record");
+        n.engine
+            .put_edition2_statement(&dev_rec, None)
+            .await
+            .expect("device record");
+    }
+    t.engine
+        .register_self_federation_key("node", None, None)
+        .await
+        .expect("node key");
+    // B is the person's node: a live owner binding of B at federation.
+    bind(&b, &p, BindingScope::Federation, now_ms() + 1_000).await;
+    let head = RowId::of_statement(&p.record).unwrap();
+    let occ = occurrence(
+        &p.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: Some(&c.pen.iss),
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("addressed occurrence");
+    let by_p = p.engine.sign_draft(&occ).await.expect("person signs");
+    let by_d = dev
+        .engine
+        .sign_draft(&further_voice(&by_p, &dev.pen).unwrap())
+        .await
+        .expect("device signs");
+    let occ_row = RowId::of_statement(&by_p).unwrap();
+    let rev = evict_device(
+        &p.pen,
+        &Eviction {
+            placement: GrantPlacement::SelfScope,
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            author: None,
+            for_key_id: Some(&c.pen.iss),
+            revoked_at_ms: 3_000,
+            effective_at_ms: 3_000,
+            head: &head.0,
+            further_heads: &[],
+            cites: &[head.0, occ_row.0],
+            asserted_at_ms: 3_000,
+        },
+    )
+    .expect("addressed revocation");
+    let rev_signed = p.engine.sign_draft(&rev).await.expect("person signs");
+    let rev_row = RowId::of_statement(&rev_signed).unwrap();
+    for (name, n) in [("the person's other node", &b), ("the contact", &c)] {
+        for st in [&by_p, &by_d, &rev_signed] {
+            n.engine
+                .put_edition2_statement(st, None)
+                .await
+                .unwrap_or_else(|e| panic!("{name} holds it: {e}"));
+        }
+        for r in [&occ_row, &rev_row] {
+            assert!(
+                !n.engine
+                    .federation_directory()
+                    .edition2_voices(r)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "{name} holds {r:?}"
+            );
+        }
+    }
+    for st in [&by_p, &by_d, &rev_signed] {
+        let e = t
+            .engine
+            .put_edition2_statement(st, None)
+            .await
+            .expect_err("a third node refuses it");
+        assert!(
+            matches!(
+                &e,
+                ciris_persist::federation::Error::MalformedRow { reason, .. }
+                    if *reason == "federation_addressed_not_recipient"
+            ),
+            "{e:?}"
+        );
+    }
+    for r in [&occ_row, &rev_row] {
+        assert!(
+            t.engine
+                .federation_directory()
+                .edition2_voices(r)
+                .await
+                .unwrap()
+                .is_empty(),
+            "the third node keeps nothing of {r:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_addressed_occurrence_and_revocation_reach_two_readers_and_a_third_refuses() {
+    an_addressed_occurrence_and_its_revocation_reach_two_readers([
+        "sqlite::memory:",
+        "sqlite::memory:",
+        "sqlite::memory:",
+    ])
+    .await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_addressed_occurrence_and_revocation_reach_two_readers_and_a_third_refuses_postgres() {
+    let (Some(x), Some(y), Some(z)) = (
+        fresh_pg::fresh_pg().await,
+        fresh_pg::fresh_pg().await,
+        fresh_pg::fresh_pg().await,
+    ) else {
+        eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    an_addressed_occurrence_and_its_revocation_reach_two_readers([&x.0, &y.0, &z.0]).await;
+    for (_, base, name) in [x, y, z] {
+        fresh_pg::drop_pg(&base, &name).await;
+    }
+}
+
 // ---- the planner's decision ---------------------------------------------------
 
 fn fam(g: &str) -> OwedScope {
