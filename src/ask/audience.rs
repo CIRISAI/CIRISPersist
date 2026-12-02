@@ -30,25 +30,22 @@
 //!
 //! 0.5.3 (Kernel `kernel-v0.5.3`): a key record is placed by its `room`, a
 //! revocation where its key's records are placed, a row any held bundle cites
-//! at commons, and a bundle that counts on this node by `bundle_placed()`; an
-//! occurrence's placement is built in 0.5.4 ([`occurrence_placement_of`]):
-//! another node's route row follows its owner's bindings.
+//! at commons, and a bundle that counts on this node by `bundle_placed()`. An
+//! occurrence is placed by its stated scope like any row (CC 2.1, CC 3.1.3;
+//! joint ruling 2026-12-02): nothing is derived from owner bindings.
 //!
 //! Any other signed object has no placement: [`may_receive`] answers
 //! `Undecided { why: "no rule read for a signed object" }`.
 
 use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::names::RowId;
-use crate::federation::edition2::occurrence::OCCURRENCE_FAMILY;
 use crate::federation::FederationDirectory;
 use crate::present::audience::{derive, derive_key, key_record_room, AudCtx, AudKeyCtx};
 use crate::present::content::ContentError;
 use crate::present::k5::audience::{
-    bundle_placed, place, place_occurrence, Audience, Joins, OccurrenceOwner, OccurrencePlaced,
-    PersonsOf, Placed, Placement,
+    bundle_placed, place, Audience, Joins, PersonsOf, Placed, Placement,
 };
 use crate::present::k5::Wait;
-use crate::present::route::PRoute;
 use crate::present::{Id, Key};
 use ciris_verify_core::namespace_match::family_id;
 use std::collections::{BTreeMap, BTreeSet};
@@ -380,193 +377,6 @@ where
 /// The family id of an owner binding (`ownership:{relation}:{target_kind}:{version}`).
 pub(crate) const OWNERSHIP_PREFIX: &str = "ownership:{relation}:{target_kind}:{version}";
 
-/// 0.5.4: where another node's route row is placed, as the crate's SET of
-/// cohorts (`audience::place_occurrence`): an `identity:occurrence` that
-/// carries a route and states no `cohort_scope` follows its node's owner
-/// bindings. `Ok(None)` for any other row (and for a route row a held bundle
-/// cites, which `place` answers the commons).
-///
-/// The owner input is the seat lane's: the node key's held owner-binding rows
-/// by key, read by [`crate::ask::seats::owner_reading`]; only the bindings it
-/// keeps live are passed. `Unowned` (the commons) is answered ONLY when no
-/// owner-binding row of the node is held and that reading is complete; an
-/// incomplete set is `Waiting`, never `Unowned`. A node that has held
-/// bindings but none live is `Cohorts` with none (served to no one). The
-/// roster, person and joins closures are EMPTY: a binding at `federation`
-/// (commons) does not read them; the audience of any other cohort from this
-/// read is incomplete and [`may_receive`] never reads it.
-///
-/// # Errors
-/// [`AudienceError::Waiting`] for an incomplete set; [`AudienceError::Seats`],
-/// [`AudienceError::RoomUnresolved`] (a binding re-signed in a room this read
-/// does not resolve), [`AudienceError::Gather`].
-pub async fn occurrence_placement_of<D>(
-    dir: &D,
-    row: &RowId,
-) -> Result<Option<OccurrencePlaced<RowId, Key>>, AudienceError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let ctx = AudienceContext::load(dir).await?;
-    occurrence_placement_of_in(dir, &ctx, row).await
-}
-
-/// [`occurrence_placement_of`] over a loaded [`AudienceContext`].
-///
-/// # Errors
-/// As [`occurrence_placement_of`].
-pub async fn occurrence_placement_of_in<D>(
-    dir: &D,
-    ctx: &AudienceContext,
-    row: &RowId,
-) -> Result<Option<OccurrencePlaced<RowId, Key>>, AudienceError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let Loaded::Row(p) = rows::load_row(dir, row).await? else {
-        return Ok(None);
-    };
-    if p.family != OCCURRENCE_FAMILY
-        && p.family != crate::federation::edition2::occurrence::OCCURRENCE_REVOCATION_FAMILY
-    {
-        return Ok(None);
-    }
-    // A row a counted bundle cites is the bundle's, served to anyone (CC 5.4.6):
-    // `place` answers it the commons.
-    if ctx.cited.contains(row) {
-        return Ok(None);
-    }
-    // v62.0.3 (Kernel ruling, CC 5.4.6: "served to no audience beyond those"):
-    // an occurrence's audience is `place_occurrence` over its OWNER BINDINGS,
-    // whether or not the row states a `cohort_scope` (the door judged that;
-    // it is never read here). A revocation is placed as the occurrence it ends.
-    let text = |m: &str| {
-        p.payload
-            .as_ref()
-            .and_then(|x| x.get_text(m))
-            .and_then(|v| v.as_text())
-            .map(str::to_owned)
-    };
-    let (Some(identity), Some(occurrence)) = (text("identity_key_id"), text("occurrence_key_id"))
-    else {
-        return Ok(None);
-    };
-    // A node's own occurrence (the self pair) follows THAT node key's
-    // bindings; a person's follows the bindings of every node the person owns.
-    let own_node = identity == occurrence;
-    let nodes: Vec<Key> = if own_node {
-        vec![identity.clone()]
-    } else {
-        let mut ns: BTreeSet<Key> = BTreeSet::new();
-        for id in rows::rows_by_family(dir, &family_id(OWNERSHIP_PREFIX)).await? {
-            if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
-                if r.author.as_deref() == Some(identity.as_str()) {
-                    ns.insert(r.sub.clone());
-                }
-            }
-        }
-        ns.into_iter().collect()
-    };
-    let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
-    let mut bindings: Vec<crate::present::PRow> = Vec::new();
-    let mut nodes_of: BTreeMap<Key, BTreeSet<Key>> = BTreeMap::new();
-    let mut any_held = false;
-    for node in &nodes {
-        let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await?;
-        let ids = not_by_room_keys(dir, &ids).await?;
-        let reading = crate::ask::seats::owner_reading(dir, node, &ids).await?;
-        any_held |= !ids.is_empty() || reading.owner.is_some();
-        for (k, v) in &reading.nodes_of {
-            nodes_of
-                .entry(k.clone())
-                .or_default()
-                .extend(v.iter().cloned());
-        }
-        for id in &reading.live {
-            let Loaded::Row(mut b) = rows::load_row(dir, id).await? else {
-                return Err(AudienceError::Waiting { lacks: vec![*id] });
-            };
-            loop {
-                let attempt = {
-                    let rog = |g: &str| -> Option<Id> { rooms.get(g).map(|(f, _)| *f) };
-                    let c = AudCtx {
-                        room_of_group: &rog,
-                        placed_scope: None,
-                        concluded: false,
-                        evidence: None,
-                        stream: None,
-                    };
-                    derive(&mut b, &c)
-                };
-                match attempt {
-                    Ok(()) => break,
-                    Err(ContentError::RoomUnresolved(room))
-                        if !rooms.contains_key(&room) && rooms.len() < MAX_ROOMS_PER_ROW =>
-                    {
-                        let unresolved = AudienceError::RoomUnresolved {
-                            row: *id,
-                            room: room.clone(),
-                        };
-                        let Some(gid) = crate::ask::seats::group_id32(&room) else {
-                            return Err(unresolved);
-                        };
-                        match crate::ask::seats::concluded_room(dir, &gid).await {
-                            Ok(cr) => {
-                                rooms.insert(room, (cr.room(), cr.wrap_keys()));
-                            }
-                            Err(crate::ask::seats::AskError::Waiting { lacks, .. })
-                                if !lacks.is_empty() =>
-                            {
-                                return Err(AudienceError::Waiting { lacks })
-                            }
-                            Err(_) => return Err(unresolved),
-                        }
-                    }
-                    Err(ContentError::RoomUnresolved(room)) => {
-                        return Err(AudienceError::RoomUnresolved { row: *id, room })
-                    }
-                }
-            }
-            bindings.push(*b);
-        }
-    }
-    // `Unowned` (the commons) ONLY for a node KNOWN to have no owner: no
-    // binding row of it held and the lane complete. Never for a person's
-    // device, never as a default: a person with no owned-node binding is
-    // `Bindings(&[])`, served nowhere.
-    if own_node && !any_held {
-        return Ok(Some(OccurrencePlaced::Unowned));
-    }
-    let refs: Vec<&crate::present::PRow> = bindings.iter().collect();
-    let roster = |r: &Id| -> BTreeSet<Key> {
-        rooms
-            .values()
-            .find(|(x, _)| x == r)
-            .map(|(_, k)| k.clone())
-            .unwrap_or_default()
-    };
-    let voice = |_: &Key| -> Option<Key> { None };
-    let keys = |_: &Key| -> BTreeSet<Key> { BTreeSet::new() };
-    let person = PersonsOf {
-        voice: &voice,
-        keys: &keys,
-    };
-    let nodes_fn = |k: &Key| -> BTreeSet<Key> { nodes_of.get(k).cloned().unwrap_or_default() };
-    let history = |_: &Id| None;
-    let at_head = |r: &Id, _: &Id| -> Result<BTreeSet<Key>, Wait<Id>> { Ok(roster(r)) };
-    let joins = Joins {
-        history: &history,
-        at_head: &at_head,
-    };
-    Ok(Some(place_occurrence(
-        OccurrenceOwner::Bindings(&refs),
-        &roster,
-        &person,
-        &nodes_fn,
-        &joins,
-    )))
-}
-
 /// The answer of [`may_receive`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MayReceive {
@@ -654,40 +464,9 @@ where
     {
         return Ok(MayReceive::No);
     }
-    // 0.5.4: another node's route row follows its owner's bindings.
-    match occurrence_placement_of_in(dir, ctx, row).await {
-        Ok(Some(op)) => {
-            return Ok(match &op {
-                OccurrencePlaced::Unowned => MayReceive::Yes,
-                OccurrencePlaced::Cohorts { left_out, .. } => {
-                    if op.served() == Audience::Everyone {
-                        MayReceive::Yes
-                    } else if !left_out.is_empty() {
-                        MayReceive::Waiting {
-                            lacks: left_out.iter().map(|(i, _)| *i).collect(),
-                        }
-                    } else if let Audience::Keys(ks) = op.served() {
-                        // Served to the cohorts' keys alone: nowhere when none.
-                        if !ks.is_empty() && peer_holds_one_of(dir, peer, &ks).await? {
-                            MayReceive::Yes
-                        } else {
-                            MayReceive::No
-                        }
-                    } else {
-                        MayReceive::Undecided { why: ONLY_COMMONS }
-                    }
-                }
-            });
-        }
-        Ok(None) => {}
-        Err(AudienceError::Waiting { lacks }) => return Ok(MayReceive::Waiting { lacks }),
-        Err(AudienceError::RoomUnresolved { .. }) => {
-            return Ok(MayReceive::Undecided {
-                why: ROOM_NOT_RESOLVED,
-            })
-        }
-        Err(e) => return Err(e),
-    }
+    // CC 2.1 + CC 3.1.3 (part_3:1998), joint CC+Kernel ruling 2026-12-02: an
+    // occurrence's audience is its STATED scope, read by `place` like any
+    // row. Persist derives nothing from the owner's bindings.
     // A row that names a room: resolve each room it names through the seat
     // lane (its founding row and its concluded wrap set), then place it.
     let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
