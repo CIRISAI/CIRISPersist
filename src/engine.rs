@@ -7046,24 +7046,6 @@ impl Engine {
         self.federation_directory().put_revocation(revocation).await
     }
 
-    /// v25.1.0 (CIRISPersist#570 ask 5) — what this node's held markers say
-    /// about `key_id` right now: the state, the governing marker, who decided
-    /// it, the `delegation_id` they acted under, and the grounds.
-    ///
-    /// Evidence, not verdict — persist mutates nothing here, and the fold says
-    /// what the rows say, never whether the quarantined key deserved it.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn resolve_quarantine(
-        &self,
-        _key_id: &str,
-        _now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<crate::federation::QuarantineFold, crate::federation::Error> {
-        // v62: retired (the held-marker quarantine fold; no quarantine rows in v62); replacement: none
-        Err(crate::federation::Error::Unsupported {
-            method: "resolve_quarantine",
-        })
-    }
-
     /// v28.3.0 (CIRISPersist#570 ask 1) — admit and store one **mesh-config**
     /// row (see [`mesh_config`](crate::federation::mesh_config)).
     ///

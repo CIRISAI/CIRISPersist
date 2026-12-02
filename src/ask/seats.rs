@@ -1577,6 +1577,17 @@ impl ConcludedRoom {
         self.presented
             .read(|sc, spec| f(&Seats::new(sc, law, spec, None), sc))
     }
+
+    /// v62.0.3 (lane moderation) — the room's concluded set, its cut spec
+    /// and the seat law, for a crate function that takes them directly
+    /// (`seat::act_in_force`, `seat::members_at`). Read for no reader.
+    pub fn ask<T>(
+        &self,
+        f: impl FnOnce(&Concluded<'_, PRow>, &PersistCut<'_>, &'static SeatLaw) -> T,
+    ) -> T {
+        let law = self.presented.law;
+        self.presented.read(|sc, spec| f(sc, spec, law))
+    }
 }
 
 /// Gather, present and conclude a room's rows.
@@ -1593,6 +1604,35 @@ where
     let founding = find_room(dir, room).await?;
     let seed = Seed {
         founding: Some(founding),
+        prune_stalled: true,
+        ..Seed::default()
+    };
+    let presented = present_for(dir, &seed).await?;
+    ConcludedRoom::build(founding, presented)
+}
+
+/// v62.0.3 (lane moderation, CIRISServer#911/#914) — as [`concluded_room`],
+/// with `rows` (and their past) gathered into the same concluded set: rows of
+/// families the seat law does not read (a `content_class:{class}` flag, the
+/// item it names), so that a crate answer AT one of them (`seat::members_at`
+/// over its past) reads the room's seat rows. A row of `rows` whose past is not
+/// all held is left out of the set, as any stalled room row is; the caller
+/// finds it absent from [`Presented::rows`].
+///
+/// # Errors
+/// As [`concluded_room`].
+pub async fn concluded_room_with<D>(
+    dir: &D,
+    room: &GroupId32,
+    rows: Vec<RowId>,
+) -> Result<ConcludedRoom, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let founding = find_room(dir, room).await?;
+    let seed = Seed {
+        founding: Some(founding),
+        rows,
         prune_stalled: true,
         ..Seed::default()
     };

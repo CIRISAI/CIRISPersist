@@ -822,11 +822,17 @@ fn by_family(
     } else if is_family(row, P_QUARANTINE) {
         f.kind = SeatKind::Quarantine;
         param_row(row, p, f, 1);
+        f.obj = text_of(p, "community_id")
+            .or_else(|| text_of(p, "family_id"))
+            .and_then(|g| group_obj(row, ctx, &g));
         f.target_key = Some(row.sub.clone());
         f.target = one_of(&row.refs, ROLE_TARGET);
     } else if is_family(row, P_SLASHING) {
         f.kind = SeatKind::Slashing;
         param_row(row, p, f, 1);
+        f.obj = text_of(p, "community_id")
+            .or_else(|| text_of(p, "family_id"))
+            .and_then(|g| group_obj(row, ctx, &g));
         // On `slashing:{outcome}` the outcome is the `{outcome}` segment.
         f.outcome = f.family_param.clone();
         f.target_key = Some(row.sub.clone());
