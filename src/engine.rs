@@ -3397,7 +3397,7 @@ impl Engine {
     /// owner binding of `node_key_id`, drafted for an owner whose key is not
     /// in this process** (the operator's own person key, on hardware): the
     /// row [`Self::steward_bind`] states with
-    /// `Some(owner_binding::PURPOSE)`, at `cohort_scope: federation`, with the
+    /// `Some(owner_binding::PURPOSE)`, at the scope given, with the
     /// caller's `infra:*` scope list, under a protected header naming
     /// `owner_iss` / `owner_kid_hex`
     /// ([`owner_binding_draft_envelope`](crate::federation::self_at_login::owner_binding_draft_envelope)
@@ -3418,16 +3418,19 @@ impl Engine {
     /// A scope list that is empty or not `infra:*` only; as
     /// [`Self::statement_draft`].
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    #[allow(clippy::too_many_arguments)] // the one producer's arguments, stated flat
     pub async fn owner_binding_draft(
         &self,
         node_key_id: &str,
         infra_scopes: &[String],
         owner_iss: &str,
         owner_kid_hex: &str,
+        at: &crate::ask::produce::BindingScope<'_>,
+        for_key_id: Option<&str>,
         asserted_at_ms: u64,
     ) -> Result<crate::federation::edition2::emit::Draft, crate::federation::Error> {
-        // v62: the owner binding is a draft of `ask::produce::owner_binding`,
-        // at federation scope, authored by the owner (whose key signs it
+        // v62: the owner binding is a draft of `ask::produce::owner_binding_for`
+        // (the one producer), authored by the owner (whose key signs it
         // elsewhere); the node's own voice is added by `submit_owner_binding`.
         let kid: ciris_verify_core::edition2::Digest32 = hex::decode(owner_kid_hex)
             .ok()
@@ -3441,11 +3444,12 @@ impl Engine {
             kid,
             iss: owner_iss.to_owned(),
         };
-        crate::ask::produce::owner_binding(
+        crate::ask::produce::owner_binding_for(
             &pen,
             node_key_id,
             infra_scopes,
-            &crate::ask::produce::BindingScope::Federation,
+            at,
+            for_key_id,
             asserted_at_ms,
         )
     }

@@ -161,6 +161,8 @@ async fn world(dsn: &str, case: Case) -> World {
                 &["infra:attest".to_owned()],
                 &owner.pen.iss,
                 &hex::encode(owner.pen.kid),
+                &ciris_persist::ask::produce::BindingScope::Federation,
+                None,
                 now_ms() + 1_000,
             )
             .await

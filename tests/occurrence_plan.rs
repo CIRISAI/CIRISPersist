@@ -897,6 +897,63 @@ async fn an_addressed_row_reaches_the_owners_self_and_the_contact_and_no_other_n
     }
 }
 
+/// `Engine::owner_binding_draft` takes the scope and the addressed form and is
+/// the one producer's draft (`owner_binding_for`), not a second one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_engine_owner_binding_draft_states_any_scope_and_the_addressed_form() {
+    let owner = person(0x61, "sqlite::memory:").await;
+    let node = person(0x62, "sqlite::memory:").await;
+    let contact = person(0x63, "sqlite::memory:").await;
+    let kid = hex::encode(owner.pen.kid);
+    let scopes = ["infra:serve".to_owned()];
+    let g = format!("group-{}", "A".repeat(43));
+    let cases: Vec<(BindingScope<'_>, Option<&str>)> = vec![
+        (BindingScope::Federation, None),
+        (BindingScope::Community(&g), None),
+        (BindingScope::SelfScope, Some(contact.pen.iss.as_str())),
+    ];
+    for (at, fk) in cases {
+        let via_engine = node
+            .engine
+            .owner_binding_draft(&node.pen.iss, &scopes, &owner.pen.iss, &kid, &at, fk, 9_000)
+            .await
+            .expect("the engine draft");
+        let direct = ciris_persist::ask::produce::owner_binding_for(
+            &owner.pen,
+            &node.pen.iss,
+            &scopes,
+            &at,
+            fk,
+            9_000,
+        )
+        .expect("the producer");
+        assert_eq!(via_engine.payload, direct.payload, "one producer: {at:?}");
+        let p = ciris_verify_core::cde::decode(&via_engine.payload).unwrap();
+        assert_eq!(
+            p.get_text("for_key_id").and_then(Value::as_text),
+            fk,
+            "{at:?}"
+        );
+        if fk.is_some() {
+            assert_eq!(stated_scope(&via_engine), "self");
+        }
+    }
+    // An addressed binding is at self only.
+    assert!(node
+        .engine
+        .owner_binding_draft(
+            &node.pen.iss,
+            &scopes,
+            &owner.pen.iss,
+            &kid,
+            &BindingScope::Federation,
+            Some(&contact.pen.iss),
+            9_000
+        )
+        .await
+        .is_err());
+}
+
 // ---- the planner's decision ---------------------------------------------------
 
 fn fam(g: &str) -> OwedScope {

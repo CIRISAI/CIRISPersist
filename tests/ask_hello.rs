@@ -324,6 +324,8 @@ async fn owned() -> (World, World, RowId, RowId, RowId) {
             &["infra:serve".to_owned()],
             &owner.iref,
             &hex::encode(identity_ref_thumbprint(&owner.iref).expect("an identity-ref")),
+            &ciris_persist::ask::produce::BindingScope::Federation,
+            None,
             now_ms(),
         )
         .await

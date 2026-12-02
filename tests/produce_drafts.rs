@@ -1694,6 +1694,8 @@ async fn owner_binding_equals_the_old_draft_and_reads_valid_with_the_nodes_voice
             &scopes,
             &owner.pen.iss,
             &hex::encode(owner.pen.kid),
+            &BindingScope::Federation,
+            None,
             5000,
         )
         .await
@@ -2035,6 +2037,8 @@ async fn a_node_is_claimed_and_the_owner_binding_seats() {
             &["infra:serve".to_owned()],
             &owner.pen.iss,
             &hex::encode(owner.pen.kid),
+            &BindingScope::Federation,
+            None,
             // Now, after both key records: a statement dated before its
             // signer's key record waits on a covering record (Verify 23.9.0).
             u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() + 1_000,
