@@ -26,12 +26,13 @@
 //!   (`rows::past_of`); a past that is not complete waits on its least
 //!   missing row.
 //!
-//! - **the kept list** (`kept`, CC 2.4.1.1, C24): the family model's
-//!   `subject_may_withdraw` cell of the target's family, false on the kept
-//!   list. It binds rules 2 to 4 only: a kept-list row is still withdrawn by
-//!   its signer (rule 1) and the signer's owner (rule 5). A cell this reader
-//!   cannot answer (open, or a selector form it does not know) reads as kept:
-//!   fail closed for the named parties.
+//! - **the kept list** (`withdraws::kept`, CC 2.4.1.1, C24): the Kernel's
+//!   table of the family model's `subject_may_withdraw` cell, read through
+//!   the target's family and its SELECTORS ([`crate::present::selectors`]:
+//!   `act=group`, `leaf=...`), which persist presents and does not judge. It
+//!   binds rules 2 to 4 only: a kept-list row is still withdrawn by its
+//!   signer (rule 1) and the signer's owner (rule 5). A cell the table
+//!   cannot answer reads as kept: fail closed for the named parties.
 //!
 //! NOT presented (no v62 read yet; such a withdrawal admits nothing here):
 //! rule 0's quorum and the target's `additional_scrubs` (rule 0 never reaches
@@ -65,6 +66,12 @@ struct WRow {
     subjects: Vec<Key>,
     head: Option<Id>,
     agent: bool,
+    /// The target's family pattern, so the crate reads the family model's
+    /// kept table (`None` on a withdrawal).
+    family: Option<String>,
+    /// The target's selectors for a per-selector kept cell
+    /// ([`crate::present::selectors`]).
+    selectors: Vec<String>,
 }
 
 impl WithdrawRow for WRow {
@@ -84,6 +91,12 @@ impl WithdrawRow for WRow {
     }
     fn head(&self) -> Option<&Id> {
         self.head.as_ref()
+    }
+    fn family(&self) -> Option<&str> {
+        self.family.as_deref()
+    }
+    fn selectors(&self) -> &[String] {
+        &self.selectors
     }
 }
 
@@ -253,6 +266,8 @@ where
         subjects,
         head: None,
         agent,
+        family: Some(crate::present::audience::registry_pattern(&target.family)),
+        selectors: crate::present::selectors::selectors_of(target),
     };
     let w_rows: Vec<WRow> = ws
         .iter()
@@ -262,6 +277,8 @@ where
             subjects: Vec::new(),
             head: w.refs.iter().find(|n| n.role == "head").map(|n| n.row),
             agent: false,
+            family: None,
+            selectors: Vec::new(),
         })
         .collect();
 
@@ -279,8 +296,9 @@ where
     let not_aff = |s: &Key| not_affiliation.get(s).copied().unwrap_or(false);
     let no_row = |_: &Key, _: &Key| -> Option<Id> { None };
     let no = |_: &Key| false;
-    let on_kept_list = kept(target);
-    let not_kept = |i: &Id| *i == target.id && on_kept_list;
+    // The kept list is the Kernel's table, read through the target's family
+    // and selectors (`withdraws::kept`); persist keeps no list of its own.
+    let not_kept = |_: &Id| false;
     let owner_at_head = |head: &Id, a: &Key| -> Option<(Key, BTreeSet<Id>)> {
         if *a != target.signer {
             return None;
@@ -316,92 +334,4 @@ where
         &past,
         &parties,
     ))
-}
-
-/// The family model's `subject_may_withdraw` cell, by family pattern.
-fn subject_cells() -> &'static BTreeMap<String, serde_json::Value> {
-    static CELLS: std::sync::OnceLock<BTreeMap<String, serde_json::Value>> =
-        std::sync::OnceLock::new();
-    CELLS.get_or_init(|| {
-        let doc: serde_json::Value =
-            serde_json::from_str(crate::federation::namespace::family_table::FAMILY_MODEL_JSON)
-                .unwrap_or_default();
-        doc["rows"]
-            .as_array()
-            .map(|rows| {
-                rows.iter()
-                    .filter_map(|r| {
-                        let fam = r["family"].as_str()?.to_owned();
-                        let c = &r["subject_may_withdraw"];
-                        Some((fam, c.get("value").unwrap_or(c).clone()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    })
-}
-
-/// Is `row` on the kept list (its family's `subject_may_withdraw` is false
-/// for it)? An unknown family, an open cell or a selector this reader does
-/// not know reads as kept.
-fn kept(row: &PRow) -> bool {
-    let pattern = crate::present::audience::registry_pattern(&row.family);
-    let Some(cell) = subject_cells().get(&pattern) else {
-        return true;
-    };
-    let may = match cell {
-        serde_json::Value::Bool(b) => Some(*b),
-        serde_json::Value::Object(m) => {
-            let dimension = row
-                .payload
-                .as_ref()
-                .and_then(|p| p.get_text("dimension"))
-                .and_then(Value::as_text);
-            let picked = m.iter().find(|(sel, _)| {
-                selector_holds(sel, &pattern, dimension, row.author.is_none()) == Some(true)
-            });
-            let unknown = m.keys().any(|sel| {
-                selector_holds(sel, &pattern, dimension, row.author.is_none()).is_none()
-            });
-            match (picked, unknown) {
-                (Some((_, v)), false) => v.as_bool(),
-                (None, false) => m.get("*").and_then(serde_json::Value::as_bool),
-                _ => None,
-            }
-        }
-        _ => None,
-    };
-    may != Some(true)
-}
-
-/// Whether the selector `sel` holds for a row of `pattern`; `None` for a
-/// form this reader does not know. `*` is the default and is not matched
-/// here.
-fn selector_holds(
-    sel: &str,
-    pattern: &str,
-    dimension: Option<&str>,
-    counted: bool,
-) -> Option<bool> {
-    if sel == "*" {
-        return Some(false);
-    }
-    if sel == "act=group" {
-        return Some(counted);
-    }
-    if sel == "act=own" {
-        return Some(!counted);
-    }
-    let leaves = sel.strip_prefix("leaf=")?;
-    let literal = pattern
-        .split(':')
-        .take_while(|s| !(s.starts_with('{') || *s == "*"))
-        .count();
-    let rest: Vec<&str> = dimension
-        .map(|d| d.split(':').skip(literal).collect())
-        .unwrap_or_default();
-    Some(leaves.split('|').any(|alt| {
-        let fixed: Vec<&str> = alt.split(':').take_while(|s| !s.starts_with('{')).collect();
-        !fixed.is_empty() && rest.len() >= fixed.len() && rest[..fixed.len()] == fixed[..]
-    }))
 }

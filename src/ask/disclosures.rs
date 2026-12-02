@@ -620,6 +620,9 @@ struct WRow {
     /// The target's family as held: presented so the crate reads the
     /// family model's descent and kept cells (`None` on a withdrawal).
     family: Option<String>,
+    /// The target's selectors for the kept table's per-selector cells
+    /// ([`crate::present::selectors`]); empty on a withdrawal.
+    selectors: Vec<String>,
 }
 
 impl withdraws::WithdrawRow for WRow {
@@ -636,6 +639,9 @@ impl withdraws::WithdrawRow for WRow {
     }
     fn family(&self) -> Option<&str> {
         self.family.as_deref()
+    }
+    fn selectors(&self) -> &[String] {
+        &self.selectors
     }
 }
 
@@ -657,7 +663,7 @@ impl crate::present::k5::conferral::Past<RowId> for NoPast {
 /// The readings presented: rule 1 (the same key, or a key of the same
 /// person), rule 2 (a key the target names in `subject_key_ids`, by person;
 /// an affiliation's key barred), the family model's kept list
-/// (`subject_may_withdraw`). Rules 3 to 5 (proxies, delegates, the owner)
+/// (`withdraws::kept`, over the target's family and selectors). Rules 3 to 5 (proxies, delegates, the owner)
 /// are presented as none.
 ///
 /// # Errors
@@ -706,9 +712,8 @@ where
         signer: t.signer.clone(),
         subjects: subjects.clone(),
         family: Some(crate::present::audience::registry_pattern(&t.family)),
+        selectors: crate::present::selectors::selectors_of(&t),
     };
-    let kept =
-        crate::federation::namespace::family_table::subject_may_withdraw(&t.family) != Some(true);
     for id in dir.edition2_rows_naming(row, "target").await? {
         let Loaded::Row(w) = rows::load_row(dir, &id).await? else {
             continue;
@@ -721,6 +726,7 @@ where
             signer: w.signer.clone(),
             subjects: Vec::new(),
             family: None,
+            selectors: Vec::new(),
         };
         // The readings, gathered beforehand (the crate asks synchronously).
         let mut keys: BTreeSet<Key> = subjects.iter().cloned().collect();
@@ -748,7 +754,9 @@ where
         let no_row = |_: &Key, _: &Key| -> Option<RowId> { None };
         let no_owner = |_: &RowId, _: &Key| -> Option<(Key, BTreeSet<RowId>)> { None };
         let competing = |_: &Key| false;
-        let kept_list = |_: &RowId| kept;
+        // The kept list is the Kernel's table, read through the target's family
+        // and selectors (`withdraws::kept`); persist keeps no list of its own.
+        let kept_list = |_: &RowId| false;
         let parties = withdraws::Parties {
             not_affiliation: &not_affiliation,
             same_person: &same,
