@@ -448,6 +448,19 @@ async fn scenario(nodes: NodeMaker) {
         .expect("finalized");
     assert_eq!(f.blobs_evicted, 1);
     assert!(!holds(&node, &big_sha).await, "the bytes are gone");
+    assert!(
+        matches!(
+            ciris_persist::ask::rows::load_row(dir.as_ref(), &big_row)
+                .await
+                .unwrap(),
+            ciris_persist::ask::rows::Loaded::Row(_)
+        ),
+        "a blob's file row is kept: a takedown reaches the bytes plane only"
+    );
+    let r = takedown_reading(dir.as_ref(), &n1)
+        .await
+        .expect("still read");
+    assert!(r.in_force, "the notice stays readable after finalize");
     let f = node
         .purge_finalize(&hex::encode(n2.0))
         .await

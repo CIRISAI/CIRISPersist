@@ -554,19 +554,29 @@ where
     // acceptance...) is left out: Kernel's ruling is that a pending change is
     // shown as pending, never as a member. Any other row with an unheld past
     // (a root-lane row naming an unheld bundle, a key-lane row) still waits.
-    // v62.0.3 — so is a takedown notice (and a ruling on it) whose content
-    // row is no longer held here (a small file's row is dropped whole when
-    // its takedown finalizes): such a notice concludes nothing, and one
-    // dropped file never stalls its room. ASKED OF KERNEL (lane-takedown).
-    let left_out = [
-        family_id(P_MEMBERSHIP),
-        family_id(P_TAKEDOWN),
-        family_id(P_RECONSIDERATION),
-    ];
+    // v62.0.3 (Kernel K30/K31) — so is a takedown notice, and a ruling on
+    // it, that waits ONLY on a content row a gathered notice names and this
+    // node does not hold (a small file's row dropped whole when its
+    // takedown finalized): it concludes nothing, and one dropped file never
+    // stalls its room. Any other wait of theirs still waits.
+    let membership = family_id(P_MEMBERSHIP);
+    let lone = [family_id(P_TAKEDOWN), family_id(P_RECONSIDERATION)];
+    let unheld_targets: BTreeSet<RowId> = set
+        .rows
+        .values()
+        .filter(|r| fam(r, P_TAKEDOWN))
+        .flat_map(|r| names_of(r, &[ROLE_TARGET]))
+        .filter(|t| set.lacks.contains(t))
+        .collect();
     let only_membership_stalls = {
         let mut probe = set.clone();
         let st = prune_stalled(&mut probe);
-        !st.is_empty() && st.iter().all(|s| left_out.contains(&s.row.family))
+        !st.is_empty()
+            && st.iter().all(|s| {
+                s.row.family == membership
+                    || (lone.contains(&s.row.family)
+                        && s.lacks.iter().all(|l| unheld_targets.contains(l)))
+            })
     };
     let stalled = if seed.prune_stalled && !founding_stalls && only_membership_stalls {
         let stalled = prune_stalled(&mut set);

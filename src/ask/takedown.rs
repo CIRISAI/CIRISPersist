@@ -526,9 +526,48 @@ where
     Ok(0)
 }
 
+/// How [`finalize`] cuts a small file's IN-ROW bytes (a `file:v1` row that
+/// carries `bytes`). AWAITING CC (Kernel K31, 2026-12-01): CC's earlier
+/// ruling drops the whole row; Kernel proposes an id-only stub presented with
+/// the same `room()` / `obj()` / digest, so the notice stays readable and a
+/// later reversal can lift it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InlineFileCut {
+    /// Drop the row whole (CC's ruling as it stands).
+    DropRow,
+    /// Keep an id-only stub of the row (Kernel's proposal; not built until
+    /// CC rules: [`stub_inline_file_row`]).
+    IdOnlyStub,
+}
+
+/// THE SWITCH for a small file's in-row bytes: flip to
+/// [`InlineFileCut::IdOnlyStub`] once CC rules for Kernel's stub.
+pub const INLINE_FILE_CUT: InlineFileCut = InlineFileCut::DropRow;
+
+/// The stub path for a small file's in-row bytes (Kernel K31): replace the
+/// row's statements with an id-only stub that presents the same room, object
+/// and digest and carries no bytes. NOT BUILT until CC rules on the stub's
+/// shape: it refuses (`Unsupported`), so the switch cannot select it
+/// silently.
+///
+/// # Errors
+/// [`Error::Unsupported`] until built.
+#[allow(clippy::unused_async)]
+pub async fn stub_inline_file_row<D>(dir: &D, row: &RowId, sha256_hex: &str) -> Result<u64, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let _ = (dir, row, sha256_hex);
+    Err(Error::Unsupported {
+        method: "stub_inline_file_row (awaiting CC on Kernel K31)",
+    })
+}
+
 /// **`purge_finalize`** for a takedown: once its window has closed on THIS
-/// node, hard-delete the bytes a standing tombstone names: the blob, and a
-/// small file's row whole. A notice the crate reads as no longer in force
+/// node, hard-delete the bytes a standing tombstone names: the blob (its file
+/// row is KEPT: the bytes plane only, Kernel K30), a small file's in-row
+/// bytes as [`INLINE_FILE_CUT`] says, and the row's disclosures
+/// ([`cut_row_disclosures`]). A notice the crate reads as no longer in force
 /// deletes nothing (`voided`). The tombstone and header outlive the bytes.
 ///
 /// # Errors
@@ -593,14 +632,24 @@ where
         if let Ok(TakedownReading { of: Some(row), .. }) = &reading {
             // CC ruling C26: the cut reaches EVERY bytes-plane object the row
             // commits to. Its disclosures first (read off the row while it is
-            // held), then a small file's row, which IS its bytes.
+            // held). A file whose bytes are a blob keeps its row (Kernel K30:
+            // a takedown reaches the bytes plane only, so the notice stays
+            // readable and a later reversal can lift it). A small file's
+            // in-row bytes are cut as INLINE_FILE_CUT says.
             out.disclosures_cut += cut_row_disclosures(dir, row).await?;
             if small_file_digest(dir, row).await? == Some(sha) {
-                out.rows_dropped += u64::from(
-                    dir.purge_drop_tombstoned_file_row(&row.0, &t.record_ref)
-                        .await?
-                        > 0,
-                );
+                match INLINE_FILE_CUT {
+                    InlineFileCut::DropRow => {
+                        out.rows_dropped += u64::from(
+                            dir.purge_drop_tombstoned_file_row(&row.0, &t.record_ref)
+                                .await?
+                                > 0,
+                        );
+                    }
+                    InlineFileCut::IdOnlyStub => {
+                        stub_inline_file_row(dir, row, &t.record_ref).await?;
+                    }
+                }
             }
         }
     }
