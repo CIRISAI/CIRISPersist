@@ -92,8 +92,10 @@ classifiers = [
 # 7943a2af): dial hints, the composite delivery receipt, bundle-voice CWT sub.
 # v62.0.0 (CIRISVerify v23.9.0 re-pin, Eric 11-30) — floor moves to v23.9.0
 # (`<24`) in lockstep with the Rust pins.
+# v62.0.3 (pre12 roll) — floor moves to v23.11.0: persist builds against its
+# placement rule (`cohort_scope` required), so no older Verify pairs with it.
 dependencies = [
-    "ciris-verify>=23.9.0,<24",
+    "ciris-verify>=23.11.0,<24",
 ]
 dynamic = ["version"]
 
