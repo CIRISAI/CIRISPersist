@@ -533,6 +533,12 @@ pub fn roster_founders(p: &Value) -> Vec<Key> {
     founders_of(&members_of(p))
 }
 
+/// The keys a roster version lists under `members`.
+#[must_use]
+pub fn roster_keys(p: &Value) -> BTreeSet<Key> {
+    members_of(p).into_iter().map(|(k, _)| k).collect()
+}
+
 fn members_of(p: &Value) -> Vec<(Key, Option<String>)> {
     member(p, "members")
         .and_then(Value::as_array)
@@ -559,81 +565,6 @@ fn group_obj(_row: &PRow, ctx: &SeatCtx<'_>, group: &str) -> Option<Obj<Id, Key>
 
 fn counted(row: &PRow) -> bool {
     row.author.is_none()
-}
-
-/// The reason a geographic roster version is held by
-/// [`geographic_unlocated`].
-pub const GEOGRAPHIC_MEMBER_UNLOCATED: &str = "geographic_member_unlocated";
-
-/// v62.0.3 — **the fail-closed stand-in for K39** (`ciris-kernel` 0.6.11's
-/// seat-lane arm: a geographic room admits a member only on an in-force,
-/// contained location proof). DELETE THIS when that arm lands.
-///
-/// The derived `group:roster` versions among `rows` of a `geographic`
-/// community (`SeatFacts::cohort_subkind`, as the seat lane reads it) that
-/// ADD a member: a key the version lists that no version it extends
-/// (`refs.head`, `refs.further_heads`) lists. They are held as waiting,
-/// [`GEOGRAPHIC_MEMBER_UNLOCATED`]: never concluded, never refused. So is a
-/// counted `membership:widening` whose `refs.head` is such a room's version
-/// (the way v62 seats a new member). A version
-/// whose extended version is not among `rows` is held too (its additions
-/// cannot be told). A version that adds nobody (an unseat only) is not held,
-/// nor is a founding version (version 1: its founders voice it themselves;
-/// there is no version it adds to).
-#[must_use]
-pub fn geographic_unlocated(rows: &[PRow]) -> BTreeSet<Id> {
-    let geographic = crate::federation::edition2::payloads::GEOGRAPHIC_SUBKIND;
-    let is_geographic =
-        |r: &PRow| is_family(r, P_ROSTER) && r.seat.cohort_subkind.as_deref() == Some(geographic);
-    let mut held = BTreeSet::new();
-    for r in rows {
-        // A counted widening over a geographic room's version seats a member:
-        // held the same way. Its room is the version it names (`refs.head`).
-        if is_family(r, P_MEMBERSHIP)
-            && r.payload
-                .as_ref()
-                .and_then(|p| dimension_segment(p, 1))
-                .as_deref()
-                == Some("widening")
-            && ids_of(&r.refs, ROLE_HEAD)
-                .iter()
-                .any(|h| rows.iter().any(|x| x.id == *h && is_geographic(x)))
-        {
-            held.insert(r.id);
-            continue;
-        }
-        if !is_geographic(r) {
-            continue;
-        }
-        let parents: Vec<Id> = ids_of(&r.refs, ROLE_HEAD)
-            .into_iter()
-            .chain(ids_of(&r.refs, ROLE_FURTHER_HEADS))
-            .collect();
-        if parents.is_empty() {
-            continue;
-        }
-        let mut prior: BTreeSet<Key> = BTreeSet::new();
-        let mut unknown = false;
-        for pid in &parents {
-            match rows
-                .iter()
-                .find(|x| x.id == *pid)
-                .and_then(|x| x.payload.as_ref())
-            {
-                Some(pp) => prior.extend(members_of(pp).into_iter().map(|(k, _)| k)),
-                None => unknown = true,
-            }
-        }
-        let adds = r
-            .payload
-            .as_ref()
-            .map(|p| members_of(p).into_iter().any(|(k, _)| !prior.contains(&k)))
-            .unwrap_or(false);
-        if unknown || adds {
-            held.insert(r.id);
-        }
-    }
-    held
 }
 
 // ---------------------------------------------------------------------------

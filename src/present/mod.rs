@@ -30,6 +30,7 @@ pub mod blob;
 pub mod content;
 pub mod keys;
 pub mod kind;
+pub mod location;
 pub mod root;
 pub mod route;
 pub mod row;

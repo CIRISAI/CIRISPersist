@@ -97,16 +97,16 @@ pub fn validate_location_cell(cell_id: &str, cell_resolution: u8) -> Result<(), 
 /// the geographic-subkind community admission predicate (#154 Ask 4) and
 /// the `communities_containing(cell)` cascade read.
 pub fn h3_cell_contained(contained_cell_id: &str, container_cell_id: &str) -> bool {
-    let (Ok(contained), Ok(container)) = (
-        CellIndex::from_str(contained_cell_id),
-        CellIndex::from_str(container_cell_id),
+    // The containment is the Kernel's (`location::h3::contains`, bit
+    // arithmetic on the index): persist spells the two cells as the indexes
+    // the caller decoded and keeps no rule of its own.
+    let (Some(contained), Some(container)) = (
+        crate::present::location::cell_index(contained_cell_id),
+        crate::present::location::cell_index(container_cell_id),
     ) else {
         return false;
     };
-    if contained.resolution() < container.resolution() {
-        return false; // coarser than the container can't be inside it
-    }
-    contained.parent(container.resolution()) == Some(container)
+    crate::present::k5::location::h3::contains(container, contained) == Some(true)
 }
 
 /// v4.11.0 (CIRISPersist#154 Ask 4) — read a geographic community's

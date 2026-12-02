@@ -162,7 +162,8 @@ where
     }
     match crate::ask::seats::row_reading(dir, row_id).await {
         Ok(crate::ask::seats::RowReading::Concluded) => return Ok(RowState::Concluded),
-        // v62.0.3 — the K39 stand-in: held as waiting, by name.
+        // CC 3.2 (K39): the Kernel's `location::admits_member` says the
+        // version concludes nothing; held, by name.
         Ok(crate::ask::seats::RowReading::GeographicMemberUnlocated) => {
             return Ok(RowState::Held(super::fold::HeldReason {
                 row_id: *row_id,
@@ -170,9 +171,10 @@ where
                 tier: String::new(),
                 replicated: false,
                 plane: String::new(),
-                reason: crate::present::seat::GEOGRAPHIC_MEMBER_UNLOCATED.to_owned(),
-                detail: "a geographic room's version adds a member; held until the rule \
-                         crate reads location proofs (K39)"
+                reason: super::fold::reason::gc5::GEOGRAPHIC_MEMBER_UNLOCATED.to_owned(),
+                detail: "a geographic room's version adds a member the Kernel's \
+                         `location::admits_member` does not admit: no in-force location \
+                         proof inside the constraint cell is cited for it"
                     .to_owned(),
                 since_us: 0,
             }))

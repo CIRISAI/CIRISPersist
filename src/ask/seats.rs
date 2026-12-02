@@ -1294,8 +1294,9 @@ pub struct Presented {
     law: &'static SeatLaw,
     /// Rows left out because their past is not all held (room reads only).
     stalled: Vec<Stalled>,
-    /// v62.0.3 (K39 stand-in) — geographic roster versions held, not
-    /// presented ([`crate::present::seat::geographic_unlocated`]).
+    /// CC 3.2 (K39) — the rows of a geographic room the Kernel's
+    /// `location::admits_member` does not admit: left out of the rows, so
+    /// they conclude nothing.
     geographic_held: BTreeSet<RowId>,
 }
 
@@ -1437,6 +1438,104 @@ fn drop_held_record_cites(rows: &mut [PRow], unproven: &BTreeSet<RowId>) {
     }
 }
 
+/// The constraint cell of a geographic community's record
+/// (`cohort_subkind_payload.geographic_constraint.cell_id`), as the H3 index
+/// it spells; `None` where the record states none (the Kernel contains
+/// nothing in a cell that is no cell).
+fn geographic_cell(r: &PRow) -> Option<u64> {
+    r.payload
+        .as_ref()
+        .and_then(|p| p.get_text("cohort_subkind_payload"))
+        .and_then(|v| v.get_text("geographic_constraint"))
+        .and_then(|v| v.get_text("cell_id"))
+        .and_then(ciris_verify_core::cde::Value::as_text)
+        .and_then(crate::present::location::cell_index)
+}
+
+fn is_geographic_version(r: &PRow) -> bool {
+    fam(r, P_ROSTER)
+        && r.seat.cohort_subkind.as_deref()
+            == Some(crate::federation::edition2::payloads::GEOGRAPHIC_SUBKIND)
+}
+
+/// The rows among `rows` the Kernel's `location::admits_member` does not
+/// admit (CC 3.2, K39), and `rows` without them. A candidate is a `group:roster`
+/// version of a `geographic` community (the members it adds: those it lists
+/// that no version it extends lists, every member for a founding) and a
+/// counted `membership:widening` whose `refs.head` is such a version (its
+/// joiner). Persist presents the location proofs, the version's cites and
+/// the constraint cell; the Kernel decides. A row that is left out can leave
+/// out what stands on it, so the reading repeats until none is added.
+fn without_unadmitted_geographic(rows: Vec<PRow>, law: &SeatLaw) -> (Vec<PRow>, BTreeSet<RowId>) {
+    let mut held: BTreeSet<RowId> = BTreeSet::new();
+    if !rows.iter().any(is_geographic_version) {
+        return (rows, held);
+    }
+    loop {
+        let kept: Vec<PRow> = rows
+            .iter()
+            .filter(|r| !held.contains(&r.id))
+            .cloned()
+            .collect();
+        let found: BTreeSet<RowId> = with_concluded(&kept, law, |sc, _| {
+            let same_author = |a: &Key, b: &Key| a == b;
+            let mut out = BTreeSet::new();
+            for r in &kept {
+                let (room, new_members): (&PRow, Vec<Key>) =
+                    if is_geographic_version(r) {
+                        let mut prior: BTreeSet<Key> = BTreeSet::new();
+                        for pid in &r.seat.head {
+                            if let Some(pp) = kept.iter().find(|x| x.id == *pid) {
+                                if let Some(p) = pp.payload.as_ref() {
+                                    prior.extend(crate::present::seat::roster_keys(p));
+                                }
+                            }
+                        }
+                        let listed = r
+                            .payload
+                            .as_ref()
+                            .map(crate::present::seat::roster_keys)
+                            .unwrap_or_default();
+                        (r, listed.difference(&prior).cloned().collect())
+                    } else if fam(r, P_MEMBERSHIP)
+                        && r.author.is_none()
+                        && text_member(r, "dimension")
+                            .is_some_and(|d| d.starts_with("membership:widening"))
+                    {
+                        match r.seat.head.iter().find_map(|h| {
+                            kept.iter().find(|x| x.id == *h && is_geographic_version(x))
+                        }) {
+                            Some(v) => (v, vec![r.sub.clone()]),
+                            None => continue,
+                        }
+                    } else {
+                        continue;
+                    };
+                let cell = geographic_cell(room).unwrap_or(0);
+                // `Ok(false)`: the version concludes nothing. `Err(Wait)`: a
+                // proof it cites is not held; it is not kept until it is.
+                if !matches!(
+                    crate::present::k5::location::admits_member(
+                        sc,
+                        &same_author,
+                        &r.id,
+                        cell,
+                        &new_members
+                    ),
+                    Ok(true)
+                ) {
+                    out.insert(r.id);
+                }
+            }
+            out
+        });
+        if found.is_empty() {
+            return (kept, held);
+        }
+        held.extend(found);
+    }
+}
+
 async fn present_for<D>(dir: &D, seed: &Seed) -> Result<Presented, AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -1460,14 +1559,15 @@ where
             row: *n,
         });
     }
-    // v62.0.3 — the fail-closed stand-in for K39 (`ciris-kernel` 0.6.11's
-    // seat-lane arm): a geographic roster version that adds a member is
-    // held, not presented, so it concludes nothing. Delete with the arm.
-    let geographic_held = crate::present::seat::geographic_unlocated(&rows);
+    // CC 3.2 (K39): a geographic room's version, or a counted widening over
+    // one, concludes only as the Kernel's `location::admits_member` admits
+    // the members it adds. The ones it does not admit are left out, so they
+    // conclude nothing (and what stands on them with them).
     let rows: Vec<PRow> = rows
         .into_iter()
-        .filter(|r| !unproven.contains(&r.id) && !geographic_held.contains(&r.id))
+        .filter(|r| !unproven.contains(&r.id))
         .collect();
+    let (rows, geographic_held) = without_unadmitted_geographic(rows, law);
     Ok(Presented {
         rows,
         over,
@@ -2041,15 +2141,16 @@ where
 pub enum RowReading {
     /// The crate concludes it.
     Concluded,
-    /// v62.0.3 — the K39 stand-in: a geographic roster version that adds a
-    /// member, held until `ciris-kernel` 0.6.11's seat-lane arm reads its
-    /// location proofs ([`crate::present::seat::GEOGRAPHIC_MEMBER_UNLOCATED`]).
+    /// CC 3.2 (K39): a geographic room's version, or a counted widening over
+    /// one, that adds a member the Kernel's `location::admits_member` does
+    /// not admit: it concludes nothing (the held reason
+    /// `geographic_member_unlocated`).
     GeographicMemberUnlocated,
     /// Not concluded.
     NotConcluded,
 }
 
-/// [`row_concluded`], telling the K39 hold apart.
+/// [`row_concluded`], telling the K39 verdict apart.
 ///
 /// # Errors
 /// As [`row_concluded`].

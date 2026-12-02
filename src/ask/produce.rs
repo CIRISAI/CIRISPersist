@@ -3317,14 +3317,16 @@ pub enum LocationPlacement<'a> {
 
 /// What a `location_proof:v1` row states (CC ruling C38): `cell_id` (15
 /// lower-case hex characters, an H3 cell), `cell_resolution` (at most 7 and
-/// the cell's own), `asserted_at`, and `valid_until` (optional: absent is
-/// indefinite, live wherever liveness is read). `author` = `sub` = the
-/// subject, `pen.iss`.
+/// the cell's own), `asserted_at`, and `valid_until` (the producer may omit it, but
+/// the Kernel's `location::in_force` reads a proof that states none as NOT in
+/// force, so no geographic room admits a member on it). `author` = `sub` =
+/// the subject, `pen.iss`.
 ///
-/// `attestation_evidence` is NOT written: it is a BLIND member (ruling C39,
-/// other-authored evidence), carried only through the producers' blind
-/// option (`blind: &[&str]`, `erasable::seal`, lane-disclosure), never in
-/// clear.
+/// `attestation_evidence` is NOT written: this struct has no field for it and
+/// [`location_proof`] returns a plain [`Draft`], no disclosures. The member is
+/// blind (ruling C39, other-authored evidence): a producer that carried it
+/// would mint it as a disclosure from the family's blind cell, as
+/// [`content_row`] does (`blind_body`), never in clear.
 #[derive(Clone, Copy, Debug)]
 pub struct LocationProofFacts<'a> {
     /// The H3 cell, lowercase hex.
@@ -3335,8 +3337,9 @@ pub struct LocationProofFacts<'a> {
     pub cell_resolution: u8,
     /// `asserted_at`, POSIX ms.
     pub asserted_at_ms: u64,
-    /// `valid_until`, POSIX ms. Whether a held proof is in force at an
-    /// instant is the rule crate's reading, not this row's.
+    /// `valid_until`, POSIX ms. Required for the proof ever to be in force
+    /// (`location::in_force`); whether it is in force at an instant is the
+    /// rule crate's reading, not this row's.
     pub valid_until_ms: Option<u64>,
     /// Where the row is placed.
     pub placement: LocationPlacement<'a>,
