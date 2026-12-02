@@ -1,4 +1,4 @@
-//! v62.0.3 (pre12) — the MLS reads (CC 5.1, Kernel 0.6.11 `mls`): the
+//! v62.0.3 (pre12) — the MLS reads (CC 5.1, Kernel 0.6.12 `mls`): the
 //! current Commit head of a group, a branch's standing, the delta between
 //! Commits, and whether a KeyPackage is spent, and by which Commit.
 //!
@@ -14,6 +14,15 @@
 //! element, so a vouch is not found by its room: all are gathered, with the
 //! withdrawals of them, and the Kernel keeps the ones whose disclosed entry
 //! names the room).
+//!
+//! # One group per call
+//!
+//! A room has its chat group and one MLS group per call. A Commit states its
+//! group in `group` (32 bytes; CC staged 2026-12-02, named at the next tag);
+//! one stating none is the chat group's. The Kernel's readings take one
+//! group's Commits per call, so the Commits are gathered by group
+//! ([`MlsGroup`]): the head is asked of a named group, a Commit's standing
+//! and delta of its own group, and a KeyPackage's spending of every group.
 //!
 //! # The two inputs no single row carries
 //!
@@ -94,6 +103,31 @@ pub enum Trees<'a> {
     Stated(&'a MlsState),
 }
 
+/// Which MLS group of a room a read is of (CC 5.1): a room has its chat
+/// group and one group per call. A Commit states its group in `group` (32
+/// bytes, the MLS group id); a Commit that states none is the chat group's.
+/// The Kernel's Commit readings take ONE group's Commits per call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MlsGroup<'a> {
+    /// The room's chat group: the Commits stating no `group`, and those
+    /// stating the room's chat group id (Verify's `mls_group_id`).
+    Chat,
+    /// The group with this MLS group id (a call group, or the chat group
+    /// named by its id).
+    Of(&'a [u8; 32]),
+}
+
+/// The MLS group id a Commit row states (`group`, 32 bytes), if any. A
+/// lookup: persist reads no MLS byte and does not check the member against
+/// the message (that check is the MLS-parsing node's).
+fn stated_group(row: &PRow) -> Option<[u8; 32]> {
+    row.payload
+        .as_ref()
+        .and_then(|p| p.get_text("group"))
+        .and_then(Value::as_bytes)
+        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+}
+
 fn presented_of(t: Trees<'_>) -> BTreeSet<RowId> {
     match t {
         Trees::Stated(m) => m.vouches.clone(),
@@ -105,7 +139,11 @@ fn presented_of(t: Trees<'_>) -> BTreeSet<RowId> {
 struct Gathered {
     cr: seats::ConcludedRoom,
     rows: Vec<PRow>,
-    commits: BTreeSet<RowId>,
+    /// Every Commit placed at the room, with the MLS group id it is of (the
+    /// one it states, else the room's chat group id).
+    commits: BTreeMap<RowId, [u8; 32]>,
+    /// The room's chat group id (Verify's `mls_group_id`).
+    chat: [u8; 32],
 }
 
 fn same_group(row: &PRow, group: &str) -> bool {
@@ -164,12 +202,19 @@ where
     for r in &mut rows {
         derive(r);
     }
+    let chat = ciris_verify_core::edition2::room::mls_group_id(&group)
+        .map_err(|_| MlsError::NotRow("the room's MLS group id is not derivable"))?;
     let commits = rows
         .iter()
         .filter(|r| r.mls.is_commit && same_group(r, &group))
-        .map(|r| r.id)
+        .map(|r| (r.id, stated_group(r).unwrap_or(chat)))
         .collect();
-    Ok(Gathered { cr, rows, commits })
+    Ok(Gathered {
+        cr,
+        rows,
+        commits,
+        chat,
+    })
 }
 
 /// [`gather`] with the room of each PRESENTED vouch read from the
@@ -198,8 +243,22 @@ where
 
 impl Gathered {
     /// Set each Commit's tree, then ask the Kernel.
+    /// The MLS group id `group` names in this room.
+    fn id_of(&self, group: MlsGroup<'_>) -> [u8; 32] {
+        match group {
+            MlsGroup::Chat => self.chat,
+            MlsGroup::Of(g) => *g,
+        }
+    }
+
+    /// The group a held Commit of this room is of.
+    fn group_of(&self, commit: &RowId) -> Option<[u8; 32]> {
+        self.commits.get(commit).copied()
+    }
+
     fn ask<T>(
         &mut self,
+        group: [u8; 32],
         trees: Trees<'_>,
         f: impl FnOnce(
             &crate::present::k5::layers::Concluded<'_, PRow>,
@@ -243,7 +302,13 @@ impl Gathered {
                 };
             }
         }
-        let commits = self.commits.clone();
+        // one group's Commits per call (CC 5.1)
+        let commits: BTreeSet<RowId> = self
+            .commits
+            .iter()
+            .filter(|(_, g)| **g == group)
+            .map(|(id, _)| *id)
+            .collect();
         self.cr.presented().read_over(&self.rows, |c, spec| {
             f(c, spec, law, &parties, &obj, &commits)
         })
@@ -260,13 +325,15 @@ impl Gathered {
 pub async fn commit_head<D>(
     dir: &D,
     room: &GroupId32,
+    group: MlsGroup<'_>,
     trees: Trees<'_>,
 ) -> Result<CommitHead<RowId>, MlsError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     let mut g = gather_with_vouches(dir, room, &presented_of(trees)).await?;
-    Ok(g.ask(trees, |c, spec, law, who, obj, commits| {
+    let gid = g.id_of(group);
+    Ok(g.ask(gid, trees, |c, spec, law, who, obj, commits| {
         mls::commit_head(c, law, spec, who, obj, commits)
     }))
 }
@@ -286,7 +353,9 @@ where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     let mut g = gather_with_vouches(dir, room, &presented_of(trees)).await?;
-    g.ask(trees, |c, spec, law, who, obj, _| {
+    // the group is the Commit's own (the one it states, else the chat group)
+    let gid = g.group_of(commit).unwrap_or(g.chat);
+    g.ask(gid, trees, |c, spec, law, who, obj, _| {
         mls::branch_standing(c, law, spec, who, obj, commit)
     })
     .map_err(|w| MlsError::Waiting(w.0))
@@ -308,7 +377,9 @@ where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     let mut g = gather_with_vouches(dir, room, &presented_of(trees)).await?;
-    g.ask(trees, |c, spec, law, who, obj, _| {
+    // the group is the Commit's own (the one it states, else the chat group)
+    let gid = g.group_of(commit).unwrap_or(g.chat);
+    g.ask(gid, trees, |c, spec, law, who, obj, _| {
         mls::commit_delta(c, law, spec, who, obj, commit)
     })
     .map_err(|w| MlsError::Waiting(w.0))
@@ -330,9 +401,17 @@ where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     let mut g = gather_with_vouches(dir, room, &presented_of(trees)).await?;
-    Ok(g.ask(trees, |c, spec, law, who, obj, commits| {
-        mls::key_package_spent_by(c, law, spec, who, obj, commits, package)
-    }))
+    // The Kernel reads one group's Commits per call; a KeyPackage is spent by
+    // a standing Commit of ANY group of its room, so each group held is asked
+    // and the answers are joined (no Commit is picked).
+    let groups: BTreeSet<[u8; 32]> = g.commits.values().copied().collect();
+    let mut by: BTreeSet<RowId> = BTreeSet::new();
+    for gid in groups {
+        by.extend(g.ask(gid, trees, |c, spec, law, who, obj, commits| {
+            mls::key_package_spent_by(c, law, spec, who, obj, commits, package)
+        }));
+    }
+    Ok(by)
 }
 
 /// **Whether a KeyPackage row is spent** (`mls::key_package_spent`).

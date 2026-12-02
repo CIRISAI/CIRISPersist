@@ -39,9 +39,10 @@ impl Engine {
     pub async fn mls_commit_head(
         &self,
         room: &GroupId32,
+        group: mls::MlsGroup<'_>,
         trees: Trees<'_>,
     ) -> Result<CommitHead<RowId>, MlsError> {
-        on_backend!(self, b => mls::commit_head(b, room, trees).await)
+        on_backend!(self, b => mls::commit_head(b, room, group, trees).await)
     }
 
     /// **Whether a Commit stands** (`mls::branch_standing`): a call key is

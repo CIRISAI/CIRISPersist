@@ -142,12 +142,12 @@ async fn kernel_cases_door_replay() {
         }
     }
     let cases = index["cases"].as_array().expect("cases");
-    assert_eq!(cases.len(), 16, "sixteen cases");
+    assert_eq!(cases.len(), 18, "eighteen cases");
     let mut total = 0;
     for c in cases {
         total += statements_of(c, &pools).len();
     }
-    assert_eq!(total, 279, "279 statements");
+    assert_eq!(total, 329, "329 statements");
 
     let mut table = Vec::new();
     let mut lines = Vec::new();

@@ -9,7 +9,7 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::mls::{MlsState, Trees};
+use ciris_persist::ask::mls::{MlsGroup, MlsState, Trees};
 use ciris_persist::ask::produce::mls::{
     commit, key_package, leaf_vouch, welcome, CommitFacts, KeyPackageFacts, LeafVouchFacts,
     MlsRoom, VouchPlacement, WelcomeFacts,
@@ -261,7 +261,7 @@ async fn spent_and_served(dsn: &str) {
         .await
         .expect("read"));
     assert_eq!(
-        e.mls_commit_head(gid, Trees::Stated(&st))
+        e.mls_commit_head(gid, MlsGroup::Chat, Trees::Stated(&st))
             .await
             .expect("head"),
         CommitHead::One(c1)
@@ -322,7 +322,7 @@ async fn fork_and_welcome(dsn: &str) {
     let all = [c1, next[0], next[1]];
     let mut st = state(&all.map(|i| (i, vec![])), &[]);
     assert_eq!(
-        e.mls_commit_head(gid, Trees::Stated(&st))
+        e.mls_commit_head(gid, MlsGroup::Chat, Trees::Stated(&st))
             .await
             .expect("head"),
         CommitHead::Fork(next.iter().copied().collect()),
@@ -345,7 +345,7 @@ async fn fork_and_welcome(dsn: &str) {
     let c3_id = put(e, &w.p, &c3).await;
     st.trees.insert(c3_id, vec![]);
     assert_eq!(
-        e.mls_commit_head(gid, Trees::Stated(&st))
+        e.mls_commit_head(gid, MlsGroup::Chat, Trees::Stated(&st))
             .await
             .expect("head"),
         CommitHead::One(c3_id),
@@ -476,6 +476,71 @@ async fn extension_members(dsn: &str) {
     put(e, &w.p, &with).await;
 }
 
+/// A room's Commits are gathered BY GROUP (CC 5.1): a call group's first
+/// Commit is no rival of the chat group's. Asked as one set the two firsts
+/// would read as a fork.
+async fn by_group(dsn: &str) {
+    let w = world(dsn).await;
+    let e = &w.p.engine;
+    let (gid, c1) = (&w.gid, w.c1_id);
+    let call = [0x7Au8; 32];
+    let draft = commit(
+        &w.p.pen,
+        &CommitFacts {
+            room: room_of(&w.group),
+            message: b"commit-call-first",
+            head: &w.head,
+            prev: None,
+            further_prev: &[],
+            spends: &[w.kp_id.0],
+            group: Some(&call),
+            asserted_at_ms: 8_200,
+        },
+    )
+    .expect("draft");
+    let cc = put(e, &w.p, &draft).await;
+    let st = state(&[(c1, vec![]), (cc, vec![])], &[]);
+    let t = Trees::Stated(&st);
+    assert_eq!(
+        e.mls_commit_head(gid, MlsGroup::Chat, t)
+            .await
+            .expect("head"),
+        CommitHead::One(c1),
+        "the chat group's head is not disturbed by a call group's Commit"
+    );
+    assert_eq!(
+        e.mls_commit_head(gid, MlsGroup::Of(&call), t)
+            .await
+            .expect("head"),
+        CommitHead::One(cc)
+    );
+    // The chat group named by its id is the chat group.
+    let chat = ciris_verify_core::edition2::room::mls_group_id(&w.group).expect("chat id");
+    assert_eq!(
+        e.mls_commit_head(gid, MlsGroup::Of(&chat), t)
+            .await
+            .expect("head"),
+        CommitHead::One(c1)
+    );
+    // A group no held Commit states has no head.
+    assert_eq!(
+        e.mls_commit_head(gid, MlsGroup::Of(&[0x11; 32]), t)
+            .await
+            .expect("head"),
+        CommitHead::Empty
+    );
+    // Standing and delta are read in the Commit's own group.
+    assert!(e.mls_branch_standing(gid, &cc, t).await.expect("read"));
+    assert!(e.mls_branch_standing(gid, &c1, t).await.expect("read"));
+    // A KeyPackage is spent by a standing Commit of any group of its room.
+    assert_eq!(
+        e.mls_key_package_spent_by(gid, &w.kp_id, t)
+            .await
+            .expect("read"),
+        BTreeSet::from([c1, cc])
+    );
+}
+
 macro_rules! both {
     ($name:ident, $f:ident $(, #[$attr:meta])*) => {
         mod $name {
@@ -513,3 +578,4 @@ both!(
     the_group_and_kem_members_ride_the_open_tail,
     extension_members
 );
+both!(a_rooms_commits_are_gathered_by_group, by_group);

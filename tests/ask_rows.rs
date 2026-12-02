@@ -93,18 +93,29 @@ fn identities() -> BTreeMap<String, BTreeMap<String, String>> {
 
 /// Rows the review found unpresentable while two keys of the author voiced
 /// one row. RULED (Kernel G2): the statement of least statement id among
-/// those whose `iss` is the author presents; they now present once. Each is
-/// the first 10 hex of a row id. Re-pinned at Verify v23.11.0 (placement re-mint
-/// changed every row id): the six identity rows with two statements of the author
-/// (a key:record row is excluded: its presenter is the key the record is of).
-const AMBIGUOUS_BEFORE: [&str; 6] = [
-    "92fea8e7a0",
-    "996174550a",
-    "2109bd6abc",
-    "025733508d",
-    "45fa2ccfe4",
-    "fd754775cc",
-];
+/// those whose `iss` is the author presents; they present once. The rows are
+/// DERIVED from the minted cases (a row with two statements of its author; a
+/// key:record row is excluded: its presenter is the key the record is of), so
+/// a re-mint moves no pin. At least this many are present.
+const AMBIGUOUS_AT_LEAST: usize = 3;
+
+/// The IDENTITY rows of a stored case that several statements voice, one at
+/// least by the author's own key (`iss` is the author).
+fn twice_by_author(rows: &[Option<AdmittedRow>]) -> BTreeSet<RowId> {
+    let key_record = ciris_verify_core::namespace_match::family_id("key:record");
+    let mut by: BTreeMap<RowId, (usize, bool)> = BTreeMap::new();
+    for a in rows.iter().flatten() {
+        if a.family != key_record && a.family.starts_with("identity:") && a.author.is_some() {
+            let e = by.entry(a.row_id).or_default();
+            e.0 += 1;
+            e.1 |= a.author.as_ref() == Some(&a.iss);
+        }
+    }
+    by.into_iter()
+        .filter(|(_, (n, own))| *n >= 2 && *own)
+        .map(|(r, _)| r)
+        .collect()
+}
 
 fn short(id: &RowId) -> String {
     id.hex()[..10].to_owned()
@@ -253,6 +264,7 @@ async fn every_row_loads_with_its_voices() {
             family.insert(a.row_id, a.family.clone());
         }
         let ids: Vec<RowId> = voices.keys().copied().collect();
+        let named = twice_by_author(&rows);
         let loaded = load_rows(d.as_ref(), &ids).await.expect("load_rows");
         assert_eq!(loaded.len(), ids.len(), "{case}");
         for (id, l) in loaded {
@@ -260,11 +272,11 @@ async fn every_row_loads_with_its_voices() {
                 Loaded::Row(p) => {
                     assert_eq!(p.id, id, "{case}");
                     assert_eq!(p.voices.len(), voices[&id], "{case}: voice count");
-                    if AMBIGUOUS_BEFORE.contains(&short(&id).as_str()) {
+                    let mine: Vec<&AdmittedRow> =
+                        rows.iter().flatten().filter(|a| a.row_id == id).collect();
+                    if named.contains(&id) {
                         seen_named.insert(short(&id));
                         // Signer: least statement id among iss == author.
-                        let mine: Vec<&AdmittedRow> =
-                            rows.iter().flatten().filter(|a| a.row_id == id).collect();
                         let author = mine[0].author.clone().expect("authored");
                         let least = mine
                             .iter()
@@ -308,8 +320,11 @@ async fn every_row_loads_with_its_voices() {
             Loaded::Absent
         ));
     }
-    let expected: BTreeSet<String> = AMBIGUOUS_BEFORE.iter().map(|s| (*s).to_owned()).collect();
-    assert_eq!(seen_named, expected, "the six rows each present once");
+    assert!(
+        seen_named.len() >= AMBIGUOUS_AT_LEAST,
+        "rows with two statements of their author are in the cases and each presents once: \
+         {seen_named:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -695,18 +710,33 @@ async fn the_key_lane_reaches_the_predecessor_and_the_identity() {
     let c = "persons.keys_genesis_revoked";
     let eng = engine().await;
     let d = eng.federation_directory();
-    store(d.as_ref(), find(c), &BTreeSet::new()).await;
-    let lane: BTreeSet<String> = key_lane_of(d.as_ref(), &[ids[c]["p1b"].clone()])
+    let rows = store(d.as_ref(), find(c), &BTreeSet::new()).await;
+    let lane: BTreeSet<RowId> = key_lane_of(d.as_ref(), &[ids[c]["p1b"].clone()])
         .await
         .expect("lane")
-        .iter()
-        .map(short)
+        .into_iter()
         .collect();
-    // Re-pinned at Verify v23.11.0: the key:record / key:revocation rows
-    // about p1b and about the genesis key p1 (two records of p1b, its
-    // revocation, and the genesis key's record).
-    for want in ["754ed5ec46", "4449e3f71c", "ab5598762e", "5fa13d41c9"] {
-        assert!(lane.contains(want), "{c}: {want} in the lane of p1b");
+    // The key:record / key:revocation rows about p1b and about the genesis
+    // key p1, derived from the case (a re-mint moves no pin).
+    let about = [ids[c]["p1b"].clone(), ids[c]["p1"].clone()];
+    let want: Vec<&AdmittedRow> = rows
+        .iter()
+        .flatten()
+        .filter(|a| (a.family == rec || a.family == rev) && about.contains(&a.sub))
+        .collect();
+    for who in &about {
+        assert!(
+            want.iter().any(|a| &a.sub == who && a.family == rec),
+            "{c}: a record of {who}"
+        );
+    }
+    assert!(want.iter().any(|a| a.family == rev), "{c}: a revocation");
+    for a in want {
+        assert!(
+            lane.contains(&a.row_id),
+            "{c}: {} in the lane of p1b",
+            short(&a.row_id)
+        );
     }
 }
 
@@ -727,17 +757,22 @@ async fn the_set_key_follows_voices_not_order() {
             .filter(|(_, v)| v.len() > 1)
             .map(|(r, v)| (*r, *v.last().unwrap()))
             .collect();
-        // At most one plain row and every expected not-presentable row.
+        // The rows two statements of whose author voice them (derived, as in
+        // `every_row_loads_with_its_voices`).
+        let named: BTreeSet<RowId> = if multi.is_empty() {
+            BTreeSet::new()
+        } else {
+            let eng = engine().await;
+            let d = eng.federation_directory();
+            let all = store(d.as_ref(), &stmts, &BTreeSet::new()).await;
+            twice_by_author(&all)
+        };
+        // At most one plain row and every such row.
         let mut picks: Vec<(RowId, usize)> = multi.first().copied().into_iter().collect();
-        picks.extend(
-            multi
-                .iter()
-                .filter(|(r, _)| AMBIGUOUS_BEFORE.contains(&short(r).as_str()))
-                .copied(),
-        );
+        picks.extend(multi.iter().filter(|(r, _)| named.contains(r)).copied());
         picks.dedup();
         for (row, idx) in picks {
-            let np = AMBIGUOUS_BEFORE.contains(&short(&row).as_str());
+            let np = named.contains(&row);
             let eng = engine().await;
             let d = eng.federation_directory();
             let rows = store(d.as_ref(), &stmts, &BTreeSet::from([idx])).await;
