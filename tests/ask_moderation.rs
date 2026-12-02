@@ -285,7 +285,7 @@ async fn flags_body(dsn: &str) {
     };
     let msg = sign(
         b,
-        &content_row(&b.pen, "chat:message:v1", &body, &facts).unwrap(),
+        &content_row(&b.pen, "chat:message:v1", &body, &facts, &[]).unwrap(),
     )
     .await;
     let item = put(e, &msg).await;

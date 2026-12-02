@@ -179,6 +179,7 @@ async fn run(dsn: &str, base: u64) {
             None,
             &body,
             &facts(base + 1000),
+            &[],
         )
         .unwrap(),
     )
@@ -278,6 +279,7 @@ async fn run(dsn: &str, base: u64) {
             None,
             &body,
             &facts(base + 1100),
+            &[],
         )
         .unwrap(),
     )
@@ -446,6 +448,7 @@ async fn run(dsn: &str, base: u64) {
                 voice: RoomVoice::Private(&voice_head),
                 ..facts(base + 4000)
             },
+            &[],
         )
         .unwrap(),
     )

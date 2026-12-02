@@ -196,6 +196,7 @@ async fn run(dsn: &str, base: u64) {
             None,
             &body,
             &facts,
+            &[],
         )
         .unwrap(),
     )
@@ -316,6 +317,7 @@ async fn run(dsn: &str, base: u64) {
             Some(&small),
             &body,
             &facts,
+            &[],
         )
         .unwrap(),
     )
@@ -515,6 +517,7 @@ fn small_file(
             voice: RoomVoice::Public,
             asserted_at_ms: at,
         },
+        &[],
     )
     .unwrap();
     (redraft(&d, pen, edit), sha)
@@ -789,6 +792,7 @@ async fn run_reach(dsn: &str, base: u64) {
                 voice: RoomVoice::Public,
                 asserted_at_ms: base + 100,
             },
+            &[],
         )
         .unwrap(),
     )

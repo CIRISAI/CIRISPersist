@@ -265,6 +265,7 @@ async fn scenario(nodes: NodeMaker) {
             in_row.then_some(bytes),
             &public,
             &facts(at),
+            &[],
         )
         .expect("file row")
     };

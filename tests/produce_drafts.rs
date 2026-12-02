@@ -656,7 +656,7 @@ async fn content_rows_pass_verify_and_the_body_bytes_are_as_written_by_hand() {
     // Hand-written expected bytes for the body {"a": 1}: the text key
     // "body" (64 62 6f 64 79) then the map (a1 61 61 01).
     let small = Value::Map(vec![(t("a"), Value::Uint(1))]);
-    let d = content_row(&a.pen, "chat:message:v1", &small, &facts).expect("small");
+    let d = content_row(&a.pen, "chat:message:v1", &small, &facts, &[]).expect("small");
     let expected: [u8; 9] = [0x64, 0x62, 0x6f, 0x64, 0x79, 0xa1, 0x61, 0x61, 0x01];
     assert!(
         d.payload.windows(expected.len()).any(|w| w == expected),
@@ -676,7 +676,7 @@ async fn content_rows_pass_verify_and_the_body_bytes_are_as_written_by_hand() {
     ]);
     let mut target_st = Vec::new();
     for dim in ["chat:message:v1", "chat:call:v1"] {
-        let d = content_row(&a.pen, dim, &body, &facts).expect("content");
+        let d = content_row(&a.pen, dim, &body, &facts, &[]).expect("content");
         let st = sign(&a, &d).await;
         assert_eq!(
             parts(&st)
@@ -696,7 +696,8 @@ async fn content_rows_pass_verify_and_the_body_bytes_are_as_written_by_hand() {
         asserted_at_ms: 2500,
         ..facts
     };
-    let ed = content_edit(&a.pen, "chat:message:v1", &target_st, &body, &facts2).expect("edit");
+    let ed =
+        content_edit(&a.pen, "chat:message:v1", &target_st, &body, &facts2, &[]).expect("edit");
     verdict("content_edit", &sign(&a, &ed).await, &kd, None);
     let r = Retraction {
         target_statement: &target_st,
@@ -719,7 +720,7 @@ async fn content_rows_pass_verify_and_the_body_bytes_are_as_written_by_hand() {
     // Refusals: a stranger's retraction, an undecodable target.
     let m = person(0x22).await;
     assert!(content_withdraw(&m.pen, &r).is_err(), "not the author");
-    assert!(content_edit(&m.pen, "chat:message:v1", &target_st, &body, &facts2).is_err());
+    assert!(content_edit(&m.pen, "chat:message:v1", &target_st, &body, &facts2, &[]).is_err());
     let junk = Retraction {
         target_statement: b"junk",
         ..r
@@ -745,7 +746,7 @@ async fn private_room_content_and_its_retraction_carry_scope_and_voice() {
     let body = Value::Map(vec![(t("sealed"), Value::Bytes(vec![9; 8]))]);
     let msg = sign(
         &a,
-        &content_row(&a.pen, "chat:message:v1", &body, &facts).expect("private row"),
+        &content_row(&a.pen, "chat:message:v1", &body, &facts, &[]).expect("private row"),
     )
     .await;
     verdict("private content row", &msg, &kd, None);
@@ -802,6 +803,7 @@ async fn a_voice_signed_by_another_kid_keeps_the_row_id() {
                 voice: RoomVoice::Public,
                 asserted_at_ms: 1,
             },
+            &[],
         )
         .unwrap(),
     )
@@ -953,13 +955,13 @@ async fn an_edit_takes_the_targets_placement_and_refuses_another() {
     let body = Value::Map(vec![(t("sealed"), Value::Bytes(vec![1; 4]))]);
     let msg = sign(
         &a,
-        &content_row(&a.pen, "chat:message:v1", &body, &facts).unwrap(),
+        &content_row(&a.pen, "chat:message:v1", &body, &facts, &[]).unwrap(),
     )
     .await;
     // The same placement: copied from the target, and Valid.
     let ed = sign(
         &a,
-        &content_edit(&a.pen, "chat:message:v1", &msg, &body, &facts).unwrap(),
+        &content_edit(&a.pen, "chat:message:v1", &msg, &body, &facts, &[]).unwrap(),
     )
     .await;
     assert_eq!(text_of(&ed, "community_id").as_deref(), Some(GROUP));
@@ -980,7 +982,7 @@ async fn an_edit_takes_the_targets_placement_and_refuses_another() {
         voice: RoomVoice::Public,
         ..facts
     };
-    assert!(content_edit(&a.pen, "chat:message:v1", &msg, &body, &no_voice).is_err());
+    assert!(content_edit(&a.pen, "chat:message:v1", &msg, &body, &no_voice, &[]).is_err());
     // Another room or kind: refused. (A different voice HEAD is the signer's
     // own and is allowed; only the privacy must match the target's.)
     for other in [
@@ -993,7 +995,7 @@ async fn an_edit_takes_the_targets_placement_and_refuses_another() {
             ..facts
         },
     ] {
-        assert!(content_edit(&a.pen, "chat:message:v1", &msg, &body, &other).is_err());
+        assert!(content_edit(&a.pen, "chat:message:v1", &msg, &body, &other, &[]).is_err());
     }
 }
 
@@ -1356,13 +1358,21 @@ async fn a_private_row_cannot_be_drafted_without_its_head_nor_a_public_row_with_
             "chat:message:v1",
             &body,
             &facts(RoomVoice::Private(&voice)),
+            &[],
         )
         .unwrap(),
     )
     .await;
     let public_msg = sign(
         &a,
-        &content_row(&a.pen, "chat:message:v1", &body, &facts(RoomVoice::Public)).unwrap(),
+        &content_row(
+            &a.pen,
+            "chat:message:v1",
+            &body,
+            &facts(RoomVoice::Public),
+            &[],
+        )
+        .unwrap(),
     )
     .await;
     fn retraction<'a>(st: &'a [u8], head: &'a Digest32, v: RoomVoice<'a>) -> Retraction<'a> {
@@ -1390,7 +1400,8 @@ async fn a_private_row_cannot_be_drafted_without_its_head_nor_a_public_row_with_
         "chat:message:v1",
         &public_msg,
         &body,
-        &facts(RoomVoice::Private(&voice))
+        &facts(RoomVoice::Private(&voice)),
+        &[]
     )
     .is_err());
 
@@ -1465,7 +1476,7 @@ async fn a_retraction_names_the_signers_voice_head_not_the_targets() {
     let body = Value::Map(vec![(t("a"), Value::Uint(1))]);
     let msg = sign(
         &a,
-        &content_row(&a.pen, "chat:message:v1", &body, &facts).unwrap(),
+        &content_row(&a.pen, "chat:message:v1", &body, &facts, &[]).unwrap(),
     )
     .await;
     let voice_of = |st: &[u8]| {
@@ -1502,14 +1513,14 @@ async fn a_retraction_names_the_signers_voice_head_not_the_targets() {
     };
     let ed = sign(
         &a,
-        &content_edit(&a.pen, "chat:message:v1", &msg, &body, &edit_facts).unwrap(),
+        &content_edit(&a.pen, "chat:message:v1", &msg, &body, &edit_facts, &[]).unwrap(),
     )
     .await;
     assert_eq!(voice_of(&ed), want);
     verdict("edit under a newer voice head", &ed, &kd, None);
     // An edit's family is the target's: a call dimension is another family
     // leaf but the same family `chat:.`; a file dimension is another family.
-    assert!(content_edit(&a.pen, "file:v1", &msg, &body, &edit_facts).is_err());
+    assert!(content_edit(&a.pen, "file:v1", &msg, &body, &edit_facts, &[]).is_err());
 }
 
 // ------------------------------------------------------------------ round 10
@@ -1956,7 +1967,7 @@ async fn a_room_row_is_served_to_a_member_and_not_to_a_stranger() {
     let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("hi".into()))]);
     let chat = sign(
         &a,
-        &content_row(&a.pen, "chat:message:v1", &body, &facts).expect("chat"),
+        &content_row(&a.pen, "chat:message:v1", &body, &facts, &[]).expect("chat"),
     )
     .await;
     let chat_row = verdict("chat", &chat, &kd, None);
@@ -2177,6 +2188,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         None,
         &pub_body,
         &public,
+        &[],
     )
     .expect("public file");
     verdict("public file", &sign(&a, &d).await, &kd, None);
@@ -2188,6 +2200,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         None,
         &pub_body,
         &public,
+        &[],
     )
     .expect("chunked file");
     verdict("chunked public file", &sign(&a, &d).await, &kd, None);
@@ -2197,7 +2210,8 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         1,
         None,
         &pub_body,
-        &public
+        &public,
+        &[]
     )
     .is_err());
     assert!(file_row(
@@ -2206,7 +2220,8 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         1,
         None,
         &pub_body,
-        &public
+        &public,
+        &[]
     )
     .is_err());
     let sealed = FileBody::Private {
@@ -2221,7 +2236,8 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
             1,
             None,
             &sealed,
-            &public
+            &public,
+            &[]
         )
         .is_err(),
         "a sealed body in a public room is refused"
@@ -2238,6 +2254,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         None,
         &sealed,
         &private,
+        &[],
     )
     .expect("private file");
     verdict("private file", &sign(&a, &d).await, &kd, None);
@@ -2255,6 +2272,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         Some(small),
         &pub_body,
         &public,
+        &[],
     )
     .expect("small public file");
     verdict("small file, bytes in row", &sign(&a, &d).await, &kd, None);
@@ -2273,6 +2291,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
                 bytes,
                 &pub_body,
                 &public,
+                &[],
             )
             .is_err(),
             "{why}"
@@ -2286,6 +2305,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
             Some(&[0u8; 20_000][..]),
             &pub_body,
             &public,
+            &[],
         )
         .is_err(),
         "a large file carries no bytes"
@@ -2376,6 +2396,7 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
             None,
             &body,
             &facts,
+            &[],
         )
         .expect("file row"),
     )
@@ -2583,6 +2604,7 @@ async fn parked_file_bytes_are_kept_when_their_row_lands() {
             None,
             &body,
             &facts,
+            &[],
         )
         .expect("file row"),
     )
@@ -2755,7 +2777,7 @@ async fn the_door_holds_a_file_row_to_the_in_row_bytes_rule() {
     ] {
         let st = sign(
             &a,
-            &content_row(&a.pen, "file:v1", &body(bytes), &facts).unwrap(),
+            &content_row(&a.pen, "file:v1", &body(bytes), &facts, &[]).unwrap(),
         )
         .await;
         let err = e.put_edition2_statement(&st, None).await.expect_err(why);
@@ -2766,7 +2788,7 @@ async fn the_door_holds_a_file_row_to_the_in_row_bytes_rule() {
     }
     let st = sign(
         &a,
-        &content_row(&a.pen, "file:v1", &body(Some(small)), &facts).unwrap(),
+        &content_row(&a.pen, "file:v1", &body(Some(small)), &facts, &[]).unwrap(),
     )
     .await;
     e.put_edition2_statement(&st, None).await.expect("kept");
@@ -3597,13 +3619,23 @@ async fn file_revisions_pass_verify() {
     let addr = FileAddress::Digest(&digest);
     let old = sign(
         &a,
-        &file_row(&a.pen, addr, 20_000, None, &body("a.txt"), &facts).unwrap(),
+        &file_row(&a.pen, addr, 20_000, None, &body("a.txt"), &facts, &[]).unwrap(),
     )
     .await;
     let old_id = verdict("file", &old, &kd, None);
     let renamed = sign(
         &a,
-        &file_revise(&a.pen, &old, addr, 20_000, None, &body("b.txt"), &facts).expect("rename"),
+        &file_revise(
+            &a.pen,
+            &old,
+            addr,
+            20_000,
+            None,
+            &body("b.txt"),
+            &facts,
+            &[],
+        )
+        .expect("rename"),
     )
     .await;
     verdict("rename", &renamed, &kd, None);
@@ -3624,13 +3656,24 @@ async fn file_revisions_pass_verify() {
             None,
             &body("a.txt"),
             &facts,
+            &[],
         )
         .expect("replace"),
     )
     .await;
     verdict("replace", &replaced, &kd, None);
     assert!(
-        file_revise(&b.pen, &old, addr, 20_000, None, &body("a.txt"), &facts).is_err(),
+        file_revise(
+            &b.pen,
+            &old,
+            addr,
+            20_000,
+            None,
+            &body("a.txt"),
+            &facts,
+            &[]
+        )
+        .is_err(),
         "only the author revises its file"
     );
     let other = "group-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
@@ -3649,6 +3692,7 @@ async fn file_revisions_pass_verify() {
         },
         &head,
         RoomVoice::Public,
+        &[],
     )
     .expect("move");
     verdict("move: placed", &sign(&a, &mv.placed).await, &kd, None);
