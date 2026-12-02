@@ -851,3 +851,106 @@ async fn a_receipt_reaches_whoever_its_file_row_reaches_postgres() {
     };
     run_reach(&dsn, fresh_base()).await;
 }
+
+// ── C24: the kept list binds rules 2 to 4, never the signer ──
+
+/// A row of `family` (a registry pattern) by `a`, naming `b` in
+/// `subject_key_ids`, and the Kernel's answer for it over one withdrawal by
+/// `b` (rule 2) and then over one by `a` (rule 1).
+async fn kept_case(a: &Person, b: &Person, family: &str, dimension: &str, at: u64) -> (bool, bool) {
+    use ciris_persist::ask::withdrawals::withdrawn_over;
+    use ciris_persist::present::PRow;
+    let dir = a.engine.federation_directory();
+    let dir = dir.as_ref();
+    let t = |s: &str| Value::Text(s.to_owned());
+    let mut m = vec![
+        (t("author"), t(&a.pen.iss)),
+        (t("asserted_at"), Value::Uint(at)),
+        (t("dimension"), t(dimension)),
+        (t("cohort_scope"), t("federation")),
+        (t("subject_key_ids"), Value::Array(vec![t(&b.pen.iss)])),
+    ];
+    m.sort_by_key(|(k, _)| cde::encode(k));
+    let d = ciris_persist::federation::edition2::emit::draft_row(
+        &a.pen.kid,
+        &a.pen.iss,
+        &a.pen.iss,
+        "scores",
+        &ciris_verify_core::namespace_match::family_id(family),
+        &Value::Map(m),
+    )
+    .unwrap();
+    let target_st = sign(a, &d).await;
+    let present = |st: &[u8]| {
+        let v = ciris_persist::ask::rows::decode_statement(st).expect("decodes");
+        PRow::from_voices(&[v], &[None]).expect("presents")
+    };
+    let target = present(&target_st);
+    let head = [0xD1; 32];
+    let w = content_withdraw(
+        &a.pen,
+        &Retraction {
+            target_statement: &target_st,
+            head: &head,
+            voice: RoomVoice::Public,
+            asserted_at_ms: at + 1,
+        },
+    )
+    .unwrap();
+    let b_iss = b.pen.iss.clone();
+    let by_b = present(
+        &sign(
+            b,
+            &redraft(&w, &b.pen, &|m| {
+                set(m, "author", Value::Text(b_iss.clone()))
+            }),
+        )
+        .await,
+    );
+    let by_a = present(&sign(a, &w).await);
+    let gone = |r: &Result<_, _>| matches!(r, Ok(Ok(Some(_))));
+    (
+        gone(&withdrawn_over(dir, &target, &[by_b]).await),
+        gone(&withdrawn_over(dir, &target, &[by_a]).await),
+    )
+}
+
+async fn run_kept(dsn: &str) {
+    let a = person(0xC1, dsn).await;
+    let b = person(0xC2, dsn).await;
+    for p in [&a, &b] {
+        a.engine
+            .put_edition2_statement(&p.record, None)
+            .await
+            .expect("record");
+    }
+    // `capacity:{factor}`: subject_may_withdraw false, on the kept list.
+    let (by_subject, by_signer) =
+        kept_case(&a, &b, "capacity:{factor}", "capacity:uptime:v1", 7_000).await;
+    assert!(
+        !by_subject,
+        "a named subject does not withdraw a kept-list row (rule 2)"
+    );
+    assert!(by_signer, "its signer does (rule 1)");
+    // `chat:*`: subject_may_withdraw true, so the named subject does.
+    let (by_subject, by_signer) = kept_case(&a, &b, "chat:*", "chat:message:v1", 7_100).await;
+    assert!(
+        by_subject,
+        "a named subject withdraws a row off the kept list (rule 2)"
+    );
+    assert!(by_signer);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_kept_list_binds_named_parties_not_the_signer_sqlite() {
+    run_kept("sqlite::memory:").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_kept_list_binds_named_parties_not_the_signer_postgres() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    run_kept(&dsn).await;
+}

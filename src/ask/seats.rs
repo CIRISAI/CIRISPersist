@@ -2267,6 +2267,41 @@ pub struct OwnerReading {
     pub nodes_of: BTreeMap<Key, BTreeSet<Key>>,
 }
 
+/// v62.0.3 (Kernel K22; CC 2.4.1.1 rule 5) — **the agent key's live owner
+/// at a withdrawal's head**: the crate's `seat::live_binding_at` over the
+/// concluded set of the HEAD row's own past (the head included), at the
+/// instant the head states (`seat::live_binding` where it states none),
+/// passed through unchanged: `None` for two owners, a withdrawn or unseated
+/// binding, a revoked key, or a head not held.
+///
+/// # Errors
+/// As [`person_keys`]: a head whose past is not all held is
+/// [`AskError::Waiting`].
+pub async fn live_binding_at_head<D>(
+    dir: &D,
+    head: &RowId,
+    agent: &Key,
+) -> Result<Option<(Key, BTreeSet<RowId>)>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let seed = Seed {
+        rows: vec![*head],
+        ..Seed::default()
+    };
+    let p = present_for(dir, &seed).await?;
+    let law = p.law;
+    let at = p
+        .rows()
+        .iter()
+        .find(|r| r.id == *head)
+        .map(|r| r.asserted_at_ms);
+    Ok(p.read(|sc, spec| match at {
+        Some(t) => seat::live_binding_at(sc, law, spec, agent, &t),
+        None => seat::live_binding(sc, law, spec, agent),
+    }))
+}
+
 /// The owner reading of `node` over its held owner-binding rows `bindings`
 /// (the caller finds them by key: `rows_about_in_family` over the ownership
 /// family) and the key lane of the keys they name. The crate answers; nothing

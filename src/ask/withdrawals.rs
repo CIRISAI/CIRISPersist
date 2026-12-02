@@ -19,17 +19,27 @@
 //!   `agent` (a person's or a keyed agent's key) is not an affiliation's.
 //! - **rule 5** (`agent`, `head`, `owner_at_head`): the target's signer is
 //!   an `agent` key by its own record; the withdrawal's `refs.head`; the
-//!   agent's one live owner and its live binding rows (the seat lane's owner
-//!   reading).
+//!   agent's live owner and binding rows AT that head
+//!   ([`crate::ask::seats::live_binding_at_head`], the crate's
+//!   `seat::live_binding_at` over the head's own past), passed through.
 //! - **the past** (`Past::in_past`): each row's held causal past
 //!   (`rows::past_of`); a past that is not complete waits on its least
 //!   missing row.
 //!
+//! - **the kept list** (`kept`, CC 2.4.1.1, C24): the family model's
+//!   `subject_may_withdraw` cell of the target's family, false on the kept
+//!   list. It binds rules 2 to 4 only: a kept-list row is still withdrawn by
+//!   its signer (rule 1) and the signer's owner (rule 5). A cell this reader
+//!   cannot answer (open, or a selector form it does not know) reads as kept:
+//!   fail closed for the named parties.
+//!
 //! NOT presented (no v62 read yet; such a withdrawal admits nothing here):
-//! rule 0's quorum and the target's `additional_scrubs`; rule 3's proxy
-//! chain (`proxy_live`, `competing`); rule 4's delegate (`delegate_live`,
-//! `owner_recovery`); the kept list (`kept`). Rule 5's owner is read as the
-//! seat lane reads it now, not at the withdrawal's head.
+//! rule 0's quorum and the target's `additional_scrubs` (rule 0 never reaches
+//! a file row); rule 3's proxy chain (`proxy_live`, `competing`) and rule 4's
+//! delegate (`delegate_live`, `owner_recovery`), which wait on the
+//! Constitution tabling the delegation row. `accountability_record` (which
+//! stops rule 5 for a signer's own record) has no slot in the Kernel's
+//! `Parties` at 0.6.6.
 
 use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::names::RowId;
@@ -209,11 +219,22 @@ where
         .await
         .map_err(|e| rows::Error::Directory(Box::new(e)))?
         .is_some_and(|t| t.iter().any(|x| x == "agent"));
-    let owner: Option<(Key, BTreeSet<Id>)> = if agent {
-        owner_of_agent(dir, &target.signer).await?
-    } else {
-        None
-    };
+    // Rule 5: the agent's live owner at each withdrawal's head, read over the
+    // head's own past (Kernel K22: `seat::live_binding_at`), passed through.
+    let mut at_head: BTreeMap<Id, Option<(Key, BTreeSet<Id>)>> = BTreeMap::new();
+    if agent {
+        for w in ws {
+            if let Some(h) = w.refs.iter().find(|n| n.role == "head").map(|n| n.row) {
+                if let std::collections::btree_map::Entry::Vacant(e) = at_head.entry(h) {
+                    let read = crate::ask::seats::live_binding_at_head(dir, &h, &target.signer)
+                        .await
+                        .ok()
+                        .flatten();
+                    e.insert(read);
+                }
+            }
+        }
+    }
     // The pasts the rules read: the target's and each withdrawal's.
     let mut pasts: BTreeMap<Id, rows::Past> = BTreeMap::new();
     for r in std::iter::once(target).chain(ws.iter()) {
@@ -258,12 +279,13 @@ where
     let not_aff = |s: &Key| not_affiliation.get(s).copied().unwrap_or(false);
     let no_row = |_: &Key, _: &Key| -> Option<Id> { None };
     let no = |_: &Key| false;
-    let not_kept = |_: &Id| false;
+    let on_kept_list = kept(target);
+    let not_kept = |i: &Id| *i == target.id && on_kept_list;
     let owner_at_head = |head: &Id, a: &Key| -> Option<(Key, BTreeSet<Id>)> {
-        (*a == target.signer)
-            .then(|| owner.clone())
-            .flatten()
-            .filter(|(_, live)| live.contains(head))
+        if *a != target.signer {
+            return None;
+        }
+        at_head.get(head).cloned().flatten()
     };
     let parties = Parties {
         not_affiliation: &not_aff,
@@ -296,18 +318,90 @@ where
     ))
 }
 
-/// Rule 5's reading of an agent key: its one live owner and the live binding
-/// rows the seat lane keeps for it.
-async fn owner_of_agent<D>(dir: &D, agent: &Key) -> Result<Option<(Key, BTreeSet<Id>)>, rows::Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let family = ciris_verify_core::namespace_match::family_id(
-        "ownership:{relation}:{target_kind}:{version}",
-    );
-    let ids = rows::rows_about_in_family(dir, &family, agent).await?;
-    match crate::ask::seats::owner_reading(dir, agent, &ids).await {
-        Ok(r) => Ok(r.owner.map(|o| (o, r.live.into_iter().collect()))),
-        Err(_) => Ok(None),
+/// The family model's `subject_may_withdraw` cell, by family pattern.
+fn subject_cells() -> &'static BTreeMap<String, serde_json::Value> {
+    static CELLS: std::sync::OnceLock<BTreeMap<String, serde_json::Value>> =
+        std::sync::OnceLock::new();
+    CELLS.get_or_init(|| {
+        let doc: serde_json::Value =
+            serde_json::from_str(crate::federation::namespace::family_table::FAMILY_MODEL_JSON)
+                .unwrap_or_default();
+        doc["rows"]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|r| {
+                        let fam = r["family"].as_str()?.to_owned();
+                        let c = &r["subject_may_withdraw"];
+                        Some((fam, c.get("value").unwrap_or(c).clone()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// Is `row` on the kept list (its family's `subject_may_withdraw` is false
+/// for it)? An unknown family, an open cell or a selector this reader does
+/// not know reads as kept.
+fn kept(row: &PRow) -> bool {
+    let pattern = crate::present::audience::registry_pattern(&row.family);
+    let Some(cell) = subject_cells().get(&pattern) else {
+        return true;
+    };
+    let may = match cell {
+        serde_json::Value::Bool(b) => Some(*b),
+        serde_json::Value::Object(m) => {
+            let dimension = row
+                .payload
+                .as_ref()
+                .and_then(|p| p.get_text("dimension"))
+                .and_then(Value::as_text);
+            let picked = m.iter().find(|(sel, _)| {
+                selector_holds(sel, &pattern, dimension, row.author.is_none()) == Some(true)
+            });
+            let unknown = m.keys().any(|sel| {
+                selector_holds(sel, &pattern, dimension, row.author.is_none()).is_none()
+            });
+            match (picked, unknown) {
+                (Some((_, v)), false) => v.as_bool(),
+                (None, false) => m.get("*").and_then(serde_json::Value::as_bool),
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    may != Some(true)
+}
+
+/// Whether the selector `sel` holds for a row of `pattern`; `None` for a
+/// form this reader does not know. `*` is the default and is not matched
+/// here.
+fn selector_holds(
+    sel: &str,
+    pattern: &str,
+    dimension: Option<&str>,
+    counted: bool,
+) -> Option<bool> {
+    if sel == "*" {
+        return Some(false);
     }
+    if sel == "act=group" {
+        return Some(counted);
+    }
+    if sel == "act=own" {
+        return Some(!counted);
+    }
+    let leaves = sel.strip_prefix("leaf=")?;
+    let literal = pattern
+        .split(':')
+        .take_while(|s| !(s.starts_with('{') || *s == "*"))
+        .count();
+    let rest: Vec<&str> = dimension
+        .map(|d| d.split(':').skip(literal).collect())
+        .unwrap_or_default();
+    Some(leaves.split('|').any(|alt| {
+        let fixed: Vec<&str> = alt.split(':').take_while(|s| !s.starts_with('{')).collect();
+        !fixed.is_empty() && rest.len() >= fixed.len() && rest[..fixed.len()] == fixed[..]
+    }))
 }
