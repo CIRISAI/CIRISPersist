@@ -115,6 +115,8 @@ pub mod verdict;
 pub mod voices;
 
 #[cfg(test)]
+mod ceremony_halt_invariants;
+#[cfg(test)]
 mod contact_invariants;
 #[cfg(test)]
 mod fixture_genesis_invariants;
@@ -126,6 +128,10 @@ mod halt_invariants;
 mod halt_lifecycle_invariants;
 #[cfg(test)]
 mod open_legacy_invariants;
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
+mod recovery_halt_invariants;
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
+mod standing_halt_invariants;
 
 pub use ciris_verify_core::edition2::Digest32;
 
