@@ -1062,6 +1062,15 @@ fn present_rows(raw: &BTreeMap<RowId, PRow>, law: &SeatLaw) -> Result<Vec<PRow>,
                 .and_then(|f| done.get(&f))
                 .is_some_and(carries_room);
         }
+        if fam(&row, P_ROSTER) {
+            // A later version: its head's founder set, read off the held
+            // head row (a lookup; the presentation compares the two).
+            ctx.head_founders = names_of(&row, &[ROLE_HEAD])
+                .first()
+                .and_then(|h| done.get(h))
+                .and_then(|h| h.payload.as_ref())
+                .map(crate::present::seat::roster_founders);
+        }
         if fam(&row, P_MEMBERSHIP) {
             // the subject: the member a widening or removal names; an
             // acceptance names none and is the subject's own (`sub`)
@@ -1412,12 +1421,20 @@ pub struct ConcludedRoom {
     roster: BTreeSet<Key>,
     keys_of: BTreeMap<Key, BTreeSet<Key>>,
     removals: Vec<RowId>,
+    kind: Option<CommunityKind>,
 }
 
 impl ConcludedRoom {
     fn build(room: RowId, presented: Presented) -> Result<Self, AskError> {
         let law = presented.law;
         let obj = Obj::Row(room);
+        // The crate's `seat::kind_of` over the founding row: a family's
+        // record (`group_kind` `family`) is `CommunityKind::Family`.
+        let kind = seat::kind_of(
+            law,
+            &|i: &RowId| presented.rows().iter().find(|r| r.id == *i),
+            &obj,
+        );
         let (roster, keys_of, removals, own) = presented.read(|sc, spec| {
             let seats = Seats::new(sc, law, spec, None);
             let roster = seats.roster(&obj);
@@ -1462,7 +1479,16 @@ impl ConcludedRoom {
             roster,
             keys_of,
             removals,
+            kind,
         })
+    }
+
+    /// The room's kind, the crate's `seat::kind_of` over its founding row
+    /// (`Family` for a family's record, `Community` for a community's, and
+    /// the crate's other kinds). `None` where the crate names none.
+    #[must_use]
+    pub fn kind(&self) -> Option<CommunityKind> {
+        self.kind
     }
 
     /// The room's founding row: the crate's `Obj::Row` of it.
@@ -2003,6 +2029,9 @@ pub struct RoomRef {
     pub group: GroupId32,
     /// The founding row (`seat::group_of`).
     pub room: RowId,
+    /// The room's kind ([`ConcludedRoom::kind`]): a family and a community
+    /// are both rooms; the caller's admission keeps them apart by this.
+    pub kind: Option<CommunityKind>,
 }
 
 /// The rooms of an identity and the candidates that could not be answered.
@@ -2065,6 +2094,7 @@ where
             Ok(cr) if cr.roster().contains(identity) => out.rooms.push(RoomRef {
                 group: g,
                 room: cr.room(),
+                kind: cr.kind(),
             }),
             Ok(_) => {}
             Err(e) => out.undecided.push((g, e)),

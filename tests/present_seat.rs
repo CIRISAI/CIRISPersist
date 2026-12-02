@@ -1276,6 +1276,7 @@ fn election_opening_ballot_decline_seating_receipt() {
 fn founders_amendment_names_every_founder() {
     let p = m(vec![
         ("group_kind", t("community")),
+        ("cohort_subkind", t("infrastructure")),
         ("group", t(GX)),
         ("version", Value::Uint(2)),
         (
@@ -1303,6 +1304,92 @@ fn founders_amendment_names_every_founder() {
     assert_eq!(r.role(), Some(&s("founder")));
     assert_eq!(r.to(), &[key(0), key(1)]);
     assert!(!r.merge());
+}
+
+/// Kernel, 2026-12-01: a version is a founders' amendment only for an
+/// INFRASTRUCTURE community whose founder set CHANGES from its head's (an
+/// unchanged set is a plain record change); a plain community's and a
+/// family's version never carry a role (any other stated role concludes
+/// nothing); a family's FIRST version presents its `role: founder` members
+/// as the `founder` duty entry (the wire carries no `duty_holders`).
+#[test]
+fn founders_amendment_only_on_a_changed_set_and_never_on_a_family() {
+    let later = |kind: &str, head_founders: Option<Vec<String>>| {
+        let (kind, subkind) = match kind {
+            "infrastructure" => ("community", Some("infrastructure")),
+            k => (k, None),
+        };
+        let mut p = vec![
+            ("group_kind", t(kind)),
+            ("group", t(GX)),
+            ("version", Value::Uint(2)),
+            (
+                "members",
+                Value::Array(vec![
+                    member(0, Some("founder")),
+                    member(1, Some("founder")),
+                    member(2, None),
+                ]),
+            ),
+            ("consensus_protocol", t("majority")),
+        ];
+        if let Some(sk) = subkind {
+            p.push(("cohort_subkind", t(sk)));
+        }
+        derived(
+            row(
+                "scores",
+                "group:roster",
+                GX,
+                None,
+                m(p),
+                &[("head", 1)],
+                &[0, 1],
+            ),
+            &SeatCtx {
+                head_founders,
+                ..Default::default()
+            },
+        )
+    };
+    // Infrastructure, unchanged (any order): a plain record change.
+    let r = later("infrastructure", Some(vec![key(1), key(0)]));
+    assert_eq!(r.scope(), Some(&s("record")));
+    assert_eq!(r.role(), None);
+    // Infrastructure, changed: the amendment, `to` the founders.
+    let r = later("infrastructure", Some(vec![key(0)]));
+    assert_eq!(r.role(), Some(&s("founder")));
+    assert_eq!(r.to(), &[key(0), key(1)]);
+    // A plain community and a family: never a role, changed or not.
+    for kind in ["community", "family"] {
+        for h in [Some(vec![key(0)]), Some(vec![key(0), key(1)]), None] {
+            let r = later(kind, h);
+            assert_eq!(r.scope(), Some(&s("record")));
+            assert_eq!(r.role(), None, "{kind}");
+        }
+    }
+    // A family's first version: the founders as the `founder` entry.
+    let r = d(roster_first(
+        vec![
+            ("group_kind", t("family")),
+            (
+                "members",
+                Value::Array(vec![member(0, Some("founder")), member(1, None)]),
+            ),
+            ("consensus_protocol", t("founder_only")),
+        ],
+        &[0, 1],
+    ));
+    assert_eq!(r.duty_holders(), &[(s("founder"), vec![key(0)])]);
+    // A community's first version derives none from roles.
+    let r = d(roster_first(
+        vec![(
+            "members",
+            Value::Array(vec![member(0, Some("founder")), member(1, None)]),
+        )],
+        &[0, 1],
+    ));
+    assert!(r.duty_holders().is_empty());
 }
 
 #[test]

@@ -61,12 +61,19 @@ pub struct CallerAdmission {
     /// `list_families_for_member(identity_key_id)` against
     /// `federation_families` (V059 §5.6.8.9). Members are IDENTITY
     /// keys, NOT occurrence keys.
+    ///
+    /// v62.0.3: the group ids (`group-…`) of the rooms whose concluded
+    /// roster seats the identity and whose founding the crate reads as a
+    /// family (`ask::seats::rooms_of`, `RoomRef::kind`).
     pub family_key_ids: BTreeSet<KeyId>,
 
     /// Every community the caller's IDENTITY is a member of — resolved
     /// via `list_communities_for_member(identity_key_id)` against
     /// `federation_communities` (V060, Commit D). Same
     /// identity-keys-as-members shape as families.
+    ///
+    /// v62.0.3: the group ids of every other seating room (a community, and
+    /// the crate's other room kinds).
     pub community_key_ids: BTreeSet<KeyId>,
 
     /// v46.3.1 (CIRISPersist#888, `FSD/OCCURRENCE_PRINCIPAL.md` §6) — the
@@ -137,7 +144,9 @@ pub async fn build_caller_admission(
     // (`ask::seats::person_of_key`; none, or an evicted device, is the
     // singleton fallback), and the rooms whose concluded roster seats that
     // person (`ask::seats::rooms_of`). A room the lane cannot decide is left
-    // out (fail closed). v62 has no family scope, so the family set is empty.
+    // out (fail closed). A family is a room whose founding the crate reads as
+    // `CommunityKind::Family` (`seat::kind_of`): it goes in the family set,
+    // every other seating room in the community set.
     let dir = engine.federation_directory();
     let ask = |e: crate::ask::seats::AskError| {
         AdmissionError::Resolution(crate::federation::Error::Backend(format!(
@@ -151,16 +160,20 @@ pub async fn build_caller_admission(
     let rooms = crate::ask::seats::rooms_of(dir.as_ref(), &identity)
         .await
         .map_err(ask)?;
-    let communities: Vec<KeyId> = rooms
+    let (families, communities): (Vec<_>, Vec<_>) = rooms
         .rooms
         .iter()
-        .map(|r| crate::ask::seats::group_text(&r.group))
-        .collect();
+        .partition(|r| r.kind == Some(crate::present::k5::seat::CommunityKind::Family));
+    let text = |v: Vec<&crate::ask::seats::RoomRef>| -> Vec<KeyId> {
+        v.into_iter()
+            .map(|r| crate::ask::seats::group_text(&r.group))
+            .collect()
+    };
     Ok(CallerAdmission::from_resolved(
         occurrence_key_id.clone(),
         identity,
-        Vec::new(),
-        communities,
+        text(families),
+        text(communities),
     ))
 }
 

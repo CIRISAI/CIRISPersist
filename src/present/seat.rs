@@ -264,6 +264,13 @@ pub struct SeatCtx<'a> {
     /// `regime` (**D**): the protocol in force and the act's policy as one
     /// value. Producer: `seat::protocol_of` with `seat::policy_for`.
     pub regime: Option<Word>,
+    /// A later `group:roster` version: the founder set of the version it
+    /// names under `refs.head` (the head's members whose `role` is
+    /// `founder`), so a community's version is presented as a founders'
+    /// amendment only where that set CHANGES (Kernel, 2026-12-01). Producer:
+    /// the row gatherer, reading the held head row's payload (a lookup, no
+    /// rule). `None` where the head is not held.
+    pub head_founders: Option<Vec<Key>>,
 }
 
 /// What the seat view reads off a row, derived once by [`derive`].
@@ -501,6 +508,22 @@ fn is_family(row: &PRow, prefix: &str) -> bool {
 fn dimension_segment(p: &Value, at: usize) -> Option<String> {
     let d = member(p, "dimension")?.as_text()?;
     d.split(':').nth(at).map(str::to_owned)
+}
+
+/// The keys a roster version names with `role` `founder`.
+fn founders_of(members: &[(Key, Option<String>)]) -> Vec<Key> {
+    members
+        .iter()
+        .filter(|(_, r)| r.as_deref() == Some(SCOPE_FOUNDER))
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+/// The founder set of a `group:roster` version's payload (its members whose
+/// `role` is `founder`): the [`SeatCtx::head_founders`] lookup.
+#[must_use]
+pub fn roster_founders(p: &Value) -> Vec<Key> {
+    founders_of(&members_of(p))
 }
 
 fn members_of(p: &Value) -> Vec<(Key, Option<String>)> {
@@ -953,6 +976,16 @@ fn roster(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
                     .collect()
             })
             .unwrap_or_default();
+        // A family's wire carries no `duty_holders` (CC 2.6.1.4): its
+        // founders are its members whose `role` is `founder`, presented as
+        // the `founder` entry, which the crate reads under `founder_only`
+        // (Kernel, 2026-12-01; the crate does not parse `members[]`).
+        if f.group_kind.as_deref() == Some("family") {
+            let founders = founders_of(&roster_members);
+            if !founders.is_empty() {
+                f.duty_holders = vec![(SCOPE_FOUNDER.into(), founders)];
+            }
+        }
     } else {
         f.conf = Some(Conf::Group);
         // A merge (two or more heads) seats its members in the row's own
@@ -961,15 +994,23 @@ fn roster(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
         let merge = f.head.len() >= 2;
         f.scope = Some(if merge { SCOPE_MEMBER } else { SCOPE_RECORD }.into());
         f.obj = text_of(p, "group").and_then(|g| group_obj(row, ctx, &g));
-        if !merge {
-            // A founders' amendment: scope `record`, role `founder`, `to`
-            // every key the version names with role `founder`.
-            let founders: Vec<Key> = roster_members
-                .iter()
-                .filter(|(_, r)| r.as_deref() == Some(SCOPE_FOUNDER))
-                .map(|(k, _)| k.clone())
-                .collect();
-            if !founders.is_empty() {
+        // A founders' amendment: scope `record`, role `founder`, `to`
+        // every key the version names with role `founder`, ONLY for an
+        // infrastructure community and only where that set changes from the
+        // head's. The crate reads `role` on a record change for that one act
+        // and concludes nothing for any other stated role, so a family's and
+        // a plain community's later version carry none (a family's founders
+        // change only by seat acts) (Kernel, 2026-12-01).
+        let infrastructure = f.cohort_subkind.as_deref() == Some(SUBKIND_INFRASTRUCTURE);
+        if !merge && infrastructure {
+            let mut founders = founders_of(&roster_members);
+            founders.sort();
+            let changed = ctx.head_founders.as_ref().is_none_or(|h| {
+                let mut h = h.clone();
+                h.sort();
+                h != founders
+            });
+            if !founders.is_empty() && changed {
                 f.role = Some(SCOPE_FOUNDER.into());
                 f.to = founders;
             }
