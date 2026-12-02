@@ -36,6 +36,7 @@ use crate::federation::edition2::emit::{
 use crate::federation::edition2::group_id::derive_group_id;
 use crate::federation::edition2::liveness::statement_parts;
 use crate::federation::edition2::names::RowId;
+use crate::federation::erasable::{BlindDraft, DisclosureSet};
 use crate::federation::types::attestation_type;
 use crate::federation::Error;
 
@@ -1078,7 +1079,8 @@ pub fn file_row(
     bytes: Option<&[u8]>,
     body: &FileBody<'_>,
     facts: &ContentFacts<'_>,
-) -> Result<Draft, Error> {
+    blind: &[&str],
+) -> Result<BlindDraft, Error> {
     let bad = |m: &str| Error::InvalidArgument(format!("file:v1: {m}"));
     let hex64 = |h: &str| {
         h.len() == 64
@@ -1141,7 +1143,7 @@ pub fn file_row(
             }
         }
     }
-    content_row(pen, "file:v1", &sorted_map(m), facts)
+    content_row(pen, "file:v1", &sorted_map(m), facts, blind)
 }
 
 /// **A CONTENT ROW**: a message, reaction, call or file row in a room
@@ -1167,7 +1169,11 @@ pub fn file_row(
 /// that the call ended.
 ///
 /// INPUTS THE CALLER SUPPLIES: [`ContentFacts`] (the head is the rule
-/// crate's answer for the room). `refs` roles are those stated by the rule
+/// crate's answer for the room). `blind`: the members of `body` minted as
+/// disclosures (CC 2.6.1.10: free text and other-authored members, a chat
+/// message's words); the returned [`BlindDraft`] carries them beside the
+/// draft for the host to hold and present (`BlindDraft::assemble`). The
+/// caller names them; persist decides none. `refs` roles are those stated by the rule
 /// crate: `prev` / `further_prev` (the author's series), `answers` (a reply),
 /// `also.voice` (private room).
 ///
@@ -1179,14 +1185,30 @@ pub fn content_row(
     dimension: &str,
     body: &Value,
     facts: &ContentFacts<'_>,
-) -> Result<Draft, Error> {
-    finish(
+    blind: &[&str],
+) -> Result<BlindDraft, Error> {
+    let (body, disclosures) = blind_body(body, blind)?;
+    let draft = finish(
         pen,
         &pen.iss,
         attestation_type::SCORES,
         &stage_family(dimension)?,
-        content_members(pen, dimension, body, facts, None, facts.voice.value()),
-    )
+        content_members(pen, dimension, &body, facts, None, facts.voice.value()),
+    )?;
+    Ok(BlindDraft { draft, disclosures })
+}
+
+/// v62.0.3 (CC 2.6.1.10) — mint the `blind` members of a content `body` as
+/// disclosures ([`crate::federation::erasable::seal`]): each leaves the body,
+/// its digest stands in the body's `redacted_claim_keys`, and its disclosure
+/// is returned for the host to hold and present beside the statement. Which
+/// members are blind is the caller's (the server's), never decided here.
+/// None named: the body as given, no disclosure.
+fn blind_body(body: &Value, blind: &[&str]) -> Result<(Value, DisclosureSet), Error> {
+    if blind.is_empty() {
+        return Ok((body.clone(), DisclosureSet::default()));
+    }
+    Ok(crate::federation::erasable::seal(body, blind)?)
 }
 
 /// **EDIT a content row**: a `supersedes` naming the target statement's row
@@ -1208,7 +1230,8 @@ pub fn content_edit(
     target_statement: &[u8],
     body: &Value,
     facts: &ContentFacts<'_>,
-) -> Result<Draft, Error> {
+    blind: &[&str],
+) -> Result<BlindDraft, Error> {
     let target = TargetRow::read(target_statement)?;
     target.require_author(pen)?;
     // The placement is the target's. A `facts` that states another is refused.
@@ -1235,7 +1258,8 @@ pub fn content_edit(
             "target statement: the edit's family differs from the target's".into(),
         ));
     }
-    finish(
+    let (body, disclosures) = blind_body(body, blind)?;
+    let draft = finish(
         pen,
         &target.sub,
         attestation_type::SUPERSEDES,
@@ -1243,12 +1267,13 @@ pub fn content_edit(
         content_members(
             pen,
             dimension,
-            body,
+            &body,
             facts,
             Some(&target.id),
             facts.voice.value(),
         ),
-    )
+    )?;
+    Ok(BlindDraft { draft, disclosures })
 }
 
 /// A held target statement, decoded: what a retraction or an edit copies.

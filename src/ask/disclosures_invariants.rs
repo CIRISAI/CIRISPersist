@@ -26,8 +26,8 @@ use ed25519_dalek::SigningKey;
 
 use crate::ask::disclosures::{present, Fetched, KeepOutcome};
 use crate::ask::produce::{
-    content_recant, content_row, content_withdraw, found_room, further_voice, ContentFacts,
-    Founder, Founding, GroupKind, Pen, Retraction, RoomVoice,
+    content_recant, content_row, content_withdraw, file_row, found_room, further_voice,
+    ContentFacts, FileAddress, FileBody, Founder, Founding, GroupKind, Pen, Retraction, RoomVoice,
 };
 use crate::federation::edition2::emit::{key_record_draft, Draft};
 use crate::federation::edition2::names::RowId;
@@ -156,7 +156,7 @@ async fn run(node: &Engine, a: &Person, b: &Person, x: &Person) {
     };
     let note = "a free-text note about the member";
     let body = Value::Map(vec![(t("note"), t(note)), (t("text"), t("hello"))]);
-    let clear = content_row(&a.pen, "chat:message:v1", &body, &facts).expect("content row");
+    let clear = content_row(&a.pen, "chat:message:v1", &body, &facts, &[]).expect("content row");
 
     // A clear note is refused at the door.
     let clear_st = sign(a, &clear).await;
@@ -349,6 +349,403 @@ async fn i2610_postgres_a_blind_note_is_held_fetched_by_audience_and_erased() {
     run(&node, &a, &b, &x).await;
 }
 
+/// A chat message's words are minted blind (`content_row`'s `blind`): a
+/// public room's text message and a private room's sealed one pass Verify
+/// and are kept at the door without their disclosures. The public one's set
+/// is fetched by a member and not by a stranger, and travels beside its
+/// statement to a member on a rows-only link (`statement_for_peer`): the
+/// member's node keeps it from the sending node and can read the words; a
+/// stranger is sent the bare statement.
+async fn chat_body(node: &Engine, a: &Person, b: &Person, x: &Person) {
+    let mut kd = KeyRecordDirectory::new();
+    for p in [a, b, x] {
+        kd.insert(p.record.clone()).expect("record filed");
+        for n in [node, &b.engine] {
+            n.put_edition2_statement(&p.record, None)
+                .await
+                .expect("record");
+        }
+    }
+    let founders: Vec<Founder> = [a, b]
+        .iter()
+        .map(|p| Founder {
+            key: p.pen.iss.clone(),
+            role: None,
+        })
+        .collect();
+    let founded = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "words",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &[11; 32],
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found_room");
+    let fa = sign(a, &founded.draft).await;
+    let fb = sign(b, &further_voice(&fa, &b.pen).expect("voice")).await;
+    let (head, _) = verdict(&fa, &kd);
+    for n in [node, &b.engine] {
+        n.put_edition2_statement(&fa, None)
+            .await
+            .expect("founding a");
+        n.put_edition2_statement(&fb, None)
+            .await
+            .expect("founding b");
+    }
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &founded.group,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2000,
+    };
+
+    // A public text message: `text` minted blind.
+    let words = "hello, room";
+    let body = Value::Map(vec![(t("text"), t(words))]);
+    let bd = content_row(&a.pen, "chat:message:v1", &body, &facts, &["text"]).expect("row");
+    assert_eq!(bd.disclosures.disclosures.len(), 1);
+    let bare = sign(a, &bd.draft).await;
+    let st = erasable::with_disclosures(&bare, &bd.disclosures.disclosures).unwrap();
+    let (row_id, opened) = verdict(&st, &kd);
+    assert_eq!(opened, vec![(Some("text".to_owned()), t(words))]);
+    let row = RowId(row_id);
+    node.put_edition2_statement(&st, None).await.expect("kept");
+    let dir = node.federation_directory();
+    assert_eq!(dir.edition2_voices(&row).await.unwrap(), vec![bare.clone()]);
+    assert_eq!(
+        node.fetch_disclosures(&b.pen.iss, &row).await.unwrap(),
+        Fetched::Disclosed(bd.disclosures.clone()),
+        "a member is given the words"
+    );
+    assert_eq!(
+        node.fetch_disclosures(&x.pen.iss, &row).await.unwrap(),
+        Fetched::No,
+        "a stranger is not"
+    );
+
+    // A rows-only link: the set travels beside its statement to a member;
+    // a stranger is sent the bare statement.
+    let to_b = node
+        .statement_for_peer(&b.pen.iss, &row)
+        .await
+        .unwrap()
+        .expect("held");
+    assert_eq!(
+        verdict(&to_b, &kd).1,
+        opened,
+        "the member can read the words"
+    );
+    assert_eq!(
+        node.statement_for_peer(&x.pen.iss, &row)
+            .await
+            .unwrap()
+            .expect("held"),
+        bare,
+        "a stranger is sent the bare statement"
+    );
+    // A late reader: the member's node holds the statement bare first; its
+    // feed lists the row (the member may read it and holds no disclosure),
+    // and a stranger's does not.
+    b.engine
+        .put_edition2_statement(&bare, None)
+        .await
+        .expect("held bare");
+    let mut wanted = Vec::new();
+    let mut cursor = None;
+    loop {
+        let (ids, next) = b
+            .engine
+            .disclosures_wanted_since(&b.pen.iss, cursor.as_ref(), 2)
+            .await
+            .unwrap();
+        wanted.extend(ids);
+        if next == cursor {
+            break;
+        }
+        cursor = next;
+    }
+    assert_eq!(wanted, vec![row], "the member's node wants the words");
+    assert!(b
+        .engine
+        .disclosures_wanted_since(&x.pen.iss, None, 1000)
+        .await
+        .unwrap()
+        .0
+        .is_empty());
+    // The member's node keeps the set from the sending node (a founder of
+    // the room); it holds the statement bare and serves the words.
+    b.engine
+        .apply_replicated_statement_from(&to_b, &row_id, &a.pen.iss)
+        .await
+        .expect("replicated");
+    assert_eq!(
+        b.engine
+            .federation_directory()
+            .edition2_voices(&row)
+            .await
+            .unwrap(),
+        vec![bare.clone()]
+    );
+    assert_eq!(
+        b.engine.fetch_disclosures(&b.pen.iss, &row).await.unwrap(),
+        Fetched::Disclosed(bd.disclosures.clone()),
+        "the receiving node kept the presented set"
+    );
+    assert!(
+        b.engine
+            .disclosures_wanted_since(&b.pen.iss, None, 1000)
+            .await
+            .unwrap()
+            .0
+            .is_empty(),
+        "a held set is no longer wanted"
+    );
+    // An erased set never arrives: once a tombstone stands for its digest,
+    // the row leaves the feed although its bytes are gone.
+    let notice_id = "cd".repeat(32);
+    let cut = crate::ask::disclosures::cut_disclosures_for(
+        b.engine.sqlite_backend().expect("sqlite").as_ref(),
+        &row,
+        &crate::ask::disclosures::CutAct::Notice {
+            notice_id: &notice_id,
+            legal_basis: "community_standards",
+            claimant: &a.pen.iss,
+        },
+        "node",
+        chrono::Utc::now(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(cut, crate::ask::disclosures::Cut::Tombstoned { .. }),
+        "{cut:?}"
+    );
+    assert!(
+        b.engine
+            .disclosures_wanted_since(&b.pen.iss, None, 1000)
+            .await
+            .unwrap()
+            .0
+            .is_empty(),
+        "an erased set is not wanted"
+    );
+
+    // A private room's sealed message: `sealed` minted blind.
+    let (p_head, voice) = ([0xE1; 32], [0xE2; 32]);
+    let p_facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &founded.group,
+        head: &p_head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Private(&voice),
+        asserted_at_ms: 2100,
+    };
+    let p_body = Value::Map(vec![(t("sealed"), Value::Bytes(vec![9; 24]))]);
+    let pd = content_row(&a.pen, "chat:message:v1", &p_body, &p_facts, &["sealed"])
+        .expect("private row");
+    let p_bare = sign(a, &pd.draft).await;
+    let p_st = erasable::with_disclosures(&p_bare, &pd.disclosures.disclosures).unwrap();
+    let (p_id, p_opened) = verdict(&p_st, &kd);
+    assert_eq!(p_opened.len(), 1);
+    assert_eq!(p_opened[0].0.as_deref(), Some("sealed"));
+    node.put_edition2_statement(&p_st, None)
+        .await
+        .expect("kept at the door");
+    assert_eq!(
+        dir.edition2_voices(&RowId(p_id)).await.unwrap(),
+        vec![p_bare],
+        "held without its disclosure"
+    );
+    assert!(
+        !matches!(
+            node.fetch_disclosures(&x.pen.iss, &RowId(p_id))
+                .await
+                .unwrap(),
+            Fetched::Disclosed(_)
+        ),
+        "a stranger is not given a private room's set"
+    );
+
+    // The blind members of CC 2.6.1.10's list, one row each: a public
+    // reaction's `emoji`, a public file's `name`, a private file's `sealed`.
+    // Identifiers (`digest`, `size`, `epoch`, `minter`) stay clear.
+    let emoji = Value::Map(vec![(t("emoji"), t("\u{1f44d}"))]);
+    let ed =
+        content_row(&a.pen, "chat:reaction:v1", &emoji, &facts, &["emoji"]).expect("reaction row");
+    blind_case(node, &kd, a, b, x, "public emoji", ed, "emoji", true, &[]).await;
+    let small = b"a small file";
+    let small_digest = format!(
+        "sha256:{}",
+        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(small))
+    );
+    let fd = file_row(
+        &a.pen,
+        FileAddress::Digest(&small_digest),
+        small.len() as u64,
+        Some(small),
+        &FileBody::Public {
+            format: "text/plain",
+            name: "notes.txt",
+            codec: None,
+        },
+        &facts,
+        &["name"],
+    )
+    .expect("public file row");
+    blind_case(
+        node,
+        &kd,
+        a,
+        b,
+        x,
+        "public file name",
+        fd,
+        "name",
+        true,
+        &["digest", "size", "bytes", "format"],
+    )
+    .await;
+    let big_digest = format!("sha256:{}", "ab".repeat(32));
+    let sd = file_row(
+        &a.pen,
+        FileAddress::Digest(&big_digest),
+        20_000,
+        None,
+        &FileBody::Private {
+            epoch: 3,
+            minter: &a.pen.iss,
+            sealed: &[1, 2, 3],
+        },
+        &p_facts,
+        &["sealed"],
+    )
+    .expect("private file row");
+    blind_case(
+        node,
+        &kd,
+        a,
+        b,
+        x,
+        "private file sealed",
+        sd,
+        "sealed",
+        false,
+        &["digest", "size", "epoch", "minter"],
+    )
+    .await;
+}
+
+/// The body members of a draft's payload that are in clear.
+fn clear_body_members(draft: &Draft) -> Vec<String> {
+    let Ok(Value::Map(top)) = ciris_verify_core::cde::decode(&draft.payload) else {
+        return Vec::new();
+    };
+    top.iter()
+        .find(|(k, _)| k.as_text() == Some("body"))
+        .and_then(|(_, v)| match v {
+            Value::Map(m) => Some(
+                m.iter()
+                    .filter_map(|(k, _)| k.as_text().map(str::to_owned))
+                    .collect(),
+            ),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// One row of the blind list: `member` minted blind and the `clear` members
+/// not; Verify accepts it and opens `member`; the node keeps it at the door
+/// without its disclosure. A public row's set is given to a member of the
+/// room and not to a stranger; no private row's set is given to a stranger.
+#[allow(clippy::too_many_arguments)]
+async fn blind_case(
+    node: &Engine,
+    kd: &KeyRecordDirectory,
+    a: &Person,
+    b: &Person,
+    x: &Person,
+    label: &str,
+    bd: erasable::BlindDraft,
+    member: &str,
+    public: bool,
+    clear: &[&str],
+) {
+    assert_eq!(bd.disclosures.disclosures.len(), 1, "{label}");
+    let in_clear = clear_body_members(&bd.draft);
+    assert!(
+        !in_clear.iter().any(|k| k == member),
+        "{label}: {in_clear:?}"
+    );
+    for c in clear {
+        assert!(in_clear.iter().any(|k| k == c), "{label}: {c} in clear");
+    }
+    let bare = sign(a, &bd.draft).await;
+    let st = erasable::with_disclosures(&bare, &bd.disclosures.disclosures).unwrap();
+    let (id, opened) = verdict(&st, kd);
+    assert_eq!(opened.len(), 1, "{label}");
+    assert_eq!(opened[0].0.as_deref(), Some(member), "{label}");
+    node.put_edition2_statement(&st, None)
+        .await
+        .unwrap_or_else(|e| panic!("{label}: kept at the door: {e}"));
+    let row = RowId(id);
+    assert_eq!(
+        node.federation_directory()
+            .edition2_voices(&row)
+            .await
+            .unwrap(),
+        vec![bare],
+        "{label}: held without its disclosure"
+    );
+    if public {
+        assert_eq!(
+            node.fetch_disclosures(&b.pen.iss, &row).await.unwrap(),
+            Fetched::Disclosed(bd.disclosures.clone()),
+            "{label}: a member is given the set"
+        );
+    }
+    assert!(
+        !matches!(
+            node.fetch_disclosures(&x.pen.iss, &row).await.unwrap(),
+            Fetched::Disclosed(_)
+        ),
+        "{label}: a stranger is not"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i2610_sqlite_a_chat_messages_words_are_minted_blind_and_travel_to_members() {
+    let (a, b, x) = (person(0x81).await, person(0x82).await, person(0x83).await);
+    chat_body(&a.engine, &a, &b, &x).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn i2610_postgres_a_chat_messages_words_are_minted_blind_and_travel_to_members() {
+    let Some(dsn) = crate::test_pg::isolated_dsn() else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let (a, b, x) = (person(0x81).await, person(0x82).await, person(0x83).await);
+    let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
+        .await
+        .expect("pg engine");
+    chat_body(&node, &a, &b, &x).await;
+}
+
 /// The producers that take a note mint it blind: a revocation's note and a
 /// removal's free-text reason ride as a disclosure Verify opens; a code
 /// stays in clear and mints nothing.
@@ -428,6 +825,7 @@ where
     .unwrap();
     let me = identity_ref(&crate::ask::rows::decode_statement(&probe).unwrap().kid);
     let note = "a note about the self";
+    let chat = ciris_verify_core::namespace_match::family_id("chat:*");
     let payload = Value::Map(vec![
         (t("asserted_at"), Value::Uint(5_000)),
         (t("author"), t(&me)),
@@ -435,7 +833,7 @@ where
         (t("body"), Value::Map(vec![(t("note"), t(note))])),
     ]);
     let (sealed, set) = erasable::seal(&payload, &["body.note"]).unwrap();
-    let st = sign_row_statement(&key, &me, &me, "scores", "chat:general", &sealed, vec![]).unwrap();
+    let st = sign_row_statement(&key, &me, &me, "scores", &chat, &sealed, vec![]).unwrap();
     let a = crate::ask::rows::decode_statement(&st).unwrap();
     let row = a.row_id;
     d.put_edition2_statement(&a).await.unwrap();
@@ -492,8 +890,7 @@ where
         ),
     ]);
     let (c_sealed, c_set) = erasable::seal(&c_payload, &["body.note"]).unwrap();
-    let c_st =
-        sign_row_statement(&key, &me, &me, "scores", "chat:general", &c_sealed, vec![]).unwrap();
+    let c_st = sign_row_statement(&key, &me, &me, "scores", &chat, &c_sealed, vec![]).unwrap();
     let c_row = crate::ask::rows::decode_statement(&c_st).unwrap().row_id;
     d.put_edition2_statement(&crate::ask::rows::decode_statement(&c_st).unwrap())
         .await
@@ -533,7 +930,7 @@ where
         (t("author"), t(&me)),
         (t("refs"), Value::Map(vec![(t("target"), row_ref(&row.0))])),
     ]);
-    let ws = sign_row_statement(&key, &me, &me, "withdraws", "chat:general", &w, vec![]).unwrap();
+    let ws = sign_row_statement(&key, &me, &me, "withdraws", &chat, &w, vec![]).unwrap();
     d.put_edition2_statement(&crate::ask::rows::decode_statement(&ws).unwrap())
         .await
         .unwrap();
@@ -576,4 +973,151 @@ async fn i2610_postgres_a_self_rows_disclosure_is_sealed_at_rest() {
         .await
         .expect("pg engine");
     sealed_body(node.postgres_backend().expect("postgres").as_ref()).await;
+}
+
+/// CC 6.1.5: what an admitted withdrawal drops here is the target family's
+/// `descends_on_withdrawal` cell. `bytes_and_words` (a chat row) and `row`
+/// (a `config:` row) drop the row's disclosures; `nothing` (a `consent:scope:`
+/// row) drops nothing, and a later presentation is still kept. A duty
+/// holder's notice reaches the bytes whatever the cell says.
+async fn descent_body<D>(d: &D)
+where
+    D: crate::federation::blob_admit::BlobWriteStore,
+{
+    use crate::ask::disclosures::{
+        cut_disclosures_for, cut_if_withdrawn, descent_of, held_disclosures, keep_set, Cut, CutAct,
+        Presenter,
+    };
+    use crate::federation::namespace::family_table::WithdrawalDescent;
+    use ciris_verify_core::edition2::{identity_ref, row_ref, sign_row_statement};
+    let key = ciris_crypto::composite::CompositeSigningKey::from_seeds(&[0x45; 32], &[0x12; 32]);
+    let probe = sign_row_statement(
+        &key,
+        "urn:ietf:params:oauth:ckt:sha-256:x",
+        "urn:ietf:params:oauth:ckt:sha-256:x",
+        "scores",
+        "device:label",
+        &Value::Map(vec![(t("asserted_at"), Value::Uint(1))]),
+        vec![],
+    )
+    .unwrap();
+    let me = identity_ref(&crate::ask::rows::decode_statement(&probe).unwrap().kid);
+    for (i, (dimension, want)) in [
+        ("chat:*", WithdrawalDescent::BytesAndWords),
+        ("config:{scope}", WithdrawalDescent::Row),
+        ("consent:scope:{kind}", WithdrawalDescent::Nothing),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let family = ciris_verify_core::namespace_match::family_id(dimension);
+        let at = 7_000 + 100 * i as u64;
+        let payload = Value::Map(vec![
+            (t("asserted_at"), Value::Uint(at)),
+            (t("author"), t(&me)),
+            (t("cohort_scope"), t("community")),
+            (
+                t("body"),
+                Value::Map(vec![(t("note"), t(&format!("a note on {dimension}")))]),
+            ),
+        ]);
+        let (sealed, set) = erasable::seal(&payload, &["body.note"]).unwrap();
+        let st = sign_row_statement(&key, &me, &me, "scores", &family, &sealed, vec![]).unwrap();
+        let row = crate::ask::rows::decode_statement(&st).unwrap().row_id;
+        d.put_edition2_statement(&crate::ask::rows::decode_statement(&st).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(descent_of(d, &row).await.unwrap(), want, "{dimension}");
+        assert!(
+            matches!(
+                keep_set(d, &row, &set, Presenter::Local).await.unwrap(),
+                KeepOutcome::Kept { .. }
+            ),
+            "{dimension}"
+        );
+        let w = Value::Map(vec![
+            (t("asserted_at"), Value::Uint(at + 50)),
+            (t("author"), t(&me)),
+            (t("refs"), Value::Map(vec![(t("target"), row_ref(&row.0))])),
+        ]);
+        let ws = sign_row_statement(&key, &me, &me, "withdraws", &family, &w, vec![]).unwrap();
+        d.put_edition2_statement(&crate::ask::rows::decode_statement(&ws).unwrap())
+            .await
+            .unwrap();
+        assert!(
+            crate::ask::disclosures::admitted_withdrawal(d, &row)
+                .await
+                .unwrap()
+                .is_some(),
+            "{dimension}: the withdrawal is admitted"
+        );
+        let cut = cut_if_withdrawn(d, &row, "node", chrono::Utc::now())
+            .await
+            .unwrap();
+        if want == WithdrawalDescent::Nothing {
+            assert_eq!(cut, Cut::Stands, "{dimension}");
+            assert_eq!(
+                held_disclosures(d, &sealed).await.unwrap(),
+                set,
+                "{dimension}: nothing is dropped"
+            );
+            assert!(
+                matches!(
+                    keep_set(d, &row, &set, Presenter::Local).await.unwrap(),
+                    KeepOutcome::Kept { .. }
+                ),
+                "{dimension}: a later presentation is kept"
+            );
+            // A duty holder's notice reaches the bytes whatever the cell.
+            let notice_id = "ef".repeat(32);
+            let cut = cut_disclosures_for(
+                d,
+                &row,
+                &CutAct::Notice {
+                    notice_id: &notice_id,
+                    legal_basis: "community_standards",
+                    claimant: &me,
+                },
+                "node",
+                chrono::Utc::now(),
+            )
+            .await
+            .unwrap();
+            assert!(
+                matches!(cut, Cut::Tombstoned { deleted: 1, .. }),
+                "{dimension}: {cut:?}"
+            );
+            assert!(held_disclosures(d, &sealed).await.unwrap().is_empty());
+        } else {
+            assert!(
+                matches!(cut, Cut::Tombstoned { deleted: 1, .. }),
+                "{dimension}: {cut:?}"
+            );
+            assert!(held_disclosures(d, &sealed).await.unwrap().is_empty());
+            assert_eq!(
+                keep_set(d, &row, &set, Presenter::Local).await.unwrap(),
+                KeepOutcome::Withdrawn,
+                "{dimension}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn i2610_sqlite_a_withdrawal_drops_what_its_familys_descent_names() {
+    let p = person(0x96).await;
+    descent_body(p.engine.sqlite_backend().expect("sqlite").as_ref()).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn i2610_postgres_a_withdrawal_drops_what_its_familys_descent_names() {
+    let Some(dsn) = crate::test_pg::isolated_dsn() else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let node = Engine::with_signer_pre_genesis(signer_of(0x97), &dsn)
+        .await
+        .expect("pg engine");
+    descent_body(node.postgres_backend().expect("postgres").as_ref()).await;
 }

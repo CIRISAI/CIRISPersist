@@ -5736,15 +5736,118 @@ impl Engine {
         // withdrawal and its target arrived first; here under this Engine's
         // bytes plane.
         let directory = self.federation_directory();
-        self.with_own_bytes(
-            crate::federation::edition2::ingest::apply_replicated_statement_at_feed(
-                directory.as_ref(),
-                statement,
-                offered_row_id,
-                feed,
-            ),
+        let out = self
+            .with_own_bytes(
+                crate::federation::edition2::ingest::apply_replicated_statement_at_feed(
+                    directory.as_ref(),
+                    statement,
+                    offered_row_id,
+                    feed,
+                ),
+            )
+            .await?;
+        // v62.0.3 (CC 2.6.1.10) — a set presented beside the statement is
+        // kept when the feed's peer may see it.
+        self.after_admission_disclosures(
+            statement,
+            crate::ask::disclosures::Presenter::Peer(&feed.peer),
         )
-        .await
+        .await;
+        Ok(out)
+    }
+
+    /// v62.0.3 (CC 2.6.1.10) — [`Self::apply_replicated_statement`] from a
+    /// known peer (`peer`, the sending node's key): a disclosure set the
+    /// statement presents in `sd_claims` is kept when that peer is in the
+    /// row's audience ([`crate::ask::disclosures::keep_set`]); a withdrawal
+    /// it carries cuts as on every admission.
+    ///
+    /// # Errors
+    /// As the replicated door.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn apply_replicated_statement_from(
+        &self,
+        statement: &[u8],
+        offered_row_id: &ciris_verify_core::edition2::Digest32,
+        peer: &crate::present::Key,
+    ) -> Result<
+        crate::federation::edition2::ingest::ReplicatedStatementOutcome,
+        crate::federation::Error,
+    > {
+        let directory = self.federation_directory();
+        let out = self
+            .with_own_bytes(
+                crate::federation::edition2::ingest::apply_replicated_statement(
+                    directory.as_ref(),
+                    statement,
+                    offered_row_id,
+                ),
+            )
+            .await?;
+        self.cut_retracted_file_bytes(statement).await;
+        self.adopt_parked_file_bytes(statement).await;
+        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Peer(peer))
+            .await;
+        Ok(out)
+    }
+
+    /// v62.0.3 (CC 2.6.1.10) — the statement of row `row` as `peer` is sent
+    /// it: with its disclosure set in `sd_claims` where the set is at most
+    /// 16,384 bytes and the peer may read it, else bare
+    /// ([`crate::ask::disclosures::statement_for_peer`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::disclosures::DisclosureError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn statement_for_peer(
+        &self,
+        peer: &crate::present::Key,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<Option<Vec<u8>>, crate::ask::disclosures::DisclosureError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::disclosures::statement_for_peer(b.as_ref(), peer, row).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::disclosures::statement_for_peer(b.as_ref(), peer, row).await
+            }
+        }
+    }
+
+    /// v62.0.3 (CC 2.6.1.10) — a late reader's feed: the ids of rows held
+    /// without a disclosure this node may now read, after `cursor`, at most
+    /// `limit` statements scanned; erased sets are left out
+    /// ([`crate::ask::disclosures::disclosures_wanted_since`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::disclosures::DisclosureError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn disclosures_wanted_since(
+        &self,
+        me: &crate::present::Key,
+        cursor: Option<&[u8; 32]>,
+        limit: u32,
+    ) -> Result<
+        (
+            Vec<crate::federation::edition2::names::RowId>,
+            Option<[u8; 32]>,
+        ),
+        crate::ask::disclosures::DisclosureError,
+    > {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::disclosures::disclosures_wanted_since(b.as_ref(), me, cursor, limit)
+                    .await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::disclosures::disclosures_wanted_since(b.as_ref(), me, cursor, limit)
+                    .await
+            }
+        }
     }
 
     /// v62.0.0 (WD-fix3) — [`Self::apply_replicated_statement_at_feed`]

@@ -28,13 +28,21 @@
 //!   ([`Fetched::NotHeld`]) until the recipients' `key_grant:content:v1`
 //!   grants exist: being in a row's audience as a holder is not being a
 //!   reader. They are sealed at rest and opened only locally. [`present`]
-//!   puts disclosures in `sd_claims`.
+//!   puts disclosures in `sd_claims`; [`statement_for_peer`] presents a set
+//!   of at most [`PRESENTED_SET_MAX`] bytes beside its statement to a peer
+//!   given it.
+//! - **Wanted** ([`disclosures_wanted_since`]): a late reader's bounded feed
+//!   of the rows held without a disclosure it may now read; an erased set
+//!   never arrives, so a row a tombstone names is left out.
 //! - **Cut** ([`cut_if_withdrawn`], [`cut_disclosures_for`]): an admitted
-//!   `withdraws` of the row (whoever's, as the Kernel's `withdraws::admits`
-//!   reads it), or an admitted takedown or steward-purge notice taking down
-//!   its content, makes this node write a bytes-plane tombstone per digest
-//!   the row commits to, under a LOCAL header naming the act it executed,
-//!   and delete the bytes. A `recants` cuts nothing. The statement, its row
+//!   takedown or steward-purge notice taking down a row's content makes this
+//!   node write a bytes-plane tombstone per digest the row commits to, under
+//!   a LOCAL header naming the act it executed, and delete the bytes. An
+//!   admitted `withdraws` of the row (whoever's, as the Kernel's
+//!   `withdraws::admits` reads it) does so as the row's family's
+//!   `descends_on_withdrawal` cell reads (CC 6.1.5, [`descent_of`]):
+//!   `bytes_and_words` and `row` drop the disclosures; `nothing` drops
+//!   nothing, and a later presentation is kept. A `recants` cuts nothing. The statement, its row
 //!   id and its verdict are unchanged (Verify reads an undisclosed digest as
 //!   fine).
 
@@ -48,6 +56,7 @@ use crate::ask::rows::{self, Loaded};
 use crate::federation::blobs::{BlobBody, BlobError};
 use crate::federation::edition2::names::RowId;
 use crate::federation::erasable::{self, digest_of, DisclosureDigest, DisclosureSet};
+use crate::federation::namespace::family_table::{self, WithdrawalDescent};
 use crate::federation::steward_purge::{self as sp, PurgeExecution, PurgePlane, PurgeTombstone};
 use crate::federation::{BlobStorage, FederationDirectory};
 use crate::present::k5::withdraws;
@@ -202,7 +211,7 @@ where
         }
         Presenter::Unknown => return Ok(KeepOutcome::NotInAudience),
     }
-    if admitted_withdrawal(dir, row).await?.is_some() {
+    if cutting_withdrawal(dir, row).await?.is_some() {
         return Ok(KeepOutcome::Withdrawn);
     }
     let claims: Vec<Value> = set
@@ -434,6 +443,141 @@ where
     Ok(Fetched::Disclosed(held_disclosures(dir, payload).await?))
 }
 
+/// The most bytes a disclosure set's whole encoding (the `sd_claims` array)
+/// may take to travel beside its statement; a larger set moves on the bytes
+/// plane (CC 2.6.1.10, as a file's bytes do: CC 5.3).
+pub const PRESENTED_SET_MAX: usize = 16_384;
+
+/// **The statement of row `row` as `peer` (a node key) is sent it** (CC
+/// 2.6.1.10): its held statement with its disclosure set presented in
+/// `sd_claims` where the set's whole encoding is at most
+/// [`PRESENTED_SET_MAX`] bytes and [`fetch`] gives the set to the peer (the
+/// Kernel places the row for it; not a `self` / `family` row, whose set goes
+/// only to a peer granted its key; no admitted withdrawal of the row held;
+/// no tombstone standing). Otherwise the bare statement: a holder that is
+/// not a reader is sent the statement without its set, and a larger set
+/// moves on the bytes plane. `None` when no statement of the row is held.
+///
+/// # Errors
+/// [`DisclosureError`].
+pub async fn statement_for_peer<D>(
+    dir: &D,
+    peer: &Key,
+    row: &RowId,
+) -> Result<Option<Vec<u8>>, DisclosureError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let Loaded::Row(p) = rows::load_row(dir, row).await? else {
+        return Ok(None);
+    };
+    let Some(first) = p.voices.first() else {
+        return Ok(None);
+    };
+    let Some(bare) = dir.edition2_statement(&first.statement_id).await? else {
+        return Ok(None);
+    };
+    if cutting_withdrawal(dir, row).await?.is_some() {
+        return Ok(Some(bare));
+    }
+    let Fetched::Disclosed(set) = fetch(dir, peer, row).await? else {
+        return Ok(Some(bare));
+    };
+    if set.is_empty() {
+        return Ok(Some(bare));
+    }
+    let encoded = ciris_verify_core::cde::encode(&Value::Array(
+        set.disclosures
+            .iter()
+            .map(|d| Value::Bytes(d.clone()))
+            .collect(),
+    ));
+    if encoded.len() > PRESENTED_SET_MAX {
+        return Ok(Some(bare));
+    }
+    Ok(Some(present(&bare, &set).unwrap_or(bare)))
+}
+
+/// **The rows whose disclosures this node wants** (CC 2.6.1.10, a late
+/// reader): a bounded scan of the held statements after `cursor`, in
+/// statement-id order, at most `limit` of them. A row is listed when its
+/// statement commits to a blind digest this node holds no disclosure for,
+/// no tombstone stands for any digest it commits to (an erased set never
+/// arrives), this node holds no admitted withdrawal of it, it is not a
+/// `self` / `family` row, and the Kernel places it for `me`
+/// ([`crate::ask::audience::may_receive`] answers yes). Each row is listed
+/// once per page. The returned cursor is the last statement id scanned (the
+/// given cursor when none was): pass it back to continue.
+///
+/// # Errors
+/// [`DisclosureError`].
+pub async fn disclosures_wanted_since<D>(
+    dir: &D,
+    me: &Key,
+    cursor: Option<&[u8; 32]>,
+    limit: u32,
+) -> Result<(Vec<RowId>, Option<[u8; 32]>), DisclosureError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let ids = dir.edition2_statement_ids_since(cursor, limit).await?;
+    let mut next = cursor.copied();
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for id_hex in ids {
+        let mut id = [0u8; 32];
+        if hex::decode_to_slice(&id_hex, &mut id).is_err() {
+            continue;
+        }
+        next = Some(id);
+        let Some(statement) = dir.edition2_statement(&id).await? else {
+            continue;
+        };
+        let Some(row) = RowId::of_statement(&statement) else {
+            continue;
+        };
+        if !seen.insert(row) || wanted(dir, me, &row).await? != Some(true) {
+            continue;
+        }
+        out.push(row);
+    }
+    Ok((out, next))
+}
+
+/// Whether `me` wants row `row`'s disclosures ([`disclosures_wanted_since`]);
+/// `None` where the row is not held.
+async fn wanted<D>(dir: &D, me: &Key, row: &RowId) -> Result<Option<bool>, DisclosureError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let Loaded::Row(p) = rows::load_row(dir, row).await? else {
+        return Ok(None);
+    };
+    let Some(payload) = p.payload.as_ref() else {
+        return Ok(Some(false));
+    };
+    if sealed_scope(&scope_of(payload)) {
+        return Ok(Some(false));
+    }
+    let digests = erasable::digests(payload);
+    let mut missing = false;
+    for d in &digests {
+        if tombstoned(dir, d).await? {
+            return Ok(Some(false));
+        }
+        if !missing && disclosure_bytes(dir, d).await?.is_none() {
+            missing = true;
+        }
+    }
+    if !missing || cutting_withdrawal(dir, row).await?.is_some() {
+        return Ok(Some(false));
+    }
+    Ok(Some(matches!(
+        may_receive(dir, row, me).await?,
+        MayReceive::Yes
+    )))
+}
+
 /// **A held statement presented with `disclosures`** in `sd_claims`: what a
 /// peer that may see them is given. `None` for bytes that are no statement.
 #[must_use]
@@ -580,6 +724,11 @@ pub enum Cut {
     Nothing,
     /// No admitted withdrawal of the row is held.
     NotWithdrawn,
+    /// An admitted withdrawal of the row is held, and the row's family
+    /// descends `nothing` on withdrawal (its `descends_on_withdrawal`
+    /// cell, or a family the table does not carry): the withdrawal changes
+    /// standing only, and nothing is dropped.
+    Stands,
     /// Tombstoned under the local header `notice_id`, naming the act `by`
     /// (the withdrawal's row id, or the notice id, lowercase hex).
     Tombstoned {
@@ -618,9 +767,59 @@ pub enum CutAct<'a> {
     },
 }
 
+/// **What a withdrawal of row `row` takes from this holder** (CC 6.1.5):
+/// the `descends_on_withdrawal` cell of the row's family in the vendored
+/// family model. A row not held, or of a family the table does not carry,
+/// descends `nothing`.
+///
+/// # Errors
+/// [`DisclosureError`].
+pub async fn descent_of<D>(dir: &D, row: &RowId) -> Result<WithdrawalDescent, DisclosureError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Loaded::Row(p) = rows::load_row(dir, row).await? else {
+        return Ok(WithdrawalDescent::Nothing);
+    };
+    let Some(first) = p.voices.first() else {
+        return Ok(WithdrawalDescent::Nothing);
+    };
+    let Some(statement) = dir.edition2_statement(&first.statement_id).await? else {
+        return Ok(WithdrawalDescent::Nothing);
+    };
+    Ok(
+        crate::federation::edition2::emit::family_of_statement(&statement)
+            .and_then(|(family, _)| {
+                family_table::table()
+                    .by_family_id(&family)
+                    .map(|r| r.descends_on_withdrawal)
+            })
+            .unwrap_or(WithdrawalDescent::Nothing),
+    )
+}
+
+/// [`admitted_withdrawal`] where it drops the row's disclosures here: the
+/// row's family does not descend `nothing` ([`descent_of`]).
+async fn cutting_withdrawal<D>(
+    dir: &D,
+    row: &RowId,
+) -> Result<Option<(RowId, Key)>, DisclosureError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(w) = admitted_withdrawal(dir, row).await? else {
+        return Ok(None);
+    };
+    Ok((descent_of(dir, row).await? != WithdrawalDescent::Nothing).then_some(w))
+}
+
 /// **Cut row `row`'s disclosures when this node holds an admitted
-/// withdrawal of it** (CC 2.6.1.10, CC 4.5.3): [`cut_disclosures_for`] under
-/// that withdrawal. A `recants` cuts nothing.
+/// withdrawal of it** (CC 2.6.1.10, CC 4.5.3, CC 6.1.5):
+/// [`cut_disclosures_for`] under that withdrawal, as the row's family's
+/// `descends_on_withdrawal` cell reads ([`descent_of`]): `bytes_and_words`
+/// and `row` drop the row's disclosures; `nothing` drops nothing
+/// ([`Cut::Stands`]). Which rule admitted the withdrawal does not matter. A
+/// `recants` cuts nothing.
 ///
 /// # Errors
 /// [`DisclosureError`].
@@ -645,6 +844,9 @@ where
     let Some((w, signer)) = admitted_withdrawal(dir, row).await? else {
         return Ok(Cut::NotWithdrawn);
     };
+    if descent_of(dir, row).await? == WithdrawalDescent::Nothing {
+        return Ok(Cut::Stands);
+    }
     cut_disclosures_for(
         dir,
         row,

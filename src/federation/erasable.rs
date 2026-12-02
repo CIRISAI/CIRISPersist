@@ -273,6 +273,15 @@ pub struct BlindDraft {
     pub disclosures: DisclosureSet,
 }
 
+/// A blind draft reads as its draft (`sig_structure`, `payload`, `assemble`
+/// of the bare statement); [`BlindDraft::assemble`] presents the set too.
+impl std::ops::Deref for BlindDraft {
+    type Target = Draft;
+    fn deref(&self) -> &Draft {
+        &self.draft
+    }
+}
+
 impl BlindDraft {
     /// The tag-18 statement over `signature`, presenting its disclosures in
     /// `sd_claims`.
