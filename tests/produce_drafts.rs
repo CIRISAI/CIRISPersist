@@ -3189,3 +3189,468 @@ async fn a_founder_only_family_seats_by_its_founder_on(dsn: &str) {
         cr.roster()
     );
 }
+
+// ------------------------------------------------- v62.0.3 claim producers
+
+/// CIRISServer#899: a node's config row, its renewal and its withdrawal pass
+/// Verify; a clear `body.note` and a renewal of another key's row are refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn config_rows_pass_verify_and_a_clear_note_is_refused() {
+    use ciris_persist::ask::produce::{claim_withdraw, config_set, ClaimScope, ConfigSet};
+    let node = person(0x91).await;
+    let kd = keys_of(&[&node]);
+    let v = Value::Map(vec![(Value::Text("level".into()), Value::Uint(3))]);
+    let set = ConfigSet {
+        node: &node.pen.iss,
+        key: "load",
+        value: &v,
+        scope: ClaimScope::SelfCollective,
+        head: None,
+        replaces: None,
+        asserted_at_ms: 1000,
+    };
+    let first = sign(&node, &config_set(&node.pen, &set).expect("config")).await;
+    verdict("config set", &first, &kd, None);
+    let renewed = sign(
+        &node,
+        &config_set(
+            &node.pen,
+            &ConfigSet {
+                replaces: Some(&first),
+                asserted_at_ms: 2000,
+                ..set
+            },
+        )
+        .expect("renewal"),
+    )
+    .await;
+    verdict("config renewal", &renewed, &kd, None);
+    let wd = sign(
+        &node,
+        &claim_withdraw(&node.pen, &renewed, None, 3000).expect("withdraw"),
+    )
+    .await;
+    verdict("config withdraw", &wd, &kd, None);
+    let note = Value::Map(vec![(Value::Text("note".into()), Value::Text("x".into()))]);
+    assert!(config_set(
+        &node.pen,
+        &ConfigSet {
+            value: &note,
+            ..set
+        }
+    )
+    .is_err());
+    assert!(
+        config_set(
+            &node.pen,
+            &ConfigSet {
+                key: "transport",
+                replaces: Some(&first),
+                ..set
+            }
+        )
+        .is_err(),
+        "a renewal of another key's row"
+    );
+    let owner = person(0x99).await;
+    let binding = hash(0xB9);
+    assert!(
+        config_set(&owner.pen, &set).is_err(),
+        "act_names_no_head: an owner's row names its binding"
+    );
+    assert!(
+        config_set(
+            &node.pen,
+            &ConfigSet {
+                head: Some(&binding),
+                ..set
+            }
+        )
+        .is_err(),
+        "a self-report names no head"
+    );
+    let kd2 = keys_of(&[&node, &owner]);
+    let od = config_set(
+        &owner.pen,
+        &ConfigSet {
+            head: Some(&binding),
+            ..set
+        },
+    )
+    .expect("owner row");
+    let (_, p) = parts(&sign(&owner, &od).await);
+    assert!(p
+        .get_text("refs")
+        .and_then(|r| r.get_text("head"))
+        .is_some());
+    verdict("owner's config row", &sign(&owner, &od).await, &kd2, None);
+}
+
+/// CIRISServer#900: a node's grant at `self`, an owner's grant for its node
+/// (`for_key_id`, with `cohorts`), its edit (a `supersedes`), its withdrawal
+/// and a person's consent rows pass Verify; the malformed shapes CC 3.3.7 and
+/// C12 name are refused by the producer.
+#[tokio::test(flavor = "multi_thread")]
+async fn consent_rows_pass_verify() {
+    use ciris_persist::ask::produce::{
+        claim_withdraw, consent_grant, consent_row, ClaimScope, Cohort, ConsentStatement,
+        ReplicationGrant,
+    };
+    let node = person(0x92).await;
+    let owner = person(0x93).await;
+    let peer = person(0x94).await;
+    let kd = keys_of(&[&node, &owner, &peer]);
+    let g = ReplicationGrant {
+        peer: &peer.pen.iss,
+        classes: &["trace:", "capacity:"],
+        for_key: None,
+        valid_until_ms: None,
+        scope: ClaimScope::SelfCollective,
+        cites: &[],
+        cohorts: None,
+        asserted_at_ms: 1000,
+        replaces: None,
+    };
+    let own = sign(&node, &consent_grant(&node.pen, &g).expect("grant")).await;
+    verdict("node's grant at self", &own, &kd, None);
+    let cohorts = [
+        Cohort {
+            scope: "self",
+            target: None,
+        },
+        Cohort {
+            scope: "community",
+            target: Some(GROUP),
+        },
+    ];
+    let og = ReplicationGrant {
+        for_key: Some(&node.pen.iss),
+        valid_until_ms: Some(9000),
+        cohorts: Some(&cohorts),
+        ..g
+    };
+    let hg = sign(
+        &owner,
+        &consent_grant(&owner.pen, &og).expect("owner grant"),
+    )
+    .await;
+    verdict("owner's grant for its node, with cohorts", &hg, &kd, None);
+    let (_, p) = parts(&hg);
+    assert_eq!(
+        p.get_text("cohorts")
+            .and_then(Value::as_array)
+            .map(<[Value]>::len),
+        Some(2)
+    );
+    // An edit is a `supersedes` naming the grant in `refs.target`.
+    let ed = consent_grant(
+        &owner.pen,
+        &ReplicationGrant {
+            cohorts: Some(&[]),
+            replaces: Some(&hg),
+            asserted_at_ms: 1500,
+            ..og
+        },
+    )
+    .expect("edit");
+    let ed = sign(&owner, &ed).await;
+    verdict("grant edit", &ed, &kd, None);
+    let (ph, pp) = parts(&ed);
+    assert_eq!(
+        ph.get_int(-70001).and_then(Value::as_text),
+        Some("supersedes")
+    );
+    assert!(pp
+        .get_text("refs")
+        .and_then(|r| r.get_text("target"))
+        .is_some());
+    let wd = sign(
+        &owner,
+        &claim_withdraw(&owner.pen, &ed, None, 2000).expect("withdraw"),
+    )
+    .await;
+    verdict("grant withdraw", &wd, &kd, None);
+    // Malformed shapes.
+    for (bad, why) in [
+        (ReplicationGrant { classes: &[], ..g }, "no class"),
+        (
+            ReplicationGrant {
+                for_key: Some(&node.pen.iss),
+                ..g
+            },
+            "a node's own grant naming itself",
+        ),
+        (
+            ReplicationGrant {
+                cohorts: Some(&cohorts),
+                ..g
+            },
+            "cohorts on a node-to-peer grant",
+        ),
+        (
+            ReplicationGrant {
+                scope: ClaimScope::Federation,
+                ..og
+            },
+            "cohorts at federation (and no cites)",
+        ),
+        (
+            ReplicationGrant {
+                scope: ClaimScope::Federation,
+                ..g
+            },
+            "a federation grant citing no bindings",
+        ),
+        (
+            ReplicationGrant {
+                cites: &[hash(1), hash(2)],
+                ..g
+            },
+            "a self grant citing bindings",
+        ),
+    ] {
+        let signer = if bad.cohorts.is_some() && bad.for_key.is_some() {
+            &owner.pen
+        } else {
+            &node.pen
+        };
+        assert!(consent_grant(signer, &bad).is_err(), "{why}");
+    }
+    for (c, why) in [
+        (
+            [Cohort {
+                scope: "self",
+                target: Some(GROUP),
+            }],
+            "a target on self",
+        ),
+        (
+            [Cohort {
+                scope: "community",
+                target: Some(""),
+            }],
+            "an empty target",
+        ),
+        (
+            [Cohort {
+                scope: "planet",
+                target: None,
+            }],
+            "an unknown scope",
+        ),
+    ] {
+        let bad = ReplicationGrant {
+            cohorts: Some(&c),
+            ..og
+        };
+        assert!(consent_grant(&owner.pen, &bad).is_err(), "{why}");
+    }
+    let twice = [cohorts[0], cohorts[0]];
+    assert!(
+        consent_grant(
+            &owner.pen,
+            &ReplicationGrant {
+                cohorts: Some(&twice),
+                ..og
+            }
+        )
+        .is_err(),
+        "a repeated entry"
+    );
+    // A person's consent rows (C12).
+    let cs = ConsentStatement {
+        dimension: "consent:state:granted:v1",
+        subject: &owner.pen.iss,
+        consent_scope: Some("traces"),
+        for_key: Some(&node.pen.iss),
+        body: None,
+        scope: ClaimScope::SelfCollective,
+        valid_until_ms: None,
+        replaces: None,
+        asserted_at_ms: 1000,
+    };
+    let st = sign(&owner, &consent_row(&owner.pen, &cs).expect("granted")).await;
+    verdict("consent:state:granted with scope", &st, &kd, None);
+    let (_, p) = parts(&st);
+    assert_eq!(
+        p.get_text("scope").and_then(Value::as_text),
+        Some("traces"),
+        "`scope` is a top-level member"
+    );
+    let rv = sign(
+        &owner,
+        &consent_row(
+            &owner.pen,
+            &ConsentStatement {
+                dimension: "consent:state:revoked:v1",
+                consent_scope: None,
+                ..cs
+            },
+        )
+        .expect("revoked"),
+    )
+    .await;
+    verdict("consent:state:revoked", &rv, &kd, None);
+    // CC 3.3.1: a `consent:scope:{kind}` row is admitted as any row.
+    let sr = consent_row(
+        &owner.pen,
+        &ConsentStatement {
+            dimension: "consent:scope:traces:v1",
+            consent_scope: None,
+            ..cs
+        },
+    )
+    .expect("a consent:scope row");
+    verdict("consent:scope row", &sign(&owner, &sr).await, &kd, None);
+    for (bad, why) in [
+        (
+            ConsentStatement {
+                consent_scope: None,
+                ..cs
+            },
+            "granted without scope",
+        ),
+        (
+            ConsentStatement {
+                subject: &node.pen.iss,
+                ..cs
+            },
+            "a person's row about another subject",
+        ),
+        (
+            ConsentStatement {
+                dimension: "consent:replication:v1",
+                ..cs
+            },
+            "a grant is consent_grant's",
+        ),
+    ] {
+        assert!(consent_row(&owner.pen, &bad).is_err(), "{why}");
+    }
+}
+
+/// C9 (CC 3.3.7): a federation grant names each node's federation
+/// owner-binding under `refs.also.cites`, and passes Verify.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_federation_grant_cites_both_bindings() {
+    use ciris_persist::ask::produce::{consent_grant, ClaimScope, ReplicationGrant};
+    let node = person(0x97).await;
+    let peer = person(0x98).await;
+    let kd = keys_of(&[&node, &peer]);
+    let bindings = [hash(0xB1), hash(0xB2)];
+    let g = consent_grant(
+        &node.pen,
+        &ReplicationGrant {
+            peer: &peer.pen.iss,
+            classes: &["trace:"],
+            for_key: None,
+            valid_until_ms: None,
+            scope: ClaimScope::Federation,
+            cites: &bindings,
+            cohorts: None,
+            asserted_at_ms: 1000,
+            replaces: None,
+        },
+    )
+    .expect("federation grant");
+    let st = sign(&node, &g).await;
+    let (_, p) = parts(&st);
+    let cites = p
+        .get_text("refs")
+        .and_then(|r| r.get_text("also"))
+        .and_then(|a| a.get_text("cites"))
+        .and_then(Value::as_array)
+        .map(<[Value]>::len);
+    assert_eq!(cites, Some(2), "both bindings cited");
+    // Verify judges the one statement: Valid. That the grant WAITS until
+    // both bindings are held is the store's and the crate's (the read test
+    // `ask_claims::*_a_federation_grant_moves_rows_once_both_nodes_are_announced`).
+    verdict("federation grant", &st, &kd, None);
+}
+
+/// Server's file shape: a rename and a replace are `file:v1` rows naming the
+/// old row in `refs.prev`; a move is a new row in another room plus a
+/// withdrawal in the old one. Each passes Verify.
+#[tokio::test(flavor = "multi_thread")]
+async fn file_revisions_pass_verify() {
+    use ciris_persist::ask::produce::{file_move, file_revise};
+    let a = person(0x95).await;
+    let b = person(0x96).await;
+    let kd = keys_of(&[&a, &b]);
+    let head = hash(0xE5);
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: GROUP,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2000,
+    };
+    let body = |name| FileBody::Public {
+        format: "text/plain",
+        name,
+        codec: None,
+    };
+    let addr = FileAddress::Digest(&digest);
+    let old = sign(
+        &a,
+        &file_row(&a.pen, addr, 20_000, None, &body("a.txt"), &facts).unwrap(),
+    )
+    .await;
+    let old_id = verdict("file", &old, &kd, None);
+    let renamed = sign(
+        &a,
+        &file_revise(&a.pen, &old, addr, 20_000, None, &body("b.txt"), &facts).expect("rename"),
+    )
+    .await;
+    verdict("rename", &renamed, &kd, None);
+    let (_, p) = parts(&renamed);
+    assert_eq!(
+        p.get_text("refs").and_then(|r| r.get_text("prev")),
+        Some(&ciris_verify_core::edition2::row_ref(&old_id)),
+        "the rename names the old row in refs.prev"
+    );
+    let d2 = format!("sha256:{}", "cd".repeat(32));
+    let replaced = sign(
+        &a,
+        &file_revise(
+            &a.pen,
+            &old,
+            FileAddress::Digest(&d2),
+            30_000,
+            None,
+            &body("a.txt"),
+            &facts,
+        )
+        .expect("replace"),
+    )
+    .await;
+    verdict("replace", &replaced, &kd, None);
+    assert!(
+        file_revise(&b.pen, &old, addr, 20_000, None, &body("a.txt"), &facts).is_err(),
+        "only the author revises its file"
+    );
+    let other = "group-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+    let head2 = hash(0xE6);
+    let mv = file_move(
+        &a.pen,
+        &old,
+        addr,
+        20_000,
+        None,
+        &body("a.txt"),
+        &ContentFacts {
+            group: other,
+            head: &head2,
+            ..facts
+        },
+        &head,
+        RoomVoice::Public,
+    )
+    .expect("move");
+    verdict("move: placed", &sign(&a, &mv.placed).await, &kd, None);
+    verdict("move: withdrawn", &sign(&a, &mv.withdrawn).await, &kd, None);
+}
