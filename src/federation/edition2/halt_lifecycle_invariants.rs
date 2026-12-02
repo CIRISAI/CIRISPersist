@@ -818,11 +818,8 @@ pub(crate) async fn superseded_head_counts_nothing(d: &dyn FederationDirectory) 
     let h = holder_halt(0, "hl-fix1-halt", 0xa1, at, at + HOUR_MS);
     let hid = row_of(&h);
     put_statement(d, &h, None, INGEST_TIER).await.unwrap();
-    // A later bundle removes holder seed 3 (index 2). v62.0.3 — it seats no
-    // new holder: the fixture's freshly minted holder key record states no
-    // `cohort_scope`, and Verify 23.11.0's genesis reader reads it
-    // `row_invalid` (a fixture gap outside this lane, in `fixture_genesis`).
-    let later = later_v2(first, &[1, 2], &[11, 12], &[1, 2]);
+    // A later bundle removes holder seed 3 (index 2) and seats seed 4.
+    let later = later_v2(first, &[1, 2, 4], &[11, 12], &[1, 2, 4]);
     install_ceremony_v2(d, &later)
         .await
         .expect("I2308: the later bundle is in force");

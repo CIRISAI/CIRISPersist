@@ -480,8 +480,23 @@ fn chain_of(table: [(u8, [&str; 2]); 7], seed: u8) -> Vec<Vec<u8>> {
 }
 
 fn mint_holder(seed: u8, t0_ms: u64) -> HolderV2 {
+    mint_holder_in(seed, t0_ms, false)
+}
+
+/// [`mint_holder`] for a holder a LATER bundle first names (CC 2.6.1.11,
+/// ruled 2026-12-02): its record states `cohort_scope: federation`, stated
+/// at signing, before any bundle names it.
+fn mint_holder_later(seed: u8, t0_ms: u64) -> HolderV2 {
+    mint_holder_in(seed, t0_ms, true)
+}
+
+fn mint_holder_in(seed: u8, t0_ms: u64, later: bool) -> HolderV2 {
     let iref = identity_ref_of(seed);
-    let record = holder_record(&iref, &test_key(seed), holder_chain(seed), t0_ms);
+    let record = if later {
+        holder_record_later(&iref, &test_key(seed), holder_chain(seed), t0_ms)
+    } else {
+        holder_record(&iref, &test_key(seed), holder_chain(seed), t0_ms)
+    };
     let recovery_seed = seed + RECOVERY_SEED_OFFSET;
     HolderV2 {
         seed,
@@ -558,16 +573,27 @@ fn xwing_key(label: &[u8], seed: u8) -> [u8; XWING_PUBKEY_LEN] {
 }
 
 fn mint_seat(seed: u8, t0_ms: u64) -> SeatV2 {
+    mint_seat_in(seed, t0_ms, false)
+}
+
+/// [`mint_seat`] for a seat a LATER bundle first names: its record and its
+/// binding state `cohort_scope: federation` (CC 2.6.1.11, ruled 2026-12-02).
+fn mint_seat_later(seed: u8, t0_ms: u64) -> SeatV2 {
+    mint_seat_in(seed, t0_ms, true)
+}
+
+fn mint_seat_in(seed: u8, t0_ms: u64, later: bool) -> SeatV2 {
+    let placed = |p: Value| if later { at_federation(&p) } else { p };
     let k = test_key(seed);
     let kid = thumbprint(k.public_key());
     let iref = identity_ref(&kid);
-    let record_payload = map(vec![
+    let record_payload = placed(map(vec![
         ("key", cose_key(k.public_key())),
         ("author", text(&iref)),
         ("asserted_at", Value::Uint(t0_ms)),
         ("identity_type", text_set(&["node"])),
         ("valid_until", Value::Uint(t0_ms + YEAR_MS)),
-    ]);
+    ]));
     let record = sign_row(&k, &iref, KEY_RECORD_FAMILY, &record_payload);
     let transit = xwing_key(b"transit", seed);
     let onion = xwing_key(b"onion", seed);
@@ -585,7 +611,7 @@ fn mint_seat(seed: u8, t0_ms: u64) -> SeatV2 {
     ]);
     // CC 3.3.6 (O1's ruling): every identity:occurrence names its identity,
     // its occurrence and its device class. A seat binding is the self pair.
-    let binding_payload = map(vec![
+    let binding_payload = placed(map(vec![
         ("identity_key_id", text(&iref)),
         ("occurrence_key_id", text(&iref)),
         ("device_class", text("server")),
@@ -613,7 +639,7 @@ fn mint_seat(seed: u8, t0_ms: u64) -> SeatV2 {
                 ),
             ]),
         ),
-    ]);
+    ]));
     let binding = sign_row(&k, &iref, BINDING_FAMILY, &binding_payload);
     SeatV2 {
         seed,
@@ -994,7 +1020,7 @@ pub fn later_v2(
     let held_holder = |h: u8| prev.holders.iter().find(|x| x.holder_seed == h).cloned();
     let placed: Vec<HolderV2> = holders
         .iter()
-        .map(|h| held_holder(*h).unwrap_or_else(|| mint_holder(*h, spec.t0_ms)))
+        .map(|h| held_holder(*h).unwrap_or_else(|| mint_holder_later(*h, spec.t0_ms)))
         .collect();
     let seats: Vec<SeatV2> = serve_nodes
         .iter()
@@ -1003,7 +1029,7 @@ pub fn later_v2(
                 .iter()
                 .find(|x| x.seed == *s)
                 .cloned()
-                .unwrap_or_else(|| mint_seat(*s, spec.t0_ms))
+                .unwrap_or_else(|| mint_seat_later(*s, spec.t0_ms))
         })
         .collect();
     let voices: Vec<(CompositeSigningKey, String)> = signers
