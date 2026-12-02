@@ -1438,12 +1438,33 @@ async fn window_body(dsn: &str) {
             "{name}: a landing stating the other word concludes nothing"
         );
         // The Kernel's own landing carries (or not).
+        // Before the Kernel's landing: ballots held, nothing concluded, no
+        // tombstone even past the window.
+        let later = chrono::Utc::now() + chrono::Duration::days(4);
+        let sha = hex::encode(fresh());
+        assert!(
+            matches!(
+                members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
+                    .await,
+                Err(AskError::Undecided { .. })
+            ),
+            "{name}: no tombstone before a landing concludes"
+        );
         put(&a.engine, &sign(b, &l).await).await;
         assert_eq!(
             members_vote(dir.as_ref(), &gid, &proposal).await.unwrap(),
             vote,
             "{name}"
         );
+        // After it: a carried vote (to keep) writes none; a `window:refused`
+        // (the count carried nothing) lets the undefended tombstone be written.
+        let t =
+            members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later).await;
+        if want == Landing::Landed {
+            assert!(matches!(t, Err(AskError::Undecided { .. })), "{name}");
+        } else {
+            assert!(t.expect("refused: removed").tombstoned, "{name}");
+        }
     }
 }
 

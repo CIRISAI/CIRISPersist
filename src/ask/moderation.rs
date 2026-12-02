@@ -808,6 +808,9 @@ struct VoteReading {
     reporter: Key,
     /// How many ballots name the proposal (held, withdrawn or not).
     ballots: usize,
+    /// The Kernel's window reading over the proposal concluded a `refused`
+    /// landing: the members' count was read at the close and carried nothing.
+    refused: bool,
 }
 
 async fn vote_of<D>(dir: &D, room: &GroupId32, proposal: &RowId) -> Result<VoteReading, AskError>
@@ -865,8 +868,10 @@ where
     };
     let keep = windowed(false);
     let against = windowed(true);
+    let refused = matches!(&keep, KOutcome::Landed(w) if w == "refused");
     Ok(VoteReading {
         vote: Vote::read(&keep, &against),
+        refused,
         opened,
         reporter: flag.signer.clone(),
         ballots: ballots.len(),
@@ -977,13 +982,12 @@ where
             what: "members' action: the report is not removed (a keep-decision or a vote carried, or its window is open)",
         });
     }
-    if reading.ballots > 0 {
-        // The members' count at the close is read through the concluder's
-        // landing (`window:landed`), which persist does not present yet: with
-        // ballots held, "no vote carried" is not known, and a removal is not
-        // written on it.
+    if reading.ballots > 0 && !reading.refused {
+        // Ballots are held and no `window:refused` landing concludes: "no vote
+        // carried" is not known until a member's landing states it (the
+        // Kernel's window reading, `window::outcome`), so no removal is written.
         return Err(AskError::Undecided {
-            what: "members' action: ballots are held and the members' count at the close is read through a landing, which is not presented yet",
+            what: "members' action: ballots are held and no landing has concluded that the count carried nothing",
         });
     }
     let days = crate::federation::takedown_tombstone::COUNTER_NOTICE_BASES
