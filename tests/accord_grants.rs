@@ -17,7 +17,7 @@
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::accord_root::GrantRefusal;
 use ciris_persist::ask::produce::{
-    grant_acceptance, pipeline_grant, Pen, PIPELINE_GRANT_OUT_OF_ROLE,
+    grant_acceptance, pipeline_grant, Pen, GRANT_ACCEPTANCE_BY_GRANTEE, PIPELINE_GRANT_OUT_OF_ROLE,
 };
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -146,13 +146,25 @@ async fn the_grant_and_its_acceptance_pass_verify() {
         p.get_text("author").is_none(),
         "a counted row has no author"
     );
-    for m in ["dimension", "scope", "projects", "refs", "asserted_at"] {
+    for m in [
+        "dimension",
+        "scope",
+        "projects",
+        "cohort_scope",
+        "refs",
+        "asserted_at",
+    ] {
         assert!(p.get_text(m).is_some(), "grant states {m}");
     }
+    assert_eq!(
+        p.get_text("cohort_scope").and_then(Value::as_text),
+        Some("federation"),
+        "C23: the grant is placed at federation"
+    );
     let grant_id = ciris_persist::federation::edition2::names::RowId::of_statement(&grant)
         .unwrap()
         .0;
-    let a = grant_acceptance(&owner.pen, &grant_id, &[9u8; 32], 11).unwrap();
+    let a = grant_acceptance(&owner.pen, &pipeline.pen.iss, &grant_id, &[9u8; 32], 11).unwrap();
     let acc = owner.engine.sign_draft(&a).await.unwrap();
     verdict("grant acceptance", &acc, &kd, Act::Own);
     let p = payload(&acc);
@@ -160,7 +172,27 @@ async fn the_grant_and_its_acceptance_pass_verify() {
         p.get_text("cohort_scope").and_then(Value::as_text),
         Some("federation")
     );
+    assert_eq!(
+        p.get_text("author").and_then(Value::as_text),
+        Some(owner.pen.iss.as_str())
+    );
     assert!(p.get_text("group").is_none() && p.get_text("group_kind").is_none());
+    // C22: the CWT sub is the grantee, the key the grant names
+    let decoded = ciris_persist::ask::rows::decode_statement(&acc).unwrap();
+    assert_eq!(decoded.sub, pipeline.pen.iss);
+}
+
+/// C22: the pipeline's own key never signs the acceptance of its grant.
+#[test]
+fn an_acceptance_signed_by_the_grantee_is_refused() {
+    let pipeline = Pen {
+        kid: [3u8; 32],
+        iss: "urn:pipeline".into(),
+    };
+    let e = grant_acceptance(&pipeline, "urn:pipeline", &head(), &[9u8; 32], 1)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains(GRANT_ACCEPTANCE_BY_GRANTEE), "{e}");
 }
 
 /// On the real genesis, a grant voiced by a key that is no holder of the

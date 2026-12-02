@@ -1708,7 +1708,8 @@ pub const PIPELINE_GRANT_OUT_OF_ROLE: &str = "pipeline_grant_out_of_role";
 /// The members are those of the CDDL rule `trust-confers`
 /// (`family_payloads_v2.cddl`, CC rc23): `dimension`, `scope` (a set;
 /// [`PIPELINE_GRANT_SCOPES`] only), `projects` (a set of at least one
-/// project name), `refs.head` (the bundle in force) and `asserted_at`. The
+/// project name), `cohort_scope` (`federation`, required on every row: CC
+/// ruling C23), `refs.head` (the bundle in force) and `asserted_at`. The
 /// key record is not cited. A serve node has no grant row: its standing is
 /// the bundle's own `serve_nodes` (a later bundle moves it).
 ///
@@ -1734,6 +1735,7 @@ pub fn pipeline_grant(
         (t("dimension"), t(DIM)),
         (t("scope"), text_set("scope", scope)?),
         (t("projects"), text_set("projects", projects)?),
+        (t("cohort_scope"), t("federation")),
         (t("asserted_at"), Value::Uint(asserted_at_ms)),
         (
             t("refs"),
@@ -1762,19 +1764,26 @@ pub fn pipeline_grant(
 ///
 /// The members: `author`, `dimension`, `cohort_scope` (`federation`),
 /// `refs.answers` (the grant), `refs.also.cites` (exactly one live owner
-/// binding of the grantee's key) and `asserted_at`. No `group`, no
-/// `group_kind`, no head, no target. `sub` is the author, as an invitation's
-/// acceptance (the CDDL states no `sub` for a reply to a grant).
+/// binding of the grantee's key, placed at `federation`) and `asserted_at`.
+/// No `group`, no `group_kind`, no head, no target. `sub` is the GRANTEE, the
+/// key the grant names (CC ruling C22, 2026-12-01).
 ///
 /// # Errors
+/// [`GRANT_ACCEPTANCE_BY_GRANTEE`] when `pen` is the grantee's own key;
 /// `edition2_payload_invalid` when the row fails persist's own payload check.
 pub fn grant_acceptance(
     pen: &Pen,
+    grantee: &str,
     grant: &Digest32,
     owner_binding: &Digest32,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
     const DIM: &str = "membership:acceptance:v1";
+    if pen.iss == grantee {
+        return Err(Error::InvalidArgument(format!(
+            "{GRANT_ACCEPTANCE_BY_GRANTEE}: the grantee {grantee} never signs the acceptance of its own grant"
+        )));
+    }
     let refs = sorted_map(vec![
         (t("answers"), row_ref(grant)),
         (
@@ -1791,12 +1800,16 @@ pub fn grant_acceptance(
     ];
     finish(
         pen,
-        &pen.iss,
+        grantee,
         attestation_type::SCORES,
         &stage_family(DIM)?,
         m,
     )
 }
+
+/// The refusal of a grant's acceptance signed by the grantee's own key (CC
+/// 3.1.2.1: the pipeline's own key never signs it).
+pub const GRANT_ACCEPTANCE_BY_GRANTEE: &str = "grant_acceptance_by_grantee";
 
 // ---------------------------------------------------------------------------
 // Key records, owner bindings, occurrences (round 10)

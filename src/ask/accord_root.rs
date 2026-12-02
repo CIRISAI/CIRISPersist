@@ -421,7 +421,10 @@ where
             .collect();
         if text("dimension").as_deref() == Some("membership:acceptance:v1")
             && text("cohort_scope").as_deref() == Some("federation")
+            && row.sub == key
             && row.author.as_deref() == Some(owner.as_str())
+            && owner != key
+            && row.voices.iter().all(|v| v.key != key)
             && answers
             && cites.len() == 1
             && reading.live.contains(&cites[0])

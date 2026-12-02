@@ -6588,6 +6588,7 @@ impl Engine {
                 kid,
                 iss: owner_iss.to_owned(),
             },
+            &row.sub,
             &rid.0,
             &binding.0,
             at_ms,
