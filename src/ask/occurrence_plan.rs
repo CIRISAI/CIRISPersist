@@ -133,8 +133,12 @@ impl OwedScope {
         })
     }
 
-    /// The scope as an `identity:occurrence_revocation` row states it; `None`
-    /// where [`evict_device`] has no placement for it.
+    /// The scope as an `identity:occurrence_revocation` row states it. The
+    /// family's placement row lists every placement class an occurrence takes
+    /// (`manifests/family_placement.tsv`, CC v1.0-rc23-pre12: self_collective,
+    /// targeted_family, targeted_room, addressed, commons), so every scope has
+    /// one; `None` only for an addressed scope, which is `self` plus a
+    /// `for_key_id`, not a placement of its own.
     #[must_use]
     pub fn grant_placement(&self) -> Option<GrantPlacement<'_>> {
         Some(match self {
@@ -142,7 +146,10 @@ impl OwedScope {
             Self::Federation => GrantPlacement::Federation,
             Self::Family(g) => GrantPlacement::Group(GroupKind::Family, g),
             Self::Community(g) => GrantPlacement::Group(GroupKind::Community, g),
-            _ => return None,
+            Self::Affiliations(g) => GrantPlacement::Affiliations(g),
+            Self::Species => GrantPlacement::Species,
+            Self::Biosphere => GrantPlacement::Biosphere,
+            Self::Addressed(_) => return None,
         })
     }
 }

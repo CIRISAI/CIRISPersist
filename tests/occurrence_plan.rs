@@ -579,6 +579,96 @@ async fn submit_owner_binding_admits_every_listed_scope_and_refuses_an_unlisted_
     fresh_pg::drop_pg(&base, &name).await;
 }
 
+/// Every scope an occurrence may sit at, the occurrence and its revocation
+/// state it (`manifests/family_placement.tsv`: both rows list every class).
+#[tokio::test(flavor = "multi_thread")]
+async fn an_occurrence_and_its_revocation_state_every_listed_scope() {
+    let p = person(0x55, "sqlite::memory:").await;
+    let dev = person(0x56, "sqlite::memory:").await;
+    let head = [0xD2u8; 32];
+    let g = "group-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    let scopes = [
+        (OwedScope::SelfScope, "self", None),
+        (OwedScope::Federation, "federation", None),
+        (
+            OwedScope::Family(g.into()),
+            "family",
+            Some(("family_id", g)),
+        ),
+        (
+            OwedScope::Community(g.into()),
+            "community",
+            Some(("community_id", g)),
+        ),
+        (
+            OwedScope::Affiliations(g.into()),
+            "affiliations",
+            Some(("community_id", g)),
+        ),
+        (OwedScope::Species, "species", None),
+        (OwedScope::Biosphere, "biosphere", None),
+    ];
+    for (scope, word, id) in scopes {
+        let o = ciris_persist::ask::occurrence_plan::OwedOccurrence {
+            device: dev.pen.iss.clone(),
+            scope: scope.clone(),
+        };
+        let w = ciris_persist::ask::occurrence_plan::OwedWithdrawal {
+            device: dev.pen.iss.clone(),
+            scope: scope.clone(),
+        };
+        let tmpl = Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 6_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head,
+            further_heads: &[],
+            cites: &[head],
+            room_binding_xwing_pubkey: None,
+            at: BindingScope::SelfScope,
+        };
+        let ev = Eviction {
+            placement: ciris_persist::ask::produce::GrantPlacement::SelfScope,
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            author: Some(&p.pen.iss),
+            revoked_at_ms: 7_000,
+            effective_at_ms: 7_000,
+            head: &head,
+            further_heads: &[],
+            cites: &[head],
+            asserted_at_ms: 7_000,
+        };
+        for d in [
+            o.draft(&p.pen, &tmpl).unwrap(),
+            w.draft(&p.pen, &ev).unwrap(),
+        ] {
+            let PlannedDraft::Row(d) = d else {
+                panic!("a row for {word}")
+            };
+            let pl = ciris_verify_core::cde::decode(&d.payload).unwrap();
+            assert_eq!(stated_scope(&d), word);
+            let stated_id = id
+                .map(|(m, _)| m)
+                .and_then(|m| pl.get_text(m).and_then(Value::as_text).map(str::to_owned));
+            assert_eq!(
+                stated_id.as_deref(),
+                id.map(|(_, v)| v),
+                "{word}'s id member"
+            );
+        }
+    }
+}
+
 // ---- the planner's decision ---------------------------------------------------
 
 fn fam(g: &str) -> OwedScope {
