@@ -514,6 +514,11 @@ mod purge_digest_v2_invariants;
 pub mod takedown_tombstone;
 /// v62.0.0 (WD-fix1) — an admitted withdrawal's target descends.
 pub mod withdrawn_content;
+
+/// v62.0.3 (CC 2.6.1.10) — blind members are minted as disclosures and held
+/// on the bytes plane: the producer's half.
+pub mod erasable;
+
 // CIRISPersist#210 — cross-process leader election (RNS shared-instance
 // owner; CIRISEdge#100). Backend-agnostic types + staleness helper; the
 // atomic acquire/heartbeat/release live in the backends.
@@ -5446,6 +5451,23 @@ pub trait FederationDirectory: Send + Sync {
         let _ = (plane, record_ref);
         Err(Error::Unsupported {
             method: "purge_tombstone_notices",
+        })
+    }
+
+    /// v62.0.3 (CC 2.6.1.10) — write an erasure's tombstone header (finalized
+    /// at once) and its bytes-plane tombstones in ONE transaction: the
+    /// erasure of a row's disclosures (`crate::ask::disclosures::erase`). The
+    /// header is inserted unless held (its notice id is the hash of its
+    /// notice), each tombstone unless held. Nothing else is written or
+    /// deleted here. Refuses by default.
+    async fn put_erasure_execution(
+        &self,
+        execution: &steward_purge::PurgeExecution,
+        tombstones: &[steward_purge::PurgeTombstone],
+    ) -> Result<(), Error> {
+        let _ = (execution, tombstones);
+        Err(Error::Unsupported {
+            method: "put_erasure_execution",
         })
     }
 

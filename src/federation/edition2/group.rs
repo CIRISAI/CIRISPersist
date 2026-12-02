@@ -1696,12 +1696,18 @@ fn roster_payload_full(
 /// **The inverse of [`membership_of`]**: a typed membership record as its
 /// counted `membership:{stage}` payload (dimension
 /// `membership:{removal|widening}:v1`), counted over the roster version
-/// `head`, stated at the record's `effective_at`. A `reason` that is a
-/// decimal code rides `reason` (uint); any other text rides `body.note`.
+/// `head`, stated at the record's `effective_at`, and the disclosures of its
+/// blind members. A `reason` that is a decimal code rides `reason` (uint);
+/// any other text is `body.note`, which the family blinds (CC 2.6.1.10): it
+/// is minted as a disclosure ([`crate::federation::erasable::seal`]) and
+/// rides beside the statement, never in the payload.
 ///
 /// # Errors
-/// An instant before the epoch.
-pub fn membership_payload(record: &MembershipRecord, head: Option<&RowId>) -> Result<Value, Error> {
+/// An instant before the epoch; a note the minter refuses.
+pub fn membership_payload(
+    record: &MembershipRecord,
+    head: Option<&RowId>,
+) -> Result<(Value, crate::federation::erasable::DisclosureSet), Error> {
     let mut p: Vec<(&str, Value)> = Vec::new();
     let (stage, kind, group, member, effective_at) = match record {
         MembershipRecord::FamilyRemoval(r) => (
@@ -1747,15 +1753,12 @@ pub fn membership_payload(record: &MembershipRecord, head: Option<&RowId>) -> Re
     ) -> Result<(), Error> {
         p.push(("removed_at", ms_of("removed_at", removed_at)?));
         if let Some(r) = reason {
-            // A coded reason only: free text is `body.note`, which the family
-            // blinds (CC 2.6.1.10), so it is never written here in clear.
-            let code = r.parse::<u64>().map_err(|_| {
-                Error::InvalidArgument(format!(
-                    "a removal's reason is a code of the closed registry; free text \
-                     ({r:?}) is a blinded note, minted as a disclosure"
-                ))
-            })?;
-            p.push(("reason", Value::Uint(code)));
+            // A code rides `reason`; free text is `body.note`, minted blind
+            // below (CC 2.6.1.10).
+            match r.parse::<u64>() {
+                Ok(code) => p.push(("reason", Value::Uint(code))),
+                Err(_) => p.push(("body", det_map(vec![("note", text(r))]))),
+            }
         }
         if !witness_set.is_empty() {
             let mut w: Vec<Value> = witness_set.iter().map(|k| text(k)).collect();
@@ -1794,16 +1797,27 @@ pub fn membership_payload(record: &MembershipRecord, head: Option<&RowId>) -> Re
             )]),
         ));
     }
-    Ok(det_map(p))
+    let payload = det_map(p);
+    let noted = payload
+        .get_text("body")
+        .is_some_and(|b| b.get_text("note").is_some());
+    if !noted {
+        return Ok((
+            payload,
+            crate::federation::erasable::DisclosureSet::default(),
+        ));
+    }
+    Ok(crate::federation::erasable::seal(&payload, &["body.note"])?)
 }
 
 /// v62.0.0 (v62 P8) — **one voice of a counted removal (or widening),
 /// drafted for a roster member's pen**: the [`membership_payload`] over the
 /// roster version `head`, under `sub` = the member it changes, in family
 /// [`MEMBERSHIP_PREFIX`], for the signer `signer_iss`. The member signs the
-/// draft's `sig_structure` and submits `Draft::assemble(signature)` (to
+/// draft's `sig_structure` and submits `BlindDraft::assemble(signature)` (to
 /// `at_rest_cascade::orchestrate::rekey_community_member_revoke_voices`, or
-/// the statement door).
+/// the statement door). A free-text reason is the blind `body.note`: its
+/// disclosure rides in the [`crate::federation::erasable::BlindDraft`].
 ///
 /// # Errors
 /// As [`membership_payload`]; `signer_iss` that is not an identity-ref.
@@ -1811,7 +1825,7 @@ pub fn removal_draft(
     record: &MembershipRecord,
     head: &RowId,
     signer_iss: &str,
-) -> Result<super::emit::Draft, Error> {
+) -> Result<crate::federation::erasable::BlindDraft, Error> {
     let member = match record {
         MembershipRecord::FamilyRemoval(r) => r.removed_identity_key_id.clone(),
         MembershipRecord::CommunityRemoval(r) => r.removed_identity_key_id.clone(),
@@ -1823,8 +1837,8 @@ pub fn removal_draft(
             "removal_draft: {signer_iss} is not an identity-ref"
         ))
     })?;
-    let payload = membership_payload(record, Some(head))?;
-    super::emit::draft_row(
+    let (payload, disclosures) = membership_payload(record, Some(head))?;
+    let draft = super::emit::draft_row(
         &kid,
         signer_iss,
         &member,
@@ -1832,7 +1846,8 @@ pub fn removal_draft(
         &ciris_verify_core::namespace_match::family_id(MEMBERSHIP_PREFIX),
         &payload,
     )
-    .map_err(|e| super::emit::produce_error("membership", e))
+    .map_err(|e| super::emit::produce_error("membership", e))?;
+    Ok(crate::federation::erasable::BlindDraft { draft, disclosures })
 }
 
 /// v62.0.0 (HEAD-3; CC 2.4.1.1, "A count that ends a standing MAY state
@@ -1848,7 +1863,7 @@ pub fn removal_draft_lifting(
     record: &MembershipRecord,
     head: &RowId,
     signer_iss: &str,
-) -> Result<super::emit::Draft, Error> {
+) -> Result<crate::federation::erasable::BlindDraft, Error> {
     let member = match record {
         MembershipRecord::FamilyRemoval(r) => r.removed_identity_key_id.clone(),
         MembershipRecord::CommunityRemoval(r) => r.removed_identity_key_id.clone(),
@@ -1864,13 +1879,10 @@ pub fn removal_draft_lifting(
             "removal_draft_lifting: {signer_iss} is not an identity-ref"
         ))
     })?;
-    let payload = super::emit::with_member(
-        membership_payload(record, Some(head))?,
-        "lifts",
-        Value::Bool(true),
-    )
-    .map_err(|e| super::emit::produce_error("membership", e))?;
-    super::emit::draft_row(
+    let (payload, disclosures) = membership_payload(record, Some(head))?;
+    let payload = super::emit::with_member(payload, "lifts", Value::Bool(true))
+        .map_err(|e| super::emit::produce_error("membership", e))?;
+    let draft = super::emit::draft_row(
         &kid,
         signer_iss,
         &member,
@@ -1878,5 +1890,6 @@ pub fn removal_draft_lifting(
         &ciris_verify_core::namespace_match::family_id(MEMBERSHIP_PREFIX),
         &payload,
     )
-    .map_err(|e| super::emit::produce_error("membership", e))
+    .map_err(|e| super::emit::produce_error("membership", e))?;
+    Ok(crate::federation::erasable::BlindDraft { draft, disclosures })
 }

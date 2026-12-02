@@ -3207,6 +3207,21 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .map_err(|e| crate::federation::Error::Backend(format!("purge_tombstones_of: {e}")))
     }
 
+    async fn put_erasure_execution(
+        &self,
+        execution: &crate::federation::steward_purge::PurgeExecution,
+        tombstones: &[crate::federation::steward_purge::PurgeTombstone],
+    ) -> Result<(), crate::federation::Error> {
+        let (e, t) = (execution.clone(), tombstones.to_vec());
+        self.write(move |conn| -> Result<(), rusqlite::Error> {
+            let tx = crate::store::sqlite_conn_model::write_tx(conn)?;
+            sqlite_put_erasure_execution(&tx, &e, &t)?;
+            tx.commit()
+        })
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("put_erasure_execution: {e}")))
+    }
+
     async fn purge_tombstoned(
         &self,
         plane: &str,

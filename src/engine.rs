@@ -2440,6 +2440,7 @@ impl Engine {
             crate::federation::edition2::ingest::INGEST_TIER,
         )
         .await?;
+        self.keep_disclosures(statement).await;
         let status = crate::federation::edition2::second_signer_voice::outcome_of(
             directory.as_ref(),
             &outcome,
@@ -5684,6 +5685,7 @@ impl Engine {
             .await?;
         self.cut_retracted_file_bytes(statement).await;
         self.adopt_parked_file_bytes(statement).await;
+        self.keep_disclosures(statement).await;
         Ok(out)
     }
 
@@ -5919,7 +5921,88 @@ impl Engine {
         .await?;
         self.cut_retracted_file_bytes(statement).await;
         self.adopt_parked_file_bytes(statement).await;
+        self.keep_disclosures(statement).await;
         Ok(out)
+    }
+
+    /// v62.0.3 (CC 2.6.1.10) — blind members are minted as disclosures and
+    /// held on the bytes plane: keep the disclosures an admitted `statement`
+    /// presented ([`crate::ask::disclosures::keep`]). The statement itself is
+    /// held without them. A failure is logged; the row stands either way.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn keep_disclosures(&self, statement: &[u8]) {
+        let kept = match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::disclosures::keep(b.as_ref(), statement).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::disclosures::keep(b.as_ref(), statement).await
+            }
+        };
+        match kept {
+            Ok(o) => tracing::debug!(outcome = ?o, "disclosures kept"),
+            Err(e) => tracing::warn!(error = %e, "keeping a statement's disclosures failed"),
+        }
+    }
+
+    /// v62.0.3 (CC 2.6.1.10) — row `row`'s disclosures for `peer` (a node
+    /// key), only where the Kernel places the row for it
+    /// ([`crate::ask::disclosures::fetch`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::disclosures::DisclosureError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn fetch_disclosures(
+        &self,
+        peer: &crate::present::Key,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::disclosures::Fetched, crate::ask::disclosures::DisclosureError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::disclosures::fetch(b.as_ref(), peer, row).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::disclosures::fetch(b.as_ref(), peer, row).await
+            }
+        }
+    }
+
+    /// v62.0.3 (CC 2.6.1.10) — erase row `row`'s disclosures on the bytes
+    /// plane under `route`, requested by `claimant`
+    /// ([`crate::ask::disclosures::erase`]). The row, its statements and its
+    /// id are unchanged.
+    ///
+    /// # Errors
+    /// [`crate::ask::disclosures::DisclosureError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn erase_disclosures(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+        route: crate::ask::disclosures::ErasureRoute,
+        claimant: &str,
+    ) -> Result<crate::ask::disclosures::Erased, crate::ask::disclosures::DisclosureError> {
+        let executed_by = self
+            .local_derived_key_id()
+            .await
+            .unwrap_or_else(|_| claimant.to_owned());
+        let e = crate::ask::disclosures::Erasure {
+            route,
+            claimant,
+            executed_by: &executed_by,
+            at: crate::host::clock::now(),
+        };
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => crate::ask::disclosures::erase(b.as_ref(), row, &e).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::disclosures::erase(b.as_ref(), row, &e).await
+            }
+        }
     }
 
     /// v62.0.0 — **park a file's bytes before its file row is held**: they are

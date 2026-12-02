@@ -7844,6 +7844,26 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .collect()
     }
 
+    async fn put_erasure_execution(
+        &self,
+        execution: &crate::federation::steward_purge::PurgeExecution,
+        tombstones: &[crate::federation::steward_purge::PurgeTombstone],
+    ) -> Result<(), crate::federation::Error> {
+        let be = |e: tokio_postgres::Error| {
+            crate::federation::Error::Backend(format!("put_erasure_execution: {e}"))
+        };
+        let mut client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let tx = client.transaction().await.map_err(be)?;
+        // The bytes-plane tombstone's EXCLUSIVE lock first, so a byte write
+        // of the same address serializes with it.
+        pg_lock_bytes_tombstones_exclusive(&tx, tombstones).await?;
+        pg_put_erasure_execution(&tx, execution, tombstones).await?;
+        tx.commit().await.map_err(be)
+    }
+
     async fn purge_tombstoned(
         &self,
         plane: &str,
