@@ -3722,7 +3722,9 @@ pub fn consent_grant(pen: &Pen, g: &ReplicationGrant<'_>) -> Result<Draft, Error
     let bad = |m: &str| Error::InvalidArgument(format!("consent_grant: {m}"));
     let family = stage_family(DIM)?;
     let mut classes: Vec<&str> = g.classes.to_vec();
-    classes.sort_unstable();
+    // CC 2.6.1.13: a set is in CDE deterministic order (encoded length first,
+    // then bytewise), the order Verify checks; not the strings' own order.
+    classes.sort_unstable_by_key(|c| cde::encode(&t(c)));
     classes.dedup();
     if classes.is_empty() || classes.iter().any(|c| c.is_empty()) {
         return Err(bad("at least one class, none empty"));
