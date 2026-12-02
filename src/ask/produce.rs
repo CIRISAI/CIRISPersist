@@ -2195,16 +2195,6 @@ pub const ACCEPTANCE_OTHER_GRANTEE: &str = "acceptance_other_grantee";
 /// The dimension of a root grant (`trust-confers`).
 pub const GRANT_DIMENSION: &str = "trust:confers:v1";
 
-/// Is this payload a reply to a GRANT (an acceptance or decline that names
-/// no group: a reply to a membership proposal names its group)?
-#[must_use]
-pub fn is_grant_reply(payload: &Value) -> bool {
-    matches!(
-        payload.get_text("dimension").and_then(Value::as_text),
-        Some("membership:acceptance:v1" | "membership:decline:v1")
-    ) && payload.get_text("group").is_none()
-}
-
 // ---------------------------------------------------------------------------
 // Key records, owner bindings, occurrences (round 10)
 // ---------------------------------------------------------------------------

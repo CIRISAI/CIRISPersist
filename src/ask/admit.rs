@@ -432,80 +432,6 @@ fn one_row_checks(bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-/// v62.0.3 (CC 3.1.2.1) — a reply to a grant answers the grant of ITS
-/// grantee: where the grant it names under `refs.answers` is held and is a
-/// root grant, the reply's `sub` is the grant's `sub`
-/// ([`crate::ask::produce::ACCEPTANCE_OTHER_GRANTEE`]). A grant not held is
-/// waited on as any named row is.
-async fn grant_reply_checks<D>(dir: &D, statement: &[u8]) -> Result<(), Error>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let Some((protected, payload)) = statement_parts(statement) else {
-        return Ok(());
-    };
-    if !crate::ask::produce::is_grant_reply(&payload) {
-        return Ok(());
-    }
-    let sub = protected
-        .get_int(15)
-        .and_then(|c| c.get_int(2))
-        .and_then(Value::as_text)
-        .map(str::to_owned);
-    let protected_iss = protected
-        .get_int(15)
-        .and_then(|c| c.get_int(1))
-        .and_then(Value::as_text)
-        .map(str::to_owned);
-    let author = payload
-        .get_text("author")
-        .and_then(Value::as_text)
-        .map(str::to_owned);
-    let Ok(names) = crate::federation::edition2::names::names_of(&payload) else {
-        return Ok(());
-    };
-    for n in names.iter().filter(|n| n.role == "answers") {
-        for held in dir.edition2_voices(&n.row).await? {
-            let Some((gp, gpay)) = statement_parts(&held) else {
-                continue;
-            };
-            if gpay.get_text("dimension").and_then(Value::as_text)
-                != Some(crate::ask::produce::GRANT_DIMENSION)
-            {
-                continue;
-            }
-            let grantee = gp
-                .get_int(15)
-                .and_then(|c| c.get_int(2))
-                .and_then(Value::as_text);
-            // CC 3.1.2.1: the acceptance of a root grant is the grantee's
-            // OWNER's act; the grantee's own key never signs or authors it.
-            // Read here, where the grant it answers is held and is a root
-            // grant: a group-less reply to a duty conferral (Verify's minted
-            // seat cases) is the conferee's own acceptance and is not this.
-            let iss = protected_iss.as_deref();
-            if grantee.is_some() && (iss == grantee || author.as_deref() == grantee) {
-                return Err(refuse(
-                    crate::ask::produce::ACCEPTANCE_BY_GRANTEE,
-                    "acceptance_by_grantee: the reply to a grant is signed by the grantee it names; the grantee's \
-                     own key never signs it (CC 3.1.2.1)",
-                ));
-            }
-            if grantee != sub.as_deref() {
-                return Err(refuse(
-                    crate::ask::produce::ACCEPTANCE_OTHER_GRANTEE,
-                    format!(
-                        "acceptance_other_grantee: the reply names {sub:?} but the grant it answers names {grantee:?} \
-                         (CC 3.1.2.1)"
-                    ),
-                ));
-            }
-            break;
-        }
-    }
-    Ok(())
-}
-
 /// v62.0.3 (CC 3.1.3.4): "A file row that carries `bytes` is erased by
 /// dropping the whole row, on each route that erases a file's bytes ... A
 /// node that holds that record does not keep the dropped row if it is offered
@@ -681,7 +607,6 @@ where
         });
     }
     one_row_checks(statement)?;
-    grant_reply_checks(dir, statement).await?;
     check_skew(statement, now_ms)?;
     let (statement_id, row_id) = ids_of(statement)?;
     if let Some(offered) = offered_row_id {

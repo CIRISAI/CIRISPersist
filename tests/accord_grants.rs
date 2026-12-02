@@ -16,8 +16,7 @@
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::accord_root::GrantRefusal;
 use ciris_persist::ask::produce::{
-    grant_acceptance, pipeline_grant, Pen, ACCEPTANCE_BY_GRANTEE, ACCEPTANCE_OTHER_GRANTEE,
-    PIPELINE_GRANT_OUT_OF_ROLE,
+    grant_acceptance, pipeline_grant, Pen, ACCEPTANCE_BY_GRANTEE, PIPELINE_GRANT_OUT_OF_ROLE,
 };
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -279,12 +278,39 @@ fn redraft(statement: &[u8], pen: &Pen, sub: &str, drop: &[&str]) -> Draft {
     .expect("redraft")
 }
 
-/// The door refuses the three by their names: a grant with no
-/// `cohort_scope` (malformed, CC 2.1), a reply to a grant signed by the
-/// grantee (`acceptance_by_grantee`), and a reply about another grantee
-/// than the grant names (`acceptance_other_grantee`).
+/// `statement`'s payload with its `author` the signer `pen`, re-drafted by
+/// `pen` about `sub`.
+fn redraft_authored(statement: &[u8], pen: &Pen, sub: &str) -> Draft {
+    let Value::Map(m) = payload(statement) else {
+        panic!("payload is a map")
+    };
+    let m: Vec<(Value, Value)> = m
+        .into_iter()
+        .map(|(k, v)| {
+            if k.as_text() == Some("author") {
+                (k, Value::Text(pen.iss.clone()))
+            } else {
+                (k, v)
+            }
+        })
+        .collect();
+    let (row_type, family) = row_type_family(statement);
+    ciris_persist::federation::edition2::emit::draft_row(
+        &pen.kid,
+        &pen.iss,
+        sub,
+        &row_type,
+        &family,
+        &ciris_persist::federation::edition2::emit::sorted_map(m),
+    )
+    .expect("redraft")
+}
+
+/// The door refuses a grant with no `cohort_scope` (malformed, CC 2.1) and
+/// admits a reply to a grant signed by the grantee or about another grantee
+/// (CC 3.1.2.1: such a reply concludes nothing; it is not a refusal).
 #[tokio::test(flavor = "multi_thread")]
-async fn the_door_refuses_an_unplaced_grant_and_a_reply_by_or_about_another() {
+async fn the_door_refuses_an_unplaced_grant_and_admits_a_reply_by_or_about_another() {
     let node = person(0x61, true).await;
     let holder = person(0x62, false).await;
     let owner = person(0x63, false).await;
@@ -320,35 +346,23 @@ async fn the_door_refuses_an_unplaced_grant_and_a_reply_by_or_about_another() {
         .unwrap()
         .0;
 
-    // a reply signed by the grantee
+    // An acceptance outside CC 3.1.2.1 is a well formed row: the door admits
+    // and stores it; it concludes nothing (the standing read is Verify's,
+    // `tests/grant_standing.rs`).
     let ok = grant_acceptance(&owner.pen, &pipeline.pen.iss, &grant_id, &[9u8; 32], 11).unwrap();
     let ok = owner.engine.sign_draft(&ok).await.unwrap();
-    let by = redraft(&ok, &pipeline.pen, &pipeline.pen.iss, &["author"]);
+    // signed and authored by the grantee
+    let by = redraft_authored(&ok, &pipeline.pen, &pipeline.pen.iss);
     let by = pipeline.engine.sign_draft(&by).await.unwrap();
-    let e = node.engine.submit_voice(&by).await.unwrap_err().to_string();
-    assert!(e.contains(ACCEPTANCE_BY_GRANTEE), "{e}");
-
-    // a reply about another grantee than the grant names
+    node.engine
+        .submit_voice(&by)
+        .await
+        .expect("a grantee-signed reply is admitted");
+    // about another grantee than the grant names
     let other = redraft(&ok, &owner.pen, &owner.pen.iss, &[]);
     let other = owner.engine.sign_draft(&other).await.unwrap();
-    let e = node
-        .engine
+    node.engine
         .submit_voice(&other)
         .await
-        .unwrap_err()
-        .to_string();
-    assert!(
-        e.contains(ACCEPTANCE_BY_GRANTEE) || e.contains(ACCEPTANCE_OTHER_GRANTEE),
-        "{e}"
-    );
-    // about a third key, not the owner: only the other-grantee rule applies
-    let third = redraft(&ok, &owner.pen, &holder.pen.iss, &[]);
-    let third = owner.engine.sign_draft(&third).await.unwrap();
-    let e = node
-        .engine
-        .submit_voice(&third)
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(e.contains(ACCEPTANCE_OTHER_GRANTEE), "{e}");
+        .expect("an other-grantee reply is admitted");
 }
