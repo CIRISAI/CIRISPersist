@@ -244,7 +244,10 @@ async fn spent_and_served(dsn: &str) {
         .person_rows(&w.a.pen.iss, &w.p.pen.iss, 256, None)
         .await
         .expect("page")
-        .0;
+        .rows
+        .into_iter()
+        .map(|r| r.row)
+        .collect::<Vec<_>>();
     assert!(
         to_p.contains(kp),
         "with no MLS state a cited package is still served"
@@ -363,7 +366,15 @@ async fn fork_and_welcome(dsn: &str) {
     let w_id = put(e, &w.p, &wl).await;
     let rows_for = |peer: String| {
         let who = w.b.pen.iss.clone();
-        async move { e.person_rows(&who, &peer, 256, None).await.expect("page").0 }
+        async move {
+            e.person_rows(&who, &peer, 256, None)
+                .await
+                .expect("page")
+                .rows
+                .into_iter()
+                .map(|r| r.row)
+                .collect::<Vec<_>>()
+        }
     };
     assert!(
         rows_for(w.b.pen.iss.clone()).await.contains(&w_id),

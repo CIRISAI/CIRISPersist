@@ -40,3 +40,5 @@ sqlite	303	ceg_statements_by_author	1829694923512130893
 postgres	303	ceg_statements_by_author	16583308191353089410
 sqlite	304	ceg_statements_by_key	4873072846955937576
 postgres	304	ceg_statements_by_key	9975937577722919398
+sqlite	305	ceg_statements_placement	15328078775548814859
+postgres	305	ceg_statements_placement	16761527410882699337

@@ -7366,6 +7366,34 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         crate::federation::edition2::store::rows_of_key_postgres(&client, key, after, limit).await
     }
 
+    async fn edition2_rows_open_of_key(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        crate::federation::edition2::store::rows_open_of_key_postgres(&client, key, after, limit)
+            .await
+    }
+
+    async fn edition2_rows_addressed_to(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        crate::federation::edition2::store::rows_addressed_to_postgres(&client, key, after, limit)
+            .await
+    }
+
     async fn edition2_objects(&self, typ: &str) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
         let client = self
             .get_client()

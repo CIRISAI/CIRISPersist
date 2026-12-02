@@ -1402,6 +1402,22 @@ mod person_reads {
         for_key_id: Option<&str>,
         transport: bool,
     ) -> RowId {
+        add_device_ex(store, p, dev, at_ms, scope, for_key_id, transport, true).await
+    }
+
+    /// [`add_device`]; `with_record` false holds the occurrence only, not the
+    /// device's key record (which is a federation row naming its issuer).
+    #[allow(clippy::too_many_arguments)]
+    async fn add_device_ex(
+        store: &Engine,
+        p: &Person,
+        dev: &Person,
+        at_ms: u64,
+        scope: BindingScope<'_>,
+        for_key_id: Option<&str>,
+        transport: bool,
+        with_record: bool,
+    ) -> RowId {
         let rec = key_record(&KeyRecord {
             key: &dev.key,
             identity_types: &["user"],
@@ -1413,10 +1429,12 @@ mod person_reads {
         })
         .expect("device record draft");
         let dev_record = dev.engine.sign_draft(&rec).await.expect("device signs");
-        store
-            .put_edition2_statement(&dev_record, None)
-            .await
-            .expect("device record");
+        if with_record {
+            store
+                .put_edition2_statement(&dev_record, None)
+                .await
+                .expect("device record");
+        }
         let head = RowId::of_statement(&p.record).unwrap();
         let aspects = ["mesh".to_owned()];
         let tr = OccurrenceTransport {
@@ -1515,7 +1533,10 @@ mod person_reads {
                     .person_rows(&who, &peer, 256, None)
                     .await
                     .expect("a page")
-                    .0
+                    .rows
+                    .into_iter()
+                    .map(|r| r.row)
+                    .collect::<Vec<_>>()
             }
         };
         let to_contact = page(contact.pen.iss.clone()).await;
@@ -1682,6 +1703,248 @@ mod person_reads {
             return;
         };
         directory(&dsn).await;
+        fresh_pg::drop_pg(&base, &name).await;
+    }
+
+    // ---- constant work: a stranger cannot tell an unknown identity from one
+    // holding only self-placed rows (CC 5.4.6) -------------------------------
+
+    /// `b`'s self-placed owner binding of `node` (both voices), into `store`,
+    /// addressed to `for_key` when given.
+    async fn bind_self(
+        store: &Engine,
+        node: &Person,
+        owner: &Person,
+        ts: u64,
+        for_key: Option<&str>,
+    ) -> RowId {
+        let draft = ciris_persist::ask::produce::owner_binding_for(
+            &owner.pen,
+            &node.pen.iss,
+            &["infra:serve".to_owned()],
+            &BindingScope::SelfScope,
+            for_key,
+            ts,
+        )
+        .expect("binding draft");
+        let signed = owner.engine.sign_draft(&draft).await.expect("owner signs");
+        store.put_edition2_statement(&signed, None).await.unwrap();
+        let voice = further_voice(&signed, &node.pen).expect("voice");
+        let voiced = node.engine.sign_draft(&voice).await.expect("node signs");
+        store.put_edition2_statement(&voiced, None).await.unwrap();
+        RowId::of_statement(&signed).unwrap()
+    }
+
+    async fn page_of(
+        store: &Engine,
+        who: &str,
+        peer: &str,
+    ) -> ciris_persist::ask::person::PersonPage {
+        store
+            .person_rows(&who.to_owned(), &peer.to_owned(), 256, None)
+            .await
+            .expect("a page")
+    }
+
+    fn ids(p: &ciris_persist::ask::person::PersonPage) -> Vec<RowId> {
+        p.rows.iter().map(|r| r.row).collect()
+    }
+
+    async fn equal_work(dsn: &str) {
+        let b = person(0xB1, dsn).await;
+        let store = &b.engine;
+        let u = person(0xB2, "sqlite::memory:").await; // never held
+        let c = person(0xB3, "sqlite::memory:").await; // a stranger
+        let a = person(0xB4, "sqlite::memory:").await; // a contact
+        let d1 = person(0xB5, "sqlite::memory:").await;
+        let d2 = person(0xB6, "sqlite::memory:").await;
+        let n = person(0xB7, "sqlite::memory:").await;
+        // B is NOT announced: no key record of B at federation is held. B's
+        // devices are added at self, and an owner binding sits at self.
+        let o1 = add_device_ex(
+            store,
+            &b,
+            &d1,
+            2_000,
+            BindingScope::SelfScope,
+            None,
+            true,
+            false,
+        )
+        .await;
+        let o2 = add_device_ex(
+            store,
+            &b,
+            &d2,
+            2_001,
+            BindingScope::SelfScope,
+            None,
+            true,
+            false,
+        )
+        .await;
+        let own_bind = bind_self(store, &n, &b, 2_002, None).await;
+
+        let for_u = page_of(store, &u.pen.iss, &c.pen.iss).await;
+        let for_b = page_of(store, &b.pen.iss, &c.pen.iss).await;
+        println!("WORK u={:?} b={:?}", for_u.work, for_b.work);
+        assert!(ids(&for_u).is_empty() && ids(&for_b).is_empty());
+        assert_eq!(
+            for_u.work, for_b.work,
+            "a stranger pays the same for an unknown identity and one holding only self rows"
+        );
+        assert_eq!(for_u.next, None);
+        assert_eq!(for_b.next, None);
+        for r in [o1, o2, own_bind] {
+            assert!(
+                !ids(&for_b).contains(&r),
+                "a self row never reaches a stranger"
+            );
+        }
+
+        // The same, with rows ADDRESSED TO SOMEONE ELSE (a): the stranger's
+        // work is unchanged.
+        let to_a_occ = add_device_ex(
+            store,
+            &b,
+            &person(0xB8, "sqlite::memory:").await,
+            2_003,
+            BindingScope::SelfScope,
+            Some(&a.pen.iss),
+            false,
+            false,
+        )
+        .await;
+        let to_a_bind = bind_self(store, &n, &b, 2_004, Some(&a.pen.iss)).await;
+        let for_u2 = page_of(store, &u.pen.iss, &c.pen.iss).await;
+        let for_b2 = page_of(store, &b.pen.iss, &c.pen.iss).await;
+        assert!(ids(&for_u2).is_empty() && ids(&for_b2).is_empty());
+        assert_eq!(for_u2.work, for_b2.work);
+        assert_eq!(
+            for_b2.work, for_b.work,
+            "rows addressed to someone else add no work for a stranger"
+        );
+
+        // The addressed rows still arrive: A receives them, C does not.
+        let to_a = page_of(store, &b.pen.iss, &a.pen.iss).await;
+        for r in [to_a_occ, to_a_bind] {
+            assert!(
+                ids(&to_a).contains(&r),
+                "A receives what is addressed to it"
+            );
+            assert!(!ids(&for_b2).contains(&r));
+        }
+        assert!(
+            !ids(&to_a).contains(&o1),
+            "A does not receive B's other self rows"
+        );
+        for row in &to_a.rows {
+            assert!(!row.statements.is_empty(), "a row names its statements");
+            let mut sorted = row.statements.clone();
+            sorted.sort_unstable();
+            assert_eq!(row.statements, sorted, "statement ids ascend");
+        }
+        // The limit counts STATEMENT ids, cut on row boundaries: the binding
+        // has two voices, so with a limit of 1 it comes back ALONE (never
+        // dropped, never split), and paging by the row cursor skips nothing.
+        assert!(
+            to_a.rows.iter().any(|r| r.statements.len() >= 2),
+            "the addressed binding holds both voices"
+        );
+        let mut paged: Vec<RowId> = Vec::new();
+        let mut cursor: Option<RowId> = None;
+        for _ in 0..64 {
+            let p = store
+                .person_rows(&b.pen.iss, &a.pen.iss, 1, cursor.as_ref())
+                .await
+                .expect("a page");
+            assert!(p.rows.len() <= 1, "one row per page at a limit of one id");
+            paged.extend(ids(&p));
+            match p.next {
+                Some(n) => cursor = Some(n),
+                None => break,
+            }
+        }
+        assert_eq!(paged, ids(&to_a), "paging by statement ids skips nothing");
+        // two ids fit a limit of two only on a row boundary
+        let two = store
+            .person_rows(&b.pen.iss, &a.pen.iss, 2, None)
+            .await
+            .expect("a page");
+        let n: usize = two.rows.iter().map(|r| r.statements.len()).sum();
+        assert!(
+            n <= 2 || two.rows.len() == 1,
+            "the page holds at most the limit"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn person_rows_does_equal_work_for_unknown_and_self_only_sqlite() {
+        equal_work("sqlite::memory:").await;
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn person_rows_does_equal_work_for_unknown_and_self_only_postgres() {
+        let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+            eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        equal_work(&dsn).await;
+        fresh_pg::drop_pg(&base, &name).await;
+    }
+
+    /// The person's OWN node and device are served everything, self rows
+    /// included; an announced person (a federation owner binding) is served to
+    /// a stranger, devices and all.
+    async fn own_and_announced(dsn: &str) {
+        let b = person(0xC1, dsn).await;
+        let store = &b.engine;
+        store
+            .put_edition2_statement(&b.record, None)
+            .await
+            .expect("B's record");
+        let d1 = person(0xC2, "sqlite::memory:").await;
+        let n = person(0xC3, "sqlite::memory:").await;
+        let c = person(0xC4, "sqlite::memory:").await;
+        let o1 = add_device(store, &b, &d1, 2_000, BindingScope::SelfScope, None, true).await;
+        let own_self = bind_self(store, &n, &b, 2_001, None).await;
+        // announce B: its owner binding of `n` at federation
+        let fed = RowId::of_statement(&bind_in(store, &n, &b, 2_002).await).unwrap();
+
+        let to_node = page_of(store, &b.pen.iss, &n.pen.iss).await;
+        for r in [o1, own_self, fed] {
+            assert!(
+                ids(&to_node).contains(&r),
+                "B's own node gets everything: {r:?} of {:?}",
+                (o1, own_self, fed)
+            );
+        }
+        let to_dev = page_of(store, &b.pen.iss, &d1.pen.iss).await;
+        assert!(ids(&to_dev).contains(&o1), "B's own device gets everything");
+        let to_self = page_of(store, &b.pen.iss, &b.pen.iss).await;
+        assert!(ids(&to_self).contains(&o1));
+
+        let to_stranger = page_of(store, &b.pen.iss, &c.pen.iss).await;
+        assert!(ids(&to_stranger).contains(&fed), "an announced B is served");
+        for r in [o1, own_self] {
+            assert!(!ids(&to_stranger).contains(&r), "but never its self rows");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn person_rows_own_path_and_announced_identity_sqlite() {
+        own_and_announced("sqlite::memory:").await;
+    }
+
+    #[cfg(feature = "postgres")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn person_rows_own_path_and_announced_identity_postgres() {
+        let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+            eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+            return;
+        };
+        own_and_announced(&dsn).await;
         fresh_pg::drop_pg(&base, &name).await;
     }
 }

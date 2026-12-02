@@ -107,9 +107,10 @@ async fn all_pages(
     let mut pages = Vec::new();
     let mut cursor: Option<RowId> = None;
     loop {
-        let (ids, next) = person_rows(d, &who.to_owned(), &peer.to_owned(), limit, cursor.as_ref())
+        let page = person_rows(d, &who.to_owned(), &peer.to_owned(), limit, cursor.as_ref())
             .await
             .expect("a page");
+        let (ids, next) = (page.rows.iter().map(|r| r.row).collect(), page.next);
         pages.push((ids, next));
         match next {
             Some(n) => cursor = Some(n),
@@ -148,10 +149,11 @@ async fn paging_and_audience(dsn: &str) {
     assert_eq!(got, held, "stable row-id order, nothing doubled or lost");
 
     // The limit is capped at the page maximum.
-    let (big, _) = person_rows(d, &who, &peer(), 10_000, None).await.unwrap();
-    assert_eq!(big.len(), PAGE_MAX);
+    let big = person_rows(d, &who, &peer(), 10_000, None).await.unwrap();
+    assert_eq!(big.rows.len(), PAGE_MAX);
     // A repeat is the same page.
-    let (again, _) = person_rows(d, &who, &peer(), 256, None).await.unwrap();
+    let again = person_rows(d, &who, &peer(), 256, None).await.unwrap();
+    let again: Vec<RowId> = again.rows.iter().map(|r| r.row).collect();
     assert_eq!(again, pages[0].0);
     // A smaller page resumes exactly where it stopped.
     let small = all_pages(d, &who, &peer(), 100).await;
@@ -163,7 +165,7 @@ async fn paging_and_audience(dsn: &str) {
     assert!(person_rows(d, &stranger, &peer(), 256, None)
         .await
         .unwrap()
-        .0
+        .rows
         .is_empty());
 }
 
@@ -289,28 +291,30 @@ async fn existence_is_not_revealed(dsn: &str) {
     let unknown = key_ref(0x92);
     let stranger = peer();
     // Never held: Ok, no rows, no cursor.
-    assert_eq!(
-        e.person_rows(&unknown, &stranger, 256, None)
-            .await
-            .expect("an unknown identity is not an error"),
-        (Vec::new(), None)
-    );
+    let none = e
+        .person_rows(&unknown, &stranger, 256, None)
+        .await
+        .expect("an unknown identity is not an error");
+    assert!(none.rows.is_empty() && none.next.is_none());
     // Held only as itself: its key record (the federation row) and nothing else.
     let rec_id = e
         .put_edition2_statement(&record, None)
         .await
         .map(|_| RowId::of_statement(&record).unwrap())
         .expect("record");
-    let (ids, next) = e
+    let page = e
         .person_rows(&b_iss, &stranger, 256, None)
         .await
         .expect("a self-only identity is not an error");
-    assert_eq!(next, None);
+    assert_eq!(page.next, None);
+    let ids: Vec<RowId> = page.rows.iter().map(|r| r.row).collect();
     assert_eq!(ids, vec![rec_id], "only the key record");
     // And the unknown one is still the empty answer.
+    let again = e.person_rows(&unknown, &stranger, 256, None).await.unwrap();
+    assert!(again.rows.is_empty() && again.next.is_none());
     assert_eq!(
-        e.person_rows(&unknown, &stranger, 256, None).await.unwrap(),
-        (Vec::new(), None)
+        again.work, none.work,
+        "holding another identity's record adds no work for an unknown one"
     );
 }
 

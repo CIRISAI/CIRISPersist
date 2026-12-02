@@ -2,7 +2,7 @@
 //! over [`crate::ask::person`], run on the Engine's one backend.
 
 use super::{BackendDispatch, Engine};
-use crate::ask::person::{self, PersonDirectory, PersonError};
+use crate::ask::person::{self, PersonDirectory, PersonError, PersonPage};
 use crate::federation::edition2::names::RowId;
 use crate::present::Key;
 
@@ -26,9 +26,12 @@ macro_rules! on_backend {
 impl Engine {
     /// **The row ids held about `identity` that `peer` may receive**: one
     /// page, ascending by row id, at most 256 (`limit` is capped), after
-    /// `cursor`. Returns `(ids, next_cursor)`: `next_cursor` is the last id of
-    /// a full page, `None` once the rows are exhausted. Filtered by
-    /// `ask::audience::may_receive_in`, the one function every serve path asks.
+    /// `cursor`. Each row carries its statement ids and feed class;
+    /// `next` is the last id of a full page, `None` once the rows are
+    /// exhausted; `work` is what the call cost (equal for an unknown identity
+    /// and one holding only self-placed rows, for a stranger peer).
+    /// Filtered by `ask::audience::may_receive_in`, the one function every
+    /// serve path asks.
     ///
     /// # Errors
     /// [`PersonError`].
@@ -38,7 +41,7 @@ impl Engine {
         peer: &Key,
         limit: usize,
         cursor: Option<&RowId>,
-    ) -> Result<(Vec<RowId>, Option<RowId>), PersonError> {
+    ) -> Result<PersonPage, PersonError> {
         on_backend!(self, b => person::person_rows(b, identity, peer, limit, cursor).await)
     }
 
