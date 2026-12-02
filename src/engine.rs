@@ -2706,13 +2706,25 @@ impl Engine {
             .await
             .map_err(|e| produce_error(PRODUCER, e.into()))?;
         let statement = draft.assemble(signature);
-        crate::federation::edition2::ingest::put_statement(
+        // A held statement is KEPT but not admitted (`Pending`): the node's
+        // own key is not registered until the door concludes it.
+        let out = crate::federation::edition2::ingest::put_statement(
             dir.as_ref(),
             &statement,
             None,
             crate::federation::edition2::ingest::INGEST_TIER,
         )
         .await?;
+        if matches!(
+            out,
+            crate::federation::edition2::ingest::StatementOutcome::Pending { .. }
+                | crate::federation::edition2::ingest::StatementOutcome::Dropped { .. }
+        ) {
+            return Err(crate::federation::Error::InvalidArgument(format!(
+                "register_self_federation_key: the statement door held the key record \
+                 and did not admit it ({out:?})"
+            )));
+        }
         Ok(iref)
     }
 
@@ -6587,7 +6599,7 @@ impl Engine {
                     continue;
                 }
             };
-            if let Err(e) = crate::federation::edition2::ingest::put_statement(
+            match crate::federation::edition2::ingest::put_statement(
                 directory.as_ref(),
                 &st,
                 None,
@@ -6595,7 +6607,12 @@ impl Engine {
             )
             .await
             {
-                tracing::warn!(error = %e, "content grant row not admitted");
+                Err(e) => tracing::warn!(error = %e, "content grant row not admitted"),
+                // Kept but held: not in force until the door concludes it.
+                Ok(crate::federation::edition2::ingest::StatementOutcome::Pending { .. }) => {
+                    tracing::warn!("content grant row held, not admitted");
+                }
+                Ok(_) => {}
             }
         }
     }
