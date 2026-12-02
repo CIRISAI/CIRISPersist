@@ -790,6 +790,7 @@ fn i2610_producers_mint_a_note_blind() {
         Some("why it was revoked"),
         None,
         5_000,
+        &crate::ask::produce::BindingScope::Federation,
     )
     .expect("revocation");
     assert!(p

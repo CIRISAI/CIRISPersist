@@ -4907,6 +4907,17 @@ impl Engine {
                 transport: occ.transport.clone(),
                 head,
                 further_heads,
+                // CC 2.1 at pre12: the bind states its placement. A node's or
+                // agent's own route (identity = occurrence) is carried at the
+                // commons; a person's device is at the person's own cohort.
+                cohort_scope: Some(
+                    if identity == occ.occurrence_key_id {
+                        "federation"
+                    } else {
+                        "self"
+                    }
+                    .to_owned(),
+                ),
                 ..BindTerms::default()
             };
             let author_signer = match &input.identity_signer {

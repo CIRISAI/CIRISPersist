@@ -1202,6 +1202,7 @@ fn refs_naming(role: &str, row: &RowId) -> Value {
 ///
 /// # Errors
 /// An instant before 1970.
+#[allow(clippy::too_many_arguments)]
 pub fn occurrence_revocation_payload(
     revocation: &IdentityOccurrenceRevocation,
     author: Option<&str>,
@@ -1210,6 +1211,7 @@ pub fn occurrence_revocation_payload(
     further_heads: &[RowId],
     cites: &[RowId],
     asserted_at_ms: u64,
+    at: &crate::ask::produce::BindingScope<'_>,
 ) -> Result<Value, Error> {
     let mut m = vec![
         ("asserted_at", Value::Uint(asserted_at_ms)),
@@ -1231,6 +1233,10 @@ pub fn occurrence_revocation_payload(
     if !revocation.witness_set.is_empty() {
         m.push(("witness_set", identity_set(&revocation.witness_set)));
     }
+    // CC 2.1 at pre12: `cohort_scope` REQUIRED, no wire default. The family
+    // takes self, a family, a room, addressed or the commons
+    // (`manifests/family_placement.tsv`): the caller says which.
+    push_placement(&mut m, at);
     Ok(det_map(m))
 }
 
@@ -1254,6 +1260,7 @@ pub fn revocation_payload(
     note: Option<&str>,
     target: Option<&RowId>,
     asserted_at_ms: u64,
+    at: &crate::ask::produce::BindingScope<'_>,
 ) -> Result<(Value, crate::federation::erasable::DisclosureSet), Error> {
     let mut m = vec![
         ("asserted_at", Value::Uint(asserted_at_ms)),
@@ -1274,6 +1281,9 @@ pub fn revocation_payload(
     if let Some(t) = target {
         m.push(("refs", refs_naming(TARGET_ROLE, t)));
     }
+    // CC 2.1 at pre12: placement REQUIRED; the caller chooses (the family
+    // takes self, a family, a room or the commons).
+    push_placement(&mut m, at);
     let payload = det_map(m);
     if note.is_none() {
         return Ok((
@@ -1615,5 +1625,16 @@ pub fn fill_context_from_bytes(
         } else {
             vec![crate::federation::types::identity_type::USER.to_owned()]
         });
+    }
+}
+
+/// The `cohort_scope` member, and the id member the scope needs, pushed onto a
+/// payload under construction (CC 2.1: `community_id` iff the scope is
+/// `community` or `affiliations`, `family_id` iff `family`).
+fn push_placement(m: &mut Vec<(&'static str, Value)>, at: &crate::ask::produce::BindingScope<'_>) {
+    let (cohort, id) = at.members();
+    m.push(("cohort_scope", text(cohort)));
+    if let Some((member, v)) = id {
+        m.push((member, text(v)));
     }
 }

@@ -212,6 +212,7 @@ async fn bind(node: &World, author: Option<&World>, head: RowId) -> RowId {
             onion_hop_xwing_pubkey: Some(xw(11, 3)),
         }),
         head: Some(head),
+        cohort_scope: Some("federation".into()),
         ..Default::default()
     };
     let d = node.eng.federation_directory();

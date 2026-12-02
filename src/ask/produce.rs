@@ -2194,6 +2194,10 @@ pub fn is_grant_reply(payload: &Value) -> bool {
 pub struct RoomKeyFacts<'a> {
     /// The room (a group id) the key belongs to.
     pub room: &'a str,
+    /// The room's kind: the record is placed in its room (CC 2.1 at pre12:
+    /// `cohort_scope` REQUIRED; `community` with `community_id`, or `family`
+    /// with `family_id`). The caller says which; it is not read off the id.
+    pub kind: GroupKind,
     /// The key's X-Wing public key, 1216 bytes.
     pub kem_xwing_pubkey: &'a [u8],
     /// The commitment the key's binding opens (a hash-digest, 32 bytes).
@@ -2273,8 +2277,11 @@ pub fn key_record(r: &KeyRecord<'_>) -> Result<Draft, Error> {
                 "edition2_payload_invalid: key_record: kem_xwing_pubkey is 1216 bytes".into(),
             ));
         }
+        let (_, scope, room_member) = f.kind.parts();
         for (name, v) in [
             ("room", t(f.room)),
+            ("cohort_scope", t(scope)),
+            (room_member, t(f.room)),
             (
                 "kem_xwing_pubkey",
                 Value::Bytes(f.kem_xwing_pubkey.to_vec()),
@@ -2324,6 +2331,21 @@ pub enum BindingScope<'a> {
     Federation,
 }
 
+impl BindingScope<'_> {
+    /// The `cohort_scope` word and the id member the scope needs.
+    pub(crate) fn members(&self) -> (&'static str, Option<(&'static str, &str)>) {
+        match self {
+            BindingScope::SelfScope => ("self", None),
+            BindingScope::Family(i) => ("family", Some(("family_id", *i))),
+            BindingScope::Community(i) => ("community", Some(("community_id", *i))),
+            BindingScope::Affiliations(i) => ("affiliations", Some(("community_id", *i))),
+            BindingScope::Species => ("species", None),
+            BindingScope::Biosphere => ("biosphere", None),
+            BindingScope::Federation => ("federation", None),
+        }
+    }
+}
+
 /// **AN OWNER BINDING**, the owner's statement: `ownership:{relation}:{target_kind}:{version}`
 /// (`delegates_to`), `delegation_purpose` = `owner_binding`, `sub` the bound
 /// node. Authored by the owner (`author` = `pen.iss`): the caller has the
@@ -2364,15 +2386,7 @@ pub fn owner_binding(
         (t("author"), t(&pen.iss)),
         (t("asserted_at"), Value::Uint(asserted_at_ms)),
     ];
-    let (cohort, id) = match at {
-        BindingScope::SelfScope => ("self", None),
-        BindingScope::Family(i) => ("family", Some(("family_id", *i))),
-        BindingScope::Community(i) => ("community", Some(("community_id", *i))),
-        BindingScope::Affiliations(i) => ("affiliations", Some(("community_id", *i))),
-        BindingScope::Species => ("species", None),
-        BindingScope::Biosphere => ("biosphere", None),
-        BindingScope::Federation => ("federation", None),
-    };
+    let (cohort, id) = at.members();
     m.push((t("cohort_scope"), t(cohort)));
     if let Some((member, v)) = id {
         m.push((t(member), t(v)));
@@ -2457,10 +2471,15 @@ pub struct Occurrence<'a> {
     /// device's key an invitation into a private room is sealed to (CC
     /// 3.3.6.1). Neither half may be another KEM half on the row.
     pub room_binding_xwing_pubkey: Option<&'a [u8]>,
+    /// Where the row is placed (CC 2.1 at pre12: `cohort_scope` REQUIRED; the
+    /// first bundle's seat bindings alone state none). The CALLER says which:
+    /// an occurrence may sit at self, a family, a room, or the commons
+    /// (`manifests/family_placement.tsv`), and a self route is `Federation`.
+    pub at: BindingScope<'a>,
 }
 
 /// **AN OCCURRENCE ROW**: `identity:occurrence` (row type `scores`), `sub` the
-/// occurrence key. It states NO `cohort_scope`. `author` is the identity
+/// occurrence key. It states the `cohort_scope` of [`Occurrence::at`]. `author` is the identity
 /// itself (a node's own route, the self pair) or the person authoring the add.
 ///
 /// For [`OccurrenceKind::SelfRoute`] the one statement is the node's own: `pen`
@@ -2512,6 +2531,11 @@ pub fn occurrence(pen: &Pen, o: &Occurrence<'_>) -> Result<Draft, Error> {
         (t("occurrence_key_id"), t(o.occurrence_key_id)),
         (t("device_class"), t(o.device_class)),
     ];
+    let (cohort, id) = o.at.members();
+    m.push((t("cohort_scope"), t(cohort)));
+    if let Some((member, v)) = id {
+        m.push((t(member), t(v)));
+    }
     if let Some(u) = o.valid_until_ms {
         m.push((t("valid_until"), Value::Uint(u)));
     }

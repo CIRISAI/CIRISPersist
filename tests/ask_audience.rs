@@ -477,6 +477,7 @@ async fn node_with_route(seed: u8) -> (World, RowId) {
             onion_hop_xwing_pubkey: Some(xw(11, 3)),
         }),
         head: Some(head),
+        cohort_scope: Some("federation".into()),
         ..Default::default()
     };
     let out = publish_bind(d.as_ref(), Some(&n.signer), None, &terms)

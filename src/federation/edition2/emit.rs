@@ -400,6 +400,18 @@ pub fn with_member(payload: Value, key: &str, value: Value) -> Result<Value, Pro
     Ok(sorted_map(m))
 }
 
+/// The payload without member `key` (the rest unchanged, deterministic order).
+///
+/// # Errors
+/// The payload is not a map.
+pub fn without_member(payload: Value, key: &str) -> Result<Value, ProduceError> {
+    let Value::Map(mut m) = payload else {
+        return Err(ProduceError::Payload("the payload is not a map"));
+    };
+    m.retain(|(k, _)| k.as_text() != Some(key));
+    Ok(sorted_map(m))
+}
+
 /// `refs` naming one target row (`{target: row-ref}`), the composers' and a
 /// re-statement's name for the row they act on (CC 2.6.1.4).
 #[must_use]
@@ -573,6 +585,11 @@ pub fn key_record_payload(
         (text("identity_type"), Value::Array(roles)),
         (text("asserted_at"), Value::Uint(asserted_at_ms)),
         (text("author"), text(author)),
+        // v62.0.3 (CC 2.1 at pre12: `cohort_scope` REQUIRED, no wire default;
+        // manifests/family_placement.tsv: `key:record` is commons or a
+        // room) — a key's record is at `federation`. A room key's record
+        // states its room instead (`ask::produce::key_record`).
+        (text("cohort_scope"), text("federation")),
     ];
     if let Some(u) = valid_until_ms {
         m.push((text("valid_until"), Value::Uint(u)));

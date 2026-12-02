@@ -1610,6 +1610,7 @@ async fn a_room_key_record_has_the_shape_of_the_vector_and_the_voice_form_is_wha
         evidence: None,
         room: Some(RoomKeyFacts {
             room: GROUP,
+            kind: ciris_persist::ask::produce::GroupKind::Community,
             kem_xwing_pubkey: &xw,
             seat_commitment: &commit,
             voice: None,
@@ -1631,6 +1632,7 @@ async fn a_room_key_record_has_the_shape_of_the_vector_and_the_voice_form_is_wha
     assert!(key_record(&KeyRecord {
         room: Some(RoomKeyFacts {
             room: GROUP,
+            kind: ciris_persist::ask::produce::GroupKind::Community,
             kem_xwing_pubkey: &xw[..10],
             seat_commitment: &commit,
             voice: None,
@@ -1654,6 +1656,7 @@ async fn a_room_key_record_has_the_shape_of_the_vector_and_the_voice_form_is_wha
         evidence: None,
         room: Some(RoomKeyFacts {
             room: GROUP,
+            kind: ciris_persist::ask::produce::GroupKind::Community,
             kem_xwing_pubkey: &xw,
             seat_commitment: &commit,
             voice: Some(&a.pen.iss),
@@ -1782,6 +1785,7 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
         }),
         head: Some(RowId(head)),
         dial_hints: hints.to_vec(),
+        cohort_scope: Some("federation".to_owned()),
         ..BindTerms::default()
     };
     let old = bind_draft(&terms, &node.pen.iss).unwrap();
@@ -1809,6 +1813,7 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
             further_heads: &[],
             cites: &[],
             room_binding_xwing_pubkey: None,
+            at: ciris_persist::ask::produce::BindingScope::Federation,
         },
     )
     .unwrap();
@@ -1832,6 +1837,7 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
         asserted_at_ms: 6100,
         head: Some(RowId(head)),
         cites: vec![RowId(record_id)],
+        cohort_scope: Some("self".to_owned()),
         ..BindTerms::default()
     };
     let old = bind_draft(&dterms, &person_a.pen.iss).unwrap();
@@ -1854,6 +1860,7 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
             further_heads: &[],
             cites: &[record_id],
             room_binding_xwing_pubkey: None,
+            at: ciris_persist::ask::produce::BindingScope::SelfScope,
         },
     )
     .unwrap();
@@ -1895,6 +1902,7 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
                 further_heads: &[],
                 cites: &[],
                 room_binding_xwing_pubkey: None,
+                at: ciris_persist::ask::produce::BindingScope::SelfScope,
             },
         )
         .is_err()
@@ -2088,6 +2096,7 @@ async fn a_device_add_carries_its_room_binding_key_and_reuse_is_refused() {
         further_heads: &[],
         cites: &[],
         room_binding_xwing_pubkey: key,
+        at: ciris_persist::ask::produce::BindingScope::SelfScope,
     };
     let d = occurrence(&p.pen, &base(Some(Vec::leak(rb.clone()))))
         .expect("a room-binding key is carried");

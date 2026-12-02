@@ -201,7 +201,31 @@ pub fn holder_key_record_draft(
     asserted_at_ms: u64,
     evidence: &CustodyEvidence,
 ) -> Result<Draft, Error> {
-    key_record_draft(key, &[ACCORD_HOLDER], asserted_at_ms, None, Some(evidence))
+    first_bundle_record_draft(key, &[ACCORD_HOLDER], asserted_at_ms, None, Some(evidence))
+}
+
+/// A `key:record` the FIRST bundle of a lineage names: it states NO
+/// `cohort_scope` (CC 2.6.1.11 at pre12), and waits for that bundle. The
+/// offline ceremony's holder and seat records are of this kind.
+fn first_bundle_record_draft(
+    key: &CompositePublicKey,
+    identity_type: &[&str],
+    asserted_at_ms: u64,
+    valid_until_ms: Option<u64>,
+    evidence: Option<&CustodyEvidence>,
+) -> Result<Draft, Error> {
+    let evidence = evidence.map(CustodyEvidence::to_json);
+    let ce = |e| emit::produce_error("ceremony_key_record", e);
+    let payload = emit::self_key_record_payload(
+        key,
+        identity_type,
+        asserted_at_ms,
+        valid_until_ms,
+        evidence.as_ref(),
+    )
+    .and_then(|p| emit::without_member(p, "cohort_scope"))
+    .map_err(ce)?;
+    emit::key_record_statement_draft(key, &payload).map_err(ce)
 }
 
 /// **Step 2a — a seat's `key:record`**: `identity_type` {`node`}, ending at
@@ -215,7 +239,7 @@ pub fn seat_key_record_draft(
     asserted_at_ms: u64,
     valid_until_ms: Option<u64>,
 ) -> Result<Draft, Error> {
-    key_record_draft(key, &[NODE], asserted_at_ms, valid_until_ms, None)
+    first_bundle_record_draft(key, &[NODE], asserted_at_ms, valid_until_ms, None)
 }
 
 /// A key directory of keys in hand: what a fresh node's door resolves a
@@ -317,6 +341,11 @@ pub fn seat_binding_terms(
         further_heads: Vec::new(),
         cites: vec![RowId(*seat_record)],
         dial_hints,
+        // CC 2.6.1.11 at pre12: a seat binding the FIRST bundle of a lineage
+        // names states no `cohort_scope`; a Valid first bundle places it at
+        // `federation`, and until then it waits.
+        cohort_scope: None,
+        scope_id: None,
     }
 }
 

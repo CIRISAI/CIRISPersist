@@ -146,6 +146,7 @@ async fn add_device_at(
             further_heads: &further,
             cites: &[],
             room_binding_xwing_pubkey: None,
+            at: crate::ask::produce::BindingScope::SelfScope,
         },
     )
     .expect("device add");
