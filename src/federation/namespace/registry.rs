@@ -1916,10 +1916,22 @@ mod tests {
             13,
             "CC 3.1.9.2's family count moved — re-check the generator ask"
         );
-        assert!(
-            section.iter().all(|e| e.authority.reserved.is_none()),
-            "a CC 3.1.9.2 family now carries a machine-readable rule — the section's table has \
-             gained a `Reserved?` column or the generator a predicate. That is the fix this ask \
+        // pre12: exactly ONE CC 3.1.9.2 family carries a machine-readable rule,
+        // `view_consent:{class}` (CC 4.5.13: `self: attester == subject == the
+        // viewer`); it moved out of the prose-only population by being added
+        // with a parsed rule, not by the section gaining a `Reserved?` column.
+        // Every other family in the section is still rule-less (pinned by name,
+        // so a second rule landing still fails this).
+        let with_rule: Vec<&str> = section
+            .iter()
+            .filter(|e| e.authority.reserved.is_some())
+            .map(|e| e.prefix.as_str())
+            .collect();
+        assert_eq!(
+            with_rule,
+            vec!["view_consent:{class}"],
+            "the CC 3.1.9.2 families carrying a machine-readable rule moved — the section's table \
+             has gained a `Reserved?` column or the generator a predicate. That is the fix this ask \
              wanted: re-check every prose-only pin."
         );
     }
