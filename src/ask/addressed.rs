@@ -12,7 +12,7 @@
 //! owner is that contact or a key of the contact's person.
 //!
 //! A directory that holds no identity of its own ([`FederationDirectory::node_key_id`]
-//! `None`) is no recipient to judge and refuses nothing.
+//! `None`) is no recipient: it refuses (fail closed).
 
 use crate::ask::audience::{live_owner_of, OWNERSHIP_PREFIX};
 use crate::federation::edition2::liveness::statement_parts;
@@ -101,8 +101,16 @@ where
     let (Some(contact), Some("self")) = (text("for_key_id"), text("cohort_scope")) else {
         return Ok(());
     };
+    // A directory that cannot say who it is is neither the signer's node nor
+    // the contact: it holds no addressed row (fail closed). Every engine knows
+    // its node key at construction and the capsule proxy answers a sentinel
+    // that matches nothing, so no real host reaches this arm.
     let Some(me) = dir.node_key_id() else {
-        return Ok(());
+        return Err(Error::malformed_row(
+            PLANE,
+            malformed_row::FEDERATION_ADDRESSED_NOT_RECIPIENT,
+            "this node cannot say who it is, so it is no recipient (CC 6.1.9)",
+        ));
     };
     let signer = text("author").map(str::to_owned).or_else(|| {
         protected

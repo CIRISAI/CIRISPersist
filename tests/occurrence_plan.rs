@@ -831,6 +831,29 @@ async fn an_addressed_binding_reaches_the_owner_and_the_contact_only(dsns: [&str
             .is_empty(),
         "and keeps nothing"
     );
+    #[cfg(feature = "test-anchor")]
+    {
+        // A directory that cannot say who it is is no recipient: it refuses too.
+        let anon = ciris_persist::federation::directory_double::FaultInjectingDirectory::new(
+            t.engine.federation_directory(),
+        );
+        assert!(
+            ciris_persist::federation::FederationDirectory::node_key_id(&anon).is_none(),
+            "the double names no node"
+        );
+        let e =
+            ciris_persist::federation::edition2::ingest::put_statement(&anon, &signed, None, "t")
+                .await
+                .expect_err("an anonymous directory refuses an addressed row");
+        assert!(
+            matches!(
+                &e,
+                ciris_persist::federation::Error::MalformedRow { reason, .. }
+                    if *reason == "federation_addressed_not_recipient"
+            ),
+            "{e:?}"
+        );
+    }
     // The Kernel's audience over B's copy: the owner's self and the contact,
     // not the third node.
     let d = b.engine.federation_directory();
