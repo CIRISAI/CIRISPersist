@@ -22273,6 +22273,35 @@ impl crate::federation::blob_admit::BlobFloorStore for SqliteBackend {
             .await
     }
 
+    async fn stream_manifests(
+        &self,
+        stream_id: &str,
+    ) -> Result<Vec<[u8; 32]>, crate::federation::BlobError> {
+        // SLOW(lead): no index on `federation_dag_chunks.stream_id`; a scan
+        // of the relation until one lands (a V303 index).
+        let sid = stream_id.to_owned();
+        let raw: Vec<Vec<u8>> = self
+            .read(move |conn| -> Result<Vec<Vec<u8>>, rusqlite::Error> {
+                let mut stmt = conn.prepare(
+                    "SELECT DISTINCT manifest_sha256 FROM federation_dag_chunks \
+                      WHERE stream_id = ?1 ORDER BY manifest_sha256",
+                )?;
+                let it = stmt.query_map(rusqlite::params![sid], |r| r.get(0))?;
+                it.collect()
+            })
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(format!("stream_manifests: {e}")))?;
+        raw.iter()
+            .map(|m| {
+                <[u8; 32]>::try_from(m.as_slice()).map_err(|_| {
+                    crate::federation::BlobError::Backend(
+                        "stream_manifests: a 32-byte manifest address".into(),
+                    )
+                })
+            })
+            .collect()
+    }
+
     async fn store_stream_sth(
         &self,
         sth: crate::federation::blob_admit::PlannedSth<'_>,

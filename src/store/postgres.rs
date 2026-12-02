@@ -1118,6 +1118,35 @@ impl crate::federation::blob_admit::BlobFloorStore for PostgresBackend {
         pg_load_stream_chunk_hashes(&client, stream_id).await
     }
 
+    async fn stream_manifests(
+        &self,
+        stream_id: &str,
+    ) -> Result<Vec<[u8; 32]>, crate::federation::BlobError> {
+        use crate::federation::BlobError;
+        // SLOW(lead): no index on `federation_dag_chunks.stream_id`; a scan
+        // of the relation until one lands (a V303 index).
+        let client = self
+            .get_client()
+            .await
+            .map_err(|e| BlobError::Backend(e.to_string()))?;
+        let rows = client
+            .query(
+                "SELECT DISTINCT manifest_sha256 FROM cirislens.federation_dag_chunks \
+                  WHERE stream_id = $1 ORDER BY manifest_sha256",
+                &[&stream_id],
+            )
+            .await
+            .map_err(|e| BlobError::Backend(format!("stream_manifests: {e}")))?;
+        let mut out = Vec::with_capacity(rows.len());
+        for r in &rows {
+            let m: Vec<u8> = r.safe_get_with("manifest_sha256", BlobError::Backend)?;
+            out.push(<[u8; 32]>::try_from(m.as_slice()).map_err(|_| {
+                BlobError::Backend("stream_manifests: a 32-byte manifest address".into())
+            })?);
+        }
+        Ok(out)
+    }
+
     async fn store_stream_sth(
         &self,
         sth: crate::federation::blob_admit::PlannedSth<'_>,

@@ -9,10 +9,12 @@
 //! ([`crate::ask::audience::may_receive`]) and no held row withdraws or
 //! recants it. Nothing here opens a sealed body.
 //!
-//! In 62.0 an inline file (`digest`) is kept and served. A chunked file
-//! (`stream_id`) is named but its chunks are not matched to the stream here:
-//! [`crate::Engine::put_file_bytes`] answers [`PutOutcome::ChunkedNotServed`] and
-//! [`may_serve`] [`MayServe::Undecided`].
+//! An inline file (`digest`) is kept and served here. A chunked file
+//! (`stream_id`) is not matched to its stream by these verbs, whose answers
+//! Edge pins: [`crate::Engine::put_file_bytes`] answers
+//! [`PutOutcome::ChunkedNotServed`] and [`may_serve`] [`MayServe::Undecided`].
+//! v62.0.3 (CIRISPersist#1283): a chunked file's manifest and chunks are kept,
+//! read, gated and cut through [`crate::ask::chunks`].
 
 use crate::ask::audience::{live_owner_of, may_receive, room_keys_of, AudienceError, MayReceive};
 use crate::ask::rows::{self, Loaded};
@@ -330,7 +332,7 @@ where
 /// row and every held withdrawal naming it, with every party persist reads
 /// ([`crate::ask::withdrawals`], CC 2.4.1.1 rules 0 to 5 as presented). A
 /// wait is not withdrawn.
-async fn withdrawn<D>(dir: &D, row: &RowId) -> Result<bool, BlobPlaneError>
+pub(crate) async fn withdrawn<D>(dir: &D, row: &RowId) -> Result<bool, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -490,14 +492,38 @@ where
     Ok(out)
 }
 
-/// Gather what the gates read for `sha`, for `parties`.
-async fn gather<D>(dir: &D, sha: &[u8; 32], parties: &[&Key]) -> Result<BlobRows, BlobPlaneError>
+/// The stream a chunked file row names (`body.stream_id`).
+fn stream_of(r: &PRow) -> Option<&str> {
+    r.payload
+        .as_ref()?
+        .get_text("body")?
+        .get_text("stream_id")?
+        .as_text()
+}
+
+/// Gather what the gates read for `sha`, for `parties`. v62.0.3
+/// (CIRISPersist#1283) — a file row naming one of `streams` (a chunked file
+/// whose held manifest names `sha`, as [`crate::ask::chunks`] reads it) is
+/// presented as naming `sha`: the blob is that file's.
+async fn gather<D>(
+    dir: &D,
+    sha: &[u8; 32],
+    parties: &[&Key],
+    streams: &[String],
+) -> Result<BlobRows, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
 {
     let want = Some(*sha);
     let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
-    let files = rows_for(dir, FILE_FAMILY, &mut rooms, |r| r.aud.digest == want).await?;
+    let named = |r: &PRow| stream_of(r).is_some_and(|s| streams.iter().any(|x| x == s));
+    let mut files = rows_for(dir, FILE_FAMILY, &mut rooms, |r| {
+        r.aud.digest == want || named(r)
+    })
+    .await?;
+    for f in &mut files {
+        f.aud.digest = want;
+    }
     let mut custody = Vec::new();
     for r in rows_for(dir, &custody_family(), &mut rooms, |_| true).await? {
         // A receipt the Kernel reads as withdrawn (CC 3.1.3.3: the device ends
@@ -643,7 +669,24 @@ pub async fn may_offer_blob<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let g = gather(dir, sha256, &[me, peer]).await?;
+    may_offer_named(dir, me, peer, sha256, link, bytes_held, &[]).await
+}
+
+/// [`may_offer_blob`], with the file rows naming one of `streams` presented
+/// as naming `sha256` (v62.0.3, a chunked file's blob: [`crate::ask::chunks`]).
+pub(crate) async fn may_offer_named<D>(
+    dir: &D,
+    me: &Key,
+    peer: &Key,
+    sha256: &[u8; 32],
+    link: &LinkFacts<Key>,
+    bytes_held: bool,
+    streams: &[String],
+) -> Result<Verdict<Id>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let g = gather(dir, sha256, &[me, peer], streams).await?;
     let holding = holding_keys(dir, me, &g.files).await?;
     let files: Vec<&PRow> = g.files.iter().collect();
     let custody: Vec<&PCustody> = g.custody.iter().collect();
@@ -680,7 +723,23 @@ pub async fn may_receive_blob<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let g = gather(dir, sha256, &[me, from]).await?;
+    may_receive_named(dir, me, from, sha256, link, &[]).await
+}
+
+/// [`may_receive_blob`], with the file rows naming one of `streams` presented
+/// as naming `sha256` (v62.0.3, a chunked file's blob: [`crate::ask::chunks`]).
+pub(crate) async fn may_receive_named<D>(
+    dir: &D,
+    me: &Key,
+    from: &Key,
+    sha256: &[u8; 32],
+    link: &LinkFacts<Key>,
+    streams: &[String],
+) -> Result<Verdict<Id>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let g = gather(dir, sha256, &[me, from], streams).await?;
     let holding = holding_keys(dir, from, &g.files).await?;
     let files: Vec<&PRow> = g.files.iter().collect();
     let custody: Vec<&PCustody> = g.custody.iter().collect();

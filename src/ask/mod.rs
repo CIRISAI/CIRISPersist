@@ -28,6 +28,7 @@ pub mod accord_root;
 pub mod admit;
 pub mod audience;
 pub mod blobs;
+pub mod chunks;
 pub mod claims;
 pub mod concluded;
 pub mod disclosures;

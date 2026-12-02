@@ -508,6 +508,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v61 (CIRISPersist#934, S4a) — the blob plane's executor.
     ("store_planned_chunk_batch", ConnClass::Write),
     ("read_stream_chunk_hashes", ConnClass::Read),
+    // v62.0.3 (CIRISPersist#1283) — a chunked file's manifest by its stream.
+    ("stream_manifests", ConnClass::Read),
     ("store_stream_sth", ConnClass::Write),
     ("store_delivery_receipt", ConnClass::Write),
     ("store_stream_dek", ConnClass::Write),
