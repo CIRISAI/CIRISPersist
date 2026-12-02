@@ -140,6 +140,18 @@ pub enum Admitted {
         /// never admits one.
         key_walk_truncated: bool,
     },
+    /// v62.0.3 (CC 3.1.3.4) — NOT kept, and not refused: the statement's row
+    /// is a file row carrying its `bytes` that was erased (dropped whole on
+    /// its withdrawal), and this node holds the withdrawal that erased it.
+    /// "A node that holds that record does not keep the dropped row if it is
+    /// offered again, a deletion duty and not a verdict on the row."
+    /// Nothing is stored.
+    Dropped {
+        /// The row id, computed by this node.
+        row_id: RowId,
+        /// This voice's statement id.
+        statement_id: Digest32,
+    },
 }
 
 /// A statement held because its signing key is not (yet) provably a key of
@@ -157,7 +169,9 @@ impl Admitted {
     #[must_use]
     pub fn row_id(&self) -> RowId {
         match self {
-            Self::Kept { row_id, .. } | Self::Held { row_id, .. } => *row_id,
+            Self::Kept { row_id, .. }
+            | Self::Held { row_id, .. }
+            | Self::Dropped { row_id, .. } => *row_id,
         }
     }
 
@@ -165,7 +179,9 @@ impl Admitted {
     #[must_use]
     pub fn statement_id(&self) -> Digest32 {
         match self {
-            Self::Kept { statement_id, .. } | Self::Held { statement_id, .. } => *statement_id,
+            Self::Kept { statement_id, .. }
+            | Self::Held { statement_id, .. }
+            | Self::Dropped { statement_id, .. } => *statement_id,
         }
     }
 
@@ -174,6 +190,7 @@ impl Admitted {
     pub fn is_new(&self) -> bool {
         match self {
             Self::Kept { new, .. } | Self::Held { new, .. } => *new,
+            Self::Dropped { .. } => false,
         }
     }
 }
@@ -365,6 +382,48 @@ fn one_row_checks(bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// v62.0.3 (CC 3.1.3.4): "A file row that carries `bytes` is erased by
+/// dropping the whole row, on each route that erases a file's bytes ... A
+/// node that holds that record does not keep the dropped row if it is offered
+/// again." True when `statement` is a `file:v1` row carrying `bytes` and a
+/// held withdrawal retracts its row (the Kernel's `copy::withdrawn_by` with
+/// every party persist reads, [`crate::ask::withdrawals`], as
+/// [`crate::ask::blobs::cut_if_withdrawn`] reads it).
+async fn erased_file_row<D>(dir: &D, statement: &[u8], row_id: &RowId) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some((protected, payload)) = statement_parts(statement) else {
+        return Ok(false);
+    };
+    let family = protected.get_int(-70002).and_then(Value::as_text);
+    if !family.is_some_and(|f| crate::present::audience::registry_pattern(f) == "file:{version}")
+        || payload
+            .get_text("body")
+            .and_then(|b| b.get_text("bytes"))
+            .is_none()
+    {
+        return Ok(false);
+    }
+    let ws = dir.edition2_rows_naming(row_id, "target").await?;
+    if ws.is_empty() {
+        return Ok(false);
+    }
+    let Ok(v) = crate::ask::rows::decode_statement(statement) else {
+        return Ok(false);
+    };
+    let Ok(target) = crate::present::PRow::from_voices(&[v], &[None]) else {
+        return Ok(false);
+    };
+    let withdrawals = crate::ask::withdrawals::withdrawals_naming(dir, row_id)
+        .await
+        .map_err(|e| Error::Backend(format!("erased file row: {e}")))?;
+    let read = crate::ask::withdrawals::withdrawn_over(dir, &target, &withdrawals)
+        .await
+        .map_err(|e| Error::Backend(format!("erased file row: {e}")))?;
+    Ok(matches!(read, Ok(Some(_))))
+}
+
 fn unregistered(family: &str) -> Error {
     Error::NamespaceFamilyUnregistered {
         namespace: family.to_owned(),
@@ -469,6 +528,15 @@ where
                 ),
             ));
         }
+    }
+
+    // v62.0.3 (CC 3.1.3.4): an erased small file is not kept again. Not a
+    // refusal: a deletion duty, answered before anything is stored.
+    if erased_file_row(dir, statement, &row_id).await? {
+        return Ok(Admitted::Dropped {
+            row_id,
+            statement_id,
+        });
     }
 
     // The key directory is CIRISVerify's own `KeyRecordDirectory`, filled
@@ -1237,6 +1305,10 @@ pub fn statement_outcome(admitted: &Admitted, family: &str) -> StatementOutcome 
         Admitted::Held { row_id, new, .. } => StatementOutcome::Pending {
             row_id: *row_id,
             new: *new,
+        },
+        Admitted::Dropped { row_id, .. } => StatementOutcome::Dropped {
+            row_id: *row_id,
+            new: false,
         },
     }
 }

@@ -16,13 +16,10 @@
 //! false "1 copy". Within-cohort custody acknowledgements (v52,
 //! CIRISConstitution#130) close that.
 //!
-//! v53.0.0 (CIRISPersist#942 part 2, CC 3.1.3.3) — they have landed. Every
-//! tier's view now carries `device_custody`, each device's own
-//! [`custody:ack:v1`](super::custody_ack) report folded at the reader's clock,
-//! and the copies a node can count are this node's copy, the announced
-//! holders, and every device whose verdict is `here`. A `self`/`family` view
-//! is now observable: a device with no live report is `unknown`, which is
-//! never a copy and never `none`.
+//! v62.0.3 — the per-device custody fold this view carried
+//! (`device_custody`, a report LIVE for 72 h at the reader's clock) is
+//! deleted: whether a `custody:ack:v1` receipt counts is the Kernel's
+//! (`blob::held_here`: held, not live), asked through `ask::blobs`.
 //!
 //! [`read_any_for_viewer`]: crate::federation::at_rest_cascade::orchestrate::read_any_for_viewer
 
@@ -67,24 +64,16 @@ pub struct BlobCustody {
     pub access: Vec<CustodyAccess>,
     /// Announced holders (community / commons), sorted by node.
     pub announced_holders: Vec<CustodyHolder>,
-    /// Copies this node can count: this node's copy, the distinct announced
-    /// holders, and (v53.0.0) every device whose custody verdict is `here`,
-    /// each node once.
+    /// Copies this node can count: this node's copy and the distinct
+    /// announced holders, each node once.
     pub copies_known: u32,
     /// False when copies elsewhere were unknowable by design (`self`/`family`
-    /// before v53.0.0). Always true since custody reports (CC 3.1.3.3): a
-    /// device with no live report is `unknown` in `device_custody`, never a
-    /// copy. Kept on the wire so a reader that branched on it still reads.
+    /// before v53.0.0). Kept on the wire so a reader that branched on it
+    /// still reads.
     pub copies_observable: bool,
     /// Why the view is partial, when it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
-    /// v53.0.0 (CIRISPersist#942 part 2, CC 3.1.3.3) — each device's custody
-    /// report, folded at the reader's clock (sorted by device). Delivery
-    /// receipts are not consulted here; [`custody_view`](super::custody_ack::custody_view)
-    /// takes the stream that names them.
-    #[serde(default)]
-    pub device_custody: Vec<super::custody_ack::DeviceCustody>,
     /// v55.0.0 (CIRISEdge v55) — the takedown notice that withholds the blob
     /// ([`steward_purge::purge_withheld`](super::steward_purge::purge_withheld)),
     /// so a caller reading custody directly sees it is not to be repaired.

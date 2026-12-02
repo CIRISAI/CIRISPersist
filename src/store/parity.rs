@@ -1513,10 +1513,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // conditional reap of a refused claim's bytes.
     ("blob_head", Class::Plumbing),
     ("delete_blob_unless_claimed", Class::Plumbing),
-    // v55.0.0 (CIRISPersist#989, CC 3.1.3.3 rule 1) — Gate: refuses a holding
-    // claim about a blob this node holds placed at a scope that is not the
-    // blob's. A statement about the input, judged against the held row.
-    ("check_holding_claim_scope", Class::Gate),
     // v55.0.0 (CIRISPersist#989) — the ONE `evict_actor` both blob backends
     // call (`holding_claim.rs`); its retractions go through the shared
     // withdraws helper.
