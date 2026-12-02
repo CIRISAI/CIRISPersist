@@ -429,8 +429,4 @@ both!(
     forks_are_decided_and_a_welcome_reaches_its_invitee,
     fork_and_welcome
 );
-both!(
-    a_vouched_tree_stands_over_presented_vouches,
-    vouched_tree,
-    #[ignore = "kernel 0.6.12: members_at reads presented vouches"]
-);
+both!(a_vouched_tree_stands_over_presented_vouches, vouched_tree);
