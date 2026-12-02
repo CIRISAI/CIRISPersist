@@ -502,6 +502,16 @@ where
     }
     .map(|e| e.legal_basis)
     .unwrap_or_default();
+    // CC 4.5.3: a counted ruling `reversed` lifts a steward purge's
+    // standing, and a lifted record may be offered again.
+    if basis == STEWARD_PURGE_BASIS {
+        let mut id = [0u8; 32];
+        if hex::decode_to_slice(&notice_id, &mut id).is_ok()
+            && crate::ask::steward::reversed(dir, &RowId(id)).await?
+        {
+            return Ok(());
+        }
+    }
     let record = match basis.as_str() {
         WITHDRAWAL_DESCENT_BASIS => "withdrawal",
         STEWARD_PURGE_BASIS => "purge",

@@ -12,7 +12,7 @@
 //! bundle in force, over holders, not keys) is the rule crate's answer:
 //! [`steward_purge_counted`] gathers its four inputs (the root lane, the
 //! head, the signers, the reader) and waits on the crate's reading
-//! (Kernel K44, `erasure::purge_counted`, ciris-kernel 0.6.10). Persist
+//! (Kernel K44, `erasure::purge_counted`, ciris-kernel 0.6.11). Persist
 //! counts no holder.
 //!
 //! What persist keeps is the node's own record, as for a duty holder's
@@ -39,7 +39,7 @@ use crate::federation::steward_purge::{
     self as sp, parse_record_id, PurgeExecution, PurgePlane, PurgeTombstone,
 };
 use crate::federation::{BlobStorage, Error, FederationDirectory};
-use crate::present::Key;
+use crate::present::{k5, Key};
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::namespace_match::family_id;
 use serde::{Deserialize, Serialize};
@@ -68,10 +68,6 @@ pub mod token {
     /// The row asked about is not a held steward purge notice.
     pub const NOT_A_NOTICE: &str = super::takedown::token::NOT_A_NOTICE;
 }
-
-/// The reading the count waits on until the re-pin (Kernel K44).
-pub const K44_READING: &str =
-    "kernel K44: erasure::purge_counted (ciris-kernel 0.6.10, not pinned)";
 
 const P_TAKEDOWN: &str = "takedown_notice:{basis}";
 const P_RECONSIDERATION: &str = "reconsideration:{grounds}";
@@ -116,7 +112,7 @@ pub enum StewardCount {
         reason: String,
     },
     /// The answer cannot be read here yet: the row or the root lane is not
-    /// held, or the crate's reading is not in this build ([`K44_READING`]).
+    /// held.
     Waiting {
         /// What is waited on.
         why: String,
@@ -135,12 +131,12 @@ struct CountInputs {
 /// **Does the counted steward row `row` count?** (a purge notice, or a
 /// ruling on one). Gathers exactly the crate's four inputs and asks it.
 ///
-/// THE ONE LINE TO SWAP AT THE RE-PIN (Kernel K44, ciris-kernel 0.6.10):
+/// The answer is the crate's (Kernel K44, ciris-kernel 0.6.11):
 /// `k5::erasure::purge_counted(&lane.root(), &head, &signers, &lane.reader)`,
 /// `Ok(())` → [`StewardCount::Counted`], `Err(r)` →
-/// [`StewardCount::Short`]. Until then every row answers
-/// [`StewardCount::Waiting`] naming [`K44_READING`]: persist counts no
-/// holder.
+/// [`StewardCount::Short`] with the crate's reason. Persist counts no
+/// holder; it is [`StewardCount::Waiting`] only when the row or the root
+/// lane is not held.
 ///
 /// # Errors
 /// Directory reads.
@@ -153,10 +149,15 @@ where
         Err(why) => return Ok(StewardCount::Waiting { why }),
     };
     let root = inputs.lane.root();
-    let _asked = (&root, &inputs.head, &inputs.signers, &inputs.lane.reader);
-    Ok(StewardCount::Waiting {
-        why: K44_READING.to_owned(),
-    })
+    let signers: Vec<Key> = inputs.signers.iter().cloned().collect();
+    Ok(
+        match k5::erasure::purge_counted(&root, &inputs.head, &signers, &inputs.lane.reader) {
+            Ok(()) => StewardCount::Counted,
+            Err(reason) => StewardCount::Short {
+                reason: reason.to_owned(),
+            },
+        },
+    )
 }
 
 /// The crate's inputs for `row`, or why they cannot be gathered here.
@@ -411,8 +412,8 @@ where
 /// **Is the steward purge `notice` reversed?** Some held
 /// `reconsideration:{grounds}` ruling names it under `refs.target` with
 /// `outcome` `reversed`, and COUNTS ([`steward_purge_counted`]: the same
-/// holders' count over the bundle it names). Until the crate's reading is
-/// pinned no ruling counts, and a purge stays standing (fails closed).
+/// holders' count over the bundle it names). A ruling the crate does not
+/// count leaves the purge standing (fails closed).
 ///
 /// # Errors
 /// Directory reads.
