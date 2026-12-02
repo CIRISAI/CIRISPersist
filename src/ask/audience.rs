@@ -506,6 +506,15 @@ where
     D: FederationDirectory + ?Sized,
 {
     let _ = peer;
+    // v62.0.3 (CC 4.5.3, CC 5.3) — a small file's row IS its bytes: while a
+    // standing takedown tombstone names its digest it is withheld whole.
+    if crate::ask::takedown::withheld_row(dir, row)
+        .await
+        .map_err(|e| AudienceError::Seats(Box::new(e.into())))?
+        .is_some()
+    {
+        return Ok(MayReceive::No);
+    }
     // 0.5.4: another node's route row follows its owner's bindings.
     match occurrence_placement_of_in(dir, ctx, row).await {
         Ok(Some(op)) => {

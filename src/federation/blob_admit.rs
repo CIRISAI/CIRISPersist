@@ -865,13 +865,15 @@ pub(crate) async fn store_blob_local_planned<D: BlobWriteStore>(
     floor: StorageFloor,
     author_key_id: Option<&str>,
     group_key_id: Option<&str>,
+    reversed: super::steward_purge::ReversedTakedowns,
 ) -> Result<(), BlobError> {
     floor.check_scope(cohort_scope)?;
-    // v62.0.0: no purge plane in this release; the floor carries the plane flag.
-    let tombstones = super::steward_purge::TombstoneFloor::new(
-        dir.tombstone_plane_present(),
-        super::steward_purge::ReversedTakedowns::default(),
-    );
+    // v62.0.3 (lane-takedown) — the floor carries the plane flag and the
+    // takedowns the caller's pre-read found no longer in force (the rule
+    // crate's answer, `ask::takedown`): a tombstone of any other notice,
+    // committed before or after that read, refuses the write.
+    let tombstones =
+        super::steward_purge::TombstoneFloor::new(dir.tombstone_plane_present(), reversed);
     let (storage_kind, bytes_inline, external_ref, size_bytes) =
         plan_blob_body("store_blob_local", sha256, &body, dir.inline_bytes_cap())?;
     let tier = floor.tier();

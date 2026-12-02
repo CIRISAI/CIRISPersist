@@ -3858,9 +3858,9 @@ pub trait FederationDirectory: Send + Sync {
     /// without it, room content binds to no community and no room moderator
     /// holds `takedown` or `review` over it.
     ///
-    /// Only the takedown binding
-    /// ([`takedown_tombstone::content_binding`](super::takedown_tombstone::content_binding))
-    /// reads this. The bytes plane and `subject_of_content` keep
+    /// Only the takedown binding (`takedown_tombstone::content_binding`,
+    /// deleted in v62.0.3: the rule crate reads the notice's content row)
+    /// read this. The bytes plane and `subject_of_content` keep
     /// [`Self::attestations_binding_content`].
     ///
     /// # Default impl rationale
@@ -5501,6 +5501,22 @@ pub trait FederationDirectory: Send + Sync {
         let _ = attestation_id;
         Err(Error::Unsupported {
             method: "purge_delete_tombstoned_statements",
+        })
+    }
+
+    /// v62.0.3 (CC 4.5.3, CC 5.3) — drop a small file's row WHOLE (its row
+    /// statement and every further voice, with its name and room-content
+    /// index entries): a `file:v1` row carrying its `bytes` is its bytes.
+    /// Only while a bytes-plane tombstone names `sha256_hex` (the door's own
+    /// gate, in the same transaction). The statements deleted.
+    async fn purge_drop_tombstoned_file_row(
+        &self,
+        row_id: &[u8; 32],
+        sha256_hex: &str,
+    ) -> Result<u64, Error> {
+        let _ = (row_id, sha256_hex);
+        Err(Error::Unsupported {
+            method: "purge_drop_tombstoned_file_row",
         })
     }
 

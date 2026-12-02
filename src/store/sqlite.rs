@@ -3171,6 +3171,49 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .map_err(|e| crate::federation::Error::Backend(format!("purge_trace_row_counts: {e}")))
     }
 
+    async fn purge_put_execution(
+        &self,
+        execution: &crate::federation::steward_purge::PurgeExecution,
+        tombstones: &[crate::federation::steward_purge::PurgeTombstone],
+    ) -> Result<crate::federation::steward_purge::PurgePutOutcome, crate::federation::Error> {
+        crate::federation::directory_admit::purge_put_execution_planned(self, execution, tombstones)
+            .await
+    }
+
+    async fn purge_drop_tombstoned_file_row(
+        &self,
+        row_id: &[u8; 32],
+        sha256_hex: &str,
+    ) -> Result<u64, crate::federation::Error> {
+        // v62.0.3 — the door's own gate, in the statement: only while a
+        // bytes-plane tombstone names the digest the row carries.
+        let (row, sha) = (row_id.to_vec(), sha256_hex.to_owned());
+        self.write(move |conn| -> Result<usize, rusqlite::Error> {
+            let tx = write_tx(conn)?;
+            let gated: bool = tx
+                .query_row(
+                    "SELECT 1 FROM purge_tombstones WHERE plane = 'blob' AND record_ref = ?1",
+                    [&sha],
+                    |_| Ok(true),
+                )
+                .optional()?
+                .unwrap_or(false);
+            if !gated {
+                return Ok(0);
+            }
+            let n = tx.execute("DELETE FROM ceg_statements WHERE row_id = ?1", [&row])?;
+            tx.execute("DELETE FROM ceg_row_names WHERE row_id = ?1", [&row])?;
+            tx.execute("DELETE FROM ceg_room_content WHERE row_id = ?1", [&row])?;
+            tx.commit()?;
+            Ok(n)
+        })
+        .await
+        .map(|n| n as u64)
+        .map_err(|e| {
+            crate::federation::Error::Backend(format!("purge_drop_tombstoned_file_row: {e}"))
+        })
+    }
+
     async fn purge_execution(
         &self,
         notice_id: &str,
@@ -22043,6 +22086,85 @@ impl crate::federation::directory_admit::DirectoryStore for SqliteBackend {
         .await
         .map_err(|e| crate::federation::Error::Backend(format!("insert_known_wire_hash: {e}")))?;
         Ok(())
+    }
+
+    async fn store_purge_execution(
+        &self,
+        execution: &crate::federation::steward_purge::PurgeExecution,
+        tombstones: &[crate::federation::steward_purge::PurgeTombstone],
+    ) -> Result<crate::federation::steward_purge::PurgePutOutcome, crate::federation::Error> {
+        // v62.0.3 (restored from the v61 line) — the header and every tombstone
+        // are ONE transaction (Codex on PR #1057). The one writer connection
+        // serializes it with every byte write's in-transaction tombstone look.
+        let e = execution.clone();
+        let ts = tombstones.to_vec();
+        self
+            .write(
+                move |conn| -> Result<
+                    crate::federation::steward_purge::PurgePutOutcome,
+                    rusqlite::Error,
+                > {
+                    let tx = write_tx(conn)?;
+                    let held: bool = tx
+                        .query_row(
+                            "SELECT 1 FROM purge_executions WHERE notice_id = ?1",
+                            [&e.notice_id],
+                            |_| Ok(true),
+                        )
+                        .optional()?
+                        .unwrap_or(false);
+                    if !held {
+                        let position =
+                            sqlite_next_plane_position(&tx, "purge_executions", "admitted_at")?;
+                        tx.execute(
+                            "INSERT INTO purge_executions (notice_id, selection_digest, \
+                            claimant_key_id, record_count, notice_jcs, cosignatures_json, \
+                            executed_by, origin, executed_at, admitted_at, finalized_at, \
+                            legal_basis) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)",
+                            rusqlite::params![
+                                e.notice_id,
+                                e.selection_digest,
+                                e.claimant_key_id,
+                                i64::try_from(e.record_count).unwrap_or(i64::MAX),
+                                e.notice_jcs,
+                                e.cosignatures_json,
+                                e.executed_by,
+                                e.origin,
+                                purge_instant_text(e.executed_at),
+                                purge_instant_text(position),
+                                e.legal_basis,
+                            ],
+                        )?;
+                    }
+                    let mut inserted = Vec::with_capacity(ts.len());
+                    {
+                        let mut stmt = tx.prepare(
+                            "INSERT INTO purge_tombstones \
+                            (notice_id, plane, record_ref, ordinal, derived_from) \
+                         VALUES (?1, ?2, ?3, ?4, ?5) \
+                         ON CONFLICT (notice_id, plane, record_ref) DO NOTHING",
+                        )?;
+                        for t in &ts {
+                            let n = stmt.execute(rusqlite::params![
+                                t.notice_id,
+                                t.plane.as_str(),
+                                t.record_ref,
+                                i64::try_from(t.ordinal).unwrap_or(i64::MAX),
+                                t.derived_from,
+                            ])?;
+                            inserted.push(n > 0);
+                        }
+                    }
+                    tx.commit()?;
+                    Ok(crate::federation::steward_purge::PurgePutOutcome {
+                        header_inserted: !held,
+                        tombstones_inserted: inserted,
+                    })
+                },
+            )
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("purge_put_execution: {e}")))
     }
 }
 

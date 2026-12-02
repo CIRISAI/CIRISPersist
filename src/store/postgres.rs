@@ -974,6 +974,84 @@ impl crate::federation::directory_admit::DirectoryStore for PostgresBackend {
             })?;
         Ok(())
     }
+
+    async fn store_purge_execution(
+        &self,
+        execution: &crate::federation::steward_purge::PurgeExecution,
+        tombstones: &[crate::federation::steward_purge::PurgeTombstone],
+    ) -> Result<crate::federation::steward_purge::PurgePutOutcome, crate::federation::Error> {
+        // v62.0.3 (restored from the v61 line) — the header and every tombstone
+        // are ONE transaction (Codex on PR #1057), the bytes-plane records
+        // under the EXCLUSIVE lock every byte write takes shared from its
+        // in-transaction tombstone read to its commit (#1070 item 3).
+        let mut client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let tx = client
+            .transaction()
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("begin tx: {e}")))?;
+        pg_lock_bytes_tombstones_exclusive(&tx, tombstones).await?;
+        let e = execution;
+        let record_count = i64::try_from(e.record_count).unwrap_or(i64::MAX);
+        let n = tx
+            .execute(
+                "INSERT INTO cirislens.purge_executions (notice_id, selection_digest, \
+                    claimant_key_id, record_count, notice_jcs, cosignatures_json, executed_by, \
+                    origin, executed_at, admitted_at, finalized_at, legal_basis) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp(), NULL, $10) \
+                 ON CONFLICT (notice_id) DO NOTHING",
+                &[
+                    &e.notice_id,
+                    &e.selection_digest,
+                    &e.claimant_key_id,
+                    &record_count,
+                    &e.notice_jcs,
+                    &e.cosignatures_json,
+                    &e.executed_by,
+                    &e.origin,
+                    &e.executed_at,
+                    &e.legal_basis,
+                ],
+            )
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("purge_put_execution: {e}")))?;
+        let stmt = tx
+            .prepare(
+                "INSERT INTO cirislens.purge_tombstones \
+                    (notice_id, plane, record_ref, ordinal, derived_from) \
+                 VALUES ($1, $2, $3, $4, $5) \
+                 ON CONFLICT (notice_id, plane, record_ref) DO NOTHING",
+            )
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("purge tombstone: {e}")))?;
+        let mut inserted = Vec::with_capacity(tombstones.len());
+        for t in tombstones {
+            let ordinal = i64::try_from(t.ordinal).unwrap_or(i64::MAX);
+            let k = tx
+                .execute(
+                    &stmt,
+                    &[
+                        &t.notice_id,
+                        &t.plane.as_str(),
+                        &t.record_ref,
+                        &ordinal,
+                        &t.derived_from,
+                    ],
+                )
+                .await
+                .map_err(|e| crate::federation::Error::Backend(format!("purge tombstone: {e}")))?;
+            inserted.push(k > 0);
+        }
+        tx.commit()
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("purge_put_execution: {e}")))?;
+        Ok(crate::federation::steward_purge::PurgePutOutcome {
+            header_inserted: n > 0,
+            tombstones_inserted: inserted,
+        })
+    }
 }
 
 /// v61 (CIRISPersist#934) — the blob plane's executor on postgres (the chunk
@@ -7800,6 +7878,66 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             u64::try_from(events).unwrap_or_default(),
             u64::try_from(calls).unwrap_or_default(),
         ))
+    }
+
+    async fn purge_put_execution(
+        &self,
+        execution: &crate::federation::steward_purge::PurgeExecution,
+        tombstones: &[crate::federation::steward_purge::PurgeTombstone],
+    ) -> Result<crate::federation::steward_purge::PurgePutOutcome, crate::federation::Error> {
+        crate::federation::directory_admit::purge_put_execution_planned(self, execution, tombstones)
+            .await
+    }
+
+    async fn purge_drop_tombstoned_file_row(
+        &self,
+        row_id: &[u8; 32],
+        sha256_hex: &str,
+    ) -> Result<u64, crate::federation::Error> {
+        // v62.0.3 — the door's own gate, in the statement: only while a
+        // bytes-plane tombstone names the digest the row carries.
+        let err = |e: tokio_postgres::Error| {
+            crate::federation::Error::Backend(format!("purge_drop_tombstoned_file_row: {e}"))
+        };
+        let mut client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let tx = client.transaction().await.map_err(err)?;
+        let gated = tx
+            .query_opt(
+                "SELECT 1 FROM cirislens.purge_tombstones \
+                 WHERE plane = 'blob' AND record_ref = $1 LIMIT 1",
+                &[&sha256_hex],
+            )
+            .await
+            .map_err(err)?
+            .is_some();
+        if !gated {
+            return Ok(0);
+        }
+        let row = row_id.as_slice();
+        let n = tx
+            .execute(
+                "DELETE FROM cirislens.ceg_statements WHERE row_id = $1",
+                &[&row],
+            )
+            .await
+            .map_err(err)?;
+        tx.execute(
+            "DELETE FROM cirislens.ceg_row_names WHERE row_id = $1",
+            &[&row],
+        )
+        .await
+        .map_err(err)?;
+        tx.execute(
+            "DELETE FROM cirislens.ceg_room_content WHERE row_id = $1",
+            &[&row],
+        )
+        .await
+        .map_err(err)?;
+        tx.commit().await.map_err(err)?;
+        Ok(n)
     }
 
     async fn purge_execution(

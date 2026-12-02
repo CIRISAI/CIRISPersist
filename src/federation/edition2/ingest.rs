@@ -1044,6 +1044,9 @@ where
     // A device's add counts only when the kernel concludes it
     // (`ask::seats::occurrence_concluded`); any error reads "not concluded".
     let concluded = crate::ask::concluded::SeatsConcluded::new(dir.as_dyn_directory());
+    // v62.0.3 (CC 4.5.3) — a small file a standing takedown tombstone names
+    // is refused at every arrival (`purge_tombstoned`).
+    crate::ask::takedown::refuse_tombstoned_statement(dir, bytes).await?;
     let admitted = crate::ask::admit::admit(dir, bytes, offered_id, &concluded, now_ms).await?;
     let family = super::emit::family_of_statement(bytes)
         .map(|(f, _)| f)

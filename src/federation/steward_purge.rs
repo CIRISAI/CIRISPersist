@@ -2255,6 +2255,14 @@ pub fn accountability_record_of(row: &Attestation) -> Option<&'static str> {
 pub(crate) struct ReversedTakedowns(BTreeSet<String>);
 
 impl ReversedTakedowns {
+    /// v62.0.3 — the notices (row ids, lowercase hex) a door's pre-read found
+    /// no longer in force (the rule crate's `seat::act_in_force`:
+    /// [`crate::ask::takedown`]).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub(crate) fn of(notices: impl IntoIterator<Item = String>) -> Self {
+        Self(notices.into_iter().collect())
+    }
+
     /// Add the reversals another address's pre-read found.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub(crate) fn absorb(&mut self, other: Self) {

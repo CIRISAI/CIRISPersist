@@ -71,6 +71,25 @@ pub(crate) trait DirectoryStore: FederationDirectory + Sized {
         advertised_by: Option<&str>,
         now: DateTime<Utc>,
     ) -> Result<(), Error>;
+
+    /// v62.0.3 (restored from the v61 line) — in ONE transaction: the execution
+    /// header (when not held) and every tombstone.
+    async fn store_purge_execution(
+        &self,
+        execution: &super::steward_purge::PurgeExecution,
+        tombstones: &[super::steward_purge::PurgeTombstone],
+    ) -> Result<super::steward_purge::PurgePutOutcome, Error>;
+}
+
+/// v62.0.3 (restored from the v61 line) — the door: every backend's
+/// `purge_put_execution`. The set is checked before anything is written.
+pub(crate) async fn purge_put_execution_planned<D: DirectoryStore>(
+    dir: &D,
+    execution: &super::steward_purge::PurgeExecution,
+    tombstones: &[super::steward_purge::PurgeTombstone],
+) -> Result<super::steward_purge::PurgePutOutcome, Error> {
+    super::steward_purge::check_purge_put_set(execution, tombstones)?;
+    dir.store_purge_execution(execution, tombstones).await
 }
 
 /// The held rows a peer add may not overwrite: a key held under another
