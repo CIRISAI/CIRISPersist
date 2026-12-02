@@ -47,6 +47,7 @@ struct Person {
     engine: Engine,
     pen: Pen,
     record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
 }
 
 async fn person(dsn: &str) -> Person {
@@ -69,6 +70,7 @@ async fn person(dsn: &str) -> Person {
         engine,
         pen: Pen { kid, iss },
         record,
+        key,
     }
 }
 
@@ -1135,20 +1137,46 @@ async fn postgres_a_lifted_item_returns_consent_gated() {
 /// Nothing is counted here.
 async fn roster_vote_body(dsn: &str) {
     use ciris_persist::ask::moderation::{roster_vote, VoteState};
-    use ciris_persist::ask::produce::{occurrence, BindingScope, Occurrence, OccurrenceKind};
-    let ps = people(dsn, 2).await;
-    let (a, b) = (&ps[0], &ps[1]);
+    use ciris_persist::ask::produce::{
+        key_record, occurrence, BindingScope, KeyRecord, Occurrence, OccurrenceKind,
+    };
+    // P (ps[0]) with a concluded first device D1 (ps[1]): D1's key record is
+    // issued by P, and the add is P's occurrence cosigned by D1's voice. The
+    // proposal is P's add of D2 (ps[2]) at self; D1 answers it.
+    let a = person(dsn).await;
+    a.engine
+        .put_edition2_statement(&a.record, None)
+        .await
+        .expect("P's record");
+    let (b, d2, outsider) = (person(dsn).await, person(dsn).await, person(dsn).await);
+    // The outsider's own record is held, but P's roster does not seat it.
+    a.engine
+        .put_edition2_statement(&outsider.record, None)
+        .await
+        .expect("record");
+    let (a, b, d2, outsider) = (&a, &b, &d2, &outsider);
+    let now = u64::try_from(now_ms()).unwrap();
     let head = RowId::of_statement(&a.record).unwrap();
-    let occ = occurrence(
-        &a.pen,
-        &Occurrence {
+    fn issued<'a>(p: &'a Person, dev: &'a Person) -> KeyRecord<'a> {
+        KeyRecord {
+            key: &dev.key,
+            identity_types: &["user"],
+            asserted_at_ms: 1_000,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: Some(&p.pen.iss),
+        }
+    }
+    fn add<'a>(a: &'a Person, head: &'a RowId, dev: &'a Person, at: u64) -> Occurrence<'a> {
+        Occurrence {
             kind: OccurrenceKind::DeviceUnderPerson {
                 bound_key_types: &["user"],
             },
             identity_key_id: &a.pen.iss,
-            occurrence_key_id: &b.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
             device_class: "phone",
-            asserted_at_ms: u64::try_from(now_ms()).unwrap(),
+            asserted_at_ms: at,
             valid_until_ms: None,
             hardware_attestation: None,
             encryption_pubkeys: None,
@@ -1160,14 +1188,35 @@ async fn roster_vote_body(dsn: &str) {
             room_binding_xwing_pubkey: None,
             for_key_id: None,
             at: BindingScope::SelfScope,
-        },
-    )
-    .expect("proposal");
-    let prop = sign(a, &occ).await;
+        }
+    }
+    let rec1 = sign(b, &key_record(&issued(a, b)).unwrap()).await;
+    put(&a.engine, &rec1).await;
+    let d1_add = sign(a, &occurrence(&a.pen, &add(a, &head, b, 2_000)).unwrap()).await;
+    let d1_voice = sign(b, &further_voice(&d1_add, &b.pen).unwrap()).await;
+    put(&a.engine, &d1_add).await;
+    put(&a.engine, &d1_voice).await;
+    let rec2 = sign(d2, &key_record(&issued(a, d2)).unwrap()).await;
+    put(&a.engine, &rec2).await;
+    let prop = sign(a, &occurrence(&a.pen, &add(a, &head, d2, now)).unwrap()).await;
     let prop_id = put(&a.engine, &prop).await;
     let at = u64::try_from(now_ms()).unwrap();
     let dir = a.engine.federation_directory();
     let dir = dir.as_ref();
+    // D1's add is concluded: P's devices include it.
+    let devices = ciris_persist::ask::seats::devices_of(dir, &a.pen.iss, false)
+        .await
+        .expect("devices");
+    // P's own key and D1; D2's add (the proposal) is not concluded.
+    assert_eq!(devices.len(), 2, "{devices:?}");
+    assert_eq!(
+        devices
+            .iter()
+            .filter(|d| d.live && d.occurrence_row.is_some())
+            .count(),
+        1,
+        "{devices:?}"
+    );
     let vote = |who: &Person, state, grounds| {
         let pen = who.pen.clone();
         let (id, iss) = (prop_id.0, a.pen.iss.clone());
@@ -1197,18 +1246,22 @@ async fn roster_vote_body(dsn: &str) {
         vote(b, VoteState::Raised, None).await.is_err(),
         "a raised after an assent is refused"
     );
-    // A key of another voice that has answered nothing may raise: the raised
-    // state is admitted by the door too.
-    let c = person(dsn).await;
-    a.engine
-        .put_edition2_statement(&c.record, None)
-        .await
-        .expect("record");
-    let r = vote(&c, VoteState::Raised, None)
+    // A key that is NOT on P's roster: the door's answer (reported, not a
+    // rule added here).
+    let r = vote(outsider, VoteState::Raised, None)
         .await
         .expect("raised draft");
-    put(&a.engine, &sign(&c, &r).await).await;
-    assert!(vote(&c, VoteState::Assent, None).await.is_err());
+    let admitted = a
+        .engine
+        .put_edition2_statement(&sign(outsider, &r).await, None)
+        .await
+        .is_ok();
+    eprintln!("a roster vote by a key NOT on P's roster: admitted by the door = {admitted}");
+    assert!(
+        admitted,
+        "the door admits a roster vote by a key outside the roster (CC/Kernel question)"
+    );
+    assert!(vote(outsider, VoteState::Assent, None).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
