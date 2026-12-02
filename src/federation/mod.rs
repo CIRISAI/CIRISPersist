@@ -2138,6 +2138,41 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v62.0.3 (person_rows constant work) — like
+    /// [`Self::edition2_rows_of_key`], but only the rows whose stated
+    /// placement is NOT `self` (a row that states none counts: unknown).
+    /// Partial indexes (V305): a self-placed row is no index entry searched.
+    /// Refuses by default; sqlite, postgres and the proxy answer it
+    /// (`Edition2RowsOpenOfKey`).
+    async fn edition2_rows_open_of_key(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        let _ = (key, after, limit);
+        Err(Error::Unsupported {
+            method: "edition2_rows_open_of_key",
+        })
+    }
+
+    /// v62.0.3 (person_rows constant work) — one page of the row ids ADDRESSED
+    /// to `key` (the stored `recipient`: `for_key_id`, or the joiner of an
+    /// `mls:welcome`), ascending by row id, strictly after `after`. Refuses by
+    /// default; sqlite, postgres and the proxy answer it
+    /// (`Edition2RowsAddressedTo`).
+    async fn edition2_rows_addressed_to(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        let _ = (key, after, limit);
+        Err(Error::Unsupported {
+            method: "edition2_rows_addressed_to",
+        })
+    }
+
     /// v62.0.0 (slice E2a, CC 2.6.1.9) — every held voice of one edition-2
     /// row id: the statements over one payload that a counted row's fold
     /// counts (`cosign:{state}` keys on `event_row_id`). Refuses by default

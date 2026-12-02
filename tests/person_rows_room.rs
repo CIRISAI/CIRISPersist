@@ -127,12 +127,18 @@ async fn body(dsn: &str) {
         .person_rows(&who, &a.pen.iss, 256, None)
         .await
         .expect("page")
-        .0;
+        .rows
+        .into_iter()
+        .map(|r| r.row)
+        .collect::<Vec<_>>();
     let to_b = e
         .person_rows(&who, &b.pen.iss, 256, None)
         .await
         .expect("page")
-        .0;
+        .rows
+        .into_iter()
+        .map(|r| r.row)
+        .collect::<Vec<_>>();
     assert!(to_a.contains(&row), "a member receives the room's row");
     assert!(!to_b.contains(&row), "a non-member does not");
     let rec = RowId::of_statement(&p.record).unwrap();

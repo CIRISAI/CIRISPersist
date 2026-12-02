@@ -134,7 +134,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 206 delegations, generated. Every one: fault first, then delegate.
+// 208 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -343,6 +343,19 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.edition2_roster_proposal(row_id_hex).await
     }
+    async fn edition2_rows_addressed_to(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        if let Some(e) = self.faulted("edition2_rows_addressed_to") {
+            return Err(e);
+        }
+        self.inner
+            .edition2_rows_addressed_to(key, after, limit)
+            .await
+    }
     async fn edition2_rows_authored_in_family(
         &self,
         family: &str,
@@ -375,6 +388,19 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.edition2_rows_of_key(key, after, limit).await
+    }
+    async fn edition2_rows_open_of_key(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        if let Some(e) = self.faulted("edition2_rows_open_of_key") {
+            return Err(e);
+        }
+        self.inner
+            .edition2_rows_open_of_key(key, after, limit)
+            .await
     }
     async fn edition2_statement(&self, statement_id: &[u8; 32]) -> Result<Option<Vec<u8>>, Error> {
         if let Some(e) = self.faulted("edition2_statement") {

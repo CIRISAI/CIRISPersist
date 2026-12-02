@@ -107,9 +107,10 @@ async fn all_pages(
     let mut pages = Vec::new();
     let mut cursor: Option<RowId> = None;
     loop {
-        let (ids, next) = person_rows(d, &who.to_owned(), &peer.to_owned(), limit, cursor.as_ref())
+        let page = person_rows(d, &who.to_owned(), &peer.to_owned(), limit, cursor.as_ref())
             .await
             .expect("a page");
+        let (ids, next) = (page.rows.iter().map(|r| r.row).collect(), page.next);
         pages.push((ids, next));
         match next {
             Some(n) => cursor = Some(n),
@@ -148,10 +149,11 @@ async fn paging_and_audience(dsn: &str) {
     assert_eq!(got, held, "stable row-id order, nothing doubled or lost");
 
     // The limit is capped at the page maximum.
-    let (big, _) = person_rows(d, &who, &peer(), 10_000, None).await.unwrap();
-    assert_eq!(big.len(), PAGE_MAX);
+    let big = person_rows(d, &who, &peer(), 10_000, None).await.unwrap();
+    assert_eq!(big.rows.len(), PAGE_MAX);
     // A repeat is the same page.
-    let (again, _) = person_rows(d, &who, &peer(), 256, None).await.unwrap();
+    let again = person_rows(d, &who, &peer(), 256, None).await.unwrap();
+    let again: Vec<RowId> = again.rows.iter().map(|r| r.row).collect();
     assert_eq!(again, pages[0].0);
     // A smaller page resumes exactly where it stopped.
     let small = all_pages(d, &who, &peer(), 100).await;
@@ -163,7 +165,7 @@ async fn paging_and_audience(dsn: &str) {
     assert!(person_rows(d, &stranger, &peer(), 256, None)
         .await
         .unwrap()
-        .0
+        .rows
         .is_empty());
 }
 
