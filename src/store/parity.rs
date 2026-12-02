@@ -263,6 +263,7 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // The blob executors (storage only; compared across backends as the `BlobFloorStore` trait): each reports what it found under the key for the plan to judge.
     ("store_planned_chunk_batch", Class::Plumbing),
     ("read_stream_chunk_hashes", Class::Plumbing),
+    ("stream_manifests", Class::Plumbing),
     ("store_stream_sth", Class::Plumbing),
     // v61 (CIRISPersist#934, S4a) — the operator peer add, the known-hash sighting, the purge record write and the trust revocation.
     ("add_peer_record_planned", Class::Plan),

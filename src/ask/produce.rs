@@ -1256,7 +1256,6 @@ pub struct Receipt<'a> {
 /// [`FILE_BYTES_IN_ROW_MAX`] bytes carries its bytes in its row), or a room
 /// privacy that is not the file row's; then as [`content_row`].
 pub fn custody_ack(pen: &Pen, r: &Receipt<'_>) -> Result<Draft, Error> {
-    use crate::federation::custody_ack::{CustodyState, CUSTODY_ACK_DIMENSION};
     let bad = |m: &str| Error::InvalidArgument(format!("custody:ack:v1: {m}"));
     let file = TargetRow::read(r.file_statement)?;
     if crate::present::audience::registry_pattern(&file.family) != "file:{version}" {
@@ -1284,6 +1283,54 @@ pub fn custody_ack(pen: &Pen, r: &Receipt<'_>) -> Result<Draft, Error> {
         .get_text("size")
         .and_then(Value::as_u64)
         .ok_or_else(|| bad("the file row states no `size`"))?;
+    custody_ack_of(pen, &file, r, &digest, size)
+}
+
+/// v62.0.3 (CIRISPersist#1283) — **A CUSTODY RECEIPT FOR ONE BLOB OF A
+/// CHUNKED FILE**: `custody:ack:v1` as [`custody_ack`], for a `file:v1` row
+/// that names a `stream_id`, its `evidence_refs` the digest of one blob of
+/// that file (its manifest or a chunk) and its `size` that blob's stored
+/// size. One report per holder per blob, as v61's holding claims were per
+/// chunk. The members are the CDDL's; that a chunked file's custody is
+/// reported per blob is not stated in the Constitution's text (listed).
+///
+/// # Errors
+/// `InvalidArgument` for a statement that is not a chunked `file:v1` row or
+/// a room privacy that is not the file row's; then as [`content_row`].
+pub fn chunk_custody_ack(
+    pen: &Pen,
+    r: &Receipt<'_>,
+    digest: &[u8; 32],
+    size: u64,
+) -> Result<Draft, Error> {
+    let bad = |m: &str| Error::InvalidArgument(format!("custody:ack:v1: {m}"));
+    let file = TargetRow::read(r.file_statement)?;
+    if crate::present::audience::registry_pattern(&file.family) != "file:{version}" {
+        return Err(bad("the statement named is not a `file:v1` row"));
+    }
+    if file
+        .payload
+        .get_text("body")
+        .and_then(|b| b.get_text("stream_id"))
+        .is_none()
+    {
+        return Err(bad(
+            "the file row names no `stream_id`: it is not a chunked file",
+        ));
+    }
+    custody_ack_of(pen, &file, r, digest, size)
+}
+
+/// The receipt's members for `digest` of `size` bytes, at `file`'s placement.
+fn custody_ack_of(
+    pen: &Pen,
+    file: &TargetRow,
+    r: &Receipt<'_>,
+    digest: &[u8; 32],
+    size: u64,
+) -> Result<Draft, Error> {
+    use crate::federation::custody_ack::{CustodyState, CUSTODY_ACK_DIMENSION};
+    let bad = |m: &str| Error::InvalidArgument(format!("custody:ack:v1: {m}"));
     if r.voice.value().is_some() != file.voice().is_some() {
         return Err(bad(
             "the receipt's room privacy differs from the file row's",
@@ -1295,9 +1342,7 @@ pub fn custody_ack(pen: &Pen, r: &Receipt<'_>) -> Result<Draft, Error> {
         (t("custody_state"), t(r.state.as_str())),
         (
             t("evidence_refs"),
-            Value::Array(vec![ciris_verify_core::edition2::hash_digest_value(
-                &digest,
-            )]),
+            Value::Array(vec![ciris_verify_core::edition2::hash_digest_value(digest)]),
         ),
         (t("asserted_at"), Value::Uint(r.asserted_at_ms)),
     ];

@@ -94,6 +94,10 @@ use crate::store::SqliteBackend;
 use crate::store::Backend;
 use crate::store::Error as StoreError;
 
+// v62.0.3 (CIRISPersist#1283) — a large file's bytes: the chunked-file verbs.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod chunk_doors;
+
 /// v1.1.0 (CIRISPersist#43) — public dispatch enum over the
 /// substrate's storage backends.
 ///
@@ -6020,6 +6024,11 @@ impl Engine {
             };
             if let Err(e) = cut {
                 tracing::warn!(error = %e, "cutting a retracted file's bytes failed; the read refuses them");
+            }
+            // v62.0.3 (CIRISPersist#1283) — a chunked file's manifest and
+            // chunks, on the same answer.
+            if let Err(e) = self.cut_withdrawn_file_chunks(&n.row).await {
+                tracing::warn!(error = %e, "cutting a retracted chunked file failed; its rows refuse it");
             }
         }
     }
