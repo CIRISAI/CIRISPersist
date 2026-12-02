@@ -1840,6 +1840,148 @@ pub fn accept_root(
     )
 }
 
+/// A set of text members as the wire carries a set: sorted by encoding,
+/// refused when one is repeated or the set is empty.
+fn text_set(what: &str, items: &[&str]) -> Result<Value, Error> {
+    let mut v: Vec<Value> = items.iter().map(|c| t(c)).collect();
+    v.sort_by_key(cde::encode);
+    let n = v.len();
+    v.dedup();
+    if v.len() != n || v.is_empty() {
+        return Err(Error::InvalidArgument(format!(
+            "edition2_payload_invalid: {what} must be a non-empty set with no repeat"
+        )));
+    }
+    Ok(Value::Array(v))
+}
+
+/// The scope tokens a pipeline's grant may hold (CC 3.1.2.1, CC 4.2.1
+/// bound 1): any other is `pipeline_grant_out_of_role`.
+pub const PIPELINE_GRANT_SCOPES: &[&str] =
+    &["infra:attest", "infra:attest:provenance:build_manifest"];
+
+/// The refusal of a pipeline grant naming any other scope token.
+pub const PIPELINE_GRANT_OUT_OF_ROLE: &str = "pipeline_grant_out_of_role";
+
+/// **A PIPELINE GRANT** (the accord's bless of a CI build-signing key, CC
+/// 3.1.2.1, CC 4.2.1): `trust:confers:v1` (row type `delegates_to`, family
+/// `trust:{job}:{version}`), `sub` the pipeline's key by identity-ref.
+///
+/// WHO SIGNS. A counted row: no `author`. Each statement is one holder's
+/// voice over the one payload; the voices are the holders of the bundle
+/// named in `refs.head`, counted at a strict majority (CC 4.2.1). No voice
+/// issues it. This draft is the voice of `pen`, a holder; the others are
+/// [`further_voice`] drafts. The pipeline's own key never signs it. Whether
+/// it stands is the crate's (`ask::root::grant_in_force`), and it confers
+/// nothing until the owner of the pipeline's key accepts it
+/// ([`grant_acceptance`]).
+///
+/// The members are those of the CDDL rule `trust-confers`
+/// (`family_payloads_v2.cddl`, CC rc23): `dimension`, `scope` (a set;
+/// [`PIPELINE_GRANT_SCOPES`] only), `projects` (a set of at least one
+/// project name), `cohort_scope` (`federation`, required on every row: CC
+/// ruling C23), `refs.head` (the bundle in force) and `asserted_at`. The
+/// key record is not cited. A serve node has no grant row: its standing is
+/// the bundle's own `serve_nodes` (a later bundle moves it).
+///
+/// # Errors
+/// [`PIPELINE_GRANT_OUT_OF_ROLE`] for any other scope token;
+/// `edition2_payload_invalid` for an empty or repeated scope or project set,
+/// or what persist's own check refuses.
+pub fn pipeline_grant(
+    pen: &Pen,
+    key: &str,
+    scope: &[&str],
+    projects: &[&str],
+    head: &Digest32,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    const DIM: &str = "trust:confers:v1";
+    if let Some(bad) = scope.iter().find(|s| !PIPELINE_GRANT_SCOPES.contains(s)) {
+        return Err(Error::InvalidArgument(format!(
+            "{PIPELINE_GRANT_OUT_OF_ROLE}: {bad:?} is no pipeline scope ({PIPELINE_GRANT_SCOPES:?})"
+        )));
+    }
+    let m = vec![
+        (t("dimension"), t(DIM)),
+        (t("scope"), text_set("scope", scope)?),
+        (t("projects"), text_set("projects", projects)?),
+        (t("cohort_scope"), t("federation")),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+        (
+            t("refs"),
+            Refs {
+                head: Some(head),
+                ..Refs::default()
+            }
+            .value(),
+        ),
+    ];
+    finish(
+        pen,
+        key,
+        attestation_type::DELEGATES_TO,
+        &stage_family(DIM)?,
+        m,
+    )
+}
+
+/// **THE OWNER'S ACCEPTANCE OF A GRANT** (CC 3.1.2.1, CC 4.2.1):
+/// `membership:acceptance:v1` (row type `scores`, family
+/// `membership:.stage`) at `cohort_scope` `federation`, in no room.
+///
+/// WHO SIGNS. A person: the owner of the key the grant names (`author` =
+/// `pen.iss`), never the grantee's own key (CDDL `membership-reply`).
+///
+/// The members: `author`, `dimension`, `cohort_scope` (`federation`),
+/// `refs.answers` (the grant), `refs.also.cites` (exactly one live owner
+/// binding of the grantee's key, placed at `federation`) and `asserted_at`.
+/// No `group`, no `group_kind`, no head, no target. `sub` is the GRANTEE, the
+/// key the grant names (CC ruling C22, 2026-12-01).
+///
+/// # Errors
+/// [`GRANT_ACCEPTANCE_BY_GRANTEE`] when `pen` is the grantee's own key;
+/// `edition2_payload_invalid` when the row fails persist's own payload check.
+pub fn grant_acceptance(
+    pen: &Pen,
+    grantee: &str,
+    grant: &Digest32,
+    owner_binding: &Digest32,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    const DIM: &str = "membership:acceptance:v1";
+    if pen.iss == grantee {
+        return Err(Error::InvalidArgument(format!(
+            "{GRANT_ACCEPTANCE_BY_GRANTEE}: the grantee {grantee} never signs the acceptance of its own grant"
+        )));
+    }
+    let refs = sorted_map(vec![
+        (t("answers"), row_ref(grant)),
+        (
+            t("also"),
+            sorted_map(vec![(t("cites"), set_of(&[*owner_binding]))]),
+        ),
+    ]);
+    let m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("dimension"), t(DIM)),
+        (t("cohort_scope"), t("federation")),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+        (t("refs"), refs),
+    ];
+    finish(
+        pen,
+        grantee,
+        attestation_type::SCORES,
+        &stage_family(DIM)?,
+        m,
+    )
+}
+
+/// The refusal of a grant's acceptance signed by the grantee's own key (CC
+/// 3.1.2.1: the pipeline's own key never signs it).
+pub const GRANT_ACCEPTANCE_BY_GRANTEE: &str = "grant_acceptance_by_grantee";
+
 // ---------------------------------------------------------------------------
 // Key records, owner bindings, occurrences (round 10)
 // ---------------------------------------------------------------------------

@@ -315,7 +315,7 @@ where
 }
 
 /// The family id of an owner binding (`ownership:{relation}:{target_kind}:{version}`).
-const OWNERSHIP_PREFIX: &str = "ownership:{relation}:{target_kind}:{version}";
+pub(crate) const OWNERSHIP_PREFIX: &str = "ownership:{relation}:{target_kind}:{version}";
 
 /// 0.5.4: where another node's route row is placed, as the crate's SET of
 /// cohorts (`audience::place_occurrence`): an `identity:occurrence` that
@@ -679,7 +679,7 @@ where
 /// in-room binding of a node (a member's device owning it inside one room) is
 /// another axis than the node's owner: counted with the owner's bindings, a
 /// node in a private room would read as having two owners, i.e. none.
-async fn not_by_room_keys<D>(dir: &D, ids: &[RowId]) -> Result<Vec<RowId>, AudienceError>
+pub(crate) async fn not_by_room_keys<D>(dir: &D, ids: &[RowId]) -> Result<Vec<RowId>, AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {

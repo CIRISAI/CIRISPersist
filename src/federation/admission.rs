@@ -10539,11 +10539,13 @@ pub async fn canonical_conferral_coscrub(
     // pair-signed custody object, which no edition-2 holder carries) and the
     // co-scrub count are DELETED: a holder the bundle seats IS custody-gated,
     // and nothing downstream re-verifies it.
+    // v62.0.3 — the seat in force is the kernel's answer
+    // (`edition2::genesis::is_canonical_by_bundle`, on `ask::root::in_force`).
     let _ = roster_key_ids;
-    let in_force = super::edition2::genesis::genesis_in_force(directory)
+    if super::edition2::genesis::is_canonical_by_bundle(directory, &row.key_id)
         .await
-        .map_err(|e| format!("the genesis in force could not be read: {e}"))?;
-    if in_force.is_canonical(&row.key_id) {
+        .map_err(|e| format!("the genesis in force could not be read: {e}"))?
+    {
         Ok(())
     } else {
         Err(format!(
@@ -10687,13 +10689,17 @@ pub(crate) async fn accord_holder_roster<F>(directory: &F) -> Result<Vec<String>
 where
     F: super::FederationDirectory + ?Sized,
 {
-    // v62.0.0 (KB-fix1) — THE one async reader of "the holders in force"
-    // (`trust_root_group::bundle_holder_refs`, its identical twin, is
-    // deleted), through the one pure reader `holders_in_force`.
-    let in_force = super::edition2::genesis::genesis_in_force(directory).await?;
-    Ok(super::edition2::trust_root_group::holders_in_force(
-        &in_force,
-    ))
+    // v62.0.3 — the holders in force are the KERNEL's answer
+    // (`k5::root::Root::in_force`, through `ask::root::in_force`), read at
+    // the anchor (a directory holds no node identity, so no node's
+    // acknowledgements: a host with a reader asks `Engine::accord_holders`).
+    // Persist's own fold over the tips (`trust_root_group::holders_in_force`
+    // over `genesis_in_force`) is no longer read here. A store the crate
+    // cannot conclude (several valid bundles and no reader) fails closed.
+    let r = crate::ask::root::in_force(directory, None, None)
+        .await
+        .map_err(|e| Error::Backend(format!("accord_holder_roster: {e}")))?;
+    Ok(r.holders.into_iter().collect())
 }
 
 /// v60.1.0 (CIRISPersist#1117; CC 4.2.6 / CC 4.5.1.2, rc10) — **the accord

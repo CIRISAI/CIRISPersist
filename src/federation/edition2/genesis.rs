@@ -1110,7 +1110,13 @@ where
     F: FederationDirectory + ?Sized,
 {
     reads_bundle_in_force();
-    Ok(genesis_in_force(dir).await?.is_canonical(identity_ref))
+    // v62.0.3 — a seat in force is the KERNEL's answer (`k5::root::Root::
+    // in_force` through `ask::root::in_force`, read at the anchor); persist's
+    // own tips fold (`GenesisInForce::is_canonical`) is not read here.
+    let r = crate::ask::root::in_force(dir, None, None)
+        .await
+        .map_err(|e| Error::Backend(format!("is_canonical_by_bundle: {e}")))?;
+    Ok(r.seats.iter().any(|s| s.key == identity_ref))
 }
 
 /// The keys the bundle in force seats, by identity-ref

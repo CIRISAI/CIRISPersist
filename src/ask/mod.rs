@@ -21,6 +21,7 @@
 //! memory only, keyed by the presented row ids.
 
 pub mod accord;
+pub mod accord_root;
 pub mod admit;
 pub mod audience;
 pub mod blobs;
