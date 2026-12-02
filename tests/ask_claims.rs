@@ -20,6 +20,7 @@ use ciris_persist::ask::produce::{
     found_room, further_voice, ClaimScope, ConfigSet, ContentFacts, FileAddress, FileBody, Founder,
     Founding, GroupKind, Pen, ReplicationGrant, Retraction, RoomVoice,
 };
+use ciris_persist::ask::produce::{owner_binding, BindingScope};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -202,12 +203,83 @@ async fn config_body(dsn: &str) {
         live.live.get("transport")
     );
     // The withdrawal of the head: nothing stands.
-    let wd = sign(node, &claim_withdraw(&node.pen, &renewed, 4000).unwrap()).await;
+    let wd = sign(
+        node,
+        &claim_withdraw(&node.pen, &renewed, None, 4000).unwrap(),
+    )
+    .await;
     put(e, &wd).await;
     let live = live_config(dir.as_ref(), &node.pen.iss)
         .await
         .expect("read");
     assert_eq!(live.live.get("load"), Some(&ConfigLive::Unset));
+
+    // The node's owner sets a key; the node, as the subject, withdraws the
+    // owner's row (CC 2.4.1.1 rule 2): nothing stands.
+    let owner = person(dsn).await;
+    put(e, &owner.record).await;
+    bind(e, &owner, node).await;
+    let live = live_config(dir.as_ref(), &node.pen.iss)
+        .await
+        .expect("read");
+    assert_eq!(
+        live.owner.as_deref(),
+        Some(owner.pen.iss.as_str()),
+        "the crate's owner"
+    );
+    let os = sign(
+        &owner,
+        &config_set(
+            &owner.pen,
+            &ConfigSet {
+                key: "mode",
+                asserted_at_ms: 5000,
+                ..set
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let os_id = put(e, &os).await;
+    let live = live_config(dir.as_ref(), &node.pen.iss)
+        .await
+        .expect("read");
+    assert_eq!(
+        live.live.get("mode"),
+        Some(&ConfigLive::InForce {
+            row: os_id,
+            author: owner.pen.iss.clone()
+        }),
+        "the owner's row counts"
+    );
+    let nw = sign(node, &claim_withdraw(&node.pen, &os, None, 6000).unwrap()).await;
+    put(e, &nw).await;
+    let live = live_config(dir.as_ref(), &node.pen.iss)
+        .await
+        .expect("read");
+    assert_eq!(
+        live.live.get("mode"),
+        Some(&ConfigLive::Unset),
+        "the subject's withdrawal of its owner's row: {:?}",
+        live.live.get("mode")
+    );
+}
+
+/// The owner's binding of `node`, at federation scope, in both voices, put
+/// through the door of `e`: the node's announcement (CC 2.7.7).
+async fn bind(e: &Engine, owner: &Person, node: &Person) -> RowId {
+    let d = owner_binding(
+        &owner.pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Federation,
+        500,
+    )
+    .expect("binding");
+    let o = sign(owner, &d).await;
+    let n = sign(node, &further_voice(&o, &node.pen).expect("voice")).await;
+    put(e, &o).await;
+    put(e, &n).await
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -425,6 +497,8 @@ async fn consent_body(dsn: &str) {
         for_key: None,
         valid_until_ms: None,
         scope: ClaimScope::SelfCollective,
+        cites: &[],
+        cohorts: None,
         asserted_at_ms: 1000,
         replaces: None,
     };
@@ -528,7 +602,11 @@ async fn consent_body(dsn: &str) {
         assert_eq!(cov.grant, want, "term at {t}");
     }
     // The node withdraws its grant: nothing moves.
-    let wd = sign(node, &claim_withdraw(&node.pen, &grant, 2000).unwrap()).await;
+    let wd = sign(
+        node,
+        &claim_withdraw(&node.pen, &grant, None, 2000).unwrap(),
+    )
+    .await;
     put(e, &wd).await;
     let cov = consent_may_send(
         dir.as_ref(),
@@ -547,6 +625,212 @@ async fn consent_body(dsn: &str) {
             .unwrap()
             .is_empty()
     );
+}
+
+async fn federation_body(dsn: &str) {
+    let ps = people(dsn, 4).await;
+    let (node, peer, owner_n, owner_p) = (&ps[0], &ps[1], &ps[2], &ps[3]);
+    let e = &node.engine;
+    let dir = e.federation_directory();
+    let g = ReplicationGrant {
+        peer: &peer.pen.iss,
+        classes: &["trace:"],
+        for_key: None,
+        valid_until_ms: None,
+        scope: ClaimScope::Federation,
+        cites: &[[0xC1; 32], [0xC2; 32]],
+        cohorts: None,
+        asserted_at_ms: 1000,
+        replaces: None,
+    };
+    // Citing bindings this node does not hold: the grant is kept and the read
+    // waits on them, never a pass.
+    let early = sign(node, &consent_grant(&node.pen, &g).unwrap()).await;
+    let early_id = put(e, &early).await;
+    let early_read = consent_may_send(
+        dir.as_ref(),
+        &node.pen.iss,
+        &peer.pen.iss,
+        "trace:x:v1",
+        None,
+        None,
+    )
+    .await;
+    assert!(
+        matches!(&early_read, Ok(c) if c.grant.is_none() && c.waiting.contains(&early_id)),
+        "a grant citing unheld bindings waits and moves nothing: {early_read:?}"
+    );
+    // Both nodes announced (their federation owner-bindings), cited by a grant.
+    let bn = bind(e, owner_n, node).await;
+    let bp = bind(e, owner_p, peer).await;
+    let cites = [bn.0, bp.0];
+    let grant = sign(
+        node,
+        &consent_grant(
+            &node.pen,
+            &ReplicationGrant {
+                cites: &cites,
+                asserted_at_ms: 2000,
+                ..g
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let grant_id = put(e, &grant).await;
+    let cov = consent_may_send(
+        dir.as_ref(),
+        &node.pen.iss,
+        &peer.pen.iss,
+        "trace:x:v1",
+        Some(&grant_id),
+        None,
+    )
+    .await
+    .expect("coverage");
+    assert_eq!(cov.grant, Some(grant_id), "placed at federation: {cov:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_federation_grant_moves_rows_once_both_nodes_are_announced() {
+    federation_body("sqlite::memory:").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_federation_grant_moves_rows_once_both_nodes_are_announced() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    federation_body(&dsn).await;
+}
+
+/// A key's own `key:revocation` naming its last trusted rows
+/// (`refs.trusted_through`) and revoking after `at`: an honest revocation.
+async fn revoke(p: &Person, last: &[RowId], at: u64) -> Vec<u8> {
+    use ciris_persist::federation::edition2::emit::{draft_row, sorted_map};
+    let t = |s: &str| Value::Text(s.to_owned());
+    let payload = sorted_map(vec![
+        (t("asserted_at"), Value::Uint(at)),
+        (t("author"), t(&p.pen.iss)),
+        // The key's rows stated before this instant and in the revocation's
+        // past keep their voice (an absent `revoked_after` revokes all).
+        (t("revoked_after"), Value::Uint(at)),
+        (
+            t("refs"),
+            sorted_map(vec![(
+                t("trusted_through"),
+                Value::Array(
+                    last.iter()
+                        .map(|r| ciris_verify_core::edition2::row_ref(&r.0))
+                        .collect(),
+                ),
+            )]),
+        ),
+    ]);
+    let d = draft_row(
+        &p.pen.kid,
+        &p.pen.iss,
+        &p.pen.iss,
+        "scores",
+        "key:revocation",
+        &payload,
+    )
+    .expect("revocation draft");
+    sign(p, &d).await
+}
+
+/// The Kernel's consent replay (the K14 retraction): an honest revocation
+/// names the key's last rows, and the owner's grant in its past keeps its
+/// voice; the owner withdraws a revoked node's grant, and it ends.
+async fn revocation_body(dsn: &str) {
+    let ps = people(dsn, 3).await;
+    let (node, owner, peer) = (&ps[0], &ps[1], &ps[2]);
+    let e = &node.engine;
+    let dir = e.federation_directory();
+    let binding = bind(e, owner, node).await;
+    let g = ReplicationGrant {
+        peer: &peer.pen.iss,
+        classes: &["trace:"],
+        for_key: None,
+        valid_until_ms: None,
+        scope: ClaimScope::SelfCollective,
+        cites: &[],
+        cohorts: None,
+        asserted_at_ms: 1000,
+        replaces: None,
+    };
+    let read = |class: &'static str| {
+        let dir = dir.clone();
+        let (n, p) = (node.pen.iss.clone(), peer.pen.iss.clone());
+        async move {
+            consent_may_send(dir.as_ref(), &n, &p, class, None, Some(10_000))
+                .await
+                .expect("coverage")
+                .grant
+        }
+    };
+    // The node's grant, the node's honest revocation naming it, then the
+    // owner's withdrawal of the revoked node's grant, standing on its binding.
+    let ng = sign(node, &consent_grant(&node.pen, &g).unwrap()).await;
+    let ng_id = put(e, &ng).await;
+    put(e, &revoke(node, &[ng_id], 1500).await).await;
+    assert_eq!(
+        read("trace:x:v1").await,
+        Some(ng_id),
+        "the node's grant in its revocation's past keeps its voice"
+    );
+    put(
+        e,
+        &sign(
+            owner,
+            &claim_withdraw(&owner.pen, &ng, Some(&binding.0), 2000).unwrap(),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(
+        read("trace:x:v1").await,
+        None,
+        "the owner withdraws a revoked node's grant, and it ends"
+    );
+    // The owner's grant for its node, then the owner's honest revocation of
+    // its own key naming that grant: the grant keeps its voice.
+    let og = sign(
+        owner,
+        &consent_grant(
+            &owner.pen,
+            &ReplicationGrant {
+                for_key: Some(&node.pen.iss),
+                classes: &["capacity:"],
+                asserted_at_ms: 3000,
+                ..g
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let og_id = put(e, &og).await;
+    put(e, &revoke(owner, &[og_id], 3500).await).await;
+    assert_eq!(
+        read("capacity:cpu:v1").await,
+        Some(og_id),
+        "an honest revocation names the key's last rows: the owner's grant in its past keeps its voice"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_revocation_keeps_its_past_and_the_owner_withdraws() {
+    revocation_body("sqlite::memory:").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_revocation_keeps_its_past_and_the_owner_withdraws() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    revocation_body(&dsn).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

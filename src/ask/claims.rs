@@ -41,7 +41,6 @@ use crate::present::seat::PersistCut;
 use crate::present::{Id, Key, PRow};
 
 const OWNERSHIP: &str = "ownership:{relation}:{target_kind}:{version}";
-const OCCURRENCE: &str = "identity:occurrence";
 
 fn text(r: &PRow, member: &str) -> Option<String> {
     r.payload
@@ -224,8 +223,26 @@ where
     let counted: Vec<usize> = (0..c.g.len()).filter(|&i| may_set(c.g.row(i))).collect();
     let claims = derived::claims(&c, &counted, |r: &PRow| key_of(r), |r: &PRow| ends(r));
     let mut by_key: BTreeMap<String, Vec<ConfigClaim>> = BTreeMap::new();
+    // CC 2.4.1.1 rule 2 (the Kernel/CC ruling on config slots): the node, as
+    // the subject, may withdraw its owner's config row about it. A held
+    // withdrawal by the node naming the owner's standing head ends that
+    // claim; nothing between two standing claims is decided here.
+    let subject_withdrawal = |id: &RowId| {
+        set.rows.values().find(|w| {
+            ends(w) && named(w, "target") == Some(*id) && w.author.as_deref() == Some(node)
+        })
+    };
     for ((signer, key), claim) in &claims {
-        let st = state(&c, claim);
+        let mut st = state(&c, claim);
+        if let ClaimState::Stands(id) = &st {
+            let by_owner = set
+                .rows
+                .get(id)
+                .is_some_and(|r| r.author.is_some() && r.author == owner);
+            if let (true, Some(w)) = (by_owner, subject_withdrawal(id)) {
+                st = ClaimState::Ended(w.id);
+            }
+        }
         let author = match &st {
             ClaimState::Stands(id) | ClaimState::Ended(id) => {
                 set.rows.get(id).and_then(|r| r.author.clone())
@@ -361,10 +378,11 @@ struct CRow<'a> {
     federation: bool,
     withdraws: Option<Id>,
     for_key: Option<Key>,
+    signer: Key,
 }
 
 impl<'a> CRow<'a> {
-    fn of(row: &'a PRow, grant_family: &str, occurrence_family: &str) -> Self {
+    fn of(row: &'a PRow, grant_family: &str, ownership_family: &str) -> Self {
         let p = row.payload.as_ref();
         let texts = |m: &str| -> Vec<String> {
             p.and_then(|p| p.get_text(m))
@@ -382,9 +400,13 @@ impl<'a> CRow<'a> {
             CKind::Withdrawal
         } else if grant_shaped && text(row, "dimension").is_some() {
             CKind::Grant
-        } else if row.family == occurrence_family && row.sub == row.signer {
-            // A node's own `identity:occurrence` is its announcement (CC
-            // 5.4.6). BELIEVED: the crate's wire map names no family for it.
+        } else if row.family == ownership_family
+            && !ends(row)
+            && text(row, "cohort_scope").as_deref() == Some("federation")
+        {
+            // Kernel/CC ruling (CC 2.7.7): a node's announcement is its
+            // owner-binding placed at `cohort_scope: federation`; withdrawing
+            // it un-announces.
             CKind::Announcement
         } else {
             CKind::Other
@@ -409,6 +431,14 @@ impl<'a> CRow<'a> {
                 None
             },
             for_key: text(row, "for_key_id"),
+            // An announcement is the NODE's: the binding is signed in both
+            // voices, and `consent::placed` asks for the node's (its `sub`),
+            // read by the key view.
+            signer: if kind == CKind::Announcement {
+                row.sub.clone()
+            } else {
+                row.signer.clone()
+            },
         }
     }
 }
@@ -423,7 +453,7 @@ impl crate::present::k5::Row for CRow<'_> {
         &self.row.names
     }
     fn signer(&self) -> &Key {
-        &self.row.signer
+        &self.signer
     }
 }
 
@@ -476,7 +506,14 @@ impl<'a> SeatReading<'_, 'a, '_> {
                 .cs()
                 .iter()
                 .copied()
-                .filter(|&q| c.g.in_past(q, i) || (inclusive && q == i))
+                // A key record is named by no row in this store (the key lane
+                // is presented beside the rows, not chained under them), so
+                // every concluded record is read with a row's past: the
+                // person a key is stands on its record. A revocation is read
+                // only where it is in the past (the key view's cut).
+                .filter(|&q| {
+                    c.g.in_past(q, i) || (inclusive && q == i) || c.g.row(q).key.record.is_some()
+                })
                 .map(|q| c.g.row(q))
                 .collect(),
         }
@@ -491,6 +528,10 @@ impl Reading<Id, Key> for SeatReading<'_, '_, '_> {
         let rows = self.past(Some(row), inclusive);
         Persons::over(&rows, self.law, self.spec, None, self.kv).voice(key)
     }
+    /// `Seats::owner` over the concluded rows in the row's past (the Kernel,
+    /// retracting K14: the key lane already reads a revocation once by causal
+    /// past; `live_binding_at` would read it again by instant and silence an
+    /// owner's grants the revocation keeps).
     fn owner(&self, node: &Key, row: Option<&Id>, inclusive: bool) -> Option<Key> {
         let rows = self.past(row, inclusive);
         let c = Concluded::with(Graph::new(rows.iter().copied()), None);
@@ -506,6 +547,10 @@ pub struct ConsentCoverage {
     pub grant: Option<RowId>,
     /// `consent::send_grants`: every grant that moves it, none picked.
     pub grants: Vec<RowId>,
+    /// Consent rows held whose past is not all held (a federation grant
+    /// citing a binding not held, a withdrawal of such a grant): they
+    /// conclude nothing until it lands, so they are not presented, and wait.
+    pub waiting: Vec<RowId>,
 }
 
 /// The consent rows, owner bindings and announcements a node's coverage reads,
@@ -515,31 +560,68 @@ async fn consent_rows<D>(
     node: &str,
     at: Option<&RowId>,
     keys: &[&str],
-) -> Result<seats::Presented, AskError>
+) -> Result<(seats::Presented, Vec<RowId>), AskError>
 where
     D: FederationDirectory + ?Sized,
 {
     let grant_family = fam("consent:replication:v1")?;
     // SLOW(lead): needs an indexed read by family.
     let scan = rows::Scan::of(dir).await?;
+    // A consent row whose past is not all held concludes nothing (a
+    // federation grant WAITS on the bindings it cites, CC 3.3.7): it is left
+    // out and reported, so one such row never stalls every other grant.
+    let mut stalled: BTreeSet<RowId> = BTreeSet::new();
+    loop {
+        let before = stalled.len();
+        for (i, r) in &scan.rows {
+            if r.names
+                .iter()
+                .any(|n| !scan.rows.contains_key(n) || stalled.contains(n))
+            {
+                stalled.insert(*i);
+            }
+        }
+        if stalled.len() == before {
+            break;
+        }
+    }
+    let waiting: Vec<RowId> = scan
+        .rows
+        .iter()
+        .filter(|(i, r)| r.family == grant_family && stalled.contains(i))
+        .map(|(i, _)| *i)
+        .collect();
     let mut ids: BTreeSet<RowId> = scan
         .rows
         .iter()
-        .filter(|(_, r)| r.family == grant_family)
+        .filter(|(i, r)| r.family == grant_family && !stalled.contains(i))
         .map(|(i, _)| *i)
         .collect();
     let mut people: BTreeSet<Key> = keys.iter().map(|k| (*k).to_owned()).collect();
     people.insert(node.to_owned());
-    for r in scan.rows.values().filter(|r| r.family == grant_family) {
+    for r in scan
+        .rows
+        .iter()
+        .filter(|(i, r)| r.family == grant_family && !stalled.contains(i))
+        .map(|(_, r)| r)
+    {
         people.extend(r.keys.iter().cloned());
         people.insert(r.sub.clone());
     }
     for k in &people {
-        ids.extend(rows::rows_about_in_family(dir, &family_id(OCCURRENCE), k).await?);
+        // Each party's owner bindings: its owner, and its announcement (the
+        // binding at `cohort_scope: federation`).
+        ids.extend(
+            rows::rows_about_in_family(dir, &family_id(OWNERSHIP), k)
+                .await?
+                .into_iter()
+                .filter(|i| !stalled.contains(i)),
+        );
     }
-    ids.extend(rows::rows_about_in_family(dir, &family_id(OWNERSHIP), node).await?);
     ids.extend(at.copied());
-    seats::presented_over(dir, ids.into_iter().collect(), people.into_iter().collect()).await
+    let p =
+        seats::presented_over(dir, ids.into_iter().collect(), people.into_iter().collect()).await?;
+    Ok((p, waiting))
 }
 
 fn with_consent<T>(
@@ -547,7 +629,7 @@ fn with_consent<T>(
     f: impl FnOnce(&Concluded<'_, CRow<'_>>, &dyn Reading<Id, Key>) -> T,
 ) -> Result<T, AskError> {
     let grant_family = fam("consent:replication:v1")?;
-    let occ = family_id(OCCURRENCE);
+    let own = family_id(OWNERSHIP);
     let law = p.law();
     p.read(|sc, spec| {
         let kv = spec.key_view.ok_or(AskError::Undecided {
@@ -556,7 +638,7 @@ fn with_consent<T>(
         let crows: Vec<CRow<'_>> = p
             .rows()
             .iter()
-            .map(|r| CRow::of(r, &grant_family, &occ))
+            .map(|r| CRow::of(r, &grant_family, &own))
             .collect();
         let c = layers::conclude(crows.iter(), |q| consent::conclude_rule(q), None);
         let rd = SeatReading { sc, law, spec, kv };
@@ -585,9 +667,10 @@ pub async fn consent_may_send<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let p = consent_rows(dir, node, at, &[peer]).await?;
+    let (p, waiting) = consent_rows(dir, node, at, &[peer]).await?;
     let (node, peer) = (node.to_owned(), peer.to_owned());
     with_consent(&p, |c, rd| ConsentCoverage {
+        waiting,
         grant: consent::may_send(c, &node, &peer, class, at, now_ms, rd).copied(),
         grants: consent::send_grants(c, &node, &peer, class, at, now_ms, rd)
             .into_iter()
@@ -613,7 +696,7 @@ pub async fn consent_peers_by_principals<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let p = consent_rows(dir, node, at, &[]).await?;
+    let (p, _waiting) = consent_rows(dir, node, at, &[]).await?;
     let node = node.to_owned();
     with_consent(&p, |c, rd| {
         let addressed: BTreeSet<Key> =

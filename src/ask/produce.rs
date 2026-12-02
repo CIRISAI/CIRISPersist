@@ -2418,11 +2418,17 @@ pub fn config_set(pen: &Pen, c: &ConfigSet<'_>) -> Result<Draft, Error> {
 /// `consent::may_withdraw`: the grant's signer as a person, the peer, the
 /// node it is for, the signer's owner); this draft does not decide it.
 ///
+/// `head` is written as `refs.head`: the row the signer's standing is read
+/// at. An OWNER withdrawing its node's row names the owner binding it stands
+/// on (the crate reads the owner over the withdrawal's own past, CC 2.4.1.1
+/// rule 5); `None` for the author's or the subject's own withdrawal.
+///
 /// # Errors
 /// `InvalidArgument` for a target that is not a row statement.
 pub fn claim_withdraw(
     pen: &Pen,
     target_statement: &[u8],
+    head: Option<&Digest32>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
     let target = TargetRow::read(target_statement)?;
@@ -2436,6 +2442,7 @@ pub fn claim_withdraw(
     m.push((
         t("refs"),
         Refs {
+            head,
             target: Some(&target.id),
             ..Refs::default()
         }
@@ -2450,6 +2457,49 @@ pub fn claim_withdraw(
     )
 }
 
+/// One entry of an owner's `cohorts` allow list (CC 3.3.7, CC 6.1.5.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cohort<'a> {
+    /// `self`, `family`, `community` or `affiliations`.
+    pub scope: &'a str,
+    /// The group id: absent on `self`, a non-empty id otherwise.
+    pub target: Option<&'a str>,
+}
+
+/// The `scope` words of a `cohorts` entry (CC 3.3.7).
+pub const COHORT_SCOPES: [&str; 4] = ["self", "family", "community", "affiliations"];
+
+/// The `cohorts` member: each entry well formed, the set sorted by its
+/// canonical encoding with no repeat (CC 3.3.7: an unsorted or repeated set,
+/// an unknown scope, an empty target, or a target on `self` is malformed).
+/// Sorted here; a repeat is refused.
+fn cohorts_value(cohorts: &[Cohort<'_>]) -> Result<Value, Error> {
+    let bad = |m: &str| Error::InvalidArgument(format!("consent_grant: `cohorts`: {m}"));
+    let mut v: Vec<Value> = Vec::with_capacity(cohorts.len());
+    for c in cohorts {
+        if !COHORT_SCOPES.contains(&c.scope) {
+            return Err(bad(
+                "an entry's `scope` is self, family, community or affiliations",
+            ));
+        }
+        let mut e = vec![(t("scope"), t(c.scope))];
+        match (c.scope, c.target) {
+            ("self", None) => {}
+            ("self", Some(_)) => return Err(bad("a `self` entry names no target")),
+            (_, Some(x)) if !x.is_empty() => e.push((t("target"), t(x))),
+            _ => return Err(bad("a group entry names its group id as `target`")),
+        }
+        v.push(sorted_map(e));
+    }
+    let n = v.len();
+    v.sort_by_key(cde::encode);
+    v.dedup();
+    if v.len() != n {
+        return Err(bad("an entry is repeated"));
+    }
+    Ok(Value::Array(v))
+}
+
 /// What a replication grant states (the inputs of [`consent_grant`]).
 #[derive(Clone, Copy, Debug)]
 pub struct ReplicationGrant<'a> {
@@ -2459,22 +2509,34 @@ pub struct ReplicationGrant<'a> {
     /// is a namespace prefix, any other a class name. Sorted and
     /// de-duplicated here, as the grant must state them.
     pub classes: &'a [&'a str],
-    /// The machine the grant is for (`for_key_id`): on a person's grant for a
-    /// node it owns or stewards (a human's consent is for THIS machine);
-    /// `None` on a node's own grant.
+    /// The machine the grant is for (`for_key_id`): on an owner's or a
+    /// person's grant for a node it owns or stewards (a human's consent is
+    /// for THIS machine); `None` on a node's own grant.
     pub for_key: Option<&'a str>,
     /// `valid_until`, POSIX milliseconds: the term. `None`: until withdrawn.
     pub valid_until_ms: Option<u64>,
-    /// The placement: `Federation` (the crate places it only where the signer
-    /// and the peer each have an announcement in its past) or
-    /// `SelfCollective` (held between the parties; Edge's to place).
+    /// The placement. `Federation`: the grant names the two nodes' federation
+    /// owner-bindings ([`ReplicationGrant::cites`]); the crate places it only
+    /// where both are held (CC 3.3.7: an unannounced node's grant is never at
+    /// federation). `SelfCollective`: the grant between two nodes where either
+    /// is unannounced, at `self`, addressed to the peer and held by the two
+    /// alone (CC 5.4.6); also an owner's `cohorts` grant.
     pub scope: ClaimScope,
+    /// On a `Federation` grant: the owner-binding at `cohort_scope:
+    /// federation` of each of the two nodes (the granting node's and the
+    /// peer's: each node's announcement, CC 2.7.7), under `refs.also.cites`.
+    /// A binding not held makes the grant WAIT. Empty at `SelfCollective`.
+    pub cites: &'a [Digest32],
+    /// An owner's allow list for one of its own nodes (`cohorts`, CC 3.3.7):
+    /// only with `for_key` and at `SelfCollective`. `Some(&[])` states
+    /// explicitly none; `None` leaves the class default.
+    pub cohorts: Option<&'a [Cohort<'a>]>,
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,
-    /// The signer's earlier grant to this peer that this one replaces, named in
-    /// `refs.prev` so the crate's fold reads this one as later
-    /// (`derived::fold_default`, causal first).
-    pub replaces: Option<&'a Digest32>,
+    /// The signer's earlier grant to this peer that this one replaces: an
+    /// edit is a `supersedes` naming it in `refs.target` (the crate's fold,
+    /// causal first, reads this one as later).
+    pub replaces: Option<&'a [u8]>,
 }
 
 /// **A CONSENT GRANT** (CIRISServer#900; CC 3.3.7): `consent:replication:v1`,
@@ -2483,22 +2545,37 @@ pub struct ReplicationGrant<'a> {
 /// as the Constitution states the payload (Kernel `WIRE_MAP_CONSENT.md`):
 /// `subject_kind: "consent_replication"`, `grants: "replication"`,
 /// `attestation_prefixes`, `subject_key_ids = [peer]`, `cohort_scope`
-/// ([`ReplicationGrant::scope`]), optional `valid_until` and `for_key_id`. The owner's
-/// `cohorts` allow list is not produced (no input states it).
+/// ([`ReplicationGrant::scope`]), optional `valid_until`, `for_key_id` and
+/// `cohorts`; on a federation grant, the two nodes' owner-bindings under
+/// `refs.also.cites`. An edit is a `supersedes` of the grant it replaces.
 ///
 /// # Errors
 /// `InvalidArgument` for no class or an empty class, a term not after
-/// `asserted_at`; `edition2_payload_invalid` for a row persist's own payload
-/// check refuses.
+/// `asserted_at`, a federation grant not citing exactly two bindings, a
+/// `self` grant citing any, malformed `cohorts` or `cohorts` on a grant that
+/// is not an owner's for its node at `self`, a `replaces` that is not the
+/// signer's own grant to this peer; `edition2_payload_invalid` for a row
+/// persist's own payload check refuses.
 pub fn consent_grant(pen: &Pen, g: &ReplicationGrant<'_>) -> Result<Draft, Error> {
     const DIM: &str = "consent:replication:v1";
+    let bad = |m: &str| Error::InvalidArgument(format!("consent_grant: {m}"));
+    let family = stage_family(DIM)?;
     let mut classes: Vec<&str> = g.classes.to_vec();
     classes.sort_unstable();
     classes.dedup();
     if classes.is_empty() || classes.iter().any(|c| c.is_empty()) {
-        return Err(Error::InvalidArgument(
-            "consent_grant: at least one class, none empty".into(),
-        ));
+        return Err(bad("at least one class, none empty"));
+    }
+    match g.scope {
+        ClaimScope::Federation if g.cites.len() != 2 => {
+            return Err(bad(
+                "a federation grant cites the federation owner-binding of each of the two nodes",
+            ))
+        }
+        ClaimScope::SelfCollective if !g.cites.is_empty() => {
+            return Err(bad("a grant at `self` cites no binding"))
+        }
+        _ => {}
     }
     let mut m = vec![
         (t("dimension"), t(DIM)),
@@ -2514,44 +2591,69 @@ pub fn consent_grant(pen: &Pen, g: &ReplicationGrant<'_>) -> Result<Draft, Error
         (t("subject_key_ids"), Value::Array(vec![t(g.peer)])),
     ];
     if let Some(k) = g.for_key {
+        // CC: a node's own grant carries no `for_key_id`; an owner's names
+        // the one node it is for (that the signer owns it is the crate's).
+        if k == pen.iss {
+            return Err(bad("a node's own grant carries no `for_key_id`"));
+        }
         m.push((t("for_key_id"), t(k)));
+    }
+    if let Some(cs) = g.cohorts {
+        if g.for_key.is_none() || g.scope != ClaimScope::SelfCollective {
+            return Err(bad(
+                "`cohorts` rides only an owner's grant for one of its own nodes (`for_key_id`), at `self`",
+            ));
+        }
+        m.push((t("cohorts"), cohorts_value(cs)?));
     }
     if let Some(u) = g.valid_until_ms {
         if u <= g.asserted_at_ms {
-            return Err(Error::InvalidArgument(
-                "consent_grant: `valid_until` is later than `asserted_at`".into(),
-            ));
+            return Err(bad("`valid_until` is later than `asserted_at`"));
         }
         m.push((t("valid_until"), Value::Uint(u)));
     }
-    if let Some(p) = g.replaces {
-        m.push((
-            t("refs"),
-            Refs {
-                prev: Some(p),
-                ..Refs::default()
-            }
-            .value(),
-        ));
+    let mut refs: Vec<(Value, Value)> = Vec::new();
+    let row_type = match g.replaces {
+        None => attestation_type::SCORES,
+        Some(st) => {
+            let target = renewal_target(pen, &family, g.peer, DIM, st)?;
+            refs.push((t("target"), row_ref(&target)));
+            attestation_type::SUPERSEDES
+        }
+    };
+    if !g.cites.is_empty() {
+        refs.push((t("also"), sorted_map(vec![(t("cites"), set_of(g.cites))])));
     }
-    finish(
-        pen,
-        g.peer,
-        attestation_type::SCORES,
-        &stage_family(DIM)?,
-        m,
-    )
+    if !refs.is_empty() {
+        m.push((t("refs"), sorted_map(refs)));
+    }
+    finish(pen, g.peer, row_type, &family, m)
 }
 
-/// What a person's consent row states (the inputs of [`consent_row`]).
+/// The `consent:{kind}` rows a person authors as their subject (CC 3.3.1;
+/// the Constitution's answer C12). `consent:scope:{kind}` is no row: the
+/// scope is the `scope` member of `consent:state:granted`.
+const PERSON_CONSENT: [&str; 4] = [
+    "consent:state:granted",
+    "consent:state:revoked",
+    "consent:stream:",
+    "consent:partnership_grant",
+];
+/// The `consent:{kind}` row a node's owner authors about its node.
+const OWNER_CONSENT: &str = "consent:community_trust";
+
+/// What a consent row states (the inputs of [`consent_row`]).
 #[derive(Clone, Copy, Debug)]
 pub struct ConsentStatement<'a> {
-    /// The dimension: a registered `consent:*` family's (for example
-    /// `consent:state:granted:v1`); not `consent:replication:*`
-    /// ([`consent_grant`] makes those).
+    /// The dimension, of the families in [`consent_row`]'s table (for
+    /// example `consent:state:granted:v1`).
     pub dimension: &'a str,
-    /// The subject (`sub`): the key the consent is about.
+    /// The subject (`sub`): the person itself for a person's row; the node
+    /// for an owner's `consent:community_trust`.
     pub subject: &'a str,
+    /// The consent scope (the payload member `scope`): REQUIRED on
+    /// `consent:state:granted`.
+    pub consent_scope: Option<&'a str>,
     /// The machine the person's consent is for (`for_key_id`).
     pub for_key: Option<&'a str>,
     /// Further members the dimension's row states, under `body` (no `note`).
@@ -2560,27 +2662,42 @@ pub struct ConsentStatement<'a> {
     pub scope: ClaimScope,
     /// `valid_until`, POSIX milliseconds.
     pub valid_until_ms: Option<u64>,
-    /// The person's earlier row of this dimension about the subject that this
-    /// one replaces (a `supersedes` naming it).
+    /// The earlier row of this dimension about the subject that this one
+    /// replaces (a `supersedes` naming it).
     pub replaces: Option<&'a [u8]>,
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,
 }
 
-/// **A PERSON'S CONSENT ROW** (CIRISServer#900): a `consent:{kind}` row
-/// authored by the human (`pen`), about `subject`, for the machine named in
-/// `for_key_id`. A renewal is a `supersedes` naming the row it replaces.
+/// **A CONSENT ROW** (CIRISServer#900): a person's `consent:state:granted`
+/// (with its `scope`), `consent:state:revoked`, `consent:stream:{kind}` or
+/// `consent:partnership_grant`, the person its subject (`sub` = `pen.iss`),
+/// for the machine named in `for_key_id`; or an owner's
+/// `consent:community_trust` about its node (that the signer owns the node is
+/// the crate's reading, not checked here). A renewal is a `supersedes` naming
+/// the row it replaces.
 ///
 /// # Errors
-/// `InvalidArgument` for a dimension outside `consent:`, a replication
-/// dimension, a body with `note`; `edition2_payload_invalid` for a dimension
-/// of no registered family.
+/// `InvalidArgument` for a dimension outside the table (`consent:scope:*`
+/// among them), a person's row whose subject is not the signer, a `granted`
+/// without `scope`, a body with `note`; `edition2_payload_invalid` for a
+/// dimension of no registered family.
 pub fn consent_row(pen: &Pen, c: &ConsentStatement<'_>) -> Result<Draft, Error> {
-    if !c.dimension.starts_with("consent:") || c.dimension.starts_with("consent:replication:") {
-        return Err(Error::InvalidArgument(
-            "consent_row: a `consent:*` dimension other than `consent:replication:*` (consent_grant)"
-                .into(),
+    let bad = |m: &str| Error::InvalidArgument(format!("consent_row: {m}"));
+    let person = PERSON_CONSENT.iter().any(|p| c.dimension.starts_with(p));
+    if !person && !c.dimension.starts_with(OWNER_CONSENT) {
+        return Err(bad(
+            "the dimension is consent:state:granted|revoked, consent:stream:{kind}, \
+             consent:partnership_grant or consent:community_trust (consent:scope is the \
+             `scope` member of consent:state:granted, no row)",
         ));
+    }
+    if person && c.subject != pen.iss {
+        return Err(bad("a person's consent row has the person as its subject"));
+    }
+    if c.dimension.starts_with("consent:state:granted") && c.consent_scope.is_none_or(str::is_empty)
+    {
+        return Err(bad("`consent:state:granted` states its `scope`"));
     }
     let family = stage_family(c.dimension)?;
     let mut m = vec![
@@ -2589,6 +2706,9 @@ pub fn consent_row(pen: &Pen, c: &ConsentStatement<'_>) -> Result<Draft, Error> 
         (t("asserted_at"), Value::Uint(c.asserted_at_ms)),
         (t("cohort_scope"), t(c.scope.word())),
     ];
+    if let Some(s) = c.consent_scope {
+        m.push((t("scope"), t(s)));
+    }
     if let Some(b) = c.body {
         m.push((t("body"), claim_body(b)?));
     }
