@@ -1474,3 +1474,130 @@ async fn postgres_the_clock_of_a_window_lands_what_the_kernel_concludes() {
     };
     window_body(&dsn).await;
 }
+
+// --------------------------------------- an agent key's lone removal (CC 4.5.13)
+
+/// The ordinary `membership:removal` of persist's producer, signed by ONE
+/// moderator: it stands on that one voice for a key that holds an AGENT seat,
+/// and for no other member (a removal from the roster is a counted change
+/// under the room's protocol, CC 4.4.3.6). The standing is the Kernel's seat
+/// reading over the rows held (`concluded_room`'s roster).
+async fn agent_removal_body(dsn: &str) {
+    use ciris_persist::ask::produce::{
+        accept_invitation, counted_removal, counted_widening, propose_member, Change, Proposal,
+    };
+    use ciris_persist::ask::seats::concluded_room;
+    let ps = people(dsn, 4).await;
+    let (a, b, m) = (&ps[0], &ps[1], &ps[2]);
+    // The agent's key record is typed `agent` (its own, signed by itself).
+    let g = {
+        let p = person(dsn).await;
+        let rec = key_record_draft(&p.key, &["agent"], 0, None, None).expect("agent record");
+        let record = p.engine.sign_draft(&rec).await.expect("sign");
+        (p, record)
+    };
+    let (agent, agent_record) = (&g.0, &g.1);
+    let e = &a.engine;
+    e.put_edition2_statement(agent_record, None)
+        .await
+        .expect("agent record");
+    let dir = e.federation_directory();
+    let (group, founding) = room_n(&ps[..3], &[0]).await;
+    let gid = group_id32(&group).expect("group id");
+    // Seat the agent: proposal, its acceptance, the counted widening (two of
+    // three voices).
+    let prop = propose_member(
+        &a.pen,
+        &agent.pen.iss,
+        &Proposal {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &founding.0,
+            role: None,
+            asserted_at_ms: 2000,
+            expires_at_ms: 9_000_000_000_000,
+            voice: RoomVoice::Public,
+        },
+    )
+    .unwrap();
+    let proposal = put(e, &sign(a, &prop).await).await;
+    let acc = accept_invitation(
+        &agent.pen,
+        GroupKind::Community,
+        &group,
+        &proposal.0,
+        None,
+        &RoomVoice::Public,
+        3000,
+    )
+    .unwrap();
+    let acceptance = put(e, &sign(agent, &acc).await).await;
+    let change = |member: &str, head: &RowId, at: u64| Change {
+        kind: GroupKind::Community,
+        group: &group,
+        member: member.to_owned().leak(),
+        head: Box::leak(Box::new(head.0)),
+        effective_at_ms: at,
+        asserted_at_ms: at,
+        voice: RoomVoice::Public,
+    };
+    let wd = counted_widening(
+        &a.pen,
+        &change(&agent.pen.iss, &founding, 4000),
+        &acceptance.0,
+        None,
+        4000,
+    )
+    .unwrap();
+    let wd_a = sign(a, &wd).await;
+    let widening = put(e, &wd_a).await;
+    put(e, &sign(b, &further_voice(&wd_a, &b.pen).unwrap()).await).await;
+    let cr = concluded_room(dir.as_ref(), &gid).await.expect("room");
+    assert!(cr.roster().contains(&agent.pen.iss), "the agent is seated");
+
+    // One moderator's removal of an ordinary member stands on nothing.
+    let rm_member = counted_removal(
+        &a.pen,
+        &change(&m.pen.iss, &widening, 5000),
+        5000,
+        &[],
+        None,
+    )
+    .unwrap();
+    put(e, &sign(a, &rm_member).await).await;
+    let cr = concluded_room(dir.as_ref(), &gid).await.expect("room");
+    assert!(
+        cr.roster().contains(&m.pen.iss),
+        "a lone removal of a member removes nobody"
+    );
+    // ... and the same row for the agent's key stands on the one voice.
+    let rm_agent = counted_removal(
+        &a.pen,
+        &change(&agent.pen.iss, &widening, 5100),
+        5100,
+        &[],
+        None,
+    )
+    .unwrap();
+    put(e, &sign(a, &rm_agent).await).await;
+    let cr = concluded_room(dir.as_ref(), &gid).await.expect("room");
+    assert!(
+        !cr.roster().contains(&agent.pen.iss),
+        "a lone removal of an agent's key stands: {:?}",
+        cr.roster()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_lone_removal_stands_only_for_an_agent_seat() {
+    agent_removal_body("sqlite::memory:").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_lone_removal_stands_only_for_an_agent_seat() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    agent_removal_body(&dsn).await;
+}
