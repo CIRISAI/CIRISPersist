@@ -211,7 +211,7 @@ async fn door_admit_replays_the_minted_cases() {
     let mut table: Vec<String> = Vec::new();
     for (file, n_cases) in [
         ("seats_minted.json", 16usize),
-        ("keyview_minted.json", 11),
+        ("keyview_minted.json", 12),
         ("persons_minted.json", 18),
         ("voices_minted.json", 7),
     ] {
@@ -237,11 +237,11 @@ async fn door_admit_replays_the_minted_cases() {
 }
 
 /// The sha256 of Verify's expected-verdict files, copied unchanged from
-/// CIRISVerify (branch verify-23.9, not a release).
+/// CIRISVerify v23.11.0 (a51f237d).
 const EXPECTED_SHA256: [(&str, &str); 3] = [
     (
         "keyview_expected.txt",
-        "56e0c9c108dd5d771efdf7b98fb16197a6b3b2a5c04a65e32988167760ddad15",
+        "0f83263be29a35c37b1c1bbd5548269fd729dec13d9134c600ab917807699026",
     ),
     (
         "persons_expected.txt",

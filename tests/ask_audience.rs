@@ -34,7 +34,7 @@ const SEED_A: u8 = 0x61;
 const SEAT_ROUTE_ROW: &str = "4c247146dc05b1cc38f6f20f8096c2a045209a64e4307eff1587bc04fa368cdb";
 const BUNDLE_OID: &str = "cb9ada31fbce34103a8b01acecc67bbb8cb0e96c1210bb83e40c5f34d8e6deb5";
 const AUDIENCE_JSON_SHA256: &str =
-    "08a2cfb5e13db901a4d348f56a997eb929d86de06baf237600a80a4239ab40c3";
+    "c65b6f4a0ba0b3afc0f522d4dc1bb4d423801ca375971d46a5422650f71dc81d";
 
 async fn engine() -> Engine {
     engine_on("sqlite::memory:").await

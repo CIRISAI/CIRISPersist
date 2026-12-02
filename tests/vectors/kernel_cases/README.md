@@ -19,3 +19,13 @@ it, before any of this is cited as evidence.
 of Verify v23.10.0 (51861af), re-minted at kernel-v0.6.2; the persons source is
 now `kernel_persons_6f7222d.json` (Kernel 6f7222d, kernel-v0.6.2), its sha256
 pinned in `ask_seats::the_expected_answer_files_are_the_pinned_ones`.
+
+2026-12-02 (persist 62.0.3 pre12): every file here re-vendored, byte for byte,
+from the RELEASE TAG CIRISVerify v23.11.0 (commit a51f237d0519e4efa76861762a5fda1e31d72d75),
+`src/ciris-verify-core/tests/vectors/edition2/kernel_cases/`, which re-minted
+every vector with placement at Kernel kernel-v0.6.11 (0b1ba7f). The Kernel
+sources are now `kernel_voices_0b1ba7f.json` and `kernel_persons_0b1ba7f.json`
+(replacing `kernel_voices_9f53537.json`, `kernel_persons_6f7222d.json`).
+`tests/vectors/kernel_expected/` is Kernel kernel-v0.6.11's own tests. The
+sha256 pins in `ask_seats`, `present_voices` and `door_admit` moved together
+with these bytes.

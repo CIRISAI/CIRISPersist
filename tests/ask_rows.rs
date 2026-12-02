@@ -94,14 +94,16 @@ fn identities() -> BTreeMap<String, BTreeMap<String, String>> {
 /// Rows the review found unpresentable while two keys of the author voiced
 /// one row. RULED (Kernel G2): the statement of least statement id among
 /// those whose `iss` is the author presents; they now present once. Each is
-/// the first 10 hex of a row id.
+/// the first 10 hex of a row id. Re-pinned at Verify v23.11.0 (placement re-mint
+/// changed every row id): the six identity rows with two statements of the author
+/// (a key:record row is excluded: its presenter is the key the record is of).
 const AMBIGUOUS_BEFORE: [&str; 6] = [
-    "d2cd562bc2",
-    "934133eb6d",
-    "d9960aa7c1",
-    "b9990d1dac",
-    "a24d844ae2",
-    "cef16ad6fc",
+    "92fea8e7a0",
+    "996174550a",
+    "2109bd6abc",
+    "025733508d",
+    "45fa2ccfe4",
+    "fd754775cc",
 ];
 
 fn short(id: &RowId) -> String {
@@ -684,7 +686,7 @@ async fn the_key_lane_reaches_the_predecessor_and_the_identity() {
         .map(|a| a.row_id)
         .collect();
     assert!(!a_rows.is_empty(), "{c}: A has a record");
-    assert!(a_rows.iter().any(|r| short(r) == "d36a3e9247"), "{c}");
+    assert!(a_rows.iter().any(|r| short(r) == "b9a8b9cb58"), "{c}");
     for r in a_rows {
         assert!(lane.contains(&r), "{c}: A's row {r:?} is in B's lane");
     }
@@ -700,7 +702,10 @@ async fn the_key_lane_reaches_the_predecessor_and_the_identity() {
         .iter()
         .map(short)
         .collect();
-    for want in ["ea32a84efb", "06b3f7e417", "cebedb3a93", "4012540367"] {
+    // Re-pinned at Verify v23.11.0: the key:record / key:revocation rows
+    // about p1b and about the genesis key p1 (two records of p1b, its
+    // revocation, and the genesis key's record).
+    for want in ["754ed5ec46", "4449e3f71c", "ab5598762e", "5fa13d41c9"] {
         assert!(lane.contains(want), "{c}: {want} in the lane of p1b");
     }
 }

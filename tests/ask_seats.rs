@@ -18,8 +18,8 @@
 //!   `person`: `seat::person_at`) and `person_keys` (`person`, `keys`) match a
 //!   minted persons case by the case's `source.case` text and the question's
 //!   key.
-//! - the voices and persons cases: `kernel_cases/kernel_voices_9f53537.json` and
-//!   `kernel_persons_6f7222d.json` (sha256 pinned in the first test).
+//! - the voices and persons cases: `kernel_cases/kernel_voices_0b1ba7f.json` and
+//!   `kernel_persons_0b1ba7f.json` (sha256 pinned in the first test).
 //!
 //! Where the crate's file does not hold a question (the persons set's
 //! abstract file is not in the crate's tree), the minted file's `expected`
@@ -352,7 +352,7 @@ fn norm(v: &Value) -> Value {
 /// The crate's own expected answer for a minted question, where its vendored
 /// file holds the question.
 fn crate_expected(c: &Case, q: &Value, seats: &Value, key_person: &Value) -> Option<Value> {
-    for file in ["kernel_voices_9f53537.json", "kernel_persons_6f7222d.json"] {
+    for file in ["kernel_voices_0b1ba7f.json", "kernel_persons_0b1ba7f.json"] {
         let kc = load_in("kernel_cases", file);
         if let Some(vc) = kc["cases"]
             .as_array()?
@@ -407,19 +407,19 @@ fn crate_expected(c: &Case, q: &Value, seats: &Value, key_person: &Value) -> Opt
 fn the_expected_answer_files_are_the_pinned_ones() {
     assert_eq!(
         sha256_of("kernel_expected", "seats.json"),
-        "f59a389641c5ff56727319bab92dc6b7d9b5ad0768e03cd77a16689fe4a11611"
+        "d28138bb1c7f2d6b928c95495fb13c3bb7ac7ddafa262a78814073b20b71da85"
     );
     assert_eq!(
         sha256_of("kernel_expected", "key_person.json"),
-        "9705d5a92548c21b7f0c9b29a11280332fc03c85e8337be8a228acced22bce38"
+        "fffb87cb2883b327e5896832530aa496fae271ee7bd7c2bd48e4cfc2c0f941ee"
     );
     assert_eq!(
-        sha256_of("kernel_cases", "kernel_voices_9f53537.json"),
-        "9f15b3c1705bb4ece0f76e7361444877f2a164459a287da0403d63985bd1bb42"
+        sha256_of("kernel_cases", "kernel_voices_0b1ba7f.json"),
+        "28ebee65e99d2b3b1d610db64842e5701bea1e2623043bda2864195673d1c161"
     );
     assert_eq!(
-        sha256_of("kernel_cases", "kernel_persons_6f7222d.json"),
-        "08af2ecd8f3c06e9d84da36fc8e788750c4030dd0c6d4c03b1afcbe301463f53"
+        sha256_of("kernel_cases", "kernel_persons_0b1ba7f.json"),
+        "a9c3c39066a89937b9bacd67c2f2f4a71184e49eabe91598bcb445ef515fa516"
     );
 }
 
