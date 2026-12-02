@@ -484,6 +484,13 @@ where
     // ceremony's self-check (`crate::ceremony::check_halt`).
     let (inv, admitted) = read_invocation(bytes, roster)?;
     let accord_root = roster.accord_root();
+    // v62.0.3 — has THIS door judged the row before? The statement door
+    // (`ask::admit`) may have kept the bytes first (a replicated arrival), so
+    // "new to the store" is not "new to the halt": the door records its
+    // judgement of a constitutional halt below, and only a row it has never
+    // judged is a fresh receipt. A re-put of a judged halt (latched, lapsed
+    // or second) latches nothing and never restarts a fuse.
+    let judged = dir.fold_state(&RowId(*inv.row_id())).await?.is_some();
     let new = dir.put_edition2_statement(&admitted).await?;
     // v62.0.0 (wave GC4; CC 2.7.2, 2.7.3) — the replay fold over every held
     // invocation of the accord, this one included (it is kept first: a
@@ -568,8 +575,19 @@ where
             held: true,
         });
     }
+    if inv.kind() == InvokeKind::Constitutional && !judged {
+        super::fold::record(
+            dir,
+            own,
+            admitted.family.as_str(),
+            super::ingest::INGEST_TIER,
+            None,
+            std::iter::once(super::fold::Dep::Row(own).read_key()).collect(),
+        )
+        .await?;
+    }
     let mut latched = inv.kind() == InvokeKind::Constitutional
-        && new
+        && (new || !judged)
         && latch_allows(dir, roster, &inv, own, now, reading).await?;
     if latched {
         // v62.0.0 (HALT-235; CIRISVerify 23.5.0) — the halt latches on a

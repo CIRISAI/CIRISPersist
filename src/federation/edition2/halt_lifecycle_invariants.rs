@@ -1135,6 +1135,55 @@ pub(crate) async fn confirmation_has_two_paths(d: &dyn FederationDirectory) {
     );
 }
 
+/// **I2484** — the accord-root rescan path is unreachable, and the waiting
+/// row is re-concluded by `ask::admit::recheck`. With no bundle held, a halt
+/// offered at a feed position is KEPT HELD (`Pending`, never
+/// `Refused { accord_root_not_held }`: the switch dropped that pre-check),
+/// no skip watermark is recorded (`rescan_needed` stays empty), and nothing
+/// latches. Once the bundle is held, `recheck` of the stored statement reads
+/// it `Kept` with no re-pull, and the halt door latches it.
+pub(crate) async fn a_waiting_halt_is_reconcluded_by_recheck(d: &dyn FederationDirectory) {
+    use super::accord_rescan::FeedPosition;
+    use super::ingest::{apply_replicated_statement_at_feed, ReplicatedStatementOutcome};
+    let at = now_ms();
+    let h = holder_halt(0, "i2484-wait", 0x89, at, at + HOUR_MS);
+    let sid = super::receipts::statement_id_of(&h).expect("a statement id");
+    let feed = FeedPosition {
+        plane: "statements".to_owned(),
+        peer: "i2484".to_owned(),
+        position: "7".to_owned(),
+    };
+    let out = apply_replicated_statement_at_feed(d, &h, &row_of(&h).0, &feed)
+        .await
+        .expect("I2484: a waiting halt is kept, not refused");
+    assert!(
+        matches!(
+            out,
+            ReplicatedStatementOutcome::Admitted(StatementOutcome::Pending { .. })
+        ),
+        "I2484: kept held: {out:?}"
+    );
+    assert!(
+        d.accord_skips().await.unwrap().is_empty(),
+        "I2484: no skip watermark is recorded"
+    );
+    assert!(d.get_active_halt(ACCORD).await.unwrap().is_none());
+    install_v2(d).await.unwrap();
+    let concluded = crate::ask::concluded::SeatsConcluded::new(d.as_dyn_directory());
+    let again = crate::ask::admit::recheck(d, &sid, &concluded, now_ms())
+        .await
+        .expect("I2484: recheck");
+    assert!(
+        matches!(again, crate::ask::admit::Admitted::Kept { .. }),
+        "I2484: re-concluded with no re-pull: {again:?}"
+    );
+    let o = match put_accord_row(d, &h).await.unwrap() {
+        AccordRowOutcome::Invocation(o) => o,
+        other => panic!("{other:?}"),
+    };
+    assert!(o.latched, "I2484: the halt door latches it: {o:?}");
+}
+
 #[cfg(feature = "sqlite")]
 mod sqlite {
     use crate::store::Backend as _;
@@ -1200,6 +1249,14 @@ mod sqlite {
     #[tokio::test]
     async fn i2482_confirmation_has_two_paths_sqlite() {
         Box::pin(super::confirmation_has_two_paths(&store().await)).await;
+    }
+
+    #[tokio::test]
+    async fn i2484_waiting_halt_reconcluded_sqlite() {
+        Box::pin(super::a_waiting_halt_is_reconcluded_by_recheck(
+            &store().await,
+        ))
+        .await;
     }
 
     #[tokio::test]
@@ -1297,6 +1354,12 @@ mod postgres {
     async fn i2482_confirmation_has_two_paths_postgres() {
         let Some(b) = store().await else { return };
         Box::pin(super::confirmation_has_two_paths(&b)).await;
+    }
+
+    #[tokio::test]
+    async fn i2484_waiting_halt_reconcluded_postgres() {
+        let Some(b) = store().await else { return };
+        Box::pin(super::a_waiting_halt_is_reconcluded_by_recheck(&b)).await;
     }
 
     #[tokio::test]
