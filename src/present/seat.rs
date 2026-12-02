@@ -60,6 +60,8 @@ const P_RECONSIDERATION: &str = "reconsideration:{grounds}";
 const P_CONTENT_CLASS: &str = "content_class:{class}";
 const P_MODERATION_BALLOT: &str = "ballot:moderation_action";
 const P_OBJECTION: &str = "objection:{state}";
+/// The cohort a self-roster vote states.
+const COHORT_SELF: &str = "self";
 
 const ROLE_HEAD: &str = "head";
 const ROLE_FURTHER_HEADS: &str = "further_heads";
@@ -324,6 +326,8 @@ pub struct SeatFacts {
     pub agent_registration: bool,
     /// Kernel 0.6 `answers`: the proposal an acceptance or decline answers.
     pub answers: Option<Id>,
+    /// Kernel 0.6.12 `says`: a self-roster vote's state (`assent` | `raised`).
+    pub says: Option<Word>,
     /// Kernel 0.6 `expires`: a proposal's `expires_at` (ms).
     pub expires: Option<i64>,
     /// Kernel 0.6 `asserted`: the row's `asserted_at` (ms).
@@ -428,6 +432,7 @@ impl Default for SeatFacts {
             outcome: None,
             agent_registration: false,
             answers: None,
+            says: None,
             expires: None,
             asserted: None,
             user_registration: false,
@@ -886,6 +891,23 @@ fn by_family(
         // A member's answer: it names the proposal answered, or the act
         // objected to, under `refs.answers` (`of()`; no seat act).
         f.of_row = one_of(&row.refs, ROLE_ANSWERS);
+        // Kernel 0.6.12 (CC 3.3.6.4; WIRE_MAP `objection:{state}`): an
+        // `objection:{state}` vote whose cohort is `self` is a vote in a
+        // person's self roster, a `SeatKind::Answer`: the voter signs it,
+        // `answers()` the proposal, `says()` the state leaf, `obj()` the
+        // identity of the roster it votes in (`cohort_key_id`). Any other
+        // objection stays a window answer (`Other`).
+        if is_family(row, P_OBJECTION) && text_of(p, "cohort").as_deref() == Some(COHORT_SELF) {
+            if let (Some(state), Some(identity)) = (
+                dimension_segment(p, 1).filter(|w| w == "assent" || w == "raised"),
+                text_of(p, "cohort_key_id"),
+            ) {
+                f.kind = SeatKind::Answer;
+                f.answers = f.of_row;
+                f.says = Some(state);
+                f.obj = Some(Obj::Key(identity));
+            }
+        }
     } else if is_family(row, P_RECONSIDERATION) {
         f.kind = SeatKind::Reconsideration;
         param_row(row, p, f, 1);
@@ -1369,7 +1391,7 @@ impl super::k5::seat::SeatRow for PRow {
         self.seat.answers.as_ref()
     }
     fn says(&self) -> Option<&Word> {
-        self.win.says.as_ref()
+        self.seat.says.as_ref().or(self.win.says.as_ref())
     }
     fn expires(&self) -> Option<i64> {
         self.seat.expires

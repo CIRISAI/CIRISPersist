@@ -154,6 +154,7 @@ const P_QUARANTINE: &str = "quarantine:{state}";
 const P_SLASHING: &str = "slashing:{outcome}";
 const P_TAKEDOWN: &str = "takedown_notice:{basis}";
 const P_RECONSIDERATION: &str = "reconsideration:{grounds}";
+const P_OBJECTION: &str = "objection:{state}";
 const P_CONTENT_CLASS: &str = "content_class:{class}";
 
 const ROLE_HEAD: &str = "head";
@@ -347,6 +348,7 @@ fn seat_families() -> BTreeSet<String> {
         P_SLASHING,
         P_TAKEDOWN,
         P_RECONSIDERATION,
+        P_OBJECTION,
     ]
     .iter()
     .map(|p| family_id(p))
@@ -540,12 +542,18 @@ where
     // `window:landed` / `window:refused` names the opener, so it lies BELOW
     // a lane row): gathered, so that `present_rows` can refuse them.
     let windows = family_id(P_WINDOW);
+    // Kernel 0.6.12 (CC 3.3.6.4): a self roster's counted change stands by the
+    // answers that name it under `refs.answers`, which lie BELOW it too: every
+    // held `objection:{state}` below a gathered row is gathered, so the quorum
+    // reading sees the votes (a row that is no self-roster change is read as
+    // before, its answers an `Other` row).
+    let answers = family_id(P_OBJECTION);
     let below = scan.descendants(&all);
-    all.extend(
-        below
-            .into_iter()
-            .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == windows)),
-    );
+    all.extend(below.into_iter().filter(|i| {
+        scan.rows
+            .get(i)
+            .is_some_and(|r| r.family == windows || r.family == answers)
+    }));
     let all = close(&scan, all);
     let mut set = RowSet::gather(dir, &all.into_iter().collect::<Vec<_>>()).await?;
     let over = set.key();
@@ -2219,6 +2227,14 @@ where
     Ok(row_reading(dir, row).await? == RowReading::Concluded)
 }
 
+/// Whether a row concluded AND, where it is a self roster's counted change,
+/// landed: Kernel 0.6.12 `seat::stands`, which reads `seat::quorum_standing`
+/// (CC 3.3.6.4: a strict majority of the roster approving, the proposer
+/// counted). Every other row stands as it concluded.
+fn stands_id(sc: &Concluded<'_, PRow>, law: &SeatLaw, spec: &PersistCut<'_>, id: &RowId) -> bool {
+    sc.g.idx(id).is_some_and(|i| seat::stands(sc, law, spec, i))
+}
+
 /// What the seat lane reads of one row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowReading {
@@ -2249,7 +2265,8 @@ where
     if p.geographic_held.contains(row) {
         return Ok(RowReading::GeographicMemberUnlocated);
     }
-    Ok(if p.read(|sc, _| sc.concluded_id(row)) {
+    let law = p.law;
+    Ok(if p.read(|sc, spec| stands_id(sc, law, spec, row)) {
         RowReading::Concluded
     } else {
         RowReading::NotConcluded
@@ -2295,7 +2312,7 @@ where
     let is_add = row.seat.kind == SeatKind::Offer;
     Ok(is_add
         && p.read(|sc, spec| {
-            sc.concluded_id(occurrence_row)
+            stands_id(sc, law, spec, occurrence_row)
                 && seat::person_keys(sc, law, spec, &identity).contains(&key)
         }))
 }

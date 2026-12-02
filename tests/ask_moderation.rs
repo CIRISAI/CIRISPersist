@@ -1283,6 +1283,232 @@ async fn postgres_a_roster_vote_is_well_formed_and_admitted() {
     roster_vote_body(&dsn).await;
 }
 
+// ------------------------------------------ the self roster's vote lands it
+
+/// One person P {genesis, D1} with D1's add concluded and P's add of D2 held
+/// as a proposal (Open: the proposer alone is one of two).
+use ciris_persist::ask::moderation::VoteState;
+
+struct RosterWorld {
+    a: Person,
+    b: Person,
+    d2: Person,
+    head: RowId,
+    d1_add: RowId,
+    prop: RowId,
+    revoke_at: u64,
+}
+
+async fn roster_world(dsn: &str) -> RosterWorld {
+    use ciris_persist::ask::produce::{
+        key_record, occurrence, BindingScope, KeyRecord, Occurrence, OccurrenceKind,
+    };
+    let a = person(dsn).await;
+    a.engine
+        .put_edition2_statement(&a.record, None)
+        .await
+        .expect("P's record");
+    let (b, d2) = (person(dsn).await, person(dsn).await);
+    let now = u64::try_from(now_ms()).unwrap();
+    let head = RowId::of_statement(&a.record).unwrap();
+    fn issued<'a>(p: &'a Person, dev: &'a Person) -> KeyRecord<'a> {
+        KeyRecord {
+            key: &dev.key,
+            identity_types: &["user"],
+            asserted_at_ms: 1_000,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: Some(&p.pen.iss),
+        }
+    }
+    fn add<'a>(a: &'a Person, head: &'a RowId, dev: &'a Person, at: u64) -> Occurrence<'a> {
+        Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &a.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: at,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        }
+    }
+    let rec1 = sign(&b, &key_record(&issued(&a, &b)).unwrap()).await;
+    put(&a.engine, &rec1).await;
+    let d1_add_st = sign(&a, &occurrence(&a.pen, &add(&a, &head, &b, 2_000)).unwrap()).await;
+    let d1_voice = sign(&b, &further_voice(&d1_add_st, &b.pen).unwrap()).await;
+    let d1_add = put(&a.engine, &d1_add_st).await;
+    put(&a.engine, &d1_voice).await;
+    // P's add of D2 stands on the last landed self-roster row: D1's add.
+    let rec2 = sign(&d2, &key_record(&issued(&a, &d2)).unwrap()).await;
+    put(&a.engine, &rec2).await;
+    let prop_st = sign(
+        &a,
+        &occurrence(&a.pen, &add(&a, &d1_add, &d2, now)).unwrap(),
+    )
+    .await;
+    // the new key cosigns the addition: its own consent (CC 3.3.6.4)
+    let d2_voice = sign(&d2, &further_voice(&prop_st, &d2.pen).unwrap()).await;
+    let prop = put(&a.engine, &prop_st).await;
+    put(&a.engine, &d2_voice).await;
+    RosterWorld {
+        a,
+        b,
+        d2,
+        head,
+        d1_add,
+        prop,
+        revoke_at: now + 5_000,
+    }
+}
+
+impl RosterWorld {
+    /// P's live occurrence devices (the genesis key has no occurrence row).
+    async fn devices(&self) -> BTreeSet<String> {
+        let dir = self.a.engine.federation_directory();
+        ciris_persist::ask::seats::devices_of(dir.as_ref(), &self.a.pen.iss, false)
+            .await
+            .expect("devices")
+            .into_iter()
+            .filter(|d| d.live && d.occurrence_row.is_some())
+            .map(|d| d.key)
+            .collect()
+    }
+    /// A vote draft on `proposal`, signed by `who` (drafted, not yet held).
+    async fn vote(&self, who: &Person, state: VoteState, proposal: &RowId) -> Vec<u8> {
+        use ciris_persist::ask::moderation::roster_vote;
+        let dir = self.a.engine.federation_directory();
+        let at = u64::try_from(now_ms()).unwrap() + 1_000;
+        let d = roster_vote(
+            dir.as_ref(),
+            &who.pen,
+            state,
+            &self.a.pen.iss,
+            &proposal.0,
+            &self.a.pen.iss,
+            None,
+            at,
+        )
+        .await
+        .expect("vote draft");
+        sign(who, &d).await
+    }
+    async fn reading(&self, row: &RowId) -> ciris_persist::ask::seats::RowReading {
+        let dir = self.a.engine.federation_directory();
+        ciris_persist::ask::seats::row_reading(dir.as_ref(), row)
+            .await
+            .expect("reading")
+    }
+}
+
+async fn roster_landing_body(dsn: &str) {
+    use ciris_persist::ask::produce::{evict_device, Eviction, GrantPlacement};
+    use ciris_persist::ask::seats::RowReading::{Concluded, NotConcluded};
+
+    // Open: P's add alone is one of two. The device list has D1 and no D2.
+    let w = roster_world(dsn).await;
+    let (d1, d2) = (w.b.pen.iss.clone(), w.d2.pen.iss.clone());
+    assert_eq!(w.devices().await, BTreeSet::from([d1.clone()]));
+    assert_eq!(w.reading(&w.prop).await, NotConcluded);
+    // A vote by a key NOT on the roster is admitted and changes nothing.
+    let outsider = person(dsn).await;
+    w.a.engine
+        .put_edition2_statement(&outsider.record, None)
+        .await
+        .expect("record");
+    let out = w.vote(&outsider, VoteState::Assent, &w.prop).await;
+    put(&w.a.engine, &out).await;
+    assert_eq!(w.devices().await, BTreeSet::from([d1.clone()]));
+    assert_eq!(w.reading(&w.prop).await, NotConcluded);
+    // D1's assent lands it: D2 is seated.
+    let yes = w.vote(&w.b, VoteState::Assent, &w.prop).await;
+    let yes_id = put(&w.a.engine, &yes).await;
+    assert_eq!(w.reading(&w.prop).await, Concluded);
+    assert_eq!(
+        w.devices().await,
+        BTreeSet::from([d1.clone(), d2.clone()]),
+        "an assent of the roster's majority seats D2"
+    );
+
+    // A counted eviction of D2 by P (the proposer) with D1's assent lands:
+    // D2 leaves the device list. The roster is three, two is a majority.
+    let evict = sign(
+        &w.a,
+        &evict_device(
+            &w.a.pen,
+            &Eviction {
+                placement: GrantPlacement::SelfScope,
+                identity_key_id: &w.a.pen.iss,
+                occurrence_key_id: &d2,
+                author: None,
+                for_key_id: None,
+                revoked_at_ms: w.revoke_at,
+                effective_at_ms: w.revoke_at,
+                head: &w.prop.0,
+                further_heads: &[],
+                // a row standing on the landed add names the answer that landed it
+                cites: &[w.head.0, yes_id.0],
+                asserted_at_ms: w.revoke_at,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let ev = put(&w.a.engine, &evict).await;
+    assert_eq!(w.reading(&ev).await, NotConcluded, "the eviction is open");
+    assert!(
+        w.devices().await.contains(&d2),
+        "an open eviction cuts nothing"
+    );
+    let ev_yes = w.vote(&w.b, VoteState::Assent, &ev).await;
+    put(&w.a.engine, &ev_yes).await;
+    assert_eq!(w.reading(&ev).await, Concluded);
+    assert_eq!(w.devices().await, BTreeSet::from([d1.clone()]));
+    let _ = w.d1_add;
+
+    // D1 raising instead: D2 is not seated.
+    let w = roster_world(dsn).await;
+    let no = w.vote(&w.b, VoteState::Raised, &w.prop).await;
+    put(&w.a.engine, &no).await;
+    assert_eq!(w.reading(&w.prop).await, NotConcluded);
+    assert_eq!(w.devices().await, BTreeSet::from([w.b.pen.iss.clone()]));
+
+    // One key answering both ways says nothing: two rows, neither in the
+    // other's past (both drafted before either is held).
+    let w = roster_world(dsn).await;
+    let yes = w.vote(&w.b, VoteState::Assent, &w.prop).await;
+    let no = w.vote(&w.b, VoteState::Raised, &w.prop).await;
+    put(&w.a.engine, &yes).await;
+    put(&w.a.engine, &no).await;
+    assert_eq!(w.reading(&w.prop).await, NotConcluded);
+    assert_eq!(w.devices().await, BTreeSet::from([w.b.pen.iss.clone()]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_self_rosters_votes_land_its_change() {
+    roster_landing_body("sqlite::memory:").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_self_rosters_votes_land_its_change() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    roster_landing_body(&dsn).await;
+}
+
 // ------------------------------------------------ the clock of a window
 
 fn dimension_of(d: &Draft) -> String {
