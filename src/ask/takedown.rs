@@ -497,9 +497,33 @@ pub struct TakedownFinalized {
     pub blobs_evicted: u64,
     /// Small-file rows dropped whole (their statements deleted).
     pub rows_dropped: u64,
+    /// The row's disclosures (blind members held on the bytes plane) cut
+    /// ([`cut_row_disclosures`]).
+    #[serde(default)]
+    pub disclosures_cut: u64,
     /// The notice was no longer in force (reversed or lifted): nothing was
     /// deleted, and the bytes serve again.
     pub voided: bool,
+}
+
+/// **HOOK (CC ruling C26, the disclosure lane wires it at merge)** — cut the
+/// DISCLOSURES of the content row `row`: the blind members it commits to that
+/// are held on the bytes plane. A takedown's cut reaches every bytes-plane
+/// object the row commits to (its blob, its in-row `bytes`, its disclosures);
+/// under a duty holder's notice the row's statement itself stays (except a
+/// small file's, which is its bytes). The number of disclosures cut. Until
+/// the disclosure lane's cut lands this cuts nothing and answers 0.
+///
+/// # Errors
+/// Directory writes (once wired).
+#[allow(clippy::unused_async)]
+pub async fn cut_row_disclosures<D>(dir: &D, row: &RowId) -> Result<u64, Error>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    // WIRED AT MERGE: the disclosure lane's per-row cut.
+    let _ = (dir, row);
+    Ok(0)
 }
 
 /// **`purge_finalize`** for a takedown: once its window has closed on THIS
@@ -566,8 +590,11 @@ where
         {
             out.blobs_evicted += 1;
         }
-        // A small file is its row: drop it whole.
         if let Ok(TakedownReading { of: Some(row), .. }) = &reading {
+            // CC ruling C26: the cut reaches EVERY bytes-plane object the row
+            // commits to. Its disclosures first (read off the row while it is
+            // held), then a small file's row, which IS its bytes.
+            out.disclosures_cut += cut_row_disclosures(dir, row).await?;
             if small_file_digest(dir, row).await? == Some(sha) {
                 out.rows_dropped += u64::from(
                     dir.purge_drop_tombstoned_file_row(&row.0, &t.record_ref)
