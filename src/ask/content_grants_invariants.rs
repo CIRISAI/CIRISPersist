@@ -245,6 +245,18 @@ async fn address_of<D: FederationDirectory + ?Sized>(dir: &D, set: &DisclosureSe
         .expect("sealed")
 }
 
+/// The seal address of every disclosure in `set`, in order.
+async fn addresses_of<D: FederationDirectory + ?Sized>(
+    dir: &D,
+    set: &DisclosureSet,
+) -> Vec<[u8; 32]> {
+    let mut out = Vec::new();
+    for d in set.digests() {
+        out.push(dir.disclosure_seal_of(&d).await.unwrap().expect("sealed"));
+    }
+    out
+}
+
 /// The self body, on `node` (P's holding node over the backend under test).
 async fn self_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Person) {
     for q in [p, x] {
@@ -419,6 +431,7 @@ async fn family_body(
     c: &Person,
     cd: &Person,
     x: &Person,
+    words: bool,
 ) {
     for q in [a, b, c, x] {
         put(node, &q.record).await;
@@ -456,6 +469,8 @@ async fn family_body(
     let founding = RowId::of_statement(&fa).unwrap();
     let group = founded.group.clone();
 
+    // `words`: the row carries `text` beside `note`, as a real chat row does;
+    // the family blinds both (CC 2.6.1.10), so it holds two disclosures.
     let note_row = |head: [u8; 32], at: u64, note: &'static str| {
         let group = group.clone();
         async move {
@@ -469,15 +484,21 @@ async fn family_body(
                 voice: RoomVoice::Public,
                 asserted_at_ms: at,
             };
-            let body = Value::Map(vec![(t("note"), t(note))]);
+            let mut members = vec![(t("note"), t(note))];
+            if words {
+                members.push((t("text"), t("hello, family")));
+            }
+            let body = Value::Map(members);
             // The producer mints the family's blind members itself.
             let minted = content_row(&a.pen, "chat:message:v1", &body, &facts).expect("row");
             blind_of(a, minted).await
         }
     };
     let (_, st1, row1, set1) = note_row(founding.0, 2000, "a family note").await;
+    assert_eq!(set1.disclosures.len(), if words { 2 } else { 1 });
     put(node, &st1).await;
-    let addr1 = address_of(dir.as_ref(), &set1).await;
+    let addrs1 = addresses_of(dir.as_ref(), &set1).await;
+    let addr1 = addrs1[0];
     let grant = |addr: [u8; 32], who: String| async move {
         match node.sqlite_backend() {
             Some(b) => b.get_at_rest_grant(&addr, &who).await.unwrap(),
@@ -489,14 +510,16 @@ async fn family_body(
                 .unwrap(),
         }
     };
-    assert!(
-        grant(addr1, bd.pen.iss.clone()).await.is_some(),
-        "a member's device is granted"
-    );
-    assert!(
-        grant(addr1, cd.pen.iss.clone()).await.is_none(),
-        "not yet a member"
-    );
+    for a1 in &addrs1 {
+        assert!(
+            grant(*a1, bd.pen.iss.clone()).await.is_some(),
+            "a member's device is granted every disclosure"
+        );
+        assert!(
+            grant(*a1, cd.pen.iss.clone()).await.is_none(),
+            "not yet a member"
+        );
+    }
     assert_eq!(
         node.fetch_disclosures(&cd.pen.iss, &row1)
             .await
@@ -561,10 +584,12 @@ async fn family_body(
         .await
         .expect("room");
     assert!(roster.roster().contains(&c.pen.iss), "the Kernel seats C");
-    assert!(
-        grant(addr1, cd.pen.iss.clone()).await.is_some(),
-        "a newly seated member's device is granted the earlier note"
-    );
+    for a1 in &addrs1 {
+        assert!(
+            grant(*a1, cd.pen.iss.clone()).await.is_some(),
+            "a newly seated member's device is granted every earlier disclosure"
+        );
+    }
     let Fetched::Sealed(items) = node
         .fetch_disclosures(&cd.pen.iss, &row1)
         .await
@@ -572,7 +597,22 @@ async fn family_body(
     else {
         panic!("the new member's device is served it sealed");
     };
-    assert_eq!(items[0].digest, set1.digests()[0]);
+    let mut served: Vec<_> = items.iter().map(|i| i.digest).collect();
+    let mut held = set1.digests();
+    served.sort();
+    held.sort();
+    assert_eq!(served, held, "every disclosure of the row is served");
+    // The member's own second device is served the same set.
+    let Fetched::Sealed(bitems) = node
+        .fetch_disclosures(&bd.pen.iss, &row1)
+        .await
+        .expect("fetch")
+    else {
+        panic!("a member's device is served it sealed");
+    };
+    let mut bserved: Vec<_> = bitems.iter().map(|i| i.digest).collect();
+    bserved.sort();
+    assert_eq!(bserved, held);
     assert_eq!(
         node.fetch_disclosures(&x.pen.iss, &row1)
             .await
@@ -677,7 +717,7 @@ async fn cascade_sqlite_a_family_note_reaches_a_newly_seated_member() {
         person(0xB5).await,
         person(0xB6).await,
     );
-    family_body(&a.engine, &a, &b, &bd, &c, &cd, &x).await;
+    family_body(&a.engine, &a, &b, &bd, &c, &cd, &x, false).await;
 }
 
 #[cfg(feature = "postgres")]
@@ -698,5 +738,42 @@ async fn cascade_postgres_a_family_note_reaches_a_newly_seated_member() {
     let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
         .await
         .expect("pg engine");
-    family_body(&node, &a, &b, &bd, &c, &cd, &x).await;
+    family_body(&node, &a, &b, &bd, &c, &cd, &x, false).await;
+}
+
+/// A real chat row blinds `text` and `note` together (CC 2.6.1.10): its two
+/// disclosures each reach a member's second device and a newly seated
+/// member's device.
+#[tokio::test(flavor = "multi_thread")]
+async fn cascade_sqlite_a_row_with_text_and_note_carries_both_disclosures() {
+    let a = person(0xC1).await;
+    let (b, bd, c, cd, x) = (
+        person(0xC2).await,
+        person(0xC3).await,
+        person(0xC4).await,
+        person(0xC5).await,
+        person(0xC6).await,
+    );
+    family_body(&a.engine, &a, &b, &bd, &c, &cd, &x, true).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn cascade_postgres_a_row_with_text_and_note_carries_both_disclosures() {
+    let Some(dsn) = crate::test_pg::isolated_dsn() else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let a = person(0xC7).await;
+    let (b, bd, c, cd, x) = (
+        person(0xC8).await,
+        person(0xC9).await,
+        person(0xCA).await,
+        person(0xCB).await,
+        person(0xCC).await,
+    );
+    let node = Engine::with_signer_pre_genesis(a.signer.clone(), &dsn)
+        .await
+        .expect("pg engine");
+    family_body(&node, &a, &b, &bd, &c, &cd, &x, true).await;
 }
