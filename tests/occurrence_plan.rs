@@ -225,6 +225,70 @@ async fn a_nodes_own_route_follows_its_live_federation_binding_and_the_cohorts_a
     fresh_pg::drop_pg(&base, &name).await;
 }
 
+/// A withdrawn owner binding is not live through the seat lane
+/// (`seats::owner_reading`), the Kernel's `withdrawn_held` reading of it.
+async fn withdrawn_binding_is_not_live(dsn: &str) {
+    use ciris_persist::ask::seats::owner_reading;
+    let node = person(0x43, dsn).await;
+    let owner = person(0x44, dsn).await;
+    node.engine
+        .register_self_federation_key("node", None, None)
+        .await
+        .expect("node key record");
+    node.engine
+        .put_edition2_statement(&owner.record, None)
+        .await
+        .expect("owner key record");
+    let d = node.engine.federation_directory();
+    let d = d.as_ref();
+    let key = node.pen.iss.clone();
+    let base = now_ms() + 1_000;
+    let b = bind(&node, &owner, BindingScope::Federation, base).await;
+    let ids = || async {
+        ciris_persist::ask::rows::rows_about_in_family(
+            d,
+            &ciris_verify_core::namespace_match::family_id(
+                "ownership:{relation}:{target_kind}:{version}",
+            ),
+            &key,
+        )
+        .await
+        .unwrap()
+    };
+    let r = owner_reading(d, &key, &ids().await).await.unwrap();
+    assert_eq!(r.live.len(), 1, "a held binding is live: {r:?}");
+    assert_eq!(r.owner.as_deref(), Some(owner.pen.iss.as_str()));
+    withdraw(&node, &owner, &b, base + 100).await;
+    let r = owner_reading(d, &key, &ids().await).await.unwrap();
+    println!("AFTER WITHDRAWAL: {r:?}");
+    assert!(r.live.is_empty(), "a withdrawn binding is not live: {r:?}");
+    // Re-bound by the same owner after the withdrawal: only the new one is live.
+    let b2 = bind(&node, &owner, BindingScope::SelfScope, base + 200).await;
+    let r = owner_reading(d, &key, &ids().await).await.unwrap();
+    println!(
+        "AFTER REBIND: {r:?} b={:?} b2={:?}",
+        ciris_persist::federation::edition2::names::RowId::of_statement(&b),
+        ciris_persist::federation::edition2::names::RowId::of_statement(&b2)
+    );
+    assert_eq!(r.live.len(), 1, "only the re-binding is live: {r:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_owner_binding_is_not_live_through_the_seat_lane() {
+    withdrawn_binding_is_not_live("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_withdrawn_owner_binding_is_not_live_through_the_seat_lane_postgres() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    withdrawn_binding_is_not_live(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
 // ---- the planner's decision ---------------------------------------------------
 
 fn fam(g: &str) -> OwedScope {

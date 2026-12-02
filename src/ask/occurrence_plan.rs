@@ -184,12 +184,8 @@ where
     live_scopes(dir, &reading.live).await
 }
 
-/// The scopes of the binding rows `live` (the seat lane's live set) that are
-/// not withdrawn. The lane's `live` does not read a `withdraws` of a binding
-/// (its `withdraw_scope` is not produced, `ask::seats`), so the Kernel's own
-/// answer, [`crate::ask::withdrawals::withdrawn_held`], is asked per row: a
-/// withdrawn row is not live, and a row whose answer waits is not counted
-/// (toward `self`: never a wider placement than held state proves).
+/// The scopes of the binding rows `live` (the seat lane's live set, which
+/// [`crate::ask::seats::owner_reading`] already narrows to the un-withdrawn).
 async fn live_scopes<D>(
     dir: &D,
     live: &[crate::federation::edition2::names::RowId],
@@ -200,12 +196,7 @@ where
     let mut out = Vec::new();
     for id in live {
         if let Loaded::Row(r) = rows::load_row(dir, id).await? {
-            if matches!(
-                crate::ask::withdrawals::withdrawn_held(dir, &r).await?,
-                Ok(None)
-            ) {
-                out.extend(scope_of_row(&r));
-            }
+            out.extend(scope_of_row(&r));
         }
     }
     Ok(out)
@@ -213,7 +204,8 @@ where
 
 /// Where a node's OWN route is placed (CC 5.4.6): `federation` only where a
 /// LIVE owner binding of this node sits at `federation`; otherwise `self`. A
-/// withdrawn binding is not live, so it goes back to `self`.
+/// withdrawn binding is not live (the seat lane says so), so it goes back to
+/// `self`.
 ///
 /// # Errors
 /// [`PlanError::Read`].

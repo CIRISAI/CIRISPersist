@@ -2722,7 +2722,7 @@ where
     };
     let p = present_for(dir, &seed).await?;
     let law = p.law;
-    Ok(p.read(|sc, spec| {
+    let mut reading = p.read(|sc, spec| {
         let owner = Seats::new(sc, law, spec, None).owner(node);
         let live: Vec<RowId> = p
             .rows()
@@ -2754,7 +2754,31 @@ where
             live,
             nodes_of,
         }
-    }))
+    });
+    // The seat lane's `live` is concluded offers held by the one owner; it does
+    // not read a `withdraws` of a binding (`SeatCtx::withdraw_scope` has no
+    // producer), so a withdrawn binding of an owner who is back (re-bound)
+    // stayed in it. The Kernel's own answer, `withdrawals::withdrawn_held`,
+    // decides: a withdrawn row is not live; one whose answer waits makes the
+    // reading wait (never a guess).
+    let mut live = Vec::with_capacity(reading.live.len());
+    for id in std::mem::take(&mut reading.live) {
+        let Some(row) = p.rows().iter().find(|r| r.id == id) else {
+            continue;
+        };
+        match crate::ask::withdrawals::withdrawn_held(dir, row).await? {
+            Ok(Some(_)) => {}
+            Ok(None) => live.push(id),
+            Err(crate::present::k5::Wait(lack)) => {
+                return Err(AskError::Waiting {
+                    lacks: vec![lack],
+                    not_presentable: Vec::new(),
+                })
+            }
+        }
+    }
+    reading.live = live;
+    Ok(reading)
 }
 
 /// v62.0.0 — **the room a room key is in**: the `room` member of a held
