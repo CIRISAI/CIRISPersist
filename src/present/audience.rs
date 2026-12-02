@@ -54,6 +54,10 @@ pub struct AudFacts {
     /// the presented `signer`). `None` on every other row, and where the
     /// owner's statement is not held or not one.
     pub binding_owner: Option<Key>,
+    /// v62.0.3 (Kernel 0.6.6 `blob::FileRow::digest`): on a `file:v1` row
+    /// addressed by `digest`, the SHA-256 it names; `None` on every other row
+    /// (and on a chunked file, which names a stream).
+    pub digest: Option<[u8; 32]>,
 }
 
 /// What a key row says of its room, owned (the crate's `KeyRoom` borrows).
@@ -192,6 +196,21 @@ fn binding_owner(r: &PRow) -> Option<Key> {
     by_author.next().is_none().then(|| one.key.clone())
 }
 
+/// The SHA-256 a `file:v1` row's `body.digest` (`sha256:` and 64 hex)
+/// names; `None` for any other row or a digest not of that form.
+fn file_digest(r: &PRow) -> Option<[u8; 32]> {
+    if registry_pattern(&r.family) != "file:{version}" {
+        return None;
+    }
+    let d = r
+        .payload
+        .as_ref()?
+        .get_text("body")?
+        .get_text("digest")?
+        .as_text()?;
+    <[u8; 32]>::try_from(hex::decode(d.strip_prefix("sha256:")?).ok()?.as_slice()).ok()
+}
+
 /// Fill `row.aud` from its own bytes and `ctx`. Reads nothing else.
 /// # Errors
 /// [`ContentError::RoomUnresolved`] where the row names a room (or a seat
@@ -287,6 +306,7 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
         key_room: None,
         cited_by_bundle: false,
         binding_owner: binding_owner(r),
+        digest: file_digest(r),
     };
     row.aud = facts;
     Ok(())

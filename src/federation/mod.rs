@@ -634,7 +634,7 @@ pub use hard_case::{
     check_admin_action_attribution, AdminActionRefusal, ConsentPromotionOverdueRow, ConsentState,
     ConsentWatchReport, HardCaseEvent, HardCaseFilter,
 };
-pub use holding_claim::{holding_claim_row, ClaimScope, HoldingClaimOutcome};
+pub use holding_claim::{holding_claim_row, ClaimScope};
 pub use quarantine::{QuarantineFold, QuarantineOutcome, QuarantineRefusalReason, QuarantineState};
 // v25.1.0 (CIRISPersist#570 ask 5) — the quarantine marker plane. Exported
 // beside the refusal taxonomies above; downstream keys on the `as_str` tokens.
@@ -2320,6 +2320,24 @@ pub trait FederationDirectory: Send + Sync {
         let _ = row_id;
         Err(Error::Unsupported {
             method: "drop_held_row",
+        })
+    }
+
+    /// v62.0.3 (Constitution ruling: a small file is erased by dropping its
+    /// whole row) — **drop an ERASED row**: hard-delete its statements, names
+    /// and fold record in one transaction, only while another held row names
+    /// it under `target` (the withdrawal, which stays as the record) and no
+    /// attestation row stands under its id (the gate is in the statement).
+    /// The number of statements deleted; 0 when the gate holds nothing to
+    /// drop. Called by [`crate::ask::blobs::cut_if_withdrawn`] alone, for a
+    /// `file:v1` row carrying its bytes once the Kernel reads a held
+    /// withdrawal as retracting it. Store-internal, like
+    /// [`Self::drop_held_row`]. A directory with no edition-2 store refuses
+    /// (`Unsupported`).
+    async fn drop_erased_row(&self, row_id: &edition2::names::RowId) -> Result<u64, Error> {
+        let _ = row_id;
+        Err(Error::Unsupported {
+            method: "drop_erased_row",
         })
     }
 

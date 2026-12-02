@@ -1502,7 +1502,8 @@ pub fn signed_occurrence_of(
         StatementOutcome::Row { row_id, .. }
         | StatementOutcome::Voice { row_id, .. }
         | StatementOutcome::KeyPlane { row_id, .. }
-        | StatementOutcome::Pending { row_id, .. } => row_id.hex(),
+        | StatementOutcome::Pending { row_id, .. }
+        | StatementOutcome::Dropped { row_id, .. } => row_id.hex(),
     };
     let hexed = hex::encode(&stated.statement);
     let at = |ms: u64| {

@@ -298,6 +298,17 @@ where
         },
     )
     .map_err(unresolved)?;
+    // A `follows` family's row (a custody receipt) is placed ONLY by
+    // following its followed row's answer (the crate's `audiences`, the
+    // follows rule), never by `place` alone (Kernel K16/K17). Read here,
+    // before the closures below, so the future stays `Send`.
+    let followed: Option<Option<crate::present::PRow>> = if p.aud.family == CUSTODY_PATTERN {
+        let f = followed_file_row(dir, &p, room_of_group).await?;
+        p.aud.evidence = f.as_ref().map(|f| f.id);
+        Some(f)
+    } else {
+        None
+    };
     let roster = |r: &Id| -> BTreeSet<Key> { roster_of(r) };
     let voice = |_: &Key| -> Option<Key> { None };
     let keys = |_: &Key| -> BTreeSet<Key> { BTreeSet::new() };
@@ -311,7 +322,59 @@ where
         history: &history,
         at_head: &at_head,
     };
+    if let Some(followed) = followed {
+        let mut set: Vec<&crate::present::PRow> = vec![&p];
+        set.extend(followed.as_ref());
+        let mut out = crate::present::k5::audience::audiences(&set, &roster, &person, &joins);
+        return Ok(out
+            .remove(&p.id)
+            .unwrap_or_else(|| place(&p, &roster, &person, &joins)));
+    }
     Ok(place(&p, &roster, &person, &joins))
+}
+
+/// The custody family's registry pattern.
+const CUSTODY_PATTERN: &str = "custody:{kind}";
+
+/// The row a custody receipt follows: the held `file:v1` row whose digest is
+/// the receipt's `evidence_refs` (the least id where several name it),
+/// presented, with whether it concludes. `None` when none is held.
+async fn followed_file_row<D>(
+    dir: &D,
+    receipt: &crate::present::PRow,
+    room_of_group: &(dyn Fn(&str) -> Option<Id> + Sync),
+) -> Result<Option<crate::present::PRow>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(want) = crate::present::blob::PCustody::of(receipt, false).and_then(|c| c.digest)
+    else {
+        return Ok(None);
+    };
+    let mut ids = rows::rows_by_family(dir, "file:.version").await?;
+    ids.sort();
+    for id in ids {
+        let Loaded::Row(mut f) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        {
+            let ctx = AudCtx {
+                room_of_group,
+                placed_scope: None,
+                concluded: false,
+                evidence: None,
+                stream: None,
+            };
+            if derive(&mut f, &ctx).is_err() {
+                continue;
+            }
+        }
+        if f.aud.digest == Some(want) {
+            f.aud.concluded = crate::ask::seats::row_concluded(dir, &id).await?;
+            return Ok(Some(*f));
+        }
+    }
+    Ok(None)
 }
 
 /// The family id of an owner binding (`ownership:{relation}:{target_kind}:{version}`).
@@ -636,28 +699,9 @@ where
             }
         }
     }
-    let federation_ids = not_by_room_keys(dir, &ids).await?;
-    // The peer's ownership rows not all held here: whether it receives for an
-    // owner cannot be shown, so it does not (fail closed). The transport asks
-    // again when an identity row lands.
-    let reading = match crate::ask::seats::owner_reading(dir, peer, &federation_ids).await {
-        Ok(r) => r,
-        Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(false),
-        Err(e) => return Err(e.into()),
-    };
-    let Some(owner) = reading.owner else {
+    let Some(owner) = live_owner_of(dir, peer).await? else {
         return Ok(false);
     };
-    // The crate's `nodes_of` drops a node whose key or owner revoked itself;
-    // `Seats::owner` does not: the node receives for its owner only when the
-    // owner's nodes still include it (Kernel, 2026-11-30).
-    if !reading
-        .nodes_of
-        .get(&owner)
-        .is_some_and(|ns| ns.contains(peer))
-    {
-        return Ok(false);
-    }
     if audience.contains(&owner) {
         return Ok(true);
     }
@@ -673,6 +717,68 @@ where
         return Ok(true);
     }
     Ok(false)
+}
+
+/// The node's one live owner, as the seat lane reads it over the node's
+/// federation (not in-room) owner bindings; `None` when it has none, two, or
+/// its bindings are not all held here (fail closed: the transport asks again
+/// when an identity row lands).
+///
+/// # Errors
+/// [`AudienceError`] for a read failure.
+pub(crate) async fn live_owner_of<D>(dir: &D, node: &Key) -> Result<Option<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await?;
+    let federation_ids = not_by_room_keys(dir, &ids).await?;
+    let reading = match crate::ask::seats::owner_reading(dir, node, &federation_ids).await {
+        Ok(r) => r,
+        Err(crate::ask::seats::AskError::Waiting { .. }) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let Some(owner) = reading.owner else {
+        return Ok(None);
+    };
+    // The crate's `nodes_of` drops a node whose key or owner revoked itself;
+    // `Seats::owner` does not: the node receives for its owner only when the
+    // owner's nodes still include it (Kernel, 2026-11-30).
+    Ok(reading
+        .nodes_of
+        .get(&owner)
+        .is_some_and(|ns| ns.contains(node))
+        .then_some(owner))
+}
+
+/// The room keys that own `node` IN-ROOM in the room `group` names (a
+/// concluded owner binding of the node whose `community_id` / `family_id` is
+/// `group`, authored by the room key): the keys the node holds a private
+/// room's content under.
+///
+/// # Errors
+/// [`AudienceError`] for a read failure.
+pub(crate) async fn room_keys_of<D>(
+    dir: &D,
+    node: &Key,
+    group: &str,
+) -> Result<BTreeSet<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = BTreeSet::new();
+    for id in rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await? {
+        if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            let in_this_room = r.payload.as_ref().is_some_and(|p| {
+                ["community_id", "family_id"]
+                    .iter()
+                    .any(|m| p.get_text(m).and_then(|v| v.as_text()) == Some(group))
+            });
+            if in_this_room && crate::ask::seats::row_concluded(dir, &id).await? {
+                out.insert(r.author.clone().unwrap_or_else(|| r.signer.clone()));
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The owner bindings among `ids` NOT authored by a room key. A room key's

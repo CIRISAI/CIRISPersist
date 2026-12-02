@@ -388,6 +388,7 @@ fn kept(outcome: &str, o: &StatementOutcome) -> StatementResponse {
         StatementOutcome::Voice { row_id, .. } => ("voice", row_id),
         StatementOutcome::Row { row_id, .. } => ("row", row_id),
         StatementOutcome::Pending { row_id, .. } => ("pending", row_id),
+        StatementOutcome::Dropped { row_id, .. } => ("dropped", row_id),
     };
     StatementResponse {
         outcome: outcome.to_owned(),
@@ -422,7 +423,8 @@ fn is_new(o: &StatementOutcome) -> bool {
         StatementOutcome::KeyPlane { new, .. }
         | StatementOutcome::Voice { new, .. }
         | StatementOutcome::Row { new, .. }
-        | StatementOutcome::Pending { new, .. } => *new,
+        | StatementOutcome::Pending { new, .. }
+        | StatementOutcome::Dropped { new, .. } => *new,
     }
 }
 

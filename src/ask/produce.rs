@@ -1385,6 +1385,120 @@ pub fn content_recant(pen: &Pen, r: &Retraction<'_>) -> Result<Draft, Error> {
     retract(pen, attestation_type::RECANTS, r)
 }
 
+/// What a custody receipt ([`custody_ack`]) names.
+#[derive(Clone, Copy, Debug)]
+pub struct Receipt<'a> {
+    /// The `file:v1` statement the receipt is about (any voice). Its
+    /// `body.digest` is the blob, its `body.size` the `size` of a `here`, and
+    /// its placement (`cohort_scope` and `community_id` / `family_id`) is
+    /// copied: a receipt sits at its content's own scope (CC 3.1.3.3 rule 1),
+    /// never one the signer chooses.
+    pub file_statement: &'a [u8],
+    /// `here` (the signer holds the bytes) or `none` (it holds no copy).
+    pub state: crate::federation::custody_ack::CustodyState,
+    /// The room's privacy as the caller states it; the file row must agree.
+    /// In a private room the receipt is signed by the ROOM key the node keeps
+    /// there (never its node key) and names that key's voice head.
+    pub voice: RoomVoice<'a>,
+    /// `asserted_at`, POSIX milliseconds: the signer's instant, which orders a
+    /// `none` after a `here` (Kernel `blob::held_here`).
+    pub asserted_at_ms: u64,
+}
+
+/// **A CUSTODY RECEIPT**: `custody:ack:v1` (CC 3.1.3.3; CDDL rule
+/// `custody-ack`), the holder's own report that it holds (`here`) or holds no
+/// copy of (`none`) the blob a file row names. Authored: `author`, `iss` and
+/// `sub` are the holder (`pen.iss`), the device's own key at a clear scope or
+/// the room key in a private room. `evidence_refs` is exactly the blob's
+/// address digest; `size` rides a `here` only.
+///
+/// "CIRIS has no concept of a blob without a receipt" (Kernel 0.6.6, `blob`):
+/// a sender offers a blob only under its own held `here`, and a receiver takes
+/// one only from a sender whose `here` it holds. After the bytes verify, the
+/// receiver signs its own `here` from this draft (Edge signs no row).
+///
+/// The old producer of the same row was `holding_claim::holding_claim_row`
+/// (the earlier form); the members are the CDDL's, and the placement is the
+/// file row's.
+///
+/// # Errors
+/// `InvalidArgument` for a statement that is not a `file:v1` row, a file with
+/// no blob (a chunked file names a stream; a file of at most
+/// [`FILE_BYTES_IN_ROW_MAX`] bytes carries its bytes in its row), or a room
+/// privacy that is not the file row's; then as [`content_row`].
+pub fn custody_ack(pen: &Pen, r: &Receipt<'_>) -> Result<Draft, Error> {
+    use crate::federation::custody_ack::{CustodyState, CUSTODY_ACK_DIMENSION};
+    let bad = |m: &str| Error::InvalidArgument(format!("custody:ack:v1: {m}"));
+    let file = TargetRow::read(r.file_statement)?;
+    if crate::present::audience::registry_pattern(&file.family) != "file:{version}" {
+        return Err(bad("the statement named is not a `file:v1` row"));
+    }
+    let body = file
+        .payload
+        .get_text("body")
+        .ok_or_else(|| bad("the file row has no body"))?;
+    if body.get_text("bytes").is_some() {
+        return Err(bad(
+            "the file carries its bytes in its row: it has no blob, so no receipt (CC 5.3)",
+        ));
+    }
+    let digest = body
+        .get_text("digest")
+        .and_then(Value::as_text)
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .and_then(|h| hex::decode(h).ok())
+        .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+        .ok_or_else(|| {
+            bad("the file row names no blob `digest` (a chunked file is not received whole)")
+        })?;
+    let size = body
+        .get_text("size")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| bad("the file row states no `size`"))?;
+    if r.voice.value().is_some() != file.voice().is_some() {
+        return Err(bad(
+            "the receipt's room privacy differs from the file row's",
+        ));
+    }
+    let mut m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("dimension"), t(CUSTODY_ACK_DIMENSION)),
+        (t("custody_state"), t(r.state.as_str())),
+        (
+            t("evidence_refs"),
+            Value::Array(vec![ciris_verify_core::edition2::hash_digest_value(
+                &digest,
+            )]),
+        ),
+        (t("asserted_at"), Value::Uint(r.asserted_at_ms)),
+    ];
+    if r.state == CustodyState::Here {
+        m.push((t("size"), Value::Uint(size)));
+    }
+    for member in ["cohort_scope", "community_id", "family_id"] {
+        if let Some(v) = file.text(member) {
+            m.push((t(member), t(&v)));
+        }
+    }
+    if let Some(v) = r.voice.value() {
+        m.push((
+            t("refs"),
+            Refs {
+                voice: Some(v),
+                ..Refs::default()
+            }
+            .value(),
+        ));
+    }
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(CUSTODY_ACK_DIMENSION)?,
+        m,
+    )
+}
+
 /// The two wrap strings `key_grant:{axis}` allows (CDDL rule `key-grant`).
 pub const WRAP_ALGORITHMS: [&str; 2] = [
     "x25519_mlkem768_aes256_gcm_hkdf_sha256",

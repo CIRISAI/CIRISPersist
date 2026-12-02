@@ -24945,6 +24945,7 @@ fn edition2_statement_outcome_json(
         StatementOutcome::Voice { row_id, new } => ("voice", row_id, *new),
         StatementOutcome::Row { row_id, new } => ("row", row_id, *new),
         StatementOutcome::Pending { row_id, new } => ("pending", row_id, *new),
+        StatementOutcome::Dropped { row_id, new } => ("dropped", row_id, *new),
     };
     serde_json::json!({ "plane": plane, "row_id": row_id.hex(), "new": new })
 }

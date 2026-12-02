@@ -5319,6 +5319,24 @@ impl Engine {
         }
     }
 
+    /// v62.0.3 (CC 3.1.3.4) — a file's bytes by their digest
+    /// ([`crate::ask::blobs::bytes_of`]): the blob at `sha256`, else the
+    /// `bytes` a held `file:v1` row of that digest carries in its row.
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`].
+    pub async fn file_bytes(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<Vec<u8>>, crate::ask::blobs::BlobPlaneError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => crate::ask::blobs::bytes_of(b.as_ref(), sha256).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => crate::ask::blobs::bytes_of(b.as_ref(), sha256).await,
+        }
+    }
+
     /// v2.6.0 (CIRISPersist#106) — Rust-tier accessor returning an
     /// `Arc<dyn FederationDirectory>` over the Engine's underlying
     /// backend.

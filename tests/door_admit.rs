@@ -428,6 +428,12 @@ async fn replay(
                                 s.outside_record
                             ));
                         }
+                        Admitted::Dropped { .. } => {
+                            case_failures.push(format!(
+                                "{id} {}: no vector row is an erased file row, got Dropped",
+                                s.label
+                            ));
+                        }
                     }
                     // (c) byte-identical read-back.
                     match d.edition2_statement(&s.statement_id).await {
@@ -592,6 +598,7 @@ async fn replay(
                                         match a {
                                             Admitted::Kept { .. } => "Kept",
                                             Admitted::Held { .. } => "Held",
+                                            Admitted::Dropped { .. } => "Dropped",
                                         }
                                     ),
                             Err(e) => format!("refused {e}"),
@@ -644,6 +651,10 @@ async fn replay(
                     s.label,
                     lacks.iter().map(RowId::hex).collect::<Vec<_>>(),
                     describe(&s.bytes)
+                )),
+                Ok(Admitted::Dropped { .. }) => case_failures.push(format!(
+                    "{id} {}: no vector row is an erased file row, got Dropped",
+                    s.label
                 )),
                 Err(e) => case_failures.push(format!(
                     "{id} {}: refused at the end: {} {e}",

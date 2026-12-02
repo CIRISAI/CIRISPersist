@@ -457,6 +457,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("put_fold_reason", ConnClass::Write),
     // v62.0.0 (KR-fix20) — the door's drop of a held row refused for good.
     ("drop_held_row", ConnClass::Write),
+    // v62.0.3 — an erased small file's whole row (`ask::blobs::cut_if_withdrawn`).
+    ("drop_erased_row", ConnClass::Write),
     ("fold_any_refolding", ConnClass::Read),
     ("fold_slot_held", ConnClass::Read),
     // v62.0.0 (GID-tips) — the roster door's read of a slot's every row.

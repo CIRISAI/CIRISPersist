@@ -26,6 +26,7 @@
 
 pub mod audience;
 pub mod blind;
+pub mod blob;
 pub mod content;
 pub mod keys;
 pub mod kind;

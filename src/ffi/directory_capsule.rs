@@ -2650,6 +2650,14 @@ pub enum Edition2StatementOutcome {
         /// Was the statement new.
         new: bool,
     },
+    /// v62.0.3 (CC 3.1.3.4) — not kept: an erased row offered again.
+    /// APPENDED.
+    Dropped {
+        /// The row id.
+        row_id: [u8; 32],
+        /// Always false.
+        new: bool,
+    },
 }
 
 impl From<crate::federation::edition2::ingest::StatementOutcome> for Edition2StatementOutcome {
@@ -2669,6 +2677,10 @@ impl From<crate::federation::edition2::ingest::StatementOutcome> for Edition2Sta
                 new,
             },
             S::Pending { row_id, new } => Self::Pending {
+                row_id: row_id.0,
+                new,
+            },
+            S::Dropped { row_id, new } => Self::Dropped {
                 row_id: row_id.0,
                 new,
             },
@@ -2767,6 +2779,10 @@ impl From<Edition2StatementOutcome> for crate::federation::edition2::ingest::Sta
                 new,
             },
             Edition2StatementOutcome::Pending { row_id, new } => Self::Pending {
+                row_id: RowId(row_id),
+                new,
+            },
+            Edition2StatementOutcome::Dropped { row_id, new } => Self::Dropped {
                 row_id: RowId(row_id),
                 new,
             },
