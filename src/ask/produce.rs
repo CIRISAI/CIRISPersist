@@ -3094,8 +3094,45 @@ pub struct StewardPurgeNotice<'a> {
     pub claim_text: &'a str,
     /// The notice's own end, POSIX milliseconds, where it states one.
     pub expires_at_ms: Option<u64>,
+    /// Where the notice is placed (CC pre12: `cohort_scope`). The table
+    /// allows the commons, a room, a family or self; a purge's reach is the
+    /// caller's to state, never guessed here.
+    pub placement: PurgePlacement<'a>,
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,
+}
+
+/// Where a steward purge notice (or its ruling) is placed. A ruling is placed
+/// as the notice it rules on.
+#[derive(Clone, Copy, Debug)]
+pub enum PurgePlacement<'a> {
+    /// The commons: `cohort_scope` `federation`.
+    Commons,
+    /// One room, with its privacy.
+    Room {
+        /// The room's kind.
+        kind: GroupKind,
+        /// The room.
+        group: &'a str,
+        /// The room's privacy; in a private room the signer's voice head.
+        voice: RoomVoice<'a>,
+    },
+}
+
+impl PurgePlacement<'_> {
+    fn members(&self) -> Vec<(Value, Value)> {
+        match self {
+            PurgePlacement::Commons => vec![(t("cohort_scope"), t("federation"))],
+            PurgePlacement::Room { kind, group, .. } => room_placement(*kind, group).to_vec(),
+        }
+    }
+
+    fn voice(&self) -> Option<Value> {
+        match self {
+            PurgePlacement::Commons => None,
+            PurgePlacement::Room { voice, .. } => voice.value(),
+        }
+    }
 }
 
 fn holders_set(what: &str, holders: &[&str]) -> Result<Value, Error> {
@@ -3124,7 +3161,7 @@ fn holders_set(what: &str, holders: &[&str]) -> Result<Value, Error> {
 /// the optional `selection_counts` and `expires_at`, `asserted_at`, and
 /// `refs.head` the bundle. No `author`, no `claimant`, no `refs.target` (the
 /// CDDL names the bundle alone; the selection is bound by its digest), and
-/// no placement members (the CDDL states none for a steward purge).
+/// the placement members the caller states ([`PurgePlacement`]).
 ///
 /// # Errors
 /// `InvalidArgument` for an empty selection, a malformed record id (a key is
@@ -3163,11 +3200,13 @@ pub fn steward_purge_notice(pen: &Pen, n: &StewardPurgeNotice<'_>) -> Result<Dra
             t("refs"),
             Refs {
                 head: Some(n.bundle),
+                voice: n.placement.voice(),
                 ..Refs::default()
             }
             .value(),
         ),
     ];
+    m.extend(n.placement.members());
     if let Some(c) = n.selection_counts {
         m.push((
             t("selection_counts"),
@@ -3189,7 +3228,7 @@ pub fn steward_purge_notice(pen: &Pen, n: &StewardPurgeNotice<'_>) -> Result<Dra
 /// v62.0.3 — a RULING on a steward purge (CC 4.5.5; CC ruling C35): the
 /// holders' reconsideration of the purge, `refs.target` the notice and
 /// `refs.head` the bundle in force (the standing the ruling is made under).
-/// No placement: the action has none.
+/// Placed as the notice it rules on ([`PurgePlacement`]).
 #[derive(Clone, Copy, Debug)]
 pub struct StewardPurgeRuling<'a> {
     /// One of [`RECONSIDERATION_GROUNDS`].
@@ -3201,6 +3240,8 @@ pub struct StewardPurgeRuling<'a> {
     pub bundle: &'a Digest32,
     /// The steward purge notice ruled on: `refs.target`.
     pub notice: &'a Digest32,
+    /// Where the ruling is placed: as the notice it rules on is.
+    pub placement: PurgePlacement<'a>,
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,
 }
@@ -3237,11 +3278,14 @@ pub fn steward_purge_ruling(pen: &Pen, r: &StewardPurgeRuling<'_>) -> Result<Dra
             Refs {
                 head: Some(r.bundle),
                 target: Some(r.notice),
+                voice: r.placement.voice(),
                 ..Refs::default()
             }
             .value(),
         ),
     ];
+    let mut m = m;
+    m.extend(r.placement.members());
     finish(
         pen,
         &pen.iss,

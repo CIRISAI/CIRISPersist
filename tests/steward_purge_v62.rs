@@ -26,7 +26,7 @@
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     file_row, found_room, further_voice, steward_purge_notice, ContentFacts, FileAddress, FileBody,
-    Founder, Founding, GroupKind, Pen, RoomVoice, StewardPurgeNotice,
+    Founder, Founding, GroupKind, Pen, PurgePlacement, RoomVoice, StewardPurgeNotice,
 };
 use ciris_persist::ask::steward::{blob_record, row_record, StewardCount};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -289,6 +289,7 @@ fn notice_draft(pen: &Pen, bundle: &Digest32, lineage: &str, selection: &[String
             good_faith_statement: "in good faith",
             claim_text: "mock-LLM traces that never ran",
             expires_at_ms: None,
+            placement: PurgePlacement::Commons,
             asserted_at_ms: 4000,
         },
     )
@@ -324,6 +325,7 @@ async fn scenario_waiting(nodes: NodeMaker) {
             good_faith_statement: "g",
             claim_text: "c",
             expires_at_ms: None,
+            placement: PurgePlacement::Commons,
             asserted_at_ms: 4000,
         },
     )
@@ -609,6 +611,7 @@ async fn scenario_counted(nodes: NodeMaker) {
             outcome: "reversed",
             bundle: &bundle,
             notice: &n.0,
+            placement: PurgePlacement::Commons,
             asserted_at_ms: 5000,
         },
     )
