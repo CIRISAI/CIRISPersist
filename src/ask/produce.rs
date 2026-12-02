@@ -1635,6 +1635,9 @@ pub enum GrantPlacement<'a> {
     SelfScope,
     /// A family or a community: `cohort_scope` and its id member.
     Group(GroupKind, &'a str),
+    /// `cohort_scope` federation: the revocation of an occurrence placed at the
+    /// commons states the scope it ends.
+    Federation,
     /// A room key evicted from a private room's voice roster: as `Group`. The
     /// eviction is a row of the voice's own key roster, so its head is in
     /// `refs.head` and it names no `also.voice`; the head carried here is not
@@ -1919,6 +1922,7 @@ pub fn evict_device(pen: &Pen, e: &Eviction<'_>) -> Result<Draft, Error> {
     }
     match placement {
         GrantPlacement::SelfScope => m.push((t("cohort_scope"), t("self"))),
+        GrantPlacement::Federation => m.push((t("cohort_scope"), t("federation"))),
         GrantPlacement::Group(kind, id) => {
             let (_, scope, room_member) = kind.parts();
             m.push((t("cohort_scope"), t(scope)));

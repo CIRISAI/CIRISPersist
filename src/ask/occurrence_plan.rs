@@ -10,41 +10,65 @@
 //! STATES its `cohort_scope` and the Kernel's `audience::place` places it. What
 //! persist owes is the producer duty: which rows to make, and at which scope.
 //!
-//! [`own_route_scope`] / [`self_route`]: a node's own route row is stated at
-//! `federation` ONLY where a live owner binding of that node sits at
-//! `federation`; otherwise at `self`. Decided from held state.
+//! Two parts:
+//!
+//! 1. [`own_route_scope`] / [`self_route`]: a node's own route row is stated at
+//!    `federation` ONLY where a live owner binding of that node sits at
+//!    `federation`; otherwise at `self`. Decided from held state.
+//! 2. [`plan_occurrences`]: the drafts a person owes. The decision is the pure
+//!    [`plan`] over [`PlanFacts`]; [`plan_occurrences`] only READS the facts.
+//!
+//! The planner signs nothing and returns [`PlannedDraft`]s: a [`Draft`] where
+//! persist has a producer, and a distinct [`PlannedDraft::Addressed`] where it
+//! has none (see there).
 
 use crate::ask::audience::{not_by_room_keys, AudienceError, OWNERSHIP_PREFIX};
-use crate::ask::produce::{occurrence, BindingScope, Occurrence, OccurrenceKind, Pen};
+use crate::ask::produce::{
+    evict_device, occurrence, BindingScope, Eviction, GrantPlacement, GroupKind, Occurrence,
+    OccurrenceKind, Pen,
+};
 use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::emit::Draft;
 use crate::federation::FederationDirectory;
 use crate::present::{Key, PRow};
 use ciris_verify_core::namespace_match::family_id;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Why a plan or a placement could not be made.
 #[derive(Debug, thiserror::Error)]
 pub enum PlanError {
     /// A held-state read failed or is incomplete.
     #[error("reading held state: {0}")]
-    Read(#[from] AudienceError),
+    Read(Box<AudienceError>),
     /// A producer refused.
     #[error("producing: {0}")]
-    Produce(#[from] crate::federation::Error),
+    Produce(Box<crate::federation::Error>),
     /// The draft asked for cannot be made for this scope.
     #[error("{0}")]
     Unsupported(String),
 }
 
+impl From<crate::federation::Error> for PlanError {
+    fn from(e: crate::federation::Error) -> Self {
+        PlanError::Produce(Box::new(e))
+    }
+}
+
+impl From<AudienceError> for PlanError {
+    fn from(e: AudienceError) -> Self {
+        PlanError::Read(Box::new(e))
+    }
+}
+
 impl From<crate::ask::seats::AskError> for PlanError {
     fn from(e: crate::ask::seats::AskError) -> Self {
-        PlanError::Read(e.into())
+        PlanError::Read(Box::new(e.into()))
     }
 }
 
 impl From<rows::Error> for PlanError {
     fn from(e: rows::Error) -> Self {
-        PlanError::Read(e.into())
+        PlanError::Read(Box::new(e.into()))
     }
 }
 
@@ -106,6 +130,19 @@ impl OwedScope {
             Self::Species => BindingScope::Species,
             Self::Biosphere => BindingScope::Biosphere,
             Self::Addressed(_) => return None,
+        })
+    }
+
+    /// The scope as an `identity:occurrence_revocation` row states it; `None`
+    /// where [`evict_device`] has no placement for it.
+    #[must_use]
+    pub fn grant_placement(&self) -> Option<GrantPlacement<'_>> {
+        Some(match self {
+            Self::SelfScope => GrantPlacement::SelfScope,
+            Self::Federation => GrantPlacement::Federation,
+            Self::Family(g) => GrantPlacement::Group(GroupKind::Family, g),
+            Self::Community(g) => GrantPlacement::Group(GroupKind::Community, g),
+            _ => return None,
         })
     }
 }
@@ -214,4 +251,254 @@ where
     let mut o = o.clone();
     o.at = at;
     Ok(occurrence(pen, &o)?)
+}
+
+// ---- 2. the planner -----------------------------------------------------------
+
+/// One device of the person and the scopes it is already held at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceFacts {
+    /// The device key.
+    pub device: Key,
+    /// The scopes of its live, concluded occurrence rows.
+    pub held: BTreeSet<OwedScope>,
+}
+
+/// What the planner decides over.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlanFacts {
+    /// The scope of every live binding of every node the person owns
+    /// (bindings only: a room seat places no device).
+    pub bindings: BTreeSet<OwedScope>,
+    /// The person's devices.
+    pub devices: Vec<DeviceFacts>,
+}
+
+/// An occurrence owed: `device`'s `identity:occurrence` at `scope`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwedOccurrence {
+    /// The device (occurrence key).
+    pub device: Key,
+    /// Where the row is to be placed.
+    pub scope: OwedScope,
+}
+
+/// A withdrawal owed: `device`'s occurrence at `scope` is held and no binding
+/// places a device there any more; the `occurrence_revocation` states `scope`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwedWithdrawal {
+    /// The device whose occurrence ends.
+    pub device: Key,
+    /// The scope of the occurrence it ends.
+    pub scope: OwedScope,
+}
+
+/// What a person owes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Plan {
+    /// Occurrences to make.
+    pub owed: Vec<OwedOccurrence>,
+    /// Occurrences to end.
+    pub withdrawals: Vec<OwedWithdrawal>,
+}
+
+/// The cohorts owed: those of the bindings, plus `self` always.
+#[must_use]
+pub fn cohorts(f: &PlanFacts) -> BTreeSet<OwedScope> {
+    let mut c = f.bindings.clone();
+    c.insert(OwedScope::SelfScope);
+    c
+}
+
+/// The planner's decision. One occurrence per device per cohort, less what is
+/// held (so a new binding yields a row per device, a new device a row per
+/// cohort); a withdrawal for each held occurrence at a scope no binding places
+/// a device at. Ordered by device, then scope.
+#[must_use]
+pub fn plan(f: &PlanFacts) -> Plan {
+    let want = cohorts(f);
+    let mut p = Plan::default();
+    let mut devices: Vec<&DeviceFacts> = f.devices.iter().collect();
+    devices.sort_by(|a, b| a.device.cmp(&b.device));
+    for d in devices {
+        for s in want.difference(&d.held) {
+            p.owed.push(OwedOccurrence {
+                device: d.device.clone(),
+                scope: s.clone(),
+            });
+        }
+        for s in d.held.difference(&want) {
+            p.withdrawals.push(OwedWithdrawal {
+                device: d.device.clone(),
+                scope: s.clone(),
+            });
+        }
+    }
+    p
+}
+
+/// A draft owed, unsigned.
+#[derive(Clone, Debug)]
+pub enum PlannedDraft {
+    /// A row persist has a producer for.
+    Row(Draft),
+    /// An occurrence (or its withdrawal) ADDRESSED to a contact: it travels
+    /// sealed in the contact exchange, not as a placed row. Persist has no
+    /// producer for it (no `identity:occurrence` producer states an address,
+    /// and there is no contact-exchange carrier yet), so no [`Draft`] exists;
+    /// this names what the carrier is owed.
+    Addressed {
+        /// The contact it is addressed to.
+        contact: Key,
+        /// The device whose occurrence it is.
+        device: Key,
+        /// True for the withdrawal, false for the occurrence.
+        withdrawal: bool,
+    },
+}
+
+impl OwedOccurrence {
+    /// The draft: `template` with its `at` replaced by [`Self::scope`] (its
+    /// occurrence key must be [`Self::device`]).
+    ///
+    /// # Errors
+    /// [`PlanError::Unsupported`] for a template of another device; as
+    /// [`occurrence`].
+    pub fn draft(&self, pen: &Pen, template: &Occurrence<'_>) -> Result<PlannedDraft, PlanError> {
+        if template.occurrence_key_id != self.device {
+            return Err(PlanError::Unsupported(
+                "the template is another device's occurrence".into(),
+            ));
+        }
+        if let OwedScope::Addressed(c) = &self.scope {
+            return Ok(PlannedDraft::Addressed {
+                contact: c.clone(),
+                device: self.device.clone(),
+                withdrawal: false,
+            });
+        }
+        let mut o = template.clone();
+        o.at = self
+            .scope
+            .binding_scope()
+            .ok_or_else(|| PlanError::Unsupported("no placement states this scope".into()))?;
+        Ok(PlannedDraft::Row(occurrence(pen, &o)?))
+    }
+}
+
+impl OwedWithdrawal {
+    /// The `occurrence_revocation`: `template` with its placement replaced by
+    /// [`Self::scope`] (its occurrence key must be [`Self::device`]).
+    ///
+    /// # Errors
+    /// [`PlanError::Unsupported`] for another device's template, or a scope
+    /// [`evict_device`] has no placement for; as [`evict_device`].
+    pub fn draft(&self, pen: &Pen, template: &Eviction<'_>) -> Result<PlannedDraft, PlanError> {
+        if template.occurrence_key_id != self.device {
+            return Err(PlanError::Unsupported(
+                "the template is another device's eviction".into(),
+            ));
+        }
+        if let OwedScope::Addressed(c) = &self.scope {
+            return Ok(PlannedDraft::Addressed {
+                contact: c.clone(),
+                device: self.device.clone(),
+                withdrawal: true,
+            });
+        }
+        let mut e = *template;
+        e.placement = self.scope.grant_placement().ok_or_else(|| {
+            PlanError::Unsupported("occurrence_revocation has no placement for this scope".into())
+        })?;
+        Ok(PlannedDraft::Row(evict_device(pen, &e)?))
+    }
+}
+
+/// Read the facts for `person` and plan. `new_devices` are device keys the
+/// caller is adding (a new device has no held row yet, so no read can find
+/// it): each is owed a row per cohort.
+///
+/// The reading scans the ownership family (`rows_by_family`, SLOW(lead): no
+/// indexed read by owner). A node is the person's when its one live owner is
+/// the person or one of the person's live keys.
+///
+/// # Errors
+/// [`PlanError::Read`].
+pub async fn plan_occurrences<D>(
+    dir: &D,
+    person: &Key,
+    new_devices: &[Key],
+) -> Result<Plan, PlanError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let facts = read_facts(dir, person, new_devices).await?;
+    Ok(plan(&facts))
+}
+
+/// The facts [`plan_occurrences`] decides over.
+///
+/// # Errors
+/// [`PlanError::Read`].
+pub async fn read_facts<D>(
+    dir: &D,
+    person: &Key,
+    new_devices: &[Key],
+) -> Result<PlanFacts, PlanError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut owners = crate::ask::seats::person_keys(dir, person).await?;
+    owners.insert(person.clone());
+    // Every node some held ownership row is about.
+    let mut nodes: BTreeSet<Key> = BTreeSet::new();
+    for id in rows::rows_by_family(dir, &family_id(OWNERSHIP_PREFIX)).await? {
+        if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            nodes.insert(r.sub.clone());
+        }
+    }
+    let mut bindings = BTreeSet::new();
+    for node in &nodes {
+        let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await?;
+        let ids = not_by_room_keys(dir, &ids).await?;
+        let reading = match crate::ask::seats::owner_reading(dir, node, &ids).await {
+            Ok(r) => r,
+            Err(crate::ask::seats::AskError::Waiting { .. }) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let owned = reading.owner.as_ref().is_some_and(|o| {
+            owners.contains(o) && reading.nodes_of.get(o).is_some_and(|n| n.contains(node))
+        });
+        if !owned {
+            continue;
+        }
+        bindings.extend(live_scopes(dir, &reading.live).await?);
+    }
+    // The devices: every live key of the person that an occurrence row adds,
+    // with the scopes of its concluded rows.
+    let mut held: BTreeMap<Key, BTreeSet<OwedScope>> = BTreeMap::new();
+    for d in crate::ask::seats::devices_of(dir, person, true).await? {
+        if !d.live {
+            continue;
+        }
+        let Some(row) = d.occurrence_row else {
+            continue;
+        };
+        let entry = held.entry(d.key.clone()).or_default();
+        if crate::ask::seats::row_concluded(dir, &row).await? {
+            if let Loaded::Row(r) = rows::load_row(dir, &row).await? {
+                entry.extend(scope_of_row(&r));
+            }
+        }
+    }
+    for k in new_devices {
+        held.entry(k.clone()).or_default();
+    }
+    Ok(PlanFacts {
+        bindings,
+        devices: held
+            .into_iter()
+            .map(|(device, held)| DeviceFacts { device, held })
+            .collect(),
+    })
 }

@@ -4,7 +4,9 @@
 //! (a) LEAK: a node's own route states `self` unless a LIVE owner binding of
 //!     that node sits at `federation`; withdrawn, it goes back to `self`. Run on
 //!     sqlite and (where `CIRIS_PERSIST_TEST_PG_URL` is set) postgres.
-//!
+//! (b) PLAN: the cohort derivation over held state, both backends, then the
+//!     planner's decision as a table over the cases of the ruling.
+
 #![cfg(feature = "sqlite")]
 
 #[cfg(feature = "postgres")]
@@ -12,9 +14,12 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::occurrence_plan::{own_route_scope, self_route};
+use ciris_persist::ask::occurrence_plan::{
+    own_route_scope, plan, read_facts, self_route, DeviceFacts, OwedScope, PlanFacts, PlannedDraft,
+};
 use ciris_persist::ask::produce::{
-    claim_withdraw, owner_binding, BindingScope, Occurrence, OccurrenceKind, Pen,
+    claim_withdraw, evict_device, owner_binding, BindingScope, Eviction, Occurrence,
+    OccurrenceKind, Pen,
 };
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
@@ -22,6 +27,7 @@ use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ciris_verify_core::cde::Value;
 use ed25519_dalek::SigningKey;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 struct Person {
@@ -145,6 +151,7 @@ async fn scenario(dsn: &str) {
     let d = node.engine.federation_directory();
     let d = d.as_ref();
     let key = node.pen.iss.clone();
+    let dev = "urn:ietf:params:oauth:ckt:sha-256:device".to_owned();
     let base = now_ms() + 1_000;
 
     // No owner binding at all: self; and a caller that WRITES federation is
@@ -156,6 +163,8 @@ async fn scenario(dsn: &str) {
     let o = route(&node, BindingScope::Federation);
     let drafted = self_route(d, &node.pen, &o).await.expect("self route");
     assert_eq!(stated_scope(&drafted), "self", "no binding: self");
+    let f = read_facts(d, &owner.pen.iss, &[]).await.unwrap();
+    assert!(f.bindings.is_empty(), "no binding places no cohort: {f:?}");
 
     // A binding at self: still self.
     let b_self = bind(&node, &owner, BindingScope::SelfScope, base).await;
@@ -163,6 +172,10 @@ async fn scenario(dsn: &str) {
         .await
         .unwrap();
     assert_eq!(stated_scope(&drafted), "self", "a binding at self: self");
+    let f = read_facts(d, &owner.pen.iss, std::slice::from_ref(&dev))
+        .await
+        .unwrap();
+    assert_eq!(f.bindings, BTreeSet::from([OwedScope::SelfScope]), "{f:?}");
 
     // Withdrawn, then a live binding at federation: federation.
     withdraw(&node, &owner, &b_self, base + 100).await;
@@ -175,6 +188,16 @@ async fn scenario(dsn: &str) {
         "federation",
         "a live binding at federation: federation (whatever the caller wrote)"
     );
+    let f = read_facts(d, &owner.pen.iss, std::slice::from_ref(&dev))
+        .await
+        .unwrap();
+    assert_eq!(f.bindings, BTreeSet::from([OwedScope::Federation]), "{f:?}");
+    let p = plan(&f);
+    assert_eq!(
+        p.owed.iter().map(|o| o.scope.clone()).collect::<Vec<_>>(),
+        vec![OwedScope::SelfScope, OwedScope::Federation],
+        "a new device is owed a row per cohort: {p:?}"
+    );
 
     // Withdrawn: back to self.
     withdraw(&node, &owner, &b_fed, base + 300).await;
@@ -182,20 +205,230 @@ async fn scenario(dsn: &str) {
         .await
         .unwrap();
     assert_eq!(stated_scope(&drafted), "self", "withdrawn: back to self");
+    let f = read_facts(d, &owner.pen.iss, &[]).await.unwrap();
+    assert!(f.bindings.is_empty(), "{f:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_nodes_own_route_follows_its_live_federation_binding() {
+async fn a_nodes_own_route_follows_its_live_federation_binding_and_the_cohorts_are_read() {
     scenario("sqlite::memory:").await;
 }
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_nodes_own_route_follows_its_live_federation_binding_postgres() {
+async fn a_nodes_own_route_follows_its_live_federation_binding_and_the_cohorts_are_read_postgres() {
     let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
         eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
     scenario(&dsn).await;
     fresh_pg::drop_pg(&base, &name).await;
+}
+
+// ---- the planner's decision ---------------------------------------------------
+
+fn fam(g: &str) -> OwedScope {
+    OwedScope::Family(g.into())
+}
+
+fn facts(bindings: &[OwedScope], devices: &[(&str, &[OwedScope])]) -> PlanFacts {
+    PlanFacts {
+        bindings: bindings.iter().cloned().collect(),
+        devices: devices
+            .iter()
+            .map(|(d, h)| DeviceFacts {
+                device: (*d).into(),
+                held: h.iter().cloned().collect(),
+            })
+            .collect(),
+    }
+}
+
+fn owed(f: &PlanFacts) -> Vec<(String, OwedScope)> {
+    plan(f)
+        .owed
+        .into_iter()
+        .map(|o| (o.device, o.scope))
+        .collect()
+}
+
+fn ended(f: &PlanFacts) -> Vec<(String, OwedScope)> {
+    plan(f)
+        .withdrawals
+        .into_iter()
+        .map(|o| (o.device, o.scope))
+        .collect()
+}
+
+fn pairs(v: &[(&str, OwedScope)]) -> Vec<(String, OwedScope)> {
+    v.iter().map(|(d, s)| ((*d).into(), s.clone())).collect()
+}
+
+use OwedScope::{Addressed, Federation, SelfScope};
+
+#[test]
+fn the_plan_owes_one_row_per_device_per_cohort_and_self_always() {
+    // (name, facts, owed, ended)
+    type Case = (
+        &'static str,
+        PlanFacts,
+        Vec<(&'static str, OwedScope)>,
+        Vec<(&'static str, OwedScope)>,
+    );
+    let cases: Vec<Case> = vec![
+        (
+            "no binding: self alone, always",
+            facts(&[], &[("d1", &[])]),
+            vec![("d1", SelfScope)],
+            vec![],
+        ),
+        (
+            "self held, nothing else owed",
+            facts(&[], &[("d1", &[SelfScope])]),
+            vec![],
+            vec![],
+        ),
+        (
+            "a binding at federation: a row there too",
+            facts(&[Federation], &[("d1", &[SelfScope])]),
+            vec![("d1", Federation)],
+            vec![],
+        ),
+        (
+            "a NEW BINDING yields a draft per device",
+            facts(
+                &[Federation, fam("F")],
+                &[
+                    ("d1", &[SelfScope, Federation]),
+                    ("d2", &[SelfScope, Federation]),
+                ],
+            ),
+            vec![("d1", fam("F")), ("d2", fam("F"))],
+            vec![],
+        ),
+        (
+            "a NEW DEVICE yields a draft per cohort",
+            facts(
+                &[Federation, fam("F")],
+                &[("d1", &[SelfScope, Federation, fam("F")]), ("d2", &[])],
+            ),
+            vec![("d2", SelfScope), ("d2", Federation), ("d2", fam("F"))],
+            vec![],
+        ),
+        (
+            "a binding addressed to a contact yields an addressed occurrence",
+            facts(&[Addressed("c1".into())], &[("d1", &[SelfScope])]),
+            vec![("d1", Addressed("c1".into()))],
+            vec![],
+        ),
+        (
+            "a binding withdrawn: the occurrence at its scope ends",
+            facts(&[], &[("d1", &[SelfScope, Federation])]),
+            vec![],
+            vec![("d1", Federation)],
+        ),
+        (
+            "an announcement ends: federation ends, the group stays",
+            facts(&[fam("F")], &[("d1", &[SelfScope, Federation, fam("F")])]),
+            vec![],
+            vec![("d1", Federation)],
+        ),
+        (
+            "a contact binding withdrawn: the addressed occurrence ends",
+            facts(&[], &[("d1", &[SelfScope, Addressed("c1".into())])]),
+            vec![],
+            vec![("d1", Addressed("c1".into()))],
+        ),
+        (
+            "a room seat is not a binding: it places nothing (no cohort from it)",
+            facts(&[], &[("d1", &[SelfScope])]),
+            vec![],
+            vec![],
+        ),
+        (
+            "self is never withdrawn even with no binding anywhere",
+            facts(&[], &[("d1", &[SelfScope])]),
+            vec![],
+            vec![],
+        ),
+    ];
+    for (name, f, want_owed, want_ended) in cases {
+        assert_eq!(owed(&f), pairs(&want_owed), "owed: {name}");
+        assert_eq!(ended(&f), pairs(&want_ended), "ended: {name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_drafts_state_the_scope_they_place_and_end_and_an_addressed_one_is_a_distinct_kind() {
+    let p = person(0x51, "sqlite::memory:").await;
+    let dev = person(0x52, "sqlite::memory:").await;
+    let head = [0xD1u8; 32];
+    let tmpl = Occurrence {
+        kind: OccurrenceKind::DeviceUnderPerson {
+            bound_key_types: &["user"],
+        },
+        identity_key_id: &p.pen.iss,
+        occurrence_key_id: &dev.pen.iss,
+        device_class: "phone",
+        asserted_at_ms: 6_000,
+        valid_until_ms: None,
+        hardware_attestation: None,
+        encryption_pubkeys: None,
+        transport: None,
+        dial_hints: &[],
+        head: &head,
+        further_heads: &[],
+        cites: &[head],
+        room_binding_xwing_pubkey: None,
+        at: BindingScope::SelfScope,
+    };
+    let ev = Eviction {
+        placement: ciris_persist::ask::produce::GrantPlacement::SelfScope,
+        identity_key_id: &p.pen.iss,
+        occurrence_key_id: &dev.pen.iss,
+        author: Some(&p.pen.iss),
+        revoked_at_ms: 7_000,
+        effective_at_ms: 7_000,
+        head: &head,
+        further_heads: &[],
+        cites: &[head],
+        asserted_at_ms: 7_000,
+    };
+    let f = facts(
+        &[Federation, Addressed("c1".into())],
+        &[("PLACEHOLDER", &[SelfScope, fam("G")])],
+    );
+    let mut f = f;
+    f.devices[0].device = dev.pen.iss.clone();
+    let plan = plan(&f);
+    let row = |d: PlannedDraft| match d {
+        PlannedDraft::Row(r) => r,
+        other => panic!("a row was owed: {other:?}"),
+    };
+    for o in &plan.owed {
+        match &o.scope {
+            Addressed(c) => assert!(matches!(
+                o.draft(&p.pen, &tmpl).unwrap(),
+                PlannedDraft::Addressed { contact, withdrawal: false, .. } if &contact == c
+            )),
+            s => {
+                let d = row(o.draft(&p.pen, &tmpl).unwrap());
+                assert_eq!(s, &Federation);
+                assert_eq!(stated_scope(&d), "federation");
+            }
+        }
+    }
+    // The withdrawal states the scope it ends.
+    assert_eq!(plan.withdrawals.len(), 1);
+    let w = &plan.withdrawals[0];
+    assert_eq!(w.scope, fam("G"));
+    let d = row(w.draft(&p.pen, &ev).unwrap());
+    assert_eq!(stated_scope(&d), "family");
+    // And the federation placement exists on the producer.
+    let mut fed = ev;
+    fed.placement = ciris_persist::ask::produce::GrantPlacement::Federation;
+    assert_eq!(
+        stated_scope(&evict_device(&p.pen, &fed).unwrap()),
+        "federation"
+    );
 }
