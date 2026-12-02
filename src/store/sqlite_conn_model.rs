@@ -438,6 +438,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("remove_dial_hints", ConnClass::Write),
     // v62.0.0 (slice E2a) — the edition-2 statement store.
     ("edition2_statements_about", ConnClass::Read),
+    ("edition2_rows_authored_in_family", ConnClass::Read),
     ("edition2_objects", ConnClass::Read),
     ("edition2_voices", ConnClass::Read),
     // v62.0.0 (AU-fix1) — the first-held instant of a row.

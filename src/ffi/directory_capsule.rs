@@ -1773,6 +1773,14 @@ pub enum DirectoryOp {
         /// The CWT `sub`.
         sub: String,
     },
+    /// v62.0.3 — [`FederationDirectory::edition2_rows_authored_in_family`].
+    /// Result rides `Edition2RowIds`. APPEND-ONLY (Growth).
+    Edition2RowsAuthored {
+        /// The statement family.
+        family: String,
+        /// The payload `author`.
+        author: String,
+    },
     /// v62.0.0 (PX-fix1) — [`FederationDirectory::edition2_voices`]. Result
     /// rides `Edition2Statements`. APPEND-ONLY (Growth).
     Edition2Voices {
@@ -5244,6 +5252,29 @@ impl FederationDirectory for OpsDirectory {
             .await?
         {
             DirectoryOpResult::Edition2Statements(v) => Ok(v),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn edition2_rows_authored_in_family(
+        &self,
+        family: &str,
+        author: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        match self
+            .run_op(&DirectoryOp::Edition2RowsAuthored {
+                family: family.to_owned(),
+                author: author.to_owned(),
+            })
+            .await?
+        {
+            DirectoryOpResult::Edition2RowIds(v) => Ok(v
+                .into_iter()
+                .map(crate::federation::edition2::names::RowId)
+                .collect()),
             DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
             _ => Err(Error::Backend(
                 "directory ops proxy: unexpected result variant".into(),

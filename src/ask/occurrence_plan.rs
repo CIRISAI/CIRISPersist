@@ -417,9 +417,9 @@ impl OwedWithdrawal {
 /// caller is adding (a new device has no held row yet, so no read can find
 /// it): each is owed a row per cohort.
 ///
-/// The reading scans the ownership family (`rows_by_family`, SLOW(lead): no
-/// indexed read by owner). A node is the person's when its one live owner is
-/// the person or one of the person's live keys.
+/// A node is the person's when its one live owner is the person or one of the
+/// person's live keys; the candidate nodes are read by owner (author) through
+/// an index, never by a scan of the ownership family.
 ///
 /// # Errors
 /// [`PlanError::Read`].
@@ -449,11 +449,18 @@ where
 {
     let mut owners = crate::ask::seats::person_keys(dir, person).await?;
     owners.insert(person.clone());
-    // Every node some held ownership row is about.
+    // Every node an owner binding of one of the person's keys is about: read
+    // by author through the (family, author, row_id) index (V303).
     let mut nodes: BTreeSet<Key> = BTreeSet::new();
-    for id in rows::rows_by_family(dir, &family_id(OWNERSHIP_PREFIX)).await? {
-        if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
-            nodes.insert(r.sub.clone());
+    for owner in &owners {
+        for id in dir
+            .edition2_rows_authored_in_family(&family_id(OWNERSHIP_PREFIX), owner)
+            .await
+            .map_err(rows::Error::from)?
+        {
+            if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+                nodes.insert(r.sub.clone());
+            }
         }
     }
     let mut bindings = BTreeSet::new();

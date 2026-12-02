@@ -669,6 +669,81 @@ async fn an_occurrence_and_its_revocation_state_every_listed_scope() {
     }
 }
 
+/// The owner read is by index on both backends: the statement
+/// `rows_authored_*` runs is planned through `ceg_statements_family_author`
+/// (V303), a covering index, not a scan of the family.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_read_uses_the_author_index_on_sqlite() {
+    use ciris_persist::federation::edition2::store::ROWS_AUTHORED_SQLITE;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("plan.db");
+    let dsn = format!("sqlite:///{}", path.display());
+    let _owner = person(0x57, &dsn).await;
+    let conn = rusqlite::Connection::open(&path).expect("open the file");
+    let mut st = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {ROWS_AUTHORED_SQLITE}"))
+        .expect("explain");
+    let plan: Vec<String> = st
+        .query_map(rusqlite::params!["f", "a"], |r| r.get::<_, String>(3))
+        .expect("plan")
+        .map(Result::unwrap)
+        .collect();
+    println!("SQLITE PLAN {plan:?}");
+    assert!(
+        plan.iter()
+            .any(|d| d.contains("ceg_statements_family_author")
+                && d.contains("COVERING INDEX")
+                && d.contains("(family=? AND author=?)")),
+        "the owner read is a covering index search: {plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|d| d.starts_with("SCAN")),
+        "and no table scan: {plan:?}"
+    );
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_owner_read_uses_the_author_index_on_postgres() {
+    use ciris_persist::federation::edition2::store::ROWS_AUTHORED_POSTGRES;
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    let _store = person(0x58, &dsn).await; // runs the migrations
+    let (client, conn) = tokio_postgres::connect(&dsn, tokio_postgres::NoTls)
+        .await
+        .expect("connect");
+    tokio::spawn(conn);
+    // A table this small is read by a seq scan whatever the indexes are; the
+    // question is whether the index CAN answer it, so seq scans are off.
+    client
+        .batch_execute("SET enable_seqscan = off")
+        .await
+        .expect("set");
+    let rows = client
+        .query(
+            &format!(
+                "EXPLAIN {}",
+                ROWS_AUTHORED_POSTGRES
+                    .replace("$1", "'f'")
+                    .replace("$2", "'a'")
+            ),
+            &[],
+        )
+        .await
+        .expect("explain");
+    let plan: Vec<String> = rows.iter().map(|r| r.get::<_, String>(0)).collect();
+    println!("PG PLAN {plan:?}");
+    assert!(
+        plan.iter()
+            .any(|l| l.contains("ceg_statements_family_author")),
+        "the owner read goes through the author index: {plan:?}"
+    );
+    drop(client);
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
 // ---- the planner's decision ---------------------------------------------------
 
 fn fam(g: &str) -> OwedScope {

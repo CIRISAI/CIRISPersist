@@ -2104,6 +2104,22 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v62.0.3 (CC 5.4.6, the occurrence planner) — the row ids of the held
+    /// statements of `family` whose payload `author` is `author` (an owner's
+    /// bindings, by the owner). Indexed by `(family, author, row_id)` (V303).
+    /// Refuses by default (`Unsupported`); the sqlite and postgres backends read
+    /// `ceg_statements`, the proxy routes it (`Edition2RowsAuthored`).
+    async fn edition2_rows_authored_in_family(
+        &self,
+        family: &str,
+        author: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        let _ = (family, author);
+        Err(Error::Unsupported {
+            method: "edition2_rows_authored_in_family",
+        })
+    }
+
     /// v62.0.0 (slice E2a, CC 2.6.1.9) — every held voice of one edition-2
     /// row id: the statements over one payload that a counted row's fold
     /// counts (`cosign:{state}` keys on `event_row_id`). Refuses by default

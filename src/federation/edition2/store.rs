@@ -323,6 +323,71 @@ pub fn statements_about_sqlite(
     rows.collect::<Result<Vec<_>, _>>().map_err(be)
 }
 
+/// sqlite: the row ids of the statements of `family` authored by `author`.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn rows_authored_sqlite(
+    conn: &rusqlite::Connection,
+    family: &str,
+    author: &str,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error> {
+    let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
+    let mut st = conn
+        .prepare(&format!("{ROWS_AUTHORED_SQLITE} ORDER BY row_id"))
+        .map_err(be)?;
+    let rows = st
+        .query_map(rusqlite::params![family, author], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })
+        .map_err(be)?;
+    rows.map(|r| {
+        let b = r.map_err(be)?;
+        <[u8; 32]>::try_from(b.as_slice())
+            .map(super::names::RowId)
+            .map_err(|_| crate::federation::Error::Backend("ceg_statements: row_id".into()))
+    })
+    .collect()
+}
+
+/// The statement [`rows_authored_sqlite`] runs (the plan witness reads it).
+pub const ROWS_AUTHORED_SQLITE: &str =
+    "SELECT DISTINCT row_id FROM ceg_statements WHERE family = ?1 AND author = ?2";
+
+/// The statement [`rows_authored_postgres`] runs (the plan witness reads it).
+pub const ROWS_AUTHORED_POSTGRES: &str =
+    "SELECT DISTINCT row_id FROM cirislens.ceg_statements WHERE family = $1 AND author = $2";
+
+/// postgres: the row ids of the statements of `family` authored by `author`.
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn rows_authored_postgres<C>(
+    client: &C,
+    family: &str,
+    author: &str,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let rows = client
+        .query(
+            &format!("{ROWS_AUTHORED_POSTGRES} ORDER BY row_id"),
+            &[&family, &author],
+        )
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("ceg_statements: {e}")))?;
+    rows.iter()
+        .map(|r| {
+            <[u8; 32]>::try_from(r.get::<_, Vec<u8>>(0).as_slice())
+                .map(super::names::RowId)
+                .map_err(|_| crate::federation::Error::Backend("ceg_statements: row_id".into()))
+        })
+        .collect()
+}
+
 /// sqlite: the rows that name `named` under `role`.
 ///
 /// # Errors

@@ -134,7 +134,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 204 delegations, generated. Every one: fault first, then delegate.
+// 205 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -342,6 +342,18 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.edition2_roster_proposal(row_id_hex).await
+    }
+    async fn edition2_rows_authored_in_family(
+        &self,
+        family: &str,
+        author: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        if let Some(e) = self.faulted("edition2_rows_authored_in_family") {
+            return Err(e);
+        }
+        self.inner
+            .edition2_rows_authored_in_family(family, author)
+            .await
     }
     async fn edition2_rows_naming(
         &self,

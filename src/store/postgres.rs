@@ -7341,6 +7341,18 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         crate::federation::edition2::store::statements_about_postgres(&client, family, sub).await
     }
 
+    async fn edition2_rows_authored_in_family(
+        &self,
+        family: &str,
+        author: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        crate::federation::edition2::store::rows_authored_postgres(&client, family, author).await
+    }
+
     async fn edition2_objects(&self, typ: &str) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
         let client = self
             .get_client()
