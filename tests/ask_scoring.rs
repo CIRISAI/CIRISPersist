@@ -17,9 +17,9 @@ use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::Pen;
 use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::ask::scoring::{
-    capacity_rows_about, capacity_rows_by, capacity_score, equivocations, retraction_ledger,
-    trace_holding, trace_holding_by_hash, CapacityMeasure, CapacityScore, RelayDelivery,
-    RetractionKind, EQUIVOCATION_KIND,
+    capacity_rows_about, capacity_rows_by, capacity_score, equivocations, key_revoked_at,
+    retraction_ledger, trace_holding, trace_holding_by_hash, CapacityMeasure, CapacityScore,
+    RelayDelivery, RetractionKind, EQUIVOCATION_KIND,
 };
 use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
@@ -678,5 +678,103 @@ async fn a_revoked_keys_rows_do_not_accuse_it_postgres() {
         return;
     };
     revoked_body(&s).await;
+    drop_store(s).await;
+}
+
+// ---- 5. revocations project into federation_revocations --------------------
+
+/// `who`'s revocation of its own key, kept through `store`'s door.
+async fn revoke_self(store: &Party, who: &Party, at: u64, bound: Option<u64>) {
+    let t = |s: &str| Value::Text(s.to_owned());
+    let mut m = vec![
+        (t("asserted_at"), Value::Uint(at)),
+        (t("author"), t(&who.pen.iss)),
+    ];
+    if let Some(b) = bound {
+        m.push((t("revoked_after"), Value::Uint(b)));
+    }
+    let draft = draft_row(
+        &who.pen.kid,
+        &who.pen.iss,
+        &who.pen.iss,
+        "scores",
+        "key:revocation",
+        &Value::Map(m),
+    )
+    .expect("revocation draft");
+    let signed = who.engine.sign_draft(&draft).await.expect("sign");
+    store
+        .engine
+        .put_edition2_statement(&signed, None)
+        .await
+        .expect("revocation kept");
+}
+
+async fn revocation_body(store: &Store) {
+    let (node, agent) = scorer_and(store, 0x81, &["agent"]).await;
+    let dir = node.engine.federation_directory();
+    assert!(dir.revocations_for(&node.pen.iss).await.unwrap().is_empty());
+    assert_eq!(
+        key_revoked_at(dir.as_ref(), &node.pen.iss, None)
+            .await
+            .unwrap(),
+        Some(false)
+    );
+
+    // An honest revocation with a bound: the history before it stands.
+    let bound = T0 - 500;
+    revoke_self(&node, &node, T0 + 10_000, Some(bound)).await;
+    let revs = dir.revocations_for(&node.pen.iss).await.expect("read");
+    assert_eq!(revs.len(), 1, "{revs:?}");
+    let r = &revs[0];
+    assert_eq!(r.revoked_key_id.as_deref(), Some(node.pen.iss.as_str()));
+    assert_eq!(r.revoking_key_id, node.pen.iss);
+    assert_eq!(
+        r.revoked_after.map(|t| t.timestamp_millis()),
+        Some(bound as i64)
+    );
+    assert_eq!(r.effective_at.timestamp_millis(), bound as i64);
+    assert_eq!(r.revoked_at.timestamp_millis(), (T0 + 10_000) as i64);
+    let at = |ms: u64| Some(ms as i64);
+    assert_eq!(
+        key_revoked_at(dir.as_ref(), &node.pen.iss, at(bound - 1))
+            .await
+            .unwrap(),
+        Some(false)
+    );
+    assert_eq!(
+        key_revoked_at(dir.as_ref(), &node.pen.iss, at(bound))
+            .await
+            .unwrap(),
+        Some(true)
+    );
+
+    // A revoke-all: no bound, stored as None, in effect from the first.
+    revoke_self(&node, &agent, T0 + 20_000, None).await;
+    let revs = dir.revocations_for(&agent.pen.iss).await.expect("read");
+    assert_eq!(revs.len(), 1, "{revs:?}");
+    assert_eq!(revs[0].revoked_after, None);
+    assert_eq!(revs[0].effective_at, revs[0].revoked_at);
+    assert_eq!(
+        key_revoked_at(dir.as_ref(), &agent.pen.iss, Some(0))
+            .await
+            .unwrap(),
+        Some(true)
+    );
+    // The bounded revocation is unchanged by the other key's.
+    assert_eq!(dir.revocations_for(&node.pen.iss).await.unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_revocation_projects_with_its_bound_sqlite() {
+    revocation_body(&sqlite()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_revocation_projects_with_its_bound_postgres() {
+    let Some(s) = postgres("revocation").await else {
+        return;
+    };
+    revocation_body(&s).await;
     drop_store(s).await;
 }

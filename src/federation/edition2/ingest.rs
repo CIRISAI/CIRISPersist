@@ -1049,13 +1049,24 @@ where
         .map(|(f, _)| f)
         .unwrap_or_default();
     // v62.0.3 (CIRISServer#915; restored, v62.0.0 slice J0) — a kept
-    // `key:record` refreshes its key's read model in `federation_keys`
-    // (`projection::project_recorded_key`): storage the earlier store's
-    // readers need (the signer FKs, the hard_case door's attester), never
-    // read back by an edition-2 gate.
-    if family == KEY_RECORD_FAMILY && matches!(admitted, crate::ask::admit::Admitted::Kept { .. }) {
-        if let Some(kid) = super::liveness::recorded_kid(bytes) {
-            super::projection::project_recorded_key(dir, &kid).await?;
+    // `key:record` or `key:revocation` refreshes its key's read models:
+    // `federation_keys` (`projection::project_recorded_key`) and
+    // `federation_revocations` (`projection::project_key_revocations`, the
+    // crate's `key_end::key_ends`). Storage the earlier store's readers need
+    // (the signer FKs, the hard_case door's attester, `revocations_for`),
+    // never read back by an edition-2 gate.
+    if matches!(admitted, crate::ask::admit::Admitted::Kept { .. }) {
+        let kid = if family == KEY_RECORD_FAMILY {
+            super::liveness::recorded_kid(bytes)
+        } else if family == super::liveness::KEY_REVOCATION_FAMILY {
+            crate::ask::rows::decode_statement(bytes)
+                .ok()
+                .and_then(|a| kid_of_identity_ref(&a.sub))
+        } else {
+            None
+        };
+        if let Some(kid) = kid {
+            super::projection::project_key_revocations(dir, &kid).await?;
         }
     }
     Ok(crate::ask::admit::statement_outcome(&admitted, &family))

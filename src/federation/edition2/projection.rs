@@ -300,6 +300,110 @@ where
     Ok(Some(key))
 }
 
+/// v62.0.3 (CIRISServer#915; the Kernel's answer K36) — **project `kid`'s
+/// revocations into `federation_revocations`**: the revocation entries of the
+/// crate's `key_end::key_ends` over the key's concluded key lane (a
+/// `key:revocation` signed by the key itself that no rotation stands in the
+/// way of), each with its bound: `revoked_after` as stated, `None` for a
+/// revoke-all (the crate's bound is carried as an `Option`, as kernel 0.6.10
+/// states it). `revoked_at` is the revocation's `asserted_at`; `effective_at`
+/// its bound, or `revoked_at` for a revoke-all. The key's own row is
+/// projected first ([`project_recorded_key`]: the revocations' FK target).
+/// "Revoked at t" is `ask::scoring::key_revoked_at`, the crate's
+/// `key_end::revoked_at` over the same set.
+///
+/// The self roster's voids are not read (no roster acts are presented), so a
+/// rotation the roster voided still stands in the way of a revocation here.
+///
+/// Empty (nothing written) when the key has no projectable record or its
+/// key lane is not all held.
+///
+/// # Errors
+/// Directory failures; a held revocation whose mapping does not build.
+pub async fn project_key_revocations<F>(
+    dir: &F,
+    kid: &Digest32,
+) -> Result<Vec<RevocationProjection>, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    use crate::present::k5;
+    let Some(key) = project_recorded_key(dir, kid).await? else {
+        return Ok(Vec::new());
+    };
+    let rows_err = |e: crate::ask::rows::Error| Error::Backend(format!("key lane: {e}"));
+    let Some(rows_v) = crate::ask::scoring::key_lane_rows(dir, &key.key_id)
+        .await
+        .map_err(rows_err)?
+    else {
+        return Ok(Vec::new());
+    };
+    let kept = k5::layers::kept(&rows_v, |_| true);
+    let c = k5::layers::conclude(kept, k5::key_end::conclude_rule_with_seat, None);
+    let ends = k5::key_end::key_ends(&c, &key.key_id, &std::collections::BTreeSet::new());
+    let ed = base64::engine::general_purpose::STANDARD
+        .decode(&key.pubkey_ed25519_base64)
+        .map_err(|e| Error::Backend(format!("projected Ed25519 half: {e}")))?;
+    let subject_digest = hex::encode(sha2::Sha256::digest(&ed));
+    let mut out = Vec::new();
+    for (e, bound) in ends {
+        let r = c.g.row(e);
+        if r.key.revocation.is_none() {
+            continue;
+        }
+        // The presentation states a revoke-all as `Ms::MIN` (WIRE_MAP 5).
+        let bound = bound.filter(|b| *b != crate::present::Ms::MIN);
+        let Some(statement) = dir.edition2_voices(&r.id).await?.into_iter().next() else {
+            continue;
+        };
+        let admitted = crate::ask::rows::decode_statement(&statement).map_err(|why| {
+            Error::Backend(format!(
+                "revocation projection: a held revocation does not decode: {why}"
+            ))
+        })?;
+        let mapped = super::ingest::attestation_of(
+            &admitted,
+            crate::federation::types::attestation_tier::FEDERATION,
+        )?;
+        let revoked_at = instant(admitted.asserted_at_ms)?;
+        let revoked_after = bound
+            .map(|b| {
+                u64::try_from(b).map_err(|_| Error::Backend("revoked_after before 1970".into()))
+            })
+            .transpose()?
+            .map(instant)
+            .transpose()?;
+        out.push(RevocationProjection {
+            revocation_id: admitted.row_id.hex(),
+            revoked_key_id: key.key_id.clone(),
+            revoking_key_id: admitted.iss.clone(),
+            reason: admitted
+                .payload
+                .get_text("reason")
+                .and_then(Value::as_text)
+                .map(str::to_owned),
+            revoked_at,
+            effective_at: revoked_after.unwrap_or(revoked_at),
+            revoked_after,
+            revocation_envelope: mapped.attestation_envelope,
+            original_content_hash: mapped.original_content_hash,
+            scrub_signature_classical: mapped.scrub_signature_classical,
+            scrub_key_id: admitted.iss,
+            scrub_timestamp: revoked_at,
+            persist_row_hash: admitted.row_id.hex(),
+            revoked_key_sha256_ed25519_raw: subject_digest.clone(),
+        });
+    }
+    if !out.is_empty() {
+        dir.upsert_edition2_key_projection(&ProjectionSet {
+            keys: vec![key],
+            revocations: out.clone(),
+        })
+        .await?;
+    }
+    Ok(out)
+}
+
 /// The edition a held `federation_keys` row records, read off the row itself:
 /// 2 for an edition-2 projection (its id an identity-ref, its envelope
 /// carrying the record statement), 1 otherwise. What
