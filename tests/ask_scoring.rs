@@ -24,6 +24,7 @@ use ciris_persist::ask::scoring::{
 use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::federation::hard_case::HardCaseFilter;
 use ciris_persist::federation::FederationDirectory;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
@@ -155,6 +156,40 @@ fn score<'a>(subject: &'a str, dimension: &'a str, s: f64, at: u64) -> CapacityS
 
 fn row_id(hex_id: &str) -> RowId {
     RowId(hex::decode(hex_id).unwrap().try_into().unwrap())
+}
+
+// ---- 0. a kept key record projects its key ---------------------------------
+
+async fn key_projection_body(store: &Store) {
+    let (node, agent) = scorer_and(store, 0x21, &["agent"]).await;
+    let dir = node.engine.federation_directory();
+    for (p, ty) in [(&node, "node"), (&agent, "agent")] {
+        let k = dir
+            .lookup_public_key(&p.pen.iss)
+            .await
+            .expect("lookup")
+            .unwrap_or_else(|| panic!("{ty} key projected into federation_keys"));
+        assert_eq!(k.key_id, p.pen.iss);
+        assert_eq!(k.identity_type, ty);
+        assert_eq!(
+            k.valid_until.map(|t| t.timestamp_millis()),
+            Some((T0 + 30 * 86_400_000) as i64)
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_key_record_projects_its_key_sqlite() {
+    key_projection_body(&sqlite()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_key_record_projects_its_key_postgres() {
+    let Some(s) = postgres("key_projection").await else {
+        return;
+    };
+    key_projection_body(&s).await;
+    drop_store(s).await;
 }
 
 // ---- 1. capacity ------------------------------------------------------------
@@ -540,9 +575,6 @@ async fn equivocation_body(store: &Store) {
 
     // The hard_case event it is recorded as: keyed by the sorted row ids
     // alone (a re-scan names the same event), the signer as the target.
-    // (Recording it, `Engine::record_equivocations`, is not witnessed here:
-    // v62 holds no `federation_keys` row for a node key, which the
-    // hard_case door's row needs; see the release notes.)
     let ev = e.hard_case(chrono::Utc::now());
     assert_eq!(ev.kind, EQUIVOCATION_KIND);
     assert_eq!(
@@ -554,6 +586,28 @@ async fn equivocation_body(store: &Store) {
     assert_eq!(ev.detail["signed_asserted_at_ms"], T0);
     let again = equivocations(dir.as_ref()).await.unwrap();
     assert_eq!(again.found[0].event_id(), e.event_id());
+
+    // Recorded as a hard_case row under the node's key (projected into
+    // `federation_keys` from its own `key:record` at the door); a second
+    // pass records nothing new.
+    let first = node.engine.record_equivocations().await.expect("record");
+    assert_eq!(first.found, scan.found);
+    node.engine.record_equivocations().await.expect("re-record");
+    let events = dir
+        .list_hard_case_events(HardCaseFilter {
+            kind: Some(EQUIVOCATION_KIND.to_owned()),
+            ..Default::default()
+        })
+        .await
+        .expect("list");
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0].event_id, e.event_id());
+    assert_eq!(events[0].emitter_key_id, node.pen.iss);
+    assert_eq!(
+        events[0].target_key_id.as_deref(),
+        Some(node.pen.iss.as_str())
+    );
+    assert_eq!(events[0].subject_key_id.as_deref(), Some(subject));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -567,5 +621,62 @@ async fn two_scores_at_one_signed_instant_are_an_equivocation_postgres() {
         return;
     };
     equivocation_body(&s).await;
+    drop_store(s).await;
+}
+
+/// A key's own revocation bounds what counts: once the scorer's key states
+/// it is revoked from before the two rows, neither counts (the crate's
+/// `key_end::counts`), so they are no equivocation of the key's holder.
+async fn revoked_body(store: &Store) {
+    let (node, agent) = scorer_and(store, 0x71, &["agent"]).await;
+    let subject = agent.pen.iss.as_str();
+    let dim = "capacity:sustained_coherence:v1";
+    for s in [0.25, 0.75] {
+        node.engine
+            .state_capacity_score(&score(subject, dim, s, T0))
+            .await
+            .unwrap();
+    }
+    let dir = node.engine.federation_directory();
+    assert_eq!(equivocations(dir.as_ref()).await.unwrap().found.len(), 1);
+
+    // The key revokes itself from before the two rows.
+    let t = |s: &str| Value::Text(s.to_owned());
+    let payload = Value::Map(vec![
+        (t("asserted_at"), Value::Uint(T0 + 10_000)),
+        (t("author"), t(&node.pen.iss)),
+        (t("revoked_after"), Value::Uint(T0 - 500)),
+    ]);
+    let draft = draft_row(
+        &node.pen.kid,
+        &node.pen.iss,
+        &node.pen.iss,
+        "scores",
+        "key:revocation",
+        &payload,
+    )
+    .expect("revocation draft");
+    let signed = node.engine.sign_draft(&draft).await.expect("sign");
+    node.engine
+        .put_edition2_statement(&signed, None)
+        .await
+        .expect("revocation kept");
+
+    let after = equivocations(dir.as_ref()).await.expect("scan");
+    assert!(after.waiting.is_empty(), "{:?}", after.waiting);
+    assert!(after.found.is_empty(), "{after:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_keys_rows_do_not_accuse_it_sqlite() {
+    revoked_body(&sqlite()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_keys_rows_do_not_accuse_it_postgres() {
+    let Some(s) = postgres("revoked").await else {
+        return;
+    };
+    revoked_body(&s).await;
     drop_store(s).await;
 }

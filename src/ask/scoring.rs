@@ -751,12 +751,75 @@ fn coordinate(r: &PRow) -> Option<Coordinate> {
     Some((r.sub.clone(), dim, r.asserted_at_ms))
 }
 
+/// The rows of `set` with their key-lane facts (`present::keys::derive`):
+/// a key record's predecessor key (the key of the record its `refs.target`
+/// names, from the set), and each other row's cover: the record of its
+/// signer's key whose window holds the row's instant (the greatest end, then
+/// the latest), or any record of the key the set holds when none does (the
+/// crate concludes it false), named among the row's names. A row whose
+/// signer has no record in the set is
+/// presented as no statement. A record whose target is not in the set is
+/// left out (it waits).
+fn present_key_lane(set: &BTreeMap<RowId, PRow>) -> Vec<PRow> {
+    use crate::present::keys::{derive, KeyCtx};
+    let records: Vec<&PRow> = set.values().filter(|p| p.family == "key:record").collect();
+    let window = |p: &PRow| {
+        let until = p
+            .payload
+            .as_ref()
+            .and_then(|pl| pl.get_text("valid_until"))
+            .and_then(Value::as_i64);
+        (p.asserted_at_ms, until)
+    };
+    let mut out = Vec::with_capacity(set.len());
+    for p in set.values() {
+        let mut row = p.clone();
+        let mut ctx = KeyCtx::default();
+        if p.family == "key:record" {
+            if let Some(t) = p.refs.iter().find(|n| n.role == "target") {
+                match set.get(&t.row) {
+                    Some(target) => ctx.predecessor_key = Some(target.sub.clone()),
+                    None => continue,
+                }
+            }
+        } else if p.family != "key:revocation" {
+            let own: Vec<&&PRow> = records.iter().filter(|r| r.sub == p.signer).collect();
+            let covering = own
+                .iter()
+                .filter(|r| {
+                    let (from, until) = window(r);
+                    from <= p.asserted_at_ms && until.is_none_or(|u| p.asserted_at_ms < u)
+                })
+                .max_by_key(|r| {
+                    let (from, until) = window(r);
+                    (until.unwrap_or(i64::MAX), from, r.id)
+                });
+            ctx.cover = covering.or_else(|| own.first()).map(|r| r.id);
+            // The crate reads a statement's cover among its concluded
+            // ancestors (`key_end::conclude_rule`, `Past::get`); no row names
+            // its cover on the wire (WIRE_MAP G26), so it is presented among
+            // the row's names, as the crate's own key-view fixtures present it.
+            if let Some(c) = ctx.cover {
+                if !row.names.contains(&c) {
+                    row.names.push(c);
+                }
+            }
+        }
+        if derive(&mut row, &ctx).is_ok() {
+            out.push(row);
+        }
+    }
+    out
+}
+
 /// **Every equivocation among the rows this node holds** (0.5 Server's
 /// detector, now persist's): rows that state a `dimension`, grouped by
 /// signer, subject, dimension and signed instant; the crate's
 /// `derived::claims` over each group with its causal past says which are
 /// `Split`. A trace row is keyed by its own `trace_id`, not by its instant,
-/// so the trace family is not compared. No consequence is attached.
+/// so the trace family is not compared. Only rows that count by the crate's
+/// END RULE (`key_end::counts`, over each signer's key lane: a revocation's
+/// bound included) are compared. No consequence is attached.
 // SLOW(lead): a scan, and every candidate row loaded.
 ///
 /// # Errors
@@ -799,14 +862,38 @@ where
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    let (set, waiting) = with_pasts(dir, &candidates).await?;
-    let rows_v: Vec<PRow> = set.into_values().collect();
+    let (mut set, mut waiting) = with_pasts(dir, &candidates).await?;
+    // Each candidate signer's key lane (its records, rotations and
+    // revocations), so the crate's END RULE (`key_end::counts`) reads every
+    // revocation bound: a row a key's revocation excludes does not count,
+    // and a thief's two rows do not accuse the owner. A signer whose lane is
+    // not all held leaves its candidates waiting.
+    let signers: BTreeSet<String> = candidates
+        .iter()
+        .filter_map(|id| set.get(id).map(|p| p.signer.clone()))
+        .collect();
+    let mut lane_unheld: BTreeSet<String> = BTreeSet::new();
+    for s in &signers {
+        let lane = rows::key_lane_of(dir, std::slice::from_ref(s)).await?;
+        let (lane_rows, lane_waiting) = with_pasts(dir, &lane).await?;
+        if !lane_waiting.is_empty() {
+            lane_unheld.insert(s.clone());
+        }
+        set.extend(lane_rows);
+    }
+    for id in &candidates {
+        if set.get(id).is_some_and(|p| lane_unheld.contains(&p.signer)) && !waiting.contains(id) {
+            waiting.push(*id);
+        }
+    }
+    let rows_v = present_key_lane(&set);
     let kept = k5::layers::kept(&rows_v, |_| true);
-    let c = k5::layers::conclude(kept, |_| true, None);
+    let c = k5::layers::conclude(kept, k5::key_end::conclude_rule_with_seat, None);
     let idx: Vec<usize> = candidates
         .iter()
         .filter(|id| !waiting.contains(id))
         .filter_map(|id| c.g.idx(id))
+        .filter(|&i| k5::key_end::counts(&c, i))
         .collect();
     let claims = k5::derived::claims(&c, &idx, coordinate, |r: &PRow| rank(r) > 0);
     let mut found = Vec::new();

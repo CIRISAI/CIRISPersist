@@ -1048,6 +1048,16 @@ where
     let family = super::emit::family_of_statement(bytes)
         .map(|(f, _)| f)
         .unwrap_or_default();
+    // v62.0.3 (CIRISServer#915; restored, v62.0.0 slice J0) — a kept
+    // `key:record` refreshes its key's read model in `federation_keys`
+    // (`projection::project_recorded_key`): storage the earlier store's
+    // readers need (the signer FKs, the hard_case door's attester), never
+    // read back by an edition-2 gate.
+    if family == KEY_RECORD_FAMILY && matches!(admitted, crate::ask::admit::Admitted::Kept { .. }) {
+        if let Some(kid) = super::liveness::recorded_kid(bytes) {
+            super::projection::project_recorded_key(dir, &kid).await?;
+        }
+    }
     Ok(crate::ask::admit::statement_outcome(&admitted, &family))
 }
 

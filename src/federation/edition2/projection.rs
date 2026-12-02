@@ -189,6 +189,117 @@ fn projected_record(valid: &[ValidRecord]) -> Option<&ValidRecord> {
     })
 }
 
+/// v62.0.3 (CIRISServer#915; restored from v62.0.0 slice J0's `project_key`,
+/// deleted with its caller by the v62 delete lane, 763fc718) — **project the
+/// key `kid` into `federation_keys`** from its held `key:record` statements:
+/// the records signed by `kid` itself that keep the end rule (Verify's
+/// `check_key_record`), the one with the greatest end (then the latest
+/// `asserted_at`, then the greatest row id) mapped as a row is
+/// ([`super::ingest::attestation_of`]), its window the union of theirs.
+///
+/// Storage only: the earlier store's readers (the attestation signer FKs,
+/// `lookup_public_key`, the hard_case door's attester) read the row; no
+/// edition-2 gate reads it back. The door ([`super::ingest::put_statement`])
+/// runs it for every `key:record` it keeps. Honoured revocations
+/// (`federation_revocations`) are NOT projected: which revocations are
+/// honoured is a reading over several rows, now the kernel's key lane.
+///
+/// `Ok(None)` (nothing written) when no held record of `kid` qualifies.
+///
+/// # Errors
+/// Directory failures; a held record whose mapping does not build;
+/// [`Error::Conflict`] when `key_id` is held by an earlier-form row.
+pub async fn project_recorded_key<F>(
+    dir: &F,
+    kid: &Digest32,
+) -> Result<Option<KeyProjection>, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    use ciris_verify_core::edition2::identity_ref;
+    use ciris_verify_core::edition2::keys::{check_key_record, KEY_RECORD_FAMILY};
+    let iref = identity_ref(kid);
+    let mut valid: Vec<ValidRecord> = Vec::new();
+    for st in dir
+        .edition2_statements_about(KEY_RECORD_FAMILY, &iref)
+        .await?
+    {
+        if super::ingest::statement_kid(&st) != Some(*kid) {
+            continue;
+        }
+        let Some((_, payload)) = super::liveness::statement_parts(&st) else {
+            continue;
+        };
+        let Ok(record) = check_key_record(&payload) else {
+            continue;
+        };
+        let Some(row) = super::names::RowId::of_statement(&st) else {
+            continue;
+        };
+        if record.kid != *kid {
+            continue;
+        }
+        valid.push(ValidRecord {
+            record,
+            row_id: row.0,
+            signer: *kid,
+            statement: st,
+        });
+    }
+    let Some(chosen) = projected_record(&valid) else {
+        return Ok(None);
+    };
+    let admitted = crate::ask::rows::decode_statement(&chosen.statement).map_err(|why| {
+        Error::Backend(format!(
+            "key projection: a held record does not decode: {why}"
+        ))
+    })?;
+    let mapped = super::ingest::attestation_of(
+        &admitted,
+        crate::federation::types::attestation_tier::FEDERATION,
+    )?;
+    let valid_from = valid
+        .iter()
+        .map(|v| v.record.asserted_at)
+        .min()
+        .unwrap_or(chosen.record.asserted_at);
+    let valid_until = if valid.iter().any(|v| v.record.valid_until.is_none()) {
+        None
+    } else {
+        valid.iter().filter_map(|v| v.record.valid_until).max()
+    };
+    let (mldsa, ed) = super::composite::key_halves(&chosen.record.key).ok_or_else(|| {
+        Error::Backend(format!(
+            "key {iref} is not a {}-byte composite",
+            ciris_crypto::composite::PUBLIC_KEY_LEN
+        ))
+    })?;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let key = KeyProjection {
+        key_id: iref,
+        pubkey_ed25519_base64: b64.encode(ed),
+        pubkey_ml_dsa_65_base64: b64.encode(mldsa),
+        identity_type: chosen.record.identity_type.join(","),
+        valid_from: instant(valid_from)?,
+        valid_until: valid_until.map(instant).transpose()?,
+        registration_envelope: mapped.attestation_envelope,
+        original_content_hash: mapped.original_content_hash,
+        scrub_signature_classical: mapped.scrub_signature_classical,
+        scrub_key_id: admitted.iss.clone(),
+        scrub_timestamp: instant(admitted.asserted_at_ms)?,
+        persist_row_hash: admitted.row_id.hex(),
+        attestation_evidence: attestation_evidence_of(&admitted.payload),
+        record_row_id: chosen.row_id,
+        kid: *kid,
+    };
+    dir.upsert_edition2_key_projection(&ProjectionSet {
+        keys: vec![key.clone()],
+        revocations: Vec::new(),
+    })
+    .await?;
+    Ok(Some(key))
+}
+
 /// The edition a held `federation_keys` row records, read off the row itself:
 /// 2 for an edition-2 projection (its id an identity-ref, its envelope
 /// carrying the record statement), 1 otherwise. What
