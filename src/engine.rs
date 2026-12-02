@@ -5845,6 +5845,81 @@ impl Engine {
         })
     }
 
+    /// v62.0.0 (RL-fix2; restored v62.0.3) — **record a contact's dial hint**
+    /// from a decoded node code ([`record_dial_hints`](crate::federation::edition2::contact::record_dial_hints)):
+    /// local, unsigned, never a transit pair, never served. Replaces the
+    /// node's list.
+    ///
+    /// # Errors
+    /// `dial_hint_out_of_bounds`, `fedcode_transport_is_federation_key`;
+    /// the store.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn record_dial_hints(
+        &self,
+        hints: crate::federation::edition2::contact::DialHints,
+    ) -> Result<(), crate::federation::Error> {
+        crate::federation::edition2::contact::record_dial_hints(
+            self.federation_directory().as_ref(),
+            hints,
+        )
+        .await
+    }
+
+    /// v62.0.0 (RL-fix2; restored v62.0.3 on the `ask::admit` door; CC
+    /// 5.3.3.10 E1 steps 5–9) — **the checked admission of a pre-seal
+    /// answer** for the dialled node
+    /// ([`admit_pre_seal_answer`](crate::federation::edition2::contact::admit_pre_seal_answer)).
+    /// `dialled` is the code's node kid as an identity-ref. A host holding
+    /// the hello as a set picks the pair with
+    /// [`pre_seal_rows`](crate::federation::edition2::contact::pre_seal_rows).
+    ///
+    /// # Errors
+    /// `code_node_key_mismatch`, `code_route_signer_mismatch`,
+    /// `code_route_carries_no_transit_key` (nothing stored); the door's.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn admit_pre_seal_answer(
+        &self,
+        dialled: &str,
+        key_record: &[u8],
+        route: &[u8],
+    ) -> Result<crate::federation::edition2::contact::PreSealAdmission, crate::federation::Error>
+    {
+        crate::federation::edition2::contact::admit_pre_seal_answer(
+            self.federation_directory().as_ref(),
+            dialled,
+            key_record,
+            route,
+        )
+        .await
+    }
+
+    /// v62.0.0 (RL-fix2; restored v62.0.3) — **the post-seal owner check**
+    /// of a `user` code
+    /// ([`admit_contact_owner_rows`](crate::federation::edition2::contact::admit_contact_owner_rows)).
+    /// A `node` code has no owner step. Whether the binding concludes is the
+    /// Kernel's owner reading, reported in the answer.
+    ///
+    /// # Errors
+    /// `code_owner_mismatch`, `code_owner_binding_not_for_node` (nothing of
+    /// the owner rows stored); the door's.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn admit_contact_owner_rows<B: AsRef<[u8]> + Sync>(
+        &self,
+        node: &str,
+        identity: &str,
+        owner_key_record: &[u8],
+        binding: &[B],
+    ) -> Result<crate::federation::edition2::contact::ContactOwner, crate::federation::Error> {
+        crate::federation::edition2::contact::admit_contact_owner_rows(
+            self.federation_directory().as_ref(),
+            node,
+            identity,
+            owner_key_record,
+            binding,
+        )
+        .await
+    }
+
     /// v62.0.0 (RL-fix2) — the dial hint held for `node`, if any.
     ///
     /// # Errors
