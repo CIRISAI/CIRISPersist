@@ -2713,8 +2713,9 @@ pub struct Edition2PreSealAdmission {
     pub key_record: Edition2ReplicatedOutcome,
     /// The node's bind at the replicated door.
     pub route: Edition2ReplicatedOutcome,
-    /// Does `transit_kex_pair_for(node)` answer now?
-    pub transit_ready: bool,
+    /// v62.0.3 — the bind is held as a route carrying a transit key (was
+    /// `transit_ready`; which route is in force is the Kernel's).
+    pub route_held: bool,
 }
 
 impl From<crate::federation::edition2::contact::PreSealAdmission> for Edition2PreSealAdmission {
@@ -2722,7 +2723,7 @@ impl From<crate::federation::edition2::contact::PreSealAdmission> for Edition2Pr
         Self {
             key_record: a.key_record.into(),
             route: a.route.into(),
-            transit_ready: a.transit_ready,
+            route_held: a.route_held,
         }
     }
 }
@@ -2733,7 +2734,8 @@ impl From<crate::federation::edition2::contact::PreSealAdmission> for Edition2Pr
 pub struct Edition2ContactOwner {
     /// The outcomes, the owner's key record first.
     pub outcomes: Vec<Edition2ReplicatedOutcome>,
-    /// Does the node's one live owner resolve to the code's identity now?
+    /// The Kernel's owner reading names the code's identity as the node's
+    /// one owner (the Kernel's answer, not persist's).
     pub owner_resolved: bool,
 }
 

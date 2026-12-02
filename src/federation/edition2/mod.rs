@@ -115,6 +115,8 @@ pub mod verdict;
 pub mod voices;
 
 #[cfg(test)]
+mod contact_invariants;
+#[cfg(test)]
 mod fixture_genesis_invariants;
 #[cfg(test)]
 mod open_legacy_invariants;
