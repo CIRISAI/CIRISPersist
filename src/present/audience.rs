@@ -420,6 +420,21 @@ pub fn joins<'a>(
     Joins { history, at_head }
 }
 
+/// The wire token of a placement refusal, in ONE place (the presentation
+/// boundary). Kernel 0.6.11's `placement_unstated` is the Kernel's internal
+/// word and is not registered: a row that states no `cohort_scope` is refused
+/// at the door as Verify's `edition2_payload_invalid` with detail
+/// `cohort_scope` (CC 2.1). Kernel renames it in 0.6.12.
+#[must_use]
+pub fn refusal_token(r: &super::k5::audience::Refusal) -> String {
+    match r {
+        super::k5::audience::Refusal::PlacementUnstated => {
+            "edition2_payload_invalid:cohort_scope".to_owned()
+        }
+        other => other.as_str().to_owned(),
+    }
+}
+
 /// One row through `audience::place` with the caller's closures.
 pub fn place_row(
     row: &PRow,

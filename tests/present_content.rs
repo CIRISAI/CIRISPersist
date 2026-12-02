@@ -877,6 +877,11 @@ fn place_a_targeted_row_with_no_room_is_refused_and_unknown_scope_too() {
     // defaulted. A scope that is stated and is none of the seven is unknown.
     let n = aud(row(2, "statement", "chat:.", "x", &[]));
     assert_eq!(place(&n), Placed::Refused(Refusal::PlacementUnstated));
+    // What persist surfaces is the registered token, never the Kernel's word.
+    assert_eq!(
+        ciris_persist::present::audience::refusal_token(&Refusal::PlacementUnstated),
+        "edition2_payload_invalid:cohort_scope"
+    );
     let u = aud(row(
         3,
         "statement",
