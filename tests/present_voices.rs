@@ -4,14 +4,14 @@
 //! rows, presented through `derive`, concluded by the crate's own
 //! `seat::conclude` with `SeatCut` and the law of persist's vendored tables
 //! (`seat_law`), and the crate's `person_at` / `person_keys` must give the
-//! answers Kernel's own set states (`kernel_voices_0b1ba7f.json`).
+//! answers Kernel's own set states (`kernel_voices_f5d2c58.json`).
 //!
 //! Pinned inputs (sha256):
 //! - voices_minted.json
 //!   aa20a4d1ceccc86cd3f6452e3f45c6ca8e7978a29224c2d33736ae1871c54f6a
 //! - voices_minted_pool_0.json
 //!   4415afc19234ccd3ea84d5452f705d20bd330770f272eafc2cf66744735fba3c
-//! - kernel_voices_0b1ba7f.json
+//! - kernel_voices_f5d2c58.json
 //!   28ebee65e99d2b3b1d610db64842e5701bea1e2623043bda2864195673d1c161
 //!
 //! No check is written that refuses or drops a re-add of an ended room key, an
@@ -296,7 +296,7 @@ fn five_voices(with_further_records: bool) {
         "4415afc19234ccd3ea84d5452f705d20bd330770f272eafc2cf66744735fba3c",
     );
     let kernel = read(
-        "kernel_voices_0b1ba7f.json",
+        "kernel_voices_f5d2c58.json",
         "28ebee65e99d2b3b1d610db64842e5701bea1e2623043bda2864195673d1c161",
     );
     let pools: BTreeMap<String, String> = pool
@@ -383,17 +383,21 @@ fn five_voices(with_further_records: bool) {
 fn run_seat_case(id: &str) {
     let minted = read(
         "seats_minted.json",
-        "d49a20b4c6835df2cc1bbbd91394d5586dbf3243b42e226ee19e40303982d38d",
+        "bb34c023236cc1dd026eabb9e5b69953378ba841c1a02da68e39cbb512e37404",
     );
     let mut pools: BTreeMap<String, String> = BTreeMap::new();
     for (n, sha) in [
         (
             "seats_minted_pool_0.json",
-            "3bbe8ccf1c74776471c0fc3685eec6dfe8032b684192d4e97aca0aa8330c7b33",
+            "f4e932c59d664bfffff0668e084436768dc61bf5612c5fa92353cf62135ddd2e",
         ),
         (
             "seats_minted_pool_1.json",
-            "766181d5425588126ff34e10e69a843f0b29047564373a7f878eadb5b96ffa7d",
+            "9eb465def3edf240efa7225319616aa585c9b4d35c1a23cec8cb72923b355fc1",
+        ),
+        (
+            "seats_minted_pool_2.json",
+            "d0cc73086a82a505ba653c9f99644671bfd5c51bdd9c46a945be5394fdfd7a45",
         ),
     ] {
         for (k, v) in read(n, sha).as_object().expect("pool") {

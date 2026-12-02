@@ -874,15 +874,20 @@ fn place_a_targeted_row_with_no_room_is_refused_and_unknown_scope_too() {
     assert_eq!(place(&r), Placed::Refused(Refusal::NoRoom));
     // CC 2.1 at pre12 / CC 2.6.1.11: a row that states NO `cohort_scope` and
     // is no key record, seat binding or accord row is refused
-    // `placement_unstated` (Kernel 0.6.11 `placement_of`): no scope is
+    // `edition2_payload_invalid` / `cohort_scope` (Kernel 0.6.12 `placement_of`): no scope is
     // defaulted. A scope that is stated and is none of the seven is unknown.
     let n = aud(row(2, "statement", "chat:.", "x", &[]));
-    assert_eq!(place(&n), Placed::Refused(Refusal::PlacementUnstated));
-    // What persist surfaces is the registered token, never the Kernel's word.
     assert_eq!(
-        ciris_persist::present::audience::refusal_token(&Refusal::PlacementUnstated),
-        "edition2_payload_invalid:cohort_scope"
+        place(&n),
+        Placed::Refused(Refusal::PayloadInvalid("cohort_scope"))
     );
+    // Kernel 0.6.12 gives the registered token directly: `edition2_payload_invalid`,
+    // the member at fault as its detail; persist maps nothing.
+    let Placed::Refused(refusal) = place(&n) else {
+        panic!("refused")
+    };
+    assert_eq!(refusal.as_str(), "edition2_payload_invalid");
+    assert_eq!(refusal.detail(), Some("cohort_scope"));
     let u = aud(row(
         3,
         "statement",

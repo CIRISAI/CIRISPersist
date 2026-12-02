@@ -95,7 +95,7 @@ classifiers = [
 # v62.0.3 (pre12 roll) — floor moves to v23.11.0: persist builds against its
 # placement rule (`cohort_scope` required), so no older Verify pairs with it.
 dependencies = [
-    "ciris-verify>=23.11.0,<24",
+    "ciris-verify>=23.12.0,<24",
 ]
 dynamic = ["version"]
 

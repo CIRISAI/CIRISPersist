@@ -18,8 +18,8 @@
 //!   `person`: `seat::person_at`) and `person_keys` (`person`, `keys`) match a
 //!   minted persons case by the case's `source.case` text and the question's
 //!   key.
-//! - the voices and persons cases: `kernel_cases/kernel_voices_0b1ba7f.json` and
-//!   `kernel_persons_0b1ba7f.json` (sha256 pinned in the first test).
+//! - the voices and persons cases: `kernel_cases/kernel_voices_f5d2c58.json` and
+//!   `kernel_persons_f5d2c58.json` (sha256 pinned in the first test).
 //!
 //! Where the crate's file does not hold a question (the persons set's
 //! abstract file is not in the crate's tree), the minted file's `expected`
@@ -241,13 +241,26 @@ const NOT_ANSWERED: [(&str, &str); 7] = [
     ("persons.nodes_two_owners", "nodes_of / Seats::owner, as above"),
 ];
 
-/// Questions whose minted vector is known to be wrong, each as the exact
+/// Questions this lane does not answer the crate's way, each as the exact
 /// failure line. The oracle asserts the differing set equals this list: a
 /// new difference fails, and so does a fixed one (remove it here).
-/// Empty since Verify v23.10.0 re-minted the persons cases (2026-12-01):
-/// `persons.keys_device_revoked`'s revocation now states `revoked_after`, and
-/// the crate's expected answer [p1, p1c] is the one persist gives.
-const OPEN_DISAGREEMENTS: [&str; 0] = [];
+///
+/// Since the Kernel 0.6.12 mint (Verify v23.12.0, 2026-12-02): in
+/// `persons.device_evicted` and `persons.others_keep_person` the reader's
+/// position `at` is an `act:ack` naming TWO acts (the assent and the
+/// eviction). The seat lane reads a receipt of one act (`SeatRow::of` is one
+/// id) and refuses a row that would need several crate rows under one id
+/// (`SeatPresentError::SplitNotReadable`), so `seat::person_at` at that row
+/// answers Undecided: never a different answer. Open with Kernel (a receipt
+/// over several acts); remove these when the crate reads one.
+const OPEN_DISAGREEMENTS: [&str; 6] = [
+    r#"persons.device_evicted: {"args":{"at":{"id":"row","label":"at"}},"expected":"k1","fn":"seat::person_at","subject":{"key":"k1"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
+    r#"persons.device_evicted: {"args":{"at":{"id":"row","label":"at"}},"expected":"k1","fn":"seat::person_at","subject":{"key":"k2"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
+    r#"persons.device_evicted: {"args":{"at":{"id":"row","label":"at"}},"expected":null,"fn":"seat::person_at","subject":{"key":"k3"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
+    r#"persons.others_keep_person: {"args":{"at":{"id":"row","label":"at"}},"expected":"k1","fn":"seat::person_at","subject":{"key":"k1"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
+    r#"persons.others_keep_person: {"args":{"at":{"id":"row","label":"at"}},"expected":"k1","fn":"seat::person_at","subject":{"key":"k2"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
+    r#"persons.others_keep_person: {"args":{"at":{"id":"row","label":"at"}},"expected":null,"fn":"seat::person_at","subject":{"key":"k3"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
+];
 
 /// A question about a DUTY seat in a case that confers duties by an authored
 /// `self:delegates_to`: that row is presented as a seat offer only with
@@ -352,7 +365,7 @@ fn norm(v: &Value) -> Value {
 /// The crate's own expected answer for a minted question, where its vendored
 /// file holds the question.
 fn crate_expected(c: &Case, q: &Value, seats: &Value, key_person: &Value) -> Option<Value> {
-    for file in ["kernel_voices_0b1ba7f.json", "kernel_persons_0b1ba7f.json"] {
+    for file in ["kernel_voices_f5d2c58.json", "kernel_persons_f5d2c58.json"] {
         let kc = load_in("kernel_cases", file);
         if let Some(vc) = kc["cases"]
             .as_array()?
@@ -407,19 +420,19 @@ fn crate_expected(c: &Case, q: &Value, seats: &Value, key_person: &Value) -> Opt
 fn the_expected_answer_files_are_the_pinned_ones() {
     assert_eq!(
         sha256_of("kernel_expected", "seats.json"),
-        "d28138bb1c7f2d6b928c95495fb13c3bb7ac7ddafa262a78814073b20b71da85"
+        "8cb3e11e1201a51c7c5fd889246925600758ce42df4fe032909a21cf01562d04"
     );
     assert_eq!(
         sha256_of("kernel_expected", "key_person.json"),
-        "fffb87cb2883b327e5896832530aa496fae271ee7bd7c2bd48e4cfc2c0f941ee"
+        "d473eb6c744278ef7e92bc381194a789200ac2819d83b630f2e87dec03a9acc7"
     );
     assert_eq!(
-        sha256_of("kernel_cases", "kernel_voices_0b1ba7f.json"),
+        sha256_of("kernel_cases", "kernel_voices_f5d2c58.json"),
         "28ebee65e99d2b3b1d610db64842e5701bea1e2623043bda2864195673d1c161"
     );
     assert_eq!(
-        sha256_of("kernel_cases", "kernel_persons_0b1ba7f.json"),
-        "a9c3c39066a89937b9bacd67c2f2f4a71184e49eabe91598bcb445ef515fa516"
+        sha256_of("kernel_cases", "kernel_persons_f5d2c58.json"),
+        "dc28b91f848947cd3df77ac51a5fdba485df7713d54d5d939f2cba64dee43960"
     );
 }
 

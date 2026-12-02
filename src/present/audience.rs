@@ -24,6 +24,9 @@ pub struct AudFacts {
     pub room: Option<Id>,
     /// The keys the row names: `sub`, `subject_key_ids`, `for_key_id`.
     pub named: Vec<Key>,
+    /// 0.6.12 (`AudienceRow::recipient`): the one key a row stating `self` is
+    /// addressed to: `for_key_id`, else a Welcome's `sub`.
+    pub recipient: Option<Key>,
     /// Every row the row names.
     pub names: Vec<Id>,
     /// Offer on a widening, Unseat on a removal.
@@ -283,22 +286,14 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
         None if follows_family(&r.family) => ctx.placed_scope.unwrap_or("").to_owned(),
         None => String::new(),
     };
-    // CC 5.1: an `mls:welcome` is PLACED `addressed` (family_placement.tsv),
-    // while its payload states `cohort_scope: "self"` (the CDDL's constant,
-    // which Verify's `check_mls_welcome` requires) with the joiner named in
-    // `sub`. The Kernel (0.6.11) allows only `addressed` for the family and
-    // reads a stated `self` as `self`, so the row as written would be refused.
-    // Read it as the table places it, the joiner being the named key.
-    // STAND-IN, pending Kernel 0.6.12 placing `mls:welcome` at `self` with the
-    // joiner named in `sub`; remove it then.
-    let scope = if scope == "self"
-        && r.family == ciris_verify_core::namespace_match::family_id(crate::present::mls::P_WELCOME)
-        && r.sub.starts_with(KEY_PREFIX)
-    {
-        "addressed".to_owned()
-    } else {
-        scope
-    };
+    // Kernel 0.6.12 (`AudienceRow::recipient`; CC 5.1): an addressed row is,
+    // on the wire, a row that states `self` and names one recipient, its
+    // `for_key_id` where it carries one, else a Welcome's `sub` (the joiner).
+    let recipient: Option<Key> = for_key.map(str::to_owned).or_else(|| {
+        (r.family == ciris_verify_core::namespace_match::family_id(crate::present::mls::P_WELCOME)
+            && r.sub.starts_with(KEY_PREFIX))
+        .then(|| r.sub.clone())
+    });
     let mut named: Vec<Key> = Vec::new();
     if r.sub.starts_with(KEY_PREFIX) {
         named.push(r.sub.clone());
@@ -348,6 +343,7 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
         scope,
         room,
         named,
+        recipient,
         names: r.names.clone(),
         seat_act,
         obj,
@@ -404,6 +400,9 @@ impl super::k5::audience::AudienceRow for PRow {
     }
     fn named(&self) -> &[Key] {
         &self.aud.named
+    }
+    fn recipient(&self) -> Option<&Key> {
+        self.aud.recipient.as_ref()
     }
     fn names(&self) -> &[Id] {
         &self.aud.names
@@ -474,21 +473,6 @@ pub fn joins<'a>(
     at_head: &'a AtHead<'a>,
 ) -> Joins<'a, Id, Key> {
     Joins { history, at_head }
-}
-
-/// The wire token of a placement refusal, in ONE place (the presentation
-/// boundary). Kernel 0.6.11's `placement_unstated` is the Kernel's internal
-/// word and is not registered: a row that states no `cohort_scope` is refused
-/// at the door as Verify's `edition2_payload_invalid` with detail
-/// `cohort_scope` (CC 2.1). Kernel renames it in 0.6.12.
-#[must_use]
-pub fn refusal_token(r: &super::k5::audience::Refusal) -> String {
-    match r {
-        super::k5::audience::Refusal::PlacementUnstated => {
-            "edition2_payload_invalid:cohort_scope".to_owned()
-        }
-        other => other.as_str().to_owned(),
-    }
 }
 
 /// One row through `audience::place` with the caller's closures.

@@ -115,9 +115,6 @@ impl super::k5::window::WindowRow for PRow {
     fn target_key(&self) -> Option<&Key> {
         self.win.target_key.as_ref()
     }
-    fn says(&self) -> Option<&Word> {
-        self.win.says.as_ref()
-    }
     fn receipt(&self) -> Option<&Id> {
         self.win.receipt.as_ref()
     }
