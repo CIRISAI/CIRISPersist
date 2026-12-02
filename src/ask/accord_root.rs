@@ -41,14 +41,9 @@ use crate::federation::FederationDirectory;
 use crate::present::root::{PGrant, ACCEPTS_DIMENSION, GRANT_FAMILY};
 use std::collections::BTreeSet;
 
-/// The node's reader: its acknowledgements of bundles (see the module doc).
-/// `None` where `author` authored no acknowledgement edge: the caller then
-/// reads at the anchor ([`crate::ask::root::reader_for`]).
-///
-/// # Errors
-/// [`RootError`] for a failed read; a held edge of `author` not yet
-/// presentable is waited on.
-pub async fn node_reader<D>(dir: &D, author: &str) -> Result<Option<ReaderAcks>, RootError>
+/// The acceptance edges `author` signed: whether it signed any at all, and
+/// the attached head of each that attaches a root.
+async fn edges_of<D>(dir: &D, author: &str) -> Result<(bool, BTreeSet<RowId>), RootError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -60,19 +55,26 @@ where
         .filter(|(_, r)| r.family == family && r.author.as_deref() == Some(author))
         .map(|(i, _)| *i)
         .collect();
+    let mut any = false;
     let mut acks: BTreeSet<RowId> = BTreeSet::new();
     let mut lacks = Vec::new();
     for id in ids {
         match rows::load_row(dir, &id).await? {
             Loaded::Row(row) => {
+                let is_edge = row
+                    .payload
+                    .as_ref()
+                    .and_then(|p| p.get_text("dimension"))
+                    .and_then(ciris_verify_core::cde::Value::as_text)
+                    == Some(ACCEPTS_DIMENSION);
+                any |= is_edge;
+                // the edge's attached head as the crate reads it
+                // (`RootGrant::attached_head`), not a refs entry: where the
+                // digest is already among the row's names, `PGrant::edge`
+                // adds no refs entry for it
                 if let Ok(edge) = PGrant::edge(&row) {
-                    if let Some(head) = edge
-                        .row()
-                        .refs
-                        .iter()
-                        .find(|n| n.role == "attached_head_digest")
-                    {
-                        acks.insert(head.row);
+                    if let Some(head) = crate::present::k5::root::RootGrant::attached_head(&edge) {
+                        acks.insert(*head);
                     }
                 }
             }
@@ -83,6 +85,71 @@ where
     if !lacks.is_empty() {
         return Err(RootError::Waiting { lacks });
     }
+    Ok((any, acks))
+}
+
+/// The seat lane's owner reading of `node` (CC 3.2): its one live owner and
+/// the live owner-binding rows, over its held ownership rows (not by room
+/// keys). The crate answers.
+///
+/// # Errors
+/// [`RootError::Waiting`] for an incomplete set; [`RootError::Present`] for a
+/// failed read.
+pub async fn owner_of<D>(dir: &D, node: &str) -> Result<crate::ask::seats::OwnerReading, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let ids = rows::rows_about_in_family(
+        dir,
+        &ciris_verify_core::namespace_match::family_id(crate::ask::audience::OWNERSHIP_PREFIX),
+        node,
+    )
+    .await?;
+    let ids = crate::ask::audience::not_by_room_keys(dir, &ids)
+        .await
+        .map_err(|e| RootError::Present {
+            id: None,
+            why: e.to_string(),
+        })?;
+    crate::ask::seats::owner_reading(dir, &node.to_owned(), &ids)
+        .await
+        .map_err(|e| match e {
+            crate::ask::seats::AskError::Waiting { lacks, .. } => RootError::Waiting { lacks },
+            other => RootError::Present {
+                id: None,
+                why: other.to_string(),
+            },
+        })
+}
+
+/// The node's reader (CC 3.2, the Constitution's C4): its OWNER's
+/// acceptance edges; the node's own edges are read only while its owner has
+/// signed no acceptance edge at all (the owner's first edge ends that for
+/// good), and an unowned node reads its own. Each edge's attached head is
+/// an acknowledgement, anchored at the baked genesis. The edges carry no
+/// refs, so they are presented as concurrent (C5; Kernel K1), listed in
+/// row-id order. `None` where the edges read attach no bundle: the caller
+/// reads at the anchor ([`crate::ask::root::reader_for`]).
+///
+/// # Errors
+/// [`RootError`] for a failed read; an edge or ownership row not yet
+/// presentable is waited on.
+pub async fn node_reader<D>(dir: &D, node: &str) -> Result<Option<ReaderAcks>, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let owner = owner_of(dir, node).await?.owner;
+    let acks = match owner {
+        Some(o) => {
+            let (owner_signed, owner_acks) = edges_of(dir, &o).await?;
+            if owner_signed {
+                owner_acks
+            } else {
+                edges_of(dir, node).await?.1
+            }
+        }
+        None => edges_of(dir, node).await?.1,
+    };
     if acks.is_empty() {
         return Ok(None);
     }
@@ -236,4 +303,136 @@ where
         withdrawn: key.to_owned(),
         successor: successor.map(str::to_owned),
     })
+}
+
+/// Why a root grant does not confer the scope asked.
+#[derive(Debug, thiserror::Error)]
+pub enum GrantRefusal {
+    /// The root lane could not be read, or the row is no root grant.
+    #[error("accord_root: {0}")]
+    Root(#[from] RootError),
+    /// The crate says the grant does not resolve for this reader.
+    #[error("root_grant_not_in_force: {reason} (waits on {waits_on:?})")]
+    NotInForce {
+        /// The crate's reason.
+        reason: &'static str,
+        /// The row the crate waits on, where one is named.
+        waits_on: Option<RowId>,
+    },
+    /// The grant is in force, and its duty does not cover the scope asked
+    /// (CC 4.5.5, directional: a held `infra:attest` covers a wanted
+    /// `infra:attest:provenance:build_manifest`, never the reverse).
+    #[error("root_grant_scope_not_covered: {held} does not cover {wanted}")]
+    ScopeNotCovered {
+        /// The grant's duty.
+        held: String,
+        /// The scope asked.
+        wanted: String,
+    },
+    /// The grant is in force, and its `projects` set does not list the
+    /// project asked.
+    #[error("root_grant_project_not_listed: {0}")]
+    ProjectNotListed(String),
+    /// The grant is in force, and the owner of its key has not accepted it
+    /// (CC 3.1.2.1: it confers nothing until then).
+    #[error("root_grant_not_accepted: {0}")]
+    NotAccepted(String),
+}
+
+/// **Does the root grant `grant` confer `wanted` (and `project`) on its key,
+/// for `reader`?** The crate answers whether the grant is in force
+/// (`Root::grant_in_force`); the directional sub-scope match is the crate's
+/// `seat::covers(held, wanted)`, asked after; a `project` is matched against
+/// the grant's `projects` member; then the owner's acceptance
+/// ([`owner_accepted`]).
+///
+/// # Errors
+/// [`GrantRefusal`].
+pub async fn grant_confers<D>(
+    dir: &D,
+    reader: Option<&ReaderAcks>,
+    grant: &RowId,
+    wanted: &str,
+    project: Option<&str>,
+) -> Result<crate::ask::root::GrantReading, GrantRefusal>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let r = crate::ask::root::grant_in_force(dir, reader, grant).await?;
+    if let Err(reason) = r.in_force {
+        return Err(GrantRefusal::NotInForce {
+            reason,
+            waits_on: r.waits_on,
+        });
+    }
+    if !crate::present::k5::seat::covers(&r.duty, wanted) {
+        return Err(GrantRefusal::ScopeNotCovered {
+            held: r.duty.clone(),
+            wanted: wanted.to_owned(),
+        });
+    }
+    if let Some(p) = project {
+        if !r.projects.iter().any(|x| x == p) {
+            return Err(GrantRefusal::ProjectNotListed(p.to_owned()));
+        }
+    }
+    owner_accepted(dir, grant, &r.to).await?;
+    Ok(r)
+}
+
+/// The owner's acceptance of `grant` (CC 3.1.2.1; the Constitution's C3):
+/// the key's ONE live owner (the seat lane's owner reading) authored a
+/// `membership:acceptance:v1` at `cohort_scope` `federation` that names the
+/// grant under `refs.answers` and cites exactly one owner binding under
+/// `refs.also.cites`, that binding live; and the crate concludes that row
+/// (`ask::seats::row_concluded`).
+async fn owner_accepted<D>(dir: &D, grant: &RowId, key: &str) -> Result<(), GrantRefusal>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let not = |why: String| GrantRefusal::NotAccepted(why);
+    let reading = owner_of(dir, key).await?;
+    let Some(owner) = reading.owner.clone() else {
+        return Err(not(format!("{key} has no one live owner")));
+    };
+    for id in rows::rows_naming(dir, grant)
+        .await
+        .map_err(RootError::from)?
+    {
+        let Loaded::Row(row) = rows::load_row(dir, &id).await.map_err(RootError::from)? else {
+            continue;
+        };
+        let text = |k: &str| {
+            row.payload
+                .as_ref()
+                .and_then(|p| p.get_text(k))
+                .and_then(ciris_verify_core::cde::Value::as_text)
+                .map(str::to_owned)
+        };
+        let answers = row
+            .refs
+            .iter()
+            .any(|n| n.role == "answers" && n.row == *grant);
+        let cites: Vec<RowId> = row
+            .refs
+            .iter()
+            .filter(|n| n.role == "also:cites")
+            .map(|n| n.row)
+            .collect();
+        if text("dimension").as_deref() == Some("membership:acceptance:v1")
+            && text("cohort_scope").as_deref() == Some("federation")
+            && row.author.as_deref() == Some(owner.as_str())
+            && answers
+            && cites.len() == 1
+            && reading.live.contains(&cites[0])
+            && crate::ask::seats::row_concluded(dir, &id)
+                .await
+                .map_err(|e| not(e.to_string()))?
+        {
+            return Ok(());
+        }
+    }
+    Err(not(format!(
+        "no concluded acceptance of the grant by {key}'s owner {owner}"
+    )))
 }

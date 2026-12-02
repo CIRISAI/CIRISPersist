@@ -36,6 +36,23 @@ async fn engine() -> Engine {
         .expect("engine")
 }
 
+/// An engine whose key signs composite (an ML-DSA-65 half), so it can author
+/// its own acceptance edge.
+async fn composite_engine() -> Engine {
+    let mldsa =
+        ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(&[0x64; 32], "ask-accord-root")
+            .unwrap();
+    let s = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&[0x64; 32]),
+        "ask-accord-root-composite".into(),
+        Some(Arc::new(mldsa)),
+        Some("ask-accord-root".into()),
+    ));
+    Engine::with_signer(s, "sqlite::memory:")
+        .await
+        .expect("engine")
+}
+
 fn pkg(name: &str) -> Vec<u8> {
     let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/vectors/genesis/humanity-accord-v1/package")
@@ -184,8 +201,41 @@ async fn withdraw_and_supersede_refuse_a_bundle_that_does_not_make_the_change() 
             if reason.starts_with("canonical_successor_not_seated")),
         "{no_successor}"
     );
+    // a serve node is seated only by a bundle that seats it
+    let not_seated = e
+        .add_canonical("urn:new-serve-node", &genesis_statements())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&not_seated, Error::CanonicalWithdrawalAuthorityInvalid { reason, .. }
+            if reason.starts_with("canonical_successor_not_seated")),
+        "{not_seated}"
+    );
     // nothing was acknowledged
     assert!(e.node_root_reader().await.unwrap().is_none());
-    // the seat is still canonical
+    // the seat is still canonical; an earlier-form key id never is
     assert!(e.is_canonical(&seat_key()).await.unwrap());
+    assert!(!e.is_canonical("A1").await.unwrap());
+}
+
+/// A seated serve node is added by the bundle that seats it: on the real
+/// genesis (whose bundle seats it) the kernel answers the seat in force for
+/// this node, which now reads its own acknowledgement.
+#[tokio::test(flavor = "multi_thread")]
+async fn add_canonical_reads_the_seat_in_force_after_acknowledging() {
+    let e = composite_engine().await;
+    // the node's own key record, so its acceptance edge is admitted
+    e.register_self_federation_key("node", None, None)
+        .await
+        .expect("self key record");
+    let bundle = e
+        .add_canonical(&seat_key(), &genesis_statements())
+        .await
+        .expect("the genesis seats it");
+    assert_eq!(bundle, oid());
+    let rd = e.node_root_reader().await.unwrap().expect("acknowledged");
+    assert_eq!(rd.acks, vec![oid()]);
+    assert_eq!(rd.after, Some(vec![Vec::new()]));
+    assert!(e.is_canonical(&seat_key()).await.unwrap());
+    assert_eq!(e.accord_threshold().await.unwrap().n, 3);
 }
