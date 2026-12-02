@@ -1125,18 +1125,17 @@ where
         }
         ordered.extend(recs);
     }
-    // v62.0.3 (CC 2.6.1.11, pre12; Verify 23.11): a key record or seat
-    // binding that states no `cohort_scope` is placed at `federation` only by a
-    // genesis bundle Valid under the anchor that names it, else it waits
-    // (`MissingKey::Placement`). Only a statement that states none asks.
-    let states_none =
-        statement_parts(statement).is_some_and(|(_, p)| p.get_text("cohort_scope").is_none());
+    // v62.0.3 (CC 2.6.1.11, pre12): a key record or seat binding that states
+    // no `cohort_scope` is placed at `federation` only by a genesis bundle
+    // Valid under the anchor that names it, else it waits
+    // (`MissingKey::Placement`). The verifier asks about the statement's own
+    // row and, resolving the key that signed it, about that key's record (a
+    // grant voiced by a holder whose record the bundle places), so the placed
+    // rows are held for every statement. The verifier decides when to ask.
     let mut genesis_placed: Vec<Digest32> = Vec::new();
-    if states_none {
-        let held = crate::federation::edition2::genesis::genesis_in_force(dir).await?;
-        for p in &held.valid {
-            genesis_placed.extend(p.placing_rows());
-        }
+    let held = crate::federation::edition2::genesis::genesis_in_force(dir).await?;
+    for p in &held.valid {
+        genesis_placed.extend(p.placing_rows());
     }
     Ok(Gathered {
         records: ordered.into_iter().map(|r| r.statement).collect(),
