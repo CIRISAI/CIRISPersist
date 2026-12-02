@@ -1166,27 +1166,49 @@ async fn roster_vote_body(dsn: &str) {
     let prop = sign(a, &occ).await;
     let prop_id = put(&a.engine, &prop).await;
     let at = u64::try_from(now_ms()).unwrap();
+    let dir = a.engine.federation_directory();
+    let dir = dir.as_ref();
+    let vote = |who: &Person, state, grounds| {
+        let pen = who.pen.clone();
+        let (id, iss) = (prop_id.0, a.pen.iss.clone());
+        async move { roster_vote(dir, &pen, state, &iss, &id, &iss, grounds, at).await }
+    };
+    // The proposer's own vote is refused at the draft, both states.
     for state in [VoteState::Assent, VoteState::Raised] {
-        let d = roster_vote(
-            &b.pen,
-            state,
-            &a.pen.iss,
-            &prop_id.0,
-            &a.pen.iss,
-            Some("mine"),
-            at,
-        )
-        .expect("vote draft");
-        let p = ciris_verify_core::cde::decode(&d.payload).expect("cbor");
-        let text = |k: &str| p.get_text(k).and_then(Value::as_text).map(str::to_owned);
-        assert_eq!(text("cohort").as_deref(), Some("self"));
-        assert_eq!(text("cohort_scope").as_deref(), Some("self"));
-        assert_eq!(text("cohort_key_id"), Some(a.pen.iss.clone()));
-        let st = sign(b, &d).await;
-        put(&a.engine, &st).await;
-        // The proposer's own vote is refused at the draft.
-        assert!(roster_vote(&a.pen, state, &a.pen.iss, &prop_id.0, &a.pen.iss, None, at).is_err());
+        assert!(vote(a, state, None).await.is_err());
     }
+    // b assents, then is refused a second answer either way; c raises, then
+    // is refused an assent.
+    let d = vote(b, VoteState::Assent, Some("mine"))
+        .await
+        .expect("vote draft");
+    let p = ciris_verify_core::cde::decode(&d.payload).expect("cbor");
+    let text = |k: &str| p.get_text(k).and_then(Value::as_text).map(str::to_owned);
+    assert_eq!(text("cohort").as_deref(), Some("self"));
+    assert_eq!(text("cohort_scope").as_deref(), Some("self"));
+    assert_eq!(text("cohort_key_id"), Some(a.pen.iss.clone()));
+    let st = sign(b, &d).await;
+    put(&a.engine, &st).await;
+    assert!(
+        vote(b, VoteState::Assent, None).await.is_err(),
+        "a second assent is refused"
+    );
+    assert!(
+        vote(b, VoteState::Raised, None).await.is_err(),
+        "a raised after an assent is refused"
+    );
+    // A key of another voice that has answered nothing may raise: the raised
+    // state is admitted by the door too.
+    let c = person(dsn).await;
+    a.engine
+        .put_edition2_statement(&c.record, None)
+        .await
+        .expect("record");
+    let r = vote(&c, VoteState::Raised, None)
+        .await
+        .expect("raised draft");
+    put(&a.engine, &sign(&c, &r).await).await;
+    assert!(vote(&c, VoteState::Assent, None).await.is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]

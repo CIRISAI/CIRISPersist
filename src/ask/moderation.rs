@@ -443,11 +443,20 @@ impl VoteState {
 /// Nothing is counted and nothing is presented to the seat quorum (Kernel
 /// 0.6.12).
 ///
+/// One answer per key per proposal: a key that answers a proposal both ways
+/// says nothing (CC 3.3.6.4), so before drafting, the held answers of the
+/// signer in the family (`edition2_rows_authored_in_family`, the indexed read)
+/// are read and a draft is refused when one already names the proposal, either
+/// way.
+///
 /// # Errors
-/// `InvalidArgument` for a signer that is the proposer, an empty fedID or
-/// empty grounds; `edition2_payload_invalid` for a row persist's own payload
-/// check refuses.
-pub fn roster_vote(
+/// `InvalidArgument` for a signer that is the proposer, an empty fedID, empty
+/// grounds, or a key that already answered this proposal;
+/// `edition2_payload_invalid` for a row persist's own payload check refuses;
+/// the directory's and the row loader's errors.
+#[allow(clippy::too_many_arguments)]
+pub async fn roster_vote<D>(
+    dir: &D,
     pen: &Pen,
     state: VoteState,
     fed_id: &str,
@@ -455,12 +464,34 @@ pub fn roster_vote(
     proposer: &str,
     grounds: Option<&str>,
     asserted_at_ms: u64,
-) -> Result<Draft, Error> {
+) -> Result<Draft, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
     if pen.iss == proposer {
         return Err(bad("roster_vote: the signer is the proposer"));
     }
     if fed_id.is_empty() {
         return Err(bad("roster_vote: the fedID is empty"));
+    }
+    let family = family_id(P_OBJECTION);
+    for held in dir
+        .edition2_rows_authored_in_family(&family, &pen.iss)
+        .await?
+    {
+        if let rows::Loaded::Row(r) = rows::load_row(dir, &held)
+            .await
+            .map_err(|e| bad(&format!("roster_vote: a held answer is unreadable: {e}")))?
+        {
+            if r.refs
+                .iter()
+                .any(|n| n.role == "answers" && n.row.0 == *proposal)
+            {
+                return Err(bad(
+                    "roster_vote: this key already answered the proposal (one answer per key)",
+                ));
+            }
+        }
     }
     let members = vec![
         (t("author"), t(&pen.iss)),
