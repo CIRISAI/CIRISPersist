@@ -6084,6 +6084,41 @@ impl Engine {
         }
     }
 
+    /// v62.0.3 (CC 2.6.1.10) — the statement `statement_id` (the digest of
+    /// its signed bytes) as `peer` is sent it; `None` alike for an id not held
+    /// and for a peer the row is not placed for
+    /// ([`crate::ask::disclosures::statement_for_peer_by_statement`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::disclosures::DisclosureError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn statement_for_peer_by_statement(
+        &self,
+        peer: &crate::present::Key,
+        statement_id: &[u8; 32],
+    ) -> Result<Option<Vec<u8>>, crate::ask::disclosures::DisclosureError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::disclosures::statement_for_peer_by_statement(
+                    b.as_ref(),
+                    statement_id,
+                    peer,
+                )
+                .await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::disclosures::statement_for_peer_by_statement(
+                    b.as_ref(),
+                    statement_id,
+                    peer,
+                )
+                .await
+            }
+        }
+    }
+
     /// v62.0.3 (CC 2.6.1.10) — a late reader's feed: the ids of rows held
     /// without a disclosure this node may now read, after `cursor`, at most
     /// `limit` statements scanned; erased sets are left out
