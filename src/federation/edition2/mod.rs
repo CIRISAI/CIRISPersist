@@ -119,6 +119,12 @@ mod contact_invariants;
 #[cfg(test)]
 mod fixture_genesis_invariants;
 #[cfg(test)]
+mod halt_fixture;
+#[cfg(test)]
+mod halt_invariants;
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
+mod halt_lifecycle_invariants;
+#[cfg(test)]
 mod open_legacy_invariants;
 
 pub use ciris_verify_core::edition2::Digest32;
