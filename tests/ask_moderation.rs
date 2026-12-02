@@ -12,9 +12,9 @@
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::moderation::{
-    content_class_flag, content_class_flags, lone_act_in_force, peer_deadmission, peer_readmission,
-    quarantine_release, quarantine_withhold, slashing_verdict, Deadmission, DeadmitAt, Flag,
-    RoomAct,
+    content_class_flag, content_class_flags, lone_act_in_force, moderation_ballot,
+    peer_deadmission, peer_readmission, quarantine_release, quarantine_withhold, reveal,
+    slashing_verdict, Deadmission, DeadmitAt, Flag, RoomAct,
 };
 use ciris_persist::ask::produce::{
     content_row, content_withdraw, found_room, further_voice, ContentFacts, Founder, Founding,
@@ -337,6 +337,31 @@ async fn flags_body(dsn: &str) {
         .expect("flags");
     let f = got.flags.iter().find(|f| f.flag == fa_id).expect("flag");
     assert_eq!(f.retractions, vec![clear_id]);
+
+    // A member's ballot on b's `reported` flag names it in `refs.answers`.
+    let ballot = sign(
+        a,
+        &moderation_ballot(&a.pen, &act(&group, &head, 2400), &fb_id.0, "against").unwrap(),
+    )
+    .await;
+    let ballot_id = put(e, &ballot).await;
+    assert!(moderation_ballot(&a.pen, &act(&group, &head, 2400), &fb_id.0, "maybe").is_err());
+    let got = content_class_flags(dir.as_ref(), &gid, &item)
+        .await
+        .expect("flags");
+    let f = got.flags.iter().find(|f| f.flag == fb_id).expect("flag");
+    assert_eq!(f.ballots, vec![ballot_id]);
+
+    // The viewer's reveal of the item is kept by the door.
+    let rv = sign(a, &reveal(&a.pen, &item.0, 2500).unwrap()).await;
+    put(e, &rv).await;
+    let held = ciris_persist::ask::rows::RowSet::gather(
+        dir.as_ref(),
+        &[RowId::of_statement(&rv).unwrap()],
+    )
+    .await
+    .expect("gather");
+    assert!(held.lacks.is_empty(), "the reveal is held");
 
     // No flag on another item.
     let none = content_class_flags(dir.as_ref(), &gid, &RowId(fresh()))

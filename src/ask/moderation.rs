@@ -277,10 +277,22 @@ pub struct Flag<'a> {
 
 /// **FLAG AN ITEM** (0.5 `room_moderation`; CIRISServer#911): a
 /// `content_class:{class}:v1` row (`scores`) authored by `pen`, about the
-/// item's author, naming the item, at the room and head of `act`. Anyone may
-/// label; a flag is the ROOM's decision only from a `moderate` holder at the
-/// head it names, which is the crate's answer ([`content_class_flags`]).
-/// A moderator CLEARS its flag with
+/// item's author, naming the item under `refs.also.cites`, at the room and
+/// head of `act`.
+///
+/// Two readings, both the crate's (Kernel K26, CC rc23-pre11; read by Kernel
+/// 0.6.11):
+/// - `content_class:reported` is ANY member's row, not a duty act: it opens a
+///   48-hour window, ended by the moderator's single signature inside the
+///   window, by the members' ballot at its end ([`moderation_ballot`], naming
+///   the flag in `refs.answers`), or by its signer's withdrawal;
+/// - a `moderate` holder's own class label or gate is a lone duty act, ended
+///   by its signer's withdrawal, a `review` holder's reconsideration
+///   `reversed` naming it (`refs.target`; lane-takedown's
+///   `ask::produce::reconsideration`, generic over the act contested), or
+///   the members' lift.
+///
+/// A signer WITHDRAWS its flag with
 /// [`content_withdraw`](super::produce::content_withdraw) over the flag's
 /// statement (a `withdraws`, author = the flag's author).
 ///
@@ -302,6 +314,81 @@ pub fn content_class_flag(pen: &Pen, act: &RoomAct<'_>, flag: &Flag<'_>) -> Resu
         &family_of(&dimension)?,
         m,
         "content_class_flag",
+    )
+}
+
+/// **A MEMBER'S BALLOT ON A FLAG** (CC 4.5.13, the members' moderation
+/// action; Kernel K26): a `ballot:moderation_action:v1` row (`scores`)
+/// authored by the member, its word in `choice` (`for` or `against`: the
+/// registry's description, and the `says` Kernel's window reads), naming the
+/// `content_class:reported` flag it answers in `refs.answers`, placed in the
+/// room. It names no head: a ballot is an answer, not an act at a head.
+/// Whether it is counted is the crate's window reading.
+///
+/// # Errors
+/// `InvalidArgument` for a choice other than `for` / `against`;
+/// `edition2_payload_invalid` for a row persist's own payload check refuses.
+pub fn moderation_ballot(
+    pen: &Pen,
+    act: &RoomAct<'_>,
+    flag: &Digest32,
+    choice: &str,
+) -> Result<Draft, Error> {
+    if choice != "for" && choice != "against" {
+        return Err(bad("moderation_ballot: choice is for or against"));
+    }
+    let dimension = "ballot:moderation_action:v1";
+    let mut m = act.members(pen, dimension);
+    m.push((t("choice"), t(choice)));
+    let mut refs: Vec<(Value, Value)> = vec![(t("answers"), row_ref(flag))];
+    if let RoomVoice::Private(h) = act.voice {
+        refs.push((t("also"), sorted_map(vec![(t("voice"), set_of(&[*h]))])));
+    }
+    m.push((t("refs"), sorted_map(refs)));
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &family_of(dimension)?,
+        m,
+        "moderation_ballot",
+    )
+}
+
+/// **A VIEWER'S CHOICE TO SEE A FLAGGED ITEM** (Kernel K27, CC C32): a
+/// `consent:state:granted:v1` row (`scores`, CDDL `consent-leaf`) authored by
+/// the viewer about itself (`sub`, the subject of the stance), `scope`
+/// `["view"]`, at `cohort_scope` self, naming the item (the stance's target)
+/// under `refs.also.cites`, the role the flag names it by. The crate folds a
+/// viewer's stance rows on one item by `consent_state::stance_fold` (Kernel
+/// 0.6.10); it passes no age gate. A viewer takes it back with a
+/// `consent:state:revoked` row or a `withdraws`.
+///
+/// # Errors
+/// `edition2_payload_invalid` for a row persist's own payload check refuses.
+pub fn reveal(pen: &Pen, item: &Digest32, asserted_at_ms: u64) -> Result<Draft, Error> {
+    let dimension = "consent:state:granted:v1";
+    let m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("dimension"), t(dimension)),
+        (t("scope"), Value::Array(vec![t("view")])),
+        (t("cohort_scope"), t("self")),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+        (
+            t("refs"),
+            sorted_map(vec![(
+                t("also"),
+                sorted_map(vec![(t("cites"), set_of(&[*item]))]),
+            )]),
+        ),
+    ];
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &family_of(dimension)?,
+        m,
+        "reveal",
     )
 }
 
@@ -486,6 +573,10 @@ pub struct FlagReading {
     /// Held `reconsideration:{grounds}` rows naming the flag. NOT judged: the
     /// crate's reconsideration rule reads only one naming a takedown notice.
     pub reconsiderations: Vec<RowId>,
+    /// Held `ballot:moderation_action` rows answering the flag
+    /// (`refs.answers`; Kernel K26). NOT counted here: the members' window
+    /// over a `content_class:reported` flag is the crate's (Kernel 0.6.11).
+    pub ballots: Vec<RowId>,
 }
 
 /// The flags of `room` naming `item`, the rows that answer them, and the
@@ -599,6 +690,14 @@ where
             .filter(|a| a.family == recon)
             .map(|a| a.id)
             .collect();
+        let ballot = family_id("ballot:moderation_action");
+        let ballots = naming
+            .iter()
+            .filter(|a| {
+                a.family == ballot && a.refs.iter().any(|n| n.role == "answers" && n.row == r.id)
+            })
+            .map(|a| a.id)
+            .collect();
         out.flags.push(FlagReading {
             flag: r.id,
             class: dimension_leaf(r, 1).unwrap_or_default(),
@@ -606,6 +705,7 @@ where
             by_moderator,
             retractions,
             reconsiderations,
+            ballots,
         });
     }
     out.waiting = flag_ids
