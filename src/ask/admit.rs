@@ -345,6 +345,34 @@ fn one_row_checks(bytes: &[u8]) -> Result<(), Error> {
                 }
             }
         }
+        // (b4) v62.0.3 (CC 2.1, CC 3.1.2.1) — a root grant is placed: every
+        // row carries `cohort_scope`, and a grant with none is malformed.
+        let dimension = payload.get_text("dimension").and_then(Value::as_text);
+        if dimension == Some(crate::ask::produce::GRANT_DIMENSION)
+            && payload.get_text("cohort_scope").is_none()
+        {
+            return Err(malformed("cohort_scope"));
+        }
+        // (b5) v62.0.3 (CC 3.1.2.1) — the acceptance of a grant is the
+        // grantee's owner's act: the grantee (its `sub`) never signs it.
+        if crate::ask::produce::is_grant_reply(&payload) {
+            let iss = protected
+                .get_int(15)
+                .and_then(|c| c.get_int(1))
+                .and_then(Value::as_text);
+            let sub = protected
+                .get_int(15)
+                .and_then(|c| c.get_int(2))
+                .and_then(Value::as_text);
+            let author = payload.get_text("author").and_then(Value::as_text);
+            if sub.is_some() && (iss == sub || author == sub) {
+                return Err(refuse(
+                    crate::ask::produce::ACCEPTANCE_BY_GRANTEE,
+                    "acceptance_by_grantee: the reply to a grant is signed by the grantee it names; the grantee's \
+                     own key never signs it (CC 3.1.2.1)",
+                ));
+            }
+        }
         // (c) `delegation_purpose = owner_binding` is the ownership family's
         // alone (Verify checks the other half).
         let purpose = payload
@@ -360,6 +388,58 @@ fn one_row_checks(bytes: &[u8]) -> Result<(), Error> {
                      binding is a row of the ownership family only"
                 ),
             ));
+        }
+    }
+    Ok(())
+}
+
+/// v62.0.3 (CC 3.1.2.1) — a reply to a grant answers the grant of ITS
+/// grantee: where the grant it names under `refs.answers` is held and is a
+/// root grant, the reply's `sub` is the grant's `sub`
+/// ([`crate::ask::produce::ACCEPTANCE_OTHER_GRANTEE`]). A grant not held is
+/// waited on as any named row is.
+async fn grant_reply_checks<D>(dir: &D, statement: &[u8]) -> Result<(), Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some((protected, payload)) = statement_parts(statement) else {
+        return Ok(());
+    };
+    if !crate::ask::produce::is_grant_reply(&payload) {
+        return Ok(());
+    }
+    let sub = protected
+        .get_int(15)
+        .and_then(|c| c.get_int(2))
+        .and_then(Value::as_text)
+        .map(str::to_owned);
+    let Ok(names) = crate::federation::edition2::names::names_of(&payload) else {
+        return Ok(());
+    };
+    for n in names.iter().filter(|n| n.role == "answers") {
+        for held in dir.edition2_voices(&n.row).await? {
+            let Some((gp, gpay)) = statement_parts(&held) else {
+                continue;
+            };
+            if gpay.get_text("dimension").and_then(Value::as_text)
+                != Some(crate::ask::produce::GRANT_DIMENSION)
+            {
+                continue;
+            }
+            let grantee = gp
+                .get_int(15)
+                .and_then(|c| c.get_int(2))
+                .and_then(Value::as_text);
+            if grantee != sub.as_deref() {
+                return Err(refuse(
+                    crate::ask::produce::ACCEPTANCE_OTHER_GRANTEE,
+                    format!(
+                        "acceptance_other_grantee: the reply names {sub:?} but the grant it answers names {grantee:?} \
+                         (CC 3.1.2.1)"
+                    ),
+                ));
+            }
+            break;
         }
     }
     Ok(())
@@ -455,6 +535,7 @@ where
         });
     }
     one_row_checks(statement)?;
+    grant_reply_checks(dir, statement).await?;
     check_skew(statement, now_ms)?;
     let (statement_id, row_id) = ids_of(statement)?;
     if let Some(offered) = offered_row_id {

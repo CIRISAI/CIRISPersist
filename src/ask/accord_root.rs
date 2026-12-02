@@ -421,10 +421,14 @@ where
             .collect();
         if text("dimension").as_deref() == Some("membership:acceptance:v1")
             && text("cohort_scope").as_deref() == Some("federation")
-            && row.sub == key
-            && row.author.as_deref() == Some(owner.as_str())
-            && owner != key
-            && row.voices.iter().all(|v| v.key != key)
+            && acceptance_rule(
+                &row.sub,
+                row.author.as_deref(),
+                row.voices.iter().map(|v| v.key.as_str()),
+                key,
+                &owner,
+            )
+            .is_ok()
             && answers
             && cites.len() == 1
             && reading.live.contains(&cites[0])
@@ -438,4 +442,73 @@ where
     Err(not(format!(
         "no concluded acceptance of the grant by {key}'s owner {owner}"
     )))
+}
+
+/// Who an acceptance of a grant is by and about (CC 3.1.2.1): its `sub` is
+/// the grantee `key` ([`ACCEPTANCE_OTHER_GRANTEE`] otherwise), its author is
+/// the key's one live owner, and neither the author nor any voice is the
+/// grantee ([`ACCEPTANCE_BY_GRANTEE`] otherwise).
+///
+/// [`ACCEPTANCE_OTHER_GRANTEE`]: crate::ask::produce::ACCEPTANCE_OTHER_GRANTEE
+/// [`ACCEPTANCE_BY_GRANTEE`]: crate::ask::produce::ACCEPTANCE_BY_GRANTEE
+fn acceptance_rule<'a>(
+    sub: &str,
+    author: Option<&str>,
+    mut voices: impl Iterator<Item = &'a str>,
+    key: &str,
+    owner: &str,
+) -> Result<(), &'static str> {
+    use crate::ask::produce::{ACCEPTANCE_BY_GRANTEE, ACCEPTANCE_OTHER_GRANTEE};
+    if sub != key {
+        return Err(ACCEPTANCE_OTHER_GRANTEE);
+    }
+    if owner == key || author == Some(key) || voices.any(|v| v == key) {
+        return Err(ACCEPTANCE_BY_GRANTEE);
+    }
+    if author != Some(owner) {
+        return Err("acceptance_not_by_owner");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::acceptance_rule;
+    use crate::ask::produce::{ACCEPTANCE_BY_GRANTEE, ACCEPTANCE_OTHER_GRANTEE};
+
+    /// The read refuses an acceptance the grantee signed, one about another
+    /// grantee, and one not by the owner; it reads the owner's own.
+    #[test]
+    fn the_read_refuses_a_grantee_signed_acceptance() {
+        let (key, owner) = ("urn:pipeline", "urn:owner");
+        assert_eq!(
+            acceptance_rule(key, Some(owner), [key].into_iter(), key, owner),
+            Err(ACCEPTANCE_BY_GRANTEE),
+            "a voice by the grantee"
+        );
+        assert_eq!(
+            acceptance_rule(key, Some(key), [key].into_iter(), key, owner),
+            Err(ACCEPTANCE_BY_GRANTEE),
+            "authored by the grantee"
+        );
+        assert_eq!(
+            acceptance_rule(owner, Some(owner), [owner].into_iter(), key, owner),
+            Err(ACCEPTANCE_OTHER_GRANTEE),
+            "about the owner, not the grantee"
+        );
+        assert_eq!(
+            acceptance_rule(
+                key,
+                Some("urn:other"),
+                ["urn:other"].into_iter(),
+                key,
+                owner
+            ),
+            Err("acceptance_not_by_owner")
+        );
+        assert_eq!(
+            acceptance_rule(key, Some(owner), [owner].into_iter(), key, owner),
+            Ok(())
+        );
+    }
 }
