@@ -2184,13 +2184,10 @@ pub fn grant_acceptance(
     )
 }
 
-/// The refusal of a grant's acceptance signed by the grantee's own key (CC
-/// 3.1.2.1: the pipeline's own key never signs it).
+/// The token a producer names when asked to state a grant's acceptance under
+/// the grantee's own key (CC 3.1.2.1: the owner answers). The door admits such
+/// a row; it concludes nothing (Verify's reading).
 pub const ACCEPTANCE_BY_GRANTEE: &str = "acceptance_by_grantee";
-
-/// The refusal of a grant's acceptance whose `sub` is not the grantee the
-/// grant names (CC 3.1.2.1).
-pub const ACCEPTANCE_OTHER_GRANTEE: &str = "acceptance_other_grantee";
 
 /// The dimension of a root grant (`trust-confers`).
 pub const GRANT_DIMENSION: &str = "trust:confers:v1";

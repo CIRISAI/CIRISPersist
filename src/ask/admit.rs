@@ -1173,6 +1173,32 @@ impl Gathered {
     }
 }
 
+/// **Verify's key directory over the keys `statements` involve**: every held
+/// key record the walk of the door reaches for each (as [`admit`] gathers),
+/// with the genesis bundles' placed rows, and no occurrence or revocation.
+/// For a reader that hands the bytes to a Verify reading
+/// (`build_standing::grant_in_force`).
+///
+/// # Errors
+/// Directory read failures.
+pub async fn key_directory_over<D>(
+    dir: &D,
+    statements: &[&[u8]],
+) -> Result<KeyRecordDirectory, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut kd = KeyRecordDirectory::new();
+    for s in statements {
+        let g = gather_keys(dir, s).await?;
+        kd.hold_genesis_placed_rows(g.genesis_placed.iter().copied());
+        for r in &g.records {
+            kd.insert(r.clone());
+        }
+    }
+    Ok(kd)
+}
+
 /// The names that no held statement or object carries as its row id,
 /// without repeats, in the order of the names.
 async fn unheld<D>(dir: &D, names: &[Name]) -> Result<Vec<RowId>, Error>

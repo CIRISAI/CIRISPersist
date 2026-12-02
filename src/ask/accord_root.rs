@@ -39,6 +39,7 @@ use crate::federation::edition2::genesis::{baked_genesis_anchor, Anchor, PlacedH
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
 use crate::present::root::{PGrant, ACCEPTS_DIMENSION, GRANT_FAMILY};
+use ciris_verify_core::edition2::build_standing as bs;
 use std::collections::BTreeSet;
 
 /// The acceptance edges `author` signed: whether it signed any at all, and
@@ -380,135 +381,140 @@ where
     Ok(r)
 }
 
-/// The owner's acceptance of `grant` (CC 3.1.2.1; the Constitution's C3):
-/// the key's ONE live owner (the seat lane's owner reading) authored a
-/// `membership:acceptance:v1` at `cohort_scope` `federation` that names the
-/// grant under `refs.answers` and cites exactly one owner binding under
-/// `refs.also.cites`, that binding live; and the crate concludes that row
-/// (`ask::seats::row_concluded`).
+/// The bundles a held lineage places, as Verify's reading looks them up.
+struct HeldBundles(Vec<ciris_verify_core::edition2::genesis::GenesisPlacement>);
+
+impl bs::BundleLookup for HeldBundles {
+    fn view(&self, head: &[u8; 32]) -> bs::BundleView {
+        match self.0.iter().find(|p| p.object_id == *head) {
+            Some(p) => bs::BundleView::Holders(bs::BundleRoster::from_placement(p)),
+            None => bs::BundleView::NotHeld,
+        }
+    }
+
+    fn descends(&self, head: &[u8; 32], from: &[u8; 32]) -> bs::Descent {
+        if head == from && self.0.iter().any(|p| p.object_id == *head) {
+            bs::Descent::SameOrLater
+        } else {
+            bs::Descent::NotHeld
+        }
+    }
+}
+
+/// Whether the root grant `grant` STANDS for its grantee `key`: **Verify's
+/// reading** (`build_standing::grant_in_force`, CC 3.1.2.1, CC 3.2 T3). It
+/// counts the grant over the bundle it names, reads the owner's answer and the
+/// withdrawals of the grant and of the answer, and concludes nothing for an
+/// acceptance the grantee signed, one about another grantee, a grantee with no
+/// owner, or an acceptance made under a binding that is not live. Persist
+/// presents the bytes (the grant's and the answers' statements, the live
+/// owner bindings the seat lane keeps, the placed bundles, the held key
+/// records) and judges none of them.
 async fn owner_accepted<D>(dir: &D, grant: &RowId, key: &str) -> Result<(), GrantRefusal>
 where
     D: FederationDirectory + ?Sized,
 {
     let not = |why: String| GrantRefusal::NotAccepted(why);
     let reading = owner_of(dir, key).await?;
-    let Some(owner) = reading.owner.clone() else {
-        return Err(not(format!("{key} has no one live owner")));
-    };
-    for id in rows::rows_naming(dir, grant)
-        .await
-        .map_err(RootError::from)?
-    {
-        let Loaded::Row(row) = rows::load_row(dir, &id).await.map_err(RootError::from)? else {
+    let grant_statements = dir.edition2_voices(grant).await.map_err(rt)?;
+    // The rows that name the grant: the owner's answers, and the withdrawals.
+    let mut answers: Vec<Vec<u8>> = Vec::new();
+    let mut grant_withdrawals: Vec<Vec<u8>> = Vec::new();
+    let mut answer_withdrawals: Vec<Vec<u8>> = Vec::new();
+    for id in rows::rows_naming(dir, grant).await.map_err(rt)? {
+        let Loaded::Row(row) = rows::load_row(dir, &id).await.map_err(rt)? else {
             continue;
         };
-        let text = |k: &str| {
-            row.payload
-                .as_ref()
-                .and_then(|p| p.get_text(k))
-                .and_then(ciris_verify_core::cde::Value::as_text)
-                .map(str::to_owned)
-        };
-        let answers = row
-            .refs
-            .iter()
-            .any(|n| n.role == "answers" && n.row == *grant);
-        let cites: Vec<RowId> = row
-            .refs
-            .iter()
-            .filter(|n| n.role == "also:cites")
-            .map(|n| n.row)
-            .collect();
-        if text("dimension").as_deref() == Some("membership:acceptance:v1")
-            && text("cohort_scope").as_deref() == Some("federation")
-            && acceptance_rule(
-                &row.sub,
-                row.author.as_deref(),
-                row.voices.iter().map(|v| v.key.as_str()),
-                key,
-                &owner,
-            )
-            .is_ok()
-            && answers
-            && cites.len() == 1
-            && reading.live.contains(&cites[0])
-            && crate::ask::seats::row_concluded(dir, &id)
-                .await
-                .map_err(|e| not(e.to_string()))?
-        {
-            return Ok(());
+        let voices = dir.edition2_voices(&id).await.map_err(rt)?;
+        match (row.row_type.as_str(), row.author.is_some()) {
+            ("scores", _) => answers.extend(voices),
+            ("withdraws", false) => grant_withdrawals.extend(voices),
+            _ => {}
         }
     }
-    Err(not(format!(
-        "no concluded acceptance of the grant by {key}'s owner {owner}"
-    )))
+    // The owner's withdrawals of an answer name the answer.
+    for a in &answers {
+        let Some(aid) = RowId::of_statement(a) else {
+            continue;
+        };
+        for id in rows::rows_naming(dir, &aid).await.map_err(rt)? {
+            if let Loaded::Row(row) = rows::load_row(dir, &id).await.map_err(rt)? {
+                if row.row_type == "withdraws" && row.author.is_some() {
+                    answer_withdrawals.extend(dir.edition2_voices(&id).await.map_err(rt)?);
+                }
+            }
+        }
+    }
+    // Keys: every statement handed over is read under the held key records.
+    let mut all: Vec<&[u8]> = Vec::new();
+    all.extend(grant_statements.iter().map(Vec::as_slice));
+    all.extend(answers.iter().map(Vec::as_slice));
+    all.extend(grant_withdrawals.iter().map(Vec::as_slice));
+    all.extend(answer_withdrawals.iter().map(Vec::as_slice));
+    let mut binding_statements: Vec<Vec<u8>> = Vec::new();
+    let bindings = rows::rows_about_in_family(
+        dir,
+        &ciris_verify_core::namespace_match::family_id(crate::ask::audience::OWNERSHIP_PREFIX),
+        key,
+    )
+    .await
+    .map_err(rt)?;
+    for id in &bindings {
+        binding_statements.extend(dir.edition2_voices(id).await.map_err(rt)?);
+    }
+    all.extend(binding_statements.iter().map(Vec::as_slice));
+    let keys = crate::ask::admit::key_directory_over(dir, &all)
+        .await
+        .map_err(rt)?;
+    // The owner: Verify reads each live binding; persist supplies which ones
+    // are live (the seat lane's reading) and the other held ones.
+    let mut live: Vec<bs::OwnerBinding> = Vec::new();
+    for id in &reading.live {
+        for st in dir.edition2_voices(id).await.map_err(rt)? {
+            if let bs::Reading::Valid(b) = bs::read_owner_binding(&st, &keys) {
+                live.push(b);
+                break;
+            }
+        }
+    }
+    let other: Vec<[u8; 32]> = bindings
+        .iter()
+        .filter(|b| !reading.live.contains(b))
+        .map(|b| b.0)
+        .collect();
+    let owner = bs::GranteeOwner::of_live(&live, &other);
+    let placed = in_force(dir, None, None).await?;
+    let bundles = HeldBundles(placed.valid().to_vec());
+    let stmts: Vec<&[u8]> = grant_statements.iter().map(Vec::as_slice).collect();
+    let g = match bs::grant_counted(&stmts, &bundles) {
+        bs::Reading::Valid(g) => g,
+        other => return Err(not(format!("the grant is not counted: {other:?}"))),
+    };
+    let gw: Vec<&[u8]> = grant_withdrawals.iter().map(Vec::as_slice).collect();
+    let aw: Vec<&[u8]> = answer_withdrawals.iter().map(Vec::as_slice).collect();
+    let an: Vec<&[u8]> = answers.iter().map(Vec::as_slice).collect();
+    let r = bs::grant_in_force(
+        &g,
+        &bs::GrantEndsInput {
+            grant_withdrawals: &gw,
+            answers: &an,
+            answer_withdrawals: &aw,
+            owner: &owner,
+            keys: &keys,
+            bundles: &bundles,
+            stands_on: None,
+        },
+    );
+    match r.reading {
+        bs::Reading::Valid(_) => Ok(()),
+        bs::Reading::Waiting(w) => Err(not(format!("waiting: {w:?}"))),
+        bs::Reading::Refused(why) => Err(not(why.token())),
+    }
 }
 
-/// Who an acceptance of a grant is by and about (CC 3.1.2.1): its `sub` is
-/// the grantee `key` ([`ACCEPTANCE_OTHER_GRANTEE`] otherwise), its author is
-/// the key's one live owner, and neither the author nor any voice is the
-/// grantee ([`ACCEPTANCE_BY_GRANTEE`] otherwise).
-///
-/// [`ACCEPTANCE_OTHER_GRANTEE`]: crate::ask::produce::ACCEPTANCE_OTHER_GRANTEE
-/// [`ACCEPTANCE_BY_GRANTEE`]: crate::ask::produce::ACCEPTANCE_BY_GRANTEE
-fn acceptance_rule<'a>(
-    sub: &str,
-    author: Option<&str>,
-    mut voices: impl Iterator<Item = &'a str>,
-    key: &str,
-    owner: &str,
-) -> Result<(), &'static str> {
-    use crate::ask::produce::{ACCEPTANCE_BY_GRANTEE, ACCEPTANCE_OTHER_GRANTEE};
-    if sub != key {
-        return Err(ACCEPTANCE_OTHER_GRANTEE);
-    }
-    if owner == key || author == Some(key) || voices.any(|v| v == key) {
-        return Err(ACCEPTANCE_BY_GRANTEE);
-    }
-    if author != Some(owner) {
-        return Err("acceptance_not_by_owner");
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::acceptance_rule;
-    use crate::ask::produce::{ACCEPTANCE_BY_GRANTEE, ACCEPTANCE_OTHER_GRANTEE};
-
-    /// The read refuses an acceptance the grantee signed, one about another
-    /// grantee, and one not by the owner; it reads the owner's own.
-    #[test]
-    fn the_read_refuses_a_grantee_signed_acceptance() {
-        let (key, owner) = ("urn:pipeline", "urn:owner");
-        assert_eq!(
-            acceptance_rule(key, Some(owner), [key].into_iter(), key, owner),
-            Err(ACCEPTANCE_BY_GRANTEE),
-            "a voice by the grantee"
-        );
-        assert_eq!(
-            acceptance_rule(key, Some(key), [key].into_iter(), key, owner),
-            Err(ACCEPTANCE_BY_GRANTEE),
-            "authored by the grantee"
-        );
-        assert_eq!(
-            acceptance_rule(owner, Some(owner), [owner].into_iter(), key, owner),
-            Err(ACCEPTANCE_OTHER_GRANTEE),
-            "about the owner, not the grantee"
-        );
-        assert_eq!(
-            acceptance_rule(
-                key,
-                Some("urn:other"),
-                ["urn:other"].into_iter(),
-                key,
-                owner
-            ),
-            Err("acceptance_not_by_owner")
-        );
-        assert_eq!(
-            acceptance_rule(key, Some(owner), [owner].into_iter(), key, owner),
-            Ok(())
-        );
-    }
+fn rt<E>(e: E) -> GrantRefusal
+where
+    RootError: From<E>,
+{
+    GrantRefusal::Root(RootError::from(e))
 }
