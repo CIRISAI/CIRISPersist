@@ -444,6 +444,141 @@ async fn a_device_add_concludes_and_its_held_scope_is_read_postgres() {
     fresh_pg::drop_pg(&base, &name).await;
 }
 
+/// `submit_owner_binding` admits an owner binding at every scope the ownership
+/// family lists (`manifests/family_placement.tsv`: self_collective,
+/// targeted_family, targeted_room, commons) and refuses the rest.
+async fn the_door_takes_every_listed_scope(dsn: &str) {
+    // Each scope the Kernel's placement maps onto a listed class, with the id
+    // member CC 2.1 gives it. A fresh node per scope (one live owner each).
+    let listed: [(&str, Option<(&str, &str)>); 7] = [
+        ("self", None),
+        (
+            "family",
+            Some((
+                "family_id",
+                "group-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            )),
+        ),
+        (
+            "community",
+            Some((
+                "community_id",
+                "group-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            )),
+        ),
+        (
+            "affiliations",
+            Some((
+                "community_id",
+                "group-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+            )),
+        ),
+        ("species", None),
+        ("biosphere", None),
+        ("federation", None),
+    ];
+    let owner = person(0x71, dsn).await;
+    for (i, (word, id)) in listed.iter().enumerate() {
+        let node = person(0x80 + u8::try_from(i).unwrap(), dsn).await;
+        node.engine
+            .register_self_federation_key("node", None, None)
+            .await
+            .expect("node key");
+        node.engine
+            .put_edition2_statement(&owner.record, None)
+            .await
+            .expect("owner record");
+        let at = match (*word, id) {
+            ("self", _) => BindingScope::SelfScope,
+            ("family", Some((_, g))) => BindingScope::Family(g),
+            ("community", Some((_, g))) => BindingScope::Community(g),
+            ("affiliations", Some((_, g))) => BindingScope::Affiliations(g),
+            ("species", _) => BindingScope::Species,
+            ("biosphere", _) => BindingScope::Biosphere,
+            _ => BindingScope::Federation,
+        };
+        let draft = owner_binding(
+            &owner.pen,
+            &node.pen.iss,
+            &["infra:serve".to_owned()],
+            &at,
+            now_ms() + 1_000,
+        )
+        .expect("draft");
+        let signed = owner.engine.sign_draft(&draft).await.expect("signs");
+        let out = node
+            .engine
+            .submit_owner_binding(&signed)
+            .await
+            .unwrap_or_else(|e| panic!("{word} is listed and must be admitted: {e}"));
+        assert!(out.is_seated(), "{word}: {out:?}");
+    }
+    // An unlisted scope is refused by name, nothing kept.
+    let node = person(0x90, dsn).await;
+    node.engine
+        .register_self_federation_key("node", None, None)
+        .await
+        .expect("node key");
+    node.engine
+        .put_edition2_statement(&owner.record, None)
+        .await
+        .expect("owner record");
+    let draft = owner_binding(
+        &owner.pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Federation,
+        now_ms() + 1_000,
+    )
+    .expect("draft");
+    let mut m = match ciris_verify_core::cde::decode(&draft.payload).unwrap() {
+        Value::Map(m) => m,
+        _ => panic!("payload"),
+    };
+    for (k, v) in &mut m {
+        if k.as_text() == Some("cohort_scope") {
+            *v = Value::Text("addressed".into());
+        }
+    }
+    m.sort_by_key(|(k, _)| ciris_verify_core::cde::encode(k));
+    let protected = ciris_verify_core::cde::decode(&draft.protected).unwrap();
+    let text = |v: Option<&Value>| v.and_then(Value::as_text).unwrap().to_owned();
+    let claims = protected.get_int(15).unwrap();
+    let bad = ciris_persist::federation::edition2::emit::draft_row(
+        &owner.pen.kid,
+        &owner.pen.iss,
+        &text(claims.get_int(2)),
+        &text(protected.get_int(-70001)),
+        &text(protected.get_int(-70002)),
+        &Value::Map(m),
+    )
+    .unwrap();
+    let signed = owner.engine.sign_draft(&bad).await.expect("signs");
+    let e = node
+        .engine
+        .submit_owner_binding(&signed)
+        .await
+        .expect_err("an unlisted scope is refused")
+        .to_string();
+    assert!(e.contains("owner_binding_scope_not_listed"), "{e}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn submit_owner_binding_admits_every_listed_scope_and_refuses_an_unlisted_one() {
+    the_door_takes_every_listed_scope("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn submit_owner_binding_admits_every_listed_scope_and_refuses_an_unlisted_one_postgres() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    the_door_takes_every_listed_scope(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
 // ---- the planner's decision ---------------------------------------------------
 
 fn fam(g: &str) -> OwedScope {

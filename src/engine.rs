@@ -3496,8 +3496,10 @@ impl Engine {
     /// signature verifies under the key this node holds for the signer, live
     /// at the statement's instant (`owner_binding_signature_invalid`,
     /// `owner_binding_owner_key_not_live`); the signer is a person
-    /// (`owner_binding_owner_not_a_person`); it is placed at federation scope
-    /// (`owner_binding_not_at_federation`); its scope is `infra:*` only
+    /// (`owner_binding_owner_not_a_person`); it is placed at a scope the ownership family lists
+    /// (`self`, `family`, `community`, `affiliations`, `species`, `biosphere`,
+    /// `federation`, each with the id member CC 2.1 gives it:
+    /// `owner_binding_scope_not_listed`); its scope is `infra:*` only
     /// (`owner_binding_scope_not_infra`). The node's own voice is added only
     /// when the statement's `sub` is THIS Engine's key.
     ///
@@ -3539,7 +3541,7 @@ impl Engine {
         };
         let sub = claim(2).ok_or_else(|| bad("the statement names no sub"))?;
         let owner_iss = claim(1).ok_or_else(|| bad("the statement names no iss"))?;
-        // The shape: federation scope, `infra:*` scopes only, authored by its signer.
+        // The shape: a scope the ownership family lists, `infra:*` scopes only, authored by its signer.
         if let Err(e) = crate::federation::self_at_login::check_owner_binding_statement(
             statement,
             &owner_iss,
