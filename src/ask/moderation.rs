@@ -396,29 +396,124 @@ pub fn objection_raised(
     objects_to: &Digest32,
     grounds: Option<&str>,
 ) -> Result<Draft, Error> {
-    let dimension = "objection:raised:v1";
     let (scope, _) = room_parts(act.kind);
-    let mut m = act.members(pen, dimension);
-    m.push((t("cohort"), t(scope)));
-    m.push((t("cohort_key_id"), t(act.group)));
+    let members = act.members(pen, VoteState::Raised.dimension());
+    let voice = match act.voice {
+        RoomVoice::Private(h) => Some(h),
+        RoomVoice::Public => None,
+    };
+    vote_row(
+        pen,
+        VoteState::Raised,
+        members,
+        (scope, act.group),
+        objects_to,
+        grounds,
+        voice,
+        "objection_raised",
+    )
+}
+
+/// The two states of an `objection:{state}` vote (CC 3.1.9.2: closed at these).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoteState {
+    /// `objection:assent:v1`.
+    Assent,
+    /// `objection:raised:v1`.
+    Raised,
+}
+
+impl VoteState {
+    fn dimension(self) -> &'static str {
+        match self {
+            VoteState::Assent => "objection:assent:v1",
+            VoteState::Raised => "objection:raised:v1",
+        }
+    }
+}
+
+/// **A SELF-ROSTER VOTE** (CC 3.3.6.4, ruled 12-02): `objection:assent:v1` or
+/// `objection:raised:v1` by a live roster key of one person on a proposal of
+/// another of that person's keys. `cohort` is `self`, `cohort_key_id` the
+/// person's fedID, `refs.answers` the proposal (the proposer's
+/// `identity:occurrence` or `identity:occurrence_revocation` row), and the row
+/// is placed at `self` (`cohort_scope: "self"`, CC 2.1: where every roster key
+/// holds it), whatever the proposal's own placement. The signer is another
+/// live roster key: a vote whose signer is the proposer is refused here.
+/// Nothing is counted and nothing is presented to the seat quorum (Kernel
+/// 0.6.12).
+///
+/// # Errors
+/// `InvalidArgument` for a signer that is the proposer, an empty fedID or
+/// empty grounds; `edition2_payload_invalid` for a row persist's own payload
+/// check refuses.
+pub fn roster_vote(
+    pen: &Pen,
+    state: VoteState,
+    fed_id: &str,
+    proposal: &Digest32,
+    proposer: &str,
+    grounds: Option<&str>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    if pen.iss == proposer {
+        return Err(bad("roster_vote: the signer is the proposer"));
+    }
+    if fed_id.is_empty() {
+        return Err(bad("roster_vote: the fedID is empty"));
+    }
+    let members = vec![
+        (t("author"), t(&pen.iss)),
+        (t("dimension"), t(state.dimension())),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+        (t("cohort_scope"), t("self")),
+    ];
+    vote_row(
+        pen,
+        state,
+        members,
+        ("self", fed_id),
+        proposal,
+        grounds,
+        None,
+        "roster_vote",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn vote_row(
+    pen: &Pen,
+    state: VoteState,
+    mut m: Vec<(Value, Value)>,
+    cohort: (&str, &str),
+    answers: &Digest32,
+    grounds: Option<&str>,
+    voice: Option<&Digest32>,
+    producer: &'static str,
+) -> Result<Draft, Error> {
+    m.push((t("cohort"), t(cohort.0)));
+    m.push((t("cohort_key_id"), t(cohort.1)));
     if let Some(g) = grounds {
         if g.is_empty() {
-            return Err(bad("objection_raised: grounds, where given, are not empty"));
+            return Err(bad(&format!(
+                "{producer}: grounds, where given, are not empty"
+            )));
         }
         m.push((t("grounds"), t(g)));
     }
-    let mut refs: Vec<(Value, Value)> = vec![(t("answers"), row_ref(objects_to))];
-    if let RoomVoice::Private(h) = act.voice {
+    let mut refs: Vec<(Value, Value)> = vec![(t("answers"), row_ref(answers))];
+    if let Some(h) = voice {
         refs.push((t("also"), sorted_map(vec![(t("voice"), set_of(&[*h]))])));
     }
     m.push((t("refs"), sorted_map(refs)));
+    let dimension = state.dimension();
     finish(
         pen,
         &pen.iss,
         attestation_type::SCORES,
         &family_of(dimension)?,
         m,
-        "objection_raised",
+        producer,
     )
 }
 

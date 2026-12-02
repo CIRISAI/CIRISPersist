@@ -1127,3 +1127,78 @@ async fn postgres_a_lifted_item_returns_consent_gated() {
     };
     gated_body(&dsn).await;
 }
+
+/// CC 3.3.6.4 (ruled 12-02): the self-roster vote is the same producer family.
+/// `objection:assent:v1` and `objection:raised:v1`, `cohort` and
+/// `cohort_scope` both `self`, `cohort_key_id` the fedID, `refs.answers` the
+/// proposal; admitted by the door; a draft signed by the proposer is refused.
+/// Nothing is counted here.
+async fn roster_vote_body(dsn: &str) {
+    use ciris_persist::ask::moderation::{roster_vote, VoteState};
+    use ciris_persist::ask::produce::{occurrence, BindingScope, Occurrence, OccurrenceKind};
+    let ps = people(dsn, 2).await;
+    let (a, b) = (&ps[0], &ps[1]);
+    let head = RowId::of_statement(&a.record).unwrap();
+    let occ = occurrence(
+        &a.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &a.pen.iss,
+            occurrence_key_id: &b.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: u64::try_from(now_ms()).unwrap(),
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("proposal");
+    let prop = sign(a, &occ).await;
+    let prop_id = put(&a.engine, &prop).await;
+    let at = u64::try_from(now_ms()).unwrap();
+    for state in [VoteState::Assent, VoteState::Raised] {
+        let d = roster_vote(
+            &b.pen,
+            state,
+            &a.pen.iss,
+            &prop_id.0,
+            &a.pen.iss,
+            Some("mine"),
+            at,
+        )
+        .expect("vote draft");
+        let p = ciris_verify_core::cde::decode(&d.payload).expect("cbor");
+        let text = |k: &str| p.get_text(k).and_then(Value::as_text).map(str::to_owned);
+        assert_eq!(text("cohort").as_deref(), Some("self"));
+        assert_eq!(text("cohort_scope").as_deref(), Some("self"));
+        assert_eq!(text("cohort_key_id"), Some(a.pen.iss.clone()));
+        let st = sign(b, &d).await;
+        put(&a.engine, &st).await;
+        // The proposer's own vote is refused at the draft.
+        assert!(roster_vote(&a.pen, state, &a.pen.iss, &prop_id.0, &a.pen.iss, None, at).is_err());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_roster_vote_is_well_formed_and_admitted() {
+    roster_vote_body("sqlite::memory:").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_roster_vote_is_well_formed_and_admitted() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    roster_vote_body(&dsn).await;
+}
