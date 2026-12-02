@@ -871,8 +871,20 @@ fn place_a_targeted_row_with_no_room_is_refused_and_unknown_scope_too() {
         &[("cohort_scope", t("community"))],
     ));
     assert_eq!(place(&r), Placed::Refused(Refusal::NoRoom));
+    // CC 2.1 at pre12 / CC 2.6.1.11: a row that states NO `cohort_scope` and
+    // is no key record, seat binding or accord row is refused
+    // `placement_unstated` (Kernel 0.6.11 `placement_of`): no scope is
+    // defaulted. A scope that is stated and is none of the seven is unknown.
     let n = aud(row(2, "statement", "chat:.", "x", &[]));
-    assert_eq!(place(&n), Placed::Refused(Refusal::ScopeUnknown));
+    assert_eq!(place(&n), Placed::Refused(Refusal::PlacementUnstated));
+    let u = aud(row(
+        3,
+        "statement",
+        "chat:.",
+        "x",
+        &[("cohort_scope", t("galaxy"))],
+    ));
+    assert_eq!(place(&u), Placed::Refused(Refusal::ScopeUnknown));
 }
 
 fn croom(r: &PRow) -> Option<&Id> {

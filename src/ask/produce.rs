@@ -1969,7 +1969,8 @@ pub struct Eviction<'a> {
 /// carries no scope"; CIRISVerify's `check_trust_accepts` refuses either). No
 /// genesis-package row of this form is vendored, so the CDDL is the authority.
 ///
-/// INPUTS THE CALLER SUPPLIES. `attached_head`: the object id of the bundle in
+/// INPUTS THE CALLER SUPPLIES. `at`: where the edge is placed (REQUIRED, no
+/// default). `attached_head`: the object id of the bundle in
 /// force the edge attaches on (the rule crate's / the held lineage's answer;
 /// "the member is what makes the edge one that attaches a root"); `None` for an
 /// edge that attaches none. `trust_classes`: a non-empty set of class ids, or
@@ -1985,6 +1986,7 @@ pub fn accept_root(
     attached_head: Option<&Digest32>,
     trust_classes: &[&str],
     asserted_at_ms: u64,
+    at: &BindingScope<'_>,
 ) -> Result<Draft, Error> {
     const DIM: &str = "trust:accepts:v1";
     let mut m = vec![
@@ -1992,6 +1994,13 @@ pub fn accept_root(
         (t("dimension"), t(DIM)),
         (t("asserted_at"), Value::Uint(asserted_at_ms)),
     ];
+    // CC 2.1 at pre12: `cohort_scope` REQUIRED; the family takes self, a
+    // family, a room or the commons. The CALLER chooses.
+    let (cohort, id) = at.members();
+    m.push((t("cohort_scope"), t(cohort)));
+    if let Some((member, v)) = id {
+        m.push((t(member), t(v)));
+    }
     if let Some(h) = attached_head {
         m.push((
             t("attached_head_digest"),

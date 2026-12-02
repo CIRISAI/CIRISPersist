@@ -3587,6 +3587,11 @@ impl Engine {
             .ok()
             .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
             .ok_or_else(|| bad("signer_kid_hex is not 32 bytes of hex"))?;
+        // CC 2.1 at pre12: every row states its placement. A composer that
+        // names a held target and states none is placed as its target is: the
+        // target's `cohort_scope` and its group id member are copied into the
+        // envelope (the caller's own statement is never overridden).
+        let mut placed_envelope: Option<serde_json::Value> = None;
         let target = match target_row_id_hex {
             None => None,
             Some(t) => {
@@ -3598,6 +3603,22 @@ impl Engine {
                 .await?
                 {
                     Some(st) => {
+                        if let (Some((_, payload)), Some(obj)) = (
+                            crate::federation::edition2::liveness::statement_parts(&st),
+                            envelope.as_object(),
+                        ) {
+                            if !obj.contains_key("cohort_scope") {
+                                let mut e = obj.clone();
+                                for member in ["cohort_scope", "community_id", "family_id"] {
+                                    if let Some(v) =
+                                        payload.get_text(member).and_then(|v| v.as_text())
+                                    {
+                                        e.insert(member.to_owned(), serde_json::json!(v));
+                                    }
+                                }
+                                placed_envelope = Some(serde_json::Value::Object(e));
+                            }
+                        }
                         crate::federation::edition2::emit::family_of_statement(&st)
                             .ok_or_else(|| bad("the held target is not a row statement"))?
                             .0
@@ -3614,6 +3635,7 @@ impl Engine {
                 Some((rid.0, family))
             }
         };
+        let envelope = placed_envelope.as_ref().unwrap_or(envelope);
         crate::federation::edition2::emit::draft_from_envelope(
             &kid,
             signer_iss,
@@ -6180,8 +6202,14 @@ impl Engine {
             .max_by_key(|t| t.asserted_at)
             .map(|t| t.object_id);
         let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
-        let draft =
-            crate::ask::produce::accept_root(&pen, family_key_id, tip.as_ref(), &[], at_ms)?;
+        let draft = crate::ask::produce::accept_root(
+            &pen,
+            family_key_id,
+            tip.as_ref(),
+            &[],
+            at_ms,
+            &crate::ask::produce::BindingScope::SelfScope,
+        )?;
         let statement = self
             .sign_draft(&draft)
             .await
@@ -7184,6 +7212,9 @@ impl Engine {
             Some(&placed.object_id),
             &[],
             at_ms,
+            // CC 2.1 at pre12: placement REQUIRED. This node's own
+            // acknowledgement of a bundle is the node's own: `self`.
+            &crate::ask::produce::BindingScope::SelfScope,
         )?;
         let statement = self
             .sign_draft(&draft)
@@ -7258,6 +7289,9 @@ impl Engine {
             Some(&placed.object_id),
             &[],
             at_ms,
+            // CC 2.1 at pre12: placement REQUIRED. This node's own
+            // acknowledgement of a bundle is the node's own: `self`.
+            &crate::ask::produce::BindingScope::SelfScope,
         )?;
         let statement = self.sign_draft(&draft).await.map_err(|e| {
             crate::federation::Error::Backend(format!("canonical_seat_change: {e}"))

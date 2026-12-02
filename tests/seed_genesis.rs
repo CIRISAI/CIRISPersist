@@ -31,7 +31,8 @@ use ciris_persist::Engine;
 use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::keys::check_key_record;
 use ciris_verify_core::edition2::{
-    identity_ref, object_id, statement_id, verify_row_statement, Digest32, Verdict,
+    identity_ref, object_id, statement_id, verify_row_statement, Digest32, KeyDirectory, KeyLookup,
+    MissingKey, Verdict,
 };
 use ed25519_dalek::SigningKey;
 use sha2::{Digest, Sha256};
@@ -587,15 +588,18 @@ async fn persist_admits_the_seed() {
         Err(e) => println!("T4 genesis_in_force Err {e}"),
     }
     println!("T4 SUMMARY (observed): {observed:#?}");
-    // OBSERVED (pinned): the four key records are kept; the bundle offered
+    // OBSERVED (pinned): the four key records are held pending; the bundle offered
     // BEFORE the seat binding is held is refused with the retryable
     // `federation_attester_key_unknown` naming the binding row (an ordering
     // gap, the door's ordering, not a fault of the seed); the binding is kept
     // as a row; the bundle offered again is placed.
-    assert_eq!(observed[0].1.matches("KEPT KeyPlane").count(), 1);
+    // CC 2.6.1.11 at pre12: a key record the first bundle of a lineage names
+    // states no `cohort_scope`, so until a bundle Valid under the anchor that
+    // names it is held, it WAITS (Verify: `MissingKey::Placement`): the door
+    // keeps it pending, no longer as a key-plane row.
     assert!(observed[..4]
         .iter()
-        .all(|(_, l)| l.starts_with("KEPT KeyPlane")));
+        .all(|(_, l)| l.starts_with("HELD pending")));
     assert!(
         observed[4].1.contains("federation_attester_key_unknown"),
         "{}",
@@ -604,7 +608,11 @@ async fn persist_admits_the_seed() {
     assert!(observed[4]
         .1
         .contains("4c247146dc05b1cc38f6f20f8096c2a045209a64e4307eff1587bc04fa368cdb"));
-    assert!(observed[5].1.starts_with("KEPT Row"), "{}", observed[5].1);
+    assert!(
+        observed[5].1.starts_with("HELD pending"),
+        "{}",
+        observed[5].1
+    );
     assert_eq!(observed[6].0, "bundle-again");
     assert!(
         observed[6].1.starts_with("placed 1 not_placed []"),
@@ -980,8 +988,29 @@ fn cites_binding_and_voice_keys() {
         "T2x Verify on the binding, seat key only: {}",
         verdict_label(&verify_row_statement(&read(SEAT_BINDING), &only))
     );
+    // CC 2.6.1.11 at pre12: the seat binding states no `cohort_scope` (the
+    // first bundle names it), so under a directory that holds no bundle it
+    // WAITS on a placement ...
+    assert!(
+        matches!(
+            verify_row_statement(&read(SEAT_BINDING), &keys),
+            Verdict::Waiting { ref missing } if missing.iter().any(|x| matches!(x, MissingKey::Placement(_)))
+        ),
+        "{}",
+        verdict_label(&verify_row_statement(&read(SEAT_BINDING), &keys))
+    );
+    // ... and reads Valid once the directory says a Valid bundle names it.
+    struct Placed(BTreeMap<Digest32, CompositePublicKey>);
+    impl KeyDirectory for Placed {
+        fn lookup(&self, kid: &Digest32, at: u64) -> KeyLookup {
+            self.0.lookup(kid, at)
+        }
+        fn placed_by_genesis(&self, _row_id: &Digest32) -> bool {
+            true
+        }
+    }
     assert!(matches!(
-        verify_row_statement(&read(SEAT_BINDING), &keys),
+        verify_row_statement(&read(SEAT_BINDING), &Placed(keys)),
         Verdict::Valid(_)
     ));
 }

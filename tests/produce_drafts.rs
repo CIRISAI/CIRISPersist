@@ -1819,10 +1819,17 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
     .unwrap();
     assert_eq!(mine.payload, old.payload, "self route: payload bytes equal");
     assert_eq!(mine.protected, old.protected, "self route: protected equal");
-    assert!(parts(&sign(&node, &mine).await)
-        .1
-        .get_text("cohort_scope")
-        .is_none());
+    // CC 2.1 at pre12 (part_2_the_grammar.md, the member table): `cohort_scope`
+    // is REQUIRED with no wire default; only a first-bundle row, an accord
+    // invocation and an accord lifecycle row state none. This self route is
+    // none of those, so it states the commons.
+    assert_eq!(
+        parts(&sign(&node, &mine).await)
+            .1
+            .get_text("cohort_scope")
+            .and_then(Value::as_text),
+        Some("federation")
+    );
     let st = sign(&node, &mine).await;
     let got = verify_row_in_family_with(&st, &kd, &VendoredFamilyModel, &SelectContext::default());
     println!("SELF ROUTE verdict: {got:?}");

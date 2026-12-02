@@ -324,6 +324,22 @@ impl super::k5::audience::AudienceRow for PRow {
     fn scope(&self) -> &str {
         &self.aud.scope
     }
+    /// v62.0.3 (Kernel 0.6.11; CC 2.6.1.11 at pre12): the scope the row STATES,
+    /// `None` where it states none (an empty fact), never a defaulted one.
+    fn stated_scope(&self) -> Option<&str> {
+        (!self.aud.scope.is_empty()).then_some(self.aud.scope.as_str())
+    }
+    /// v62.0.3 (Kernel 0.6.11): what this node holds of the genesis bundles
+    /// that name the row. A row a counted bundle (one Valid under the reader's
+    /// anchor: `ask::accord::bundle_facts`) cites under `refs.also.cites` is
+    /// named by a Valid bundle; otherwise no held bundle is read as naming it.
+    fn genesis(&self) -> super::k5::audience::Genesis {
+        if self.aud.cited_by_bundle {
+            super::k5::audience::Genesis::Valid
+        } else {
+            super::k5::audience::Genesis::Absent
+        }
+    }
     fn room(&self) -> Option<&Id> {
         self.aud.room.as_ref()
     }
