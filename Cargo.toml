@@ -1225,6 +1225,41 @@ debug = "line-tables-only"
 # "line-tables-only"` above is the same trade already made for debuginfo.
 incremental = false
 
+# v62.0.3 — the crypto a test VERIFIES is compiled optimised in the dev/test
+# profile. `door_admit_replays_the_minted_cases` checks hundreds of
+# ML-DSA-65 + Ed25519 composite signatures; unoptimised that took 412 s here
+# and more than its 720 s bound on CI runners (timed out in v62.0.2's and
+# v62.0.3's PR runs). These are dependencies: compiled once per profile, no
+# incremental cost. The shipped (release) profile is unchanged.
+[profile.dev.package.ml-dsa]
+opt-level = 3
+[profile.dev.package.ml-kem]
+opt-level = 3
+[profile.dev.package.module-lattice]
+opt-level = 3
+[profile.dev.package.hybrid-array]
+opt-level = 3
+[profile.dev.package.sha3]
+opt-level = 3
+[profile.dev.package.keccak]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+[profile.dev.package.ed25519-dalek]
+opt-level = 3
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+[profile.dev.package.x25519-dalek]
+opt-level = 3
+[profile.dev.package.x-wing]
+opt-level = 3
+[profile.dev.package.subtle]
+opt-level = 3
+[profile.dev.package.ciris-crypto]
+opt-level = 3
+
 # v3.12.x (CIRISPersist#156) — full-DWARF profile for the cohabitation
 # diagnostic harness (mirrors CIRISEdge's `panic-debug`). Inherits
 # release optimization (so the wheel matches what consumers see in

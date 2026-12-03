@@ -2,6 +2,7 @@
 //! postgres leg never reads another run's rows from the shared one. Dropped
 //! by [`drop_pg`] (`WITH (FORCE)`). `None` when the URL is unset.
 
+#![cfg(feature = "postgres")]
 #![allow(dead_code)]
 
 pub async fn fresh_pg() -> Option<(String, String, String)> {
