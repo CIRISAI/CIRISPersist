@@ -281,7 +281,7 @@ async fn scenario(nodes: NodeMaker) {
         "the file's name is its one blind member"
     );
     let name_digest = name_digests[0];
-    let big_row_st = sign(&c, &big_draft).await;
+    let big_row_st = sign(&c, &big_draft.draft).await;
     let big_row = RowId(verdict("big file row", &big_row_st, &kd));
     put(&node, &big_row_st).await;
     replicated.push(big_row_st.clone());
@@ -289,7 +289,7 @@ async fn scenario(nodes: NodeMaker) {
         .await
         .expect("bytes kept");
     let small = b"a small file".to_vec();
-    let small_row_st = sign(&c, &file(&small, true, 2100)).await;
+    let small_row_st = sign(&c, &file(&small, true, 2100).draft).await;
     let small_row = RowId(verdict("small file row", &small_row_st, &kd));
     put(&node, &small_row_st).await;
     replicated.push(small_row_st.clone());
@@ -512,6 +512,16 @@ async fn scenario(nodes: NodeMaker) {
             .unwrap(),
         ciris_persist::ask::rows::Loaded::Absent
     ));
+    // v62.0.4: the dropped row is named by its kind, nothing of its content;
+    // a row that stands is not an erased row.
+    let gone = node
+        .erased_row(&small_row)
+        .await
+        .unwrap()
+        .expect("the dropped row's kept set");
+    assert_eq!(gone.family, "file:.version");
+    assert_eq!(gone.row_type, "scores");
+    assert_eq!(node.erased_row(&big_row).await.unwrap(), None);
     assert!(
         node.purge_finalize(&hex::encode(n1.0))
             .await
@@ -570,7 +580,7 @@ async fn scenario(nodes: NodeMaker) {
 
     // (6) A reversal lifts it: a `review` holder's counts, a non-holder's not.
     let third = big_bytes(b"third file ");
-    let third_st = sign(&c, &file(&third, false, 4000)).await;
+    let third_st = sign(&c, &file(&third, false, 4000).draft).await;
     let third_row = RowId(verdict("third file row", &third_st, &kd));
     put(&node, &third_st).await;
     node.put_file_bytes(&third_row, &third)

@@ -337,3 +337,19 @@ record. Refusals: `room_binding_ml_kem_768_reuse` and
 `room_binding_x25519_reuse` (neither half may repeat another KEM half on
 the row). It follows the occurrence's placement; nothing new is placed.
 The occurrence producers take it as an input; the host mints it per device.
+
+## 35. A blind draft is put with its disclosures (Server's finding, 2026-12-03; 62.0.4)
+
+- `content_row`, `content_edit`, `file_row`, `file_revise` and `leaf_vouch`
+  return a `BlindDraft`: the draft to sign and the disclosures of the
+  members the row's family blinds (CC 2.6.1.10).
+- The host signs `blind.sig_structure()` and puts `blind.assemble(signature)`
+  (`Engine::sign_blind_draft` does both steps for the engine's own key). That
+  statement presents the set in `sd_claims`. The door keeps the set and
+  stores the statement bare.
+- A blind draft signed as its inner draft is a valid row with no body
+  members, and nobody holds them. Since 62.0.4 this must be written out
+  (`blind.draft`); a `BlindDraft` is not a `Draft`.
+- The host reads its own rows through `Engine::row_payload_opened(row)`. It
+  does not rebuild a payload from `fetch_disclosures`, which answers for a
+  PEER and gives a `self` or `family` row's disclosures only sealed.

@@ -292,7 +292,9 @@ async fn flags_body(dsn: &str) {
     };
     let msg = sign(
         b,
-        &content_row(&b.pen, "chat:message:v1", &body, &facts).unwrap(),
+        &content_row(&b.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft,
     )
     .await;
     let item = put(e, &msg).await;
@@ -590,7 +592,9 @@ async fn tombstone_written_body(dsn: &str) {
     };
     let msg = sign(
         b,
-        &content_row(&b.pen, "chat:message:v1", &body, &facts).unwrap(),
+        &content_row(&b.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft,
     )
     .await;
     let item = put(&a.engine, &msg).await;
@@ -941,7 +945,9 @@ async fn vote_body(dsn: &str) {
         };
         let msg = sign(
             &ps[2],
-            &content_row(&ps[2].pen, "chat:message:v1", &body, &facts).unwrap(),
+            &content_row(&ps[2].pen, "chat:message:v1", &body, &facts)
+                .unwrap()
+                .draft,
         )
         .await;
         let item = put(&a.engine, &msg).await;
@@ -1044,7 +1050,9 @@ async fn gated_body(dsn: &str) {
     };
     let msg = sign(
         d,
-        &content_row(&d.pen, "chat:message:v1", &body, &facts).unwrap(),
+        &content_row(&d.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft,
     )
     .await;
     let item = put(&a.engine, &msg).await;
@@ -1575,7 +1583,9 @@ async fn window_body(dsn: &str) {
         };
         let msg = sign(
             c,
-            &content_row(&c.pen, "chat:message:v1", &body, &facts).unwrap(),
+            &content_row(&c.pen, "chat:message:v1", &body, &facts)
+                .unwrap()
+                .draft,
         )
         .await;
         let item = put(&a.engine, &msg).await;
@@ -1777,7 +1787,9 @@ async fn scenario(dsn: &str, steps: &[Step<'_>]) -> Read {
     };
     let msg = sign(
         c,
-        &content_row(&c.pen, "chat:message:v1", &body, &facts).unwrap(),
+        &content_row(&c.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft,
     )
     .await;
     let item = put(&a.engine, &msg).await;

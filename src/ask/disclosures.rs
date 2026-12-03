@@ -380,6 +380,37 @@ where
     Ok(DisclosureSet { disclosures: out })
 }
 
+/// **Row `row`'s payload as THIS node may read it** (CC 2.6.1.10): the held
+/// payload with every disclosure this node holds for it put back in place
+/// ([`erasable::opened`]). The local host's read of its own store, at every
+/// scope: a `self` / `family` row's disclosures are opened with this node's
+/// own at-rest key. Nothing here leaves the node; what a PEER is given is
+/// [`fetch`] / [`statement_for_peer`], which ask the audience.
+///
+/// A member whose disclosure this node does not hold, or whose tombstone
+/// stands, stays blind (its digest only): the caller reads it as absent.
+/// `None` when the row is not held, is not presentable, or carries no
+/// payload.
+///
+/// # Errors
+/// [`DisclosureError`].
+pub async fn payload_opened<D>(dir: &D, row: &RowId) -> Result<Option<Value>, DisclosureError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let Loaded::Row(p) = rows::load_row(dir, row).await? else {
+        return Ok(None);
+    };
+    let Some(payload) = p.payload.as_ref() else {
+        return Ok(None);
+    };
+    if !erasable::is_erasable(payload) {
+        return Ok(Some(payload.clone()));
+    }
+    let set = held_disclosures(dir, payload).await?;
+    Ok(Some(erasable::opened(payload, &set.disclosures)))
+}
+
 /// What [`fetch`] answers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fetched {
