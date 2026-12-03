@@ -1079,6 +1079,9 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("temporal_drift", ConnClass::Read),
     ("try_acquire_shared_instance", ConnClass::Write),
     ("write", ConnClass::Door),
+    // v62.0.5 — the erasure write: `self.write(` owing the WAL truncation
+    // (`store::sqlite_erasure_floor`).
+    ("write_erasing", ConnClass::Write),
     ("write_classifications", ConnClass::Write),
     ("write_features", ConnClass::Write),
 ];
@@ -1221,6 +1224,8 @@ mod gate {
         "self.read(",
         "self.read_measured(",
         "self.write(",
+        // v62.0.5 — the erasure write reaches the writer through `self.write(`.
+        "self.write_erasing(",
         "backend.read(",
         "backend.write(",
         "self.readers",
@@ -1232,7 +1237,10 @@ mod gate {
     /// byte count; it reaches the reader through `self.read(` and is filed `Read`.
     const DOOR_READ: &[&str] = &["self.read(", "self.read_measured(", "backend.read("];
     /// The write door, likewise.
-    const DOOR_WRITE: &[&str] = &["self.write(", "backend.write("];
+    /// `write_erasing` (v62.0.5) is `write` owing the store its WAL
+    /// truncation; it reaches the writer through `self.write(` and is filed
+    /// `Write`.
+    const DOOR_WRITE: &[&str] = &["self.write(", "self.write_erasing(", "backend.write("];
     /// The fixed set of `Door`-class fns (FSD §5).
     const DOORS: &[&str] = &["read", "write", "conn_handle", "read_pool_handle"];
 
@@ -1272,6 +1280,7 @@ mod gate {
         "conn.lock()",
         "conn_handle()",
         "self.write(",
+        "self.write_erasing(",
         "backend.write(",
     ];
 

@@ -178,147 +178,13 @@ pub struct SqliteBackend {
     /// `signed_wire_index` re-index holds from its read of the stored bytes
     /// through the replacement ([`crate::store::record_locks`]).
     wire_index_locks: crate::store::record_locks::RecordLocks,
+    /// v62.0.5 — the writer's identity for the erasure floor's owed mark
+    /// ([`crate::store::sqlite_erasure_floor`]): the address of the writer's
+    /// handle, shared by every view [`Self::from_handles`] builds over it.
+    erasure_key: usize,
     /// v50.0.0 (PR #921 review) — test-only hooks inside this backend's doors.
     #[cfg(test)]
     test_hooks: crate::store::test_hooks::TestHooks,
-}
-
-/// v62.0.5 — **the erasure floor's checkpoint** ([`SqliteBackend::write_erasing`]).
-/// The owed-truncation mark is keyed by the writer's handle, not held on a
-/// [`SqliteBackend`]: the views [`SqliteBackend::from_conn_handle`] builds
-/// share one writer, and any of them may erase or retry.
-mod erasure_floor {
-    use std::collections::HashSet;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex as StdMutex};
-
-    use parking_lot::Mutex;
-    use rusqlite::Connection;
-
-    /// Any store owes one; the fast path of every write reads only this.
-    static ANY: AtomicBool = AtomicBool::new(false);
-    static OWED: StdMutex<Option<HashSet<usize>>> = StdMutex::new(None);
-    /// How long an erasure's truncation waits for readers.
-    const WAIT: std::time::Duration = std::time::Duration::from_millis(500);
-
-    fn key(conn: &Arc<Mutex<Connection>>) -> usize {
-        Arc::as_ptr(conn) as usize
-    }
-
-    fn mark(conn: &Arc<Mutex<Connection>>, owed: bool) {
-        let mut set = OWED
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let set = set.get_or_insert_with(HashSet::new);
-        if owed {
-            set.insert(key(conn));
-        } else {
-            set.remove(&key(conn));
-        }
-        ANY.store(!set.is_empty(), Ordering::Release);
-    }
-
-    pub(super) fn pending(conn: &Arc<Mutex<Connection>>) -> bool {
-        ANY.load(Ordering::Acquire)
-            && OWED
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .as_ref()
-                .is_some_and(|s| s.contains(&key(conn)))
-    }
-
-    /// `PRAGMA wal_checkpoint(TRUNCATE)` on the writer, which the caller
-    /// holds. A result of `busy = 1` (a reader's snapshot kept a frame) or
-    /// an error marks the store owed; a clean truncation clears the mark.
-    pub(super) fn checkpoint(handle: &Arc<Mutex<Connection>>, conn: &Connection) {
-        // A TRUNCATE checkpoint waits on readers through the busy handler,
-        // which is the writer's 30 s: the writer's mutex would be held that
-        // long behind one slow reader. It waits `WAIT` instead; what a
-        // reader still blocks is owed, and retried after the next write.
-        let _ = conn.busy_timeout(WAIT);
-        let r = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
-            r.get::<_, i64>(0)
-        });
-        let _ = conn.busy_timeout(std::time::Duration::from_millis(30_000));
-        match r {
-            Ok(0) => mark(handle, false),
-            Ok(_) => {
-                tracing::warn!(
-                    "erasure floor: a reader blocked the WAL truncation; retried after the next write"
-                );
-                mark(handle, true);
-            }
-            Err(e) => {
-                tracing::warn!(
-                    "erasure floor: WAL truncation failed ({e}); retried after the next write"
-                );
-                mark(handle, true);
-            }
-        }
-    }
-
-    #[cfg(test)]
-    mod tests {
-        use super::super::SqliteBackend;
-
-        fn on_disk(dir: &std::path::Path, mark: &[u8]) -> Vec<String> {
-            std::fs::read_dir(dir)
-                .unwrap()
-                .flatten()
-                .filter(|e| {
-                    std::fs::read(e.path()).is_ok_and(|b| b.windows(mark.len()).any(|w| w == mark))
-                })
-                .map(|e| e.path().display().to_string())
-                .collect()
-        }
-
-        /// v62.0.5 — **a truncation a reader blocks is owed, not passed.**
-        /// An erasure under a reader's snapshot leaves the mark set and the
-        /// bytes in the -wal; once the reader ends, the next ordinary write
-        /// truncates, clears the mark, and no file holds the bytes.
-        #[tokio::test]
-        async fn a_truncation_a_reader_blocks_is_owed_then_paid() {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join("floor.db");
-            let b = SqliteBackend::open(path.to_string_lossy().to_string())
-                .await
-                .unwrap();
-            let mark = b"ERASURE-FLOOR-UNIT-MARK";
-            b.write(|c| {
-                c.execute_batch("CREATE TABLE t(x TEXT);")?;
-                c.execute("INSERT INTO t VALUES (?1)", [&mark[..]])
-            })
-            .await
-            .unwrap();
-            assert!(!on_disk(dir.path(), mark).is_empty(), "the scan is live");
-
-            let reader = rusqlite::Connection::open(&path).unwrap();
-            let snapshot = reader.unchecked_transaction().unwrap();
-            let n: i64 = snapshot
-                .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(n, 1);
-            b.write_erasing(|c| c.execute("DELETE FROM t", []))
-                .await
-                .unwrap();
-            assert!(
-                b.erasure_floor_pending(),
-                "a reader's snapshot blocked the truncation: it is owed"
-            );
-            drop(snapshot);
-            drop(reader);
-
-            b.write(|c| c.execute("CREATE TABLE u(y INTEGER)", []))
-                .await
-                .unwrap();
-            assert!(!b.erasure_floor_pending(), "the next write paid it");
-            assert_eq!(
-                on_disk(dir.path(), mark),
-                Vec::<String>::new(),
-                "no file under the store holds the erased bytes"
-            );
-        }
-    }
 }
 
 /// #848 — parse an instant this backend stores as TEXT: RFC 3339 (what every
@@ -603,21 +469,24 @@ impl SqliteBackend {
         F: FnOnce(&mut Connection) -> R + Send + 'static,
     {
         let conn = self.conn.clone();
+        let key = self.erasure_key;
         crate::host::rt::dispatch_blocking(move || {
             let mut guard = conn.lock();
             let out = f(&mut guard);
-            // v62.0.5 — an erasure whose truncation a reader blocked is
-            // retried after the next write on this store.
-            if erasure_floor::pending(&conn) {
-                erasure_floor::checkpoint(&conn, &guard);
+            // v62.0.5 — the erasure floor: a write through
+            // [`Self::write_erasing`], or an earlier erasure whose truncation
+            // a reader blocked, truncates the WAL once `f` has committed.
+            if super::sqlite_erasure_floor::owed(key) {
+                super::sqlite_erasure_floor::checkpoint(key, &guard);
             }
             out
         })
         .await
     }
 
-    /// v62.0.5 — **the erasure write door.** [`Self::write`], then
-    /// `PRAGMA wal_checkpoint(TRUNCATE)` once `f` has committed, so the
+    /// v62.0.5 — **the erasure write.** [`Self::write`], owing the store a
+    /// `PRAGMA wal_checkpoint(TRUNCATE)` that the write door runs once `f`
+    /// has committed, so the
     /// bytes `f` deleted leave the -wal as well as the table. With
     /// `secure_delete = ON` (the writer's pragma block) the checkpoint
     /// copies pages whose freed cells are zeroed and the truncation drops
@@ -633,21 +502,15 @@ impl SqliteBackend {
         R: Send + 'static,
         F: FnOnce(&mut Connection) -> R + Send + 'static,
     {
-        let conn = self.conn.clone();
-        crate::host::rt::dispatch_blocking(move || {
-            let mut guard = conn.lock();
-            let out = f(&mut guard);
-            erasure_floor::checkpoint(&conn, &guard);
-            out
-        })
-        .await
+        super::sqlite_erasure_floor::owe(self.erasure_key);
+        self.write(f).await
     }
 
     /// v62.0.5 — `true` while an erasure's WAL truncation is still owed on
     /// this store: a reader's snapshot blocked it, and the next write
     /// retries ([`Self::write_erasing`]).
     pub fn erasure_floor_pending(&self) -> bool {
-        erasure_floor::pending(&self.conn)
+        super::sqlite_erasure_floor::owed(self.erasure_key)
     }
 
     /// v4.7.0 (CIRISPersist#177) — SQLite twin of
@@ -744,6 +607,7 @@ impl SqliteBackend {
         readers: Arc<crate::store::sqlite_conn_model::ReadPool>,
     ) -> Self {
         Self {
+            erasure_key: Arc::as_ptr(&conn) as usize,
             conn,
             readers,
             inline_bytes_cap: std::sync::atomic::AtomicUsize::new(
