@@ -359,6 +359,7 @@ async fn sqlite_live_config_is_the_crates_claim() {
     config_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_live_config_is_the_crates_claim() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -547,6 +548,7 @@ async fn sqlite_file_heads_follow_the_revision_chain() {
     files_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_file_heads_follow_the_revision_chain() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -768,6 +770,7 @@ async fn sqlite_a_federation_grant_moves_rows_once_both_nodes_are_announced() {
     federation_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_a_federation_grant_moves_rows_once_both_nodes_are_announced() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -934,6 +937,7 @@ async fn sqlite_a_revocation_keeps_its_past_and_the_owner_withdraws() {
     revocation_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_a_revocation_keeps_its_past_and_the_owner_withdraws() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -948,6 +952,7 @@ async fn sqlite_consent_coverage_is_the_crates() {
     consent_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_consent_coverage_is_the_crates() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {

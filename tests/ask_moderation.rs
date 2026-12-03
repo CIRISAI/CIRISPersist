@@ -258,6 +258,7 @@ async fn sqlite_the_admin_ladder_is_the_crates_lone_acts() {
     ladder_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_the_admin_ladder_is_the_crates_lone_acts() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -388,6 +389,7 @@ async fn sqlite_flags_name_their_item_and_the_crate_reads_the_moderator() {
     flags_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_flags_name_their_item_and_the_crate_reads_the_moderator() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -493,6 +495,7 @@ async fn sqlite_a_peer_refusal_is_the_nodes_admission_config() {
     refusal_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_a_peer_refusal_is_the_nodes_admission_config() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -550,6 +553,7 @@ async fn sqlite_the_members_tombstone_waits_for_the_count() {
     tombstone_waits_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_the_members_tombstone_waits_for_the_count() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -662,6 +666,7 @@ async fn sqlite_an_undefended_report_writes_the_tombstone() {
     tombstone_written_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_an_undefended_report_writes_the_tombstone() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -861,6 +866,7 @@ async fn sqlite_the_members_lift_counts_the_crates_way() {
     lift_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_the_members_lift_counts_the_crates_way() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -975,6 +981,7 @@ async fn sqlite_the_members_vote_is_the_window_lanes() {
     vote_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_the_members_vote_is_the_window_lanes() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -1126,6 +1133,7 @@ async fn sqlite_a_lifted_item_returns_consent_gated() {
     gated_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_a_lifted_item_returns_consent_gated() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -1274,6 +1282,7 @@ async fn sqlite_a_roster_vote_is_well_formed_and_admitted() {
     roster_vote_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_a_roster_vote_is_well_formed_and_admitted() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -1500,6 +1509,7 @@ async fn sqlite_a_self_rosters_votes_land_its_change() {
     roster_landing_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_a_self_rosters_votes_land_its_change() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -1714,6 +1724,7 @@ async fn sqlite_the_clock_of_a_window_lands_what_the_kernel_concludes() {
     window_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_the_clock_of_a_window_lands_what_the_kernel_concludes() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -2031,6 +2042,7 @@ async fn sqlite_the_recount_is_over_the_causal_past_and_the_concurrent() {
     recount_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_the_recount_is_over_the_causal_past_and_the_concurrent() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
@@ -2158,6 +2170,7 @@ async fn sqlite_a_lone_removal_stands_only_for_an_agent_seat() {
     agent_removal_body("sqlite::memory:").await;
 }
 
+#[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_a_lone_removal_stands_only_for_an_agent_seat() {
     let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
