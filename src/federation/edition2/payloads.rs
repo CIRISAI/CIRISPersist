@@ -1790,7 +1790,8 @@ fn check_roster_duties_and_services(payload: &Value, version: Option<u64>) -> Re
         (Some(s), Some(q)) => {
             let n = identity_ref_set(s, 2, "transparency_services")?;
             let q = q.as_u64().ok_or("`receipt_quorum` is a uint")?;
-            let want = u64::try_from(n / 2 + 1).map_err(|_| "too many services")?;
+            let want = u64::try_from(crate::federation::admission::strict_majority(n))
+                .map_err(|_| "too many services")?;
             if q < 2 || q != want {
                 return Err(format!(
                     "`receipt_quorum` is exactly floor(n/2)+1 = {want} of the {n} named services, and at least 2"

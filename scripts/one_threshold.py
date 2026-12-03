@@ -100,19 +100,11 @@ MORE = {
 MORE_RATCHET = {
     ("fraction", "src/federation/two_path.rs", "votes"):
         (2, "the corridor's Fraction arms (CLEAN §3 does-not-fit 3: prove every config is 1/2, or Rule::Fraction)"),
-    ("doubling", "src/federation/group_membership_change.rs", "quorum_threshold_from_envelope"):
-        (1, "the accord envelope's WeakQuorum 2m <= n; -> is_strict_majority(m, n)"),
     # SD-fix3 removed `weighted:uniform_half` (consensus::eval_weighted and
     # kernel::consensus::arm_over): Constitution 11-21, "A count is the strict
     # majority or a threshold the record states."
     ("half", "src/fountain/eviction.rs", "keep_count"):
         (1, "not a vote: the midpoint of an eviction range"),
-    ("margin", "src/federation/canonical_community.rs", "is_live"):
-        (1, "the T7 margin active >= M + 1; -> standing::margin"),
-    ("margin", "src/federation/canonical_community.rs", "compute_standing"):
-        (1, "the T7 margin active >= M + 1; -> standing::margin"),
-    ("margin", "src/federation/edition2/peer_rooting.rs", "root_arm"):
-        (1, "KB-fix2: the bundle holders' T7 margin n > strict_majority(n); -> standing::margin"),
 }
 
 
