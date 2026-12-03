@@ -9,6 +9,9 @@
 //! `CIRIS_PERSIST_TEST_PG_URL` is set.
 #![cfg(any(feature = "sqlite", feature = "postgres"))]
 
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     location_proof, location_proof_withdraw, LocationPlacement, LocationProofFacts, Pen, RoomVoice,
@@ -304,12 +307,15 @@ async fn sqlite_a_location_proof_lands_reads_back_and_a_malformed_one_is_refused
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread")]
 async fn postgres_a_location_proof_lands_reads_back_and_a_malformed_one_is_refused() {
-    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+    // A database of this test's own: the since-a-cursor page reads every
+    // location proof after the cursor, so a proof another test lands in a
+    // shared database appears in it (seen on a CI runner).
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
         eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
         return;
     };
-    // A fresh subject per run: the shared database keeps earlier runs' rows.
     let mut seed = [0u8; 32];
     seed.copy_from_slice(&uuid::Uuid::new_v4().as_bytes().repeat(2));
     run(&dsn, seed).await;
+    fresh_pg::drop_pg(&base, &name).await;
 }
