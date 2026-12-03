@@ -191,15 +191,27 @@ halts among them). A decider's rule: a signed object of typ
 served with it. The pinned seat's binding states no `cohort_scope` and needs
 none.
 
-AN ORDINARY NODE'S ROUTE ROW states no `cohort_scope` BY DESIGN (the
-occurrence's payload has no such member). An occurrence FOLLOWS ITS BINDINGS:
-it is placed where the live owner bindings of its occurrence key are placed
-(federation where the owner announced the node, a group where the binding
-was re-signed there, `self` otherwise), found by key. A node with no owner
-is a public possession row: commons. So `publish_bind` must NOT write a
-scope. The Constitution's placement cell for `identity:occurrence` lacks
-this "follows" and is corrected after the wave; the crate's reading of it is
-a Kernel 0.5.3 item.
+A NODE'S ROUTE ROW STATES ITS `cohort_scope` (62.0.3, Constitution pre12;
+joint Constitution and Kernel ruling 2026-12-02). This REPLACES the 62.0
+text, which said an ordinary node's route row states none and follows its
+owner bindings. Every row states its placement; an `identity:occurrence` is
+placed by the Kernel's `place` over the scope it STATES, like every row, and
+a binding never widens it.
+
+- `BindTerms { cohort_scope: None, .. }` is for ONE row only: a seat binding
+  that the FIRST genesis bundle of a lineage names. Any other bind with no
+  scope is not landed (`publish_bind` answers `landed: false`): it waits for
+  a bundle that will never place it.
+- `federation`: the route reaches every node. For a node its owner has
+  announced.
+- `self`: the route reaches the person's own nodes only. It is not replicated
+  to another person's node.
+- A room or family scope (with its id member): the route reaches that room.
+- Persist chooses for a node's OWN route when asked:
+  `ask::occurrence_plan::own_route_scope(dir, node)` answers `federation`
+  only where a live, un-withdrawn owner binding of the node sits at
+  federation, else `self`; `ask::occurrence_plan::self_route(dir, pen, o)`
+  drafts the row with that scope and ignores the caller's `at`.
 
 DAY ONE, with no rule in persist:
 

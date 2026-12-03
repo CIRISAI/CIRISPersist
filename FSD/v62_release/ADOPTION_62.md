@@ -154,6 +154,13 @@ and accord rows). A row with none is refused with Verify's token. An addressed
 row is `cohort_scope: self` with a signed `for_key_id`; a node that is neither
 side refuses it.
 
+**A route row states its scope.** `BindTerms.cohort_scope` is required for
+every bind except a seat binding the first genesis bundle names. A bind with
+`None` is not landed. State `federation` for an announced node, `self` for a
+person's own nodes only, or a room. `ask::occurrence_plan::own_route_scope`
+answers which of the two a node's own route takes. This replaces 62.0's "a
+route row states no scope" (CALLER_DUTIES.md).
+
 **Signatures that changed or are new** (Rust, on `Engine` unless a path is given):
 
 | Call | 62.0.3 |
