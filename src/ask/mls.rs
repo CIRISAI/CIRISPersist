@@ -1,4 +1,4 @@
-//! v62.0.3 (pre12) — the MLS reads (CC 5.1, Kernel 0.6.12 `mls`): the
+//! v62.0.3 (pre12) — the MLS reads (CC 5.1, Kernel `mls`, since 0.6.12): the
 //! current Commit head of a group, a branch's standing, the delta between
 //! Commits, and whether a KeyPackage is spent, and by which Commit.
 //!

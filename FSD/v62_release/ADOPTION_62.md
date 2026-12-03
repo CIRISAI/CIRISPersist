@@ -145,7 +145,7 @@ Findings from hosts after this tag go into 62.1.
 
 ## 62.0.3 (the pre12 roll)
 
-Pins: Constitution `v1.0-rc23-pre12`, `ciris-kernel` `kernel-v0.6.12`,
+Pins: Constitution `v1.0-rc23-pre12`, `ciris-kernel` `kernel-v0.6.13`,
 CIRISVerify `v23.12.0` (wheel floor `ciris-verify>=23.12.0,<24`). The
 CHANGELOG section lists every change; this is what a caller must change.
 

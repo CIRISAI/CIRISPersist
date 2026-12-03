@@ -37,3 +37,9 @@ kernel-v0.6.12 (f5d2c58). The Kernel sources are now `kernel_voices_f5d2c58.json
 and `kernel_persons_f5d2c58.json` (replacing the `_0b1ba7f` pair);
 `seats_minted_pool_2.json` is new. The sha256 pins in `ask_seats`,
 `present_voices` and `door_admit` moved together with these bytes.
+
+
+2026-12-02 (persist 62.0.3): the Kernel pin moved to kernel-v0.6.13 (dbb71a9).
+Nothing here was re-vendored: `tests/vectors/kernel_expected/` at that tag is
+byte for byte the 0.6.12 files (`audience.json`, `key_person.json`,
+`seats.json`), so no sha256 pin moved.

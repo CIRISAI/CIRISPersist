@@ -10,10 +10,18 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 The pre12 roll, with the features v62.0 removed restored on the statement
 layer. The Kernel decides; persist gathers and presents.
 
-- **Pins:** Constitution `v1.0-rc23-pre12`; `ciris-kernel` `kernel-v0.6.12`;
+- **Pins:** Constitution `v1.0-rc23-pre12`; `ciris-kernel` `kernel-v0.6.13`;
   CIRISVerify `v23.12.0` (wheel floor `ciris-verify>=23.12.0,<24`). Verify's
   minted cases and the Kernel's expected answers are vendored from those
-  tags, digests pinned from the files.
+  tags, digests pinned from the files (the Kernel's expected answers are the
+  same bytes at 0.6.12 and 0.6.13).
+- **A holder key's revocation is presented with who signed it** (Kernel
+  0.6.13 `root::Revocation::by`, CC 2.6.1.11). Every held `key:revocation`
+  of a seated holder's key is presented, once per voice of the row; the
+  Kernel counts a key out of a root only by the key's own. A revocation of a
+  holder key that another key signed is still admitted (CC 2.7.3) and takes
+  nothing out of a root count. `present::root::RevocationOutcome` gains
+  `further` (the row's other voices).
 - **Every row states its placement** (`cohort_scope`), except the rows a valid
   genesis bundle places and accord rows. An ADDRESSED row is `cohort_scope:
   self` with a signed `for_key_id`; a node that is neither side refuses it.

@@ -408,8 +408,9 @@ where
         .collect())
 }
 
-/// Every held own-revocation of a seated holder key of `bundles`, presented
-/// (`revocation_of`), for EVERY root call (KERNEL_ANSWERS_SEAT sections 16 and
+/// Every held revocation of a seated holder key of `bundles`, presented once
+/// per voice (`revocation_of`; the crate keeps the key's own), for EVERY root
+/// call (KERNEL_ANSWERS_SEAT sections 16 and
 /// 17). A held revocation row not yet presentable is waited on.
 pub(crate) async fn holder_revocations<D>(
     dir: &D,
@@ -451,6 +452,7 @@ where
                     .map_err(|e| not_presentable(Some(id), format!("{e:?}")))?
                 {
                     out.push(o.revocation);
+                    out.extend(o.further);
                 }
             }
             Loaded::Absent | Loaded::NotPresentable { .. } => lacks.push(id),
