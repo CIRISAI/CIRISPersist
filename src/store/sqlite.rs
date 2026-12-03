@@ -89,7 +89,8 @@ pub(crate) const SQLITE_SINGLE_PROCESS_PRAGMAS: &str = "PRAGMA locking_mode = EX
      PRAGMA foreign_keys = ON;\n\
      PRAGMA busy_timeout = 30000;\n\
      PRAGMA wal_autocheckpoint = 1000;\n\
-     PRAGMA journal_size_limit = 67108864;";
+     PRAGMA journal_size_limit = 67108864;\n\
+     PRAGMA secure_delete = ON;";
 
 /// SQLite-backed [`Backend`] impl.
 ///
@@ -180,6 +181,144 @@ pub struct SqliteBackend {
     /// v50.0.0 (PR #921 review) — test-only hooks inside this backend's doors.
     #[cfg(test)]
     test_hooks: crate::store::test_hooks::TestHooks,
+}
+
+/// v62.0.5 — **the erasure floor's checkpoint** ([`SqliteBackend::write_erasing`]).
+/// The owed-truncation mark is keyed by the writer's handle, not held on a
+/// [`SqliteBackend`]: the views [`SqliteBackend::from_conn_handle`] builds
+/// share one writer, and any of them may erase or retry.
+mod erasure_floor {
+    use std::collections::HashSet;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex as StdMutex};
+
+    use parking_lot::Mutex;
+    use rusqlite::Connection;
+
+    /// Any store owes one; the fast path of every write reads only this.
+    static ANY: AtomicBool = AtomicBool::new(false);
+    static OWED: StdMutex<Option<HashSet<usize>>> = StdMutex::new(None);
+    /// How long an erasure's truncation waits for readers.
+    const WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+    fn key(conn: &Arc<Mutex<Connection>>) -> usize {
+        Arc::as_ptr(conn) as usize
+    }
+
+    fn mark(conn: &Arc<Mutex<Connection>>, owed: bool) {
+        let mut set = OWED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let set = set.get_or_insert_with(HashSet::new);
+        if owed {
+            set.insert(key(conn));
+        } else {
+            set.remove(&key(conn));
+        }
+        ANY.store(!set.is_empty(), Ordering::Release);
+    }
+
+    pub(super) fn pending(conn: &Arc<Mutex<Connection>>) -> bool {
+        ANY.load(Ordering::Acquire)
+            && OWED
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .is_some_and(|s| s.contains(&key(conn)))
+    }
+
+    /// `PRAGMA wal_checkpoint(TRUNCATE)` on the writer, which the caller
+    /// holds. A result of `busy = 1` (a reader's snapshot kept a frame) or
+    /// an error marks the store owed; a clean truncation clears the mark.
+    pub(super) fn checkpoint(handle: &Arc<Mutex<Connection>>, conn: &Connection) {
+        // A TRUNCATE checkpoint waits on readers through the busy handler,
+        // which is the writer's 30 s: the writer's mutex would be held that
+        // long behind one slow reader. It waits `WAIT` instead; what a
+        // reader still blocks is owed, and retried after the next write.
+        let _ = conn.busy_timeout(WAIT);
+        let r = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            r.get::<_, i64>(0)
+        });
+        let _ = conn.busy_timeout(std::time::Duration::from_millis(30_000));
+        match r {
+            Ok(0) => mark(handle, false),
+            Ok(_) => {
+                tracing::warn!(
+                    "erasure floor: a reader blocked the WAL truncation; retried after the next write"
+                );
+                mark(handle, true);
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "erasure floor: WAL truncation failed ({e}); retried after the next write"
+                );
+                mark(handle, true);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::super::SqliteBackend;
+
+        fn on_disk(dir: &std::path::Path, mark: &[u8]) -> Vec<String> {
+            std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .filter(|e| {
+                    std::fs::read(e.path()).is_ok_and(|b| b.windows(mark.len()).any(|w| w == mark))
+                })
+                .map(|e| e.path().display().to_string())
+                .collect()
+        }
+
+        /// v62.0.5 — **a truncation a reader blocks is owed, not passed.**
+        /// An erasure under a reader's snapshot leaves the mark set and the
+        /// bytes in the -wal; once the reader ends, the next ordinary write
+        /// truncates, clears the mark, and no file holds the bytes.
+        #[tokio::test]
+        async fn a_truncation_a_reader_blocks_is_owed_then_paid() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("floor.db");
+            let b = SqliteBackend::open(path.to_string_lossy().to_string())
+                .await
+                .unwrap();
+            let mark = b"ERASURE-FLOOR-UNIT-MARK";
+            b.write(|c| {
+                c.execute_batch("CREATE TABLE t(x TEXT);")?;
+                c.execute("INSERT INTO t VALUES (?1)", [&mark[..]])
+            })
+            .await
+            .unwrap();
+            assert!(!on_disk(dir.path(), mark).is_empty(), "the scan is live");
+
+            let reader = rusqlite::Connection::open(&path).unwrap();
+            let snapshot = reader.unchecked_transaction().unwrap();
+            let n: i64 = snapshot
+                .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 1);
+            b.write_erasing(|c| c.execute("DELETE FROM t", []))
+                .await
+                .unwrap();
+            assert!(
+                b.erasure_floor_pending(),
+                "a reader's snapshot blocked the truncation: it is owed"
+            );
+            drop(snapshot);
+            drop(reader);
+
+            b.write(|c| c.execute("CREATE TABLE u(y INTEGER)", []))
+                .await
+                .unwrap();
+            assert!(!b.erasure_floor_pending(), "the next write paid it");
+            assert_eq!(
+                on_disk(dir.path(), mark),
+                Vec::<String>::new(),
+                "no file under the store holds the erased bytes"
+            );
+        }
+    }
 }
 
 /// #848 — parse an instant this backend stores as TEXT: RFC 3339 (what every
@@ -466,9 +605,49 @@ impl SqliteBackend {
         let conn = self.conn.clone();
         crate::host::rt::dispatch_blocking(move || {
             let mut guard = conn.lock();
-            f(&mut guard)
+            let out = f(&mut guard);
+            // v62.0.5 — an erasure whose truncation a reader blocked is
+            // retried after the next write on this store.
+            if erasure_floor::pending(&conn) {
+                erasure_floor::checkpoint(&conn, &guard);
+            }
+            out
         })
         .await
+    }
+
+    /// v62.0.5 — **the erasure write door.** [`Self::write`], then
+    /// `PRAGMA wal_checkpoint(TRUNCATE)` once `f` has committed, so the
+    /// bytes `f` deleted leave the -wal as well as the table. With
+    /// `secure_delete = ON` (the writer's pragma block) the checkpoint
+    /// copies pages whose freed cells are zeroed and the truncation drops
+    /// the old images, so no file under the store's directory keeps the
+    /// erased bytes. A checkpoint a reader's snapshot blocks is not lost:
+    /// the store is marked and [`Self::write`] retries after its next write
+    /// ([`Self::erasure_floor_pending`] reads the mark).
+    ///
+    /// Every SQLite write that erases withdrawn, taken-down or purged
+    /// content goes through here.
+    pub async fn write_erasing<R, F>(&self, f: F) -> R
+    where
+        R: Send + 'static,
+        F: FnOnce(&mut Connection) -> R + Send + 'static,
+    {
+        let conn = self.conn.clone();
+        crate::host::rt::dispatch_blocking(move || {
+            let mut guard = conn.lock();
+            let out = f(&mut guard);
+            erasure_floor::checkpoint(&conn, &guard);
+            out
+        })
+        .await
+    }
+
+    /// v62.0.5 — `true` while an erasure's WAL truncation is still owed on
+    /// this store: a reader's snapshot blocked it, and the next write
+    /// retries ([`Self::write_erasing`]).
+    pub fn erasure_floor_pending(&self) -> bool {
+        erasure_floor::pending(&self.conn)
     }
 
     /// v4.7.0 (CIRISPersist#177) — SQLite twin of
@@ -937,7 +1116,15 @@ impl SqliteBackend {
                  PRAGMA synchronous = NORMAL;\n\
                  PRAGMA busy_timeout = 30000;\n\
                  PRAGMA wal_autocheckpoint = 1000;\n\
-                 PRAGMA journal_size_limit = 67108864;",
+                 PRAGMA journal_size_limit = 67108864;\n\
+                 PRAGMA secure_delete = ON;",
+                // v62.0.5 — **the erasure floor.** `secure_delete` zeroes a
+                // deleted cell and a freed page in the page itself, so an
+                // erased row's bytes do not linger in the main file's free
+                // space after a checkpoint. It does not reach the -wal: the
+                // old page images stay there until the WAL is truncated,
+                // which is `erasure_checkpoint`'s job after an erasure
+                // commits (Server's erasure_floor_v62 witness).
                 // v38.4.0 (CIRISPersist#768) — **the WAL bound, which was
                 // ours by omission.** We set `journal_mode = WAL` here and
                 // never set a checkpoint threshold or issued one, so the
@@ -1422,7 +1609,7 @@ impl Backend for SqliteBackend {
         // by the purge's own steps (`sqlite_erase_trace_in_tx`).
         let agent = agent_id_hash.to_owned();
         let ((events, calls), buckets) = self
-            .write(
+            .write_erasing(
                 move |conn| -> Result<((u64, u64), Vec<String>), rusqlite::Error> {
                     let tx = write_tx(conn)?;
                     let ids: Vec<String> = {
@@ -1592,7 +1779,7 @@ impl Backend for SqliteBackend {
         }
         let content_id = content_id.to_owned();
         let dropped = self
-            .write(move |conn| -> Result<u64, rusqlite::Error> {
+            .write_erasing(move |conn| -> Result<u64, rusqlite::Error> {
                 // Drop ALL symbols — never consults retention_priority (N5:
                 // revocation dominates rarity; the §8.1.11.3 deletion-SLA wins).
                 let n = conn.execute(
@@ -2901,7 +3088,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     ) -> Result<u64, crate::federation::Error> {
         // v62.0.3 — one write transaction, gated in the statement.
         let row_id = *row_id;
-        self.write(move |conn| {
+        self.write_erasing(move |conn| {
             crate::federation::edition2::fold::drop_erased_row_sqlite(conn, &row_id)
         })
         .await
@@ -3286,7 +3473,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             notice_id.to_owned(),
             stub.map(str::to_owned),
         );
-        self.write(move |conn| -> Result<usize, rusqlite::Error> {
+        self.write_erasing(move |conn| -> Result<usize, rusqlite::Error> {
             let tx = write_tx(conn)?;
             let gated: bool = tx
                 .query_row(
@@ -3561,14 +3748,14 @@ impl crate::federation::FederationDirectory for SqliteBackend {
                 crate::federation::attestation_query::Dialect::Sqlite,
             )
         );
-        self.write(move |conn| -> Result<usize, rusqlite::Error> { conn.execute(&sql, [&id]) })
-            .await
-            .map(|n| n > 0)
-            .map_err(|e| {
-                crate::federation::Error::Backend(format!(
-                    "purge_delete_tombstoned_attestation: {e}"
-                ))
-            })
+        self.write_erasing(move |conn| -> Result<usize, rusqlite::Error> {
+            conn.execute(&sql, [&id])
+        })
+        .await
+        .map(|n| n > 0)
+        .map_err(|e| {
+            crate::federation::Error::Backend(format!("purge_delete_tombstoned_attestation: {e}"))
+        })
     }
 
     async fn list_withdrawals_since(
@@ -3629,7 +3816,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
             return Ok(0);
         }
         let id = attestation_id.to_owned();
-        self.write(move |conn| -> Result<usize, rusqlite::Error> {
+        self.write_erasing(move |conn| -> Result<usize, rusqlite::Error> {
             conn.execute(
                 "DELETE FROM ceg_statements WHERE row_id = ?1 \
                    AND EXISTS (SELECT 1 FROM purge_tombstones \
@@ -3652,7 +3839,7 @@ impl crate::federation::FederationDirectory for SqliteBackend {
     ) -> Result<(u64, u64), crate::federation::Error> {
         let id = trace_id.to_owned();
         let (deleted, buckets) = self
-            .write(
+            .write_erasing(
                 move |conn| -> Result<((u64, u64), Vec<String>), rusqlite::Error> {
                     let tx = write_tx(conn)?;
                     let tombstoned: bool = tx
@@ -9742,7 +9929,7 @@ impl crate::federation::BlobStorage for SqliteBackend {
         let token = state.as_str();
         let destroying = state == DekKeyState::Destroyed;
         let enabling = state == DekKeyState::Enabled;
-        let applied = self.write(move |conn| -> Result<bool, rusqlite::Error> {
+        let applied = self.write_erasing(move |conn| -> Result<bool, rusqlite::Error> {
             let tx = write_tx(conn)?;
             let n = if destroying {
                 // v43.0.0 (§11.4) — DESTROY IS ONE STATEMENT, CONDITIONED ON
@@ -10846,7 +11033,7 @@ impl crate::federation::BlobStorage for SqliteBackend {
             Done(crate::federation::AbandonFloorReport),
         }
         let out = self
-            .write(move |conn| -> Result<Ab, rusqlite::Error> {
+            .write_erasing(move |conn| -> Result<Ab, rusqlite::Error> {
                 let tx = write_tx(conn)?;
                 let head: Option<(Option<String>, Option<String>)> = tx
                     .query_row(
@@ -12680,7 +12867,7 @@ impl SqliteBackend {
         // A device that re-fetches evicted bytes opens them with the grant it
         // already held; no key_grant set is re-applied. A tombstone is judged
         // at the read and serve doors (#853), never by deleting a grant here.
-        self.write(move |conn| -> Result<usize, rusqlite::Error> {
+        self.write_erasing(move |conn| -> Result<usize, rusqlite::Error> {
             let tx = write_tx(conn)?;
             // v62.0.0 (wave T2) — the guard and the delete are one
             // transaction: a claim that landed first keeps the bytes.

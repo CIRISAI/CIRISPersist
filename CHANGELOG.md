@@ -5,6 +5,40 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.0.5] - unreleased
+
+Erased content leaves the disk, not only the reads. Found by Server on
+62.0.4 (its `erasure_floor_v62` witness).
+
+- **The SQLite erasure floor.** On 62.0.4 a withdrawal answered every read
+  clean and still left the withdrawn chat text, the small file's bytes and
+  the large file's blob in `-wal`; a checkpoint would have moved them into
+  the main file's freed pages. Now the writer runs with
+  `PRAGMA secure_delete = ON` (a deleted cell and a freed page are zeroed),
+  and every SQLite write that erases withdrawn, taken-down or purged content
+  runs `PRAGMA wal_checkpoint(TRUNCATE)` once it commits
+  (`SqliteBackend::write_erasing`). Those writes: blob deletion (disclosures,
+  file blobs, chunks), the erased-row drop, the purge's row drop, trace
+  erasure (purge and per-agent), the tombstoned attestation and statement
+  deletes, fountain hard eviction, an abandoned stream, and a community DEK's
+  destruction (CC 2.6.1.10, CC 6.1.5).
+- **A truncation a reader blocks is owed, not passed.** The checkpoint waits
+  500 ms for readers rather than the writer's 30 s busy timeout; what a
+  reader's snapshot still holds is marked and truncated after the next write
+  on the store. `SqliteBackend::erasure_floor_pending()` reads the mark.
+- **Not covered: age-based retention** (`retention::sqlite`,
+  `maintenance::sqlite`). It deletes on its own connection, outside the
+  erasure door, and is not a withdrawal.
+- **Postgres: a deployment matter.** `VACUUM` marks dead tuples reusable but
+  does not zero them, and the WAL and any archives keep old images for their
+  retention. Physical erasure on Postgres needs per-row keys destroyed on
+  erasure (crypto-shredding), which is not in this release; size WAL archive
+  retention to the erasure SLA.
+- **Witness.** `tests/erasure_floor_v62.rs` puts a chat row, a small file
+  and a large file at a node that did not sign them, withdraws each, and
+  scans every file under the store's directory for each payload's marker
+  (found before, none after). Red on 62.0.4.
+
 ## [62.0.4] - 2026-12-03
 
 A host reads its own rows with their blind members, and a blind draft can no
