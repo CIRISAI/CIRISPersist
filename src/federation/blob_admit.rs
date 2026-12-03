@@ -145,6 +145,11 @@ pub(crate) trait BlobFloorStore: BlobStorage + FederationDirectory + Sized {
     /// The stream's chunk hashes in `seq` order.
     async fn read_stream_chunk_hashes(&self, stream_id: &str) -> Result<Vec<[u8; 32]>, BlobError>;
 
+    /// v62.0.3 (CIRISPersist#1283) — the manifests related to the stream
+    /// (`federation_dag_chunks.stream_id`), ascending. The relation outlives
+    /// a deleted manifest row, as V176's does.
+    async fn stream_manifests(&self, stream_id: &str) -> Result<Vec<[u8; 32]>, BlobError>;
+
     /// Insert the STH at `(stream_id, tree_size)` unless one is held;
     /// `Some(root)`: the held row's root, and nothing was written.
     async fn store_stream_sth(&self, sth: PlannedSth<'_>) -> Result<Option<Vec<u8>>, BlobError>;
@@ -340,6 +345,153 @@ fn adopt_claim(
 /// The one answer of a batch of one.
 fn only(mut out: Vec<Result<[u8; 32], BlobError>>) -> Result<[u8; 32], BlobError> {
     out.pop().expect("a batch of one answers with one result")
+}
+
+/// #832 (§12.3) / #846 (§6.2) / #957 — **the chunk floor**, restored at
+/// v62.0.3 (CIRISPersist#1283) from v61.4.4 for the chunked file plane
+/// (`ask::chunks`). A refusal of the batch's own shape (scope, name, bounds,
+/// stream-key arity) or of the stream refuses the whole batch; an item
+/// refused by its floor check or its savepoint answers `Err` in its slot and
+/// the rest commit. v62 keeps no purge plane, so there is no tombstone
+/// pre-read (as [`store_blob_local_planned`]); the executor's
+/// in-transaction look stays.
+#[allow(clippy::too_many_arguments)]
+async fn chunk_floor_planned<D: BlobFloorStore>(
+    dir: &D,
+    stream_id: &str,
+    items: Vec<ChunkFloorItem>,
+    epoch: u64,
+    cohort_scope: &str,
+    floor: StorageFloor,
+    binding: Option<EpochBinding>,
+    claim: StreamClaim,
+    bind_as_declared: bool,
+) -> Result<Vec<Result<[u8; 32], BlobError>>, BlobError> {
+    floor.check_scope(cohort_scope)?;
+    super::stream_sth::refuse_reserved_stream_id(stream_id)?;
+    blobs::check_chunk_batch_bounds(&items)?;
+    blobs::check_stream_key_batch(&claim, items.len())?;
+    let epoch_i64 = i64::try_from(epoch)
+        .map_err(|_| BlobError::InvalidArgument("put_blob_chunk: epoch exceeds i64".into()))?;
+    let cap = dir.inline_bytes_cap();
+    let mut results: Vec<Option<Result<[u8; 32], BlobError>>> = Vec::with_capacity(items.len());
+    let mut rows = Vec::with_capacity(items.len());
+    for (slot, item) in items.iter().enumerate() {
+        match prepare_chunk_item(slot, item, cap, floor) {
+            Ok(row) => {
+                results.push(None);
+                rows.push(row);
+            }
+            Err(e) => results.push(Some(Err(e))),
+        }
+    }
+    let tombstones = TombstoneFloor::new(
+        dir.tombstone_plane_present(),
+        super::steward_purge::ReversedTakedowns::default(),
+    );
+    #[cfg(test)]
+    dir.pause_after_tombstone_precheck().await;
+    let meta: Vec<(usize, u64, [u8; 32])> =
+        rows.iter().map(|r| (r.slot, r.seq, r.sha256)).collect();
+    let batch = PlannedChunkBatch {
+        stream_id: stream_id.to_owned(),
+        epoch_i64,
+        cohort_scope: cohort_scope.to_owned(),
+        tier: floor.tier().as_str().to_owned(),
+        binding: binding.clone(),
+        bind_as_declared,
+        claim: claim.clone(),
+        tombstones,
+        rows,
+    };
+    // The stream is judged even when every item was refused before the
+    // transaction: a refused stream refuses the whole batch.
+    let appended = dir.store_planned_chunk_batch(batch).await?;
+    for (slot, got) in appended {
+        let &(_, seq, sha) = meta
+            .iter()
+            .find(|(s, _, _)| *s == slot)
+            .expect("the executor answers the planned slots");
+        results[slot] = Some(item_answer(
+            stream_id,
+            epoch,
+            binding.as_ref(),
+            &claim,
+            (seq, sha),
+            got,
+        ));
+    }
+    Ok(results
+        .into_iter()
+        .map(|r| r.expect("every slot answered"))
+        .collect())
+}
+
+/// v62.0.3 (CIRISPersist#1283) — **one chunk of a chunked file**, at its
+/// position: `ask::chunks::put_chunk`'s floor, after it checked the bytes
+/// against the stream's manifest. The adopt floor's rule (v61
+/// `adopt_sealed_chunk_planned`): the same `(seq, chunk)` again is a repair,
+/// a different chunk at a held position a conflict, the bytes stored as
+/// given (sealed already, in a private room). No epoch binding: the chunk is
+/// sealed under its stream epoch's DEK, never the room's epoch DEK, and no
+/// STREAM-nonce slot is claimed (the chunk was sealed before it came here).
+/// The stream claims no owner and no room: the file row is its placement.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn put_file_chunk_planned<D: BlobFloorStore>(
+    dir: &D,
+    stream_id: &str,
+    seq: u64,
+    bytes: Vec<u8>,
+    epoch: u64,
+    plaintext_size: u64,
+    cohort_scope: &str,
+    tier: super::types::cohort_scope::CryptoTier,
+) -> Result<[u8; 32], BlobError> {
+    let item = ChunkFloorItem {
+        seq,
+        body: super::BlobBody::Inline(bytes),
+        plaintext_size,
+    };
+    only(
+        chunk_floor_planned(
+            dir,
+            stream_id,
+            vec![item],
+            epoch,
+            cohort_scope,
+            StorageFloor::resolved(tier),
+            None,
+            StreamClaim::default(),
+            true,
+        )
+        .await?,
+    )
+}
+
+/// v62.0.3 (CIRISPersist#1283) — **a chunked file's manifest**: its row
+/// (`chunk_dag`, JCS) and its chunk relation to the stream, in one
+/// transaction (v61 `put_blob_chunks_planned` with the manifest row alone;
+/// the chunks arrive by [`put_file_chunk_planned`]).
+pub(crate) async fn put_file_manifest_planned<D: BlobWriteStore>(
+    dir: &D,
+    manifest: &super::ChunkManifest,
+    stream_id: &str,
+) -> Result<[u8; 32], BlobError> {
+    let row = blobs::prepare_manifest_row(manifest, dir.inline_bytes_cap())?;
+    let sha = row.sha256;
+    let (links, _) = blobs::manifest_chunk_links(manifest);
+    dir.store_planned_dag(PlannedDag {
+        rows: vec![row],
+        held_chunks: Vec::new(),
+        links,
+        link_stream: stream_id.to_owned(),
+        tombstones: TombstoneFloor::new(
+            dir.tombstone_plane_present(),
+            super::steward_purge::ReversedTakedowns::default(),
+        ),
+    })
+    .await?;
+    Ok(sha)
 }
 
 // ── the stream plane's records ──────────────────────────────────────────
@@ -865,13 +1017,15 @@ pub(crate) async fn store_blob_local_planned<D: BlobWriteStore>(
     floor: StorageFloor,
     author_key_id: Option<&str>,
     group_key_id: Option<&str>,
+    reversed: super::steward_purge::ReversedTakedowns,
 ) -> Result<(), BlobError> {
     floor.check_scope(cohort_scope)?;
-    // v62.0.0: no purge plane in this release; the floor carries the plane flag.
-    let tombstones = super::steward_purge::TombstoneFloor::new(
-        dir.tombstone_plane_present(),
-        super::steward_purge::ReversedTakedowns::default(),
-    );
+    // v62.0.3 (lane-takedown) — the floor carries the plane flag and the
+    // takedowns the caller's pre-read found no longer in force (the rule
+    // crate's answer, `ask::takedown`): a tombstone of any other notice,
+    // committed before or after that read, refuses the write.
+    let tombstones =
+        super::steward_purge::TombstoneFloor::new(dir.tombstone_plane_present(), reversed);
     let (storage_kind, bytes_inline, external_ref, size_bytes) =
         plan_blob_body("store_blob_local", sha256, &body, dir.inline_bytes_cap())?;
     let tier = floor.tier();

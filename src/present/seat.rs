@@ -57,6 +57,11 @@ const P_QUARANTINE: &str = "quarantine:{state}";
 const P_SLASHING: &str = "slashing:{outcome}";
 const P_TAKEDOWN: &str = "takedown_notice:{basis}";
 const P_RECONSIDERATION: &str = "reconsideration:{grounds}";
+const P_CONTENT_CLASS: &str = "content_class:{class}";
+const P_MODERATION_BALLOT: &str = "ballot:moderation_action";
+const P_OBJECTION: &str = "objection:{state}";
+/// The cohort a self-roster vote states.
+const COHORT_SELF: &str = "self";
 
 const ROLE_HEAD: &str = "head";
 const ROLE_FURTHER_HEADS: &str = "further_heads";
@@ -241,6 +246,13 @@ pub struct SeatCtx<'a> {
     /// A takedown notice's `of()`: the attestation `content_sha256` binds
     /// [G22]. Producer: a lookup of held rows by content hash.
     pub takedown_of: Option<Id>,
+    /// v62.0.3 — a content row a takedown notice takes down: the room it is
+    /// placed in (its `community_id` / `family_id` resolved by
+    /// `seat::group_of`), read by the crate as `SeatRow::room` (the lone-act
+    /// rule: "its content row is the room's (its `room`, or its object)").
+    /// Set only on a row that is `Other`; the room's own rows are untouched.
+    /// Producer: the ask layer, for the `refs.target` of a gathered notice.
+    pub content_room: Option<Obj<Id, Key>>,
     /// An authored `delegates_to` over a room, with no `refs.also.under` on
     /// the wire: the `Live.offer` of the signer's ONE live seat over the room
     /// that may confer the scope. Producer: `seat::Seats::recs()` (KERNEL
@@ -264,6 +276,13 @@ pub struct SeatCtx<'a> {
     /// `regime` (**D**): the protocol in force and the act's policy as one
     /// value. Producer: `seat::protocol_of` with `seat::policy_for`.
     pub regime: Option<Word>,
+    /// A later `group:roster` version: the founder set of the version it
+    /// names under `refs.head` (the head's members whose `role` is
+    /// `founder`), so a community's version is presented as a founders'
+    /// amendment only where that set CHANGES (Kernel, 2026-12-01). Producer:
+    /// the row gatherer, reading the held head row's payload (a lookup, no
+    /// rule). `None` where the head is not held.
+    pub head_founders: Option<Vec<Key>>,
 }
 
 /// What the seat view reads off a row, derived once by [`derive`].
@@ -307,6 +326,8 @@ pub struct SeatFacts {
     pub agent_registration: bool,
     /// Kernel 0.6 `answers`: the proposal an acceptance or decline answers.
     pub answers: Option<Id>,
+    /// Kernel 0.6.12 `says`: a self-roster vote's state (`assent` | `raised`).
+    pub says: Option<Word>,
     /// Kernel 0.6 `expires`: a proposal's `expires_at` (ms).
     pub expires: Option<i64>,
     /// Kernel 0.6 `asserted`: the row's `asserted_at` (ms).
@@ -379,6 +400,10 @@ pub struct SeatFacts {
     pub declared_cohort: Option<Word>,
     /// `private_room`.
     pub private_room: bool,
+    /// v62.0.3 (Kernel 0.6.11 `ModerationRow::view_placed`): a
+    /// `view_consent:{class}` row is placed where the item it cites is
+    /// placed. Set by the ask layer, which holds both rows; `false` otherwise.
+    pub view_placed: bool,
     /// `rotates`.
     pub rotates: Option<(Key, Key)>,
     /// The head of a counted receipt's one act.
@@ -407,6 +432,7 @@ impl Default for SeatFacts {
             outcome: None,
             agent_registration: false,
             answers: None,
+            says: None,
             expires: None,
             asserted: None,
             user_registration: false,
@@ -441,6 +467,7 @@ impl Default for SeatFacts {
             licence_classes: None,
             declared_cohort: None,
             private_room: false,
+            view_placed: false,
             rotates: None,
             ack_heads: Vec::new(),
         }
@@ -501,6 +528,28 @@ fn is_family(row: &PRow, prefix: &str) -> bool {
 fn dimension_segment(p: &Value, at: usize) -> Option<String> {
     let d = member(p, "dimension")?.as_text()?;
     d.split(':').nth(at).map(str::to_owned)
+}
+
+/// The keys a roster version names with `role` `founder`.
+fn founders_of(members: &[(Key, Option<String>)]) -> Vec<Key> {
+    members
+        .iter()
+        .filter(|(_, r)| r.as_deref() == Some(SCOPE_FOUNDER))
+        .map(|(k, _)| k.clone())
+        .collect()
+}
+
+/// The founder set of a `group:roster` version's payload (its members whose
+/// `role` is `founder`): the [`SeatCtx::head_founders`] lookup.
+#[must_use]
+pub fn roster_founders(p: &Value) -> Vec<Key> {
+    founders_of(&members_of(p))
+}
+
+/// The keys a roster version lists under `members`.
+#[must_use]
+pub fn roster_keys(p: &Value) -> BTreeSet<Key> {
+    members_of(p).into_iter().map(|(k, _)| k).collect()
 }
 
 fn members_of(p: &Value) -> Vec<(Key, Option<String>)> {
@@ -606,6 +655,12 @@ fn facts_of(row: &PRow, ctx: &SeatCtx<'_>) -> Result<SeatFacts, SeatPresentError
     if let Some(room) = &ctx.reader_ack_room {
         if f.kind == SeatKind::Other {
             f.kind = SeatKind::Ack;
+            f.room = Some(room.clone());
+        }
+    }
+    // v62.0.3 — a content row a notice takes down carries its room.
+    if let Some(room) = &ctx.content_room {
+        if f.kind == SeatKind::Other && f.room.is_none() {
             f.room = Some(room.clone());
         }
     }
@@ -736,6 +791,9 @@ fn by_family(
         if let (Some(op), Some(w)) = (one_of(&row.refs, ROLE_TARGET), outcome) {
             f.landing = Some((op, w.into()));
         }
+        // The window the row is a step of: its opener (`refs.target`), the
+        // window lane's `of()` (a receipt's, a landing's).
+        f.of_row = one_of(&row.refs, ROLE_TARGET);
     } else if is_family(row, P_ACK) {
         f.kind = SeatKind::Ack;
         let acts = ids_of(&row.refs, ROLE_ACK);
@@ -799,11 +857,17 @@ fn by_family(
     } else if is_family(row, P_QUARANTINE) {
         f.kind = SeatKind::Quarantine;
         param_row(row, p, f, 1);
+        f.obj = text_of(p, "community_id")
+            .or_else(|| text_of(p, "family_id"))
+            .and_then(|g| group_obj(row, ctx, &g));
         f.target_key = Some(row.sub.clone());
         f.target = one_of(&row.refs, ROLE_TARGET);
     } else if is_family(row, P_SLASHING) {
         f.kind = SeatKind::Slashing;
         param_row(row, p, f, 1);
+        f.obj = text_of(p, "community_id")
+            .or_else(|| text_of(p, "family_id"))
+            .and_then(|g| group_obj(row, ctx, &g));
         // On `slashing:{outcome}` the outcome is the `{outcome}` segment.
         f.outcome = f.family_param.clone();
         f.target_key = Some(row.sub.clone());
@@ -811,10 +875,51 @@ fn by_family(
         f.kind = SeatKind::TakedownNotice;
         param_row(row, p, f, 1);
         f.of_row = ctx.takedown_of;
+        // v62.0.3 — `obj()` the room the notice is placed in (ADOPTING, "A
+        // duty holder's lone acts": "each with `obj()` the room").
+        f.obj = text_of(p, "community_id")
+            .or_else(|| text_of(p, "family_id"))
+            .and_then(|g| group_obj(row, ctx, &g));
+    } else if is_family(row, P_CONTENT_CLASS) {
+        // v62.0.3 (CC 4.5.13, the members' action): a flag raised in a room is
+        // the window's opener; it is no seat act (`Other`), and the room is
+        // its object, as every row placed in a room.
+        f.obj = text_of(p, "community_id")
+            .or_else(|| text_of(p, "family_id"))
+            .and_then(|g| group_obj(row, ctx, &g));
+    } else if is_family(row, P_MODERATION_BALLOT) || is_family(row, P_OBJECTION) {
+        // A member's answer: it names the proposal answered, or the act
+        // objected to, under `refs.answers` (`of()`; no seat act).
+        f.of_row = one_of(&row.refs, ROLE_ANSWERS);
+        // Kernel 0.6.12 (CC 3.3.6.4; WIRE_MAP `objection:{state}`): an
+        // `objection:{state}` vote whose cohort is `self` is a vote in a
+        // person's self roster, a `SeatKind::Answer`: the voter signs it,
+        // `answers()` the proposal, `says()` the state leaf, `obj()` the
+        // identity of the roster it votes in (`cohort_key_id`). Any other
+        // objection stays a window answer (`Other`).
+        if is_family(row, P_OBJECTION) && text_of(p, "cohort").as_deref() == Some(COHORT_SELF) {
+            if let (Some(state), Some(identity)) = (
+                dimension_segment(p, 1).filter(|w| w == "assent" || w == "raised"),
+                text_of(p, "cohort_key_id"),
+            ) {
+                f.kind = SeatKind::Answer;
+                f.answers = f.of_row;
+                f.says = Some(state);
+                f.obj = Some(Obj::Key(identity));
+            }
+        }
     } else if is_family(row, P_RECONSIDERATION) {
         f.kind = SeatKind::Reconsideration;
         param_row(row, p, f, 1);
         f.outcome = text_of(p, "outcome");
+        // v62.0.3 (CC ruling C35, rc23-pre11): the action contested is named
+        // under `refs.target`; the crate reads it as `cites()` (WIRE_MAP G23
+        // still says `also.cites`: ASKED OF KERNEL). A row naming it only
+        // under `also.cites` keeps that reading.
+        let target = ids_of(&row.refs, ROLE_TARGET);
+        if !target.is_empty() {
+            f.cites = target;
+        }
     }
     Ok(())
 }
@@ -953,6 +1058,16 @@ fn roster(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
                     .collect()
             })
             .unwrap_or_default();
+        // A family's wire carries no `duty_holders` (CC 2.6.1.4): its
+        // founders are its members whose `role` is `founder`, presented as
+        // the `founder` entry, which the crate reads under `founder_only`
+        // (Kernel, 2026-12-01; the crate does not parse `members[]`).
+        if f.group_kind.as_deref() == Some("family") {
+            let founders = founders_of(&roster_members);
+            if !founders.is_empty() {
+                f.duty_holders = vec![(SCOPE_FOUNDER.into(), founders)];
+            }
+        }
     } else {
         f.conf = Some(Conf::Group);
         // A merge (two or more heads) seats its members in the row's own
@@ -961,15 +1076,23 @@ fn roster(row: &PRow, ctx: &SeatCtx<'_>, p: &Value, f: &mut SeatFacts) {
         let merge = f.head.len() >= 2;
         f.scope = Some(if merge { SCOPE_MEMBER } else { SCOPE_RECORD }.into());
         f.obj = text_of(p, "group").and_then(|g| group_obj(row, ctx, &g));
-        if !merge {
-            // A founders' amendment: scope `record`, role `founder`, `to`
-            // every key the version names with role `founder`.
-            let founders: Vec<Key> = roster_members
-                .iter()
-                .filter(|(_, r)| r.as_deref() == Some(SCOPE_FOUNDER))
-                .map(|(k, _)| k.clone())
-                .collect();
-            if !founders.is_empty() {
+        // A founders' amendment: scope `record`, role `founder`, `to`
+        // every key the version names with role `founder`, ONLY for an
+        // infrastructure community and only where that set changes from the
+        // head's. The crate reads `role` on a record change for that one act
+        // and concludes nothing for any other stated role, so a family's and
+        // a plain community's later version carry none (a family's founders
+        // change only by seat acts) (Kernel, 2026-12-01).
+        let infrastructure = f.cohort_subkind.as_deref() == Some(SUBKIND_INFRASTRUCTURE);
+        if !merge && infrastructure {
+            let mut founders = founders_of(&roster_members);
+            founders.sort();
+            let changed = ctx.head_founders.as_ref().is_none_or(|h| {
+                let mut h = h.clone();
+                h.sort();
+                h != founders
+            });
+            if !founders.is_empty() && changed {
                 f.role = Some(SCOPE_FOUNDER.into());
                 f.to = founders;
             }
@@ -1267,6 +1390,9 @@ impl super::k5::seat::SeatRow for PRow {
     fn answers(&self) -> Option<&Id> {
         self.seat.answers.as_ref()
     }
+    fn says(&self) -> Option<&Word> {
+        self.seat.says.as_ref().or(self.win.says.as_ref())
+    }
     fn expires(&self) -> Option<i64> {
         self.seat.expires
     }
@@ -1295,7 +1421,10 @@ impl super::k5::seat::SeatRow for PRow {
         self.seat.bundle.as_ref()
     }
     fn role(&self) -> Option<&Word> {
-        self.seat.role.as_ref()
+        // Kernel (2026-12-01): `member` IS the member scope, so a row stating
+        // `role: "member"` states no role beyond membership. (The crate reads
+        // it so itself from 0.6.8; presenting None stays correct.)
+        self.seat.role.as_ref().filter(|r| r.as_str() != "member")
     }
     fn regime(&self) -> Option<&Word> {
         self.seat.regime.as_ref()

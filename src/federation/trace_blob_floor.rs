@@ -75,6 +75,7 @@ where
         floor,
         Some(author_key_id),
         group_key_id,
+        crate::federation::steward_purge::ReversedTakedowns::default(),
     )
     .await
     .map_err(|e| StoreError::Backend(format!("trace blob store: {e}")))

@@ -1110,7 +1110,13 @@ where
     F: FederationDirectory + ?Sized,
 {
     reads_bundle_in_force();
-    Ok(genesis_in_force(dir).await?.is_canonical(identity_ref))
+    // v62.0.3 — a seat in force is the KERNEL's answer (`k5::root::Root::
+    // in_force` through `ask::root::in_force`, read at the anchor); persist's
+    // own tips fold (`GenesisInForce::is_canonical`) is not read here.
+    let r = crate::ask::root::in_force(dir, None, None)
+        .await
+        .map_err(|e| Error::Backend(format!("is_canonical_by_bundle: {e}")))?;
+    Ok(r.seats.iter().any(|s| s.key == identity_ref))
 }
 
 /// The keys the bundle in force seats, by identity-ref
@@ -1346,7 +1352,7 @@ fn error_of(n: &NotPlaced) -> Error {
 /// Verify's reader has judged whose each is (CC 2.6.1.11: a key changes
 /// hands only by a bundle), so a placed key answers for the identity a row
 /// it signs names, as Verify's own `PlacedKey` does.
-struct BundleKeys(BTreeMap<Digest32, CompositePublicKey>);
+struct BundleKeys(BTreeMap<Digest32, CompositePublicKey>, BTreeSet<Digest32>);
 
 impl BundleKeys {
     fn of(p: &GenesisPlacement, named: &[Digest32], rows: &BTreeMap<Digest32, Vec<u8>>) -> Self {
@@ -1370,7 +1376,10 @@ impl BundleKeys {
                 m.insert(r.kid, r.key);
             }
         }
-        BundleKeys(m)
+        // v62.0.3 (CC 2.6.1.11, pre12): the rows this Valid bundle places at
+        // `federation` though they state no `cohort_scope` (the rows its
+        // lineage's first bundle named); Verify's reader says which.
+        BundleKeys(m, p.placing_rows().into_iter().collect())
     }
 }
 
@@ -1380,6 +1389,10 @@ impl KeyDirectory for BundleKeys {
             .get(kid)
             .cloned()
             .map_or(KeyLookup::NotHeld, |k| KeyLookup::Held(Box::new(k)))
+    }
+
+    fn placed_by_genesis(&self, row_id: &Digest32) -> bool {
+        self.1.contains(row_id)
     }
 
     fn key_of(&self, kid: &Digest32, _iss: &Digest32) -> KeyOf {

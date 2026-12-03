@@ -119,6 +119,10 @@ fn bind_payload(
         ("occurrence_key_id", Value::Text(occ_ref)),
         ("device_class", Value::Text(device_class.to_owned())),
     ];
+    // CC 2.1 at pre12: `cohort_scope` REQUIRED; an option's `extra` may state another.
+    if !opts.extra.iter().any(|(k, _)| *k == "cohort_scope") {
+        m.push(("cohort_scope", Value::Text("federation".to_owned())));
+    }
     if let Some(u) = opts.valid_until_ms {
         m.push(("valid_until", Value::Uint(u)));
     }

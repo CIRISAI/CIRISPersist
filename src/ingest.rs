@@ -1590,6 +1590,10 @@ where
     match outcome {
         StatementOutcome::Row { .. } | StatementOutcome::Voice { .. } => Ok((iss, false)),
         StatementOutcome::Pending { .. } => Ok((iss, true)),
+        StatementOutcome::Dropped { .. } => Err(trace_statement_refused(
+            TRACE_STATEMENT_INVALID,
+            "the statement's row was erased: it is not kept (CC 3.1.3.4)".to_owned(),
+        )),
         StatementOutcome::KeyPlane { .. } => Err(trace_statement_refused(
             TRACE_STATEMENT_INVALID,
             "the statement was admitted as a key-plane statement, not a trace row".to_owned(),
@@ -2308,9 +2312,9 @@ pub fn trace_row_payload(
         ),
         (t("manifest"), Value::Map(manifest)),
     ];
-    if trace.cohort_scope != "federation" {
-        payload.push((t("cohort_scope"), t(&trace.cohort_scope)));
-    }
+    // CC 2.1 at pre12: `cohort_scope` is REQUIRED with no wire default, so a
+    // trace row states it always (the commons included).
+    payload.push((t("cohort_scope"), t(&trace.cohort_scope)));
     if let Some(target) = trace.cohort_target_id.as_deref() {
         let member = if trace.cohort_scope == "family" {
             "family_id"
@@ -2475,10 +2479,16 @@ pub async fn keep_trace_local<B: Backend>(
         .insert_trace_events_batch(&d.events)
         .await
         .map_err(IngestError::Store)?;
-    let llm_calls = backend
-        .insert_trace_llm_calls_batch(&d.llm_calls)
-        .await
-        .map_err(IngestError::Store)?;
+    // `trace_llm_calls` has no dedup key: a replay (its events all already
+    // held) stores none, so a kept trace's LLM calls are stored once.
+    let llm_calls = if report.inserted == 0 {
+        0
+    } else {
+        backend
+            .insert_trace_llm_calls_batch(&d.llm_calls)
+            .await
+            .map_err(IngestError::Store)?
+    };
     Ok(KeptLocal {
         events: report.inserted,
         llm_calls,

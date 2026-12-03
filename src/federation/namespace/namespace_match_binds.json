@@ -1,9 +1,9 @@
 {
  "_meta": {
-  "cc_commit": "bd4337de000ea736b06b84b31b9538dd3218047a",
+  "cc_commit": "8bf8e0d98156bb157e80cc65fa1bc1e3ecbc95a6",
   "generator": "scripts/gen_namespace_match_binds.py",
   "reference": "tools/cc_namespace_match.py",
-  "vectors_sha256": "7273c0d426550a38c25c4426b6fba0cc7dfc632fe25edf893485459d4061e270"
+  "vectors_sha256": "0be0c77a8857044e8e00517898da47b2ec463fee80d63179274d152920552baf"
  },
  "binds": [
   {
@@ -6189,6 +6189,82 @@
    "binds": {
     "version": "v1"
    },
+   "dimension": "mls:commit:v1",
+   "family": "mls:commit",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "mls:commit:V1",
+   "family": "mls:commit",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "mls:commit:v1:v2",
+   "family": "mls:commit",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "mls:commit:v1beta",
+   "family": "mls:commit",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Mls:commit:v1",
+   "family": "mls:commit",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "mls:commit",
+   "family": "mls:commit",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "version": "v1"
+   },
+   "dimension": "mls:key_package:v1",
+   "family": "mls:key_package",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "mls:key_package:V1",
+   "family": "mls:key_package",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "mls:key_package:v1:v2",
+   "family": "mls:key_package",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "mls:key_package:v1beta",
+   "family": "mls:key_package",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Mls:key_package:v1",
+   "family": "mls:key_package",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "mls:key_package",
+   "family": "mls:key_package",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "version": "v1"
+   },
    "dimension": "mls:leaf_vouch:v1",
    "family": "mls:leaf_vouch",
    "refusal": null
@@ -6221,6 +6297,44 @@
    "binds": {},
    "dimension": "mls:leaf_vouch",
    "family": "mls:leaf_vouch",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "version": "v1"
+   },
+   "dimension": "mls:welcome:v1",
+   "family": "mls:welcome",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "mls:welcome:V1",
+   "family": "mls:welcome",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "mls:welcome:v1:v2",
+   "family": "mls:welcome",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "mls:welcome:v1beta",
+   "family": "mls:welcome",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Mls:welcome:v1",
+   "family": "mls:welcome",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "mls:welcome",
+   "family": "mls:welcome",
    "refusal": "missing_version_segment"
   },
   {
@@ -9025,6 +9139,55 @@
    "dimension": "video:leaf",
    "family": "video:*",
    "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "class": "sample",
+    "version": "v1"
+   },
+   "dimension": "view_consent:sample:v1",
+   "family": "view_consent:{class}",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "view_consent:sample:V1",
+   "family": "view_consent:{class}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "view_consent:sample:v1:v2",
+   "family": "view_consent:{class}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "view_consent:sample:v1beta",
+   "family": "view_consent:{class}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "View_consent:sample:v1",
+   "family": "view_consent:{class}",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {
+    "class": "sample"
+   },
+   "dimension": "view_consent:sample",
+   "family": "view_consent:{class}",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "class": "SAMPLE"
+   },
+   "dimension": "view_consent:SAMPLE:v1",
+   "family": "view_consent:{class}",
+   "refusal": "namespace_dimension_case_malformed"
   },
   {
    "binds": {

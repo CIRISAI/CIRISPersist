@@ -1236,6 +1236,17 @@ pub struct BindTerms {
     /// least one `tcp` hint (Verify's bundle reader:
     /// `seat_dial_hints_missing`). Empty: no member.
     pub dial_hints: Vec<ciris_verify_core::edition2::fedcode::Hint>,
+    /// v62.0.3 (CC 2.1 at pre12, CC 2.6.1.11) — the row's `cohort_scope`
+    /// (REQUIRED, no wire default). `None` states NONE, which only a seat
+    /// binding the FIRST bundle of a lineage names may do (the offline
+    /// ceremony's [`crate::ceremony::seat_binding_draft`]): it waits for that
+    /// bundle. Every other bind states one, and the CALLER chooses (an
+    /// occurrence takes self, a family, a room, addressed or the commons:
+    /// `manifests/family_placement.tsv`).
+    pub cohort_scope: Option<String>,
+    /// The id member `cohort_scope` needs: `("community_id", id)` for
+    /// `community` / `affiliations`, `("family_id", id)` for `family`.
+    pub scope_id: Option<(String, String)>,
 }
 
 /// v62.0.0 (CE-fix3) — the `dial_hints` member's value, built by Verify
@@ -1293,6 +1304,12 @@ pub fn bind_payload(t: &BindTerms) -> Result<Value, Error> {
         ),
         (text("device_class"), text(t.device_class.as_str())),
     ];
+    if let Some(c) = &t.cohort_scope {
+        m.push((text("cohort_scope"), text(c)));
+        if let Some((member, id)) = &t.scope_id {
+            m.push((text(member), text(id)));
+        }
+    }
     if let Some(u) = t.valid_until_ms {
         m.push((text("valid_until"), Value::Uint(u)));
     }
@@ -1502,7 +1519,8 @@ pub fn signed_occurrence_of(
         StatementOutcome::Row { row_id, .. }
         | StatementOutcome::Voice { row_id, .. }
         | StatementOutcome::KeyPlane { row_id, .. }
-        | StatementOutcome::Pending { row_id, .. } => row_id.hex(),
+        | StatementOutcome::Pending { row_id, .. }
+        | StatementOutcome::Dropped { row_id, .. } => row_id.hex(),
     };
     let hexed = hex::encode(&stated.statement);
     let at = |ms: u64| {

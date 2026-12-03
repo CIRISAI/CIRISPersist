@@ -94,6 +94,18 @@ use crate::store::SqliteBackend;
 use crate::store::Backend;
 use crate::store::Error as StoreError;
 
+// v62.0.3 (CIRISPersist#1283) — a large file's bytes: the chunked-file verbs.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod chunk_doors;
+
+// v62.0.3 — the two reads about one person.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod person_doors;
+
+// v62.0.3 — the MLS reads.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+mod mls_doors;
+
 /// v1.1.0 (CIRISPersist#43) — public dispatch enum over the
 /// substrate's storage backends.
 ///
@@ -395,6 +407,34 @@ struct RowPlacement {
     cohort_target: Option<String>,
     grant_id: String,
     strip: Vec<String>,
+}
+
+/// v62.0.3 — a content-grant walk's report in the shape the 0.5 re-key
+/// surface (`rekey_*_json`) answers: envelopes visited, grants written per
+/// recipient, keyless recipients, envelopes that gained a grant. No stream
+/// epoch is walked on this layer.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+fn rekey_result_of(
+    r: &crate::ask::content_grants::GrantReport,
+) -> crate::federation::at_rest_cascade::orchestrate::RekeyResult {
+    let mut granted: Vec<(String, usize)> = Vec::new();
+    let mut changed: Vec<[u8; 32]> = Vec::new();
+    for g in &r.granted {
+        match granted.iter_mut().find(|(k, _)| *k == g.recipient) {
+            Some((_, n)) => *n += 1,
+            None => granted.push((g.recipient.clone(), 1)),
+        }
+        if !changed.contains(&g.at_rest_sha256) {
+            changed.push(g.at_rest_sha256);
+        }
+    }
+    crate::federation::at_rest_cascade::orchestrate::RekeyResult {
+        blobs_scanned: r.envelopes,
+        granted,
+        excluded: r.keyless.clone(),
+        changed_blobs: changed,
+        changed_streams: Vec::new(),
+    }
 }
 
 /// v62.0.0 (v62 P8-fix15) — is a held crossing's `reason` an absent or
@@ -1206,6 +1246,72 @@ impl Engine {
             withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
         };
         engine.tell_shared_backend_its_node_key()?;
+        Ok(engine)
+    }
+
+    /// v62.0.3 — **the split home's node engine**: an engine over THIS
+    /// engine's backend whose signer is `node`, the node key split off from
+    /// this engine's key (CIRISServer's split home: the engine signs as the
+    /// agent, the node key signs every row a peer must admit as this
+    /// machine's). It restores what `from_shared_with_local(backend,
+    /// adapter(node), Some(node))` was before v62 made the shared
+    /// constructor refuse a second identity-ref on one handle.
+    ///
+    /// The backend's node key becomes `node`'s identity-ref when the handle
+    /// holds none, an earlier-form id, `node`'s own identity-ref, or THIS
+    /// engine's own identity-ref (the key the node was split from hands the
+    /// node seat to it). Nothing else moves it: a handle holding any other
+    /// identity-ref is [`EngineError::NodeKeyConflict`], as
+    /// [`Self::try_from_shared_with_local`]. The host states which key is the
+    /// node; persist decides no owner or seat here (those are the rule
+    /// crate's, asked through `ask::seats`).
+    ///
+    /// # Errors
+    /// [`EngineError::NodeKeyConflict`] as above. A signer that does not
+    /// answer its identity-ref on the first poll tells nothing (the lazy
+    /// path, as the shared constructors).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub fn try_split_node_engine(&self, node: Arc<LocalSigner>) -> Result<Engine, EngineError> {
+        let engine = Engine {
+            backend: self.backend.clone(),
+            signer: Arc::new(crate::signing::LocalSignerHardwareAdapter::new(
+                node.clone(),
+            )),
+            local_signer: Some(node),
+            replication_config: None,
+            disk_pressure_config: None,
+            disk_pressure_state: None,
+            trace_signers: Arc::from(Vec::new()),
+            withdrawn_sweep: Arc::default(),
+            file_park: Arc::default(),
+            withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
+        };
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        {
+            let poll = |e: &Engine| -> Option<String> {
+                let local = e.composite_local_signer()?;
+                let fut = std::pin::pin!(local.federation_id());
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                match std::future::Future::poll(fut, &mut cx) {
+                    std::task::Poll::Ready(i) => Some(i),
+                    std::task::Poll::Pending => None,
+                }
+            };
+            let Some(node_ref) = poll(&engine) else {
+                return Ok(engine);
+            };
+            let held = engine.backend_node_key_id();
+            let mine = poll(self);
+            let held = match held {
+                Some(h) if mine.as_deref() == Some(h.as_str()) => None,
+                other => other,
+            };
+            match node_key_to_tell(held.as_deref(), &node_ref) {
+                Ok(Some(k)) => engine.set_backend_node_key_id(&k),
+                Ok(None) => {}
+                Err((held, local)) => return Err(EngineError::NodeKeyConflict { held, local }),
+            }
+        }
         Ok(engine)
     }
 
@@ -2440,6 +2546,8 @@ impl Engine {
             crate::federation::edition2::ingest::INGEST_TIER,
         )
         .await?;
+        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Local)
+            .await;
         let status = crate::federation::edition2::second_signer_voice::outcome_of(
             directory.as_ref(),
             &outcome,
@@ -2607,13 +2715,25 @@ impl Engine {
             .await
             .map_err(|e| produce_error(PRODUCER, e.into()))?;
         let statement = draft.assemble(signature);
-        crate::federation::edition2::ingest::put_statement(
+        // A held statement is KEPT but not admitted (`Pending`): the node's
+        // own key is not registered until the door concludes it.
+        let out = crate::federation::edition2::ingest::put_statement(
             dir.as_ref(),
             &statement,
             None,
             crate::federation::edition2::ingest::INGEST_TIER,
         )
         .await?;
+        if matches!(
+            out,
+            crate::federation::edition2::ingest::StatementOutcome::Pending { .. }
+                | crate::federation::edition2::ingest::StatementOutcome::Dropped { .. }
+        ) {
+            return Err(crate::federation::Error::InvalidArgument(format!(
+                "register_self_federation_key: the statement door held the key record \
+                 and did not admit it ({out:?})"
+            )));
+        }
         Ok(iref)
     }
 
@@ -3286,7 +3406,7 @@ impl Engine {
     /// owner binding of `node_key_id`, drafted for an owner whose key is not
     /// in this process** (the operator's own person key, on hardware): the
     /// row [`Self::steward_bind`] states with
-    /// `Some(owner_binding::PURPOSE)`, at `cohort_scope: federation`, with the
+    /// `Some(owner_binding::PURPOSE)`, at the scope given, with the
     /// caller's `infra:*` scope list, under a protected header naming
     /// `owner_iss` / `owner_kid_hex`
     /// ([`owner_binding_draft_envelope`](crate::federation::self_at_login::owner_binding_draft_envelope)
@@ -3307,16 +3427,19 @@ impl Engine {
     /// A scope list that is empty or not `infra:*` only; as
     /// [`Self::statement_draft`].
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    #[allow(clippy::too_many_arguments)] // the one producer's arguments, stated flat
     pub async fn owner_binding_draft(
         &self,
         node_key_id: &str,
         infra_scopes: &[String],
         owner_iss: &str,
         owner_kid_hex: &str,
+        at: &crate::ask::produce::BindingScope<'_>,
+        for_key_id: Option<&str>,
         asserted_at_ms: u64,
     ) -> Result<crate::federation::edition2::emit::Draft, crate::federation::Error> {
-        // v62: the owner binding is a draft of `ask::produce::owner_binding`,
-        // at federation scope, authored by the owner (whose key signs it
+        // v62: the owner binding is a draft of `ask::produce::owner_binding_for`
+        // (the one producer), authored by the owner (whose key signs it
         // elsewhere); the node's own voice is added by `submit_owner_binding`.
         let kid: ciris_verify_core::edition2::Digest32 = hex::decode(owner_kid_hex)
             .ok()
@@ -3330,11 +3453,12 @@ impl Engine {
             kid,
             iss: owner_iss.to_owned(),
         };
-        crate::ask::produce::owner_binding(
+        crate::ask::produce::owner_binding_for(
             &pen,
             node_key_id,
             infra_scopes,
-            &crate::ask::produce::BindingScope::Federation,
+            at,
+            for_key_id,
             asserted_at_ms,
         )
     }
@@ -3385,8 +3509,10 @@ impl Engine {
     /// signature verifies under the key this node holds for the signer, live
     /// at the statement's instant (`owner_binding_signature_invalid`,
     /// `owner_binding_owner_key_not_live`); the signer is a person
-    /// (`owner_binding_owner_not_a_person`); it is placed at federation scope
-    /// (`owner_binding_not_at_federation`); its scope is `infra:*` only
+    /// (`owner_binding_owner_not_a_person`); it is placed at a scope the ownership family lists
+    /// (`self`, `family`, `community`, `affiliations`, `species`, `biosphere`,
+    /// `federation`, each with the id member CC 2.1 gives it:
+    /// `owner_binding_scope_not_listed`); its scope is `infra:*` only
     /// (`owner_binding_scope_not_infra`). The node's own voice is added only
     /// when the statement's `sub` is THIS Engine's key.
     ///
@@ -3428,7 +3554,7 @@ impl Engine {
         };
         let sub = claim(2).ok_or_else(|| bad("the statement names no sub"))?;
         let owner_iss = claim(1).ok_or_else(|| bad("the statement names no iss"))?;
-        // The shape: federation scope, `infra:*` scopes only, authored by its signer.
+        // The shape: a scope the ownership family lists, `infra:*` scopes only, authored by its signer.
         if let Err(e) = crate::federation::self_at_login::check_owner_binding_statement(
             statement,
             &owner_iss,
@@ -3488,21 +3614,55 @@ impl Engine {
             .ok()
             .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
             .ok_or_else(|| bad("signer_kid_hex is not 32 bytes of hex"))?;
+        // CC 2.1 at pre12: every row states its placement. A composer that
+        // names a held target and states none is placed as its target is: the
+        // target's `cohort_scope` and its group id member are copied into the
+        // envelope (the caller's own statement is never overridden).
+        let mut placed_envelope: Option<serde_json::Value> = None;
         let target = match target_row_id_hex {
             None => None,
             Some(t) => {
                 let rid = Self::voice_row_id(t)?;
-                let st = crate::federation::edition2::second_signer_voice::held_statement(
-                    &*self.federation_directory(),
-                    &rid,
+                let dir = self.federation_directory();
+                let family = match crate::federation::edition2::second_signer_voice::held_statement(
+                    &*dir, &rid,
                 )
                 .await?
-                .ok_or_else(|| bad(&format!("no statement of the target {t} is held")))?;
-                let (family, _) = crate::federation::edition2::emit::family_of_statement(&st)
-                    .ok_or_else(|| bad("the held target is not a row statement"))?;
+                {
+                    Some(st) => {
+                        if let (Some((_, payload)), Some(obj)) = (
+                            crate::federation::edition2::liveness::statement_parts(&st),
+                            envelope.as_object(),
+                        ) {
+                            if !obj.contains_key("cohort_scope") {
+                                let mut e = obj.clone();
+                                for member in ["cohort_scope", "community_id", "family_id"] {
+                                    if let Some(v) =
+                                        payload.get_text(member).and_then(|v| v.as_text())
+                                    {
+                                        e.insert(member.to_owned(), serde_json::json!(v));
+                                    }
+                                }
+                                placed_envelope = Some(serde_json::Value::Object(e));
+                            }
+                        }
+                        crate::federation::edition2::emit::family_of_statement(&st)
+                            .ok_or_else(|| bad("the held target is not a row statement"))?
+                            .0
+                    }
+                    // v62.0.3 (CC 2.7.10) — a target dropped whole (a
+                    // withdrawal its family descends to `row`, a takedown)
+                    // is named by its kept set: a recants of a withdrawn row
+                    // still names it.
+                    None => crate::ask::takedown::stub_row(&*dir, &rid)
+                        .await?
+                        .map(|stub| stub.family)
+                        .ok_or_else(|| bad(&format!("no statement of the target {t} is held")))?,
+                };
                 Some((rid.0, family))
             }
         };
+        let envelope = placed_envelope.as_ref().unwrap_or(envelope);
         crate::federation::edition2::emit::draft_from_envelope(
             &kid,
             signer_iss,
@@ -3529,6 +3689,58 @@ impl Engine {
         crate::federation::Error,
     > {
         Ok(self.put_and_status(statement).await?.1)
+    }
+
+    /// v62.0.3 (CIRISServer#915) — **state a capacity score** under this
+    /// node's composite key: [`crate::ask::scoring::capacity_score`] drafted
+    /// for this engine's pen, signed ([`Self::sign_draft`]) and put through
+    /// the statement door. The 0.5 scorer's `emit_attestation_self`, on the
+    /// statement layer. The subject's consent to be scored is the caller's
+    /// to have asked first.
+    ///
+    /// # Errors
+    /// `composite_signing_unavailable`; the producer's refusals; the door's.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn state_capacity_score(
+        &self,
+        score: &crate::ask::scoring::CapacityScore<'_>,
+    ) -> Result<
+        crate::federation::edition2::second_signer_voice::VoiceOutcome,
+        crate::federation::Error,
+    > {
+        let pen = self.own_pen("state_capacity_score").await?;
+        let draft = crate::ask::scoring::capacity_score(&pen, score)?;
+        let signed = self
+            .sign_draft(&draft)
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("state_capacity_score: {e}")))?;
+        Ok(self.put_and_status(&signed).await?.1)
+    }
+
+    /// v62.0.3 (CIRISServer#915, Server 0.6 REV16) — **one equivocation
+    /// pass**: [`crate::ask::scoring::equivocations`] over the rows this node
+    /// holds, and each one found recorded as a
+    /// `hard_case:attestation_equivocation` row
+    /// ([`record_hard_case`](crate::federation::FederationDirectory::record_hard_case),
+    /// idempotent on the event id: a re-scan records nothing new). Retain and
+    /// surface (CC 6.1.1 N4): no penalty is attached. Returns the pass.
+    ///
+    /// # Errors
+    /// A read failure (`federation_backend`); `record_hard_case`'s refusals
+    /// (a node with no attester records nothing and is refused).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn record_equivocations(
+        &self,
+    ) -> Result<crate::ask::scoring::EquivocationScan, crate::federation::Error> {
+        let directory = self.federation_directory();
+        let scan = crate::ask::scoring::equivocations(directory.as_ref())
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("record_equivocations: {e}")))?;
+        let now = crate::host::clock::now();
+        for e in &scan.found {
+            directory.record_hard_case(e.hard_case(now)).await?;
+        }
+        Ok(scan)
     }
 
     /// v62 — **voice a held row**: this node's composite key (or `signer`)
@@ -4488,39 +4700,18 @@ impl Engine {
         crate::federation::at_rest_cascade::orchestrate::RekeyResult,
         crate::federation::BlobError,
     > {
-        use crate::federation::at_rest_cascade::orchestrate::rekey_family_member_add;
-        let now = crate::host::clock::now();
-        let r = match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => {
-                rekey_family_member_add(
-                    arc.as_ref(),
-                    family_key_id,
-                    new_member_identity_key_id,
-                    now,
-                )
-                .await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => {
-                rekey_family_member_add(
-                    arc.as_ref(),
-                    family_key_id,
-                    new_member_identity_key_id,
-                    now,
-                )
-                .await
-            }
-        }?;
-        // #848 §14 (CIRISPersist#850 review) — a retroactive ADD writes new
-        // per-blob wraps for existing self/family ciphertext; each changed
-        // blob's FULL content-axis set is emitted so the newcomer's remote
-        // node receives the key for historical bytes through the same path a
-        // fresh write uses.
-        for _sha in &r.changed_blobs {}
-        // #969 — and each stream epoch the walk widened: one set per epoch.
-        for (_stream_id, _epoch, _group) in &r.changed_streams {}
-        Ok(r)
+        // v62.0.3: the family's recipients are the Kernel's (the concluded
+        // room's seated keys and their live keys), not the member named here;
+        // the walk is `regrant_content` over the family, which runs by itself
+        // when the seating is admitted. Kept as the host's explicit re-run.
+        let _ = new_member_identity_key_id;
+        let report = self
+            .regrant_content(Some(&crate::ask::content_grants::Cohort::Family(
+                family_key_id.to_owned(),
+            )))
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        Ok(rekey_result_of(&report))
     }
 
     /// v50.0.0 (CIRISPersist#916 review, N1) — an `Engine` over a shared
@@ -4608,39 +4799,18 @@ impl Engine {
         crate::federation::at_rest_cascade::orchestrate::RekeyResult,
         crate::federation::BlobError,
     > {
-        use crate::federation::at_rest_cascade::orchestrate::rekey_self_occurrence_add;
-        let now = crate::host::clock::now();
-        let r = match &self.backend {
-            #[cfg(feature = "postgres")]
-            BackendDispatch::Postgres(arc) => {
-                rekey_self_occurrence_add(
-                    arc.as_ref(),
-                    identity_key_id,
-                    new_occurrence_key_ids,
-                    now,
-                )
-                .await
-            }
-            #[cfg(feature = "sqlite")]
-            BackendDispatch::Sqlite(arc) => {
-                rekey_self_occurrence_add(
-                    arc.as_ref(),
-                    identity_key_id,
-                    new_occurrence_key_ids,
-                    now,
-                )
-                .await
-            }
-        }?;
-        // #848 §14 (CIRISPersist#850 review) — a retroactive ADD writes new
-        // per-blob wraps for existing self/family ciphertext; each changed
-        // blob's FULL content-axis set is emitted so the newcomer's remote
-        // node receives the key for historical bytes through the same path a
-        // fresh write uses.
-        for _sha in &r.changed_blobs {}
-        // #969 — and each stream epoch the walk widened: one set per epoch.
-        for (_stream_id, _epoch, _group) in &r.changed_streams {}
-        Ok(r)
+        // v62.0.3: the person's recipients are the Kernel's live devices
+        // (`seat::person_keys`), not the keys named here; the walk is
+        // `regrant_content` over the person, which runs by itself when the
+        // device add is admitted. Kept as the host's explicit re-run.
+        let _ = new_occurrence_key_ids;
+        let report = self
+            .regrant_content(Some(&crate::ask::content_grants::Cohort::Person(
+                identity_key_id.to_owned(),
+            )))
+            .await
+            .map_err(|e| crate::federation::BlobError::Backend(e.to_string()))?;
+        Ok(rekey_result_of(&report))
     }
 
     /// v6.5.0 (CIRISPersist#183, CEG §8.1.12.7) — drive the full
@@ -4786,6 +4956,17 @@ impl Engine {
                 transport: occ.transport.clone(),
                 head,
                 further_heads,
+                // CC 2.1 at pre12: the bind states its placement. A node's or
+                // agent's own route (identity = occurrence) is carried at the
+                // commons; a person's device is at the person's own cohort.
+                cohort_scope: Some(
+                    if identity == occ.occurrence_key_id {
+                        "federation"
+                    } else {
+                        "self"
+                    }
+                    .to_owned(),
+                ),
                 ..BindTerms::default()
             };
             let author_signer = match &input.identity_signer {
@@ -5254,6 +5435,181 @@ impl Engine {
         }
     }
 
+    /// v62.0.3 (CC 4.5.3 step 2, CC 4.5.5; restored from v55–v61) — **take
+    /// content down on the bytes plane on THIS node** under the held
+    /// `takedown_notice:{basis}:v1` row `notice`
+    /// ([`crate::ask::produce::takedown_notice`]). The rule crate is asked
+    /// whether the notice is in force (its signer holds `takedown` over the
+    /// room, it names a content row of the room, no reversal or lift); then
+    /// this node records its ONE tombstone (bytes plane, by the content
+    /// digest), which withholds the bytes, and a small file's row whole, at
+    /// every read at once. An immediate-removal basis destroys them now; a
+    /// counter-notice basis waits for [`Self::purge_finalize`] after its
+    /// window. Idempotent on the notice. See [`crate::ask::takedown`].
+    ///
+    /// # Errors
+    /// `takedown_unauthorised` (not in force), `takedown_content_unbound`
+    /// (retryable: the notice, its room or its content row is not held),
+    /// `takedown_not_a_notice`; directory errors.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn takedown_tombstone(
+        &self,
+        notice: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::takedown::TakedownReport, crate::federation::Error> {
+        let node = self.local_derived_key_id().await.map_err(|e| {
+            crate::federation::Error::Backend(format!("takedown_tombstone signer: {e}"))
+        })?;
+        let now = crate::host::clock::now();
+        let from = crate::ask::takedown::origin::LOCAL;
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::takedown::execute(b.as_ref(), notice, &node, from, now).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::takedown::execute(b.as_ref(), notice, &node, from, now).await
+            }
+        }
+    }
+
+    /// v62.0.3 — **the takedown sweep**: every held takedown notice this node
+    /// has not executed is executed where the rule crate reads it in force
+    /// (a member's node applying a replicated notice). Run it on a tick.
+    ///
+    /// # Errors
+    /// Directory errors; a notice's own refusal is a `skipped` entry.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn takedown_sweep(
+        &self,
+    ) -> Result<crate::ask::takedown::SweepReport, crate::federation::Error> {
+        let node = self.local_derived_key_id().await.map_err(|e| {
+            crate::federation::Error::Backend(format!("takedown_sweep signer: {e}"))
+        })?;
+        let now = crate::host::clock::now();
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => crate::ask::takedown::sweep(b.as_ref(), &node, now).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::takedown::sweep(b.as_ref(), &node, now).await
+            }
+        }
+    }
+
+    /// v62.0.3 — **finalize** (hard-delete) an executed takedown once its
+    /// window closed on THIS node's clock: the blob, and a small file's row
+    /// whole. A notice no longer in force deletes nothing (`voided`).
+    /// `notice_id` is the notice's row id, lowercase hex.
+    ///
+    /// # Errors
+    /// `purge_notice_unknown`, `purge_not_settled`; directory errors.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn purge_finalize(
+        &self,
+        notice_id: &str,
+    ) -> Result<crate::ask::takedown::TakedownFinalized, crate::federation::Error> {
+        let mut id = [0u8; 32];
+        hex::decode_to_slice(notice_id, &mut id).map_err(|_| {
+            crate::federation::Error::PurgeRefused {
+                token: crate::ask::takedown::token::NOTICE_UNKNOWN,
+                body: serde_json::json!({"notice_id": notice_id}),
+            }
+        })?;
+        let notice = crate::federation::edition2::names::RowId(id);
+        let now = crate::host::clock::now();
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::takedown::finalize(b.as_ref(), &notice, now).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::takedown::finalize(b.as_ref(), &notice, now).await
+            }
+        }
+    }
+
+    /// v62.0.3 — **`purge_withheld`**: the takedown notice (row id, hex) that
+    /// withholds the bytes `sha256` on this node now, or `None`. Read on every
+    /// call from the held tombstones and the rule crate, never stored.
+    ///
+    /// # Errors
+    /// Directory reads.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn purge_withheld(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<String>, crate::federation::Error> {
+        let directory = self.federation_directory();
+        crate::ask::takedown::withheld(directory.as_ref(), sha256).await
+    }
+
+    /// v62.0.3 (CC 3.1.3.4) — a file's bytes by their digest
+    /// ([`crate::ask::blobs::bytes_of`]): the blob at `sha256`, else the
+    /// `bytes` a held `file:v1` row of that digest carries in its row.
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn file_bytes(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<Vec<u8>>, crate::ask::blobs::BlobPlaneError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => crate::ask::blobs::bytes_of(b.as_ref(), sha256).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => crate::ask::blobs::bytes_of(b.as_ref(), sha256).await,
+        }
+    }
+
+    /// v62.0.3 (CC 2.4.1.1, CC 4.5.3) — **execute a steward purge** on this
+    /// node: `notice` is a held `takedown_notice:steward_purge:v1` row,
+    /// `selection` its `"plane:id"` record ids (the tombstone bundle's; their
+    /// digest must be the notice's). Where the rule crate counts the notice's
+    /// voices (a strict majority of the holders of the bundle in force) this
+    /// node records its tombstones; the hard delete is
+    /// [`Self::purge_finalize`] after the 72 h dwell. `from` is
+    /// [`origin::LOCAL`](crate::ask::takedown::origin::LOCAL) or
+    /// [`origin::REPLICATED`](crate::ask::takedown::origin::REPLICATED).
+    ///
+    /// # Errors
+    /// `purge_selection_digest_mismatch`, `purge_selection_malformed`,
+    /// `purge_retraction_inadmissible`, `purge_unauthorised`,
+    /// `purge_count_waiting` (retryable; the notice or the root lane is not held
+    /// here), `takedown_not_a_notice`; directory errors.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn steward_purge_execute(
+        &self,
+        notice: &crate::federation::edition2::names::RowId,
+        selection: &[String],
+        from: &str,
+    ) -> Result<crate::ask::steward::StewardReport, crate::federation::Error> {
+        let node = self.local_derived_key_id().await.map_err(|e| {
+            crate::federation::Error::Backend(format!("steward_purge_execute signer: {e}"))
+        })?;
+        let now = crate::host::clock::now();
+        let directory = self.federation_directory();
+        crate::ask::steward::execute(directory.as_ref(), notice, selection, &node, from, now).await
+    }
+
+    /// v62.0.3 — **does a counted steward row count?** (a purge notice, or
+    /// a ruling on one): the rule crate's answer over the root lane held
+    /// here (Kernel K44 `erasure::purge_counted`); `Waiting` only when the row or
+    /// the root lane is not held.
+    ///
+    /// # Errors
+    /// Directory reads.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn steward_purge_counted(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::steward::StewardCount, crate::federation::Error> {
+        let directory = self.federation_directory();
+        crate::ask::steward::steward_purge_counted(directory.as_ref(), row).await
+    }
+
     /// v2.6.0 (CIRISPersist#106) — Rust-tier accessor returning an
     /// `Arc<dyn FederationDirectory>` over the Engine's underlying
     /// backend.
@@ -5414,18 +5770,24 @@ impl Engine {
             .await
     }
 
-    /// v44.6.0 (#857 §4) — see
-    /// [`consent_by_humans::consent_peers_by_principals`](crate::federation::consent_by_humans::consent_peers_by_principals).
+    /// v44.6.0 (#857 §4); v62.0.3 re-sourced on the crate — the peers some
+    /// class moves to from `key_id`: `consent::replication_set` over every
+    /// held grant ([`ask::claims::consent_peers_by_principals`](crate::ask::claims::consent_peers_by_principals),
+    /// read over every held row at this node's clock for a grant's term). A
+    /// steward's grant is read only at a row: call the ask read with `at`.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn consent_peers_by_principals(
         &self,
         key_id: &str,
     ) -> Result<Vec<String>, crate::federation::Error> {
-        crate::federation::consent_by_humans::consent_peers_by_principals(
+        crate::ask::claims::consent_peers_by_principals(
             self.federation_directory().as_ref(),
             key_id,
+            None,
+            Some(crate::host::clock::now().timestamp_millis()),
         )
         .await
+        .map_err(|e| crate::federation::Error::Backend(format!("consent_peers_by_principals: {e}")))
     }
 
     /// v59.0.0 (CIRISPersist#1099, CC 3.3.6.3) — every open proposal to add
@@ -5645,15 +6007,153 @@ impl Engine {
         // withdrawal and its target arrived first; here under this Engine's
         // bytes plane.
         let directory = self.federation_directory();
-        self.with_own_bytes(
-            crate::federation::edition2::ingest::apply_replicated_statement_at_feed(
-                directory.as_ref(),
-                statement,
-                offered_row_id,
-                feed,
-            ),
+        let out = self
+            .with_own_bytes(
+                crate::federation::edition2::ingest::apply_replicated_statement_at_feed(
+                    directory.as_ref(),
+                    statement,
+                    offered_row_id,
+                    feed,
+                ),
+            )
+            .await?;
+        // v62.0.3 (CC 2.6.1.10) — a set presented beside the statement is
+        // kept when the feed's peer may see it.
+        self.after_admission_disclosures(
+            statement,
+            crate::ask::disclosures::Presenter::Peer(&feed.peer),
         )
-        .await
+        .await;
+        Ok(out)
+    }
+
+    /// v62.0.3 (CC 2.6.1.10) — [`Self::apply_replicated_statement`] from a
+    /// known peer (`peer`, the sending node's key): a disclosure set the
+    /// statement presents in `sd_claims` is kept when that peer is in the
+    /// row's audience ([`crate::ask::disclosures::keep_set`]); a withdrawal
+    /// it carries cuts as on every admission.
+    ///
+    /// # Errors
+    /// As the replicated door.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn apply_replicated_statement_from(
+        &self,
+        statement: &[u8],
+        offered_row_id: &ciris_verify_core::edition2::Digest32,
+        peer: &crate::present::Key,
+    ) -> Result<
+        crate::federation::edition2::ingest::ReplicatedStatementOutcome,
+        crate::federation::Error,
+    > {
+        let directory = self.federation_directory();
+        let out = self
+            .with_own_bytes(
+                crate::federation::edition2::ingest::apply_replicated_statement(
+                    directory.as_ref(),
+                    statement,
+                    offered_row_id,
+                ),
+            )
+            .await?;
+        self.cut_retracted_file_bytes(statement).await;
+        self.adopt_parked_file_bytes(statement).await;
+        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Peer(peer))
+            .await;
+        Ok(out)
+    }
+
+    /// v62.0.3 (CC 2.6.1.10) — the statement of row `row` as `peer` is sent
+    /// it: with its disclosure set in `sd_claims` where the set is at most
+    /// 16,384 bytes and the peer may read it, else bare
+    /// ([`crate::ask::disclosures::statement_for_peer`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::disclosures::DisclosureError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn statement_for_peer(
+        &self,
+        peer: &crate::present::Key,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<Option<Vec<u8>>, crate::ask::disclosures::DisclosureError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::disclosures::statement_for_peer(b.as_ref(), peer, row).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::disclosures::statement_for_peer(b.as_ref(), peer, row).await
+            }
+        }
+    }
+
+    /// v62.0.3 (CC 2.6.1.10) — the statement `statement_id` (the digest of
+    /// its signed bytes) as `peer` is sent it; `None` alike for an id not held
+    /// and for a peer the row is not placed for
+    /// ([`crate::ask::disclosures::statement_for_peer_by_statement`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::disclosures::DisclosureError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn statement_for_peer_by_statement(
+        &self,
+        peer: &crate::present::Key,
+        statement_id: &[u8; 32],
+    ) -> Result<Option<Vec<u8>>, crate::ask::disclosures::DisclosureError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::disclosures::statement_for_peer_by_statement(
+                    b.as_ref(),
+                    statement_id,
+                    peer,
+                )
+                .await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::disclosures::statement_for_peer_by_statement(
+                    b.as_ref(),
+                    statement_id,
+                    peer,
+                )
+                .await
+            }
+        }
+    }
+
+    /// v62.0.3 (CC 2.6.1.10) — a late reader's feed: the ids of rows held
+    /// without a disclosure this node may now read, after `cursor`, at most
+    /// `limit` statements scanned; erased sets are left out
+    /// ([`crate::ask::disclosures::disclosures_wanted_since`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::disclosures::DisclosureError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn disclosures_wanted_since(
+        &self,
+        me: &crate::present::Key,
+        cursor: Option<&[u8; 32]>,
+        limit: u32,
+    ) -> Result<
+        (
+            Vec<crate::federation::edition2::names::RowId>,
+            Option<[u8; 32]>,
+        ),
+        crate::ask::disclosures::DisclosureError,
+    > {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::disclosures::disclosures_wanted_since(b.as_ref(), me, cursor, limit)
+                    .await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::disclosures::disclosures_wanted_since(b.as_ref(), me, cursor, limit)
+                    .await
+            }
+        }
     }
 
     /// v62.0.0 (WD-fix3) — [`Self::apply_replicated_statement_at_feed`]
@@ -5684,6 +6184,8 @@ impl Engine {
             .await?;
         self.cut_retracted_file_bytes(statement).await;
         self.adopt_parked_file_bytes(statement).await;
+        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Unknown)
+            .await;
         Ok(out)
     }
 
@@ -5764,8 +6266,14 @@ impl Engine {
             .max_by_key(|t| t.asserted_at)
             .map(|t| t.object_id);
         let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
-        let draft =
-            crate::ask::produce::accept_root(&pen, family_key_id, tip.as_ref(), &[], at_ms)?;
+        let draft = crate::ask::produce::accept_root(
+            &pen,
+            family_key_id,
+            tip.as_ref(),
+            &[],
+            at_ms,
+            &crate::ask::produce::BindingScope::SelfScope,
+        )?;
         let statement = self
             .sign_draft(&draft)
             .await
@@ -5778,6 +6286,81 @@ impl Engine {
             row_id: status.row_id().to_owned(),
             landed: status.is_seated(),
         })
+    }
+
+    /// v62.0.0 (RL-fix2; restored v62.0.3) — **record a contact's dial hint**
+    /// from a decoded node code ([`record_dial_hints`](crate::federation::edition2::contact::record_dial_hints)):
+    /// local, unsigned, never a transit pair, never served. Replaces the
+    /// node's list.
+    ///
+    /// # Errors
+    /// `dial_hint_out_of_bounds`, `fedcode_transport_is_federation_key`;
+    /// the store.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn record_dial_hints(
+        &self,
+        hints: crate::federation::edition2::contact::DialHints,
+    ) -> Result<(), crate::federation::Error> {
+        crate::federation::edition2::contact::record_dial_hints(
+            self.federation_directory().as_ref(),
+            hints,
+        )
+        .await
+    }
+
+    /// v62.0.0 (RL-fix2; restored v62.0.3 on the `ask::admit` door; CC
+    /// 5.3.3.10 E1 steps 5–9) — **the checked admission of a pre-seal
+    /// answer** for the dialled node
+    /// ([`admit_pre_seal_answer`](crate::federation::edition2::contact::admit_pre_seal_answer)).
+    /// `dialled` is the code's node kid as an identity-ref. A host holding
+    /// the hello as a set picks the pair with
+    /// [`pre_seal_rows`](crate::federation::edition2::contact::pre_seal_rows).
+    ///
+    /// # Errors
+    /// `code_node_key_mismatch`, `code_route_signer_mismatch`,
+    /// `code_route_carries_no_transit_key` (nothing stored); the door's.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn admit_pre_seal_answer(
+        &self,
+        dialled: &str,
+        key_record: &[u8],
+        route: &[u8],
+    ) -> Result<crate::federation::edition2::contact::PreSealAdmission, crate::federation::Error>
+    {
+        crate::federation::edition2::contact::admit_pre_seal_answer(
+            self.federation_directory().as_ref(),
+            dialled,
+            key_record,
+            route,
+        )
+        .await
+    }
+
+    /// v62.0.0 (RL-fix2; restored v62.0.3) — **the post-seal owner check**
+    /// of a `user` code
+    /// ([`admit_contact_owner_rows`](crate::federation::edition2::contact::admit_contact_owner_rows)).
+    /// A `node` code has no owner step. Whether the binding concludes is the
+    /// Kernel's owner reading, reported in the answer.
+    ///
+    /// # Errors
+    /// `code_owner_mismatch`, `code_owner_binding_not_for_node` (nothing of
+    /// the owner rows stored); the door's.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn admit_contact_owner_rows<B: AsRef<[u8]> + Sync>(
+        &self,
+        node: &str,
+        identity: &str,
+        owner_key_record: &[u8],
+        binding: &[B],
+    ) -> Result<crate::federation::edition2::contact::ContactOwner, crate::federation::Error> {
+        crate::federation::edition2::contact::admit_contact_owner_rows(
+            self.federation_directory().as_ref(),
+            node,
+            identity,
+            owner_key_record,
+            binding,
+        )
+        .await
     }
 
     /// v62.0.0 (RL-fix2) — the dial hint held for `node`, if any.
@@ -5919,7 +6502,351 @@ impl Engine {
         .await?;
         self.cut_retracted_file_bytes(statement).await;
         self.adopt_parked_file_bytes(statement).await;
+        self.after_admission_disclosures(statement, crate::ask::disclosures::Presenter::Local)
+            .await;
+        self.after_admission_content_grants(statement).await;
         Ok(out)
+    }
+
+    /// v62.0.3 — the self/family content-grant cascade after an admission
+    /// ([`crate::ask::content_grants`]): an admitted `key_grant:content:v1`
+    /// is projected into the grant table; a row that may have grown a
+    /// cohort's recipients (a device added to a person, a member seated in a
+    /// family) re-grants every DEK this node self-retains for that cohort to
+    /// the recipients the Kernel reads now, and the new grants are emitted.
+    /// Best effort: a failure is logged; the row stands either way, and the
+    /// next walk (idempotent) completes it.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn after_admission_content_grants(&self, statement: &[u8]) {
+        use crate::ask::content_grants as cg;
+        let Some(row) = crate::federation::edition2::names::RowId::of_statement(statement) else {
+            return;
+        };
+        let directory = self.federation_directory();
+        let Ok(crate::ask::rows::Loaded::Row(p)) =
+            crate::ask::rows::load_row(directory.as_ref(), &row).await
+        else {
+            return;
+        };
+        let projected = match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => cg::project_grant_row(b.as_ref(), &row).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => cg::project_grant_row(b.as_ref(), &row).await,
+        };
+        match projected {
+            Ok(true) => return,
+            Ok(false) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "projecting a content grant failed");
+                return;
+            }
+        }
+        let Some(cohort) = cg::cohort_touched(&p) else {
+            return;
+        };
+        if let Err(e) = self.regrant_content(Some(&cohort)).await {
+            tracing::warn!(error = %e, ?cohort, "re-granting a cohort's content failed");
+        }
+    }
+
+    /// v62.0.3 — **re-grant every sealed `self` / `family` disclosure this
+    /// node self-retains** for `cohort` (every cohort when `None`) to the
+    /// recipients the Kernel's seat lane reads now, and emit each new grant
+    /// as a `key_grant:content:v1` row this node signs. Idempotent: a
+    /// recipient already holding a grant is skipped. Runs by itself after an
+    /// admitted device add or family seating ([`Self::put_edition2_statement`]);
+    /// a host may call it at any time (a boot sweep).
+    ///
+    /// # Errors
+    /// [`crate::ask::content_grants::GrantError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn regrant_content(
+        &self,
+        cohort: Option<&crate::ask::content_grants::Cohort>,
+    ) -> Result<crate::ask::content_grants::GrantReport, crate::ask::content_grants::GrantError>
+    {
+        use crate::ask::content_grants as cg;
+        let report = match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => cg::regrant(b.as_ref(), cohort).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => cg::regrant(b.as_ref(), cohort).await,
+        }?;
+        self.emit_content_grants(&report.granted).await;
+        Ok(report)
+    }
+
+    /// v62.0.3 — each grant this node just wrote, as a `key_grant:content:v1`
+    /// row (`ask::produce::key_grant`) signed by this node and admitted
+    /// through the statement door, so it replicates to its recipient. Placed
+    /// at `self`, or at the family with its roster head (the Kernel's tips;
+    /// a family whose head the Kernel does not answer is not emitted, its
+    /// local grant stands). Best effort, logged.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn emit_content_grants(&self, granted: &[crate::ask::content_grants::NewGrant]) {
+        use crate::ask::content_grants::Cohort;
+        use crate::ask::produce::{key_grant, GrantAt, GrantAxis, GroupKind};
+        if granted.is_empty() {
+            return;
+        }
+        let pen = match self.own_pen("emit_content_grants").await {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(error = %e, "content grants are not emitted: no composite key");
+                return;
+            }
+        };
+        let directory = self.federation_directory();
+        let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+        for g in granted {
+            let head = match &g.cohort {
+                Cohort::Person(_) => None,
+                Cohort::Family(f) => {
+                    let heads = match crate::ask::seats::group_id32(f) {
+                        Some(gid) => crate::ask::seats::roster_heads(directory.as_ref(), &gid)
+                            .await
+                            .ok(),
+                        None => None,
+                    };
+                    match heads.and_then(|h| h.heads.first().copied()) {
+                        Some(h) => Some(h.0),
+                        None => {
+                            tracing::warn!(family = %f, "no roster head: content grant not emitted");
+                            continue;
+                        }
+                    }
+                }
+            };
+            let placement = match (&g.cohort, head.as_ref()) {
+                (Cohort::Family(f), Some(h)) => GrantAt::Room {
+                    kind: GroupKind::Family,
+                    id: f,
+                    head: h,
+                },
+                _ => GrantAt::SelfScope,
+            };
+            let draft = match key_grant(
+                &pen,
+                &g.recipient,
+                &GrantAxis::Content {
+                    at_rest_sha256: g.at_rest_sha256,
+                    owner: g.cohort.owner(),
+                },
+                &placement,
+                crate::federation::at_rest_cascade::WRAP_ALGORITHM_V2,
+                g.wrapped_dek.as_bytes(),
+                now_ms,
+            ) {
+                Ok(d) => d,
+                Err(e) => {
+                    tracing::warn!(error = %e, "content grant draft refused");
+                    continue;
+                }
+            };
+            let st = match self.sign_draft(&draft).await {
+                Ok(s) => s,
+                Err(e) => {
+                    tracing::warn!(error = %e, "content grant not signed");
+                    continue;
+                }
+            };
+            match crate::federation::edition2::ingest::put_statement(
+                directory.as_ref(),
+                &st,
+                None,
+                crate::federation::edition2::ingest::INGEST_TIER,
+            )
+            .await
+            {
+                Err(e) => tracing::warn!(error = %e, "content grant row not admitted"),
+                // Kept but held: not in force until the door concludes it.
+                Ok(crate::federation::edition2::ingest::StatementOutcome::Pending { .. }) => {
+                    tracing::warn!("content grant row held, not admitted");
+                }
+                Ok(_) => {}
+            }
+        }
+    }
+
+    /// v62.0.3 — **keep sealed disclosures a peer served this node**
+    /// ([`crate::ask::disclosures::Fetched::Sealed`]) for held row `row`:
+    /// each wrap is opened with this node's content-KEM key (addressed to
+    /// this node's own key), the plain bytes checked against their digest and
+    /// the row ([`crate::ask::content_grants::keep_sealed`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::content_grants::GrantError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn put_sealed_disclosures(
+        &self,
+        presenter: &crate::present::Key,
+        row: &crate::federation::edition2::names::RowId,
+        items: &[crate::ask::content_grants::SealedDisclosure],
+    ) -> Result<crate::ask::content_grants::KeepSealed, crate::ask::content_grants::GrantError>
+    {
+        let me = self.local_derived_key_id().await.map_err(|e| {
+            crate::ask::content_grants::GrantError::AtRest(format!("local key: {e}"))
+        })?;
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::content_grants::keep_sealed(b.as_ref(), &me, presenter, row, items)
+                    .await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::content_grants::keep_sealed(b.as_ref(), &me, presenter, row, items)
+                    .await
+            }
+        }
+    }
+
+    /// v62.0.3 (CC 2.6.1.10) — blind members are minted as disclosures and
+    /// held on the bytes plane. After an admission: keep the disclosures the
+    /// `statement` presented ([`crate::ask::disclosures::keep`], by
+    /// `presenter`), and drop what an admitted withdrawal now held takes from
+    /// the statement's own row and, when it is a `withdraws`, from each row
+    /// it names as its target, as the row's family descends
+    /// ([`crate::ask::disclosures::cut_if_withdrawn`]). The
+    /// statement itself is held without its disclosures. A failure is
+    /// logged; the row stands either way.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn after_admission_disclosures(
+        &self,
+        statement: &[u8],
+        presenter: crate::ask::disclosures::Presenter<'_>,
+    ) {
+        let kept = match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::disclosures::keep(b.as_ref(), statement, presenter).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::disclosures::keep(b.as_ref(), statement, presenter).await
+            }
+        };
+        let sealed_now = matches!(
+            &kept,
+            Ok(crate::ask::disclosures::KeepOutcome::Kept { sealed: true, stored, .. })
+                if !stored.is_empty()
+        );
+        match kept {
+            Ok(o) => tracing::debug!(outcome = ?o, "disclosures kept"),
+            Err(e) => tracing::warn!(error = %e, "keeping a statement's disclosures failed"),
+        }
+        // A `self` / `family` row's disclosures were sealed: each DEK is
+        // wrapped to the cohort's recipients and the grants emitted.
+        if sealed_now {
+            if let Some(row) = crate::federation::edition2::names::RowId::of_statement(statement) {
+                let granted = match &self.backend {
+                    #[cfg(feature = "sqlite")]
+                    BackendDispatch::Sqlite(b) => {
+                        crate::ask::content_grants::grant_row(b.as_ref(), &row).await
+                    }
+                    #[cfg(feature = "postgres")]
+                    BackendDispatch::Postgres(b) => {
+                        crate::ask::content_grants::grant_row(b.as_ref(), &row).await
+                    }
+                };
+                match granted {
+                    Ok(r) => self.emit_content_grants(&r.granted).await,
+                    Err(e) => tracing::warn!(error = %e, "granting a sealed row's content failed"),
+                }
+            }
+        }
+        // The rows a withdrawal now held may take: the statement's own row
+        // (its withdrawal may have arrived first), and, for a `withdraws`,
+        // each row it names as its target.
+        let mut rows: Vec<crate::federation::edition2::names::RowId> =
+            crate::federation::edition2::names::RowId::of_statement(statement)
+                .into_iter()
+                .collect();
+        let withdraws = crate::federation::edition2::emit::family_of_statement(statement)
+            .is_some_and(|(_, row_type)| row_type == "withdraws");
+        if withdraws {
+            if let Some((_, payload)) =
+                crate::federation::edition2::liveness::statement_parts(statement)
+            {
+                if let Ok(names) = crate::federation::edition2::names::names_of(&payload) {
+                    rows.extend(names.iter().filter(|n| n.role == "target").map(|n| n.row));
+                }
+            }
+        }
+        let node = self.local_derived_key_id().await.unwrap_or_default();
+        let at = crate::host::clock::now();
+        for row in &rows {
+            let cut = match &self.backend {
+                #[cfg(feature = "sqlite")]
+                BackendDispatch::Sqlite(b) => {
+                    crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), row, &node, at).await
+                }
+                #[cfg(feature = "postgres")]
+                BackendDispatch::Postgres(b) => {
+                    crate::ask::disclosures::cut_if_withdrawn(b.as_ref(), row, &node, at).await
+                }
+            };
+            match cut {
+                Ok(c) => tracing::debug!(cut = ?c, "withdrawn row's disclosures"),
+                Err(e) => {
+                    tracing::warn!(error = %e, "cutting a withdrawn row's disclosures failed")
+                }
+            }
+        }
+    }
+
+    /// v62.0.3 (CC 2.6.1.10) — row `row`'s disclosures for `peer` (a node
+    /// key), only where the Kernel places the row for it
+    /// ([`crate::ask::disclosures::fetch`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::disclosures::DisclosureError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn fetch_disclosures(
+        &self,
+        peer: &crate::present::Key,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::disclosures::Fetched, crate::ask::disclosures::DisclosureError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::disclosures::fetch(b.as_ref(), peer, row).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::disclosures::fetch(b.as_ref(), peer, row).await
+            }
+        }
+    }
+
+    /// v62.0.3 (CC 2.6.1.10) — keep a disclosure set `presenter` (a peer
+    /// node) handed this node for held row `row`: the bytes of the row,
+    /// travelling peer to peer ([`crate::ask::disclosures::keep_set`]: the
+    /// presenter must be in the row's audience; nothing is kept where a
+    /// tombstone stands or an admitted withdrawal of the row is held).
+    ///
+    /// # Errors
+    /// [`crate::ask::disclosures::DisclosureError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn put_disclosures(
+        &self,
+        presenter: &crate::present::Key,
+        row: &crate::federation::edition2::names::RowId,
+        set: &crate::federation::erasable::DisclosureSet,
+    ) -> Result<crate::ask::disclosures::KeepOutcome, crate::ask::disclosures::DisclosureError>
+    {
+        let p = crate::ask::disclosures::Presenter::Peer(presenter);
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::disclosures::keep_set(b.as_ref(), row, set, p).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::disclosures::keep_set(b.as_ref(), row, set, p).await
+            }
+        }
     }
 
     /// v62.0.0 — **park a file's bytes before its file row is held**: they are
@@ -5970,8 +6897,8 @@ impl Engine {
 
     /// v62.0.0 — a `withdraws` or `recants` just admitted that names a held
     /// file row: that file's bytes are cut now, not at the next read
-    /// (`ask::blobs::cut_if_withdrawn`, which cuts only for the file row's
-    /// author). Best effort: a failure here leaves the bytes to the next
+    /// (`ask::blobs::cut_if_withdrawn`, which cuts nowhere the Kernel
+    /// reads the copy as the signer's own). Best effort: a failure here leaves the bytes to the next
     /// read's check, which refuses to serve them.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn cut_retracted_file_bytes(&self, statement: &[u8]) {
@@ -5989,19 +6916,25 @@ impl Engine {
         let Ok(names) = crate::federation::edition2::names::names_of(&payload) else {
             return;
         };
+        let node = self.local_derived_key_id().await.unwrap_or_default();
         for n in names.iter().filter(|n| n.role == "target") {
             let cut = match &self.backend {
                 #[cfg(feature = "sqlite")]
                 BackendDispatch::Sqlite(b) => {
-                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), &n.row).await
+                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), &n.row, &node).await
                 }
                 #[cfg(feature = "postgres")]
                 BackendDispatch::Postgres(b) => {
-                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), &n.row).await
+                    crate::ask::blobs::cut_if_withdrawn(b.as_ref(), &n.row, &node).await
                 }
             };
             if let Err(e) = cut {
                 tracing::warn!(error = %e, "cutting a retracted file's bytes failed; the read refuses them");
+            }
+            // v62.0.3 (CIRISPersist#1283) — a chunked file's manifest and
+            // chunks, on the same answer.
+            if let Err(e) = self.cut_withdrawn_file_chunks(&n.row).await {
+                tracing::warn!(error = %e, "cutting a retracted chunked file failed; its rows refuse it");
             }
         }
     }
@@ -6092,12 +7025,22 @@ impl Engine {
     /// non-canonical row.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn is_canonical(&self, key_id: &str) -> Result<bool, crate::federation::Error> {
-        let directory = self.federation_directory();
-        // v13.1.0 (CIRISPersist#377) — tombstone-aware: a WITHDRAWN canonical
-        // reads `false` (the raw set-membership still carries the role token,
-        // but the quorum revoked it). See
-        // [`crate::federation::is_canonical_effective`].
-        crate::federation::is_canonical_effective(directory.as_ref(), key_id).await
+        // v62.0.3 — a seat in force for THIS node's reader (the kernel's
+        // answer, `ask::root::in_force` with `node_root_reader`): a withdrawn
+        // or superseded seat reads `false` once this node acknowledges the
+        // bundle that drops it. An earlier-form key id is never canonical.
+        if !ciris_verify_core::edition2::is_identity_ref(key_id) {
+            return Ok(false);
+        }
+        let as_err = |e: crate::ask::root::RootError| {
+            crate::federation::Error::Backend(format!("is_canonical: {e}"))
+        };
+        let reader = self.node_root_reader().await.map_err(as_err)?;
+        let r =
+            crate::ask::root::in_force(self.federation_directory().as_ref(), reader.as_ref(), None)
+                .await
+                .map_err(as_err)?;
+        Ok(r.seats.iter().any(|s| s.key == key_id))
     }
 
     /// v60.1.0 (CIRISPersist#1117; CC 4.2.6 / CC 4.5.1.2) — the accord
@@ -6110,8 +7053,17 @@ impl Engine {
     pub async fn accord_threshold(
         &self,
     ) -> Result<crate::federation::AccordThreshold, crate::federation::Error> {
-        let directory = self.federation_directory();
-        crate::federation::accord_threshold_now(directory.as_ref()).await
+        // v62.0.3 — `n` is the holders in force for THIS node's reader (the
+        // kernel's answer, `Self::accord_holders`).
+        let n = self
+            .accord_holders()
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("accord_threshold: {e}")))?
+            .len();
+        Ok(crate::federation::AccordThreshold {
+            m: crate::federation::admission::accord_threshold(n),
+            n,
+        })
     }
 
     /// v13.0.0 (CIRISPersist#372) — enumerate the **canonical / founding
@@ -6163,6 +7115,456 @@ impl Engine {
     ) -> Result<Vec<crate::federation::CanonicalWithdrawal>, crate::federation::Error> {
         let directory = self.federation_directory();
         directory.list_canonical_withdrawals().await
+    }
+
+    /// v62.0.3 — **this node's root reader**: its acknowledgements of genesis
+    /// bundles (the attached head of each `trust:accepts:v1` edge this
+    /// engine's composite key authored), anchored at the baked genesis
+    /// ([`crate::ask::accord_root::node_reader`]). `None` where it authored
+    /// none, or holds no composite key to author one: it reads at the anchor.
+    ///
+    /// # Errors
+    /// The root lane's read.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn node_root_reader(
+        &self,
+    ) -> Result<Option<crate::ask::root::ReaderAcks>, crate::ask::root::RootError> {
+        let Ok(pen) = self.own_pen("node_root_reader").await else {
+            return Ok(None);
+        };
+        crate::ask::accord_root::node_reader(self.federation_directory().as_ref(), &pen.iss).await
+    }
+
+    /// v62.0.3 — **the accord holders in force** for this node's reader, as the
+    /// kernel's root lane answers them, each with Verify's placement (its
+    /// identity-ref and composite key). Replaces the deleted
+    /// `genesis::effective_accord_holder_records()` (the baked roster): the
+    /// host's "is this key a holder" check reads this.
+    ///
+    /// # Errors
+    /// The root lane's read ([`crate::ask::root::RootError`]).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn accord_holders(
+        &self,
+    ) -> Result<Vec<crate::federation::edition2::genesis::PlacedHolder>, crate::ask::root::RootError>
+    {
+        let reader = self.node_root_reader().await?;
+        crate::ask::accord_root::holders_in_force(
+            self.federation_directory().as_ref(),
+            reader.as_ref(),
+        )
+        .await
+    }
+
+    /// v62.0.3 — **verify an accord holder's signature over exact bytes**: the
+    /// kernel says `identity_ref` is a holder in force for this node, and ONE
+    /// composite (ML-DSA-65-Ed25519) signature verifies under the holder's
+    /// live edition-2 key now
+    /// ([`crate::ask::accord_root::verify_holder_signature`]). The host's
+    /// self-verify after `accord sign-bytes`. Replaces the earlier
+    /// `verify_bound_hybrid` two-half check, which the composite rule retires.
+    ///
+    /// # Errors
+    /// [`crate::ask::accord_root::HolderSignatureError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn verify_accord_holder_signature(
+        &self,
+        message: &[u8],
+        identity_ref: &str,
+        composite_sig: &[u8],
+    ) -> Result<
+        crate::federation::edition2::composite_verify::LiveSigner,
+        crate::ask::accord_root::HolderSignatureError,
+    > {
+        let reader = self.node_root_reader().await?;
+        crate::ask::accord_root::verify_holder_signature(
+            self.federation_directory().as_ref(),
+            message,
+            identity_ref,
+            composite_sig,
+            crate::federation::edition2::composite_verify::now_ms(),
+            reader.as_ref(),
+        )
+        .await
+    }
+
+    /// v62.0.3 (restored #377 onto v62) — **withdraw the canonical seat
+    /// `key_id`**: the holders' later genesis bundle that drops the seat
+    /// (`bundle_statements`: its voices and the rows it names, as
+    /// [`Self::put_genesis_bundle`] takes them). The bundle is imported, this
+    /// node acknowledges it (its own `trust:accepts:v1` edge naming the
+    /// bundle), and the kernel's root lane is asked whether the bundle is a
+    /// head in force and `key_id` no seat in force
+    /// ([`crate::ask::accord_root::seat_change`]). The authority is the
+    /// bundle's count (the crate's), never a caller's proposal digest: the
+    /// V095 tombstone and the separate-pair tally are retired (CC rc21 4.2.1).
+    ///
+    /// # Errors
+    /// [`crate::federation::Error::CanonicalWithdrawalAuthorityInvalid`]
+    /// leading with the token (`canonical_bundle_not_placed`,
+    /// `canonical_bundle_seats_it`, `canonical_bundle_not_in_force`,
+    /// `canonical_still_seated`, `canonical_never_seated`, or the root lane's);
+    /// the import door's and the acknowledgement's refusals.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn withdraw_canonical_role(
+        &self,
+        key_id: &str,
+        bundle_statements: &[Vec<u8>],
+    ) -> Result<crate::ask::accord_root::SeatChange, crate::federation::Error> {
+        self.canonical_seat_change(key_id, None, bundle_statements)
+            .await
+    }
+
+    /// v62.0.3 (restored #377 onto v62) — **supersede the canonical seat
+    /// `old_key_id` by `new_key_id`**: as [`Self::withdraw_canonical_role`],
+    /// and the bundle must seat `new_key_id` (its key record and binding are
+    /// rows the bundle names, so they arrive in `bundle_statements`; the
+    /// earlier `SignedKeyRecord` argument is retired with the earlier form).
+    ///
+    /// # Errors
+    /// As [`Self::withdraw_canonical_role`], and
+    /// `canonical_successor_not_seated`.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn supersede_canonical(
+        &self,
+        old_key_id: &str,
+        new_key_id: &str,
+        bundle_statements: &[Vec<u8>],
+    ) -> Result<crate::ask::accord_root::SeatChange, crate::federation::Error> {
+        self.canonical_seat_change(old_key_id, Some(new_key_id), bundle_statements)
+            .await
+    }
+
+    /// v62.0.3 (the add-canonical / serve-node co-scrub, restored onto v62) —
+    /// **seat `new_key_id` as a serve node**: a serve node's standing is the
+    /// bundle's own count of each key in its `serve_nodes` (CC 4.2.1; there
+    /// is no grant row, `trust:blessing:v1` is retired). The holders' later
+    /// bundle seating the key is imported, this node acknowledges it, and the
+    /// kernel is asked whether the bundle is a head in force seating the key.
+    ///
+    /// # Errors
+    /// [`crate::federation::Error::CanonicalWithdrawalAuthorityInvalid`]
+    /// leading with `canonical_bundle_not_placed`,
+    /// `canonical_successor_not_seated` or `canonical_bundle_not_in_force`;
+    /// the import door's and the acknowledgement's refusals.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn add_canonical(
+        &self,
+        new_key_id: &str,
+        bundle_statements: &[Vec<u8>],
+    ) -> Result<crate::federation::edition2::names::RowId, crate::federation::Error> {
+        use crate::federation::edition2::names::RowId;
+        let refused =
+            |reason: String| crate::federation::Error::CanonicalWithdrawalAuthorityInvalid {
+                key_id: new_key_id.to_owned(),
+                reason,
+            };
+        let adm = self.put_genesis_bundle(bundle_statements, None).await?;
+        let [placed] = adm.placed.as_slice() else {
+            return Err(refused(format!(
+                "canonical_bundle_not_placed: {} bundle(s) placed, {} not placed ({:?})",
+                adm.placed.len(),
+                adm.not_placed.len(),
+                adm.not_placed
+            )));
+        };
+        if !placed.seats.iter().any(|p| p.identity_ref == new_key_id) {
+            return Err(refused(format!(
+                "canonical_successor_not_seated: bundle {} does not seat {new_key_id}",
+                hex::encode(placed.object_id)
+            )));
+        }
+        let pen = self.own_pen("add_canonical").await?;
+        let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+        let draft = crate::ask::produce::accept_root(
+            &pen,
+            &placed.family_key_id,
+            Some(&placed.object_id),
+            &[],
+            at_ms,
+            // CC 2.1 at pre12: placement REQUIRED. This node's own
+            // acknowledgement of a bundle is the node's own: `self`.
+            &crate::ask::produce::BindingScope::SelfScope,
+        )?;
+        let statement = self
+            .sign_draft(&draft)
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("add_canonical: {e}")))?;
+        self.put_and_status(&statement).await?;
+        let dir = self.federation_directory();
+        let reader = crate::ask::accord_root::node_reader(dir.as_ref(), &pen.iss)
+            .await
+            .map_err(|e| refused(e.to_string()))?;
+        let r = crate::ask::root::in_force(dir.as_ref(), reader.as_ref(), None)
+            .await
+            .map_err(|e| refused(e.to_string()))?;
+        let bundle = RowId(placed.object_id);
+        if !r.heads.contains(&bundle) || !r.seats.iter().any(|s| s.key == new_key_id) {
+            return Err(refused(format!(
+                "canonical_bundle_not_in_force: bundle {} seating {new_key_id} is not in force \
+                 for this node (heads {:?})",
+                hex::encode(placed.object_id),
+                r.heads
+            )));
+        }
+        Ok(bundle)
+    }
+
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    async fn canonical_seat_change(
+        &self,
+        key_id: &str,
+        successor: Option<&str>,
+        bundle_statements: &[Vec<u8>],
+    ) -> Result<crate::ask::accord_root::SeatChange, crate::federation::Error> {
+        use crate::federation::edition2::names::RowId;
+        let refused =
+            |reason: String| crate::federation::Error::CanonicalWithdrawalAuthorityInvalid {
+                key_id: key_id.to_owned(),
+                reason,
+            };
+        // 1. import: exactly one bundle placed (Verify read it Valid).
+        let adm = self.put_genesis_bundle(bundle_statements, None).await?;
+        let [placed] = adm.placed.as_slice() else {
+            return Err(refused(format!(
+                "canonical_bundle_not_placed: {} bundle(s) placed, {} not placed ({:?})",
+                adm.placed.len(),
+                adm.not_placed.len(),
+                adm.not_placed
+            )));
+        };
+        // 2. the bundle's own seats (one statement's content, Verify's
+        //    placement): refuse before acknowledging a bundle that does not
+        //    make the change asked for.
+        if placed.seats.iter().any(|s| s.identity_ref == key_id) {
+            return Err(refused(format!(
+                "canonical_bundle_seats_it: bundle {} seats {key_id}",
+                hex::encode(placed.object_id)
+            )));
+        }
+        if let Some(s) = successor {
+            if !placed.seats.iter().any(|p| p.identity_ref == s) {
+                return Err(refused(format!(
+                    "canonical_successor_not_seated: bundle {} does not seat {s}",
+                    hex::encode(placed.object_id)
+                )));
+            }
+        }
+        // 3. this node acknowledges THAT bundle.
+        let pen = self.own_pen("canonical_seat_change").await?;
+        let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+        let draft = crate::ask::produce::accept_root(
+            &pen,
+            &placed.family_key_id,
+            Some(&placed.object_id),
+            &[],
+            at_ms,
+            // CC 2.1 at pre12: placement REQUIRED. This node's own
+            // acknowledgement of a bundle is the node's own: `self`.
+            &crate::ask::produce::BindingScope::SelfScope,
+        )?;
+        let statement = self.sign_draft(&draft).await.map_err(|e| {
+            crate::federation::Error::Backend(format!("canonical_seat_change: {e}"))
+        })?;
+        self.put_and_status(&statement).await?;
+        // 4. ask the kernel, for this node's reader.
+        let dir = self.federation_directory();
+        let reader = crate::ask::accord_root::node_reader(dir.as_ref(), &pen.iss)
+            .await
+            .map_err(|e| refused(e.to_string()))?;
+        crate::ask::accord_root::seat_change(
+            dir.as_ref(),
+            key_id,
+            successor,
+            &RowId(placed.object_id),
+            reader.as_ref(),
+        )
+        .await
+        .map_err(|e| refused(e.to_string()))
+    }
+
+    /// v62.0.3 (restored CI-key co-scrub onto v62) — **draft the accord's
+    /// pipeline grant** (`trust:confers:v1`,
+    /// [`crate::ask::produce::pipeline_grant`]) conferring `scope`
+    /// (`infra:attest` or `infra:attest:provenance:build_manifest`) for
+    /// `projects` on the pipeline key `key`, for a holder whose key is not in
+    /// this process (`holder_iss`, `holder_kid_hex`): the holder signs
+    /// `sig_structure` with its composite key, `Draft::assemble` makes the
+    /// statement, and [`Self::submit_voice`] puts it. The grant names the
+    /// bundle in force for this node's reader (`refs.head`, the crate's one
+    /// head). The other holders voice it with
+    /// [`Self::root_grant_further_voice_draft`]; the key's owner accepts it
+    /// with [`Self::grant_acceptance_draft`]. Replaces the earlier
+    /// `adopt_scrub_upgrade` of a co-scrubbed `SignedKeyRecord` for a CI key.
+    /// A serve node has no grant: its seat moves by a later bundle
+    /// ([`Self::supersede_canonical`]).
+    ///
+    /// # Errors
+    /// `InvalidArgument` for a kid that is not 32 bytes of hex, or no single
+    /// bundle in force; the producer's refusals (`pipeline_grant_out_of_role`).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn pipeline_grant_draft(
+        &self,
+        holder_iss: &str,
+        holder_kid_hex: &str,
+        key: &str,
+        scope: &[&str],
+        projects: &[&str],
+    ) -> Result<crate::federation::edition2::emit::Draft, crate::federation::Error> {
+        let bad = |what: String| {
+            crate::federation::Error::InvalidArgument(format!("pipeline_grant_draft: {what}"))
+        };
+        let kid = hex::decode(holder_kid_hex)
+            .ok()
+            .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+            .ok_or_else(|| bad("holder_kid_hex is not 32 bytes of hex".into()))?;
+        let reader = self
+            .node_root_reader()
+            .await
+            .map_err(|e| bad(e.to_string()))?;
+        let r =
+            crate::ask::root::in_force(self.federation_directory().as_ref(), reader.as_ref(), None)
+                .await
+                .map_err(|e| bad(e.to_string()))?;
+        let head = r
+            .bundle
+            .ok_or_else(|| bad(format!("no single bundle in force (heads {:?})", r.heads)))?;
+        let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+        crate::ask::produce::pipeline_grant(
+            &crate::ask::produce::Pen {
+                kid,
+                iss: holder_iss.to_owned(),
+            },
+            key,
+            scope,
+            projects,
+            &head.0,
+            at_ms,
+        )
+    }
+
+    /// v62.0.3 — a further holder's voice over a held or assembled root grant
+    /// statement ([`crate::ask::produce::further_voice`]): the same payload,
+    /// signed by `holder_iss`'s composite key (`holder_kid_hex`) elsewhere.
+    ///
+    /// # Errors
+    /// `InvalidArgument` for a bad kid or bytes that are no row statement.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub fn root_grant_further_voice_draft(
+        &self,
+        statement: &[u8],
+        holder_iss: &str,
+        holder_kid_hex: &str,
+    ) -> Result<crate::federation::edition2::emit::Draft, crate::federation::Error> {
+        let kid = hex::decode(holder_kid_hex)
+            .ok()
+            .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+            .ok_or_else(|| {
+                crate::federation::Error::InvalidArgument(
+                    "root_grant_further_voice_draft: holder_kid_hex is not 32 bytes of hex".into(),
+                )
+            })?;
+        crate::ask::produce::further_voice(
+            statement,
+            &crate::ask::produce::Pen {
+                kid,
+                iss: holder_iss.to_owned(),
+            },
+        )
+    }
+
+    /// v62.0.3 — **the owner's acceptance of a pipeline grant**
+    /// ([`crate::ask::produce::grant_acceptance`]), for an owner whose key is
+    /// not in this process (`owner_iss`, `owner_kid_hex`): it answers the
+    /// grant and cites the ONE live owner binding of the grant's key (the seat
+    /// lane's owner reading). The owner signs `sig_structure`;
+    /// [`Self::submit_voice`] puts it.
+    ///
+    /// # Errors
+    /// `InvalidArgument` for a bad kid or row id, a grant not held, an owner
+    /// that is not `owner_iss`, or not exactly one live binding.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn grant_acceptance_draft(
+        &self,
+        owner_iss: &str,
+        owner_kid_hex: &str,
+        grant_row_hex: &str,
+    ) -> Result<crate::federation::edition2::emit::Draft, crate::federation::Error> {
+        let bad = |what: String| {
+            crate::federation::Error::InvalidArgument(format!("grant_acceptance_draft: {what}"))
+        };
+        let kid = hex::decode(owner_kid_hex)
+            .ok()
+            .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+            .ok_or_else(|| bad("owner_kid_hex is not 32 bytes of hex".into()))?;
+        let rid = Self::voice_row_id(grant_row_hex)?;
+        let dir = self.federation_directory();
+        let crate::ask::rows::Loaded::Row(row) = crate::ask::rows::load_row(dir.as_ref(), &rid)
+            .await
+            .map_err(|e| bad(e.to_string()))?
+        else {
+            return Err(bad(format!("the grant {grant_row_hex} is not held")));
+        };
+        let reading = crate::ask::accord_root::owner_of(dir.as_ref(), &row.sub)
+            .await
+            .map_err(|e| bad(e.to_string()))?;
+        if reading.owner.as_deref() != Some(owner_iss) {
+            return Err(bad(format!(
+                "{owner_iss} is not the one live owner of {} ({:?})",
+                row.sub, reading.owner
+            )));
+        }
+        let [binding] = reading.live.as_slice() else {
+            return Err(bad(format!(
+                "{} live owner bindings of {}; exactly one is cited",
+                reading.live.len(),
+                row.sub
+            )));
+        };
+        let at_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
+        crate::ask::produce::grant_acceptance(
+            &crate::ask::produce::Pen {
+                kid,
+                iss: owner_iss.to_owned(),
+            },
+            &row.sub,
+            &rid.0,
+            &binding.0,
+            at_ms,
+        )
+    }
+
+    /// v62.0.3 — **does the root grant `grant_row_hex` confer `wanted` (and
+    /// `project`) on its key, for this node?** The kernel's
+    /// `Root::grant_in_force` for this node's reader, then the crate's
+    /// directional `seat::covers(duty, wanted)`, the `projects` member, and the
+    /// owner's acceptance of the grant
+    /// ([`crate::ask::accord_root::grant_confers`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::accord_root::GrantRefusal`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn root_grant_confers(
+        &self,
+        grant_row_hex: &str,
+        wanted: &str,
+        project: Option<&str>,
+    ) -> Result<crate::ask::root::GrantReading, crate::ask::accord_root::GrantRefusal> {
+        let rid = Self::voice_row_id(grant_row_hex).map_err(|e| {
+            crate::ask::accord_root::GrantRefusal::Root(crate::ask::root::RootError::Present {
+                id: None,
+                why: e.to_string(),
+            })
+        })?;
+        let reader = self.node_root_reader().await?;
+        crate::ask::accord_root::grant_confers(
+            self.federation_directory().as_ref(),
+            reader.as_ref(),
+            &rid,
+            wanted,
+            project,
+        )
+        .await
     }
 
     // ── v31.1.0 (CIRISPersist#655 / CIRISPersist#662) — the exclusion
@@ -6294,24 +7696,6 @@ impl Engine {
         revocation: crate::federation::SignedRevocation,
     ) -> Result<(), crate::federation::Error> {
         self.federation_directory().put_revocation(revocation).await
-    }
-
-    /// v25.1.0 (CIRISPersist#570 ask 5) — what this node's held markers say
-    /// about `key_id` right now: the state, the governing marker, who decided
-    /// it, the `delegation_id` they acted under, and the grounds.
-    ///
-    /// Evidence, not verdict — persist mutates nothing here, and the fold says
-    /// what the rows say, never whether the quarantined key deserved it.
-    #[cfg(any(feature = "postgres", feature = "sqlite"))]
-    pub async fn resolve_quarantine(
-        &self,
-        _key_id: &str,
-        _now: chrono::DateTime<chrono::Utc>,
-    ) -> Result<crate::federation::QuarantineFold, crate::federation::Error> {
-        // v62: retired (the held-marker quarantine fold; no quarantine rows in v62); replacement: none
-        Err(crate::federation::Error::Unsupported {
-            method: "resolve_quarantine",
-        })
     }
 
     /// v28.3.0 (CIRISPersist#570 ask 1) — admit and store one **mesh-config**

@@ -14,3 +14,32 @@ tree (`src/ciris-verify-core/tests/vectors/edition2/kernel_cases/`), minted by
 
 Replace with the files of Verify's tag notice, and check their sha256 against
 it, before any of this is cited as evidence.
+
+2026-12-01 (persist 62.0.3): `persons_*` and `keyview_*` replaced with the files
+of Verify v23.10.0 (51861af), re-minted at kernel-v0.6.2; the persons source is
+now `kernel_persons_6f7222d.json` (Kernel 6f7222d, kernel-v0.6.2), its sha256
+pinned in `ask_seats::the_expected_answer_files_are_the_pinned_ones`.
+
+2026-12-02 (persist 62.0.3 pre12): every file here re-vendored, byte for byte,
+from the RELEASE TAG CIRISVerify v23.11.0 (commit a51f237d0519e4efa76861762a5fda1e31d72d75),
+`src/ciris-verify-core/tests/vectors/edition2/kernel_cases/`, which re-minted
+every vector with placement at Kernel kernel-v0.6.11 (0b1ba7f). The Kernel
+sources are now `kernel_voices_0b1ba7f.json` and `kernel_persons_0b1ba7f.json`
+(replacing `kernel_voices_9f53537.json`, `kernel_persons_6f7222d.json`).
+`tests/vectors/kernel_expected/` is Kernel kernel-v0.6.12's own tests. The
+sha256 pins in `ask_seats`, `present_voices` and `door_admit` moved together
+with these bytes.
+
+2026-12-02 (persist 62.0.3, lane k12): every file here re-vendored, byte for byte,
+from the RELEASE TAG CIRISVerify v23.12.0 (commit f146f9d0e266edfa2294a509313afbed464834a9),
+`src/ciris-verify-core/tests/vectors/edition2/kernel_cases/`, minted at Kernel
+kernel-v0.6.12 (f5d2c58). The Kernel sources are now `kernel_voices_f5d2c58.json`
+and `kernel_persons_f5d2c58.json` (replacing the `_0b1ba7f` pair);
+`seats_minted_pool_2.json` is new. The sha256 pins in `ask_seats`,
+`present_voices` and `door_admit` moved together with these bytes.
+
+
+2026-12-02 (persist 62.0.3): the Kernel pin moved to kernel-v0.6.13 (dbb71a9).
+Nothing here was re-vendored: `tests/vectors/kernel_expected/` at that tag is
+byte for byte the 0.6.12 files (`audience.json`, `key_person.json`,
+`seats.json`), so no sha256 pin moved.

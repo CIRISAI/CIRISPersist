@@ -245,7 +245,8 @@ pub fn owner_binding_draft_envelope(
 /// owner binding before it submits it** (pure: no store). The statement is a
 /// `delegates_to` of the ownership family, `sub` = `node_key_id`, AUTHORED by
 /// its signer (`author` = `iss` = `owner_iss`), on the owner-binding
-/// dimension, placed at `cohort_scope: federation`, and its `scope` is
+/// dimension, placed at a scope the ownership family lists
+/// ([`check_owner_binding_placement`]), and its `scope` is
 /// `infra:*` only and carries every token of `required_scopes`.
 ///
 /// It does not verify the signature (the door does) and does not know
@@ -287,8 +288,11 @@ pub enum OwnerBindingFault {
     OwnerNotAPerson(String),
     /// `sub` is not the node.
     NodeMismatch,
-    /// Not placed at `cohort_scope: federation`.
-    NotAtFederation,
+    /// A `cohort_scope` (with its id member) the ownership family's placement
+    /// row does not list (`manifests/family_placement.tsv`: self_collective,
+    /// targeted_family, targeted_room, commons), or an id member the scope
+    /// does not take or lacks.
+    ScopeNotListed(String),
     /// A scope token outside `infra:*`, or no scope.
     ScopeNotInfra(String),
     /// A required scope is missing.
@@ -307,7 +311,7 @@ impl OwnerBindingFault {
             Self::OwnerMismatch => "owner_binding_owner_mismatch",
             Self::OwnerNotAPerson(_) => super::admission::OWNER_BINDING_OWNER_NOT_A_PERSON,
             Self::NodeMismatch => "owner_binding_node_mismatch",
-            Self::NotAtFederation => "owner_binding_not_at_federation",
+            Self::ScopeNotListed(_) => "owner_binding_scope_not_listed",
             Self::ScopeNotInfra(_) => "owner_binding_scope_not_infra",
             Self::ScopeMissing(_) => "owner_binding_scope_missing",
         }
@@ -317,14 +321,12 @@ impl OwnerBindingFault {
 impl std::fmt::Display for OwnerBindingFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let detail = match self {
-            Self::NotAStatement
-            | Self::OwnerMismatch
-            | Self::NodeMismatch
-            | Self::NotAtFederation => "",
+            Self::NotAStatement | Self::OwnerMismatch | Self::NodeMismatch => "",
             Self::NotAnOwnerBinding(d)
             | Self::SignatureInvalid(d)
             | Self::OwnerKeyNotLive(d)
             | Self::OwnerNotAPerson(d)
+            | Self::ScopeNotListed(d)
             | Self::ScopeNotInfra(d)
             | Self::ScopeMissing(d) => d.as_str(),
         };
@@ -333,6 +335,41 @@ impl std::fmt::Display for OwnerBindingFault {
         } else {
             write!(f, "{}: {detail}", self.token())
         }
+    }
+}
+
+/// Where an owner binding may sit (CC 3.1.1; `manifests/family_placement.tsv`,
+/// the `ownership:{relation}:{target_kind}:{version}` row at CC
+/// v1.0-rc23-pre12: `self_collective|targeted_family|targeted_room|commons`).
+/// By the Kernel's placement of a stated scope that is `self`, `family`,
+/// `community`, `affiliations`, `species`, `biosphere` and `federation`, each
+/// with the id member CC 2.1 gives it: `family_id` on `family`, `community_id`
+/// on `community` and `affiliations`, none on the rest. Anything else (no
+/// scope, `addressed`, an unknown word, a missing or stray id) is refused.
+///
+/// # Errors
+/// What is wrong, for the fault's detail.
+pub fn check_owner_binding_placement(
+    cohort_scope: Option<&str>,
+    family_id: Option<&str>,
+    community_id: Option<&str>,
+) -> Result<(), String> {
+    let id = |v: Option<&str>| v.is_some_and(|v| !v.is_empty());
+    match (cohort_scope, id(family_id), id(community_id)) {
+        (Some("self" | "species" | "biosphere" | "federation"), false, false)
+        | (Some("family"), true, false)
+        | (Some("community" | "affiliations"), false, true) => Ok(()),
+        (Some(s @ ("self" | "species" | "biosphere" | "federation")), _, _) => {
+            Err(format!("`{s}` takes no group id"))
+        }
+        (Some("family"), _, _) => Err("`family` takes exactly a `family_id`".into()),
+        (Some("community" | "affiliations"), _, _) => {
+            Err("`community` and `affiliations` take exactly a `community_id`".into())
+        }
+        (Some(other), _, _) => Err(format!(
+            "`{other}` is not a scope the ownership family lists"
+        )),
+        (None, _, _) => Err("no `cohort_scope` is stated".into()),
     }
 }
 
@@ -379,9 +416,12 @@ fn owner_binding_shape(
     if claim(2) != Some(node_key_id) {
         return Err(F::NodeMismatch);
     }
-    if text("cohort_scope") != Some(super::types::cohort_scope::FEDERATION) {
-        return Err(F::NotAtFederation);
-    }
+    check_owner_binding_placement(
+        text("cohort_scope"),
+        text("family_id"),
+        text("community_id"),
+    )
+    .map_err(F::ScopeNotListed)?;
     let scope: Vec<&str> = payload
         .get_text("scope")
         .and_then(Value::as_array)

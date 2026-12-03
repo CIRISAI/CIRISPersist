@@ -575,16 +575,12 @@ fn group_kind_of(p: &Value) -> Result<GroupKind, Error> {
 }
 
 /// `reason`: a code of the closed registry (P1: uint) or the base table's
-/// text, else `body.note` (P1's free text).
+/// text. `body.note` is blinded (CC 2.6.1.10) and never read here.
 fn reason_of(p: &Value) -> Option<String> {
     match p.get_text("reason") {
         Some(Value::Uint(n)) => Some(n.to_string()),
         Some(Value::Text(t)) => Some(t.clone()),
-        _ => p
-            .get_text("body")
-            .and_then(|b| b.get_text("note"))
-            .and_then(Value::as_text)
-            .map(str::to_owned),
+        _ => None,
     }
 }
 
@@ -1153,125 +1149,6 @@ where
     Ok(())
 }
 
-/// The family id of a `location_proof:{version}` row (header -70002).
-fn location_proof_family() -> String {
-    namespace_match::family_id("location_proof:{version}")
-}
-
-/// v62.0.0 (wave GC5; CC rc21 3.2, CC27 item 4) — **a geographic version
-/// names each new member's `location_proof`.** For a community whose
-/// `policy_blob` declares the `geographic` subkind, the version cites under
-/// `refs.also.cites` ([`super::payloads::LOCATION_PROOF_ROLE`]) one
-/// `location_proof` row per member it adds (every member, on version 1;
-/// against the versions it names, on a later one). Each cited row is read
-/// by its family (the charter rides the same set and is skipped). The
-/// version:
-/// - WAITS for a cited row not held (held, `link_unheld`);
-/// - concludes nothing (held, `geographic_member_unlocated`) while a new
-///   member has no cited proof whose subject it is, whose cell is contained
-///   in the constraint cell, and that is live at the version's own
-///   `asserted_at` (stated at or before it; `valid_until`, if any, after
-///   it).
-///
-/// The group plane is FINAL (G0 v4): this reads only what the version
-/// names (the cited rows and the versions it extends), never current state
-/// or the clock. A withdrawal of a cited proof after the version concluded
-/// does not take the version back.
-///
-/// # Errors
-/// The holds above; `edition2_payload_invalid` for a named version that does
-/// not read; directory failures.
-async fn check_named_location_proofs<F>(
-    dir: &F,
-    row: &AdmittedRow,
-    view: &RosterView,
-    community: &Community,
-) -> Result<(), Error>
-where
-    F: FederationDirectory + ?Sized,
-{
-    let Some(cell) =
-        crate::federation::location::geographic_constraint_cell(community.policy_blob.as_ref())
-    else {
-        return Ok(());
-    };
-    // The members the versions it extends already list.
-    let mut prior: BTreeSet<String> = BTreeSet::new();
-    for parent in view.parents() {
-        fold::reads(Dep::Row(parent));
-        if let Some(st) = dir.edition2_voices(&parent).await?.first() {
-            let pv = roster_view_of_statement(st)?;
-            if let GroupRecord::Community(pc) = record_of_roster(&pv, String::new())? {
-                prior.extend(pc.members.into_iter().map(|m| m.key_id));
-            }
-        }
-    }
-    let new: BTreeSet<&str> = community
-        .members
-        .iter()
-        .map(|m| m.key_id.as_str())
-        .filter(|k| !prior.contains(*k))
-        .collect();
-    if new.is_empty() {
-        return Ok(());
-    }
-    let family = location_proof_family();
-    let mut located: BTreeSet<String> = BTreeSet::new();
-    for n in view
-        .names
-        .iter()
-        .filter(|n| n.role == super::payloads::LOCATION_PROOF_ROLE)
-        .filter(|n| view.geographic_charter != Some(n.row))
-    {
-        fold::reads(Dep::Row(n.row));
-        let held = dir.edition2_voices(&n.row).await?;
-        let Some(st) = held.first() else {
-            return Err(fold::hold(
-                reason::LINK_UNHELD,
-                Error::WithdrawsTargetUnheld {
-                    attestation_id: row.row_id.hex(),
-                    target_attestation_id: n.row.hex(),
-                },
-            ));
-        };
-        let Some((protected, payload)) = statement_parts(st) else {
-            continue;
-        };
-        if protected.get_int(-70002).and_then(Value::as_text) != Some(family.as_str()) {
-            continue;
-        }
-        let Some(subject) = protected
-            .get_int(15)
-            .and_then(|c| c.get_int(2))
-            .and_then(Value::as_text)
-        else {
-            continue;
-        };
-        let stated = payload.get_text("asserted_at").and_then(Value::as_u64);
-        let until = payload.get_text("valid_until").and_then(Value::as_u64);
-        let live = stated.is_some_and(|t| t <= row.asserted_at_ms)
-            && until.is_none_or(|u| u > row.asserted_at_ms);
-        let contained = payload
-            .get_text("cell_id")
-            .and_then(Value::as_text)
-            .is_some_and(|c| crate::federation::location::h3_cell_contained(c, &cell));
-        if live && contained {
-            located.insert(subject.to_owned());
-        }
-    }
-    if let Some(missing) = new.iter().find(|k| !located.contains(**k)) {
-        return Err(fold::hold(
-            reason::GEOGRAPHIC_MEMBER_UNLOCATED,
-            invalid(format!(
-                "group:roster: geographic version {} names no live location_proof of new member \
-                 {missing} contained in the constraint cell {cell} at its asserted_at (CC 3.2)",
-                row.row_id.hex()
-            )),
-        ));
-    }
-    Ok(())
-}
-
 /// The roster version a membership change names by `refs.head` must be a
 /// held `group:roster` row of the same group (an unheld one waits).
 async fn check_membership_head<F>(
@@ -1700,12 +1577,18 @@ fn roster_payload_full(
 /// **The inverse of [`membership_of`]**: a typed membership record as its
 /// counted `membership:{stage}` payload (dimension
 /// `membership:{removal|widening}:v1`), counted over the roster version
-/// `head`, stated at the record's `effective_at`. A `reason` that is a
-/// decimal code rides `reason` (uint); any other text rides `body.note`.
+/// `head`, stated at the record's `effective_at`, and the disclosures of its
+/// blind members. A `reason` that is a decimal code rides `reason` (uint);
+/// any other text is `body.note`, which the family blinds (CC 2.6.1.10): it
+/// is minted as a disclosure ([`crate::federation::erasable::seal`]) and
+/// rides beside the statement, never in the payload.
 ///
 /// # Errors
-/// An instant before the epoch.
-pub fn membership_payload(record: &MembershipRecord, head: Option<&RowId>) -> Result<Value, Error> {
+/// An instant before the epoch; a note the minter refuses.
+pub fn membership_payload(
+    record: &MembershipRecord,
+    head: Option<&RowId>,
+) -> Result<(Value, crate::federation::erasable::DisclosureSet), Error> {
     let mut p: Vec<(&str, Value)> = Vec::new();
     let (stage, kind, group, member, effective_at) = match record {
         MembershipRecord::FamilyRemoval(r) => (
@@ -1751,6 +1634,8 @@ pub fn membership_payload(record: &MembershipRecord, head: Option<&RowId>) -> Re
     ) -> Result<(), Error> {
         p.push(("removed_at", ms_of("removed_at", removed_at)?));
         if let Some(r) = reason {
+            // A code rides `reason`; free text is `body.note`, minted blind
+            // below (CC 2.6.1.10).
             match r.parse::<u64>() {
                 Ok(code) => p.push(("reason", Value::Uint(code))),
                 Err(_) => p.push(("body", det_map(vec![("note", text(r))]))),
@@ -1793,16 +1678,27 @@ pub fn membership_payload(record: &MembershipRecord, head: Option<&RowId>) -> Re
             )]),
         ));
     }
-    Ok(det_map(p))
+    let payload = det_map(p);
+    let noted = payload
+        .get_text("body")
+        .is_some_and(|b| b.get_text("note").is_some());
+    if !noted {
+        return Ok((
+            payload,
+            crate::federation::erasable::DisclosureSet::default(),
+        ));
+    }
+    Ok(crate::federation::erasable::seal(&payload, &["body.note"])?)
 }
 
 /// v62.0.0 (v62 P8) — **one voice of a counted removal (or widening),
 /// drafted for a roster member's pen**: the [`membership_payload`] over the
 /// roster version `head`, under `sub` = the member it changes, in family
 /// [`MEMBERSHIP_PREFIX`], for the signer `signer_iss`. The member signs the
-/// draft's `sig_structure` and submits `Draft::assemble(signature)` (to
+/// draft's `sig_structure` and submits `BlindDraft::assemble(signature)` (to
 /// `at_rest_cascade::orchestrate::rekey_community_member_revoke_voices`, or
-/// the statement door).
+/// the statement door). A free-text reason is the blind `body.note`: its
+/// disclosure rides in the [`crate::federation::erasable::BlindDraft`].
 ///
 /// # Errors
 /// As [`membership_payload`]; `signer_iss` that is not an identity-ref.
@@ -1810,7 +1706,7 @@ pub fn removal_draft(
     record: &MembershipRecord,
     head: &RowId,
     signer_iss: &str,
-) -> Result<super::emit::Draft, Error> {
+) -> Result<crate::federation::erasable::BlindDraft, Error> {
     let member = match record {
         MembershipRecord::FamilyRemoval(r) => r.removed_identity_key_id.clone(),
         MembershipRecord::CommunityRemoval(r) => r.removed_identity_key_id.clone(),
@@ -1822,8 +1718,8 @@ pub fn removal_draft(
             "removal_draft: {signer_iss} is not an identity-ref"
         ))
     })?;
-    let payload = membership_payload(record, Some(head))?;
-    super::emit::draft_row(
+    let (payload, disclosures) = membership_payload(record, Some(head))?;
+    let draft = super::emit::draft_row(
         &kid,
         signer_iss,
         &member,
@@ -1831,7 +1727,8 @@ pub fn removal_draft(
         &ciris_verify_core::namespace_match::family_id(MEMBERSHIP_PREFIX),
         &payload,
     )
-    .map_err(|e| super::emit::produce_error("membership", e))
+    .map_err(|e| super::emit::produce_error("membership", e))?;
+    Ok(crate::federation::erasable::BlindDraft { draft, disclosures })
 }
 
 /// v62.0.0 (HEAD-3; CC 2.4.1.1, "A count that ends a standing MAY state
@@ -1847,7 +1744,7 @@ pub fn removal_draft_lifting(
     record: &MembershipRecord,
     head: &RowId,
     signer_iss: &str,
-) -> Result<super::emit::Draft, Error> {
+) -> Result<crate::federation::erasable::BlindDraft, Error> {
     let member = match record {
         MembershipRecord::FamilyRemoval(r) => r.removed_identity_key_id.clone(),
         MembershipRecord::CommunityRemoval(r) => r.removed_identity_key_id.clone(),
@@ -1863,13 +1760,10 @@ pub fn removal_draft_lifting(
             "removal_draft_lifting: {signer_iss} is not an identity-ref"
         ))
     })?;
-    let payload = super::emit::with_member(
-        membership_payload(record, Some(head))?,
-        "lifts",
-        Value::Bool(true),
-    )
-    .map_err(|e| super::emit::produce_error("membership", e))?;
-    super::emit::draft_row(
+    let (payload, disclosures) = membership_payload(record, Some(head))?;
+    let payload = super::emit::with_member(payload, "lifts", Value::Bool(true))
+        .map_err(|e| super::emit::produce_error("membership", e))?;
+    let draft = super::emit::draft_row(
         &kid,
         signer_iss,
         &member,
@@ -1877,5 +1771,6 @@ pub fn removal_draft_lifting(
         &ciris_verify_core::namespace_match::family_id(MEMBERSHIP_PREFIX),
         &payload,
     )
-    .map_err(|e| super::emit::produce_error("membership", e))
+    .map_err(|e| super::emit::produce_error("membership", e))?;
+    Ok(crate::federation::erasable::BlindDraft { draft, disclosures })
 }

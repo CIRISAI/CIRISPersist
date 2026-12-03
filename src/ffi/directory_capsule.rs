@@ -1773,6 +1773,24 @@ pub enum DirectoryOp {
         /// The CWT `sub`.
         sub: String,
     },
+    /// v62.0.3 — [`FederationDirectory::edition2_rows_authored_in_family`].
+    /// Result rides `Edition2RowIds`. APPEND-ONLY (Growth).
+    Edition2RowsAuthored {
+        /// The statement family.
+        family: String,
+        /// The payload `author`.
+        author: String,
+    },
+    /// v62.0.3 — [`FederationDirectory::edition2_rows_of_key`]. Result rides
+    /// `Edition2RowIds`. APPEND-ONLY (Growth).
+    Edition2RowsOfKey {
+        /// The key (identity reference).
+        key: String,
+        /// Strictly after this row id (`None`: from the first).
+        after: Option<[u8; 32]>,
+        /// At most this many.
+        limit: u64,
+    },
     /// v62.0.0 (PX-fix1) — [`FederationDirectory::edition2_voices`]. Result
     /// rides `Edition2Statements`. APPEND-ONLY (Growth).
     Edition2Voices {
@@ -2008,6 +2026,26 @@ pub enum DirectoryOp {
     /// will serve a third party (node key, rooted, withholds the federation
     /// tier). Result rides `ServeStanding`. APPEND-ONLY (Growth).
     ServeStanding {},
+    /// v62.0.3 — [`FederationDirectory::edition2_rows_open_of_key`]. Result
+    /// rides `Edition2RowIds`. APPEND-ONLY (Growth).
+    Edition2RowsOpenOfKey {
+        /// The key (identity reference).
+        key: String,
+        /// Strictly after this row id (`None`: from the first).
+        after: Option<[u8; 32]>,
+        /// At most this many.
+        limit: u64,
+    },
+    /// v62.0.3 — [`FederationDirectory::edition2_rows_addressed_to`]. Result
+    /// rides `Edition2RowIds`. APPEND-ONLY (Growth).
+    Edition2RowsAddressedTo {
+        /// The recipient key (identity reference).
+        key: String,
+        /// Strictly after this row id (`None`: from the first).
+        after: Option<[u8; 32]>,
+        /// At most this many.
+        limit: u64,
+    },
 }
 
 /// The mirror of each [`DirectoryOp`]'s return, plus the flattened error.
@@ -2650,6 +2688,14 @@ pub enum Edition2StatementOutcome {
         /// Was the statement new.
         new: bool,
     },
+    /// v62.0.3 (CC 3.1.3.4) — not kept: an erased row offered again.
+    /// APPENDED.
+    Dropped {
+        /// The row id.
+        row_id: [u8; 32],
+        /// Always false.
+        new: bool,
+    },
 }
 
 impl From<crate::federation::edition2::ingest::StatementOutcome> for Edition2StatementOutcome {
@@ -2669,6 +2715,10 @@ impl From<crate::federation::edition2::ingest::StatementOutcome> for Edition2Sta
                 new,
             },
             S::Pending { row_id, new } => Self::Pending {
+                row_id: row_id.0,
+                new,
+            },
+            S::Dropped { row_id, new } => Self::Dropped {
                 row_id: row_id.0,
                 new,
             },
@@ -2713,8 +2763,9 @@ pub struct Edition2PreSealAdmission {
     pub key_record: Edition2ReplicatedOutcome,
     /// The node's bind at the replicated door.
     pub route: Edition2ReplicatedOutcome,
-    /// Does `transit_kex_pair_for(node)` answer now?
-    pub transit_ready: bool,
+    /// v62.0.3 — the bind is held as a route carrying a transit key (was
+    /// `transit_ready`; which route is in force is the Kernel's).
+    pub route_held: bool,
 }
 
 impl From<crate::federation::edition2::contact::PreSealAdmission> for Edition2PreSealAdmission {
@@ -2722,7 +2773,7 @@ impl From<crate::federation::edition2::contact::PreSealAdmission> for Edition2Pr
         Self {
             key_record: a.key_record.into(),
             route: a.route.into(),
-            transit_ready: a.transit_ready,
+            route_held: a.route_held,
         }
     }
 }
@@ -2733,7 +2784,8 @@ impl From<crate::federation::edition2::contact::PreSealAdmission> for Edition2Pr
 pub struct Edition2ContactOwner {
     /// The outcomes, the owner's key record first.
     pub outcomes: Vec<Edition2ReplicatedOutcome>,
-    /// Does the node's one live owner resolve to the code's identity now?
+    /// The Kernel's owner reading names the code's identity as the node's
+    /// one owner (the Kernel's answer, not persist's).
     pub owner_resolved: bool,
 }
 
@@ -2765,6 +2817,10 @@ impl From<Edition2StatementOutcome> for crate::federation::edition2::ingest::Sta
                 new,
             },
             Edition2StatementOutcome::Pending { row_id, new } => Self::Pending {
+                row_id: RowId(row_id),
+                new,
+            },
+            Edition2StatementOutcome::Dropped { row_id, new } => Self::Dropped {
                 row_id: RowId(row_id),
                 new,
             },
@@ -5226,6 +5282,104 @@ impl FederationDirectory for OpsDirectory {
             .await?
         {
             DirectoryOpResult::Edition2Statements(v) => Ok(v),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn edition2_rows_authored_in_family(
+        &self,
+        family: &str,
+        author: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        match self
+            .run_op(&DirectoryOp::Edition2RowsAuthored {
+                family: family.to_owned(),
+                author: author.to_owned(),
+            })
+            .await?
+        {
+            DirectoryOpResult::Edition2RowIds(v) => Ok(v
+                .into_iter()
+                .map(crate::federation::edition2::names::RowId)
+                .collect()),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn edition2_rows_of_key(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        match self
+            .run_op(&DirectoryOp::Edition2RowsOfKey {
+                key: key.to_owned(),
+                after: after.map(|r| r.0),
+                limit: u64::try_from(limit).unwrap_or(u64::MAX),
+            })
+            .await?
+        {
+            DirectoryOpResult::Edition2RowIds(v) => Ok(v
+                .into_iter()
+                .map(crate::federation::edition2::names::RowId)
+                .collect()),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn edition2_rows_open_of_key(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        match self
+            .run_op(&DirectoryOp::Edition2RowsOpenOfKey {
+                key: key.to_owned(),
+                after: after.map(|r| r.0),
+                limit: u64::try_from(limit).unwrap_or(u64::MAX),
+            })
+            .await?
+        {
+            DirectoryOpResult::Edition2RowIds(v) => Ok(v
+                .into_iter()
+                .map(crate::federation::edition2::names::RowId)
+                .collect()),
+            DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
+            _ => Err(Error::Backend(
+                "directory ops proxy: unexpected result variant".into(),
+            )),
+        }
+    }
+
+    async fn edition2_rows_addressed_to(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        match self
+            .run_op(&DirectoryOp::Edition2RowsAddressedTo {
+                key: key.to_owned(),
+                after: after.map(|r| r.0),
+                limit: u64::try_from(limit).unwrap_or(u64::MAX),
+            })
+            .await?
+        {
+            DirectoryOpResult::Edition2RowIds(v) => Ok(v
+                .into_iter()
+                .map(crate::federation::edition2::names::RowId)
+                .collect()),
             DirectoryOpResult::Err(s) => Err(Error::Backend(s)),
             _ => Err(Error::Backend(
                 "directory ops proxy: unexpected result variant".into(),

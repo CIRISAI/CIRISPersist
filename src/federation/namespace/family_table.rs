@@ -262,6 +262,35 @@ pub fn parse(json: &str) -> Result<FamilyTable, String> {
     Ok(FamilyTable { rows, by_id })
 }
 
+/// v62.0.3 (CC 2.4.1.1) — the family's `subject_may_withdraw` cell as the
+/// kept list reads it: `Some(true)` only where the cell is the plain value
+/// `true` (the family is on no kept list); `Some(false)` where it is `false`
+/// or per selector (read as kept: a selector this reading does not evaluate
+/// fails closed); `None` for a family the table does not carry.
+#[must_use]
+pub fn subject_may_withdraw(family_id: &str) -> Option<bool> {
+    static CELLS: OnceLock<BTreeMap<String, bool>> = OnceLock::new();
+    let cells = CELLS.get_or_init(|| {
+        let doc: serde_json::Value = serde_json::from_str(FAMILY_MODEL_JSON).unwrap_or_default();
+        doc["rows"]
+            .as_array()
+            .map(|rows| {
+                rows.iter()
+                    .filter_map(|r| {
+                        let prefix = r["family"].as_str()?;
+                        let plain_true = r["subject_may_withdraw"]["value"] == true;
+                        Some((
+                            ciris_verify_core::namespace_match::family_id(prefix),
+                            plain_true,
+                        ))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    });
+    cells.get(family_id).copied()
+}
+
 /// The vendored table, built once.
 ///
 /// # Panics

@@ -89,6 +89,8 @@ pub struct PRow {
     pub aud: super::audience::AudFacts,
     /// Conferral and standing facts ([`super::standing`]).
     pub standing: super::standing::StandingFacts,
+    /// MLS facts ([`super::mls`]).
+    pub mls: super::mls::MlsFacts,
 }
 
 impl PRow {
@@ -213,6 +215,7 @@ impl PRow {
             content: Default::default(),
             aud: Default::default(),
             standing: Default::default(),
+            mls: Default::default(),
         })
     }
 }

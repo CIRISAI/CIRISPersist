@@ -96,6 +96,32 @@ pub fn asserted_at_column(row: &AdmittedRow) -> Result<i64, crate::federation::E
     })
 }
 
+/// v62.0.3 (person_rows constant work) — the two placement columns of a
+/// stored row, read from the already-decoded row: `placement`, the stated
+/// `cohort_scope` (`None` where the row states none: unknown, treated as a
+/// candidate), and `recipient`, the key an ADDRESSED row is for (`for_key_id`;
+/// the joiner named in `sub` of an `mls:welcome`). Decides no audience: it
+/// only bounds which rows the person read LOADS for a stranger.
+#[must_use]
+pub fn placement_of(row: &AdmittedRow) -> (Option<String>, Option<String>) {
+    let text = |m: &str| {
+        row.payload
+            .get_text(m)
+            .and_then(ciris_verify_core::cde::Value::as_text)
+            .map(str::to_owned)
+    };
+    let placement = text("cohort_scope");
+    let recipient = text("for_key_id").or_else(|| {
+        let welcome = ciris_verify_core::namespace_match::family_id(crate::present::mls::P_WELCOME);
+        (row.family == welcome
+            && row
+                .sub
+                .starts_with(ciris_verify_core::edition2::IDENTITY_REF_PREFIX))
+        .then(|| row.sub.clone())
+    });
+    (placement, recipient)
+}
+
 /// sqlite: the next admission position, read in the caller's write
 /// transaction (BEGIN IMMEDIATE serialises it).
 #[cfg(feature = "sqlite")]
@@ -265,11 +291,12 @@ pub fn put_row_sqlite(
     // unprotected `receipts` parameter that is no receipt is ignored, never a
     // fault (`receipts::held_bytes`).
     let held = super::receipts::held_bytes(&row.bytes);
+    let (placement, recipient) = placement_of(row);
     let n = tx
         .execute(
             "INSERT OR IGNORE INTO ceg_statements (statement_id, row_id, typ, row_type, family, \
-             kid, iss, sub, author, asserted_at_ms, bytes, admitted_us, first_held_us) VALUES \
-             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+             kid, iss, sub, author, asserted_at_ms, bytes, admitted_us, first_held_us, placement, \
+             recipient) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14)",
             rusqlite::params![
                 &row.statement_id[..],
                 &row.row_id.0[..],
@@ -283,6 +310,8 @@ pub fn put_row_sqlite(
                 at,
                 held,
                 admitted,
+                placement,
+                recipient,
             ],
         )
         .map_err(be)?;
@@ -321,6 +350,300 @@ pub fn statements_about_sqlite(
         .query_map(rusqlite::params![family, sub], |r| r.get::<_, Vec<u8>>(0))
         .map_err(be)?;
     rows.collect::<Result<Vec<_>, _>>().map_err(be)
+}
+
+/// sqlite: the row ids of the statements of `family` authored by `author`.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn rows_authored_sqlite(
+    conn: &rusqlite::Connection,
+    family: &str,
+    author: &str,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error> {
+    let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
+    let mut st = conn
+        .prepare(&format!("{ROWS_AUTHORED_SQLITE} ORDER BY row_id"))
+        .map_err(be)?;
+    let rows = st
+        .query_map(rusqlite::params![family, author], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })
+        .map_err(be)?;
+    rows.map(|r| {
+        let b = r.map_err(be)?;
+        <[u8; 32]>::try_from(b.as_slice())
+            .map(super::names::RowId)
+            .map_err(|_| crate::federation::Error::Backend("ceg_statements: row_id".into()))
+    })
+    .collect()
+}
+
+/// The statement [`rows_authored_sqlite`] runs (the plan witness reads it).
+pub const ROWS_AUTHORED_SQLITE: &str =
+    "SELECT DISTINCT row_id FROM ceg_statements WHERE family = ?1 AND author = ?2";
+
+/// The statement [`rows_authored_postgres`] runs (the plan witness reads it).
+pub const ROWS_AUTHORED_POSTGRES: &str =
+    "SELECT DISTINCT row_id FROM cirislens.ceg_statements WHERE family = $1 AND author = $2";
+
+/// postgres: the row ids of the statements of `family` authored by `author`.
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn rows_authored_postgres<C>(
+    client: &C,
+    family: &str,
+    author: &str,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let rows = client
+        .query(
+            &format!("{ROWS_AUTHORED_POSTGRES} ORDER BY row_id"),
+            &[&family, &author],
+        )
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("ceg_statements: {e}")))?;
+    rows.iter()
+        .map(|r| {
+            <[u8; 32]>::try_from(r.get::<_, Vec<u8>>(0).as_slice())
+                .map(super::names::RowId)
+                .map_err(|_| crate::federation::Error::Backend("ceg_statements: row_id".into()))
+        })
+        .collect()
+}
+
+/// The statement [`rows_of_key_sqlite`] runs (the plan witness reads it): one
+/// ordered, bounded, covering-index search per side, merged.
+pub const ROWS_OF_KEY_SQLITE: &str = "SELECT row_id FROM (\
+     SELECT DISTINCT row_id FROM ceg_statements WHERE author = ?1 AND row_id > ?2 \
+     ORDER BY row_id LIMIT ?3) \
+     UNION \
+     SELECT row_id FROM (\
+     SELECT DISTINCT row_id FROM ceg_statements WHERE sub = ?1 AND row_id > ?2 \
+     ORDER BY row_id LIMIT ?3) \
+     ORDER BY row_id LIMIT ?3";
+
+/// The statement [`rows_of_key_postgres`] runs (the plan witness reads it).
+pub const ROWS_OF_KEY_POSTGRES: &str = "SELECT row_id FROM (\
+     SELECT DISTINCT row_id FROM cirislens.ceg_statements WHERE author = $1 AND row_id > $2 \
+     ORDER BY row_id LIMIT $3) a \
+     UNION \
+     SELECT row_id FROM (\
+     SELECT DISTINCT row_id FROM cirislens.ceg_statements WHERE sub = $1 AND row_id > $2 \
+     ORDER BY row_id LIMIT $3) s \
+     ORDER BY row_id LIMIT $3";
+
+/// sqlite: one page of the row ids `key` authored or is the subject of,
+/// ascending, strictly after `after`, at most `limit`.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn rows_of_key_sqlite(
+    conn: &rusqlite::Connection,
+    key: &str,
+    after: Option<&super::names::RowId>,
+    limit: usize,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error> {
+    let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
+    let after: Vec<u8> = after.map(|r| r.0.to_vec()).unwrap_or_default();
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut st = conn.prepare(ROWS_OF_KEY_SQLITE).map_err(be)?;
+    let rows = st
+        .query_map(rusqlite::params![key, after, limit], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })
+        .map_err(be)?;
+    rows.map(|r| {
+        let b = r.map_err(be)?;
+        <[u8; 32]>::try_from(b.as_slice())
+            .map(super::names::RowId)
+            .map_err(|_| crate::federation::Error::Backend("ceg_statements: row_id".into()))
+    })
+    .collect()
+}
+
+/// postgres: one page of the row ids `key` authored or is the subject of.
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn rows_of_key_postgres<C>(
+    client: &C,
+    key: &str,
+    after: Option<&super::names::RowId>,
+    limit: usize,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let after: Vec<u8> = after.map(|r| r.0.to_vec()).unwrap_or_default();
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = client
+        .query(ROWS_OF_KEY_POSTGRES, &[&key, &after, &limit])
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("ceg_statements: {e}")))?;
+    rows.iter()
+        .map(|r| {
+            <[u8; 32]>::try_from(r.get::<_, Vec<u8>>(0).as_slice())
+                .map(super::names::RowId)
+                .map_err(|_| crate::federation::Error::Backend("ceg_statements: row_id".into()))
+        })
+        .collect()
+}
+
+/// The statement [`rows_open_of_key_sqlite`] runs (the plan witness reads it):
+/// the same two ordered searches as [`ROWS_OF_KEY_SQLITE`], over the partial
+/// indexes that leave out every row stating `self` placement.
+pub const ROWS_OPEN_OF_KEY_SQLITE: &str = "SELECT row_id FROM (\
+     SELECT DISTINCT row_id FROM ceg_statements INDEXED BY ceg_statements_author_open \
+     WHERE author = ?1 AND row_id > ?2 AND (placement IS NULL OR placement <> 'self') \
+     ORDER BY row_id LIMIT ?3) \
+     UNION \
+     SELECT row_id FROM (\
+     SELECT DISTINCT row_id FROM ceg_statements INDEXED BY ceg_statements_sub_open \
+     WHERE sub = ?1 AND row_id > ?2 AND (placement IS NULL OR placement <> 'self') \
+     ORDER BY row_id LIMIT ?3) \
+     ORDER BY row_id LIMIT ?3";
+
+/// The statement [`rows_open_of_key_postgres`] runs.
+pub const ROWS_OPEN_OF_KEY_POSTGRES: &str = "SELECT row_id FROM (\
+     SELECT DISTINCT row_id FROM cirislens.ceg_statements WHERE author = $1 AND row_id > $2 \
+     AND (placement IS NULL OR placement <> 'self') ORDER BY row_id LIMIT $3) a \
+     UNION \
+     SELECT row_id FROM (\
+     SELECT DISTINCT row_id FROM cirislens.ceg_statements WHERE sub = $1 AND row_id > $2 \
+     AND (placement IS NULL OR placement <> 'self') ORDER BY row_id LIMIT $3) s \
+     ORDER BY row_id LIMIT $3";
+
+/// The statement [`rows_addressed_to_sqlite`] runs.
+pub const ROWS_ADDRESSED_TO_SQLITE: &str = "SELECT DISTINCT row_id FROM ceg_statements \
+     INDEXED BY ceg_statements_recipient_row WHERE recipient = ?1 AND row_id > ?2 \
+     ORDER BY row_id LIMIT ?3";
+
+/// The statement [`rows_addressed_to_postgres`] runs.
+pub const ROWS_ADDRESSED_TO_POSTGRES: &str = "SELECT DISTINCT row_id FROM \
+     cirislens.ceg_statements WHERE recipient = $1 AND row_id > $2 \
+     ORDER BY row_id LIMIT $3";
+
+#[cfg(feature = "sqlite")]
+fn page_ids_sqlite(
+    conn: &rusqlite::Connection,
+    sql: &str,
+    key: &str,
+    after: Option<&super::names::RowId>,
+    limit: usize,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error> {
+    let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
+    let after: Vec<u8> = after.map(|r| r.0.to_vec()).unwrap_or_default();
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut st = conn.prepare(sql).map_err(be)?;
+    let rows = st
+        .query_map(rusqlite::params![key, after, limit], |r| {
+            r.get::<_, Vec<u8>>(0)
+        })
+        .map_err(be)?;
+    rows.map(|r| {
+        let b = r.map_err(be)?;
+        <[u8; 32]>::try_from(b.as_slice())
+            .map(super::names::RowId)
+            .map_err(|_| crate::federation::Error::Backend("ceg_statements: row_id".into()))
+    })
+    .collect()
+}
+
+#[cfg(feature = "postgres")]
+async fn page_ids_postgres<C>(
+    client: &C,
+    sql: &str,
+    key: &str,
+    after: Option<&super::names::RowId>,
+    limit: usize,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let after: Vec<u8> = after.map(|r| r.0.to_vec()).unwrap_or_default();
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = client
+        .query(sql, &[&key, &after, &limit])
+        .await
+        .map_err(|e| crate::federation::Error::Backend(format!("ceg_statements: {e}")))?;
+    rows.iter()
+        .map(|r| {
+            <[u8; 32]>::try_from(r.get::<_, Vec<u8>>(0).as_slice())
+                .map(super::names::RowId)
+                .map_err(|_| crate::federation::Error::Backend("ceg_statements: row_id".into()))
+        })
+        .collect()
+}
+
+/// sqlite: one page of the row ids `key` authored or is the subject of whose
+/// placement is NOT `self` (unknown counts), ascending, after `after`.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn rows_open_of_key_sqlite(
+    conn: &rusqlite::Connection,
+    key: &str,
+    after: Option<&super::names::RowId>,
+    limit: usize,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error> {
+    page_ids_sqlite(conn, ROWS_OPEN_OF_KEY_SQLITE, key, after, limit)
+}
+
+/// postgres: [`rows_open_of_key_sqlite`].
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn rows_open_of_key_postgres<C>(
+    client: &C,
+    key: &str,
+    after: Option<&super::names::RowId>,
+    limit: usize,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    page_ids_postgres(client, ROWS_OPEN_OF_KEY_POSTGRES, key, after, limit).await
+}
+
+/// sqlite: one page of the row ids ADDRESSED to `key` (`recipient = key`).
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn rows_addressed_to_sqlite(
+    conn: &rusqlite::Connection,
+    key: &str,
+    after: Option<&super::names::RowId>,
+    limit: usize,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error> {
+    page_ids_sqlite(conn, ROWS_ADDRESSED_TO_SQLITE, key, after, limit)
+}
+
+/// postgres: [`rows_addressed_to_sqlite`].
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn rows_addressed_to_postgres<C>(
+    client: &C,
+    key: &str,
+    after: Option<&super::names::RowId>,
+    limit: usize,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    page_ids_postgres(client, ROWS_ADDRESSED_TO_POSTGRES, key, after, limit).await
 }
 
 /// sqlite: the rows that name `named` under `role`.
@@ -376,12 +699,13 @@ where
     // unprotected `receipts` parameter that is no receipt is ignored, never a
     // fault (`receipts::held_bytes`).
     let held = super::receipts::held_bytes(&row.bytes);
+    let (placement, recipient) = placement_of(row);
     let n = client
         .execute(
             "INSERT INTO cirislens.ceg_statements (statement_id, row_id, typ, row_type, family, \
-             kid, iss, sub, author, asserted_at_ms, bytes, admitted_us, first_held_us) VALUES \
-             ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12) ON CONFLICT (statement_id) \
-             DO NOTHING",
+             kid, iss, sub, author, asserted_at_ms, bytes, admitted_us, first_held_us, placement, \
+             recipient) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14) \
+             ON CONFLICT (statement_id) DO NOTHING",
             &[
                 &&row.statement_id[..],
                 &&row.row_id.0[..],
@@ -395,6 +719,8 @@ where
                 &at,
                 &held,
                 &admitted,
+                &placement,
+                &recipient,
             ],
         )
         .await

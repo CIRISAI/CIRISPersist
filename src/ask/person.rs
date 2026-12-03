@@ -1,0 +1,676 @@
+//! v62.0.3 — **the two reads about one person** that Edge calls: the rows held
+//! about an identity that a peer may receive ([`person_rows`]), and the
+//! identity's directory entry ([`person_directory`]).
+//!
+//! Persist decides nothing here. [`person_rows`] gathers candidates by two
+//! indexed reads (V304) and asks the ONE audience function every serve path
+//! asks ([`crate::ask::audience::may_receive_in`]); a row is returned only on
+//! `Yes`. [`person_directory`] composes the seat lane's readings
+//! ([`crate::ask::seats`]): the Kernel's answers decide who is live and who
+//! owns what.
+
+use crate::ask::audience::{
+    live_owner_of, may_receive_in, not_by_room_keys, AudienceContext, AudienceError, MayReceive,
+};
+use crate::ask::reads::{feed_item, FeedClass};
+use crate::ask::rows::{self, Loaded};
+use crate::ask::seats::{self, AskError, Device};
+use crate::federation::edition2::names::RowId;
+use crate::federation::FederationDirectory;
+use crate::present::Key;
+use ciris_verify_core::cde::Value;
+use ciris_verify_core::namespace_match::family_id;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The most row ids one [`person_rows`] page carries.
+pub const PAGE_MAX: usize = 256;
+
+/// Why a person read could not be answered.
+#[derive(Debug, thiserror::Error)]
+pub enum PersonError {
+    /// A directory read failed.
+    #[error("directory: {0}")]
+    Directory(Box<crate::federation::Error>),
+    /// A seat-lane read failed or waits.
+    #[error("seat lane: {0}")]
+    Seats(Box<AskError>),
+    /// The audience read failed.
+    #[error("audience: {0}")]
+    Audience(Box<AudienceError>),
+    /// A row read failed.
+    #[error("rows: {0}")]
+    Rows(Box<rows::Error>),
+}
+
+impl From<crate::federation::Error> for PersonError {
+    fn from(e: crate::federation::Error) -> Self {
+        Self::Directory(Box::new(e))
+    }
+}
+impl From<AskError> for PersonError {
+    fn from(e: AskError) -> Self {
+        Self::Seats(Box::new(e))
+    }
+}
+impl From<AudienceError> for PersonError {
+    fn from(e: AudienceError) -> Self {
+        Self::Audience(Box::new(e))
+    }
+}
+impl From<rows::Error> for PersonError {
+    fn from(e: rows::Error) -> Self {
+        Self::Rows(Box::new(e))
+    }
+}
+
+const OWNERSHIP: &str = "ownership:{relation}:{target_kind}:{version}";
+
+/// The keys a person's rows are read by: the identity and its live devices.
+async fn person_key_set<D>(
+    dir: &D,
+    identity: &Key,
+) -> Result<(BTreeSet<Key>, Vec<Device>), PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let all = seats::devices_of(dir, identity, true).await?;
+    let mut keys: BTreeSet<Key> = all
+        .iter()
+        .filter(|d| d.live)
+        .map(|d| d.key.clone())
+        .collect();
+    keys.insert(identity.clone());
+    Ok((keys, all))
+}
+
+/// The work one [`person_rows`] call did, so a caller's witness can compare
+/// two calls (CC 5.4.6: a stranger must not learn whether an unannounced
+/// identity exists by what the answer COSTS). Counted in this module around
+/// each logical store read it makes and each candidate it audience-reads.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PersonWork {
+    /// Logical store reads: one per directory page read, per seat-lane or
+    /// owner reading, per row load, and the one audience-context load.
+    pub store_reads: u32,
+    /// Candidate rows put to the audience read ([`may_receive_in`]).
+    pub candidates: u32,
+}
+
+/// One row [`person_rows`] returns, as Edge serves it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonRow {
+    /// The row id (the cursor is this).
+    pub row: RowId,
+    /// Every held statement id of the row.
+    pub statements: Vec<[u8; 32]>,
+    /// The serving class of the row's family ([`FEED_CLASSES`]).
+    pub class: FeedClass,
+}
+
+/// One [`person_rows`] page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonPage {
+    /// The rows the peer may receive, ascending by row id.
+    pub rows: Vec<PersonRow>,
+    /// `Some(last row id returned)` when the page is full (a further page may
+    /// be empty), `None` when the rows are exhausted.
+    pub next: Option<RowId>,
+    /// What the call cost.
+    pub work: PersonWork,
+}
+
+/// The per-call state of the audience reads: the context, the verdicts
+/// already read (a row is audience-read once per call), and the work done.
+struct Reader<'a, D: ?Sized> {
+    dir: &'a D,
+    ctx: AudienceContext,
+    peer: &'a Key,
+    yes: BTreeMap<RowId, bool>,
+    work: PersonWork,
+}
+
+impl<D> Reader<'_, D>
+where
+    D: FederationDirectory + ?Sized,
+{
+    async fn may(&mut self, id: &RowId) -> Result<bool, PersonError> {
+        if let Some(v) = self.yes.get(id) {
+            return Ok(*v);
+        }
+        self.work.candidates += 1;
+        let v = may_receive_in(self.dir, &self.ctx, id, self.peer).await? == MayReceive::Yes;
+        self.yes.insert(*id, v);
+        Ok(v)
+    }
+}
+
+/// **The row ids held about `identity` that `peer` may receive**, one page.
+///
+/// Held about the person: rows the identity (or one of its live devices)
+/// authored, rows whose `sub` is the identity or one of its live devices, the
+/// `identity:occurrence` rows of every device it ever added (an evicted
+/// device's included), and the owner bindings those keys authored. Ordered by
+/// row id; `cursor` is the last row id of the previous page (`None`: from the
+/// first); `limit` counts STATEMENT ids and is capped at [`PAGE_MAX`]: a page
+/// is cut on a row boundary, and a row whose own ids pass the limit is
+/// returned alone. A row's statement ids ascend.
+///
+/// A row is returned only where [`may_receive_in`] answers `Yes` for `peer`:
+/// no second audience rule lives here. A row the audience read cannot decide
+/// (`Undecided`, `Waiting`) is not returned.
+///
+/// **Two paths.** If `peer` is the person (the identity, one of its devices,
+/// or a node it owns) the person's whole key set is read. Otherwise the store
+/// loads only rows that CAN reach a stranger: the person's keys' rows whose
+/// stated placement is not `self` (V305 partial indexes), and the rows
+/// addressed to the peer (or the keys it holds) that the person wrote. No
+/// self-placed row of the identity is read, so an identity that holds only
+/// such rows costs exactly what an identity never held costs (CC 5.4.6); see
+/// [`PersonPage::work`].
+///
+/// # Errors
+/// [`PersonError`].
+pub async fn person_rows<D>(
+    dir: &D,
+    identity: &Key,
+    peer: &Key,
+    limit: usize,
+    cursor: Option<&RowId>,
+) -> Result<PersonPage, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let limit = limit.min(PAGE_MAX);
+    if limit == 0 {
+        return Ok(PersonPage {
+            rows: Vec::new(),
+            next: None,
+            work: PersonWork::default(),
+        });
+    }
+    let mut work = PersonWork::default();
+    let (own, peer_keys) = peer_standing(dir, identity, peer, &mut work).await?;
+    let ctx = AudienceContext::load(dir).await?;
+    work.store_reads += 1;
+    let mut rd = Reader {
+        dir,
+        ctx,
+        peer,
+        yes: BTreeMap::new(),
+        work,
+    };
+    let (ids, next) = if own {
+        own_rows(&mut rd, identity, limit, cursor).await?
+    } else {
+        other_rows(&mut rd, identity, &peer_keys, limit, cursor).await?
+    };
+    // `limit` counts STATEMENT ids, cut on row boundaries: a row whose ids
+    // would pass it starts the next page; a row whose own ids pass it is
+    // returned alone (never dropped, never split).
+    let mut rows = Vec::with_capacity(ids.len());
+    let mut total = 0usize;
+    let mut cut = false;
+    for id in ids {
+        let held = dir.edition2_voices(&id).await?;
+        rd.work.store_reads += 1;
+        let mut statements = Vec::new();
+        let mut class = FeedClass::Rest;
+        for b in &held {
+            if let Ok(item) = feed_item(b) {
+                statements.push(item.statement_id);
+                class = item.class;
+            }
+        }
+        // ascending statement id, whatever order the backend returns
+        statements.sort_unstable();
+        if !rows.is_empty() && total + statements.len() > limit {
+            cut = true;
+            break;
+        }
+        total += statements.len();
+        rows.push(PersonRow {
+            row: id,
+            statements,
+            class,
+        });
+        if total >= limit {
+            cut = true;
+            break;
+        }
+    }
+    let next = if cut {
+        rows.last().map(|r: &PersonRow| r.row)
+    } else {
+        next
+    };
+    Ok(PersonPage {
+        rows,
+        next,
+        work: rd.work,
+    })
+}
+
+/// The person a key acts for; a key whose rows are not all held (a wait) is
+/// no one's here: the stricter reading, and the same for every identity asked.
+async fn person_of<D>(dir: &D, key: &Key) -> Result<Option<Key>, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match seats::person_of_key(dir, key).await {
+        Ok(p) => Ok(p),
+        Err(AskError::Waiting { .. }) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Whether `peer` is the person (own) and the keys the audience read lets
+/// `peer` receive for: itself, its one live owner, that owner's person and
+/// that person's keys (the readings `may_receive_in` makes of the PEER). Every
+/// read is keyed by the peer, never by the identity asked about, except the
+/// last comparison, which reads nothing.
+async fn peer_standing<D>(
+    dir: &D,
+    identity: &Key,
+    peer: &Key,
+    work: &mut PersonWork,
+) -> Result<(bool, BTreeSet<Key>), PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut held: BTreeSet<Key> = BTreeSet::from([peer.clone()]);
+    let mut own = peer == identity;
+    work.store_reads += 1;
+    if person_of(dir, peer).await?.as_ref() == Some(identity) {
+        own = true;
+    }
+    work.store_reads += 1;
+    if let Some(owner) = live_owner_of(dir, peer).await? {
+        work.store_reads += 1;
+        let person = person_of(dir, &owner)
+            .await?
+            .unwrap_or_else(|| owner.clone());
+        work.store_reads += 1;
+        held.insert(owner.clone());
+        held.insert(person.clone());
+        match seats::person_keys(dir, &person).await {
+            Ok(keys) => held.extend(keys),
+            Err(AskError::Waiting { .. }) => {}
+            Err(e) => return Err(e.into()),
+        }
+        if &owner == identity || &person == identity {
+            own = true;
+        }
+    }
+    Ok((own, held))
+}
+
+/// The own path: the person's whole key set (the identity and its live
+/// devices), each key's rows in any placement, and every device's occurrence
+/// row.
+async fn own_rows<D>(
+    rd: &mut Reader<'_, D>,
+    identity: &Key,
+    limit: usize,
+    cursor: Option<&RowId>,
+) -> Result<(Vec<RowId>, Option<RowId>), PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let dir = rd.dir;
+    rd.work.store_reads += 1;
+    let (keys, devices) = person_key_set(dir, identity).await?;
+    let occurrences: BTreeSet<RowId> = devices.iter().filter_map(|d| d.occurrence_row).collect();
+    let mut out: Vec<RowId> = Vec::with_capacity(limit);
+    let mut pos: Option<RowId> = cursor.copied();
+    loop {
+        // The first PAGE_MAX candidates after `pos`: the first PAGE_MAX of the
+        // union lie within the first PAGE_MAX of each side.
+        let mut cands: BTreeSet<RowId> = occurrences
+            .iter()
+            .filter(|r| pos.as_ref().is_none_or(|p| *r > p))
+            .copied()
+            .collect();
+        for k in &keys {
+            rd.work.store_reads += 1;
+            cands.extend(dir.edition2_rows_of_key(k, pos.as_ref(), PAGE_MAX).await?);
+        }
+        let batch: Vec<RowId> = cands.into_iter().take(PAGE_MAX).collect();
+        for id in &batch {
+            if rd.may(id).await? {
+                out.push(*id);
+                if out.len() == limit {
+                    return Ok((out, Some(*id)));
+                }
+            }
+        }
+        match batch.last() {
+            Some(last) if batch.len() == PAGE_MAX => pos = Some(*last),
+            _ => return Ok((out, None)),
+        }
+    }
+}
+
+/// The other path: a peer that is not the person. See [`person_rows`].
+async fn other_rows<D>(
+    rd: &mut Reader<'_, D>,
+    identity: &Key,
+    peer_keys: &BTreeSet<Key>,
+    limit: usize,
+    cursor: Option<&RowId>,
+) -> Result<(Vec<RowId>, Option<RowId>), PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let dir = rd.dir;
+    // Does the identity PUBLICLY exist for this peer: does it hold a row, in a
+    // placement other than `self`, that the peer may receive? Only then is
+    // its device set read (existence is already public there).
+    let mut public = false;
+    let mut at: Option<RowId> = None;
+    'probe: loop {
+        rd.work.store_reads += 1;
+        let page = dir
+            .edition2_rows_open_of_key(identity, at.as_ref(), PAGE_MAX)
+            .await?;
+        for id in &page {
+            if rd.may(id).await? {
+                public = true;
+                break 'probe;
+            }
+        }
+        match page.last() {
+            Some(last) if page.len() == PAGE_MAX => at = Some(*last),
+            _ => break,
+        }
+    }
+    // The occurrence rows are authored by the identity: the identity's own
+    // non-self rows already carry every occurrence a stranger may receive, so
+    // no per-device occurrence set is added (it would cost in proportion to
+    // the self-placed devices).
+    let mut keys: BTreeSet<Key> = BTreeSet::from([identity.clone()]);
+    if public {
+        rd.work.store_reads += 1;
+        match person_key_set(dir, identity).await {
+            Ok((all, _)) => keys = all,
+            // The devices are not all readable yet: the identity's own keys
+            // only, the stricter reading (a wait is not an answer).
+            Err(PersonError::Seats(e)) if matches!(*e, AskError::Waiting { .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    // Whose person a key is, read once per key per call.
+    let mut belongs: BTreeMap<Key, bool> = BTreeMap::new();
+    let mut out: Vec<RowId> = Vec::with_capacity(limit);
+    let mut pos: Option<RowId> = cursor.copied();
+    loop {
+        let mut cands: BTreeSet<RowId> = BTreeSet::new();
+        for k in &keys {
+            rd.work.store_reads += 1;
+            cands.extend(
+                dir.edition2_rows_open_of_key(k, pos.as_ref(), PAGE_MAX)
+                    .await?,
+            );
+        }
+        // Rows addressed to the peer (or a key it holds) that the person
+        // wrote or is the subject of: the first PAGE_MAX such rows after `pos`.
+        let mut addressed: BTreeSet<RowId> = BTreeSet::new();
+        for k in peer_keys {
+            let mut at = pos;
+            let mut got = 0usize;
+            loop {
+                rd.work.store_reads += 1;
+                let page = dir
+                    .edition2_rows_addressed_to(k, at.as_ref(), PAGE_MAX)
+                    .await?;
+                for id in &page {
+                    if of_person(rd, identity, id, &mut belongs).await? {
+                        addressed.insert(*id);
+                        got += 1;
+                    }
+                }
+                match page.last() {
+                    Some(last) if page.len() == PAGE_MAX && got < PAGE_MAX => at = Some(*last),
+                    _ => break,
+                }
+            }
+        }
+        cands.extend(addressed);
+        let batch: Vec<RowId> = cands.into_iter().take(PAGE_MAX).collect();
+        for id in &batch {
+            if rd.may(id).await? {
+                out.push(*id);
+                if out.len() == limit {
+                    return Ok((out, Some(*id)));
+                }
+            }
+        }
+        match batch.last() {
+            Some(last) if batch.len() == PAGE_MAX => pos = Some(*last),
+            _ => return Ok((out, None)),
+        }
+    }
+}
+
+/// Whether the row's author or `sub` is the identity or a key of its person,
+/// read through the KEY's own person (`seats::person_of_key`), never through
+/// the identity's rows.
+async fn of_person<D>(
+    rd: &mut Reader<'_, D>,
+    identity: &Key,
+    id: &RowId,
+    memo: &mut BTreeMap<Key, bool>,
+) -> Result<bool, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rd.work.store_reads += 1;
+    let Loaded::Row(r) = rows::load_row(rd.dir, id).await? else {
+        return Ok(false);
+    };
+    let mut named: Vec<Key> = vec![r.sub.clone()];
+    named.extend(r.author.clone());
+    for k in named {
+        if &k == identity {
+            return Ok(true);
+        }
+        let v = match memo.get(&k) {
+            Some(v) => *v,
+            None => {
+                rd.work.store_reads += 1;
+                let v = person_of(rd.dir, &k).await?.as_ref() == Some(identity);
+                memo.insert(k, v);
+                v
+            }
+        };
+        if v {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The identity's current key record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyRecordFacts {
+    /// The `key:record` row (of the held ones, the latest stated
+    /// `asserted_at`, then the greatest row id: a selection).
+    pub row: RowId,
+    /// Its stated `asserted_at`, POSIX ms.
+    pub asserted_at_ms: i64,
+    /// Whether the key has revoked itself (the Kernel's `key_end::revoked_at`).
+    pub revoked: bool,
+}
+
+/// A live device with the placement its occurrence row states.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceEntry {
+    /// The device and what its occurrence row writes.
+    pub device: Device,
+    /// The `cohort_scope` the occurrence row states.
+    pub scope: Option<String>,
+    /// The group id it names (`community_id` or `family_id`).
+    pub group: Option<String>,
+    /// The `for_key_id` of an addressed occurrence.
+    pub for_key_id: Option<String>,
+}
+
+/// A node a live owner binding of the identity binds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedNode {
+    /// The node key.
+    pub node: Key,
+    /// The live owner (the identity or one of its keys).
+    pub owner: Key,
+    /// The live binding rows (withdrawn ones are absent).
+    pub bindings: Vec<RowId>,
+}
+
+/// A route of a live device: its occurrence row's transport and dial hints,
+/// each CBOR-encoded as the row states it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceRoute {
+    /// The device key.
+    pub device: Key,
+    /// The occurrence row.
+    pub occurrence_row: RowId,
+    /// The `transport_destination` member, CBOR; `None` where it states none.
+    pub transport_destination: Option<Vec<u8>>,
+    /// The `dial_hints` member, CBOR; `None` where it states none.
+    pub dial_hints: Option<Vec<u8>>,
+}
+
+/// One call's answer: everything the seat lane says of the identity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonDirectory {
+    /// The identity asked.
+    pub identity: Key,
+    /// Its current key record, `None` where none is held.
+    pub key_record: Option<KeyRecordFacts>,
+    /// Its live devices (`seat::person_keys`), with occurrence rows and scopes.
+    pub devices: Vec<DeviceEntry>,
+    /// The nodes its live owner bindings bind.
+    pub owned_nodes: Vec<OwnedNode>,
+    /// The routes its live devices' occurrence rows state.
+    pub routes: Vec<DeviceRoute>,
+}
+
+/// **The person's directory entry**, composed of the seat lane's readings:
+/// `key:record`, [`seats::devices_of`] (live), [`seats::owner_reading`] over
+/// the nodes its keys bound, and the live occurrences' routes. A node whose
+/// bindings are not all held, or that is not owned by one of the person's
+/// keys, is not listed (a wait is not an answer).
+///
+/// # Errors
+/// [`PersonError`].
+pub async fn person_directory<D>(dir: &D, identity: &Key) -> Result<PersonDirectory, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // the key record
+    let mut best: Option<(i64, RowId)> = None;
+    for id in rows::rows_about_in_family(dir, &family_id("key:record"), identity).await? {
+        if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            let k = (r.asserted_at_ms, id);
+            if best.as_ref().is_none_or(|b| k > *b) {
+                best = Some(k);
+            }
+        }
+    }
+    let key_record = match best {
+        Some((asserted_at_ms, row)) => Some(KeyRecordFacts {
+            row,
+            asserted_at_ms,
+            revoked: seats::key_revoked_at(dir, identity, None).await?,
+        }),
+        None => None,
+    };
+    // the live devices
+    let mut devices = Vec::new();
+    let mut routes = Vec::new();
+    for device in seats::devices_of(dir, identity, false).await? {
+        let (mut scope, mut group, mut for_key_id) = (None, None, None);
+        if let Some(row) = device.occurrence_row {
+            if let Loaded::Row(r) = rows::load_row(dir, &row).await? {
+                let text = |m: &str| {
+                    r.payload
+                        .as_ref()
+                        .and_then(|p| p.get_text(m))
+                        .and_then(Value::as_text)
+                        .map(str::to_owned)
+                };
+                scope = text("cohort_scope");
+                group = text("family_id").or_else(|| text("community_id"));
+                for_key_id = text("for_key_id");
+                let enc = |m: &str| {
+                    r.payload
+                        .as_ref()
+                        .and_then(|p| p.get_text(m))
+                        .map(ciris_verify_core::cde::encode)
+                };
+                let (transport_destination, dial_hints) =
+                    (enc("transport_destination"), enc("dial_hints"));
+                if transport_destination.is_some() || dial_hints.is_some() {
+                    routes.push(DeviceRoute {
+                        device: device.key.clone(),
+                        occurrence_row: row,
+                        transport_destination,
+                        dial_hints,
+                    });
+                }
+            }
+        }
+        devices.push(DeviceEntry {
+            device,
+            scope,
+            group,
+            for_key_id,
+        });
+    }
+    // the owned nodes
+    let mut owners = seats::person_keys(dir, identity).await?;
+    owners.insert(identity.clone());
+    let family = family_id(OWNERSHIP);
+    let mut nodes: BTreeSet<Key> = BTreeSet::new();
+    for owner in &owners {
+        for id in dir.edition2_rows_authored_in_family(&family, owner).await? {
+            if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+                nodes.insert(r.sub.clone());
+            }
+        }
+    }
+    let mut owned: BTreeMap<Key, OwnedNode> = BTreeMap::new();
+    for node in &nodes {
+        let ids = rows::rows_about_in_family(dir, &family, node).await?;
+        let ids = not_by_room_keys(dir, &ids).await?;
+        let reading = match seats::owner_reading(dir, node, &ids).await {
+            Ok(r) => r,
+            Err(AskError::Waiting { .. }) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let Some(owner) = reading.owner else { continue };
+        if !owners.contains(&owner)
+            || reading.live.is_empty()
+            || !reading
+                .nodes_of
+                .get(&owner)
+                .is_some_and(|n| n.contains(node))
+        {
+            continue;
+        }
+        owned.insert(
+            node.clone(),
+            OwnedNode {
+                node: node.clone(),
+                owner,
+                bindings: reading.live,
+            },
+        );
+    }
+    Ok(PersonDirectory {
+        identity: identity.clone(),
+        key_record,
+        devices,
+        owned_nodes: owned.into_values().collect(),
+        routes,
+    })
+}

@@ -17,7 +17,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "B",
@@ -27,7 +28,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "C",
@@ -37,7 +39,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -137,6 +140,10 @@
          }
         ]
        }
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     }
@@ -323,7 +330,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -402,6 +410,10 @@
          }
         ]
        }
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     }
@@ -482,7 +494,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "B",
@@ -492,7 +505,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "C",
@@ -502,7 +516,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "D",
@@ -512,7 +527,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -612,6 +628,10 @@
          }
         ]
        }
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     },
@@ -655,6 +675,10 @@
      "payload": {
       "asserted_at": {
        "$ms": 3000
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      },
      "refs": {
@@ -766,7 +790,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "B",
@@ -776,7 +801,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "C",
@@ -786,7 +812,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "D",
@@ -796,7 +823,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -896,6 +924,10 @@
          }
         ]
        }
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     },
@@ -939,6 +971,10 @@
      "payload": {
       "asserted_at": {
        "$ms": 3000
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      },
      "refs": {
@@ -960,6 +996,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "subject_key_ids": {
@@ -997,6 +1037,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "asserted_at": {
        "$ms": 5000
       }
@@ -1019,6 +1063,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -1163,7 +1211,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "B",
@@ -1173,7 +1222,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "C",
@@ -1183,7 +1233,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "D",
@@ -1193,7 +1244,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -1293,6 +1345,10 @@
          }
         ]
        }
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     },
@@ -1308,6 +1364,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "subject_key_ids": {
@@ -1345,6 +1405,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "asserted_at": {
        "$ms": 3000
       }
@@ -1367,6 +1431,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -1437,6 +1505,10 @@
      "payload": {
       "asserted_at": {
        "$ms": 6000
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      },
      "refs": {
@@ -1486,6 +1558,10 @@
      "payload": {
       "asserted_at": {
        "$ms": 8000
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      },
      "refs": {
@@ -1507,6 +1583,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -1677,7 +1757,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "B",
@@ -1687,7 +1768,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "C",
@@ -1697,7 +1779,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "D",
@@ -1707,7 +1790,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -1807,6 +1891,10 @@
          }
         ]
        }
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     },
@@ -1822,6 +1910,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "subject_key_ids": {
@@ -1859,6 +1951,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "asserted_at": {
        "$ms": 3000
       }
@@ -1881,6 +1977,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -1951,6 +2051,10 @@
      "payload": {
       "asserted_at": {
        "$ms": 6000
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      },
      "refs": {
@@ -1971,6 +2075,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -2118,7 +2226,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "B",
@@ -2128,7 +2237,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "C",
@@ -2138,7 +2248,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "D",
@@ -2148,7 +2259,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -2248,6 +2360,10 @@
          }
         ]
        }
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     },
@@ -2263,6 +2379,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "subject_key_ids": {
@@ -2300,6 +2420,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "asserted_at": {
        "$ms": 3000
       }
@@ -2322,6 +2446,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -2392,6 +2520,10 @@
      "payload": {
       "asserted_at": {
        "$ms": 6000
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      },
      "refs": {
@@ -2413,6 +2545,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -2441,6 +2577,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "subject_key_ids": {
@@ -2478,6 +2618,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "asserted_at": {
        "$ms": 9000
       }
@@ -2508,6 +2652,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -2666,7 +2814,7 @@
    "id": "seat.root.r8_grant_seats_grantee",
    "source": {
     "check": "models/causal_kernel/check_delegation.py",
-    "case": "replaces 8 (a holder seat concluded by fiat, no wire form): the counted grant seats its grantee; as check_delegation.py's ROOT_CASES \"a root grant in force seats its grantee, and the charter's sub_delegation lets it pass the duty on\""
+    "case": "replaces 8 (a holder seat concluded by fiat, no wire form): the counted grant to a node seats it on its owner's acceptance; as check_delegation.py's ROOT_CASES \"a root grant in force seats its grantee, and the charter's sub_delegation lets it pass the duty on\""
    },
    "keys": [
     {
@@ -2677,7 +2825,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "h1",
@@ -2720,64 +2869,81 @@
      "records": "minter_supplies"
     },
     {
-     "name": "p1",
+     "name": "nA",
      "seed": 6,
+     "identity": "nA",
+     "identity_type": [
+      "node"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    },
+    {
+     "name": "p1",
+     "seed": 7,
      "identity": "p1",
      "identity_type": [
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "p2",
-     "seed": 7,
+     "seed": 8,
      "identity": "p2",
      "identity_type": [
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "r:h1",
-     "seed": 8,
+     "seed": 9,
      "identity": "r:h1",
      "identity_type": [
       "accord_holder"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "r:h2",
-     "seed": 9,
+     "seed": 10,
      "identity": "r:h2",
      "identity_type": [
       "accord_holder"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "r:h3",
-     "seed": 10,
+     "seed": 11,
      "identity": "r:h3",
      "identity_type": [
       "accord_holder"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "uA",
-     "seed": 11,
+     "seed": 12,
      "identity": "uA",
      "identity_type": [
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -2910,6 +3076,10 @@
       "consensus_protocol": "majority",
       "asserted_at": {
        "$ms": 1000
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "room"
       }
      }
     },
@@ -2918,7 +3088,7 @@
      "family": "trust:.job:.version",
      "dimension": "trust:confers:v1",
      "sub": {
-      "$identity": "uA"
+      "$identity": "nA"
      },
      "authorship": "counted",
      "payload": {
@@ -2928,6 +3098,7 @@
         "{group:room}"
        ]
       },
+      "cohort_scope": "federation",
       "asserted_at": {
        "$ms": 2000
       }
@@ -2939,24 +3110,50 @@
       }
      }
     },
+    "ob": {
+     "row_type": "delegates_to",
+     "family": "ownership:.relation:.target_kind:.version",
+     "dimension": "ownership:responsible_party:node:v1",
+     "sub": {
+      "$identity": "nA"
+     },
+     "authorship": "authored",
+     "author": "uA",
+     "payload": {
+      "delegation_purpose": "owner_binding",
+      "cohort_scope": "federation",
+      "asserted_at": {
+       "$ms": 3000
+      }
+     }
+    },
     "rs": {
      "row_type": "scores",
      "family": "membership:.stage",
      "dimension": "membership:acceptance:v1",
      "sub": {
-      "$identity": "uA"
+      "$identity": "nA"
      },
      "authorship": "authored",
      "author": "uA",
      "payload": {
+      "cohort_scope": "federation",
       "asserted_at": {
-       "$ms": 3000
+       "$ms": 4000
       }
      },
      "refs": {
       "answers": {
        "label": "gA",
        "id": "row"
+      },
+      "also": {
+       "cites": [
+        {
+         "label": "ob",
+         "id": "row"
+        }
+       ]
       }
      }
     },
@@ -2967,7 +3164,7 @@
       "$identity": "B"
      },
      "authorship": "authored",
-     "author": "uA",
+     "author": "nA",
      "payload": {
       "scope": {
        "$set": [
@@ -2979,7 +3176,7 @@
        "$group": "room"
       },
       "asserted_at": {
-       "$ms": 4000
+       "$ms": 5000
       }
      },
      "refs": {
@@ -3031,13 +3228,23 @@
      "as": "self"
     },
     {
+     "of": "ob",
+     "key": "uA",
+     "as": "self"
+    },
+    {
+     "of": "ob",
+     "key": "nA",
+     "as": "self"
+    },
+    {
      "of": "rs",
      "key": "uA",
      "as": "self"
     },
     {
      "of": "rd1",
-     "key": "uA",
+     "key": "nA",
      "as": "self"
     },
     {
@@ -3059,7 +3266,7 @@
     {
      "fn": "seat::Seats::stands",
      "subject": {
-      "key": "uA",
+      "key": "nA",
       "scope": "infra",
       "obj": {
        "label": "room",
@@ -3101,25 +3308,15 @@
    ]
   },
   {
-   "id": "seat.root.r9_hop_not_accepted",
+   "id": "seat.root.r8_acceptance_by_grantee_not_seated",
    "source": {
     "check": "models/causal_kernel/check_delegation.py",
-    "case": "replaces 9 (a holder seat concluded by fiat, no wire form): two consents, a hop the delegate has not accepted; check_delegation.py's ROOT_CASES \"a root grant in force seats its grantee, and the charter's sub_delegation lets it pass the duty on\" with rd1 unaccepted"
+    "case": "beside 8: the same grant, the acceptance authored by the grantee nA itself (acceptance_by_grantee): nA is not seated; check_delegation.py's ROOT_CASES \"the acceptance is signed by the grantee's own key: acceptance_by_grantee, and it seats nothing\""
    },
    "keys": [
     {
-     "name": "B",
-     "seed": 1,
-     "identity": "B",
-     "identity_type": [
-      "user"
-     ],
-     "kind": "genesis",
-     "records": "minter_supplies"
-    },
-    {
      "name": "h1",
-     "seed": 2,
+     "seed": 1,
      "identity": "h1",
      "identity_type": [
       "accord_holder"
@@ -3129,7 +3326,7 @@
     },
     {
      "name": "h2",
-     "seed": 3,
+     "seed": 2,
      "identity": "h2",
      "identity_type": [
       "accord_holder"
@@ -3139,7 +3336,7 @@
     },
     {
      "name": "h3",
-     "seed": 4,
+     "seed": 3,
      "identity": "h3",
      "identity_type": [
       "accord_holder"
@@ -3149,13 +3346,24 @@
     },
     {
      "name": "n1",
-     "seed": 5,
+     "seed": 4,
      "identity": "n1",
      "identity_type": [
       "node"
      ],
      "kind": "genesis",
      "records": "minter_supplies"
+    },
+    {
+     "name": "nA",
+     "seed": 5,
+     "identity": "nA",
+     "identity_type": [
+      "node"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "p1",
@@ -3165,7 +3373,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "p2",
@@ -3175,7 +3384,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "r:h1",
@@ -3185,7 +3395,8 @@
       "accord_holder"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "r:h2",
@@ -3195,7 +3406,8 @@
       "accord_holder"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "r:h3",
@@ -3205,7 +3417,8 @@
       "accord_holder"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "uA",
@@ -3215,7 +3428,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -3348,6 +3562,10 @@
       "consensus_protocol": "majority",
       "asserted_at": {
        "$ms": 1000
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "room"
       }
      }
     },
@@ -3356,7 +3574,7 @@
      "family": "trust:.job:.version",
      "dimension": "trust:confers:v1",
      "sub": {
-      "$identity": "uA"
+      "$identity": "nA"
      },
      "authorship": "counted",
      "payload": {
@@ -3366,6 +3584,418 @@
         "{group:room}"
        ]
       },
+      "cohort_scope": "federation",
+      "asserted_at": {
+       "$ms": 2000
+      }
+     },
+     "refs": {
+      "head": {
+       "label": "b0",
+       "id": "object"
+      }
+     }
+    },
+    "ob": {
+     "row_type": "delegates_to",
+     "family": "ownership:.relation:.target_kind:.version",
+     "dimension": "ownership:responsible_party:node:v1",
+     "sub": {
+      "$identity": "nA"
+     },
+     "authorship": "authored",
+     "author": "uA",
+     "payload": {
+      "delegation_purpose": "owner_binding",
+      "cohort_scope": "federation",
+      "asserted_at": {
+       "$ms": 3000
+      }
+     }
+    },
+    "rs": {
+     "row_type": "scores",
+     "family": "membership:.stage",
+     "dimension": "membership:acceptance:v1",
+     "sub": {
+      "$identity": "nA"
+     },
+     "authorship": "authored",
+     "author": "nA",
+     "payload": {
+      "cohort_scope": "federation",
+      "asserted_at": {
+       "$ms": 4000
+      }
+     },
+     "refs": {
+      "answers": {
+       "label": "gA",
+       "id": "row"
+      },
+      "also": {
+       "cites": [
+        {
+         "label": "ob",
+         "id": "row"
+        }
+       ]
+      }
+     }
+    }
+   },
+   "statements": [
+    {
+     "of": "b0",
+     "key": "h1",
+     "as": "self"
+    },
+    {
+     "of": "b0",
+     "key": "h2",
+     "as": "self"
+    },
+    {
+     "of": "b0",
+     "key": "h3",
+     "as": "self"
+    },
+    {
+     "of": "room",
+     "key": "p1",
+     "as": "self"
+    },
+    {
+     "of": "room",
+     "key": "p2",
+     "as": "self"
+    },
+    {
+     "of": "gA",
+     "key": "h1",
+     "as": "self"
+    },
+    {
+     "of": "gA",
+     "key": "h2",
+     "as": "self"
+    },
+    {
+     "of": "ob",
+     "key": "uA",
+     "as": "self"
+    },
+    {
+     "of": "ob",
+     "key": "nA",
+     "as": "self"
+    },
+    {
+     "of": "rs",
+     "key": "nA",
+     "as": "self"
+    }
+   ],
+   "reader": {
+    "identity": null,
+    "anchor": {
+     "bundle": {
+      "label": "b0",
+      "id": "object"
+     }
+    }
+   },
+   "questions": [
+    {
+     "fn": "seat::Seats::stands",
+     "subject": {
+      "key": "nA",
+      "scope": "infra",
+      "obj": {
+       "label": "room",
+       "id": "row"
+      }
+     },
+     "reader": {
+      "identity": null,
+      "anchor": {
+       "bundle": {
+        "label": "b0",
+        "id": "object"
+       }
+      }
+     },
+     "expected": false
+    }
+   ]
+  },
+  {
+   "id": "seat.root.r8_person_grantee_not_seated",
+   "source": {
+    "check": "models/causal_kernel/check_delegation.py",
+    "case": "beside 8: a grant naming a bare person key, accepted by that key (grantee_has_no_owner): it is not seated; check_delegation.py's ROOT_CASES \"a grant naming a bare person's key, accepted by that key (no owner-binding at all): grantee_has_no_owner, and it seats nothing\""
+   },
+   "keys": [
+    {
+     "name": "h1",
+     "seed": 1,
+     "identity": "h1",
+     "identity_type": [
+      "accord_holder"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies"
+    },
+    {
+     "name": "h2",
+     "seed": 2,
+     "identity": "h2",
+     "identity_type": [
+      "accord_holder"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies"
+    },
+    {
+     "name": "h3",
+     "seed": 3,
+     "identity": "h3",
+     "identity_type": [
+      "accord_holder"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies"
+    },
+    {
+     "name": "n1",
+     "seed": 4,
+     "identity": "n1",
+     "identity_type": [
+      "node"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies"
+    },
+    {
+     "name": "p1",
+     "seed": 5,
+     "identity": "p1",
+     "identity_type": [
+      "user"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    },
+    {
+     "name": "p2",
+     "seed": 6,
+     "identity": "p2",
+     "identity_type": [
+      "user"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    },
+    {
+     "name": "r:h1",
+     "seed": 7,
+     "identity": "r:h1",
+     "identity_type": [
+      "accord_holder"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    },
+    {
+     "name": "r:h2",
+     "seed": 8,
+     "identity": "r:h2",
+     "identity_type": [
+      "accord_holder"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    },
+    {
+     "name": "r:h3",
+     "seed": 9,
+     "identity": "r:h3",
+     "identity_type": [
+      "accord_holder"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    },
+    {
+     "name": "uP",
+     "seed": 10,
+     "identity": "uP",
+     "identity_type": [
+      "user"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    }
+   ],
+   "placement": {
+    "groups": {
+     "room": {
+      "founding": {
+       "group_kind": "community",
+       "first_members": [
+        "p1",
+        "p2"
+       ],
+       "founded_at": {
+        "$ms": 1000
+       },
+       "nonce": {
+        "$fill": {
+         "byte": 7,
+         "len": 32
+        }
+       }
+      }
+     }
+    }
+   },
+   "objects": {
+    "b0": {
+     "typ": "ceg-genesis-bundle/2",
+     "author": null,
+     "iat": 0,
+     "payload": {
+      "version": 1,
+      "asserted_at": {
+       "$ms": 0
+      },
+      "family_key_id": "fam",
+      "holders": {
+       "$set": [
+        {
+         "$identity": "h1"
+        },
+        {
+         "$identity": "h2"
+        },
+        {
+         "$identity": "h3"
+        }
+       ]
+      },
+      "serve_nodes": {
+       "$set": [
+        {
+         "$identity": "n1"
+        }
+       ]
+      },
+      "charter": {
+       "recovery_commitments": {
+        "{identity:h1}": {
+         "$commitment": [
+          "r:h1"
+         ]
+        },
+        "{identity:h2}": {
+         "$commitment": [
+          "r:h2"
+         ]
+        },
+        "{identity:h3}": {
+         "$commitment": [
+          "r:h3"
+         ]
+        }
+       },
+       "scope": {
+        "$set": [
+         "infra",
+         "infra:attest",
+         "infra:serve",
+         "sub_delegation"
+        ]
+       }
+      }
+     }
+    }
+   },
+   "rows": {
+    "room": {
+     "row_type": "scores",
+     "family": "group:roster",
+     "sub": {
+      "$group": "room"
+     },
+     "authorship": "counted",
+     "payload": {
+      "group_kind": "community",
+      "group": {
+       "$group": "room"
+      },
+      "name": "room",
+      "version": 1,
+      "members": {
+       "$set": [
+        {
+         "key": {
+          "$identity": "p1"
+         },
+         "joined_at": {
+          "$ms": 1000
+         }
+        },
+        {
+         "key": {
+          "$identity": "p2"
+         },
+         "joined_at": {
+          "$ms": 1000
+         }
+        }
+       ]
+      },
+      "founded_at": {
+       "$ms": 1000
+      },
+      "nonce": {
+       "$fill": {
+        "byte": 7,
+        "len": 32
+       }
+      },
+      "consensus_protocol": "majority",
+      "asserted_at": {
+       "$ms": 1000
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "room"
+      }
+     }
+    },
+    "gP": {
+     "row_type": "delegates_to",
+     "family": "trust:.job:.version",
+     "dimension": "trust:confers:v1",
+     "sub": {
+      "$identity": "uP"
+     },
+     "authorship": "counted",
+     "payload": {
+      "scope": {
+       "$set": [
+        "infra",
+        "{group:room}"
+       ]
+      },
+      "cohort_scope": "federation",
       "asserted_at": {
        "$ms": 2000
       }
@@ -3382,19 +4012,443 @@
      "family": "membership:.stage",
      "dimension": "membership:acceptance:v1",
      "sub": {
-      "$identity": "uA"
+      "$identity": "uP"
      },
      "authorship": "authored",
-     "author": "uA",
+     "author": "uP",
      "payload": {
+      "cohort_scope": "federation",
       "asserted_at": {
        "$ms": 3000
       }
      },
      "refs": {
       "answers": {
+       "label": "gP",
+       "id": "row"
+      }
+     }
+    }
+   },
+   "statements": [
+    {
+     "of": "b0",
+     "key": "h1",
+     "as": "self"
+    },
+    {
+     "of": "b0",
+     "key": "h2",
+     "as": "self"
+    },
+    {
+     "of": "b0",
+     "key": "h3",
+     "as": "self"
+    },
+    {
+     "of": "room",
+     "key": "p1",
+     "as": "self"
+    },
+    {
+     "of": "room",
+     "key": "p2",
+     "as": "self"
+    },
+    {
+     "of": "gP",
+     "key": "h1",
+     "as": "self"
+    },
+    {
+     "of": "gP",
+     "key": "h2",
+     "as": "self"
+    },
+    {
+     "of": "rs",
+     "key": "uP",
+     "as": "self"
+    }
+   ],
+   "reader": {
+    "identity": null,
+    "anchor": {
+     "bundle": {
+      "label": "b0",
+      "id": "object"
+     }
+    }
+   },
+   "questions": [
+    {
+     "fn": "seat::Seats::stands",
+     "subject": {
+      "key": "uP",
+      "scope": "infra",
+      "obj": {
+       "label": "room",
+       "id": "row"
+      }
+     },
+     "reader": {
+      "identity": null,
+      "anchor": {
+       "bundle": {
+        "label": "b0",
+        "id": "object"
+       }
+      }
+     },
+     "expected": false
+    }
+   ]
+  },
+  {
+   "id": "seat.root.r9_hop_not_accepted",
+   "source": {
+    "check": "models/causal_kernel/check_delegation.py",
+    "case": "replaces 9 (a holder seat concluded by fiat, no wire form): two consents, a hop the delegate has not accepted; check_delegation.py's ROOT_CASES \"a root grant in force seats its grantee, and the charter's sub_delegation lets it pass the duty on\" with rd1 unaccepted"
+   },
+   "keys": [
+    {
+     "name": "B",
+     "seed": 1,
+     "identity": "B",
+     "identity_type": [
+      "user"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    },
+    {
+     "name": "h1",
+     "seed": 2,
+     "identity": "h1",
+     "identity_type": [
+      "accord_holder"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies"
+    },
+    {
+     "name": "h2",
+     "seed": 3,
+     "identity": "h2",
+     "identity_type": [
+      "accord_holder"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies"
+    },
+    {
+     "name": "h3",
+     "seed": 4,
+     "identity": "h3",
+     "identity_type": [
+      "accord_holder"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies"
+    },
+    {
+     "name": "n1",
+     "seed": 5,
+     "identity": "n1",
+     "identity_type": [
+      "node"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies"
+    },
+    {
+     "name": "nA",
+     "seed": 6,
+     "identity": "nA",
+     "identity_type": [
+      "node"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    },
+    {
+     "name": "p1",
+     "seed": 7,
+     "identity": "p1",
+     "identity_type": [
+      "user"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    },
+    {
+     "name": "p2",
+     "seed": 8,
+     "identity": "p2",
+     "identity_type": [
+      "user"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    },
+    {
+     "name": "r:h1",
+     "seed": 9,
+     "identity": "r:h1",
+     "identity_type": [
+      "accord_holder"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    },
+    {
+     "name": "r:h2",
+     "seed": 10,
+     "identity": "r:h2",
+     "identity_type": [
+      "accord_holder"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    },
+    {
+     "name": "r:h3",
+     "seed": 11,
+     "identity": "r:h3",
+     "identity_type": [
+      "accord_holder"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    },
+    {
+     "name": "uA",
+     "seed": 12,
+     "identity": "uA",
+     "identity_type": [
+      "user"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    }
+   ],
+   "placement": {
+    "groups": {
+     "room": {
+      "founding": {
+       "group_kind": "community",
+       "first_members": [
+        "p1",
+        "p2"
+       ],
+       "founded_at": {
+        "$ms": 1000
+       },
+       "nonce": {
+        "$fill": {
+         "byte": 7,
+         "len": 32
+        }
+       }
+      }
+     }
+    }
+   },
+   "objects": {
+    "b0": {
+     "typ": "ceg-genesis-bundle/2",
+     "author": null,
+     "iat": 0,
+     "payload": {
+      "version": 1,
+      "asserted_at": {
+       "$ms": 0
+      },
+      "family_key_id": "fam",
+      "holders": {
+       "$set": [
+        {
+         "$identity": "h1"
+        },
+        {
+         "$identity": "h2"
+        },
+        {
+         "$identity": "h3"
+        }
+       ]
+      },
+      "serve_nodes": {
+       "$set": [
+        {
+         "$identity": "n1"
+        }
+       ]
+      },
+      "charter": {
+       "recovery_commitments": {
+        "{identity:h1}": {
+         "$commitment": [
+          "r:h1"
+         ]
+        },
+        "{identity:h2}": {
+         "$commitment": [
+          "r:h2"
+         ]
+        },
+        "{identity:h3}": {
+         "$commitment": [
+          "r:h3"
+         ]
+        }
+       },
+       "scope": {
+        "$set": [
+         "infra",
+         "infra:attest",
+         "infra:serve",
+         "sub_delegation"
+        ]
+       }
+      }
+     }
+    }
+   },
+   "rows": {
+    "room": {
+     "row_type": "scores",
+     "family": "group:roster",
+     "sub": {
+      "$group": "room"
+     },
+     "authorship": "counted",
+     "payload": {
+      "group_kind": "community",
+      "group": {
+       "$group": "room"
+      },
+      "name": "room",
+      "version": 1,
+      "members": {
+       "$set": [
+        {
+         "key": {
+          "$identity": "p1"
+         },
+         "joined_at": {
+          "$ms": 1000
+         }
+        },
+        {
+         "key": {
+          "$identity": "p2"
+         },
+         "joined_at": {
+          "$ms": 1000
+         }
+        }
+       ]
+      },
+      "founded_at": {
+       "$ms": 1000
+      },
+      "nonce": {
+       "$fill": {
+        "byte": 7,
+        "len": 32
+       }
+      },
+      "consensus_protocol": "majority",
+      "asserted_at": {
+       "$ms": 1000
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "room"
+      }
+     }
+    },
+    "gA": {
+     "row_type": "delegates_to",
+     "family": "trust:.job:.version",
+     "dimension": "trust:confers:v1",
+     "sub": {
+      "$identity": "nA"
+     },
+     "authorship": "counted",
+     "payload": {
+      "scope": {
+       "$set": [
+        "infra",
+        "{group:room}"
+       ]
+      },
+      "cohort_scope": "federation",
+      "asserted_at": {
+       "$ms": 2000
+      }
+     },
+     "refs": {
+      "head": {
+       "label": "b0",
+       "id": "object"
+      }
+     }
+    },
+    "ob": {
+     "row_type": "delegates_to",
+     "family": "ownership:.relation:.target_kind:.version",
+     "dimension": "ownership:responsible_party:node:v1",
+     "sub": {
+      "$identity": "nA"
+     },
+     "authorship": "authored",
+     "author": "uA",
+     "payload": {
+      "delegation_purpose": "owner_binding",
+      "cohort_scope": "federation",
+      "asserted_at": {
+       "$ms": 3000
+      }
+     }
+    },
+    "rs": {
+     "row_type": "scores",
+     "family": "membership:.stage",
+     "dimension": "membership:acceptance:v1",
+     "sub": {
+      "$identity": "nA"
+     },
+     "authorship": "authored",
+     "author": "uA",
+     "payload": {
+      "cohort_scope": "federation",
+      "asserted_at": {
+       "$ms": 4000
+      }
+     },
+     "refs": {
+      "answers": {
        "label": "gA",
        "id": "row"
+      },
+      "also": {
+       "cites": [
+        {
+         "label": "ob",
+         "id": "row"
+        }
+       ]
       }
      }
     },
@@ -3405,7 +4459,7 @@
       "$identity": "B"
      },
      "authorship": "authored",
-     "author": "uA",
+     "author": "nA",
      "payload": {
       "scope": {
        "$set": [
@@ -3417,7 +4471,7 @@
        "$group": "room"
       },
       "asserted_at": {
-       "$ms": 4000
+       "$ms": 5000
       }
      },
      "refs": {
@@ -3469,13 +4523,23 @@
      "as": "self"
     },
     {
+     "of": "ob",
+     "key": "uA",
+     "as": "self"
+    },
+    {
+     "of": "ob",
+     "key": "nA",
+     "as": "self"
+    },
+    {
      "of": "rs",
      "key": "uA",
      "as": "self"
     },
     {
      "of": "rd1",
-     "key": "uA",
+     "key": "nA",
      "as": "self"
     }
    ],
@@ -3492,7 +4556,7 @@
     {
      "fn": "seat::Seats::stands",
      "subject": {
-      "key": "uA",
+      "key": "nA",
       "scope": "infra",
       "obj": {
        "label": "room",
@@ -3578,7 +4642,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "k2",
@@ -3588,7 +4653,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "k3",
@@ -3598,7 +4664,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "k4",
@@ -3608,7 +4675,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "k5",
@@ -3618,7 +4686,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "k6",
@@ -3628,7 +4697,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "n1",
@@ -3641,64 +4711,81 @@
      "records": "minter_supplies"
     },
     {
-     "name": "p1",
+     "name": "nA",
      "seed": 11,
+     "identity": "nA",
+     "identity_type": [
+      "node"
+     ],
+     "kind": "genesis",
+     "records": "minter_supplies",
+     "scope": "federation"
+    },
+    {
+     "name": "p1",
+     "seed": 12,
      "identity": "p1",
      "identity_type": [
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "p2",
-     "seed": 12,
+     "seed": 13,
      "identity": "p2",
      "identity_type": [
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "r:h1",
-     "seed": 13,
+     "seed": 14,
      "identity": "r:h1",
      "identity_type": [
       "accord_holder"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "r:h2",
-     "seed": 14,
+     "seed": 15,
      "identity": "r:h2",
      "identity_type": [
       "accord_holder"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "r:h3",
-     "seed": 15,
+     "seed": 16,
      "identity": "r:h3",
      "identity_type": [
       "accord_holder"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "uA",
-     "seed": 16,
+     "seed": 17,
      "identity": "uA",
      "identity_type": [
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -3831,6 +4918,10 @@
       "consensus_protocol": "majority",
       "asserted_at": {
        "$ms": 1000
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "room"
       }
      }
     },
@@ -3839,7 +4930,7 @@
      "family": "trust:.job:.version",
      "dimension": "trust:confers:v1",
      "sub": {
-      "$identity": "uA"
+      "$identity": "nA"
      },
      "authorship": "counted",
      "payload": {
@@ -3849,6 +4940,7 @@
         "{group:room}"
        ]
       },
+      "cohort_scope": "federation",
       "asserted_at": {
        "$ms": 2000
       }
@@ -3860,24 +4952,50 @@
       }
      }
     },
+    "ob": {
+     "row_type": "delegates_to",
+     "family": "ownership:.relation:.target_kind:.version",
+     "dimension": "ownership:responsible_party:node:v1",
+     "sub": {
+      "$identity": "nA"
+     },
+     "authorship": "authored",
+     "author": "uA",
+     "payload": {
+      "delegation_purpose": "owner_binding",
+      "cohort_scope": "federation",
+      "asserted_at": {
+       "$ms": 3000
+      }
+     }
+    },
     "rs": {
      "row_type": "scores",
      "family": "membership:.stage",
      "dimension": "membership:acceptance:v1",
      "sub": {
-      "$identity": "uA"
+      "$identity": "nA"
      },
      "authorship": "authored",
      "author": "uA",
      "payload": {
+      "cohort_scope": "federation",
       "asserted_at": {
-       "$ms": 3000
+       "$ms": 4000
       }
      },
      "refs": {
       "answers": {
        "label": "gA",
        "id": "row"
+      },
+      "also": {
+       "cites": [
+        {
+         "label": "ob",
+         "id": "row"
+        }
+       ]
       }
      }
     },
@@ -3888,7 +5006,7 @@
       "$identity": "k1"
      },
      "authorship": "authored",
-     "author": "uA",
+     "author": "nA",
      "payload": {
       "scope": {
        "$set": [
@@ -3901,7 +5019,7 @@
        "$group": "room"
       },
       "asserted_at": {
-       "$ms": 4000
+       "$ms": 5000
       }
      },
      "refs": {
@@ -3935,7 +5053,7 @@
        "$group": "room"
       },
       "asserted_at": {
-       "$ms": 5000
+       "$ms": 6000
       }
      },
      "refs": {
@@ -3969,7 +5087,7 @@
        "$group": "room"
       },
       "asserted_at": {
-       "$ms": 6000
+       "$ms": 7000
       }
      },
      "refs": {
@@ -4003,7 +5121,7 @@
        "$group": "room"
       },
       "asserted_at": {
-       "$ms": 7000
+       "$ms": 8000
       }
      },
      "refs": {
@@ -4037,7 +5155,7 @@
        "$group": "room"
       },
       "asserted_at": {
-       "$ms": 8000
+       "$ms": 9000
       }
      },
      "refs": {
@@ -4071,7 +5189,7 @@
        "$group": "room"
       },
       "asserted_at": {
-       "$ms": 9000
+       "$ms": 10000
       }
      },
      "refs": {
@@ -4123,13 +5241,23 @@
      "as": "self"
     },
     {
+     "of": "ob",
+     "key": "uA",
+     "as": "self"
+    },
+    {
+     "of": "ob",
+     "key": "nA",
+     "as": "self"
+    },
+    {
      "of": "rs",
      "key": "uA",
      "as": "self"
     },
     {
      "of": "c1",
-     "key": "uA",
+     "key": "nA",
      "as": "self"
     },
     {
@@ -4257,7 +5385,8 @@
       "agent"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "p1",
@@ -4267,7 +5396,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "p2",
@@ -4277,7 +5407,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -4358,6 +5489,10 @@
          }
         ]
        }
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     },
@@ -4373,6 +5508,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "subject_key_ids": {
@@ -4410,6 +5549,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "asserted_at": {
        "$ms": 3000
       }
@@ -4432,6 +5575,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -4578,7 +5725,8 @@
      "kind": "genesis",
      "records": [
       "rag"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "N",
@@ -4588,7 +5736,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "OW",
@@ -4598,7 +5747,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "p1",
@@ -4608,7 +5758,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "p2",
@@ -4618,7 +5769,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "p3",
@@ -4628,7 +5780,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -4677,7 +5830,8 @@
       },
       "valid_until": {
        "$ms": 7776000000
-      }
+      },
+      "cohort_scope": "federation"
      }
     },
     "g": {
@@ -4746,6 +5900,10 @@
          }
         ]
        }
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     },
@@ -4761,6 +5919,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "subject_key_ids": {
@@ -4798,6 +5960,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "asserted_at": {
        "$ms": 4000
       }
@@ -4820,6 +5986,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -4881,6 +6051,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "subject_key_ids": {
        "$set": [
         {
@@ -4916,6 +6090,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "asserted_at": {
        "$ms": 8000
       }
@@ -4938,6 +6116,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -5108,7 +6290,11 @@
      "records": [
       "rec.AG"
      ],
-     "room": "g"
+     "room": "g",
+     "scope": "community",
+     "community_id": {
+      "$group": "g"
+     }
     },
     {
      "name": "m1",
@@ -5121,7 +6307,11 @@
      "records": [
       "rec.m1"
      ],
-     "room": "g"
+     "room": "g",
+     "scope": "community",
+     "community_id": {
+      "$group": "g"
+     }
     },
     {
      "name": "m2",
@@ -5134,7 +6324,11 @@
      "records": [
       "rec.m2"
      ],
-     "room": "g"
+     "room": "g",
+     "scope": "community",
+     "community_id": {
+      "$group": "g"
+     }
     },
     {
      "name": "m3",
@@ -5147,7 +6341,11 @@
      "records": [
       "rec.m3"
      ],
-     "room": "g"
+     "room": "g",
+     "scope": "community",
+     "community_id": {
+      "$group": "g"
+     }
     },
     {
      "name": "m4",
@@ -5160,7 +6358,11 @@
      "records": [
       "rec.m4"
      ],
-     "room": "g"
+     "room": "g",
+     "scope": "community",
+     "community_id": {
+      "$group": "g"
+     }
     },
     {
      "name": "q",
@@ -5173,7 +6375,11 @@
      "records": [
       "rec.q"
      ],
-     "room": "g"
+     "room": "g",
+     "scope": "community",
+     "community_id": {
+      "$group": "g"
+     }
     },
     {
      "name": "person.AG",
@@ -5183,7 +6389,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "person.m1",
@@ -5193,7 +6400,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "person.m2",
@@ -5203,7 +6411,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "person.m3",
@@ -5213,7 +6422,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "person.m4",
@@ -5223,7 +6433,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "person.q",
@@ -5233,7 +6444,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -5301,6 +6513,10 @@
       },
       "asserted_at": {
        "$ms": 600
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     },
@@ -5344,6 +6560,10 @@
       },
       "asserted_at": {
        "$ms": 500
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     },
@@ -5387,6 +6607,10 @@
       },
       "asserted_at": {
        "$ms": 400
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     },
@@ -5430,6 +6654,10 @@
       },
       "asserted_at": {
        "$ms": 300
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     },
@@ -5473,6 +6701,10 @@
       },
       "asserted_at": {
        "$ms": 200
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     },
@@ -5516,6 +6748,10 @@
       },
       "asserted_at": {
        "$ms": 100
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     },
@@ -5600,7 +6836,11 @@
         ]
        }
       },
-      "membership": "private"
+      "membership": "private",
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      }
      },
      "refs": {
       "also": {
@@ -5643,6 +6883,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "subject_key_ids": {
@@ -5688,6 +6932,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "asserted_at": {
        "$ms": 3000
       }
@@ -5718,6 +6966,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -5768,6 +7020,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "subject_key_ids": {
        "$set": [
         {
@@ -5811,6 +7067,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "asserted_at": {
        "$ms": 6000
       }
@@ -5841,6 +7101,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -5890,6 +7154,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "member": {
        "$identity": "q"
       },
@@ -5930,6 +7198,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "subject_key_ids": {
@@ -5975,6 +7247,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "asserted_at": {
        "$ms": 10000
       }
@@ -6005,6 +7281,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -6264,7 +7544,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "B",
@@ -6274,7 +7555,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "C",
@@ -6284,7 +7566,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -6333,7 +7616,8 @@
          },
          "joined_at": {
           "$ms": 1000
-         }
+         },
+         "role": "founder"
         },
         {
          "key": {
@@ -6341,7 +7625,8 @@
          },
          "joined_at": {
           "$ms": 1000
-         }
+         },
+         "role": "member"
         },
         {
          "key": {
@@ -6349,7 +7634,8 @@
          },
          "joined_at": {
           "$ms": 1000
-         }
+         },
+         "role": "member"
         }
        ]
       },
@@ -6366,14 +7652,9 @@
         "len": 32
        }
       },
-      "duty_holders": {
-       "founder": {
-        "$set": [
-         {
-          "$identity": "A"
-         }
-        ]
-       }
+      "cohort_scope": "family",
+      "family_id": {
+       "$group": "g"
       }
      }
     },
@@ -6399,7 +7680,8 @@
          },
          "joined_at": {
           "$ms": 1000
-         }
+         },
+         "role": "founder"
         },
         {
          "key": {
@@ -6407,7 +7689,8 @@
          },
          "joined_at": {
           "$ms": 1000
-         }
+         },
+         "role": "member"
         },
         {
          "key": {
@@ -6415,7 +7698,8 @@
          },
          "joined_at": {
           "$ms": 1000
-         }
+         },
+         "role": "member"
         }
        ]
       },
@@ -6428,6 +7712,10 @@
       },
       "dissolved_at": {
        "$ms": 100
+      },
+      "cohort_scope": "family",
+      "family_id": {
+       "$group": "g"
       }
      },
      "refs": {
@@ -6491,7 +7779,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "B",
@@ -6501,7 +7790,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "C",
@@ -6511,7 +7801,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "D",
@@ -6521,7 +7812,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "E",
@@ -6531,7 +7823,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "F",
@@ -6541,7 +7834,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "X",
@@ -6551,7 +7845,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -6668,28 +7963,40 @@
          }
         ]
        }
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     },
     "wc": {
-     "row_type": "withdraws",
-     "family": "group:roster",
+     "row_type": "scores",
+     "family": "membership:.stage",
+     "dimension": "membership:resignation:v1",
      "sub": {
-      "$group": "g"
+      "$identity": "C"
      },
      "authorship": "authored",
      "author": "C",
      "payload": {
+      "group_kind": "community",
+      "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
+      "member": {
+       "$identity": "C"
+      },
       "asserted_at": {
        "$ms": 2000
       }
      },
      "refs": {
       "head": {
-       "label": "g",
-       "id": "row"
-      },
-      "target": {
        "label": "g",
        "id": "row"
       }
@@ -6707,6 +8014,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "subject_key_ids": {
@@ -6744,6 +8055,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "asserted_at": {
        "$ms": 4000
       }
@@ -6774,6 +8089,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -6822,6 +8141,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "subject_key_ids": {
        "$set": [
         {
@@ -6857,6 +8180,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "asserted_at": {
        "$ms": 7000
       }
@@ -6879,6 +8206,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {
@@ -7052,7 +8383,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "B",
@@ -7062,7 +8394,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "C",
@@ -7072,7 +8405,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "D",
@@ -7082,7 +8416,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     },
     {
      "name": "X",
@@ -7092,7 +8427,8 @@
       "user"
      ],
      "kind": "genesis",
-     "records": "minter_supplies"
+     "records": "minter_supplies",
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -7191,28 +8527,40 @@
          }
         ]
        }
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
       }
      }
     },
     "wc": {
-     "row_type": "withdraws",
-     "family": "group:roster",
+     "row_type": "scores",
+     "family": "membership:.stage",
+     "dimension": "membership:resignation:v1",
      "sub": {
-      "$group": "g"
+      "$identity": "C"
      },
      "authorship": "authored",
      "author": "C",
      "payload": {
+      "group_kind": "community",
+      "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
+      "member": {
+       "$identity": "C"
+      },
       "asserted_at": {
        "$ms": 2000
       }
      },
      "refs": {
       "head": {
-       "label": "g",
-       "id": "row"
-      },
-      "target": {
        "label": "g",
        "id": "row"
       }
@@ -7230,6 +8578,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "subject_key_ids": {
@@ -7267,6 +8619,10 @@
       "group": {
        "$group": "g"
       },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "g"
+      },
       "asserted_at": {
        "$ms": 4000
       }
@@ -7289,6 +8645,10 @@
      "payload": {
       "group_kind": "community",
       "group": {
+       "$group": "g"
+      },
+      "cohort_scope": "community",
+      "community_id": {
        "$group": "g"
       },
       "member": {

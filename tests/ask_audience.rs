@@ -34,16 +34,20 @@ const SEED_A: u8 = 0x61;
 const SEAT_ROUTE_ROW: &str = "4c247146dc05b1cc38f6f20f8096c2a045209a64e4307eff1587bc04fa368cdb";
 const BUNDLE_OID: &str = "cb9ada31fbce34103a8b01acecc67bbb8cb0e96c1210bb83e40c5f34d8e6deb5";
 const AUDIENCE_JSON_SHA256: &str =
-    "08a2cfb5e13db901a4d348f56a997eb929d86de06baf237600a80a4239ab40c3";
+    "083a5da02b38344ad9898a7a65978f5928fdf477ca1763a2bdff8f2941ed8fab";
 
 async fn engine() -> Engine {
+    engine_on("sqlite::memory:").await
+}
+
+async fn engine_on(dsn: &str) -> Engine {
     let signer = Arc::new(LocalSigner::from_parts(
         SigningKey::from_bytes(&[0x62; 32]),
         "ask-audience".into(),
         None,
         None,
     ));
-    Engine::with_signer(signer, "sqlite::memory:")
+    Engine::with_signer(signer, dsn)
         .await
         .expect("construct engine")
 }
@@ -109,9 +113,18 @@ async fn head(d: &dyn FederationDirectory) -> [u8; 32] {
 
 /// A route row of the node of `SEED_A`, both voices, stating `scope`.
 async fn route_row(d: &dyn FederationDirectory, scope: &str) -> RowId {
+    route_row_in(d, scope, None).await
+}
+
+/// A route occurrence stating `scope` (and, for a community, its group id).
+async fn route_row_in(
+    d: &dyn FederationDirectory,
+    scope: &str,
+    group: Option<(&str, &str)>,
+) -> RowId {
     let node = key_ref(SEED_A);
     let h = head(d).await;
-    let p = map(vec![
+    let mut m = vec![
         ("asserted_at", Value::Uint(2_000)),
         ("author", t(IDENT)),
         ("cohort_scope", t(scope)),
@@ -120,7 +133,11 @@ async fn route_row(d: &dyn FederationDirectory, scope: &str) -> RowId {
         ("device_class", t("server")),
         ("transport_destination", td(7)),
         ("refs", map(vec![("head", row_ref(&h))])),
-    ]);
+    ];
+    if let Some((k, v)) = group {
+        m.push((k, t(v)));
+    }
+    let p = map(m);
     let author = sign(0x11, IDENT, &node, "scores", OCC, &p);
     let own = sign(SEED_A, &node, &node, "scores", OCC, &p);
     let id = put(d, &author).await;
@@ -205,6 +222,8 @@ async fn a_federation_scope_route_and_key_record_are_commons() {
     let route = route_row(d.as_ref(), "federation").await;
     for id in [rec, route] {
         assert_eq!(placement_of(d.as_ref(), &id).await.unwrap(), commons());
+    }
+    for id in [rec, route] {
         assert_eq!(
             may_receive(d.as_ref(), &id, &peer()).await.unwrap(),
             MayReceive::Yes
@@ -426,6 +445,10 @@ struct World {
 }
 
 async fn world(seed: u8) -> World {
+    world_on(seed, "sqlite::memory:").await
+}
+
+async fn world_on(seed: u8, dsn: &str) -> World {
     let pq_id = format!("audience-mldsa-{seed}");
     let pq = ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(
         &[seed.wrapping_add(100); 32],
@@ -438,7 +461,7 @@ async fn world(seed: u8) -> World {
         Some(Arc::new(pq) as Arc<dyn ciris_keyring::PqcSigner>),
         Some(pq_id),
     ));
-    let eng = Engine::with_signer(signer.clone(), "sqlite::memory:")
+    let eng = Engine::with_signer(signer.clone(), dsn)
         .await
         .expect("engine");
     let iref = signer.federation_id().await;
@@ -448,10 +471,18 @@ async fn world(seed: u8) -> World {
 /// A node prepared by `register_self_federation_key` and `publish_bind`,
 /// nothing else: its key record and its (scope-less) route row.
 async fn node_with_route(seed: u8) -> (World, RowId) {
+    node_with_route_on(seed, "sqlite::memory:").await
+}
+
+async fn node_with_route_on(seed: u8, dsn: &str) -> (World, RowId) {
+    node_route_stating(seed, dsn, "federation").await
+}
+
+async fn node_route_stating(seed: u8, dsn: &str, scope: &str) -> (World, RowId) {
     use ciris_persist::federation::edition2::occurrence::{
         current_roster_heads, publish_bind, BindTerms, BindTransport,
     };
-    let n = world(seed).await;
+    let n = world_on(seed, dsn).await;
     n.eng
         .register_self_federation_key("node", None, None)
         .await
@@ -477,6 +508,7 @@ async fn node_with_route(seed: u8) -> (World, RowId) {
             onion_hop_xwing_pubkey: Some(xw(11, 3)),
         }),
         head: Some(head),
+        cohort_scope: Some(scope.into()),
         ..Default::default()
     };
     let out = publish_bind(d.as_ref(), Some(&n.signer), None, &terms)
@@ -486,18 +518,13 @@ async fn node_with_route(seed: u8) -> (World, RowId) {
     (n, route)
 }
 
-/// 0.5.4: an UNOWNED node's route row (no owner binding held, the seat lane
-/// complete) is the commons: Yes.
+/// A node's route occurrence stating `federation` is commons: Yes.
+/// (CC 2.1, CC 3.1.3 (part_3:1998); joint CC+Kernel ruling 2026-12-02: an occurrence's audience is its stated scope.)
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unowned_nodes_route_row_is_commons() {
-    use ciris_persist::ask::audience::occurrence_placement_of;
-    use ciris_persist::present::k5::audience::OccurrencePlaced;
     let (n, route) = node_with_route(0x42).await;
     let d = n.eng.federation_directory();
-    assert_eq!(
-        occurrence_placement_of(d.as_ref(), &route).await.unwrap(),
-        Some(OccurrencePlaced::Unowned)
-    );
+    assert_eq!(placement_of(d.as_ref(), &route).await.unwrap(), commons());
     assert_eq!(
         may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
         MayReceive::Yes
@@ -565,63 +592,39 @@ async fn own_it(node: &World, owner: &World, scope: &str) -> RowId {
     row
 }
 
-/// The same node with an owner binding at `federation` by a person: the
-/// binding's cohort is the commons, so the route row is served to everyone.
+/// The same node with an owner binding at `federation` by a person: the route
+/// states `federation`, so it is commons. (CC 2.1, CC 3.1.3 (part_3:1998); joint CC+Kernel ruling 2026-12-02: an occurrence's audience is its stated scope.)
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owned_node_announced_at_federation_is_commons() {
-    use ciris_persist::ask::audience::occurrence_placement_of;
-    use ciris_persist::present::k5::audience::OccurrencePlaced;
     let (n, route) = node_with_route(0x42).await;
     let owner = world(0x43).await;
     own_it(&n, &owner, "federation").await;
     let d = n.eng.federation_directory();
-    let op = occurrence_placement_of(d.as_ref(), &route)
-        .await
-        .unwrap()
-        .expect("an occurrence");
-    println!("cohorts: {op:?}");
-    match &op {
-        OccurrencePlaced::Cohorts { cohorts, left_out } => {
-            assert!(left_out.is_empty());
-            assert!(cohorts.contains(&(Placement::Commons, Audience::Everyone)));
-        }
-        OccurrencePlaced::Unowned => panic!("the node is owned"),
-    }
+    assert_eq!(placement_of(d.as_ref(), &route).await.unwrap(), commons());
     assert_eq!(
         may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
         MayReceive::Yes
     );
 }
 
-/// The binding at `self` is the owner's self: not the commons, not Yes.
+/// A route stating `self` is not commons, and a binding at `federation` never
+/// widens it. (CC 2.1, CC 3.1.3 (part_3:1998); joint CC+Kernel ruling 2026-12-02: an occurrence's audience is its stated scope.)
 #[tokio::test(flavor = "multi_thread")]
 async fn an_owned_node_at_self_is_not_commons() {
-    use ciris_persist::ask::audience::occurrence_placement_of;
-    use ciris_persist::present::k5::audience::OccurrencePlaced;
-    let (n, route) = node_with_route(0x42).await;
+    let (n, route) = node_route_stating(0x42, "sqlite::memory:", "self").await;
     let owner = world(0x43).await;
-    own_it(&n, &owner, "self").await;
+    own_it(&n, &owner, "federation").await;
     let d = n.eng.federation_directory();
-    let op = occurrence_placement_of(d.as_ref(), &route)
-        .await
-        .unwrap()
-        .expect("an occurrence");
-    println!("cohorts: {op:?}");
-    match &op {
-        OccurrencePlaced::Cohorts { cohorts, .. } => {
-            assert!(cohorts.iter().all(|(p, _)| *p == Placement::SelfCollective));
-        }
-        OccurrencePlaced::Unowned => panic!("the node is owned"),
-    }
+    assert_ne!(placement_of(d.as_ref(), &route).await.unwrap(), commons());
     assert_ne!(
         may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
         MayReceive::Yes
     );
 }
 
-/// A binding held in ONE statement (the node's voice missing) is not counted:
-/// the seat lane's set is incomplete, so the answer waits; never `Unowned`,
-/// never Yes.
+/// A binding held in ONE statement (the node's voice missing) changes nothing
+/// for a route stating `federation`: no binding is read, so it is still
+/// commons (Yes). (CC 2.1, CC 3.1.3 (part_3:1998); joint CC+Kernel ruling 2026-12-02: an occurrence's audience is its stated scope.)
 #[tokio::test(flavor = "multi_thread")]
 async fn a_binding_missing_its_second_statement_waits() {
     let (n, route) = node_with_route(0x42).await;
@@ -664,10 +667,10 @@ async fn a_binding_missing_its_second_statement_waits() {
     // the store-level write: the owner's statement alone, no door
     let a = decode_statement(&st).unwrap();
     nd.put_edition2_statement(&a).await.unwrap();
-    match may_receive(nd.as_ref(), &route, &peer()).await.unwrap() {
-        MayReceive::Waiting { .. } => {}
-        other => panic!("expected Waiting, got {other:?}"),
-    }
+    assert_eq!(
+        may_receive(nd.as_ref(), &route, &peer()).await.unwrap(),
+        MayReceive::Yes
+    );
 }
 
 // ---- the crate's oracle --------------------------------------------------------
@@ -713,6 +716,7 @@ fn fixture_row(family: &str, scope: &str, room: Option<&str>, named: &[&str]) ->
         content: Default::default(),
         aud: Default::default(),
         standing: Default::default(),
+        mls: Default::default(),
     };
     r.aud.family = family.into();
     r.aud.scope = scope.into();
@@ -732,6 +736,9 @@ fn enc(p: &Placed<Id, String>) -> serde_json::Value {
         Placed::Refused(r) => json!(["refused", r.as_str()]),
         Placed::Undecided(f) => json!(["undecided", f]),
         Placed::Wait(w) => json!(["wait", hex::encode(w.0 .0)]),
+        // Kernel 0.6.11: no cohort scope stated, and no Valid bundle naming the
+        // row held yet; the crate's own `tests/audience.rs` encodes it so.
+        Placed::WaitBundle => json!(["wait", "genesis_bundle"]),
     }
 }
 
@@ -908,4 +915,105 @@ async fn may_receive_many_equals_the_per_row_answers() {
         "50 rows: may_receive {single:?}, may_receive_many {:?}",
         t1.elapsed()
     );
+}
+
+// ---- v62.0.3 (Kernel ruling, CC 5.4.6): an occurrence's audience is its owner bindings ----
+
+#[cfg(feature = "postgres")]
+async fn fresh_pg() -> Option<(String, String, String)> {
+    let base = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok()?;
+    let name = format!("t_{}", uuid::Uuid::new_v4().simple());
+    let (client, conn) = tokio_postgres::connect(&base, tokio_postgres::NoTls)
+        .await
+        .expect("connect base");
+    tokio::spawn(conn);
+    client
+        .batch_execute(&format!("CREATE DATABASE {name}"))
+        .await
+        .expect("create db");
+    let (head, _) = base.rsplit_once('/').expect("a DSN with a database");
+    Some((format!("{head}/{name}"), base, name))
+}
+
+#[cfg(feature = "postgres")]
+async fn drop_pg(base: &str, name: &str) {
+    let (client, conn) = tokio_postgres::connect(base, tokio_postgres::NoTls)
+        .await
+        .expect("connect base");
+    tokio::spawn(conn);
+    let _ = client
+        .batch_execute(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
+        .await;
+}
+
+async fn occurrence_audience_is_its_stated_scope_on(dsn: &str) {
+    // CC 2.1, CC 3.1.3 (part_3:1998); joint CC+Kernel ruling 2026-12-02: an occurrence's audience is its stated scope.
+    // Self-stated, a person's device with NO binding: not commons, not Yes.
+    let e = engine_on(dsn).await;
+    let d = e.federation_directory();
+    let route = route_row(d.as_ref(), "self").await;
+    assert_ne!(placement_of(d.as_ref(), &route).await.unwrap(), commons());
+    // A Keys audience answers No to a peer holding none of the keys (not Undecided).
+    assert_eq!(
+        may_receive(d.as_ref(), &route, &peer()).await.unwrap(),
+        MayReceive::No
+    );
+    // Self-stated WITH a federation binding: a binding never widens it.
+    let (m, mroute) = node_route_stating(0x53, dsn, "self").await;
+    let owner = world_on(0x54, dsn).await;
+    own_it(&m, &owner, "federation").await;
+    let md = m.eng.federation_directory();
+    assert_eq!(
+        may_receive(md.as_ref(), &mroute, &peer()).await.unwrap(),
+        MayReceive::No
+    );
+    // Room-stated: placed in its room (targeted room), no binding needed.
+    let e2 = engine_on(dsn).await;
+    let d2 = e2.federation_directory();
+    let rrow = route_row_in(d2.as_ref(), "community", Some(("community_id", "group-x"))).await;
+    let room = RowId(Sha256::digest(b"room-x").into());
+    let rog = move |g: &str| (g == "group-x").then_some(room);
+    // the room's members: the keys the row names
+    let members: BTreeSet<String> = [IDENT.to_owned(), key_ref(SEED_A)].into();
+    let roster = move |r: &Id| -> BTreeSet<String> {
+        if *r == room {
+            members.clone()
+        } else {
+            BTreeSet::new()
+        }
+    };
+    let ctx = ciris_persist::ask::audience::AudienceContext::load(d2.as_ref())
+        .await
+        .unwrap();
+    match ciris_persist::ask::audience::placement_with_roster_in(
+        d2.as_ref(),
+        &ctx,
+        &rrow,
+        &rog,
+        &roster,
+    )
+    .await
+    .unwrap()
+    {
+        Placed::Placed(Placement::TargetedRoom, Audience::Keys(ks)) => {
+            assert!(ks.contains(IDENT));
+        }
+        other => panic!("expected a room placement, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_occurrences_audience_is_its_stated_scope_sqlite() {
+    occurrence_audience_is_its_stated_scope_on("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_occurrences_audience_is_its_stated_scope_postgres() {
+    let Some((dsn, base, name)) = fresh_pg().await else {
+        eprintln!("an_occurrences_audience_is_its_stated_scope_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    occurrence_audience_is_its_stated_scope_on(&dsn).await;
+    drop_pg(&base, &name).await;
 }

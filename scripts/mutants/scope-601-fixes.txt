@@ -6,8 +6,9 @@
 #   `check_external_chunk_size`). Witness I1400 (sqlite, postgres), and
 #   I780–I783 for the manifest shape's older refusals.
 # - #1069: `register_stream_epoch_dek`'s idempotent re-supply
-#   (`holds_this_dek`, `dek_eq_constant_time`, `already_registered`).
-#   Witnesses I1401 and I754 (sqlite, postgres).
+#   (`holds_this_dek`, `dek_eq_constant_time`, `already_registered`):
+#   DELETED in v62.0.3 (persist mints, keeps and wraps no DEK; the caller
+#   states the stream-epoch DEK), so the scope line is gone with them.
 # - #1070: the purge path without a LocalSigner (`purge_finalize`,
 #   `purge_evict_blob`, `evict_one_on`), the resumed takedown
 #   (`already_recorded` and the two doors that ask it), and the bytes floor's
@@ -43,7 +44,6 @@ tests: test(/i1366|i1367|i1369|i1400|i1401|i1402|i1403|i1404|i1405|i1406|i1407|i
 features: postgres,sqlite,server
 
 src/federation/blobs.rs refuse_positioned_plaintext_chunks check_plaintext_dag_manifest check_external_chunk_size
-src/federation/chunk_dag_cascade.rs holds_this_dek dek_eq_constant_time already_registered
 src/federation/stream_receipt.rs length_prefix try_receipt_signing_bytes
 src/store/sqlite.rs sqlite_tombstone_at_write sqlite_refuse_tombstoned_at_write sqlite_purged_at_write
 src/store/postgres.rs pg_lock_bytes_tombstones pg_lock_bytes_tombstones_exclusive pg_tombstone_at_write pg_refuse_tombstoned_at_write

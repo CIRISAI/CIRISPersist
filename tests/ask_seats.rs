@@ -18,8 +18,8 @@
 //!   `person`: `seat::person_at`) and `person_keys` (`person`, `keys`) match a
 //!   minted persons case by the case's `source.case` text and the question's
 //!   key.
-//! - the voices and persons cases: `kernel_cases/kernel_voices_9f53537.json` and
-//!   `kernel_persons_119f94f.json` (sha256 pinned in the first test).
+//! - the voices and persons cases: `kernel_cases/kernel_voices_f5d2c58.json` and
+//!   `kernel_persons_f5d2c58.json` (sha256 pinned in the first test).
 //!
 //! Where the crate's file does not hold a question (the persons set's
 //! abstract file is not in the crate's tree), the minted file's `expected`
@@ -241,17 +241,25 @@ const NOT_ANSWERED: [(&str, &str); 7] = [
     ("persons.nodes_two_owners", "nodes_of / Seats::owner, as above"),
 ];
 
-/// Questions whose minted vector is known to be wrong, each as the exact
+/// Questions this lane does not answer the crate's way, each as the exact
 /// failure line. The oracle asserts the differing set equals this list: a
 /// new difference fails, and so does a fixed one (remove it here).
-const OPEN_DISAGREEMENTS: [&str; 1] = [
-    // A VECTOR DEFECT (Kernel, 2026-11-30): Verify minted `brv` as a
-    // `key:revocation` with no `revoked_after`, which on the wire is
-    // revoke-all (WIRE_MAP) and voids p1b's statement on a1c; the abstract
-    // case ends p1b by its past alone. For the wire row, [p1] is right.
-    // Re-minted with `revoked_after` = brv's own instant the answer is
-    // [p1, p1c]; drop this line when Verify re-mints.
-    r#"persons.keys_device_revoked: "seat::person_keys" {"key":"p1"}: expected ["p1","p1c"], got ["p1"]"#,
+///
+/// Since the Kernel 0.6.12 mint (Verify v23.12.0, 2026-12-02): in
+/// `persons.device_evicted` and `persons.others_keep_person` the reader's
+/// position `at` is an `act:ack` naming TWO acts (the assent and the
+/// eviction). The seat lane reads a receipt of one act (`SeatRow::of` is one
+/// id) and refuses a row that would need several crate rows under one id
+/// (`SeatPresentError::SplitNotReadable`), so `seat::person_at` at that row
+/// answers Undecided: never a different answer. Open with Kernel (a receipt
+/// over several acts); remove these when the crate reads one.
+const OPEN_DISAGREEMENTS: [&str; 6] = [
+    r#"persons.device_evicted: {"args":{"at":{"id":"row","label":"at"}},"expected":"k1","fn":"seat::person_at","subject":{"key":"k1"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
+    r#"persons.device_evicted: {"args":{"at":{"id":"row","label":"at"}},"expected":"k1","fn":"seat::person_at","subject":{"key":"k2"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
+    r#"persons.device_evicted: {"args":{"at":{"id":"row","label":"at"}},"expected":null,"fn":"seat::person_at","subject":{"key":"k3"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
+    r#"persons.others_keep_person: {"args":{"at":{"id":"row","label":"at"}},"expected":"k1","fn":"seat::person_at","subject":{"key":"k1"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
+    r#"persons.others_keep_person: {"args":{"at":{"id":"row","label":"at"}},"expected":"k1","fn":"seat::person_at","subject":{"key":"k2"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
+    r#"persons.others_keep_person: {"args":{"at":{"id":"row","label":"at"}},"expected":null,"fn":"seat::person_at","subject":{"key":"k3"}}: refused undecided at RowId(d7dacb21dbae): one wire row yields several crate rows under one id and the crate keeps only the first (graph.rs): how split rows are presented is asked of Kernel"#,
 ];
 
 /// A question about a DUTY seat in a case that confers duties by an authored
@@ -357,7 +365,7 @@ fn norm(v: &Value) -> Value {
 /// The crate's own expected answer for a minted question, where its vendored
 /// file holds the question.
 fn crate_expected(c: &Case, q: &Value, seats: &Value, key_person: &Value) -> Option<Value> {
-    for file in ["kernel_voices_9f53537.json", "kernel_persons_119f94f.json"] {
+    for file in ["kernel_voices_f5d2c58.json", "kernel_persons_f5d2c58.json"] {
         let kc = load_in("kernel_cases", file);
         if let Some(vc) = kc["cases"]
             .as_array()?
@@ -412,19 +420,19 @@ fn crate_expected(c: &Case, q: &Value, seats: &Value, key_person: &Value) -> Opt
 fn the_expected_answer_files_are_the_pinned_ones() {
     assert_eq!(
         sha256_of("kernel_expected", "seats.json"),
-        "f59a389641c5ff56727319bab92dc6b7d9b5ad0768e03cd77a16689fe4a11611"
+        "8cb3e11e1201a51c7c5fd889246925600758ce42df4fe032909a21cf01562d04"
     );
     assert_eq!(
         sha256_of("kernel_expected", "key_person.json"),
-        "9705d5a92548c21b7f0c9b29a11280332fc03c85e8337be8a228acced22bce38"
+        "d473eb6c744278ef7e92bc381194a789200ac2819d83b630f2e87dec03a9acc7"
     );
     assert_eq!(
-        sha256_of("kernel_cases", "kernel_voices_9f53537.json"),
-        "9f15b3c1705bb4ece0f76e7361444877f2a164459a287da0403d63985bd1bb42"
+        sha256_of("kernel_cases", "kernel_voices_f5d2c58.json"),
+        "28ebee65e99d2b3b1d610db64842e5701bea1e2623043bda2864195673d1c161"
     );
     assert_eq!(
-        sha256_of("kernel_cases", "kernel_persons_119f94f.json"),
-        "7ed443a5fc616cf68638e9d279e8cfce98bb0b94aef92d4dc377525632597943"
+        sha256_of("kernel_cases", "kernel_persons_f5d2c58.json"),
+        "dc28b91f848947cd3df77ac51a5fdba485df7713d54d5d939f2cba64dee43960"
     );
 }
 
@@ -950,8 +958,10 @@ async fn roster_heads_and_the_stated_instant_of_the_latest_change() {
         "az is the newest counted change over gc"
     );
     let (row, at) = h.latest_change.expect("a change");
-    assert!([c.row("gc"), c.row("az")].contains(&row));
-    assert_eq!(at, 0, "the case states instant 0 on every row");
+    assert_eq!(row, c.row("az"), "az is the latest change");
+    // The re-timed case (kernel-v0.6.2) states each row's own instant: az's
+    // asserted_at is 10_000.
+    assert_eq!(at, 10_000, "az's stated instant");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -970,4 +980,107 @@ async fn pending_of_lists_a_widening_that_has_not_concluded() {
     assert_eq!(p[0].row, c.row("az"));
     assert_eq!(p[0].leaf, "widening");
     assert_eq!(p[0].voices.len(), 2);
+    assert!(p[0].waiting_on.is_empty(), "its past is all held");
+}
+
+/// v62.0.3 (Kernel's ruling on Server's three-node room) — a member that does
+/// not hold the proposal a pending widening cites reads the CONCLUDED room,
+/// not "waiting": the widening (and the acceptance over the same proposal)
+/// is left out, and `pending_of` lists the widening with what it waits on.
+/// One stalled row never stalls the room.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_widening_whose_proposal_is_not_held_does_not_stall_the_room() {
+    let (eng, c) = stored(SPEAKS, &["prop.az/p1b"]).await;
+    let d = eng.federation_directory();
+    let v = group_view(d.as_ref(), &c.row("gc").0)
+        .await
+        .expect("the concluded room reads; it does not wait");
+    assert!(v.roster.contains(&c.key("p1")));
+    assert!(
+        !v.roster.contains(&c.key("z")),
+        "the pending widening seats nobody"
+    );
+    let p = pending_of(d.as_ref(), &c.row("gc").0)
+        .await
+        .expect("pending");
+    let az = p
+        .iter()
+        .find(|x| x.row == c.row("az"))
+        .expect("the widening is listed as pending");
+    assert_eq!(az.leaf, "widening");
+    assert!(
+        az.waiting_on.contains(&c.row("prop.az")),
+        "it names the proposal it waits on: {az:?}"
+    );
+}
+
+/// v62.0.3 (Kernel 0.6.3, `SeatAct::Propose`) — while its widening is
+/// pending, a `membership:proposal:v1` is owed to the room's members and to
+/// its invitee: they must hold it to co-sign and to accept. Before 0.6.3 the
+/// crate refused it (`named_outside_audience`) and `may_receive` answered
+/// Undecided (Server's three-node capture).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pending_proposal_is_owed_to_the_members_and_the_invitee() {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    let (eng, c) = stored(SPEAKS, &["az/p3"]).await;
+    let d = eng.federation_directory();
+    for peer in ["p2", "p3", "z"] {
+        let got = may_receive(d.as_ref(), &c.row("prop.az"), &c.key(peer))
+            .await
+            .expect("may_receive");
+        assert_eq!(got, MayReceive::Yes, "prop.az to {peer}");
+    }
+}
+
+/// v62.0.3 — a family is a room the crate reads as a family. Kernel's minted
+/// `seat.dissolved.concluded` (three founders found a FAMILY, `group_kind`
+/// `family`): its room's kind is `CommunityKind::Family` (`seat::kind_of`),
+/// its roster is the three founders, `rooms_of` names the room with that
+/// kind, and a founder's caller admission carries the room in its FAMILY
+/// set and not in its community set. With the dissolution held the crate
+/// answers the family dissolved.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_family_is_a_room_the_crate_reads_as_a_family() {
+    use ciris_persist::present::k5::seat::CommunityKind;
+    let (eng, c) = stored("seat.dissolved.concluded", &["d/A"]).await;
+    let d = eng.federation_directory();
+    let label = c.questions[0]["subject"]["obj"]["label"]
+        .as_str()
+        .expect("the case's room")
+        .to_owned();
+    let g = c.row(&label);
+    let cr = concluded_room(d.as_ref(), &g.0).await.expect("the family");
+    assert_eq!(cr.kind(), Some(CommunityKind::Family), "the crate's kind");
+    assert_eq!(
+        cr.roster().clone(),
+        keyset(&c, &["A", "B", "C"]),
+        "the three founders"
+    );
+    let a = c.key("A");
+    let rooms = rooms_of(d.as_ref(), &a).await.expect("rooms of A");
+    assert!(rooms.undecided.is_empty(), "{:?}", rooms.undecided);
+    assert_eq!(rooms.rooms.len(), 1, "{:?}", rooms.rooms);
+    assert_eq!(rooms.rooms[0].kind, Some(CommunityKind::Family));
+    let adm = ciris_persist::scope::build_caller_admission(&eng, &a)
+        .await
+        .expect("admission");
+    let family = ciris_persist::ask::seats::group_text(&rooms.rooms[0].group);
+    assert!(
+        adm.family_key_ids.contains(&family),
+        "the family is in A's family set: {adm:?}"
+    );
+    assert!(
+        adm.community_key_ids.is_empty(),
+        "and in no community set: {adm:?}"
+    );
+
+    let (eng, _) = stored("seat.dissolved.concluded", &[]).await;
+    let d = eng.federation_directory();
+    let cr = concluded_room(d.as_ref(), &g.0).await.expect("the family");
+    let obj = Obj::Row(g);
+    assert!(
+        cr.read(|s, _| s.dissolved(&obj)),
+        "dissolved once d/A is held"
+    );
 }

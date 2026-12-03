@@ -322,6 +322,73 @@ where
     })
 }
 
+/// The valid bundles of a reading, presented, with each one's `asserted_at`.
+fn present_valid(l: &Lineage) -> Result<(Vec<PBundle>, BTreeMap<Id, i64>), RootError> {
+    let mut bundles: Vec<PBundle> = Vec::with_capacity(l.legacy.valid.len());
+    let mut asserted_ms: BTreeMap<Id, i64> = BTreeMap::new();
+    for p in &l.legacy.valid {
+        let oid = RowId(p.object_id);
+        let group = l
+            .voices
+            .get(&oid)
+            .ok_or_else(|| not_presentable(Some(oid), "a valid bundle with no held voice"))?;
+        let held: Vec<HeldObject> = group.iter().map(|(h, _)| h.clone()).collect();
+        bundles.push(
+            PBundle::from_object(&held, &BundleCtx::default())
+                .map_err(|e| not_presentable(Some(oid), e.to_string()))?,
+        );
+        let ms = group[0]
+            .1
+            .get_text("asserted_at")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| not_presentable(Some(oid), "a bundle states no asserted_at"))?;
+        asserted_ms.insert(oid, ms);
+    }
+    Ok((bundles, asserted_ms))
+}
+
+/// The root lane's inputs as this node holds them: the valid bundles
+/// presented, every held holder revocation, and the node's reader. What a
+/// reading of the root lane beside [`in_force`] is asked over (v62.0.3: the
+/// steward purge's count, `crate::ask::steward`). No grant and no halt is
+/// presented.
+pub struct RootLane {
+    /// The valid bundles, presented.
+    pub bundles: Vec<PBundle>,
+    /// Every held own-revocation of a seated holder key.
+    pub revocations: HolderRevocations,
+    /// The node's reader (anchored at the one valid bundle where none is
+    /// supplied).
+    pub reader: ReaderAcks,
+}
+
+impl RootLane {
+    /// The crate's root over these inputs.
+    #[must_use]
+    pub fn root(&self) -> k5::root::Root<'_, PBundle, PGrant> {
+        root_of(&self.bundles, &[], &self.revocations)
+    }
+}
+
+/// [`RootLane`] on this node: `reader` as [`in_force`] takes it.
+///
+/// # Errors
+/// [`RootError`]; [`RootError::Undecided`] with no valid bundle held.
+pub async fn root_lane<D>(dir: &D, reader: Option<&ReaderAcks>) -> Result<RootLane, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let l = lineage(dir, None).await?;
+    let (bundles, asserted_ms) = present_valid(&l)?;
+    let reader = reader_for(&bundles, reader)?;
+    let revocations = holder_revocations(dir, &bundles, &asserted_ms).await?;
+    Ok(RootLane {
+        bundles,
+        revocations,
+        reader,
+    })
+}
+
 /// The object ids of every held bundle Verify reads Valid on this node (the
 /// store's root family; the one in force and any superseded one): the bundles
 /// that COUNT. No kernel input.
@@ -341,8 +408,9 @@ where
         .collect())
 }
 
-/// Every held own-revocation of a seated holder key of `bundles`, presented
-/// (`revocation_of`), for EVERY root call (KERNEL_ANSWERS_SEAT sections 16 and
+/// Every held revocation of a seated holder key of `bundles`, presented once
+/// per voice (`revocation_of`; the crate keeps the key's own), for EVERY root
+/// call (KERNEL_ANSWERS_SEAT sections 16 and
 /// 17). A held revocation row not yet presentable is waited on.
 pub(crate) async fn holder_revocations<D>(
     dir: &D,
@@ -384,6 +452,7 @@ where
                     .map_err(|e| not_presentable(Some(id), format!("{e:?}")))?
                 {
                     out.push(o.revocation);
+                    out.extend(o.further);
                 }
             }
             Loaded::Absent | Loaded::NotPresentable { .. } => lacks.push(id),
@@ -397,6 +466,136 @@ where
         HolderRevocations::NoneHeld
     } else {
         HolderRevocations::Presented(out)
+    })
+}
+
+/// The valid bundles of a lineage reading, presented, and every held
+/// own-revocation of their holders' keys (never omitted: an empty list is
+/// fail-open, so "none held" is stated as such).
+async fn presented_bundles<D>(
+    dir: &D,
+    l: &Lineage,
+) -> Result<(Vec<PBundle>, HolderRevocations), RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut bundles: Vec<PBundle> = Vec::with_capacity(l.legacy.valid.len());
+    let mut asserted_ms: BTreeMap<Id, i64> = BTreeMap::new();
+    for p in &l.legacy.valid {
+        let oid = RowId(p.object_id);
+        let group = l
+            .voices
+            .get(&oid)
+            .ok_or_else(|| not_presentable(Some(oid), "a valid bundle with no held voice"))?;
+        let held: Vec<HeldObject> = group.iter().map(|(h, _)| h.clone()).collect();
+        bundles.push(
+            PBundle::from_object(&held, &BundleCtx::default())
+                .map_err(|e| not_presentable(Some(oid), e.to_string()))?,
+        );
+        let ms = group[0]
+            .1
+            .get_text("asserted_at")
+            .and_then(Value::as_i64)
+            .ok_or_else(|| not_presentable(Some(oid), "a bundle states no asserted_at"))?;
+        asserted_ms.insert(oid, ms);
+    }
+    let held_revocations = holder_revocations(dir, &bundles, &asserted_ms).await?;
+    Ok((bundles, held_revocations))
+}
+
+/// What the crate says of one root grant for a reader
+/// ([`grant_in_force`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantReading {
+    /// The grant row.
+    pub grant: RowId,
+    /// The key the grant confers on (the row's `sub`).
+    pub to: Key,
+    /// The one duty word of its `scope` (as the charter names it).
+    pub duty: String,
+    /// The grant's `projects` set (a build pipeline's grant); empty when the
+    /// row states none.
+    pub projects: Vec<String>,
+    /// `Ok`: the crate says the grant resolves for the reader
+    /// (`Root::grant_in_force`). `Err`: the crate's reason.
+    pub in_force: Result<(), &'static str>,
+    /// Where it does not resolve yet: the row the crate waits on
+    /// (`Root::grant_waits`).
+    pub waits_on: Option<RowId>,
+}
+
+/// **A root grant (`trust:confers:v1`, counted by the accord's holders),
+/// asked of the crate** for `reader`: the grant row is presented
+/// (`present::root::grant_of`) with the held bundles and the holders'
+/// revocations, and `k5::root::Root::grant_in_force` answers. Presented as
+/// the Kernel ruled (2026-12-01) for a grant that names no room: its scope is
+/// the bundle it names (`refs.head`), and every held voice is an issuance
+/// voice (the crate unions a grant's voices). Persist decides nothing here.
+///
+/// # Errors
+/// [`RootError`]: a failed read, a row that is no root grant (or has not one
+/// duty), no bundle valid, or no reader anchored in the lineage.
+pub async fn grant_in_force<D>(
+    dir: &D,
+    reader: Option<&ReaderAcks>,
+    grant: &RowId,
+) -> Result<GrantReading, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use k5::root::RootGrant as _;
+    let row = match rows::load_row(dir, grant).await? {
+        Loaded::Row(r) => r,
+        Loaded::Absent | Loaded::NotPresentable { .. } => {
+            return Err(RootError::Waiting {
+                lacks: vec![*grant],
+            })
+        }
+        Loaded::Object { .. } => {
+            return Err(not_presentable(Some(*grant), "a signed object, not a row"))
+        }
+    };
+    let l = lineage(dir, None).await?;
+    if l.legacy.valid.is_empty() {
+        return Err(undecided("no bundle is valid"));
+    }
+    let (bundles, held_revocations) = presented_bundles(dir, &l).await?;
+    let rd = reader_for(&bundles, reader)?;
+    let head = row
+        .refs
+        .iter()
+        .find(|n| n.role == "head")
+        .map(|n| n.row)
+        .ok_or_else(|| not_presentable(Some(*grant), "a root grant names no refs.head"))?;
+    let ctx = crate::present::root::RootCtx {
+        room: Some(head),
+        room_token: None,
+        issuance: Some(row.voices.iter().map(|v| v.statement_id).collect()),
+    };
+    let projects: Vec<String> = row
+        .payload
+        .as_ref()
+        .and_then(|p| p.get_text("projects"))
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_text)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    let g = crate::present::root::grant_of(&row, &ctx, &held_revocations)
+        .map_err(|e| not_presentable(Some(*grant), e.to_string()))?;
+    let grants = vec![g];
+    let root = root_of(&bundles, &grants, &held_revocations);
+    let g = &grants[0];
+    Ok(GrantReading {
+        grant: *grant,
+        to: g.to().clone(),
+        duty: g.duty().clone(),
+        projects,
+        in_force: root.grant_in_force(grant, &rd),
+        waits_on: root.grant_waits(grant, &rd),
     })
 }
 
@@ -487,29 +686,8 @@ where
     if l.legacy.valid.is_empty() {
         return Ok(out);
     }
-    // the valid bundles, presented
-    let mut bundles: Vec<PBundle> = Vec::with_capacity(l.legacy.valid.len());
-    let mut asserted_ms: BTreeMap<Id, i64> = BTreeMap::new();
-    for p in &l.legacy.valid {
-        let oid = RowId(p.object_id);
-        let group = l
-            .voices
-            .get(&oid)
-            .ok_or_else(|| not_presentable(Some(oid), "a valid bundle with no held voice"))?;
-        let held: Vec<HeldObject> = group.iter().map(|(h, _)| h.clone()).collect();
-        bundles.push(
-            PBundle::from_object(&held, &BundleCtx::default())
-                .map_err(|e| not_presentable(Some(oid), e.to_string()))?,
-        );
-        let ms = group[0]
-            .1
-            .get_text("asserted_at")
-            .and_then(Value::as_i64)
-            .ok_or_else(|| not_presentable(Some(oid), "a bundle states no asserted_at"))?;
-        asserted_ms.insert(oid, ms);
-    }
+    let (bundles, held_revocations) = presented_bundles(dir, &l).await?;
     let rd = reader_for(&bundles, reader)?;
-    let held_revocations = holder_revocations(dir, &bundles, &asserted_ms).await?;
     // halts
     let mut grants: Vec<PGrant> = Vec::new();
     if with_halts {

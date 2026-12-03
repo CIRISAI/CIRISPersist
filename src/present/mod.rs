@@ -25,13 +25,19 @@
 //! Layout: one file per view, so each can be built and reviewed alone.
 
 pub mod audience;
+pub mod blind;
+pub mod blob;
 pub mod content;
 pub mod keys;
 pub mod kind;
+pub mod location;
+pub mod mls;
+pub mod moderation;
 pub mod root;
 pub mod route;
 pub mod row;
 pub mod seat;
+pub mod selectors;
 pub mod standing;
 pub mod tables;
 pub mod window;

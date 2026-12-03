@@ -2663,12 +2663,10 @@ impl PyEngine {
     /// own identity there is no judgement to enforce, and refusing
     /// every inbound write would be an outage rather than a gate.
     ///
-    /// To de-admit a peer, emit a `scores` row with
-    /// `dimension = "revocation:peer_admission:deadmitted:v1"` (v62: the
-    /// registered `revocation:{entity_type}:{reason}` shape),
-    /// `attested_key_id` = the peer, and a negative score. Withdraw
-    /// that row to lift the denial — the act is revocable, and it is
-    /// scoped to the one peer named.
+    /// To refuse a peer (v62.0.3, CIRISServer#914): the node's own config
+    /// row `config:admission:v1` about the node, `body.refused_peers` the
+    /// set (`ask::moderation::peer_refusal`); a change, including a
+    /// re-admission, is a `supersedes` stating the whole new set.
     fn set_self_key_id(&self, key_id: Option<String>) -> PyResult<()> {
         self.ensure_usable()?;
         let slot = engine_slot();
@@ -24945,6 +24943,7 @@ fn edition2_statement_outcome_json(
         StatementOutcome::Voice { row_id, new } => ("voice", row_id, *new),
         StatementOutcome::Row { row_id, new } => ("row", row_id, *new),
         StatementOutcome::Pending { row_id, new } => ("pending", row_id, *new),
+        StatementOutcome::Dropped { row_id, new } => ("dropped", row_id, *new),
     };
     serde_json::json!({ "plane": plane, "row_id": row_id.hex(), "new": new })
 }

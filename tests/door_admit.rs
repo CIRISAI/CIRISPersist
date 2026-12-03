@@ -92,8 +92,10 @@ fn statements_of(case: &Value, pools: &BTreeMap<String, String>) -> Vec<Stmt> {
 /// with the cargo feature `test-anchor` and acts only when Verify's test mode
 /// is active (`CIRIS_TESTING_MODE=true`, set below). Without the feature the
 /// custody gate cannot be satisfied: these cases are printed, not asserted.
-const ROOT_CASES: [&str; 3] = [
+const ROOT_CASES: [&str; 5] = [
     "seat.root.r8_grant_seats_grantee",
+    "seat.root.r8_acceptance_by_grantee_not_seated",
+    "seat.root.r8_person_grantee_not_seated",
     "seat.root.r9_hop_not_accepted",
     "seat.root.r10_depth_cap",
 ];
@@ -210,9 +212,9 @@ async fn door_admit_replays_the_minted_cases() {
     let mut notes: Vec<String> = Vec::new();
     let mut table: Vec<String> = Vec::new();
     for (file, n_cases) in [
-        ("seats_minted.json", 16usize),
-        ("keyview_minted.json", 11),
-        ("persons_minted.json", 17),
+        ("seats_minted.json", 18usize),
+        ("keyview_minted.json", 12),
+        ("persons_minted.json", 18),
         ("voices_minted.json", 7),
     ] {
         replay(file, n_cases, &mut failures, &mut notes, &mut table).await;
@@ -237,15 +239,15 @@ async fn door_admit_replays_the_minted_cases() {
 }
 
 /// The sha256 of Verify's expected-verdict files, copied unchanged from
-/// CIRISVerify (branch verify-23.9, not a release).
+/// CIRISVerify v23.11.0 (a51f237d).
 const EXPECTED_SHA256: [(&str, &str); 3] = [
     (
         "keyview_expected.txt",
-        "e5961f78aed65d89a02d71fb7a01dbcdfaf0b6cb17f40b6243acac030cb3450e",
+        "0f83263be29a35c37b1c1bbd5548269fd729dec13d9134c600ab917807699026",
     ),
     (
         "persons_expected.txt",
-        "159fa6954de5d4f5bbdf0c4a411740ef37ce7ebc43fcc0a68196040fb2a89fac",
+        "376b29e53c164f35b517b496f59fb3254f3bf72eba07e2a156851fe05e18d276",
     ),
     (
         "voices_expected.txt",
@@ -428,6 +430,12 @@ async fn replay(
                                 s.outside_record
                             ));
                         }
+                        Admitted::Dropped { .. } => {
+                            case_failures.push(format!(
+                                "{id} {}: no vector row is an erased file row, got Dropped",
+                                s.label
+                            ));
+                        }
                     }
                     // (c) byte-identical read-back.
                     match d.edition2_statement(&s.statement_id).await {
@@ -592,6 +600,7 @@ async fn replay(
                                         match a {
                                             Admitted::Kept { .. } => "Kept",
                                             Admitted::Held { .. } => "Held",
+                                            Admitted::Dropped { .. } => "Dropped",
                                         }
                                     ),
                             Err(e) => format!("refused {e}"),
@@ -644,6 +653,10 @@ async fn replay(
                     s.label,
                     lacks.iter().map(RowId::hex).collect::<Vec<_>>(),
                     describe(&s.bytes)
+                )),
+                Ok(Admitted::Dropped { .. }) => case_failures.push(format!(
+                    "{id} {}: no vector row is an erased file row, got Dropped",
+                    s.label
                 )),
                 Err(e) => case_failures.push(format!(
                     "{id} {}: refused at the end: {} {e}",
@@ -961,6 +974,13 @@ async fn reference_directory(
     }
     for o in occ {
         kd.insert_occurrence(o);
+    }
+    // The rows a Valid genesis bundle places (CC 2.6.1.11): a holder's record
+    // states no `cohort_scope`, and a statement its key signs reads Valid only
+    // where the record is placed.
+    let g = ciris_persist::federation::edition2::genesis::genesis_in_force(d).await?;
+    for p in &g.valid {
+        kd.hold_genesis_placed_rows(p.placing_rows());
     }
     Ok(kd)
 }

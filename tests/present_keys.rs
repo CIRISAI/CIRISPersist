@@ -57,6 +57,7 @@ fn row(
         content: Default::default(),
         aud: Default::default(),
         standing: Default::default(),
+        mls: Default::default(),
     }
 }
 
@@ -222,7 +223,7 @@ fn self_revocation_with_revoked_after() {
     derive(&mut r, &KeyCtx::default()).unwrap();
     assert_eq!(
         r.revocation().map(|(k, a)| (k.as_str(), a)),
-        Some(("A", 25))
+        Some(("A", Some(25)))
     );
     assert!(r.record().is_none() && r.statement().is_none());
 }
@@ -231,7 +232,7 @@ fn self_revocation_with_revoked_after() {
 fn self_revocation_without_revoked_after_is_revoke_all() {
     let mut r = row(5, "key:revocation", "A", 30, &["A"], vec![]);
     derive(&mut r, &KeyCtx::default()).unwrap();
-    assert_eq!(r.revocation().map(|(_, a)| a), Some(i64::MIN));
+    assert_eq!(r.revocation().map(|(_, a)| a), Some(None));
     // no dimension: only the family id is read
     let mut v = row(6, "key:revocation:v1", "A", 30, &["A"], vec![]);
     derive(&mut v, &KeyCtx::default()).unwrap();

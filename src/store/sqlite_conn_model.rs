@@ -438,6 +438,10 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("remove_dial_hints", ConnClass::Write),
     // v62.0.0 (slice E2a) — the edition-2 statement store.
     ("edition2_statements_about", ConnClass::Read),
+    ("edition2_rows_authored_in_family", ConnClass::Read),
+    ("edition2_rows_of_key", ConnClass::Read),
+    ("edition2_rows_open_of_key", ConnClass::Read),
+    ("edition2_rows_addressed_to", ConnClass::Read),
     ("edition2_objects", ConnClass::Read),
     ("edition2_voices", ConnClass::Read),
     // v62.0.0 (AU-fix1) — the first-held instant of a row.
@@ -457,6 +461,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("put_fold_reason", ConnClass::Write),
     // v62.0.0 (KR-fix20) — the door's drop of a held row refused for good.
     ("drop_held_row", ConnClass::Write),
+    // v62.0.3 — an erased small file's whole row (`ask::blobs::cut_if_withdrawn`).
+    ("drop_erased_row", ConnClass::Write),
     ("fold_any_refolding", ConnClass::Read),
     ("fold_slot_held", ConnClass::Read),
     // v62.0.0 (GID-tips) — the roster door's read of a slot's every row.
@@ -506,6 +512,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // v61 (CIRISPersist#934, S4a) — the blob plane's executor.
     ("store_planned_chunk_batch", ConnClass::Write),
     ("read_stream_chunk_hashes", ConnClass::Read),
+    // v62.0.3 (CIRISPersist#1283) — a chunked file's manifest by its stream.
+    ("stream_manifests", ConnClass::Read),
     ("store_stream_sth", ConnClass::Write),
     ("store_delivery_receipt", ConnClass::Write),
     ("store_stream_dek", ConnClass::Write),
@@ -603,6 +611,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("count_identity_changes", ConnClass::Read),
     ("count_overrides", ConnClass::Read),
     ("count_traces", ConnClass::Read),
+    ("delete_traces_for_agent_id_hash", ConnClass::Write),
     ("cross_agent_divergence", ConnClass::Read),
     ("delete_blob_guarded", ConnClass::Write),
     ("enqueue_outbound", ConnClass::Write),
@@ -875,6 +884,10 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("purge_execution", ConnClass::Read),
     ("purge_tombstones_of", ConnClass::Read),
     ("purge_tombstoned", ConnClass::Read),
+    ("put_erasure_execution", ConnClass::Write),
+    ("put_disclosure_seal", ConnClass::Write),
+    ("disclosure_seal_of", ConnClass::Read),
+    ("list_disclosure_seals", ConnClass::Read),
     ("purge_tombstone_notices", ConnClass::Read),
     ("list_purge_executions_since", ConnClass::Read),
     ("purge_delete_tombstoned_attestation", ConnClass::Write),
@@ -883,6 +896,11 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // statement delete.
     ("list_withdrawals_since", ConnClass::Read),
     ("purge_delete_tombstoned_statements", ConnClass::Write),
+    // v62.0.3 (lane-takedown) — the restored purge write and a small file's
+    // whole-row drop.
+    ("purge_put_execution", ConnClass::Write),
+    ("purge_drop_tombstoned_row", ConnClass::Write),
+    ("purge_row_stub", ConnClass::Read),
     ("purge_mark_finalized", ConnClass::Write),
     ("test_seam_set_key_identity_type", ConnClass::Write),
     ("test_seam_drop_purge_tombstone", ConnClass::Write),
@@ -1000,6 +1018,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // hard_case write transaction it is handed (a helper over that `tx`).
     ("sqlite_hard_case_signer", ConnClass::HelperRead),
     ("sqlite_record_hard_case_in_tx", ConnClass::HelperWrite),
+    ("sqlite_erase_trace_in_tx", ConnClass::HelperWrite),
     ("sqlite_project_hard_case", ConnClass::HelperWrite),
     ("sqlite_project_detection", ConnClass::HelperWrite),
     // v60.0.0 (CIRISPersist#988 item 1) — the ledger projection's writer and

@@ -36,8 +36,11 @@ use crate::federation::edition2::emit::{
 use crate::federation::edition2::group_id::derive_group_id;
 use crate::federation::edition2::liveness::statement_parts;
 use crate::federation::edition2::names::RowId;
+use crate::federation::erasable::{BlindDraft, DisclosureSet};
 use crate::federation::types::attestation_type;
 use crate::federation::Error;
+
+pub mod mls;
 
 /// The pen a draft is made for: the signer's key id (`kid`, header label 4:
 /// the RFC 9679 thumbprint of the key that will sign) and identity reference
@@ -129,6 +132,9 @@ struct Refs<'a> {
     target: Option<&'a Digest32>,
     trusted_through: &'a [Digest32],
     voice: Option<Value>,
+    /// `also.cites`: the rows a row cites (a Commit's KeyPackages, a
+    /// Welcome's Commit).
+    cites: &'a [Digest32],
 }
 
 impl Refs<'_> {
@@ -152,8 +158,15 @@ impl Refs<'_> {
         if !self.trusted_through.is_empty() {
             m.push((t("trusted_through"), set_of(self.trusted_through)));
         }
+        let mut also: Vec<(Value, Value)> = Vec::new();
         if let Some(v) = &self.voice {
-            m.push((t("also"), sorted_map(vec![(t("voice"), v.clone())])));
+            also.push((t("voice"), v.clone()));
+        }
+        if !self.cites.is_empty() {
+            also.push((t("cites"), set_of(self.cites)));
+        }
+        if !also.is_empty() {
+            m.push((t("also"), sorted_map(also)));
         }
         sorted_map(m)
     }
@@ -325,6 +338,13 @@ pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Err
             "found_room: a private room's founding names exactly one voice head; a public room's names none".into(),
         ));
     }
+    // CC 2.6.1.4 (ruled 2026-12-01): a family states no `duty_holders`; its
+    // founders are its members whose `role` is `founder`.
+    if kind == GroupKind::Family && !duty_holders.is_empty() {
+        return Err(Error::InvalidArgument(
+            "found_room: a family states no duty_holders; its founders are members with role \"founder\"".into(),
+        ));
+    }
     let mut seen: Vec<&str> = Vec::new();
     for f in founders {
         if seen.contains(&f.key.as_str()) {
@@ -341,7 +361,7 @@ pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Err
             )));
         }
     }
-    let (kind_text, _, _) = kind.parts();
+    let (kind_text, scope, room_member) = kind.parts();
     let keys: Vec<&str> = founders.iter().map(|f| f.key.as_str()).collect();
     let group = derive_group_id(kind_text, &keys, founded_at_ms, nonce);
     let mut members: Vec<Value> = founders
@@ -368,6 +388,10 @@ pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Err
         (t("nonce"), Value::Bytes(nonce.to_vec())),
         (t("consensus_protocol"), t(consensus_protocol)),
         (t("asserted_at"), Value::Uint(founded_at_ms)),
+        // CC 2.1 at pre12 (`group:roster` is family or room only): a roster
+        // is placed in its own group. Later versions restate it from the head.
+        (t("cohort_scope"), t(scope)),
+        (t(room_member), t(&group)),
     ];
     let mut also: Vec<(Value, Value)> = Vec::new();
     if !cites.is_empty() {
@@ -763,6 +787,170 @@ pub fn further_voice(statement: &[u8], pen: &Pen) -> Result<Draft, Error> {
     .map_err(|e| produce_error("further_voice", e))
 }
 
+/// A member of a roster version as [`roster_version`] lists it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RosterMember {
+    /// The member's identity reference.
+    pub key: String,
+    /// When the member joined (`joined_at`, POSIX ms).
+    pub joined_at_ms: u64,
+    /// The member's role (`founder` / `member`), absent where none is stated.
+    pub role: Option<String>,
+}
+
+/// What a group's record change states (the input of [`roster_version`]).
+#[derive(Clone, Copy, Debug)]
+pub struct RecordChange<'a> {
+    /// The roster version this one extends: the bytes of any voice of it.
+    /// Its row id is `refs.head`; `group_kind`, `group`, `founded_at` and
+    /// `membership` are copied from it, and `version` is its own plus one.
+    pub head_statement: &'a [u8],
+    /// The roster at the new version (a set).
+    pub members: &'a [RosterMember],
+    /// A new `name`; `None` keeps the head's.
+    pub name: Option<&'a str>,
+    /// A new `consensus_protocol`; `None` keeps the head's.
+    pub consensus_protocol: Option<&'a str>,
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+    /// The room's privacy and, if private, the signer's voice head.
+    pub voice: RoomVoice<'a>,
+}
+
+/// The head roster version a change extends, read from its statement.
+fn roster_head(statement: &[u8]) -> Result<(TargetRow, u64), Error> {
+    let head = TargetRow::read(statement)?;
+    if head.family != "group:roster" {
+        return Err(Error::InvalidArgument(
+            "roster_version: the head is not a group:roster version".into(),
+        ));
+    }
+    if head.payload.get_text("dissolved_at").is_some() {
+        return Err(Error::InvalidArgument(
+            "roster_version: the head is a dissolution; nothing extends it".into(),
+        ));
+    }
+    let version = head
+        .payload
+        .get_text("version")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| Error::InvalidArgument("roster_version: the head has no version".into()))?;
+    Ok((head, version))
+}
+
+/// The members every later roster version restates from its head, and the
+/// ones it never carries: `nonce` and `duty_holders` are on the first
+/// version only; `refs` is the new version's own.
+fn carried(head: &TargetRow) -> Vec<(Value, Value)> {
+    head.payload
+        .as_map()
+        .unwrap_or_default()
+        .iter()
+        .filter(|(k, _)| {
+            !matches!(
+                k.as_text(),
+                Some("nonce" | "duty_holders" | "refs" | "version" | "asserted_at")
+            )
+        })
+        .cloned()
+        .collect()
+}
+
+fn head_refs(head: &Digest32, voice: &RoomVoice<'_>) -> Value {
+    Refs {
+        head: Some(head),
+        voice: voice.value(),
+        ..Refs::default()
+    }
+    .value()
+}
+
+fn put(m: &mut Vec<(Value, Value)>, key: &str, v: Value) {
+    m.retain(|(k, _)| k.as_text() != Some(key));
+    m.push((t(key), v));
+}
+
+/// **A RECORD CHANGE**: the next `group:roster` version (row type `scores`,
+/// family `group:roster`; CC 2.6.1.4, CC 3.3.4). The changed members,
+/// `version` one greater than the head's, the head in `refs.head`, no
+/// `nonce` and no `duty_holders`; `group_kind`, `group`, `founded_at` and
+/// `membership` restated from the head, `name` and `consensus_protocol` the
+/// head's unless changed.
+///
+/// WHO SIGNS. A counted row, as [`found_room`]: no `author`, `sub` the group
+/// id; members at the head sign the same payload under the group's
+/// `consensus_protocol` (this draft is the voice of `pen`; the others are
+/// [`further_voice`] drafts). Whether it is counted is the rule crate's.
+///
+/// # Errors
+/// `InvalidArgument` for a head that is no roster version, is a
+/// dissolution, a repeated member, or a protocol word left empty;
+/// `edition2_payload_invalid` when persist's own payload check refuses it.
+pub fn roster_version(pen: &Pen, change: &RecordChange<'_>) -> Result<Draft, Error> {
+    let (head, version) = roster_head(change.head_statement)?;
+    let mut seen: Vec<&str> = Vec::new();
+    for m in change.members {
+        if seen.contains(&m.key.as_str()) {
+            return Err(Error::InvalidArgument(
+                "roster_version: a member is listed twice (`members` is a set)".into(),
+            ));
+        }
+        seen.push(&m.key);
+    }
+    let mut members: Vec<Value> = change
+        .members
+        .iter()
+        .map(|f| {
+            let mut m = vec![
+                (t("key"), t(&f.key)),
+                (t("joined_at"), Value::Uint(f.joined_at_ms)),
+            ];
+            if let Some(r) = &f.role {
+                m.push((t("role"), t(r)));
+            }
+            sorted_map(m)
+        })
+        .collect();
+    members.sort_by_key(cde::encode);
+    let mut m = carried(&head);
+    put(&mut m, "members", Value::Array(members));
+    if let Some(n) = change.name {
+        put(&mut m, "name", t(n));
+    }
+    if let Some(p) = change.consensus_protocol {
+        put(&mut m, "consensus_protocol", t(p));
+    }
+    put(&mut m, "version", Value::Uint(version + 1));
+    put(&mut m, "asserted_at", Value::Uint(change.asserted_at_ms));
+    put(&mut m, "refs", head_refs(&head.id, &change.voice));
+    finish(pen, &head.sub, &head.row_type, "group:roster", m)
+}
+
+/// **A SIGNED DISSOLUTION**: a terminal `group:roster` version that carries
+/// `dissolved_at` and changes nothing else (CC 2.6.1.4): the head's members
+/// restated as they are, `version` one greater, the head in `refs.head`, no
+/// `nonce`. Counted and voiced as [`roster_version`]. An UNSIGNED dissolution
+/// (the room's lapse) is the rule crate's reading; persist produces nothing
+/// for it.
+///
+/// # Errors
+/// As [`roster_version`].
+pub fn dissolve_room(
+    pen: &Pen,
+    head_statement: &[u8],
+    dissolved_at_ms: u64,
+    asserted_at_ms: u64,
+    voice: &RoomVoice<'_>,
+) -> Result<Draft, Error> {
+    let (head, version) = roster_head(head_statement)?;
+    let mut m = carried(&head);
+    put(&mut m, "dissolved_at", Value::Uint(dissolved_at_ms));
+    put(&mut m, "version", Value::Uint(version + 1));
+    put(&mut m, "asserted_at", Value::Uint(asserted_at_ms));
+    put(&mut m, "refs", head_refs(&head.id, voice));
+    finish(pen, &head.sub, &head.row_type, "group:roster", m)
+}
+
 /// What a content row states beyond its body.
 #[derive(Clone, Copy, Debug)]
 pub struct ContentFacts<'a> {
@@ -856,6 +1044,42 @@ pub enum FileBody<'a> {
     },
 }
 
+/// v62.0.3 (CC 5.3; Kernel 0.6.4 `planes::SHAPED_FILE_MAX_BYTES`) — a file
+/// whose whole size is at most this many bytes carries them in its row.
+pub const FILE_BYTES_IN_ROW_MAX: u64 = 16_384;
+
+/// The `bytes` rule of a `file:v1` row addressed by `digest` (`sha256:` and
+/// hex): present exactly when `size` is at most [`FILE_BYTES_IN_ROW_MAX`];
+/// when present, its length is `size` and its SHA-256 is the digest. The
+/// producer and the door ask the same check.
+///
+/// # Errors
+/// Why the row breaks the rule.
+pub fn check_file_bytes(digest: &str, size: u64, bytes: Option<&[u8]>) -> Result<(), String> {
+    use sha2::{Digest as _, Sha256};
+    match bytes {
+        None if size <= FILE_BYTES_IN_ROW_MAX => Err(format!(
+            "a file of {size} bytes (at most {FILE_BYTES_IN_ROW_MAX}) carries its `bytes` in the row"
+        )),
+        None => Ok(()),
+        Some(_) if size > FILE_BYTES_IN_ROW_MAX => Err(format!(
+            "a file of {size} bytes (over {FILE_BYTES_IN_ROW_MAX}) carries no `bytes`: its bytes are a blob"
+        )),
+        Some(b) if b.len() as u64 != size => Err(format!(
+            "`bytes` is {} bytes, `size` says {size}",
+            b.len()
+        )),
+        Some(b) => {
+            let got = format!("sha256:{}", hex::encode(Sha256::digest(b)));
+            if got == digest {
+                Ok(())
+            } else {
+                Err(format!("`bytes` hash to {got}, not the row's `digest` {digest}"))
+            }
+        }
+    }
+}
+
 /// **A FILE ROW**: `file:v1`, a [`content_row`] whose body is the file's
 /// clear members: `digest` or `stream_id` (exactly one), `size` (the whole
 /// file's), and the private or public members of [`FileBody`].
@@ -868,9 +1092,10 @@ pub fn file_row(
     pen: &Pen,
     address: FileAddress<'_>,
     size: u64,
+    bytes: Option<&[u8]>,
     body: &FileBody<'_>,
     facts: &ContentFacts<'_>,
-) -> Result<Draft, Error> {
+) -> Result<BlindDraft, Error> {
     let bad = |m: &str| Error::InvalidArgument(format!("file:v1: {m}"));
     let hex64 = |h: &str| {
         h.len() == 64
@@ -884,10 +1109,20 @@ pub fn file_row(
                 return Err(bad("`digest` is `sha256:` and 64 lowercase hex"));
             }
             m.push((t("digest"), t(d)));
+            // v62.0.3 (CC 5.3): a file of at most FILE_BYTES_IN_ROW_MAX bytes
+            // carries its bytes in the row, exactly the bytes `digest` names
+            // (the ciphertext in a private room); a larger one never does.
+            check_file_bytes(d, size, bytes).map_err(|why| bad(&why))?;
+            if let Some(b) = bytes {
+                m.push((t("bytes"), Value::Bytes(b.to_vec())));
+            }
         }
         FileAddress::Stream(sid) => {
             if !sid.strip_prefix("file-").is_some_and(hex64) {
                 return Err(bad("`stream_id` is `file-` and 64 lowercase hex"));
+            }
+            if bytes.is_some() {
+                return Err(bad("a chunked file (`stream_id`) carries no `bytes`"));
             }
             m.push((t("stream_id"), t(sid)));
         }
@@ -949,7 +1184,10 @@ pub fn file_row(
 /// that the call ended.
 ///
 /// INPUTS THE CALLER SUPPLIES: [`ContentFacts`] (the head is the rule
-/// crate's answer for the room). `refs` roles are those stated by the rule
+/// crate's answer for the room). The members the row's family blinds (CC
+/// 2.6.1.10: table data read through the Kernel) are minted as disclosures;
+/// the returned [`BlindDraft`] carries them beside the draft for the host to
+/// hold and present (`BlindDraft::assemble`). The caller cannot opt out. `refs` roles are those stated by the rule
 /// crate: `prev` / `further_prev` (the author's series), `answers` (a reply),
 /// `also.voice` (private room).
 ///
@@ -961,14 +1199,42 @@ pub fn content_row(
     dimension: &str,
     body: &Value,
     facts: &ContentFacts<'_>,
-) -> Result<Draft, Error> {
-    finish(
+) -> Result<BlindDraft, Error> {
+    let (body, disclosures) = blind_body(&stage_family(dimension)?, body)?;
+    let draft = finish(
         pen,
         &pen.iss,
         attestation_type::SCORES,
         &stage_family(dimension)?,
-        content_members(pen, dimension, body, facts, None, facts.voice.value()),
-    )
+        content_members(pen, dimension, &body, facts, None, facts.voice.value()),
+    )?;
+    Ok(BlindDraft { draft, disclosures })
+}
+
+/// v62.0.3 (CC 2.6.1.10) — mint the members the row's FAMILY blinds as
+/// disclosures ([`crate::federation::erasable::seal`]): each leaves the body,
+/// its digest stands in the body's `redacted_claim_keys`, and its disclosure
+/// is returned for the host to hold and present beside the statement.
+///
+/// Which members are blind is the family's, table data read through the
+/// Kernel (`blind::blinds`, `blind::read`), never the caller's and never
+/// decided here. A family with no blind cell mints nothing; a blind member
+/// the body does not carry is nothing to mint.
+fn blind_body(family_id: &str, body: &Value) -> Result<(Value, DisclosureSet), Error> {
+    use crate::present::k5::blind;
+    let pattern = crate::present::audience::registry_pattern(family_id);
+    let Some(cell) = blind::blinds(&pattern) else {
+        return Ok((body.clone(), DisclosureSet::default()));
+    };
+    let carried: Vec<&str> = blind::read(cell)
+        .iter()
+        .filter_map(|m| m.strip_prefix("body."))
+        .filter(|m| body.get_text(m).is_some())
+        .collect();
+    if carried.is_empty() {
+        return Ok((body.clone(), DisclosureSet::default()));
+    }
+    Ok(crate::federation::erasable::seal(body, &carried)?)
 }
 
 /// **EDIT a content row**: a `supersedes` naming the target statement's row
@@ -990,7 +1256,7 @@ pub fn content_edit(
     target_statement: &[u8],
     body: &Value,
     facts: &ContentFacts<'_>,
-) -> Result<Draft, Error> {
+) -> Result<BlindDraft, Error> {
     let target = TargetRow::read(target_statement)?;
     target.require_author(pen)?;
     // The placement is the target's. A `facts` that states another is refused.
@@ -1017,7 +1283,8 @@ pub fn content_edit(
             "target statement: the edit's family differs from the target's".into(),
         ));
     }
-    finish(
+    let (body, disclosures) = blind_body(&family, body)?;
+    let draft = finish(
         pen,
         &target.sub,
         attestation_type::SUPERSEDES,
@@ -1025,12 +1292,13 @@ pub fn content_edit(
         content_members(
             pen,
             dimension,
-            body,
+            &body,
             facts,
             Some(&target.id),
             facts.voice.value(),
         ),
-    )
+    )?;
+    Ok(BlindDraft { draft, disclosures })
 }
 
 /// A held target statement, decoded: what a retraction or an edit copies.
@@ -1167,6 +1435,165 @@ pub fn content_recant(pen: &Pen, r: &Retraction<'_>) -> Result<Draft, Error> {
     retract(pen, attestation_type::RECANTS, r)
 }
 
+/// What a custody receipt ([`custody_ack`]) names.
+#[derive(Clone, Copy, Debug)]
+pub struct Receipt<'a> {
+    /// The `file:v1` statement the receipt is about (any voice). Its
+    /// `body.digest` is the blob, its `body.size` the `size` of a `here`, and
+    /// its placement (`cohort_scope` and `community_id` / `family_id`) is
+    /// copied: a receipt sits at its content's own scope (CC 3.1.3.3 rule 1),
+    /// never one the signer chooses.
+    pub file_statement: &'a [u8],
+    /// `here` (the signer holds the bytes) or `none` (it holds no copy).
+    pub state: crate::federation::custody_ack::CustodyState,
+    /// The room's privacy as the caller states it; the file row must agree.
+    /// In a private room the receipt is signed by the ROOM key the node keeps
+    /// there (never its node key) and names that key's voice head.
+    pub voice: RoomVoice<'a>,
+    /// `asserted_at`, POSIX milliseconds: the signer's instant, which orders a
+    /// `none` after a `here` (Kernel `blob::held_here`).
+    pub asserted_at_ms: u64,
+}
+
+/// **A CUSTODY RECEIPT**: `custody:ack:v1` (CC 3.1.3.3; CDDL rule
+/// `custody-ack`), the holder's own report that it holds (`here`) or holds no
+/// copy of (`none`) the blob a file row names. Authored: `author`, `iss` and
+/// `sub` are the holder (`pen.iss`), the device's own key at a clear scope or
+/// the room key in a private room. `evidence_refs` is exactly the blob's
+/// address digest; `size` rides a `here` only.
+///
+/// "CIRIS has no concept of a blob without a receipt" (Kernel 0.6.6, `blob`):
+/// a sender offers a blob only under its own held `here`, and a receiver takes
+/// one only from a sender whose `here` it holds. After the bytes verify, the
+/// receiver signs its own `here` from this draft (Edge signs no row).
+///
+/// The old producer of the same row was `holding_claim::holding_claim_row`
+/// (the earlier form); the members are the CDDL's, and the placement is the
+/// file row's.
+///
+/// # Errors
+/// `InvalidArgument` for a statement that is not a `file:v1` row, a file with
+/// no blob (a chunked file names a stream; a file of at most
+/// [`FILE_BYTES_IN_ROW_MAX`] bytes carries its bytes in its row), or a room
+/// privacy that is not the file row's; then as [`content_row`].
+pub fn custody_ack(pen: &Pen, r: &Receipt<'_>) -> Result<Draft, Error> {
+    let bad = |m: &str| Error::InvalidArgument(format!("custody:ack:v1: {m}"));
+    let file = TargetRow::read(r.file_statement)?;
+    if crate::present::audience::registry_pattern(&file.family) != "file:{version}" {
+        return Err(bad("the statement named is not a `file:v1` row"));
+    }
+    let body = file
+        .payload
+        .get_text("body")
+        .ok_or_else(|| bad("the file row has no body"))?;
+    if body.get_text("bytes").is_some() {
+        return Err(bad(
+            "the file carries its bytes in its row: it has no blob, so no receipt (CC 5.3)",
+        ));
+    }
+    let digest = body
+        .get_text("digest")
+        .and_then(Value::as_text)
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .and_then(|h| hex::decode(h).ok())
+        .and_then(|b| <[u8; 32]>::try_from(b.as_slice()).ok())
+        .ok_or_else(|| {
+            bad("the file row names no blob `digest` (a chunked file is not received whole)")
+        })?;
+    let size = body
+        .get_text("size")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| bad("the file row states no `size`"))?;
+    custody_ack_of(pen, &file, r, &digest, size)
+}
+
+/// v62.0.3 (CIRISPersist#1283) — **A CUSTODY RECEIPT FOR ONE BLOB OF A
+/// CHUNKED FILE**: `custody:ack:v1` as [`custody_ack`], for a `file:v1` row
+/// that names a `stream_id`, its `evidence_refs` the digest of one blob of
+/// that file (its manifest or a chunk) and its `size` that blob's stored
+/// size. One report per holder per blob, as v61's holding claims were per
+/// chunk. The members are the CDDL's; that a chunked file's custody is
+/// reported per blob is not stated in the Constitution's text (listed).
+///
+/// # Errors
+/// `InvalidArgument` for a statement that is not a chunked `file:v1` row or
+/// a room privacy that is not the file row's; then as [`content_row`].
+pub fn chunk_custody_ack(
+    pen: &Pen,
+    r: &Receipt<'_>,
+    digest: &[u8; 32],
+    size: u64,
+) -> Result<Draft, Error> {
+    let bad = |m: &str| Error::InvalidArgument(format!("custody:ack:v1: {m}"));
+    let file = TargetRow::read(r.file_statement)?;
+    if crate::present::audience::registry_pattern(&file.family) != "file:{version}" {
+        return Err(bad("the statement named is not a `file:v1` row"));
+    }
+    if file
+        .payload
+        .get_text("body")
+        .and_then(|b| b.get_text("stream_id"))
+        .is_none()
+    {
+        return Err(bad(
+            "the file row names no `stream_id`: it is not a chunked file",
+        ));
+    }
+    custody_ack_of(pen, &file, r, digest, size)
+}
+
+/// The receipt's members for `digest` of `size` bytes, at `file`'s placement.
+fn custody_ack_of(
+    pen: &Pen,
+    file: &TargetRow,
+    r: &Receipt<'_>,
+    digest: &[u8; 32],
+    size: u64,
+) -> Result<Draft, Error> {
+    use crate::federation::custody_ack::{CustodyState, CUSTODY_ACK_DIMENSION};
+    let bad = |m: &str| Error::InvalidArgument(format!("custody:ack:v1: {m}"));
+    if r.voice.value().is_some() != file.voice().is_some() {
+        return Err(bad(
+            "the receipt's room privacy differs from the file row's",
+        ));
+    }
+    let mut m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("dimension"), t(CUSTODY_ACK_DIMENSION)),
+        (t("custody_state"), t(r.state.as_str())),
+        (
+            t("evidence_refs"),
+            Value::Array(vec![ciris_verify_core::edition2::hash_digest_value(digest)]),
+        ),
+        (t("asserted_at"), Value::Uint(r.asserted_at_ms)),
+    ];
+    if r.state == CustodyState::Here {
+        m.push((t("size"), Value::Uint(size)));
+    }
+    for member in ["cohort_scope", "community_id", "family_id"] {
+        if let Some(v) = file.text(member) {
+            m.push((t(member), t(&v)));
+        }
+    }
+    if let Some(v) = r.voice.value() {
+        m.push((
+            t("refs"),
+            Refs {
+                voice: Some(v),
+                ..Refs::default()
+            }
+            .value(),
+        ));
+    }
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(CUSTODY_ACK_DIMENSION)?,
+        m,
+    )
+}
+
 /// The two wrap strings `key_grant:{axis}` allows (CDDL rule `key-grant`).
 pub const WRAP_ALGORITHMS: [&str; 2] = [
     "x25519_mlkem768_aes256_gcm_hkdf_sha256",
@@ -1220,6 +1647,15 @@ pub enum GrantPlacement<'a> {
     SelfScope,
     /// A family or a community: `cohort_scope` and its id member.
     Group(GroupKind, &'a str),
+    /// `cohort_scope` federation: the revocation of an occurrence placed at the
+    /// commons states the scope it ends.
+    Federation,
+    /// `cohort_scope` species (commons).
+    Species,
+    /// `cohort_scope` biosphere (commons).
+    Biosphere,
+    /// `cohort_scope` affiliations, with its `community_id` (targeted room).
+    Affiliations(&'a str),
     /// A room key evicted from a private room's voice roster: as `Group`. The
     /// eviction is a row of the voice's own key roster, so its head is in
     /// `refs.head` and it names no `also.voice`; the head carried here is not
@@ -1474,6 +1910,7 @@ pub fn evict_device(pen: &Pen, e: &Eviction<'_>) -> Result<Draft, Error> {
         identity_key_id,
         occurrence_key_id,
         author,
+        for_key_id,
         revoked_at_ms,
         effective_at_ms,
         head,
@@ -1504,6 +1941,13 @@ pub fn evict_device(pen: &Pen, e: &Eviction<'_>) -> Result<Draft, Error> {
     }
     match placement {
         GrantPlacement::SelfScope => m.push((t("cohort_scope"), t("self"))),
+        GrantPlacement::Federation => m.push((t("cohort_scope"), t("federation"))),
+        GrantPlacement::Species => m.push((t("cohort_scope"), t("species"))),
+        GrantPlacement::Biosphere => m.push((t("cohort_scope"), t("biosphere"))),
+        GrantPlacement::Affiliations(id) => {
+            m.push((t("cohort_scope"), t("affiliations")));
+            m.push((t("community_id"), t(id)));
+        }
         GrantPlacement::Group(kind, id) => {
             let (_, scope, room_member) = kind.parts();
             m.push((t("cohort_scope"), t(scope)));
@@ -1517,6 +1961,14 @@ pub fn evict_device(pen: &Pen, e: &Eviction<'_>) -> Result<Draft, Error> {
             m.push((t("cohort_scope"), t(scope)));
             m.push((t(room_member), t(id)));
         }
+    }
+    if let Some(k) = for_key_id {
+        if !matches!(placement, GrantPlacement::SelfScope) {
+            return Err(Error::InvalidArgument(
+                "evict_device: an addressed revocation is at `self` (CC 6.1.9)".into(),
+            ));
+        }
+        m.push((t("for_key_id"), t(k)));
     }
     let family = ciris_verify_core::namespace_match::family_id("identity:occurrence_revocation");
     finish(pen, occurrence_key_id, attestation_type::SCORES, &family, m)
@@ -1535,6 +1987,9 @@ pub struct Eviction<'a> {
     pub occurrence_key_id: &'a str,
     /// The revoker for an authored row; `None` for a counted user self.
     pub author: Option<&'a str>,
+    /// `for_key_id`: the contact an ADDRESSED occurrence's revocation is for
+    /// (the pair the occurrence stated); with [`GrantPlacement::SelfScope`].
+    pub for_key_id: Option<&'a str>,
     /// `revoked_at`, POSIX ms.
     pub revoked_at_ms: u64,
     /// `effective_at`, POSIX ms.
@@ -1563,7 +2018,8 @@ pub struct Eviction<'a> {
 /// carries no scope"; CIRISVerify's `check_trust_accepts` refuses either). No
 /// genesis-package row of this form is vendored, so the CDDL is the authority.
 ///
-/// INPUTS THE CALLER SUPPLIES. `attached_head`: the object id of the bundle in
+/// INPUTS THE CALLER SUPPLIES. `at`: where the edge is placed (REQUIRED, no
+/// default). `attached_head`: the object id of the bundle in
 /// force the edge attaches on (the rule crate's / the held lineage's answer;
 /// "the member is what makes the edge one that attaches a root"); `None` for an
 /// edge that attaches none. `trust_classes`: a non-empty set of class ids, or
@@ -1579,6 +2035,7 @@ pub fn accept_root(
     attached_head: Option<&Digest32>,
     trust_classes: &[&str],
     asserted_at_ms: u64,
+    at: &BindingScope<'_>,
 ) -> Result<Draft, Error> {
     const DIM: &str = "trust:accepts:v1";
     let mut m = vec![
@@ -1586,6 +2043,13 @@ pub fn accept_root(
         (t("dimension"), t(DIM)),
         (t("asserted_at"), Value::Uint(asserted_at_ms)),
     ];
+    // CC 2.1 at pre12: `cohort_scope` REQUIRED; the family takes self, a
+    // family, a room or the commons. The CALLER chooses.
+    let (cohort, id) = at.members();
+    m.push((t("cohort_scope"), t(cohort)));
+    if let Some((member, v)) = id {
+        m.push((t(member), t(v)));
+    }
     if let Some(h) = attached_head {
         m.push((
             t("attached_head_digest"),
@@ -1622,6 +2086,152 @@ pub fn accept_root(
     )
 }
 
+/// A set of text members as the wire carries a set: sorted by encoding,
+/// refused when one is repeated or the set is empty.
+fn text_set(what: &str, items: &[&str]) -> Result<Value, Error> {
+    let mut v: Vec<Value> = items.iter().map(|c| t(c)).collect();
+    v.sort_by_key(cde::encode);
+    let n = v.len();
+    v.dedup();
+    if v.len() != n || v.is_empty() {
+        return Err(Error::InvalidArgument(format!(
+            "edition2_payload_invalid: {what} must be a non-empty set with no repeat"
+        )));
+    }
+    Ok(Value::Array(v))
+}
+
+/// The scope tokens a pipeline's grant may hold (CC 3.1.2.1, CC 4.2.1
+/// bound 1): any other is `pipeline_grant_out_of_role`.
+pub const PIPELINE_GRANT_SCOPES: &[&str] =
+    &["infra:attest", "infra:attest:provenance:build_manifest"];
+
+/// The refusal of a pipeline grant naming any other scope token.
+pub const PIPELINE_GRANT_OUT_OF_ROLE: &str = "pipeline_grant_out_of_role";
+
+/// **A PIPELINE GRANT** (the accord's bless of a CI build-signing key, CC
+/// 3.1.2.1, CC 4.2.1): `trust:confers:v1` (row type `delegates_to`, family
+/// `trust:{job}:{version}`), `sub` the pipeline's key by identity-ref.
+///
+/// WHO SIGNS. A counted row: no `author`. Each statement is one holder's
+/// voice over the one payload; the voices are the holders of the bundle
+/// named in `refs.head`, counted at a strict majority (CC 4.2.1). No voice
+/// issues it. This draft is the voice of `pen`, a holder; the others are
+/// [`further_voice`] drafts. The pipeline's own key never signs it. Whether
+/// it stands is the crate's (`ask::root::grant_in_force`), and it confers
+/// nothing until the owner of the pipeline's key accepts it
+/// ([`grant_acceptance`]).
+///
+/// The members are those of the CDDL rule `trust-confers`
+/// (`family_payloads_v2.cddl`, CC rc23): `dimension`, `scope` (a set;
+/// [`PIPELINE_GRANT_SCOPES`] only), `projects` (a set of at least one
+/// project name), `cohort_scope` (`federation`, required on every row: CC
+/// ruling C23), `refs.head` (the bundle in force) and `asserted_at`. The
+/// key record is not cited. A serve node has no grant row: its standing is
+/// the bundle's own `serve_nodes` (a later bundle moves it).
+///
+/// # Errors
+/// [`PIPELINE_GRANT_OUT_OF_ROLE`] for any other scope token;
+/// `edition2_payload_invalid` for an empty or repeated scope or project set,
+/// or what persist's own check refuses.
+pub fn pipeline_grant(
+    pen: &Pen,
+    key: &str,
+    scope: &[&str],
+    projects: &[&str],
+    head: &Digest32,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    const DIM: &str = "trust:confers:v1";
+    if let Some(bad) = scope.iter().find(|s| !PIPELINE_GRANT_SCOPES.contains(s)) {
+        return Err(Error::InvalidArgument(format!(
+            "{PIPELINE_GRANT_OUT_OF_ROLE}: {bad:?} is no pipeline scope ({PIPELINE_GRANT_SCOPES:?})"
+        )));
+    }
+    let m = vec![
+        (t("dimension"), t(DIM)),
+        (t("scope"), text_set("scope", scope)?),
+        (t("projects"), text_set("projects", projects)?),
+        (t("cohort_scope"), t("federation")),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+        (
+            t("refs"),
+            Refs {
+                head: Some(head),
+                ..Refs::default()
+            }
+            .value(),
+        ),
+    ];
+    finish(
+        pen,
+        key,
+        attestation_type::DELEGATES_TO,
+        &stage_family(DIM)?,
+        m,
+    )
+}
+
+/// **THE OWNER'S ACCEPTANCE OF A GRANT** (CC 3.1.2.1, CC 4.2.1):
+/// `membership:acceptance:v1` (row type `scores`, family
+/// `membership:.stage`) at `cohort_scope` `federation`, in no room.
+///
+/// WHO SIGNS. A person: the owner of the key the grant names (`author` =
+/// `pen.iss`), never the grantee's own key (CDDL `membership-reply`).
+///
+/// The members: `author`, `dimension`, `cohort_scope` (`federation`),
+/// `refs.answers` (the grant), `refs.also.cites` (exactly one live owner
+/// binding of the grantee's key, placed at `federation`) and `asserted_at`.
+/// No `group`, no `group_kind`, no head, no target. `sub` is the GRANTEE, the
+/// key the grant names (CC ruling C22, 2026-12-01).
+///
+/// # Errors
+/// [`ACCEPTANCE_BY_GRANTEE`] when `pen` is the grantee's own key;
+/// `edition2_payload_invalid` when the row fails persist's own payload check.
+pub fn grant_acceptance(
+    pen: &Pen,
+    grantee: &str,
+    grant: &Digest32,
+    owner_binding: &Digest32,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    const DIM: &str = "membership:acceptance:v1";
+    if pen.iss == grantee {
+        return Err(Error::InvalidArgument(format!(
+            "{ACCEPTANCE_BY_GRANTEE}: the grantee {grantee} never signs the acceptance of its own grant"
+        )));
+    }
+    let refs = sorted_map(vec![
+        (t("answers"), row_ref(grant)),
+        (
+            t("also"),
+            sorted_map(vec![(t("cites"), set_of(&[*owner_binding]))]),
+        ),
+    ]);
+    let m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("dimension"), t(DIM)),
+        (t("cohort_scope"), t("federation")),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+        (t("refs"), refs),
+    ];
+    finish(
+        pen,
+        grantee,
+        attestation_type::SCORES,
+        &stage_family(DIM)?,
+        m,
+    )
+}
+
+/// The token a producer names when asked to state a grant's acceptance under
+/// the grantee's own key (CC 3.1.2.1: the owner answers). The door admits such
+/// a row; it concludes nothing (Verify's reading).
+pub const ACCEPTANCE_BY_GRANTEE: &str = "acceptance_by_grantee";
+
+/// The dimension of a root grant (`trust-confers`).
+pub const GRANT_DIMENSION: &str = "trust:confers:v1";
+
 // ---------------------------------------------------------------------------
 // Key records, owner bindings, occurrences (round 10)
 // ---------------------------------------------------------------------------
@@ -1633,6 +2243,10 @@ pub fn accept_root(
 pub struct RoomKeyFacts<'a> {
     /// The room (a group id) the key belongs to.
     pub room: &'a str,
+    /// The room's kind: the record is placed in its room (CC 2.1 at pre12:
+    /// `cohort_scope` REQUIRED; `community` with `community_id`, or `family`
+    /// with `family_id`). The caller says which; it is not read off the id.
+    pub kind: GroupKind,
     /// The key's X-Wing public key, 1216 bytes.
     pub kem_xwing_pubkey: &'a [u8],
     /// The commitment the key's binding opens (a hash-digest, 32 bytes).
@@ -1712,8 +2326,11 @@ pub fn key_record(r: &KeyRecord<'_>) -> Result<Draft, Error> {
                 "edition2_payload_invalid: key_record: kem_xwing_pubkey is 1216 bytes".into(),
             ));
         }
+        let (_, scope, room_member) = f.kind.parts();
         for (name, v) in [
             ("room", t(f.room)),
+            ("cohort_scope", t(scope)),
+            (room_member, t(f.room)),
             (
                 "kem_xwing_pubkey",
                 Value::Bytes(f.kem_xwing_pubkey.to_vec()),
@@ -1744,7 +2361,7 @@ pub fn key_record(r: &KeyRecord<'_>) -> Result<Draft, Error> {
 /// the CDDL, with the id member the scope needs (`community_id` for
 /// community and affiliations, `family_id` for family; none for the rest).
 /// REQUIRED: Verify refuses a binding that states none.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BindingScope<'a> {
     /// `self`.
     SelfScope,
@@ -1761,6 +2378,21 @@ pub enum BindingScope<'a> {
     /// `federation`: what a serve seat's owner binding is carried at
     /// (CC 3.1.3.2).
     Federation,
+}
+
+impl BindingScope<'_> {
+    /// The `cohort_scope` word and the id member the scope needs.
+    pub(crate) fn members(&self) -> (&'static str, Option<(&'static str, &str)>) {
+        match self {
+            BindingScope::SelfScope => ("self", None),
+            BindingScope::Family(i) => ("family", Some(("family_id", *i))),
+            BindingScope::Community(i) => ("community", Some(("community_id", *i))),
+            BindingScope::Affiliations(i) => ("affiliations", Some(("community_id", *i))),
+            BindingScope::Species => ("species", None),
+            BindingScope::Biosphere => ("biosphere", None),
+            BindingScope::Federation => ("federation", None),
+        }
+    }
 }
 
 /// **AN OWNER BINDING**, the owner's statement: `ownership:{relation}:{target_kind}:{version}`
@@ -1786,6 +2418,23 @@ pub fn owner_binding(
     at: &BindingScope<'_>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
+    owner_binding_for(pen, node, infra_scopes, at, None, asserted_at_ms)
+}
+
+/// [`owner_binding`] addressed to one contact (`for_key_id`, CC 5.4.6, 6.1.9):
+/// at `self` only, and the row's audience is the owner's self and that
+/// contact. `for_key_id` `None` is [`owner_binding`].
+///
+/// # Errors
+/// As [`owner_binding`]; `InvalidArgument` for a `for_key_id` not at `self`.
+pub fn owner_binding_for(
+    pen: &Pen,
+    node: &str,
+    infra_scopes: &[String],
+    at: &BindingScope<'_>,
+    for_key_id: Option<&str>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
     use crate::federation::types::owner_binding as ob;
     if infra_scopes.is_empty() || infra_scopes.iter().any(|s| !s.starts_with("infra:")) {
         return Err(Error::InvalidArgument(format!(
@@ -1803,16 +2452,16 @@ pub fn owner_binding(
         (t("author"), t(&pen.iss)),
         (t("asserted_at"), Value::Uint(asserted_at_ms)),
     ];
-    let (cohort, id) = match at {
-        BindingScope::SelfScope => ("self", None),
-        BindingScope::Family(i) => ("family", Some(("family_id", *i))),
-        BindingScope::Community(i) => ("community", Some(("community_id", *i))),
-        BindingScope::Affiliations(i) => ("affiliations", Some(("community_id", *i))),
-        BindingScope::Species => ("species", None),
-        BindingScope::Biosphere => ("biosphere", None),
-        BindingScope::Federation => ("federation", None),
-    };
+    let (cohort, id) = at.members();
+    if for_key_id.is_some() && !matches!(at, BindingScope::SelfScope) {
+        return Err(Error::InvalidArgument(
+            "owner binding: an addressed binding is at `self` (CC 6.1.9)".into(),
+        ));
+    }
     m.push((t("cohort_scope"), t(cohort)));
+    if let Some(k) = for_key_id {
+        m.push((t("for_key_id"), t(k)));
+    }
     if let Some((member, v)) = id {
         m.push((t(member), t(v)));
     }
@@ -1896,10 +2545,23 @@ pub struct Occurrence<'a> {
     /// device's key an invitation into a private room is sealed to (CC
     /// 3.3.6.1). Neither half may be another KEM half on the row.
     pub room_binding_xwing_pubkey: Option<&'a [u8]>,
+    /// `for_key_id`: the one contact an ADDRESSED occurrence is for (CC 5.4.6,
+    /// 6.1.9). With `at` [`BindingScope::SelfScope`] the row's audience is the
+    /// signer's self and that contact. `None` for every other row.
+    pub for_key_id: Option<&'a str>,
+    /// Where the row is placed (CC 2.1 at pre12: `cohort_scope` REQUIRED; the
+    /// first bundle's seat bindings alone state none). The CALLER says which:
+    /// an occurrence may sit at self, a family, a room, or the commons
+    /// (`manifests/family_placement.tsv`). A node's own route is `self` unless
+    /// a LIVE owner binding of that node sits at `federation` (CC 5.4.6): a
+    /// caller that places its own route decides nothing, it asks
+    /// [`crate::ask::occurrence_plan::self_route`] (or `own_route_scope`),
+    /// which reads the held bindings.
+    pub at: BindingScope<'a>,
 }
 
 /// **AN OCCURRENCE ROW**: `identity:occurrence` (row type `scores`), `sub` the
-/// occurrence key. It states NO `cohort_scope`. `author` is the identity
+/// occurrence key. It states the `cohort_scope` of [`Occurrence::at`]. `author` is the identity
 /// itself (a node's own route, the self pair) or the person authoring the add.
 ///
 /// For [`OccurrenceKind::SelfRoute`] the one statement is the node's own: `pen`
@@ -1951,6 +2613,17 @@ pub fn occurrence(pen: &Pen, o: &Occurrence<'_>) -> Result<Draft, Error> {
         (t("occurrence_key_id"), t(o.occurrence_key_id)),
         (t("device_class"), t(o.device_class)),
     ];
+    let (cohort, id) = o.at.members();
+    m.push((t("cohort_scope"), t(cohort)));
+    if let Some((member, v)) = id {
+        m.push((t(member), t(v)));
+    }
+    if let Some(k) = o.for_key_id {
+        if !matches!(o.at, BindingScope::SelfScope) {
+            return Err(bad("an addressed occurrence is at `self` (CC 6.1.9)"));
+        }
+        m.push((t("for_key_id"), t(k)));
+    }
     if let Some(u) = o.valid_until_ms {
         m.push((t("valid_until"), Value::Uint(u)));
     }
@@ -2146,6 +2819,13 @@ pub enum DeferralAnswer<'a> {
 /// agent the request is about; the request is named under `refs.answers`;
 /// `deferral_id` and the room are the request's.
 ///
+/// `head` (v62.0.3) is written as `refs.head`: the row the attester's seat is
+/// read at (CC 4.3: "the newest its signer holds of the record that seats
+/// it"; the kernel's `amendment::profile` reads the seat there, through
+/// [`crate::ask::seats::deferral_seat_at`]). A response with no head reads as
+/// unseated, so an amendment it authorises is
+/// `identity_amendment_unauthorized`.
+///
 /// # Errors
 /// `edition2_payload_invalid` when the row fails persist's own payload check.
 #[allow(clippy::too_many_arguments)]
@@ -2153,6 +2833,7 @@ pub fn deferral_response(
     pen: &Pen,
     agent: &str,
     request: &Digest32,
+    head: Option<&Digest32>,
     deferral_id: &str,
     answer: DeferralAnswer<'_>,
     room: Option<&str>,
@@ -2176,6 +2857,7 @@ pub fn deferral_response(
     m.push((
         t("refs"),
         Refs {
+            head,
             answers: Some(request),
             ..Refs::default()
         }
@@ -2221,4 +2903,1255 @@ pub fn identity_amendment(
         &stage_family(DIM)?,
         m,
     )
+}
+
+/// v62.0.3 — the legal bases a duty holder's notice may rest on (CC 3.3.2's
+/// closed `legal-basis` set less `steward_purge`, which is a counted row:
+/// [`steward_purge_notice`]).
+pub const DUTY_HOLDER_BASES: [&str; 10] = [
+    "dmca512",
+    "dsa_article16",
+    "tvec_terrorist",
+    "ncmec_csam",
+    "gifct_cip",
+    "community_standards",
+    "perceptual_hash_csam",
+    "osa_illegal_content",
+    "avmsd_age_inappropriate",
+    "court_order",
+];
+
+/// What a duty holder's takedown notice states (CDDL rule `takedown-notice`,
+/// CC 3.3.2), beside the room it is placed in.
+#[derive(Clone, Copy, Debug)]
+pub struct TakedownNotice<'a> {
+    /// The legal basis: one of [`DUTY_HOLDER_BASES`].
+    pub legal_basis: &'a str,
+    /// The room's kind.
+    pub kind: GroupKind,
+    /// The room the `takedown` duty is held over: its group id. The notice is
+    /// placed there (`cohort_scope` and `community_id` / `family_id`).
+    pub group: &'a str,
+    /// The room's roster head the act is exercised at (`refs.head`; the rule
+    /// crate's head for the room). REQUIRED: a lone act names the newest
+    /// counted change in its past.
+    pub head: &'a Digest32,
+    /// The content row taken down (`refs.target`, "the row ... cut or
+    /// removed"): the row whose bytes `content_sha256` names. The rule crate
+    /// reads the notice's `of()` as that row and requires it in the notice's
+    /// past.
+    pub content_row: &'a Digest32,
+    /// SHA-256 of the content (the file's bytes as stored and forwarded).
+    pub content_sha256: &'a Digest32,
+    /// Peers known to hold the bytes (identity references): a set.
+    pub content_holders: &'a [&'a str],
+    /// The identity issuing the notice (`claimant`).
+    pub claimant: &'a str,
+    /// ISO 3166-1 alpha-2 with an optional subdivision.
+    pub jurisdiction: &'a str,
+    /// The claimant's good-faith assertion.
+    pub good_faith_statement: &'a str,
+    /// The claim made.
+    pub claim_text: &'a str,
+    /// A URI where counter-notices may be filed, where the notice names one.
+    pub counter_notice_channel: Option<&'a str>,
+    /// The notice's own end, POSIX milliseconds, where it states one.
+    pub expires_at_ms: Option<u64>,
+    /// The room's privacy; in a private room the signer's voice head.
+    pub voice: RoomVoice<'a>,
+    /// `asserted_at`, POSIX milliseconds.
+    pub asserted_at_ms: u64,
+}
+
+fn room_placement(kind: GroupKind, group: &str) -> [(Value, Value); 2] {
+    let (_, scope, room_member) = kind.parts();
+    [(t("cohort_scope"), t(scope)), (t(room_member), t(group))]
+}
+
+/// **A TAKEDOWN NOTICE**: `takedown_notice:{basis}:v1` (row type `scores`),
+/// a duty holder's lone act (CC 4.5.5). Authored: `author` and `sub` are
+/// `pen.iss`; the caller has the holder's key sign. Whether the signer holds
+/// the `takedown` duty over the room is the rule crate's answer over the
+/// held rows ([`crate::ask::seats::takedown_reading`]), never this function's.
+///
+/// Members: the CDDL rule `takedown-notice` (`dimension`, `legal_basis`,
+/// `claimant`, `content_sha256`, `content_holders`, `jurisdiction`,
+/// `good_faith_statement`, `claim_text`, the optional
+/// `counter_notice_channel` and `expires_at`, `asserted_at`), the placement
+/// members of a room row, and `refs` (`head`, `target` the content row,
+/// `also.voice` in a private room).
+///
+/// # Errors
+/// `InvalidArgument` for a basis outside [`DUTY_HOLDER_BASES`] or a
+/// `content_holders` that repeats a key; `edition2_payload_invalid` when
+/// persist's own payload check refuses it.
+pub fn takedown_notice(pen: &Pen, n: &TakedownNotice<'_>) -> Result<Draft, Error> {
+    if !DUTY_HOLDER_BASES.contains(&n.legal_basis) {
+        return Err(Error::InvalidArgument(format!(
+            "takedown_notice: {:?} is not a duty holder's legal basis (CC 3.3.2)",
+            n.legal_basis
+        )));
+    }
+    let holders = holders_set("takedown_notice", n.content_holders)?;
+    let dimension = format!("takedown_notice:{}:v1", n.legal_basis);
+    let mut m = vec![
+        (t("dimension"), t(&dimension)),
+        (t("author"), t(&pen.iss)),
+        (t("legal_basis"), t(n.legal_basis)),
+        (t("claimant"), t(n.claimant)),
+        (
+            t("content_sha256"),
+            ciris_verify_core::edition2::hash_digest_value(n.content_sha256),
+        ),
+        (t("content_holders"), holders),
+        (t("jurisdiction"), t(n.jurisdiction)),
+        (t("good_faith_statement"), t(n.good_faith_statement)),
+        (t("claim_text"), t(n.claim_text)),
+        (t("asserted_at"), Value::Uint(n.asserted_at_ms)),
+        (
+            t("refs"),
+            Refs {
+                head: Some(n.head),
+                target: Some(n.content_row),
+                voice: n.voice.value(),
+                ..Refs::default()
+            }
+            .value(),
+        ),
+    ];
+    m.extend(room_placement(n.kind, n.group));
+    if let Some(c) = n.counter_notice_channel {
+        m.push((t("counter_notice_channel"), t(c)));
+    }
+    if let Some(e) = n.expires_at_ms {
+        m.push((t("expires_at"), Value::Uint(e)));
+    }
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(&dimension)?,
+        m,
+    )
+}
+
+/// The grounds a reconsideration rests on (`reconsideration:{grounds}`).
+pub const RECONSIDERATION_GROUNDS: [&str; 3] =
+    ["new_evidence", "procedural_error", "quorum_compromise"];
+
+/// The rulings a reconsideration states (`outcome`).
+pub const RECONSIDERATION_OUTCOMES: [&str; 3] = ["reversed", "partial", "upheld"];
+
+/// A reconsideration of a takedown (CC 4.5.3, CC 4.5.5; CC ruling C35 at
+/// `v1.0-rc23-pre11`): a FILING (the content's subject contests the action:
+/// no `outcome`, no head) or a RULING (a `review` holder decides it: an
+/// `outcome`, the review standing's head).
+#[derive(Clone, Copy, Debug)]
+pub struct Reconsideration<'a> {
+    /// One of [`RECONSIDERATION_GROUNDS`].
+    pub grounds: &'a str,
+    /// A ruling's outcome, one of [`RECONSIDERATION_OUTCOMES`] (`reversed`
+    /// lifts the takedown); `None` on a filing.
+    pub outcome: Option<&'a str>,
+    /// The room's kind (the action's).
+    pub kind: GroupKind,
+    /// The room (the action's).
+    pub group: &'a str,
+    /// A ruling's `refs.head`: the head of the review standing it is made
+    /// under (the room's roster version). REQUIRED on a ruling, absent on a
+    /// filing.
+    pub head: Option<&'a Digest32>,
+    /// The action contested, a takedown notice (`refs.target`: a reversal
+    /// cuts it).
+    pub notice: &'a Digest32,
+    /// The room's privacy; in a private room the signer's voice head.
+    pub voice: RoomVoice<'a>,
+    /// `asserted_at`, POSIX milliseconds.
+    pub asserted_at_ms: u64,
+}
+
+/// **A RECONSIDERATION**: `reconsideration:{grounds}:v1` (row type
+/// `scores`), authored: `author`, `outcome` on a ruling (absent on a
+/// filing), `refs.target` the action contested, `refs.head` the review
+/// standing's head on a ruling, placed as the action is (CC ruling C35).
+/// Whether the signer is the subject (a filing) or holds `review` (a ruling)
+/// is the rule crate's answer, never this function's.
+///
+/// # Errors
+/// `InvalidArgument` for grounds or an outcome outside the closed sets, or a
+/// ruling without its head (a filing with one); `edition2_payload_invalid`
+/// when persist's own payload check refuses it.
+pub fn reconsideration(pen: &Pen, r: &Reconsideration<'_>) -> Result<Draft, Error> {
+    if !RECONSIDERATION_GROUNDS.contains(&r.grounds) {
+        return Err(Error::InvalidArgument(format!(
+            "reconsideration: {:?} is not a ground (CC 3.1.9.2)",
+            r.grounds
+        )));
+    }
+    if let Some(o) = r.outcome {
+        if !RECONSIDERATION_OUTCOMES.contains(&o) {
+            return Err(Error::InvalidArgument(format!(
+                "reconsideration: {o:?} is not an outcome (CC 3.1.9.2)"
+            )));
+        }
+    }
+    if r.outcome.is_some() != r.head.is_some() {
+        return Err(Error::InvalidArgument(
+            "reconsideration: a ruling names the review standing's head; a filing names none"
+                .into(),
+        ));
+    }
+    let dimension = format!("reconsideration:{}:v1", r.grounds);
+    let mut m = vec![
+        (t("dimension"), t(&dimension)),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(r.asserted_at_ms)),
+        (
+            t("refs"),
+            Refs {
+                head: r.head,
+                target: Some(r.notice),
+                voice: r.voice.value(),
+                ..Refs::default()
+            }
+            .value(),
+        ),
+    ];
+    if let Some(o) = r.outcome {
+        m.push((t("outcome"), t(o)));
+    }
+    m.extend(room_placement(r.kind, r.group));
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(&dimension)?,
+        m,
+    )
+}
+
+/// v62.0.3 — what a STEWARD PURGE notice states (CDDL rule
+/// `takedown-notice`, "on a steward purge"; CC 2.4.1.1, CC 3.3.2, CC 4.5.3):
+/// a counted row over the holders of the genesis bundle in force, with no
+/// author and no claimant, `sub` the lineage's name and the bundle in
+/// `refs.head`.
+#[derive(Clone, Copy, Debug)]
+pub struct StewardPurgeNotice<'a> {
+    /// The lineage's name (the bundle's `family_key_id`): the row's `sub`.
+    pub lineage: &'a str,
+    /// The bundle in force (its object id): `refs.head`, the bundle whose
+    /// holders count the purge (the root lane's head on this node).
+    pub bundle: &'a Digest32,
+    /// The selection: every purged record's `"plane:id"` string, derived
+    /// included (`crate::ask::steward::row_record`, `blob_record`). Its
+    /// digest is `content_sha256`; the strings themselves travel beside the
+    /// notice, never in it.
+    pub selection: &'a [String],
+    /// The counts of the selection by plane, where the notice states them
+    /// (`selection_counts`).
+    pub selection_counts: Option<&'a [(&'a str, u64)]>,
+    /// Peers known to hold the bytes (identity references): a set.
+    pub content_holders: &'a [&'a str],
+    /// ISO 3166-1 alpha-2 with an optional subdivision.
+    pub jurisdiction: &'a str,
+    /// The good-faith assertion.
+    pub good_faith_statement: &'a str,
+    /// The claim made.
+    pub claim_text: &'a str,
+    /// The notice's own end, POSIX milliseconds, where it states one.
+    pub expires_at_ms: Option<u64>,
+    /// Where the notice is placed (CC pre12: `cohort_scope`). The table
+    /// allows the commons, a room, a family or self; a purge's reach is the
+    /// caller's to state, never guessed here.
+    pub placement: PurgePlacement<'a>,
+    /// `asserted_at`, POSIX milliseconds.
+    pub asserted_at_ms: u64,
+}
+
+/// Where a steward purge notice (or its ruling) is placed. A ruling is placed
+/// as the notice it rules on.
+#[derive(Clone, Copy, Debug)]
+pub enum PurgePlacement<'a> {
+    /// The commons: `cohort_scope` `federation`.
+    Commons,
+    /// One room, with its privacy.
+    Room {
+        /// The room's kind.
+        kind: GroupKind,
+        /// The room.
+        group: &'a str,
+        /// The room's privacy; in a private room the signer's voice head.
+        voice: RoomVoice<'a>,
+    },
+}
+
+impl PurgePlacement<'_> {
+    fn members(&self) -> Vec<(Value, Value)> {
+        match self {
+            PurgePlacement::Commons => vec![(t("cohort_scope"), t("federation"))],
+            PurgePlacement::Room { kind, group, .. } => room_placement(*kind, group).to_vec(),
+        }
+    }
+
+    fn voice(&self) -> Option<Value> {
+        match self {
+            PurgePlacement::Commons => None,
+            PurgePlacement::Room { voice, .. } => voice.value(),
+        }
+    }
+}
+
+fn holders_set(what: &str, holders: &[&str]) -> Result<Value, Error> {
+    let mut v: Vec<Value> = holders.iter().map(|k| t(k)).collect();
+    v.sort_by_key(cde::encode);
+    let before = v.len();
+    v.dedup();
+    if v.len() != before {
+        return Err(Error::InvalidArgument(format!(
+            "{what}: `content_holders` is a set"
+        )));
+    }
+    Ok(Value::Array(v))
+}
+
+/// **A STEWARD PURGE NOTICE**: `takedown_notice:steward_purge:v1` (row type
+/// `scores`), the first voice of a counted row. `pen` is one holder of the
+/// bundle in force; the other holders' voices are [`further_voice`] drafts
+/// over the assembled statement. Whether the voices count (a strict majority
+/// of the bundle's holders) is the rule crate's answer
+/// (`crate::ask::steward::steward_purge_counted`), never this function's.
+///
+/// Members: `dimension`, `legal_basis` (`steward_purge`), `content_sha256`
+/// (the selection digest, `steward_purge::selection_digest_bytes`),
+/// `content_holders`, `jurisdiction`, `good_faith_statement`, `claim_text`,
+/// the optional `selection_counts` and `expires_at`, `asserted_at`, and
+/// `refs.head` the bundle. No `author`, no `claimant`, no `refs.target` (the
+/// CDDL names the bundle alone; the selection is bound by its digest), and
+/// the placement members the caller states ([`PurgePlacement`]).
+///
+/// # Errors
+/// `InvalidArgument` for an empty selection, a malformed record id (a key is
+/// refused by name) or a `content_holders` that repeats a key;
+/// `edition2_payload_invalid` when persist's own payload check refuses it.
+pub fn steward_purge_notice(pen: &Pen, n: &StewardPurgeNotice<'_>) -> Result<Draft, Error> {
+    use crate::federation::steward_purge::{
+        parse_record_id, selection_digest_bytes, STEWARD_PURGE_BASIS,
+    };
+    if n.selection.is_empty() {
+        return Err(Error::InvalidArgument(
+            "steward_purge_notice: the selection is empty".into(),
+        ));
+    }
+    for r in n.selection {
+        parse_record_id(r)?;
+    }
+    let dimension = format!("takedown_notice:{STEWARD_PURGE_BASIS}:v1");
+    let digest = selection_digest_bytes(n.selection);
+    let mut m = vec![
+        (t("dimension"), t(&dimension)),
+        (t("legal_basis"), t(STEWARD_PURGE_BASIS)),
+        (
+            t("content_sha256"),
+            ciris_verify_core::edition2::hash_digest_value(&digest),
+        ),
+        (
+            t("content_holders"),
+            holders_set("steward_purge_notice", n.content_holders)?,
+        ),
+        (t("jurisdiction"), t(n.jurisdiction)),
+        (t("good_faith_statement"), t(n.good_faith_statement)),
+        (t("claim_text"), t(n.claim_text)),
+        (t("asserted_at"), Value::Uint(n.asserted_at_ms)),
+        (
+            t("refs"),
+            Refs {
+                head: Some(n.bundle),
+                voice: n.placement.voice(),
+                ..Refs::default()
+            }
+            .value(),
+        ),
+    ];
+    m.extend(n.placement.members());
+    if let Some(c) = n.selection_counts {
+        m.push((
+            t("selection_counts"),
+            sorted_map(c.iter().map(|(k, v)| (t(k), Value::Uint(*v))).collect()),
+        ));
+    }
+    if let Some(e) = n.expires_at_ms {
+        m.push((t("expires_at"), Value::Uint(e)));
+    }
+    finish(
+        pen,
+        n.lineage,
+        attestation_type::SCORES,
+        &stage_family(&dimension)?,
+        m,
+    )
+}
+
+/// v62.0.3 — a RULING on a steward purge (CC 4.5.5; CC ruling C35): the
+/// holders' reconsideration of the purge, `refs.target` the notice and
+/// `refs.head` the bundle in force (the standing the ruling is made under).
+/// Placed as the notice it rules on ([`PurgePlacement`]).
+#[derive(Clone, Copy, Debug)]
+pub struct StewardPurgeRuling<'a> {
+    /// One of [`RECONSIDERATION_GROUNDS`].
+    pub grounds: &'a str,
+    /// One of [`RECONSIDERATION_OUTCOMES`]: `reversed` restores the purged
+    /// rows' standing (never their bytes, CC 4.5.3).
+    pub outcome: &'a str,
+    /// The bundle in force: `refs.head`.
+    pub bundle: &'a Digest32,
+    /// The steward purge notice ruled on: `refs.target`.
+    pub notice: &'a Digest32,
+    /// Where the ruling is placed: as the notice it rules on is.
+    pub placement: PurgePlacement<'a>,
+    /// `asserted_at`, POSIX milliseconds.
+    pub asserted_at_ms: u64,
+}
+
+/// **A RULING ON A STEWARD PURGE**: `reconsideration:{grounds}:v1` (row type
+/// `scores`), authored by `pen` (one holder; C35: a reconsideration has an
+/// author), the other holders' voices [`further_voice`] drafts. Whether it
+/// counts is the rule crate's answer, as the purge's.
+///
+/// # Errors
+/// `InvalidArgument` for grounds or an outcome outside the closed sets;
+/// `edition2_payload_invalid` when persist's own payload check refuses it.
+pub fn steward_purge_ruling(pen: &Pen, r: &StewardPurgeRuling<'_>) -> Result<Draft, Error> {
+    if !RECONSIDERATION_GROUNDS.contains(&r.grounds) {
+        return Err(Error::InvalidArgument(format!(
+            "steward_purge_ruling: {:?} is not a ground (CC 3.1.9.2)",
+            r.grounds
+        )));
+    }
+    if !RECONSIDERATION_OUTCOMES.contains(&r.outcome) {
+        return Err(Error::InvalidArgument(format!(
+            "steward_purge_ruling: {:?} is not an outcome (CC 3.1.9.2)",
+            r.outcome
+        )));
+    }
+    let dimension = format!("reconsideration:{}:v1", r.grounds);
+    let m = vec![
+        (t("dimension"), t(&dimension)),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(r.asserted_at_ms)),
+        (t("outcome"), t(r.outcome)),
+        (
+            t("refs"),
+            Refs {
+                head: Some(r.bundle),
+                target: Some(r.notice),
+                voice: r.placement.voice(),
+                ..Refs::default()
+            }
+            .value(),
+        ),
+    ];
+    let mut m = m;
+    m.extend(r.placement.members());
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(&dimension)?,
+        m,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// A location proof (CC 3.3.3; CIRISServer#912)
+// ---------------------------------------------------------------------------
+
+/// Where a location proof is placed. The family's cell is `commons |
+/// targeted_room` (`ciris-kernel`'s `audience_table`, CC 3.3.3).
+#[derive(Clone, Copy, Debug)]
+pub enum LocationPlacement<'a> {
+    /// The commons: `cohort_scope` `federation`, served to anyone.
+    Commons,
+    /// One room: `cohort_scope` `community` and its `community_id`, with the
+    /// room's privacy ([`RoomVoice`]).
+    Room {
+        /// The room (`community_id`).
+        community_id: &'a str,
+        /// The room's privacy and, for a private room, the signer's voice head.
+        voice: RoomVoice<'a>,
+    },
+}
+
+/// What a `location_proof:v1` row states (CC ruling C38): `cell_id` (15
+/// lower-case hex characters, an H3 cell), `cell_resolution` (at most 7 and
+/// the cell's own), `asserted_at`, and `valid_until` (the producer may omit it, but
+/// the Kernel's `location::in_force` reads a proof that states none as NOT in
+/// force, so no geographic room admits a member on it). `author` = `sub` =
+/// the subject, `pen.iss`.
+///
+/// `attestation_evidence` is NOT written: this struct has no field for it and
+/// [`location_proof`] returns a plain [`Draft`], no disclosures. The member is
+/// blind (ruling C39, other-authored evidence): a producer that carried it
+/// would mint it as a disclosure from the family's blind cell, as
+/// [`content_row`] does (`blind_body`), never in clear.
+#[derive(Clone, Copy, Debug)]
+pub struct LocationProofFacts<'a> {
+    /// The H3 cell, lowercase hex.
+    pub cell_id: &'a str,
+    /// The cell's resolution: at most
+    /// [`MAX_LOCATION_PROOF_RESOLUTION`](crate::federation::location::MAX_LOCATION_PROOF_RESOLUTION)
+    /// (rough-only, CC 2.6.6.1), and equal to the cell's own.
+    pub cell_resolution: u8,
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+    /// `valid_until`, POSIX ms. Required for the proof ever to be in force
+    /// (`location::in_force`); whether it is in force at an instant is the
+    /// rule crate's reading, not this row's.
+    pub valid_until_ms: Option<u64>,
+    /// Where the row is placed.
+    pub placement: LocationPlacement<'a>,
+}
+
+/// **A LOCATION PROOF** (v62.0.3, CIRISServer#912; restores v61's
+/// `put_location_proof` producer): `location_proof:v1`, row type `scores`,
+/// subject-only (CC 4.5.9: `sub` = `author` = `pen.iss`, signed by the
+/// subject's own key).
+///
+/// The cell passes persist's one-row gate before anything is drafted
+/// ([`validate_location_cell`](crate::federation::location::validate_location_cell):
+/// lowercase hex, a valid H3 cell, its own resolution equal to
+/// `cell_resolution`, at most 7), the gate the door runs, so a refusal
+/// surfaces here rather than after a signature.
+///
+/// Whether the proof is in force, whether its cell is inside a geographic
+/// room's constraint, and whether a room's admission needs one are NOT read
+/// here: they are rules over rows.
+///
+/// # Errors
+/// `InvalidArgument` for a cell the gate refuses, a `valid_until` not after
+/// `asserted_at`, or a room placement with an empty room;
+/// `edition2_payload_invalid` when persist's own payload check refuses it.
+pub fn location_proof(pen: &Pen, p: &LocationProofFacts<'_>) -> Result<Draft, Error> {
+    const DIM: &str = "location_proof:v1";
+    crate::federation::location::validate_location_cell(p.cell_id, p.cell_resolution)?;
+    if p.valid_until_ms.is_some_and(|u| u <= p.asserted_at_ms) {
+        return Err(Error::InvalidArgument(
+            "location_proof: `valid_until` is not after `asserted_at`".into(),
+        ));
+    }
+    let mut m: Vec<(Value, Value)> = vec![
+        (t("dimension"), t(DIM)),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(p.asserted_at_ms)),
+        (t("cell_id"), t(p.cell_id)),
+        (
+            t("cell_resolution"),
+            Value::Uint(u64::from(p.cell_resolution)),
+        ),
+    ];
+    if let Some(u) = p.valid_until_ms {
+        m.push((t("valid_until"), Value::Uint(u)));
+    }
+    match p.placement {
+        LocationPlacement::Commons => m.push((t("cohort_scope"), t("federation"))),
+        LocationPlacement::Room {
+            community_id,
+            voice,
+        } => {
+            if community_id.is_empty() {
+                return Err(Error::InvalidArgument(
+                    "location_proof: a room placement names its room".into(),
+                ));
+            }
+            m.push((t("cohort_scope"), t("community")));
+            m.push((t("community_id"), t(community_id)));
+            if let Some(v) = voice.value() {
+                m.push((
+                    t("refs"),
+                    Refs {
+                        voice: Some(v),
+                        ..Refs::default()
+                    }
+                    .value(),
+                ));
+            }
+        }
+    }
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(DIM)?,
+        m,
+    )
+}
+
+/// **WITHDRAW A LOCATION PROOF** (v62.0.3; restores v61's
+/// `withdraw_location_proof`): a `withdraws` naming the proof
+/// (`refs.target`), its family, `sub` and placement copied from the target
+/// statement, signed by the proof's own author (CC 3.3.3: only the proof's
+/// attester ends it). No `refs.head`: the family keeps none (`head_rule`:
+/// `location_proof:{version}` is `NoHead`). A private room's withdrawal names
+/// the signer's voice head (`voice`), as the target did.
+///
+/// # Errors
+/// `InvalidArgument` when the target does not decode, is not a
+/// `location_proof` `scores` row, `pen.iss` is not its author, or the
+/// privacy differs from the target's; `edition2_payload_invalid` when
+/// persist's own payload check refuses it.
+pub fn location_proof_withdraw(
+    pen: &Pen,
+    target_statement: &[u8],
+    voice: RoomVoice<'_>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    let target = TargetRow::read(target_statement)?;
+    if target.family != ciris_verify_core::namespace_match::family_id("location_proof:{version}")
+        || target.row_type != attestation_type::SCORES
+    {
+        return Err(Error::InvalidArgument(
+            "target statement: not a location_proof row".into(),
+        ));
+    }
+    target.require_author(pen)?;
+    if voice.value().is_some() != target.voice().is_some() {
+        return Err(Error::InvalidArgument(
+            "target statement: the withdrawal's room privacy differs from the target's".into(),
+        ));
+    }
+    let mut m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+    ];
+    for member in ["cohort_scope", "community_id"] {
+        if let Some(v) = target.text(member) {
+            m.push((t(member), t(&v)));
+        }
+    }
+    m.push((
+        t("refs"),
+        Refs {
+            target: Some(&target.id),
+            voice: voice.value(),
+            ..Refs::default()
+        }
+        .value(),
+    ));
+    finish(
+        pen,
+        &target.sub,
+        attestation_type::WITHDRAWS,
+        &target.family,
+        m,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// v62.0.3 — the claim producers Server calls (CIRISServer#899, #900): a node's
+// config, a consent grant, a person's consent row; and a file's revision.
+// Restored from the earlier envelope path (`config:{leaf}:v1` rows about the
+// node, renewed by a `supersedes`; `consent:replication:v1` grants naming one
+// peer, `for_key_id` the machine a steward's grant is for) onto the statement
+// layer. Which row is in force is the crate's: `ask::claims`.
+// ---------------------------------------------------------------------------
+
+/// Where a claim row is placed (`cohort_scope`): the two placements of the
+/// family model's cell this producer states without a room head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimScope {
+    /// `self`: the signer's own collective (the owner's nodes).
+    SelfCollective,
+    /// `federation`: the commons.
+    Federation,
+}
+
+impl ClaimScope {
+    fn word(self) -> &'static str {
+        match self {
+            ClaimScope::SelfCollective => "self",
+            ClaimScope::Federation => "federation",
+        }
+    }
+}
+
+/// A body map the caller supplies, checked against the family's blind rule:
+/// every family this lane produces blinds `body.note` (family model, `blind`),
+/// so a clear note is refused; a note is minted as a disclosure, never here.
+fn claim_body(body: &Value) -> Result<Value, Error> {
+    let Value::Map(m) = body else {
+        return Err(Error::InvalidArgument("claim: `body` is a CDE map".into()));
+    };
+    if m.iter().any(|(k, _)| k.as_text() == Some("note")) {
+        return Err(Error::InvalidArgument(
+            "claim: `body.note` is blinded by the family (minted as a disclosure), never written clear".into(),
+        ));
+    }
+    Ok(body.clone())
+}
+
+/// The row a renewal replaces, read from its statement: it must be of the same
+/// family, `sub` and dimension, and the signer its author (the earlier door's
+/// "a renewal replaces its OWN row", a one-row comparison).
+fn renewal_target(
+    pen: &Pen,
+    family: &str,
+    sub: &str,
+    dimension: &str,
+    statement: &[u8],
+) -> Result<Digest32, Error> {
+    let target = TargetRow::read(statement)?;
+    target.require_author(pen)?;
+    if target.family != family
+        || target.sub != sub
+        || target.text("dimension").as_deref() != Some(dimension)
+    {
+        return Err(Error::InvalidArgument(
+            "target statement: a renewal replaces a row of the same family, sub and dimension"
+                .into(),
+        ));
+    }
+    Ok(target.id)
+}
+
+/// What a config row sets (the inputs of [`config_set`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ConfigSet<'a> {
+    /// The node the config is for (`sub`): its identity reference.
+    pub node: &'a str,
+    /// The key the row sets: the leaf of `config:{key}:v1`.
+    pub key: &'a str,
+    /// The value, a CDE map under `body` (no `note`: the family blinds it).
+    pub value: &'a Value,
+    /// The placement.
+    pub scope: ClaimScope,
+    /// `refs.head`: on an OWNER's row about its node, the owner binding it
+    /// stands on (REQUIRED, else `act_names_no_head`, CC 3.3.1); `None` on
+    /// the node's own self-report.
+    pub head: Option<&'a Digest32>,
+    /// The node's earlier config row of this key, by this signer, that this one
+    /// replaces (a renewal is a `supersedes` naming it in `refs.target`).
+    /// `None` for a first setting.
+    pub replaces: Option<&'a [u8]>,
+    /// `asserted_at`, POSIX milliseconds.
+    pub asserted_at_ms: u64,
+}
+
+/// **SET A NODE'S CONFIG** (Server's "config set"; CIRISServer#899): a
+/// `config:{key}:v1` row about the node (`sub`), authored by `pen` (the node
+/// itself or its owner: family model `signer_rule` self | owner_of_subject),
+/// the value under `body`. A renewal names the row it replaces
+/// ([`ConfigSet::replaces`]) and is a `supersedes`; the crate's claim reading
+/// ([`crate::ask::claims::live_config`]) reads two rows of one key that do
+/// not name each other as a split, never a winner.
+///
+/// # Errors
+/// `InvalidArgument` for an empty key or one with `:`, a body that is no map
+/// or carries `note`, a `replaces` that is not the signer's own row of this
+/// node and key; `edition2_payload_invalid` for a dimension of no registered
+/// family.
+pub fn config_set(pen: &Pen, c: &ConfigSet<'_>) -> Result<Draft, Error> {
+    if c.key.is_empty() || c.key.contains(':') {
+        return Err(Error::InvalidArgument(
+            "config_set: the key is one non-empty leaf (no `:`)".into(),
+        ));
+    }
+    let self_report = pen.iss == c.node;
+    if self_report == c.head.is_some() {
+        return Err(Error::InvalidArgument(if self_report {
+            "config_set: the node's own self-report names no head".into()
+        } else {
+            "config_set: act_names_no_head: an owner's row about its node names the owner binding in `refs.head`".into()
+        }));
+    }
+    let dimension = format!("config:{}:v1", c.key);
+    let family = stage_family(&dimension)?;
+    let mut m = vec![
+        (t("dimension"), t(&dimension)),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(c.asserted_at_ms)),
+        (t("cohort_scope"), t(c.scope.word())),
+        (t("body"), claim_body(c.value)?),
+    ];
+    let target = match c.replaces {
+        None => None,
+        Some(st) => Some(renewal_target(pen, &family, c.node, &dimension, st)?),
+    };
+    if target.is_some() || c.head.is_some() {
+        m.push((
+            t("refs"),
+            Refs {
+                head: c.head,
+                target: target.as_ref(),
+                ..Refs::default()
+            }
+            .value(),
+        ));
+    }
+    let row_type = if target.is_some() {
+        attestation_type::SUPERSEDES
+    } else {
+        attestation_type::SCORES
+    };
+    finish(pen, c.node, row_type, &family, m)
+}
+
+/// **WITHDRAW A CLAIM ROW** (a config row, a consent grant or a consent row):
+/// a `withdraws` naming the target (`refs.target`), its family, `sub` and
+/// `cohort_scope` copied from the target statement; `author` is the signer.
+/// Who may withdraw is the crate's reading (for a grant,
+/// `consent::may_withdraw`: the grant's signer as a person, the peer, the
+/// node it is for, the signer's owner); this draft does not decide it.
+///
+/// `head` is written as `refs.head`: the row the signer's standing is read
+/// at. An OWNER withdrawing its node's row names the owner binding it stands
+/// on (the crate reads the owner over the withdrawal's own past, CC 2.4.1.1
+/// rule 5); `None` for the author's or the subject's own withdrawal.
+///
+/// # Errors
+/// `InvalidArgument` for a target that is not a row statement.
+pub fn claim_withdraw(
+    pen: &Pen,
+    target_statement: &[u8],
+    head: Option<&Digest32>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    let target = TargetRow::read(target_statement)?;
+    let mut m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+    ];
+    if let Some(v) = target.text("cohort_scope") {
+        m.push((t("cohort_scope"), t(&v)));
+    }
+    m.push((
+        t("refs"),
+        Refs {
+            head,
+            target: Some(&target.id),
+            ..Refs::default()
+        }
+        .value(),
+    ));
+    finish(
+        pen,
+        &target.sub,
+        attestation_type::WITHDRAWS,
+        &target.family,
+        m,
+    )
+}
+
+/// One entry of an owner's `cohorts` allow list (CC 3.3.7, CC 6.1.5.3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cohort<'a> {
+    /// `self`, `family`, `community` or `affiliations`.
+    pub scope: &'a str,
+    /// The group id: absent on `self`, a non-empty id otherwise.
+    pub target: Option<&'a str>,
+}
+
+/// The `scope` words of a `cohorts` entry (CC 3.3.7).
+pub const COHORT_SCOPES: [&str; 4] = ["self", "family", "community", "affiliations"];
+
+/// The `cohorts` member: each entry well formed, the set sorted by its
+/// canonical encoding with no repeat (CC 3.3.7: an unsorted or repeated set,
+/// an unknown scope, an empty target, or a target on `self` is malformed).
+/// Sorted here; a repeat is refused.
+fn cohorts_value(cohorts: &[Cohort<'_>]) -> Result<Value, Error> {
+    let bad = |m: &str| Error::InvalidArgument(format!("consent_grant: `cohorts`: {m}"));
+    let mut v: Vec<Value> = Vec::with_capacity(cohorts.len());
+    for c in cohorts {
+        if !COHORT_SCOPES.contains(&c.scope) {
+            return Err(bad(
+                "an entry's `scope` is self, family, community or affiliations",
+            ));
+        }
+        let mut e = vec![(t("scope"), t(c.scope))];
+        match (c.scope, c.target) {
+            ("self", None) => {}
+            ("self", Some(_)) => return Err(bad("a `self` entry names no target")),
+            (_, Some(x)) if !x.is_empty() => e.push((t("target"), t(x))),
+            _ => return Err(bad("a group entry names its group id as `target`")),
+        }
+        v.push(sorted_map(e));
+    }
+    let n = v.len();
+    v.sort_by_key(cde::encode);
+    v.dedup();
+    if v.len() != n {
+        return Err(bad("an entry is repeated"));
+    }
+    Ok(Value::Array(v))
+}
+
+/// What a replication grant states (the inputs of [`consent_grant`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ReplicationGrant<'a> {
+    /// The one peer the grant names (`subject_key_ids = [P]`, and `sub`).
+    pub peer: &'a str,
+    /// The classes it moves (`attestation_prefixes`): an entry ending in `:`
+    /// is a namespace prefix, any other a class name. Sorted and
+    /// de-duplicated here, as the grant must state them.
+    pub classes: &'a [&'a str],
+    /// The machine the grant is for (`for_key_id`): on an owner's or a
+    /// person's grant for a node it owns or stewards (a human's consent is
+    /// for THIS machine); `None` on a node's own grant.
+    pub for_key: Option<&'a str>,
+    /// `valid_until`, POSIX milliseconds: the term. `None`: until withdrawn.
+    pub valid_until_ms: Option<u64>,
+    /// The placement. `Federation`: the grant names the two nodes' federation
+    /// owner-bindings ([`ReplicationGrant::cites`]); the crate places it only
+    /// where both are held (CC 3.3.7: an unannounced node's grant is never at
+    /// federation). `SelfCollective`: the grant between two nodes where either
+    /// is unannounced, at `self`, addressed to the peer and held by the two
+    /// alone (CC 5.4.6); also an owner's `cohorts` grant.
+    pub scope: ClaimScope,
+    /// On a `Federation` grant: the owner-binding at `cohort_scope:
+    /// federation` of each of the two nodes (the granting node's and the
+    /// peer's: each node's announcement, CC 2.7.7), under `refs.also.cites`.
+    /// A binding not held makes the grant WAIT. Empty at `SelfCollective`.
+    pub cites: &'a [Digest32],
+    /// An owner's allow list for one of its own nodes (`cohorts`, CC 3.3.7):
+    /// only with `for_key` and at `SelfCollective`. `Some(&[])` states
+    /// explicitly none; `None` leaves the class default.
+    pub cohorts: Option<&'a [Cohort<'a>]>,
+    /// `asserted_at`, POSIX milliseconds.
+    pub asserted_at_ms: u64,
+    /// The signer's earlier grant to this peer that this one replaces: an
+    /// edit is a `supersedes` naming it in `refs.target` (the crate's fold,
+    /// causal first, reads this one as later).
+    pub replaces: Option<&'a [u8]>,
+}
+
+/// **A CONSENT GRANT** (CIRISServer#900; CC 3.3.7): `consent:replication:v1`,
+/// one signer's directed grant to one peer, authored by `pen` (the node, its
+/// owner, or a person whose grant names the machine in `for_key_id`). Members
+/// as the Constitution states the payload (Kernel `WIRE_MAP_CONSENT.md`):
+/// `subject_kind: "consent_replication"`, `grants: "replication"`,
+/// `attestation_prefixes`, `subject_key_ids = [peer]`, `cohort_scope`
+/// ([`ReplicationGrant::scope`]), optional `valid_until`, `for_key_id` and
+/// `cohorts`; on a federation grant, the two nodes' owner-bindings under
+/// `refs.also.cites`. An edit is a `supersedes` of the grant it replaces.
+///
+/// # Errors
+/// `InvalidArgument` for no class or an empty class, a term not after
+/// `asserted_at`, a federation grant not citing exactly two bindings, a
+/// `self` grant citing any, malformed `cohorts` or `cohorts` on a grant that
+/// is not an owner's for its node at `self`, a `replaces` that is not the
+/// signer's own grant to this peer; `edition2_payload_invalid` for a row
+/// persist's own payload check refuses.
+pub fn consent_grant(pen: &Pen, g: &ReplicationGrant<'_>) -> Result<Draft, Error> {
+    const DIM: &str = "consent:replication:v1";
+    let bad = |m: &str| Error::InvalidArgument(format!("consent_grant: {m}"));
+    let family = stage_family(DIM)?;
+    let mut classes: Vec<&str> = g.classes.to_vec();
+    // CC 2.6.1.13: a set is in CDE deterministic order (encoded length first,
+    // then bytewise), the order Verify checks; not the strings' own order.
+    classes.sort_unstable_by_key(|c| cde::encode(&t(c)));
+    classes.dedup();
+    if classes.is_empty() || classes.iter().any(|c| c.is_empty()) {
+        return Err(bad("at least one class, none empty"));
+    }
+    match g.scope {
+        ClaimScope::Federation if g.cites.len() != 2 => {
+            return Err(bad(
+                "a federation grant cites the federation owner-binding of each of the two nodes",
+            ))
+        }
+        ClaimScope::SelfCollective if !g.cites.is_empty() => {
+            return Err(bad("a grant at `self` cites no binding"))
+        }
+        _ => {}
+    }
+    let mut m = vec![
+        (t("dimension"), t(DIM)),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(g.asserted_at_ms)),
+        (t("cohort_scope"), t(g.scope.word())),
+        (t("subject_kind"), t("consent_replication")),
+        (t("grants"), t("replication")),
+        (
+            t("attestation_prefixes"),
+            Value::Array(classes.iter().map(|c| t(c)).collect()),
+        ),
+        (t("subject_key_ids"), Value::Array(vec![t(g.peer)])),
+    ];
+    if let Some(k) = g.for_key {
+        // CC: a node's own grant carries no `for_key_id`; an owner's names
+        // the one node it is for (that the signer owns it is the crate's).
+        if k == pen.iss {
+            return Err(bad("a node's own grant carries no `for_key_id`"));
+        }
+        m.push((t("for_key_id"), t(k)));
+    }
+    if let Some(cs) = g.cohorts {
+        if g.for_key.is_none() || g.scope != ClaimScope::SelfCollective {
+            return Err(bad(
+                "`cohorts` rides only an owner's grant for one of its own nodes (`for_key_id`), at `self`",
+            ));
+        }
+        m.push((t("cohorts"), cohorts_value(cs)?));
+    }
+    if let Some(u) = g.valid_until_ms {
+        if u <= g.asserted_at_ms {
+            return Err(bad("`valid_until` is later than `asserted_at`"));
+        }
+        m.push((t("valid_until"), Value::Uint(u)));
+    }
+    let mut refs: Vec<(Value, Value)> = Vec::new();
+    let row_type = match g.replaces {
+        None => attestation_type::SCORES,
+        Some(st) => {
+            let target = renewal_target(pen, &family, g.peer, DIM, st)?;
+            refs.push((t("target"), row_ref(&target)));
+            attestation_type::SUPERSEDES
+        }
+    };
+    if !g.cites.is_empty() {
+        refs.push((t("also"), sorted_map(vec![(t("cites"), set_of(g.cites))])));
+    }
+    if !refs.is_empty() {
+        m.push((t("refs"), sorted_map(refs)));
+    }
+    finish(pen, g.peer, row_type, &family, m)
+}
+
+/// The `consent:{kind}` rows a person authors as their subject (CC 3.3.1;
+/// the Constitution's answer C12). The scope a grant is for is the `scope`
+/// member of `consent:state:granted`; a `consent:scope:{kind}` row is
+/// admitted as any row and no fold reads it.
+const PERSON_CONSENT: [&str; 4] = [
+    "consent:state:granted",
+    "consent:state:revoked",
+    "consent:stream:",
+    "consent:partnership_grant",
+];
+/// The `consent:{kind}` row a node's owner authors about its node.
+const OWNER_CONSENT: &str = "consent:community_trust";
+
+/// What a consent row states (the inputs of [`consent_row`]).
+#[derive(Clone, Copy, Debug)]
+pub struct ConsentStatement<'a> {
+    /// The dimension, of the families in [`consent_row`]'s table (for
+    /// example `consent:state:granted:v1`).
+    pub dimension: &'a str,
+    /// The subject (`sub`): the person itself for a person's row; the node
+    /// for an owner's `consent:community_trust`.
+    pub subject: &'a str,
+    /// The consent scope (the payload member `scope`): REQUIRED on
+    /// `consent:state:granted`.
+    pub consent_scope: Option<&'a str>,
+    /// The machine the person's consent is for (`for_key_id`).
+    pub for_key: Option<&'a str>,
+    /// Further members the dimension's row states, under `body` (no `note`).
+    pub body: Option<&'a Value>,
+    /// The placement.
+    pub scope: ClaimScope,
+    /// `valid_until`, POSIX milliseconds.
+    pub valid_until_ms: Option<u64>,
+    /// The earlier row of this dimension about the subject that this one
+    /// replaces (a `supersedes` naming it).
+    pub replaces: Option<&'a [u8]>,
+    /// `asserted_at`, POSIX milliseconds.
+    pub asserted_at_ms: u64,
+}
+
+/// **A CONSENT ROW** (CIRISServer#900): a person's `consent:state:granted`
+/// (with its `scope`), `consent:state:revoked`, `consent:stream:{kind}` or
+/// `consent:partnership_grant`, the person its subject (`sub` = `pen.iss`),
+/// for the machine named in `for_key_id`; or an owner's
+/// `consent:community_trust` about its node (that the signer owns the node is
+/// the crate's reading, not checked here). A renewal is a `supersedes` naming
+/// the row it replaces.
+///
+/// # Errors
+/// `InvalidArgument` for a dimension outside the table, a person's row whose subject is not the signer, a `granted`
+/// without `scope`, a body with `note`; `edition2_payload_invalid` for a
+/// dimension of no registered family.
+pub fn consent_row(pen: &Pen, c: &ConsentStatement<'_>) -> Result<Draft, Error> {
+    let bad = |m: &str| Error::InvalidArgument(format!("consent_row: {m}"));
+    let person = PERSON_CONSENT.iter().any(|p| c.dimension.starts_with(p));
+    // CC 3.3.1 (corrected): a `consent:scope:{kind}` row is admitted as any
+    // row; no fold reads it.
+    let scope_row = c.dimension.starts_with("consent:scope:");
+    if !person && !scope_row && !c.dimension.starts_with(OWNER_CONSENT) {
+        return Err(bad(
+            "the dimension is consent:state:granted|revoked, consent:stream:{kind}, \
+             consent:partnership_grant, consent:community_trust or consent:scope:{kind}",
+        ));
+    }
+    if person && c.subject != pen.iss {
+        return Err(bad("a person's consent row has the person as its subject"));
+    }
+    if c.dimension.starts_with("consent:state:granted") && c.consent_scope.is_none_or(str::is_empty)
+    {
+        return Err(bad("`consent:state:granted` states its `scope`"));
+    }
+    let family = stage_family(c.dimension)?;
+    let mut m = vec![
+        (t("dimension"), t(c.dimension)),
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(c.asserted_at_ms)),
+        (t("cohort_scope"), t(c.scope.word())),
+    ];
+    if let Some(s) = c.consent_scope {
+        m.push((t("scope"), t(s)));
+    }
+    if let Some(b) = c.body {
+        m.push((t("body"), claim_body(b)?));
+    }
+    if let Some(k) = c.for_key {
+        m.push((t("for_key_id"), t(k)));
+    }
+    if let Some(u) = c.valid_until_ms {
+        m.push((t("valid_until"), Value::Uint(u)));
+    }
+    let row_type = match c.replaces {
+        None => attestation_type::SCORES,
+        Some(st) => {
+            let target = renewal_target(pen, &family, c.subject, c.dimension, st)?;
+            m.push((
+                t("refs"),
+                Refs {
+                    target: Some(&target),
+                    ..Refs::default()
+                }
+                .value(),
+            ));
+            attestation_type::SUPERSEDES
+        }
+    };
+    finish(pen, c.subject, row_type, &family, m)
+}
+
+/// The two drafts of a file's MOVE ([`file_move`]).
+#[derive(Clone, Debug)]
+pub struct FileMove {
+    /// The new `file:v1` row in the target room, naming the old row in
+    /// `refs.prev`, with the disclosures of its blind members.
+    pub placed: BlindDraft,
+    /// The withdrawal of the old row in its own room.
+    pub withdrawn: Draft,
+}
+
+/// The row id of a held `file:v1` statement of `pen`'s, for a revision's
+/// `refs.prev`: refused when the statement is no file row or `pen` is not its
+/// author.
+///
+/// # Errors
+/// `InvalidArgument` as above.
+pub fn file_revision_of(pen: &Pen, old_statement: &[u8]) -> Result<Digest32, Error> {
+    let old = TargetRow::read(old_statement)?;
+    old.require_author(pen)?;
+    if stage_family("file:v1")? != old.family {
+        return Err(Error::InvalidArgument(
+            "target statement: a file's revision names a file row".into(),
+        ));
+    }
+    Ok(old.id)
+}
+
+/// **A FILE'S REVISION** (Server's shape): a new [`file_row`] whose
+/// `refs.prev` names the row it supersedes (`old_statement`, the author's own
+/// file row). A RENAME states the same address and size with a new name; a
+/// REPLACE states a new address. `refs.prev` is set from the old row (a
+/// `facts.prev` naming another row is refused). Which revision is the head
+/// is the crate's ([`crate::ask::claims::file_heads`]). The members its
+/// family blinds are minted as disclosures, as [`file_row`]'s are.
+///
+/// # Errors
+/// As [`file_revision_of`] and [`file_row`].
+#[allow(clippy::too_many_arguments)]
+pub fn file_revise(
+    pen: &Pen,
+    old_statement: &[u8],
+    address: FileAddress<'_>,
+    size: u64,
+    bytes: Option<&[u8]>,
+    body: &FileBody<'_>,
+    facts: &ContentFacts<'_>,
+) -> Result<BlindDraft, Error> {
+    let old = file_revision_of(pen, old_statement)?;
+    if facts.prev.is_some_and(|p| *p != old) {
+        return Err(Error::InvalidArgument(
+            "file_revise: `facts.prev` names another row than the one revised".into(),
+        ));
+    }
+    file_row(
+        pen,
+        address,
+        size,
+        bytes,
+        body,
+        &ContentFacts {
+            prev: Some(&old),
+            ..*facts
+        },
+    )
+}
+
+/// **A FILE'S MOVE** (Server's shape): a new `file:v1` in the target room
+/// (`facts`, its placement) citing the old row in `refs.prev`, and a
+/// withdrawal of the old row in its own room (its head and privacy:
+/// `old_room_head`, `old_room_voice`). The caller signs and submits both.
+/// The members its family blinds are minted as disclosures (CC 2.6.1.10).
+///
+/// # Errors
+/// As [`file_revise`] and [`content_withdraw`].
+#[allow(clippy::too_many_arguments)]
+pub fn file_move(
+    pen: &Pen,
+    old_statement: &[u8],
+    address: FileAddress<'_>,
+    size: u64,
+    bytes: Option<&[u8]>,
+    body: &FileBody<'_>,
+    facts: &ContentFacts<'_>,
+    old_room_head: &Digest32,
+    old_room_voice: RoomVoice<'_>,
+) -> Result<FileMove, Error> {
+    let placed = file_revise(pen, old_statement, address, size, bytes, body, facts)?;
+    let withdrawn = content_withdraw(
+        pen,
+        &Retraction {
+            target_statement: old_statement,
+            head: old_room_head,
+            voice: old_room_voice,
+            asserted_at_ms: facts.asserted_at_ms,
+        },
+    )?;
+    Ok(FileMove { placed, withdrawn })
+}
+
+#[cfg(test)]
+mod blind_tests {
+    use super::*;
+
+    fn body(members: &[&str]) -> Value {
+        Value::Map(members.iter().map(|k| (t(k), t("x"))).collect())
+    }
+
+    /// CC 2.6.1.10: the family's table decides, never the caller.
+    #[test]
+    fn the_family_table_decides_what_is_minted() {
+        // chat blinds `emoji`, `note`, `sealed`, `text`: each one carried is
+        // minted, the identifiers stay.
+        let (b, set) = blind_body("chat:.", &body(&["text", "note", "epoch"])).unwrap();
+        assert_eq!(set.disclosures.len(), 2);
+        assert!(b.get_text("text").is_none() && b.get_text("note").is_none());
+        assert!(b.get_text("epoch").is_some());
+        // A blind member the body does not carry: nothing to mint, no error.
+        let (b, set) = blind_body("chat:.", &body(&["epoch"])).unwrap();
+        assert!(set.is_empty());
+        assert_eq!(b, body(&["epoch"]));
+        // A family whose cell blinds nothing mints nothing, a note included.
+        let (b, set) = blind_body("archive_release:.basis", &body(&["note"])).unwrap();
+        assert!(set.is_empty());
+        assert!(b.get_text("note").is_some());
+        // A family no pattern matches mints nothing.
+        let (_, set) = blind_body("no_such_family:.x", &body(&["note"])).unwrap();
+        assert!(set.is_empty());
+        // A file blinds its name and its sealed descriptor.
+        let (_, set) = blind_body("file:.version", &body(&["name", "format"])).unwrap();
+        assert_eq!(set.disclosures.len(), 1);
+    }
 }

@@ -119,8 +119,38 @@ pub struct PreSealAdmission {
     pub key_record: ReplicatedStatementOutcome,
     /// The node's bind at the replicated door.
     pub route: ReplicatedStatementOutcome,
-    /// Does `transit_kex_pair_for(node)` answer now (the dialler can seal)?
-    pub transit_ready: bool,
+    /// v62.0.3 — the bind just admitted is held here and reads as a route
+    /// carrying a `transit_xwing_pubkey` ([`crate::ask::reads::node_routes`]).
+    /// A storage fact, not a decision: which of the node's routes is IN FORCE
+    /// (the one a dialler seals to) is the Kernel's answer,
+    /// [`crate::ask::reads::node_route`]. Was `transit_ready` (the deleted
+    /// `transit_kex_pair_for` read).
+    pub route_held: bool,
+}
+
+/// v62.0.3 — what the Kernel's owner reading
+/// ([`crate::ask::seats::owner_reading`]) answers for the contact's node
+/// after the owner rows went through the door. Whether the binding
+/// CONCLUDES is the Kernel's; persist reports it, never decides it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KernelOwner {
+    /// The Kernel names the node's one owner (`None`: no owner, or two live
+    /// owners), and the binding rows it keeps live.
+    Read {
+        /// The one owner, an identity-ref.
+        owner: Option<String>,
+        /// The live owner-binding rows.
+        live: Vec<RowId>,
+    },
+    /// The set is incomplete (a binding short of a voice, a named row not
+    /// held): the Kernel is not asked. Never a refusal.
+    Waiting {
+        /// The rows not held, or held and not yet presentable.
+        lacks: Vec<RowId>,
+    },
+    /// The Kernel had no answer (a row it cannot present, an undecided
+    /// step): its message.
+    Unanswered(String),
 }
 
 /// What the post-seal owner door admitted.
@@ -128,9 +158,12 @@ pub struct PreSealAdmission {
 pub struct ContactOwner {
     /// The outcomes, the owner's key record first, then each binding voice.
     pub outcomes: Vec<ReplicatedStatementOutcome>,
-    /// Does the node's one live owner resolve to the code's identity now?
-    /// (`false` while the binding is held, e.g. short of the node's voice.)
+    /// The Kernel's owner reading names the code's identity as the node's one
+    /// owner ([`KernelOwner::Read`] with that owner). The Kernel's answer,
+    /// not persist's.
     pub owner_resolved: bool,
+    /// The Kernel's owner reading, as it answered.
+    pub kernel_owner: KernelOwner,
 }
 
 fn refuse(reason: &'static str, detail: impl Into<String>) -> Error {
@@ -164,17 +197,74 @@ fn payload_text(payload: &Value, member: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// The Ed25519 half of a held key's federation key, if held.
-async fn federation_ed25519_of<F>(dir: &F, key: &str) -> Result<Option<Vec<u8>>, Error>
+/// The composite public key a `key:record` statement records (its payload
+/// `key`, COSE label -1).
+fn recorded_public_key(statement: &[u8]) -> Option<ciris_crypto::composite::CompositePublicKey> {
+    let (_, payload) = statement_parts(statement)?;
+    let b = payload.get_text("key")?.get_int(-1)?.as_bytes()?;
+    ciris_crypto::composite::CompositePublicKey::from_bytes(b).ok()
+}
+
+/// v62.0.3 — the Ed25519 halves of `key`'s federation key, read off every
+/// held `key:record` statement that records it (the edition-2 store; the
+/// earlier-form `federation_keys` projection is not written in v62).
+async fn federation_ed25519_of<F>(dir: &F, key: &str) -> Result<Vec<[u8; 32]>, Error>
 where
     F: FederationDirectory + ?Sized,
 {
-    use base64::Engine as _;
-    Ok(dir.lookup_public_key(key).await?.and_then(|k| {
-        base64::engine::general_purpose::STANDARD
-            .decode(k.pubkey_ed25519_base64)
-            .ok()
-    }))
+    let Some(kid) = kid_of_identity_ref(key) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for st in dir
+        .edition2_statements_about(ciris_verify_core::edition2::keys::KEY_RECORD_FAMILY, key)
+        .await?
+    {
+        if recorded_kid(&st) != Some(kid) {
+            continue;
+        }
+        let Some(pk) = recorded_public_key(&st) else {
+            continue;
+        };
+        let ed = *pk.ed25519_half();
+        if !out.contains(&ed) {
+            out.push(ed);
+        }
+    }
+    Ok(out)
+}
+
+/// v62.0.3 — the Kernel's owner reading of `node`
+/// ([`crate::ask::seats::owner_reading`]) over the held owner bindings about
+/// it. Directory failures are errors; every other answer is reported.
+async fn kernel_owner_of<F>(dir: &F, node: &str) -> Result<KernelOwner, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    use crate::ask::seats::AskError;
+    let family = ciris_verify_core::namespace_match::family_id(OWNERSHIP_FAMILY);
+    let ids = crate::ask::rows::rows_about_in_family(dir, &family, node)
+        .await
+        .map_err(|e| match e {
+            crate::ask::rows::Error::Directory(e) => *e,
+            other => Error::Backend(format!("contact: the owner bindings of {node}: {other}")),
+        })?;
+    match crate::ask::seats::owner_reading(dir, &node.to_owned(), &ids).await {
+        Ok(r) => Ok(KernelOwner::Read {
+            owner: r.owner,
+            live: r.live,
+        }),
+        Err(AskError::Waiting {
+            lacks,
+            not_presentable,
+        }) => {
+            let mut lacks = lacks;
+            lacks.extend(not_presentable.into_iter().map(|(id, _)| id));
+            Ok(KernelOwner::Waiting { lacks })
+        }
+        Err(AskError::Directory(e)) => Err(*e),
+        Err(e) => Ok(KernelOwner::Unanswered(e.to_string())),
+    }
 }
 
 /// v62.0.0 (HT-fix1) — **one hint from a host's JSON** (`{"tag": int,
@@ -212,6 +302,78 @@ pub fn dial_hint_from_json(index: usize, h: &serde_json::Value) -> Result<DialHi
         Error::InvalidArgument(format!("hints_json[{index}].body_hex: not hex: {e}"))
     })?;
     Ok(DialHint { tag, body })
+}
+
+/// **Record a node's dial hint** from a decoded code. Re-recording the same
+/// node replaces its list. Refused (nothing written):
+///
+/// - [`malformed_row::DIAL_HINT_OUT_OF_BOUNDS`] — a transport
+///   identity not [`TRANSPORT_IDENTITY_LEN`] bytes, more than
+///   [`MAX_DIAL_HINTS`] hints, a body over [`MAX_DIAL_HINT_BODY_BYTES`], or
+///   bodies past [`MAX_DIAL_HINT_PAYLOAD_BYTES`] with the identity;
+/// - [`malformed_row::FEDCODE_TRANSPORT_IS_FEDERATION_KEY`] (Verify's own
+///   token, so a host sees one name whichever layer caught it) — the
+///   transport identity's Ed25519 half is the node's or its owner's
+///   federation key's Ed25519 half, where this node holds that key's record
+///   (CC 2.6.8 constraint 1: a transport key is never a federation key). The
+///   owner is the code's identity, and the owner the Kernel's owner reading
+///   names, if it names one.
+///
+/// `recorded_at_ms` is overwritten with this node's clock.
+///
+/// # Errors
+/// The refusals above; `node` or `identity` not an identity-ref; the store.
+pub async fn record_dial_hints<F>(dir: &F, mut hints: DialHints) -> Result<(), Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    kid_of("node", &hints.node)?;
+    if let Some(i) = &hints.identity {
+        kid_of("identity", i)?;
+    }
+    let body_total: usize = hints.hints.iter().map(|h| h.body.len()).sum();
+    if hints.transport_identity.len() != TRANSPORT_IDENTITY_LEN
+        || hints.hints.len() > MAX_DIAL_HINTS
+        || hints
+            .hints
+            .iter()
+            .any(|h| h.body.len() > MAX_DIAL_HINT_BODY_BYTES)
+        || body_total + TRANSPORT_IDENTITY_LEN > MAX_DIAL_HINT_PAYLOAD_BYTES
+    {
+        return Err(refuse(
+            malformed_row::DIAL_HINT_OUT_OF_BOUNDS,
+            format!(
+                "a dial hint record carries a {TRANSPORT_IDENTITY_LEN}-byte transport identity \
+                 and at most {MAX_DIAL_HINTS} hints of at most {MAX_DIAL_HINT_BODY_BYTES} bytes, \
+                 within the code's {MAX_DIAL_HINT_PAYLOAD_BYTES}-byte payload"
+            ),
+        ));
+    }
+    let transport_ed25519 = &hints.transport_identity[32..];
+    let mut federation_keys = vec![hints.node.clone()];
+    federation_keys.extend(hints.identity.clone());
+    if let KernelOwner::Read { owner: Some(o), .. } = kernel_owner_of(dir, &hints.node).await? {
+        if !federation_keys.contains(&o) {
+            federation_keys.push(o);
+        }
+    }
+    for k in &federation_keys {
+        if federation_ed25519_of(dir, k)
+            .await?
+            .iter()
+            .any(|ed| ed.as_slice() == transport_ed25519)
+        {
+            return Err(refuse(
+                malformed_row::FEDCODE_TRANSPORT_IS_FEDERATION_KEY,
+                format!(
+                    "the transport identity's Ed25519 half is {k}'s federation key; a transport \
+                     key is never a federation key (CC 2.6.8)"
+                ),
+            ));
+        }
+    }
+    hints.recorded_at_ms = crate::host::clock::now().timestamp_millis();
+    dir.put_dial_hints(&hints).await
 }
 
 /// **The dial hint this node holds for `node`**, if any.
@@ -318,12 +480,124 @@ where
     Box::pin(apply_replicated_statement(dir, st, &id.0)).await
 }
 
+/// v62.0.3 — **pick the pre-seal answer out of a hello's statements**: the
+/// dialled node's own `key:record` (it records `dialled` and `dialled`
+/// signed it) and its own `identity:occurrence` bind (signed by `dialled`,
+/// `sub` = `dialled`). Pure; the first of each in the set's order. A host
+/// that receives the hello as a set hands it here, then the pair to
+/// [`admit_pre_seal_answer`], which runs every check again.
+///
+/// # Errors
+/// [`malformed_row::CODE_NODE_KEY_MISMATCH`] when no statement is the
+/// node's own key record; [`malformed_row::CODE_ROUTE_SIGNER_MISMATCH`] when
+/// none is its own bind; `dialled` not an identity-ref.
+pub fn pre_seal_rows<'a, S>(
+    dialled: &str,
+    statements: &'a [S],
+) -> Result<(&'a [u8], &'a [u8]), Error>
+where
+    S: AsRef<[u8]>,
+{
+    let n = kid_of("dialled", dialled)?;
+    let n_ref = identity_ref(&n);
+    let record = statements.iter().map(AsRef::as_ref).find(|st| {
+        header(st).is_some_and(|(f, ..)| f == ciris_verify_core::edition2::keys::KEY_RECORD_FAMILY)
+            && recorded_kid(st).as_ref() == Some(&n)
+            && statement_kid(st).as_ref() == Some(&n)
+    });
+    let Some(record) = record else {
+        return Err(refuse(
+            malformed_row::CODE_NODE_KEY_MISMATCH,
+            format!("the hello carries no key record of {n_ref} in its own voice"),
+        ));
+    };
+    let route = statements.iter().map(AsRef::as_ref).find(|st| {
+        header(st).is_some_and(|(f, _, sub, _)| {
+            f == super::occurrence::OCCURRENCE_FAMILY && sub.as_deref() == Some(n_ref.as_str())
+        }) && statement_kid(st).as_ref() == Some(&n)
+    });
+    let Some(route) = route else {
+        return Err(refuse(
+            malformed_row::CODE_ROUTE_SIGNER_MISMATCH,
+            format!("the hello carries no `identity:occurrence` bind of {n_ref} signed by it"),
+        ));
+    };
+    Ok((record, route))
+}
+
+/// **The checked admission of a pre-seal answer** (CC 5.3.3.10 E1 steps
+/// 5–9), for the node `dialled` (its identity-ref, the kid the code commits
+/// to):
+///
+/// - (i) `key_record` records the dialled key and is signed by it, else
+///   [`malformed_row::CODE_NODE_KEY_MISMATCH`];
+/// - (ii) `route` is the node's own `identity:occurrence` bind of itself
+///   (signer, subject, identity and author all the node), else
+///   [`malformed_row::CODE_ROUTE_SIGNER_MISMATCH`];
+/// - (iii) it carries `transport_destination` and `transit_xwing_pubkey`,
+///   else [`malformed_row::CODE_ROUTE_CARRIES_NO_TRANSIT_KEY`];
+/// - (iv) both signatures verify, under the answered key record alone, by
+///   the door's own verifier (`door::admit_row`), before either is stored.
+///
+/// These are one-row identity checks (persist's door checks). On any
+/// refusal NOTHING is stored. Then the key record and the bind go through the
+/// statement door ([`apply_replicated_statement`], `ask::admit`), and
+/// [`PreSealAdmission::route_held`] says whether the bind is held as a route
+/// carrying a transit key. Which route is in force is the Kernel's
+/// ([`crate::ask::reads::node_route`]).
+///
+/// # Errors
+/// The refusals above; the door's own refusals; `dialled` not an
+/// identity-ref; directory failures.
+pub async fn admit_pre_seal_answer<F>(
+    dir: &F,
+    dialled: &str,
+    key_record: &[u8],
+    route: &[u8],
+) -> Result<PreSealAdmission, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    let n = kid_of("dialled", dialled)?;
+    check_pre_seal_rows(&n, key_record, route)?;
+    // (iv) verify both against the answered record alone, storing nothing.
+    let mut keys = std::collections::BTreeMap::new();
+    if let Some(pk) = recorded_public_key(key_record) {
+        keys.insert(n, pk);
+    }
+    for st in [key_record, route] {
+        super::door::admit_row(
+            st,
+            &keys,
+            None,
+            ciris_verify_core::edition2::family::SelectContext::default(),
+        )?;
+    }
+    let key_out = offer(dir, key_record).await?;
+    let route_out = offer(dir, route).await?;
+    let route_id = RowId::of_statement(route);
+    let held = crate::ask::reads::node_routes(dir, &identity_ref(&n))
+        .await
+        .map_err(|e| match e {
+            crate::ask::reads::ReadError::Directory(e) => *e,
+            other => Error::Backend(format!("contact: the route of {dialled}: {other}")),
+        })?;
+    let route_held = held
+        .iter()
+        .any(|h| Some(h.row) == route_id && h.route.transit_xwing_pubkey.is_some());
+    Ok(PreSealAdmission {
+        key_record: key_out,
+        route: route_out,
+        route_held,
+    })
+}
+
 /// The pure checks of the post-seal owner rows.
-fn check_owner_rows(
+fn check_owner_rows<B: AsRef<[u8]>>(
     node: &Digest32,
     identity: &Digest32,
     owner_key_record: &[u8],
-    binding: &[Vec<u8>],
+    binding: &[B],
 ) -> Result<(), Error> {
     let (node_ref, id_ref) = (identity_ref(node), identity_ref(identity));
     let record_ok = recorded_kid(owner_key_record).as_ref() == Some(identity)
@@ -336,6 +610,7 @@ fn check_owner_rows(
     }
     let mut by_owner = false;
     for st in binding {
+        let st = st.as_ref();
         let Some((family, _iss, sub, payload)) = header(st) else {
             return Err(refuse(
                 malformed_row::CODE_OWNER_BINDING_NOT_FOR_NODE,
@@ -368,6 +643,51 @@ fn check_owner_rows(
         ));
     }
     Ok(())
+}
+
+/// **The post-seal owner check** for a `user` code: the contact's owner key
+/// record and owner binding, after the seal. A `node` code has no owner and
+/// no owner step. The owner's key record must be the code's `identity` kid's
+/// own ([`malformed_row::CODE_OWNER_MISMATCH`]), and every binding voice must
+/// bind `node` to that identity, at least one in the identity's own voice
+/// ([`malformed_row::CODE_OWNER_BINDING_NOT_FOR_NODE`]). These are one-row
+/// identity checks; on a refusal nothing of the owner rows is stored. Then
+/// each row goes through the statement door, and the Kernel's owner reading
+/// ([`crate::ask::seats::owner_reading`]) is reported as
+/// [`ContactOwner::kernel_owner`]: whether the binding CONCLUDES is the
+/// Kernel's answer, never persist's.
+///
+/// # Errors
+/// The refusals above; the door's refusals; `node` or `identity` not an
+/// identity-ref; directory failures.
+pub async fn admit_contact_owner_rows<F, B>(
+    dir: &F,
+    node: &str,
+    identity: &str,
+    owner_key_record: &[u8],
+    binding: &[B],
+) -> Result<ContactOwner, Error>
+where
+    F: FederationDirectory + ?Sized,
+    B: AsRef<[u8]>,
+{
+    let n = kid_of("node", node)?;
+    let i = kid_of("identity", identity)?;
+    check_owner_rows(&n, &i, owner_key_record, binding)?;
+    let mut outcomes = vec![offer(dir, owner_key_record).await?];
+    for st in binding {
+        outcomes.push(offer(dir, st.as_ref()).await?);
+    }
+    let kernel_owner = kernel_owner_of(dir, &identity_ref(&n)).await?;
+    let owner_resolved = matches!(
+        &kernel_owner,
+        KernelOwner::Read { owner: Some(o), .. } if *o == identity_ref(&i)
+    );
+    Ok(ContactOwner {
+        outcomes,
+        owner_resolved,
+        kernel_owner,
+    })
 }
 
 /// sqlite: replace `hints.node`'s record.

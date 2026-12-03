@@ -120,6 +120,17 @@ test-group = "postgres-shared"
 filter = 'test(/substrate_machine/)'
 slow-timeout = { period = "60s", terminate-after = 20 }
 
+# v62.0.3 pre12 — THE MINTED-CASE REPLAY'S LEASH.
+#
+# `door_admit_replays_the_minted_cases` admits every statement of Verify's
+# minted seats, key-view, persons and voices cases (hundreds of real
+# ML-DSA-65 + Ed25519 composite verifications) in a debug build: 410 s with
+# the pre12 placement vectors, over the 6 minute default. 12 minutes of
+# headroom for this ONE test; every other test keeps the default bound.
+[[profile.default.overrides]]
+filter = 'binary(door_admit) and test(door_admit_replays_the_minted_cases)'
+slow-timeout = { period = "60s", terminate-after = 12 }
+
 # v54.1.0 (CIRISPersist#1051) — THE MUTATION RUN'S LEASH.
 #
 # `scripts/mutants.sh` runs the scope's witnesses under every mutant with

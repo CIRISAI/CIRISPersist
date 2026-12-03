@@ -101,14 +101,14 @@ impl CcTag {
 /// `scripts/check_vendored_cc.sh` and `scripts/release_ship.sh` read this
 /// line's text (`pub const VENDORED_CC_TAG: CcTag = CcTag::Pending;` or
 /// `... CcTag::Recorded("<tag>");`): keep it on one line.
-pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc23-pre7");
+pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc23-pre12");
 /// SHA-256 of the CC `part_3_the_namespace.md` bytes the manifest was generated
 /// from (the manifest's `_meta.source_sha256`). Pins the exact source cut.
 pub const VENDORED_SOURCE_SHA256: &str =
-    "f55855b8e5318bb1cb0eaa9f128d6962c37d9e097f37826330cf9cb4ea3ec629";
+    "e18fa604e3f2a18729bd6df05c7d290d5faddcefaea6dad8e9646f43d5624c05";
 /// The number of prefix families in this vendored cut (the enumerated leaf
 /// count; CC 3.1's "83" summary is stale — see CIRISConstitution#30).
-pub const VENDORED_N_FAMILIES: usize = 189;
+pub const VENDORED_N_FAMILIES: usize = 193;
 
 /// v50.0.0 (CIRISPersist#924, CIRISConstitution#112) — the manifest's
 /// `_meta.registry_sha256`: the hash of the GRAMMAR (families + `_meta` minus
@@ -122,7 +122,7 @@ pub const VENDORED_N_FAMILIES: usize = 189;
 /// `namespace_match_vectors.json` from the same commit. JSON carries no
 /// comments, so this doc is the vendored files' header.
 pub const VENDORED_REGISTRY_SHA256: &str =
-    "707384487020a05b17e56d47f5f156badc64649dbc59dcb7f8c29a28e073cbfb";
+    "ed76400b394f657968c9bb12b8d846ee28bfc460ea606960ef1247845dabd9b7";
 
 /// The CIRISConstitution commit every vendored CC manifest was copied from.
 /// v62.0.0 (PIN-pre3): `6c879e32`, the commit the `v1.0-rc22-pre3` tag names.
@@ -159,17 +159,17 @@ pub const VENDORED_REGISTRY_SHA256: &str =
 /// `scripts/check_vendored_cc.sh` byte-compares all of them against the
 /// commit (pending) or the tag (recorded) before a persist release is tagged,
 /// and refuses the release while the tag is pending.
-pub const VENDORED_CC_COMMIT: &str = "66bdf477ea086a148d6ae457470d6f7c00e4268d";
+pub const VENDORED_CC_COMMIT: &str = "8bf8e0d98156bb157e80cc65fa1bc1e3ecbc95a6";
 
 /// SHA-256 of the vendored `namespace_registry.json` FILE bytes (the whole file,
 /// unlike [`VENDORED_REGISTRY_SHA256`], which is CC's hash of the grammar).
 /// What `scripts/check_vendored_cc.sh` compares against the tag.
 pub const VENDORED_REGISTRY_FILE_SHA256: &str =
-    "85014418975ef1cecb1899657e4ba07b1499fa1909e0871ec628e4e814900eed";
+    "c97776b4ed144f361188c39f2d7b4140694c025d9a2520f9187b8344df027285";
 
 /// SHA-256 of the vendored `namespace_match_vectors.json` FILE bytes.
 pub const VENDORED_VECTORS_FILE_SHA256: &str =
-    "7273c0d426550a38c25c4426b6fba0cc7dfc632fe25edf893485459d4061e270";
+    "0be0c77a8857044e8e00517898da47b2ec463fee80d63179274d152920552baf";
 
 /// v42.0.0 (CC 3.1.7 R3, CIRISPersist#815) — the case class of one dimension
 /// SEGMENT, read from the manifest rather than inferred from `{...}` in prose.
@@ -1909,15 +1909,29 @@ mod tests {
             .iter()
             .filter(|e| e.cc_section == "3.1.9.2")
             .collect();
+        // pre12 adds `view_consent:{class}` (CC 4.5.13, a viewer's consent behind
+        // the interstitial), whose rule (`self: attester == subject`) parses.
         assert_eq!(
             section.len(),
-            12,
+            13,
             "CC 3.1.9.2's family count moved — re-check the generator ask"
         );
-        assert!(
-            section.iter().all(|e| e.authority.reserved.is_none()),
-            "a CC 3.1.9.2 family now carries a machine-readable rule — the section's table has \
-             gained a `Reserved?` column or the generator a predicate. That is the fix this ask \
+        // pre12: exactly ONE CC 3.1.9.2 family carries a machine-readable rule,
+        // `view_consent:{class}` (CC 4.5.13: `self: attester == subject == the
+        // viewer`); it moved out of the prose-only population by being added
+        // with a parsed rule, not by the section gaining a `Reserved?` column.
+        // Every other family in the section is still rule-less (pinned by name,
+        // so a second rule landing still fails this).
+        let with_rule: Vec<&str> = section
+            .iter()
+            .filter(|e| e.authority.reserved.is_some())
+            .map(|e| e.prefix.as_str())
+            .collect();
+        assert_eq!(
+            with_rule,
+            vec!["view_consent:{class}"],
+            "the CC 3.1.9.2 families carrying a machine-readable rule moved — the section's table \
+             has gained a `Reserved?` column or the generator a predicate. That is the fix this ask \
              wanted: re-check every prose-only pin."
         );
     }

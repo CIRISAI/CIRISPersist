@@ -142,3 +142,56 @@ token revocation, incidents, maintenance, signing. Their names and
 signatures are unchanged.
 
 Findings from hosts after this tag go into 62.1.
+
+## 62.0.3 (the pre12 roll)
+
+Pins: Constitution `v1.0-rc23-pre12`, `ciris-kernel` `kernel-v0.6.13`,
+CIRISVerify `v23.12.0` (wheel floor `ciris-verify>=23.12.0,<24`). The
+CHANGELOG section lists every change; this is what a caller must change.
+
+**Every row states `cohort_scope`** (except rows a valid genesis bundle places
+and accord rows). A row with none is refused with Verify's token. An addressed
+row is `cohort_scope: self` with a signed `for_key_id`; a node that is neither
+side refuses it.
+
+**A route row states its scope.** `BindTerms.cohort_scope` is required for
+every bind except a seat binding the first genesis bundle names. A bind with
+`None` is not landed. State `federation` for an announced node, `self` for a
+person's own nodes only, or a room. `ask::occurrence_plan::own_route_scope`
+answers which of the two a node's own route takes. This replaces 62.0's "a
+route row states no scope" (CALLER_DUTIES.md).
+
+**Signatures that changed or are new** (Rust, on `Engine` unless a path is given):
+
+| Call | 62.0.3 |
+| --- | --- |
+| `owner_binding_draft` | gains `at: &BindingScope<'_>` and `for_key_id: Option<&str>` before `asserted_at_ms` |
+| `person_rows(identity, peer, limit, cursor)` | returns `PersonPage { rows: Vec<PersonRow { row, statements, class }>, next, work: PersonWork { store_reads, candidates } }`; `limit` counts statement ids, cut on row boundaries (a lone row larger than the limit is returned alone); `statements` ascending |
+| `person_directory(identity)` | new |
+| `mls_commit_head(room, group, trees)` | gains `group: MlsGroup<'_>` (`MlsGroup::Chat`, or `MlsGroup::Of(&[u8; 32])`) |
+| `mls_branch_standing`, `mls_commit_delta` | unchanged; read in the Commit's own group |
+| `mls_key_package_spent_by` | unchanged; joins every group of the room |
+| `CommitFacts.group: Option<&[u8; 32]>` | new; absent is the chat group |
+| `KeyPackageFacts.kem_xwing_pubkey: Option<&[u8]>` | new; exactly 1216 bytes |
+| `statement_for_peer_by_statement(peer, statement_id)` | new; serves key records and genesis bundle voices too |
+| `fetch_disclosures(peer, row)` / `put_disclosures(presenter, row, set)` | large disclosure sets |
+| `ask::blobs::cut_if_withdrawn(dir, row, node_key)` | gains `node_key`: the signer keeps their own file bytes |
+| `ask::moderation::members_count` | returns `MembersCount { vote, contested }` |
+| `accord_holders()` | new; `Vec<PlacedHolder>` (identity reference, key thumbprint `kid`, composite key) |
+| `verify_accord_holder_signature(message, identity_ref, composite_sig)` | new; `message` is the raw bytes signed, the signature is the 3373-byte composite |
+
+**Accord holders.** `lookup_public_key` with a legacy holder id ("A1")
+answers nothing: a holder's key is the key record the genesis bundle places.
+Pin the holders' identity references from the bundle. The two calls above are
+not on persist's Python class in this cut.
+
+**Named limits in 62.0.3.**
+
+- A receipt (`act:ack`) naming several acts is not read by the seat lane: a
+  roster question whose gathered rows hold one answers Undecided. The Kernel
+  reads it in its next cut.
+- A contested members' vote changes nothing and reads as open;
+  `MembersCount.contested` says so.
+- Elections and recall are not in this cut. Agent re-seating is not in this cut.
+- A node with no MLS state (`Trees::Unstated`) spends no KeyPackage: it may
+  serve a used one.

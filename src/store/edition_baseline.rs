@@ -66,6 +66,10 @@ pub(crate) const EDITION_TWO_ADDITIONS: &[&str] = &[
     "ceg_content_ends",
     "ceg_content_end_tips",
     "ceg_content_answers",
+    // v62.0.3 (V301; CC 2.6.1.10) — sealed disclosures of self / family rows.
+    "disclosure_seals",
+    // v62.0.3 (V302; CC 2.7.10) — the kept set of a row a takedown dropped.
+    "purge_row_stubs",
 ];
 
 /// The columns edition 2 adds to edition 1's `federation_keys`: the

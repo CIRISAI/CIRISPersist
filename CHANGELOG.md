@@ -5,6 +5,124 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.0.3] - 2026-12-02
+
+The pre12 roll, with the features v62.0 removed restored on the statement
+layer. The Kernel decides; persist gathers and presents.
+
+- **Pins:** Constitution `v1.0-rc23-pre12`; `ciris-kernel` `kernel-v0.6.13`;
+  CIRISVerify `v23.12.0` (wheel floor `ciris-verify>=23.12.0,<24`). Verify's
+  minted cases and the Kernel's expected answers are vendored from those
+  tags, digests pinned from the files (the Kernel's expected answers are the
+  same bytes at 0.6.12 and 0.6.13).
+- **A holder key's revocation is presented with who signed it** (Kernel
+  0.6.13 `root::Revocation::by`, CC 2.6.1.11). Every held `key:revocation`
+  of a seated holder's key is presented, once per voice of the row; the
+  Kernel counts a key out of a root only by the key's own. A revocation of a
+  holder key that another key signed is still admitted (CC 2.7.3) and takes
+  nothing out of a root count. `present::root::RevocationOutcome` gains
+  `further` (the row's other voices).
+- **Every row states its placement** (`cohort_scope`), except the rows a valid
+  genesis bundle places and accord rows. An ADDRESSED row is `cohort_scope:
+  self` with a signed `for_key_id`; a node that is neither side refuses it.
+  `Engine::owner_binding_draft` takes the scope (`&BindingScope`) and the
+  addressed form (`for_key_id`).
+- **A holder's placed record signs.** The door tells the verifier which rows
+  the genesis bundle places for every statement it reads, so a root grant
+  voiced by an accord holder is admitted (it waited on the holder's record).
+- **Roster votes.** A self roster's change is voted by the person's keys
+  (`ask::moderation::roster_vote`), presented as answers and counted by the Kernel
+  (`seat::quorum_standing`). The planner orders a new key's own add first,
+  one roster change at a time (CC 3.3.6.4).
+- **The members' vote** (moderation window): the recount is the Kernel's, over
+  a landing's causal past and the answers concurrent with it. `for` carried
+  keeps; `against` carried gates and writes no tombstone; nothing carried
+  removes. A CONTESTED count changes nothing (`members_count` returns
+  `MembersCount { vote, contested }`).
+- **Withdrawals erase.** A message and a file each withdraw in one step; the
+  signer keeps their own copy and their own file bytes
+  (`ask::blobs::cut_if_withdrawn(dir, row, node_key)`). Large files are back:
+  chunks kept, served and cut.
+- **MLS rows** (CC 5.1): four producers and the Kernel's reads
+  (`mls_commit_head`, `mls_branch_standing`, `mls_commit_delta`,
+  `mls_key_package_spent_by`). A room's Commits are gathered BY GROUP:
+  `mls_commit_head(room, MlsGroup, trees)` (`MlsGroup::Chat` or
+  `MlsGroup::Of(&id)`); a Commit's standing and delta are read in its own
+  group; a KeyPackage's spending over every group of its room. The staged
+  extension members ride pre12's open tail: `CommitFacts.group` (32 bytes;
+  absent is the chat group) and `KeyPackageFacts.kem_xwing_pubkey` (1216
+  bytes). A vouched tree stands over the vouches the tree reader presents.
+- **A chunked file's receipts reach the room** (Edge J6). A custody receipt
+  for a chunk or a manifest follows its file row through the stream's
+  verified manifest (`FederationDirectory::stream_named_digests`), so it is
+  placed with the file's audience and replicates. Before, it followed no row
+  and a receiver refused every chunk (`sender_no_receipt`).
+- **`person_rows` does equal work for a stranger** (CC 5.4.6): an unknown
+  identity and one holding only self rows cost the same reads. It returns
+  `PersonPage { rows: Vec<PersonRow { row, statements, class }>, next, work }`;
+  `limit` counts statement ids, cut on row boundaries. Migration V305 adds
+  `placement` and `recipient` to `ceg_statements`.
+- **A statement is served to a peer by its statement id**
+  (`Engine::statement_for_peer_by_statement`), key records and genesis bundle
+  voices included; large disclosure sets by `fetch_disclosures` /
+  `put_disclosures`.
+- **The accord halt doors are restored** (`put_invocation`, `put_lifecycle`,
+  `halt_in_force`, `checkpoint_fuse`), and the accord holders are asked of the
+  Kernel: `Engine::accord_holders()` and
+  `Engine::verify_accord_holder_signature(message, identity_ref, sig)`
+  replace the baked-roster reads. `lookup_public_key` by a legacy holder id
+  answers nothing.
+- **Restored on the statement layer:** moderation flags and the admin ladder,
+  the room takedown, capacity scores and the retraction ledger, location
+  proofs, custody receipts, config / consent / file-revision producers,
+  contact-code first contact, families on the seat lane.
+- **Known open, listed in the oracle's exact open set:** two of Verify's
+  persons cases place the reader at a receipt over two acts, which the seat
+  lane does not read; six `seat::person_at` questions answer Undecided (never
+  another answer). The Kernel reads such a receipt in its next cut.
+- **Not in this cut:** elections and recall; the Kernel's
+  `moderation::vote_of` adoption; agent re-seating.
+
+- **One stalled membership change no longer stalls a room.** A room read
+  (`concluded_room`, and every read over it: `group_view`, `wrap_set`,
+  `room_member`, `node_member`, `pending_of`, and the room resolution inside
+  `ask::audience::may_receive`) waited on the WHOLE room when any gathered
+  row's past was not held. Kernel's ruling: present the concluded roster and
+  leave the pending change out. A membership change (proposal, acceptance,
+  widening, removal...) whose past is not all held is now left out of the
+  read; the concluded set is the same, since such a row cannot conclude.
+  Any other row with an unheld past, or the founding row, still waits.
+  `seats::Pending` gains `waiting_on: Vec<RowId>`: `pending_of` lists such a
+  change with the rows it waits on. Witness:
+  `ask_seats::a_widening_whose_proposal_is_not_held_does_not_stall_the_room`
+  (Server's three-node case, on Kernel's `persons.device_speaks_for_person`).
+- **`trace_schema_version` "3.3.0"** is admitted as a JCS-epoch label on
+  3.0.0's path (the stamp of the agent's 3.3.0 trace).
+- **A pending proposal reaches the room** (Kernel 0.6.3). A
+  `membership:proposal:v1` over its own room is presented with
+  `SeatAct::Propose`, `obj` its room and `to` its invitee
+  (`subject_key_ids`): the crate places it over the room's roster with the
+  invitee within its audience, so `may_receive` answers `Yes` to the members
+  (who co-sign the widening) and to the invitee (who accepts). Kernel 0.6.2
+  refused it (`named_outside_audience`) until the widening concluded, and
+  `may_receive` answered `Undecided` (Server's three-node capture). Witness:
+  `ask_seats::a_pending_proposal_is_owed_to_the_members_and_the_invitee`.
+
+- **An identity amendment can be authorised.** `produce::deferral_response`
+  takes a `head` and writes it as `refs.head`: the row the attester's seat
+  is read at. Without it the kernel's `amendment::profile` read every
+  approval as unseated, so every amendment was
+  `identity_amendment_unauthorized`. New `ask::seats::deferral_seat_at(dir,
+  head, agent, attester, domain)` gives the kernel's seat reading at that
+  head (Server's P3/P4). The producer's signature gains the argument.
+- **A local replay stores no LLM-call rows twice.** `keep_trace_local` stores
+  a trace's `trace_llm_calls` rows only when it stored new events: that table
+  has no dedup key (Server's P1). The batch door's replay is unchanged.
+- **`FeedItem.dimension`**: the row's own `dimension` (`membership:removal:v1`,
+  `membership:proposal:v1`, ...). `FeedItem.family` is the family HEADER
+  (`membership:.stage`), which several kinds share; its doc said otherwise
+  (Server's P2).
+
 ## [62.0.2] - 2026-12-01
 
 Persist's half of the release set (persist 62.0.2, Edge 47.0.0, Server 0.6.0).

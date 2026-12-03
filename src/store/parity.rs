@@ -263,6 +263,7 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // The blob executors (storage only; compared across backends as the `BlobFloorStore` trait): each reports what it found under the key for the plan to judge.
     ("store_planned_chunk_batch", Class::Plumbing),
     ("read_stream_chunk_hashes", Class::Plumbing),
+    ("stream_manifests", Class::Plumbing),
     ("store_stream_sth", Class::Plumbing),
     // v61 (CIRISPersist#934, S4a) — the operator peer add, the known-hash sighting, the purge record write and the trust revocation.
     ("add_peer_record_planned", Class::Plan),
@@ -871,7 +872,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     ("check_family_charter_admission", Class::Gate),
     ("check_federation", Class::Gate),
     ("validate_subject_key_ids", Class::Gate),
-    ("check_geographic_community_admission", Class::Gate),
     ("check_infra_attest_role_admission", Class::Gate),
     ("check_instant_binding", Class::Gate),
     ("check_no_moderator_federate_apply", Class::Gate),
@@ -1513,10 +1513,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // conditional reap of a refused claim's bytes.
     ("blob_head", Class::Plumbing),
     ("delete_blob_unless_claimed", Class::Plumbing),
-    // v55.0.0 (CIRISPersist#989, CC 3.1.3.3 rule 1) — Gate: refuses a holding
-    // claim about a blob this node holds placed at a scope that is not the
-    // blob's. A statement about the input, judged against the held row.
-    ("check_holding_claim_scope", Class::Gate),
     // v55.0.0 (CIRISPersist#989) — the ONE `evict_actor` both blob backends
     // call (`holding_claim.rs`); its retractions go through the shared
     // withdraws helper.
@@ -3300,13 +3296,10 @@ mod tests {
         ),
         // v57.0.0 (CIRISPersist#934 step 2) — the community plane. A community
         // record's two receipt-time folds read the clock before #934 and still
-        // read receipt (#1049 candidates): the members' in-force location
-        // proofs, and the founders' node-bearing (#925/#927, on both doors).
-        (
-            "plan_put_community",
-            "check_geographic_community_admission",
-            Reads::ReceivedAt,
-        ),
+        // read receipt (#1049 candidates): the founders' node-bearing
+        // (#925/#927, on both doors). (v62.0.3: the members' in-force location
+        // proofs fold is deleted; whether a proof admits a member is the rule
+        // crate's reading.)
         (
             "plan_put_community",
             "check_infrastructure_record_admission",

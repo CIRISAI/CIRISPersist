@@ -124,7 +124,6 @@ pub mod canonical_at_rest;
 pub mod capacity;
 pub mod cohort;
 pub mod community_dek;
-pub mod quarantine;
 pub mod replication_audience;
 // CIRISPersist#832 (BLOB_ENCRYPTION_AT_REST.md §12) — chunked
 // content under the envelope: the per-chunk seal, the sealed manifest, the
@@ -213,7 +212,9 @@ pub mod scope_classifier_invariants;
 pub mod self_collective;
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod self_collective_invariants;
-// v49.0.0 (CIRISPersist#915) — I185, Android generation custody.
+// v49.0.0 (CIRISPersist#915) — I185, Android generation custody. v62.0.3: the
+// chain walker is the `host` tier (Verify's device_attestation); a node build
+// refuses Android evidence by name, so these witnesses run where the walker is.
 #[cfg(test)]
 mod android_custody_invariants;
 // v50.0.0 (CIRISPersist#920) — I187, the MLS-state root follows the content
@@ -241,7 +242,6 @@ pub mod goal_projection;
 pub(crate) mod group_amendment;
 // v61 (CIRISPersist#991 planes 2 and 3; CC 3.1.3, 3.1.3.2) — the group
 // records and the membership planes as rows.
-pub mod group_membership_change;
 pub mod group_plane;
 pub mod hardware_attestation;
 pub mod identity_aggregate;
@@ -514,6 +514,11 @@ mod purge_digest_v2_invariants;
 pub mod takedown_tombstone;
 /// v62.0.0 (WD-fix1) — an admitted withdrawal's target descends.
 pub mod withdrawn_content;
+
+/// v62.0.3 (CC 2.6.1.10) — blind members are minted as disclosures and held
+/// on the bytes plane: the producer's half.
+pub mod erasable;
+
 // CIRISPersist#210 — cross-process leader election (RNS shared-instance
 // owner; CIRISEdge#100). Backend-agnostic types + staleness helper; the
 // atomic acquire/heartbeat/release live in the backends.
@@ -635,8 +640,7 @@ pub use hard_case::{
     check_admin_action_attribution, AdminActionRefusal, ConsentPromotionOverdueRow, ConsentState,
     ConsentWatchReport, HardCaseEvent, HardCaseFilter,
 };
-pub use holding_claim::{holding_claim_row, ClaimScope, HoldingClaimOutcome};
-pub use quarantine::{QuarantineFold, QuarantineOutcome, QuarantineRefusalReason, QuarantineState};
+pub use holding_claim::{holding_claim_row, ClaimScope};
 // v25.1.0 (CIRISPersist#570 ask 5) — the quarantine marker plane. Exported
 // beside the refusal taxonomies above; downstream keys on the `as_str` tokens.
 // v28.3.0 (CIRISPersist#570 ask 1) — the mesh-config plane. Same export
@@ -2100,6 +2104,75 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v62.0.3 (CC 5.4.6, the occurrence planner) — the row ids of the held
+    /// statements of `family` whose payload `author` is `author` (an owner's
+    /// bindings, by the owner). Indexed by `(family, author, row_id)` (V303).
+    /// Refuses by default (`Unsupported`); the sqlite and postgres backends read
+    /// `ceg_statements`, the proxy routes it (`Edition2RowsAuthored`).
+    async fn edition2_rows_authored_in_family(
+        &self,
+        family: &str,
+        author: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        let _ = (family, author);
+        Err(Error::Unsupported {
+            method: "edition2_rows_authored_in_family",
+        })
+    }
+
+    /// v62.0.3 (the person reads) — one page of the row ids of the held
+    /// statements `key` AUTHORED or is the `sub` of, in any family, ascending
+    /// by row id, strictly after `after` (`None`: from the first), at most
+    /// `limit`. Indexed by `(author, row_id)` and `(sub, row_id)` (V304).
+    /// Refuses by default (`Unsupported`); the sqlite and postgres backends
+    /// read `ceg_statements`, the proxy routes it (`Edition2RowsOfKey`).
+    async fn edition2_rows_of_key(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        let _ = (key, after, limit);
+        Err(Error::Unsupported {
+            method: "edition2_rows_of_key",
+        })
+    }
+
+    /// v62.0.3 (person_rows constant work) — like
+    /// [`Self::edition2_rows_of_key`], but only the rows whose stated
+    /// placement is NOT `self` (a row that states none counts: unknown).
+    /// Partial indexes (V305): a self-placed row is no index entry searched.
+    /// Refuses by default; sqlite, postgres and the proxy answer it
+    /// (`Edition2RowsOpenOfKey`).
+    async fn edition2_rows_open_of_key(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        let _ = (key, after, limit);
+        Err(Error::Unsupported {
+            method: "edition2_rows_open_of_key",
+        })
+    }
+
+    /// v62.0.3 (person_rows constant work) — one page of the row ids ADDRESSED
+    /// to `key` (the stored `recipient`: `for_key_id`, or the joiner of an
+    /// `mls:welcome`), ascending by row id, strictly after `after`. Refuses by
+    /// default; sqlite, postgres and the proxy answer it
+    /// (`Edition2RowsAddressedTo`).
+    async fn edition2_rows_addressed_to(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        let _ = (key, after, limit);
+        Err(Error::Unsupported {
+            method: "edition2_rows_addressed_to",
+        })
+    }
+
     /// v62.0.0 (slice E2a, CC 2.6.1.9) — every held voice of one edition-2
     /// row id: the statements over one payload that a counted row's fold
     /// counts (`cosign:{state}` keys on `event_row_id`). Refuses by default
@@ -2321,6 +2394,24 @@ pub trait FederationDirectory: Send + Sync {
         let _ = row_id;
         Err(Error::Unsupported {
             method: "drop_held_row",
+        })
+    }
+
+    /// v62.0.3 (Constitution ruling: a small file is erased by dropping its
+    /// whole row) — **drop an ERASED row**: hard-delete its statements, names
+    /// and fold record in one transaction, only while another held row names
+    /// it under `target` (the withdrawal, which stays as the record) and no
+    /// attestation row stands under its id (the gate is in the statement).
+    /// The number of statements deleted; 0 when the gate holds nothing to
+    /// drop. Called by [`crate::ask::blobs::cut_if_withdrawn`] alone, for a
+    /// `file:v1` row carrying its bytes once the Kernel reads a held
+    /// withdrawal as retracting it. Store-internal, like
+    /// [`Self::drop_held_row`]. A directory with no edition-2 store refuses
+    /// (`Unsupported`).
+    async fn drop_erased_row(&self, row_id: &edition2::names::RowId) -> Result<u64, Error> {
+        let _ = row_id;
+        Err(Error::Unsupported {
+            method: "drop_erased_row",
         })
     }
 
@@ -2790,6 +2881,19 @@ pub trait FederationDirectory: Send + Sync {
         Err(Error::Unsupported {
             method: "list_derived_hex",
         })
+    }
+
+    /// v62.0.3 — **what the chunked file rows naming `stream_id` name**
+    /// (Kernel K41): the VERIFIED manifest's digest and each chunk digest it
+    /// lists. `None` without a verified manifest, and on a directory with no
+    /// bytes plane (the default). A custody receipt for a chunk or a manifest
+    /// follows its file row through this (`ask::audience`).
+    async fn stream_named_digests(
+        &self,
+        stream_id: &str,
+    ) -> Result<Option<([u8; 32], Vec<[u8; 32]>)>, Error> {
+        let _ = stream_id;
+        Ok(None)
     }
 
     /// Fetch a single pubkey row by `key_id`. Returns `None` if absent.
@@ -3858,9 +3962,9 @@ pub trait FederationDirectory: Send + Sync {
     /// without it, room content binds to no community and no room moderator
     /// holds `takedown` or `review` over it.
     ///
-    /// Only the takedown binding
-    /// ([`takedown_tombstone::content_binding`](super::takedown_tombstone::content_binding))
-    /// reads this. The bytes plane and `subject_of_content` keep
+    /// Only the takedown binding (`takedown_tombstone::content_binding`,
+    /// deleted in v62.0.3: the rule crate reads the notice's content row)
+    /// read this. The bytes plane and `subject_of_content` keep
     /// [`Self::attestations_binding_content`].
     ///
     /// # Default impl rationale
@@ -5076,25 +5180,22 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v53.1.2 (CIRISPersist#984 row 16, CC 3.3.3 "a `withdraws` ends a
-    /// proof") — **withdraw a held `location_proof`**: the held row at
-    /// `(subject_key_id, asserted_at)` re-offered by its own attester with
-    /// `withdrawn_at` set and re-signed. Verified exactly as a put
-    /// (`verify_location_proof_admission`: signature, then standing), then
-    /// [`location::check_location_proof_withdrawal`](crate::federation::location::check_location_proof_withdrawal):
-    /// the signer is the held row's `authority_key_id`, nothing but
-    /// `withdrawn_at` differs. Idempotent: a row already withdrawn keeps its
-    /// first instant and the re-offer is `Ok`. Refused by name for anyone
-    /// else, for a proof not held (`location_proof_withdraw_not_held`), and
-    /// for a row that is not a withdrawal. The row's serve position moves so
-    /// a peer past its cursor is served the withdrawal; readers that fold
-    /// `withdrawn_at` (`member_in_geographic_constraint`) see it ended.
+    /// v53.1.2 (CIRISPersist#984 row 16) — the earlier-form withdrawal of a
+    /// `location_proof`. v62.0.0: refused on every backend
+    /// (`earlier_form_signature`); a proof is ended by a `withdraws` row
+    /// through the statement door
+    /// ([`crate::ask::produce::location_proof_withdraw`]), and whether a held
+    /// proof is in force is the rule crate's reading (v62.0.3).
     async fn withdraw_location_proof(&self, proof: SignedLocationProof) -> Result<(), Error>;
 
     /// v4.10.0 — every stored `location_proof` for `subject_key_id`
     /// (in-force and withdrawn — full history; callers filter on
     /// `withdrawn_at` / `valid_until` per their freshness policy, same
     /// shape as `list_identity_occurrences_for`).
+    ///
+    /// v62.0.3 (CIRISServer#912) — reads the earlier-form table, which no
+    /// v62 door writes. A `location_proof:v1` row is read by
+    /// [`crate::ask::reads::location_proofs_of`].
     async fn list_location_proofs_for(
         &self,
         subject_key_id: &str,
@@ -5107,6 +5208,13 @@ pub trait FederationDirectory: Send + Sync {
     /// `policy_blob.cohort_subkind == "geographic"` and returns those where
     /// [`location::h3_cell_contained`](crate::federation::location::h3_cell_contained)`(cell_id, constraint_cell)`.
     /// Non-geographic communities are never returned.
+    ///
+    /// v62.0.3 (CC ruling C42) — STALE: this reads the earlier
+    /// `policy_blob.geographic_constraint` path and decides containment in
+    /// persist. The ruled constraint is the community record's
+    /// `cohort_subkind_payload` = `geographic_constraint { cell_id,
+    /// cell_resolution }` (resolution 0 to 15; one finer than 7 gates nobody),
+    /// and the reading is `ciris-kernel` 0.6.11's `location::rooms_containing`.
     async fn communities_containing(&self, cell_id: &str) -> Result<Vec<Community>, Error>;
 
     /// v21.0.0 (CIRISPersist#504 FLOOR, CIRISEdge advertise/serve bridge) —
@@ -5177,6 +5285,10 @@ pub trait FederationDirectory: Send + Sync {
     /// of `(subject_key_id, persist_row_hash)` — the table PK is
     /// `(subject_key_id, asserted_at)`, one subject holds many proofs —
     /// signed-rows-only contract identical.
+    ///
+    /// v62.0.3 (CIRISServer#912) — reads the earlier-form table, which no
+    /// v62 door writes. `location_proof:v1` rows since a statement cursor:
+    /// [`crate::ask::reads::location_proofs_since`].
     async fn list_signed_location_proofs_since(
         &self,
         since: Option<(chrono::DateTime<chrono::Utc>, String)>,
@@ -5449,6 +5561,65 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v62.0.3 (CC 2.6.1.10, CC 4.5.3) — write an erasure's tombstone header
+    /// (finalized at once; an informational ledger entry naming the act it
+    /// executed) and its bytes-plane tombstones in ONE transaction: the cut
+    /// of a withdrawn row's disclosures
+    /// (`crate::ask::disclosures::cut_if_withdrawn`). The header is inserted
+    /// unless held (its notice id is the hash of its notice), each tombstone
+    /// unless held. Nothing else is written or deleted here. Refuses by
+    /// default.
+    async fn put_erasure_execution(
+        &self,
+        execution: &steward_purge::PurgeExecution,
+        tombstones: &[steward_purge::PurgeTombstone],
+    ) -> Result<(), Error> {
+        let _ = (execution, tombstones);
+        Err(Error::Unsupported {
+            method: "put_erasure_execution",
+        })
+    }
+
+    /// v62.0.3 (CC 2.6.1.10, V301) — record, in ONE transaction, that the
+    /// sealed blob at `at_rest_sha256` holds the disclosure whose plain bytes
+    /// hash to `digest` (row `row_id`, lowercase hex), and persist's
+    /// self-retention grant of its content DEK (`wrapped_dek`, the
+    /// content-master wrap, at `cohort_scope`). Each is inserted unless held.
+    /// Refuses by default.
+    async fn put_disclosure_seal(
+        &self,
+        digest: &[u8; 32],
+        at_rest_sha256: &[u8; 32],
+        row_id: &str,
+        wrapped_dek: &str,
+        cohort_scope: &str,
+    ) -> Result<(), Error> {
+        let _ = (digest, at_rest_sha256, row_id, wrapped_dek, cohort_scope);
+        Err(Error::Unsupported {
+            method: "put_disclosure_seal",
+        })
+    }
+
+    /// v62.0.3 (CC 2.6.1.10, V301) — the sealed blob holding the disclosure
+    /// whose plain bytes hash to `digest`, if one is recorded. Refuses by
+    /// default.
+    async fn disclosure_seal_of(&self, digest: &[u8; 32]) -> Result<Option<[u8; 32]>, Error> {
+        let _ = digest;
+        Err(Error::Unsupported {
+            method: "disclosure_seal_of",
+        })
+    }
+
+    /// v62.0.3 (CC 2.6.1.10, V301) — every recorded seal, as `(digest,
+    /// at_rest_sha256, row_id)`, ordered by row then digest: what the content
+    /// grant cascade walks when a cohort gains a recipient
+    /// (`crate::ask::content_grants::regrant`). Refuses by default.
+    async fn list_disclosure_seals(&self) -> Result<Vec<([u8; 32], [u8; 32], String)>, Error> {
+        Err(Error::Unsupported {
+            method: "list_disclosure_seals",
+        })
+    }
+
     /// Execution headers since a `(admitted_at, notice_id)` cursor, ordered
     /// by it — the tombstone plane's serve read.
     async fn list_purge_executions_since(
@@ -5501,6 +5672,39 @@ pub trait FederationDirectory: Send + Sync {
         let _ = attestation_id;
         Err(Error::Unsupported {
             method: "purge_delete_tombstoned_statements",
+        })
+    }
+
+    /// v62.0.3 (CC 4.5.3, CC 5.3, CC 2.4.1.1) — drop a row WHOLE (its row
+    /// statement and every further voice, with its name and room-content
+    /// index entries): a small file's row (a `file:v1` row carrying its
+    /// `bytes` is its bytes; `plane` `blob`, `record_ref` its digest) or a
+    /// row a steward purge selected (`plane` `attestation`, `record_ref` the
+    /// row id, hex). Only while a tombstone on `plane` names `record_ref`
+    /// (the door's own gate, in the same transaction). With `stub`, the row's
+    /// kept set (CC 2.7.10; the stub ruling of CC rc23-pre11) is written in
+    /// the same transaction under `notice_id` (`purge_row_stubs`, V301). The
+    /// statements deleted.
+    async fn purge_drop_tombstoned_row(
+        &self,
+        row_id: &[u8; 32],
+        plane: &str,
+        record_ref: &str,
+        notice_id: &str,
+        stub: Option<&str>,
+    ) -> Result<u64, Error> {
+        let _ = (row_id, plane, record_ref, notice_id, stub);
+        Err(Error::Unsupported {
+            method: "purge_drop_tombstoned_row",
+        })
+    }
+
+    /// v62.0.3 — the kept set of a row a takedown dropped whole
+    /// (`purge_row_stubs`), by row id (lowercase hex), if held.
+    async fn purge_row_stub(&self, row_id_hex: &str) -> Result<Option<String>, Error> {
+        let _ = row_id_hex;
+        Err(Error::Unsupported {
+            method: "purge_row_stub",
         })
     }
 
@@ -10740,6 +10944,12 @@ pub mod malformed_row {
     /// unheld cited row is waited for (`link_unheld`), never refused
     /// (`admission::check_membership_keeps_counted`).
     pub const KEEPS_CITES_NO_END: &str = "keeps_cites_no_end";
+    /// v62.0.3 (CC 5.4.6, CC 6.1.9) — a row at `cohort_scope: self` naming
+    /// one contact in a signed `for_key_id` (an addressed owner binding, an
+    /// addressed occurrence or its revocation) offered to a node that is
+    /// neither the signer's own nor the contact's: its audience is the
+    /// signer's self and that contact, and no other node holds it.
+    pub const FEDERATION_ADDRESSED_NOT_RECIPIENT: &str = "federation_addressed_not_recipient";
     /// Every token, for the from-disk witnesses and adopters' tables.
     pub const ALL: &[&str] = &[
         NO_SIGNER,
@@ -10838,6 +11048,8 @@ pub mod malformed_row {
         KEEPS_CITES_NO_END,
         ROOM_BINDING_ML_KEM_768_REUSE,
         ROOM_BINDING_X25519_REUSE,
+        // v62.0.3 (CC 5.4.6, 6.1.9) — appended.
+        FEDERATION_ADDRESSED_NOT_RECIPIENT,
     ];
 }
 

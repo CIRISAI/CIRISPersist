@@ -9,20 +9,31 @@
 //! ([`crate::ask::audience::may_receive`]) and no held row withdraws or
 //! recants it. Nothing here opens a sealed body.
 //!
-//! In 62.0 an inline file (`digest`) is kept and served. A chunked file
-//! (`stream_id`) is named but its chunks are not matched to the stream here:
-//! [`crate::Engine::put_file_bytes`] answers [`PutOutcome::ChunkedNotServed`] and
-//! [`may_serve`] [`MayServe::Undecided`].
+//! An inline file (`digest`) is kept and served here. A chunked file
+//! (`stream_id`) is not matched to its stream by these verbs, whose answers
+//! Edge pins: [`crate::Engine::put_file_bytes`] answers
+//! [`PutOutcome::ChunkedNotServed`] and [`may_serve`] [`MayServe::Undecided`].
+//! v62.0.3 (CIRISPersist#1283): a chunked file's manifest and chunks are kept,
+//! read, gated and cut through [`crate::ask::chunks`].
 
-use crate::ask::audience::{may_receive, AudienceError, MayReceive};
+use crate::ask::audience::{live_owner_of, may_receive, room_keys_of, AudienceError, MayReceive};
+use crate::ask::chunks::NamedDigests;
 use crate::ask::rows::{self, Loaded};
+use crate::ask::withdrawals::{withdrawn_held, Withdrawn};
 use crate::federation::blobs::{BlobBody, BlobError, StorageFloor};
 use crate::federation::edition2::names::RowId;
 use crate::federation::types::cohort_scope::CryptoTier;
 use crate::federation::{BlobStorage, FederationDirectory};
-use crate::present::Key;
+use crate::present::audience::{derive, AudCtx};
+use crate::present::blob::PCustody;
+use crate::present::k5::audience::{Joins, PersonsOf};
+use crate::present::k5::blob::{self as kblob, Verdict};
+use crate::present::k5::copy::{LinkFacts, Readings, Sending};
+use crate::present::k5::Wait;
+use crate::present::{Id, Key, PRow};
 use ciris_verify_core::cde::Value;
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The family a file row is of, as a row header writes it.
 const FILE_FAMILY: &str = "file:.version";
@@ -39,9 +50,20 @@ pub enum BlobPlaneError {
     /// The byte store failed.
     #[error("blob plane: store: {0}")]
     Store(#[from] BlobError),
-    /// A directory read failed.
+    /// A directory read failed, or a producer refused.
     #[error("blob plane: directory: {0}")]
     Directory(#[from] crate::federation::Error),
+    /// The rows the blob gates read are not all presentable yet (a room's
+    /// rows, or the file row itself, are not held): the Kernel is not asked
+    /// over an incomplete set. Ask again when one of these lands.
+    #[error("blob plane: waiting on {lacks:?}")]
+    Waiting {
+        /// The rows waited on.
+        lacks: Vec<RowId>,
+    },
+    /// A row names a room (group id) the seat lane does not resolve.
+    #[error("blob plane: room {0:?} does not resolve")]
+    RoomUnresolved(String),
 }
 
 /// Where a file row addresses its bytes.
@@ -64,6 +86,10 @@ pub struct FileRow {
     pub scope: String,
     /// A private room's file (its body is sealed).
     pub sealed: bool,
+    /// v62.0.3 — the file's bytes when it carries them in the row (a file of
+    /// at most 16,384 bytes, CC 5.3): the bytes its `digest` names, checked
+    /// at the door. Such a file has no blob.
+    pub bytes: Option<Vec<u8>>,
 }
 
 /// The file row `row` is, or `None` when it is not a held file row.
@@ -114,7 +140,14 @@ where
             .and_then(Value::as_text)
             .unwrap_or("community")
             .to_owned(),
-        sealed: body.get_text("sealed").is_some(),
+        // A private room's file body is `{epoch, minter, sealed}`. `sealed` is
+        // a member its family blinds (CC 2.6.1.10: minted as a disclosure, never
+        // read here), so privacy is read from `epoch`, which stays clear.
+        sealed: body.get_text("epoch").is_some(),
+        bytes: match body.get_text("bytes") {
+            Some(Value::Bytes(b)) => Some(b.clone()),
+            _ => None,
+        },
     }))
 }
 
@@ -159,6 +192,21 @@ where
     if got != want {
         return Ok(PutOutcome::NotTheAddress);
     }
+    // v62.0.3 (CC 4.5.3) — bytes a standing takedown tombstone names are
+    // refused (`purge_tombstoned`); a takedown the rule crate reads as no
+    // longer in force is passed over by the write's in-transaction look.
+    if let Some(notice_id) = crate::ask::takedown::withheld(dir, &want).await? {
+        return Err(BlobPlaneError::Directory(
+            crate::federation::Error::PurgeRefused {
+                token: crate::ask::takedown::token::TOMBSTONED,
+                body: serde_json::json!({
+                    "record_id": format!("blob:{}", hex::encode(want)),
+                    "notice_id": notice_id,
+                }),
+            },
+        ));
+    }
+    let lifted = crate::ask::takedown::lifted_of(dir, &want).await?;
     if dir.has_blob(&want).await? {
         return Ok(PutOutcome::AlreadyHeld(want));
     }
@@ -176,6 +224,7 @@ where
         StorageFloor::resolved(tier),
         None,
         None,
+        lifted,
     )
     .await?;
     Ok(PutOutcome::Stored(want))
@@ -193,6 +242,37 @@ where
         Some(BlobBody::Inline(b)) => Some(b),
         _ => None,
     })
+}
+
+/// v62.0.3 (CC 3.1.3.4) — **a file's bytes by their digest**, wherever this
+/// node keeps them: the blob at `sha256`, else the `bytes` a held `file:v1`
+/// row addressed by that digest carries in its row (a file of at most 16,384
+/// bytes has no blob; asked AS a blob through [`may_offer_blob`] it answers
+/// the Kernel's `bytes_in_row`).
+///
+/// # Errors
+/// [`BlobPlaneError`].
+// SLOW(lead): a scan of the file rows; needs an index of rows by digest.
+pub async fn bytes_of<D>(dir: &D, sha256: &[u8; 32]) -> Result<Option<Vec<u8>>, BlobPlaneError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    if let Some(b) = get(dir, sha256).await? {
+        return Ok(Some(b));
+    }
+    for id in rows::rows_by_family(dir, FILE_FAMILY).await? {
+        if let Some(FileRow {
+            address: FileAddress::Digest(d),
+            bytes: Some(b),
+            ..
+        }) = file_row_of(dir, &id).await?
+        {
+            if d == *sha256 {
+                return Ok(Some(b));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// Which of `shas` this node holds, in order.
@@ -216,7 +296,8 @@ pub enum MayServe {
     /// Serve it.
     Yes,
     /// Do not: the blob is not the row's, the row is withdrawn or recanted,
-    /// or the peer is outside the row's audience.
+    /// a standing takedown withholds it, or the peer is outside the row's
+    /// audience.
     No,
     /// The row is not presentable yet: it waits on these rows.
     Waiting(Vec<RowId>),
@@ -260,6 +341,11 @@ where
     if withdrawn(dir, row).await? {
         return Ok(MayServe::No);
     }
+    // v62.0.3 (CC 4.5.3) — bytes a standing takedown tombstone names are
+    // never served (`purge_withheld`, read now).
+    if crate::ask::takedown::withheld(dir, sha256).await?.is_some() {
+        return Ok(MayServe::No);
+    }
     Ok(match may_receive(dir, row, peer).await? {
         MayReceive::Yes => MayServe::Yes,
         MayReceive::No => MayServe::No,
@@ -268,36 +354,69 @@ where
     })
 }
 
-/// Whether the file row's AUTHOR withdrew or recanted it: a held `withdraws`
-/// or `recants` naming `row` as its target, signed by the key that signed the
-/// row. Anyone else's retraction is ignored (CC 2.4.1.1: only its author
-/// retracts a row). Narrower than the crate's `content::answers_named` (the
-/// author under another of its keys, a named party, a moderator's removal),
-/// so it never cuts bytes the crate would keep.
-async fn withdrawn<D>(dir: &D, row: &RowId) -> Result<bool, BlobPlaneError>
+/// Whether a held withdrawal retracts `row`: the Kernel's answer over the
+/// row and every held withdrawal naming it, with every party persist reads
+/// ([`crate::ask::withdrawals`], CC 2.4.1.1 rules 0 to 5 as presented). A
+/// wait is not withdrawn.
+pub(crate) async fn withdrawn<D>(dir: &D, row: &RowId) -> Result<bool, BlobPlaneError>
 where
     D: FederationDirectory + ?Sized,
 {
     let Loaded::Row(target) = rows::load_row(dir, row).await? else {
         return Ok(false);
     };
-    for id in dir.edition2_rows_naming(row, "target").await? {
-        if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
-            if matches!(r.row_type.as_str(), "withdraws" | "recants") && r.signer == target.signer {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
+    Ok(matches!(withdrawn_held(dir, &target).await?, Ok(Some(_))))
 }
 
-/// Cut the bytes of a withdrawn or recanted file row: the blob at its
-/// address is deleted. `false` when the row is not withdrawn or no bytes
-/// were held.
+/// Whether the Kernel's erasure reading (`erasure::may_erase`, CC 2.4.1.1,
+/// CC 2.4: a withdrawal does not take the signer's words from the signer)
+/// lets `node` cut its copy of the withdrawn file `row`: `Erase` cuts;
+/// `Keeps` (the signer's or a named party's own copy, kept at `self` and
+/// served to nobody), a wait or a refusal cuts nothing. Persist decides
+/// nothing.
 ///
 /// # Errors
 /// [`BlobPlaneError`].
-pub async fn cut_if_withdrawn<D>(dir: &D, row: &RowId) -> Result<bool, BlobPlaneError>
+pub(crate) async fn may_cut_at<D>(dir: &D, row: &RowId, node: &str) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::ask::disclosures::DisclosureError as De;
+    let node = node.to_owned();
+    let read = crate::ask::disclosures::withdrawal_reading(dir, row, Some(&node))
+        .await
+        .map_err(|e| match e {
+            De::Rows(e) => BlobPlaneError::Rows(e),
+            De::Audience(e) => BlobPlaneError::Audience(e),
+            De::Store(e) => BlobPlaneError::Store(e),
+            De::Directory(e) => BlobPlaneError::Directory(e),
+            De::AtRest(s) => {
+                BlobPlaneError::Directory(crate::federation::Error::InvalidArgument(s))
+            }
+        })?;
+    Ok(matches!(
+        read,
+        Some((_, _, Some(crate::present::k5::erasure::Erase::Erase(_))))
+    ))
+}
+
+/// v62.0.3 (Constitution ruling: a small file is erased by dropping its whole
+/// row) — cut what a withdrawn or recanted file row left behind, once the
+/// Kernel reads a held withdrawal as retracting it:
+///
+/// - a file whose bytes ride in its row (`file:v1` `bytes`): the WHOLE stored
+///   row is dropped ([`FederationDirectory::drop_erased_row`]: its
+///   statements, names and fold record), so its bytes go with it; the
+///   withdrawal row stays as the record, and the door does not keep the row
+///   offered again ([`crate::ask::admit::Admitted::Dropped`], CC 3.1.3.4: a
+///   deletion duty, not a refusal);
+/// - a file whose bytes are a blob: the blob at its address is deleted.
+///
+/// `false` when the row is not withdrawn or nothing was held to cut.
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub async fn cut_if_withdrawn<D>(dir: &D, row: &RowId, node: &str) -> Result<bool, BlobPlaneError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
@@ -307,11 +426,484 @@ where
     let FileAddress::Digest(sha) = f.address else {
         return Ok(false);
     };
-    if !withdrawn(dir, row).await? {
+    if !withdrawn(dir, row).await? || !may_cut_at(dir, row, node).await? {
         return Ok(false);
+    }
+    if f.bytes.is_some() {
+        return Ok(dir.drop_erased_row(row).await? > 0);
     }
     // `true` only when bytes were held and are now gone.
     Ok(dir.has_blob(&sha).await? && dir.delete_blob(&sha).await?)
+}
+
+// ── no blob without a receipt (Kernel 0.6.6 `blob`) ──────────────────
+
+/// The file rows and custody rows held for one digest, presented, with what
+/// the Kernel's blob gates read of other rows.
+struct BlobRows {
+    files: Vec<PRow>,
+    custody: Vec<PCustody>,
+    /// Each room the rows name (its founding row) and its concluded wrap set.
+    rooms: BTreeMap<Id, BTreeSet<Key>>,
+    /// The Kernel's withdrawal answer per file row.
+    withdrawn: BTreeMap<Id, Withdrawn>,
+    /// The first named row a file row lacks.
+    lacks: BTreeMap<Id, Id>,
+    /// The live owner of each party.
+    owners: BTreeMap<Key, Option<Key>>,
+    /// The person of each key read.
+    voices: BTreeMap<Key, Option<Key>>,
+    /// The keys of each person read.
+    keys: BTreeMap<Key, BTreeSet<Key>>,
+}
+
+/// The room a row names (`community_id`, else `family_id`), as text.
+fn group_of(r: &PRow) -> Option<String> {
+    let p = r.payload.as_ref()?;
+    ["community_id", "family_id"]
+        .iter()
+        .find_map(|m| p.get_text(m).and_then(Value::as_text))
+        .map(str::to_owned)
+}
+
+/// Every held row of `family` that `keep` takes, presented through the
+/// audience view (its scope, room and digest); the room of each row KEPT is
+/// read through the seat lane first, and no other: what `keep` reads (the
+/// digest a file row addresses, the stream its manifest names) does not
+/// depend on a room, so a row it refuses never concludes the room it names.
+// SLOW(lead): a scan of the family; needs an index of rows by blob digest.
+async fn rows_for<D>(
+    dir: &D,
+    family: &str,
+    rooms: &mut BTreeMap<String, (Id, BTreeSet<Key>)>,
+    keep: impl Fn(&PRow) -> bool,
+) -> Result<Vec<PRow>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = Vec::new();
+    for id in rows::rows_by_family(dir, family).await? {
+        let Loaded::Row(mut r) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        // The cheap look: any room stands for the row's own (the room is not
+        // what `keep` reads), so an unrelated room is never concluded.
+        {
+            let mut probe = r.clone();
+            let any_room = |_: &str| Some(RowId([0u8; 32]));
+            let ctx = AudCtx {
+                room_of_group: &any_room,
+                placed_scope: None,
+                concluded: false,
+                evidence: None,
+                stream: None,
+            };
+            derive(&mut probe, &ctx).map_err(|e| match e {
+                crate::present::content::ContentError::RoomUnresolved(g) => {
+                    BlobPlaneError::RoomUnresolved(g)
+                }
+            })?;
+            if !keep(&probe) {
+                continue;
+            }
+        }
+        if let Some(g) = group_of(&r) {
+            if !rooms.contains_key(&g) {
+                let gid = crate::ask::seats::group_id32(&g)
+                    .ok_or_else(|| BlobPlaneError::RoomUnresolved(g.clone()))?;
+                match crate::ask::seats::concluded_room(dir, &gid).await {
+                    Ok(cr) => {
+                        rooms.insert(g.clone(), (cr.room(), cr.wrap_keys()));
+                    }
+                    Err(crate::ask::seats::AskError::Waiting {
+                        mut lacks,
+                        not_presentable,
+                    }) => {
+                        lacks.extend(not_presentable.into_iter().map(|(i, _)| i));
+                        return Err(BlobPlaneError::Waiting { lacks });
+                    }
+                    Err(_) => return Err(BlobPlaneError::RoomUnresolved(g)),
+                }
+            }
+        }
+        {
+            let rog = |g: &str| rooms.get(g).map(|(f, _)| *f);
+            let ctx = AudCtx {
+                room_of_group: &rog,
+                placed_scope: None,
+                concluded: false,
+                evidence: None,
+                stream: None,
+            };
+            derive(&mut r, &ctx).map_err(|e| match e {
+                crate::present::content::ContentError::RoomUnresolved(g) => {
+                    BlobPlaneError::RoomUnresolved(g)
+                }
+            })?;
+        }
+        out.push(*r);
+    }
+    Ok(out)
+}
+
+/// The keys `node` holds the content of `files` under: in a private room (a
+/// file row that names a voice head) the room keys that own the node in that
+/// room, never its node key; anywhere else the node key.
+async fn holding_keys<D>(
+    dir: &D,
+    node: &Key,
+    files: &[PRow],
+) -> Result<BTreeSet<Key>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = BTreeSet::new();
+    for f in files {
+        let private = f.refs.iter().any(|n| n.role == "also:voice");
+        match (private, group_of(f)) {
+            (true, Some(g)) => out.extend(room_keys_of(dir, node, &g).await?),
+            (true, None) => {}
+            (false, _) => {
+                out.insert(node.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The stream a chunked file row names (`body.stream_id`).
+fn stream_of(r: &PRow) -> Option<&str> {
+    r.payload
+        .as_ref()?
+        .get_text("body")?
+        .get_text("stream_id")?
+        .as_text()
+}
+
+/// Kernel K41 under the Kernel 0.6.9 `FileRow` shape (one `digest()`): a
+/// chunked file row's digest is its manifest's, and a row whose VERIFIED
+/// manifest names `d` ([`NamedDigests::names_digest`]) is presented with `d`
+/// as its digest, so the gate reads it as naming the blob. With Kernel
+/// 0.6.10's `names_digest` on the row this goes: the row keeps its manifest
+/// digest and the Kernel asks `names_digest`.
+fn present_names_digest_pre_0_6_10(r: &mut PRow, named: &NamedDigests, d: &[u8; 32]) {
+    r.aud.digest = Some(named.manifest);
+    if named.names_digest(d) {
+        r.aud.digest = Some(*d);
+    }
+}
+
+/// The verified names of the chunked file row `r`, if `r` names one of the
+/// streams in `named`.
+fn names_of<'a>(r: &PRow, named: &'a [NamedDigests]) -> Option<&'a NamedDigests> {
+    let s = stream_of(r)?;
+    named.iter().find(|n| n.stream_id == s)
+}
+
+/// Gather what the gates read for `sha`, for `parties`. v62.0.3
+/// (CIRISPersist#1283) — a chunked file row is presented when its VERIFIED
+/// manifest names `sha` (`named`, as [`crate::ask::chunks`] reads it; Kernel
+/// K41): the manifest's digest or one of its chunks'. The stream address is
+/// never presented; a row whose stream has no verified manifest names
+/// nothing.
+async fn gather<D>(
+    dir: &D,
+    sha: &[u8; 32],
+    parties: &[&Key],
+    named: &[NamedDigests],
+) -> Result<BlobRows, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let want = Some(*sha);
+    let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
+    let mut files = rows_for(dir, FILE_FAMILY, &mut rooms, |r| {
+        kblob::FileRow::names_digest(r, &want)
+            || names_of(r, named).is_some_and(|n| n.names_digest(sha))
+    })
+    .await?;
+    for f in &mut files {
+        if let Some(n) = names_of(f, named) {
+            let n = n.clone();
+            present_names_digest_pre_0_6_10(f, &n, sha);
+        }
+    }
+    let mut custody = Vec::new();
+    for r in rows_for(dir, &custody_family(), &mut rooms, |r| {
+        PCustody::of(r, false).is_some_and(|c| c.digest == want)
+    })
+    .await?
+    {
+        // A receipt the Kernel reads as withdrawn (CC 3.1.3.3: the device ends
+        // its own report) counts for nothing.
+        let gone = matches!(withdrawn_held(dir, &r).await?, Ok(Some(_)));
+        if let Some(c) = PCustody::of(&r, gone) {
+            if c.digest == want {
+                custody.push(c);
+            }
+        }
+    }
+    let mut withdrawn = BTreeMap::new();
+    let mut lacks = BTreeMap::new();
+    for f in &files {
+        withdrawn.insert(f.id, withdrawn_held(dir, f).await?);
+        if let Some(x) = crate::ask::admit::lacks(dir, &f.id).await?.first() {
+            lacks.insert(f.id, *x);
+        }
+    }
+    // The keys the audience is read for: the parties, their owners, and the
+    // file rows' signers (`place` reads the producer's person).
+    let mut owners = BTreeMap::new();
+    let mut read: BTreeSet<Key> = files.iter().map(|f| f.signer.clone()).collect();
+    for k in parties {
+        let o = live_owner_of(dir, k).await?;
+        read.insert((*k).clone());
+        read.extend(o.clone());
+        owners.insert((*k).clone(), o);
+    }
+    let mut voices = BTreeMap::new();
+    let mut keys = BTreeMap::new();
+    for k in &read {
+        let v = crate::ask::seats::person_of_key(dir, k)
+            .await
+            .map_err(AudienceError::from)?;
+        if let Some(p) = &v {
+            if !keys.contains_key(p) {
+                let ks = crate::ask::seats::person_keys(dir, p)
+                    .await
+                    .map_err(AudienceError::from)?;
+                keys.insert(p.clone(), ks);
+            }
+        }
+        voices.insert(k.clone(), v);
+    }
+    Ok(BlobRows {
+        files,
+        custody,
+        rooms: rooms.into_values().collect(),
+        withdrawn,
+        lacks,
+        owners,
+        voices,
+        keys,
+    })
+}
+
+/// The rooms the gates read to answer a request for `sha256`: those of the
+/// file rows the request names (and the receipts for it), never every room a
+/// file row of the store names. A witness of [`gather`]'s narrowing.
+///
+/// # Errors
+/// As [`may_offer_blob`].
+#[doc(hidden)]
+pub async fn rooms_read_for<D>(dir: &D, sha256: &[u8; 32]) -> Result<usize, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(gather(dir, sha256, &[], &[]).await?.rooms.len())
+}
+
+/// The family id a `custody:ack:v1` row is filed under.
+fn custody_family() -> String {
+    crate::federation::edition2::emit::family_of_dimension(
+        crate::federation::custody_ack::CUSTODY_ACK_DIMENSION,
+    )
+    .unwrap_or_default()
+}
+
+impl BlobRows {
+    /// Run `f` over the Kernel's `copy::Readings` of these rows for `me`.
+    ///
+    /// Presented: the room rosters (the seat lane's concluded wrap set, also
+    /// standing for the members at a row's head, as `ask::audience` does), the
+    /// persons reading, the live owner, the withdrawals (the Kernel's
+    /// `withdrawn_by`), the first row a file row lacks. NOT presented at
+    /// 62.0.3, for want of a v62 read: takedown notices (none in force),
+    /// retention (nothing lapsed), the trust set, the required set, the
+    /// stranger set, and consent grants (`Sending::NotReplicated`).
+    fn readings<T>(&self, me: &Key, f: impl FnOnce(&Readings<'_, PRow>) -> T) -> T {
+        let roster = |r: &Id| self.rooms.get(r).cloned().unwrap_or_default();
+        let voice = |k: &Key| self.voices.get(k).cloned().flatten();
+        let keys = |p: &Key| self.keys.get(p).cloned().unwrap_or_default();
+        let person = PersonsOf {
+            voice: &voice,
+            keys: &keys,
+        };
+        let history = |_: &Id| None;
+        let at_head = |r: &Id, _: &Id| -> Result<BTreeSet<Key>, Wait<Id>> {
+            Ok(self.rooms.get(r).cloned().unwrap_or_default())
+        };
+        let joins = Joins {
+            history: &history,
+            at_head: &at_head,
+        };
+        let owner_of = |k: &Key| self.owners.get(k).cloned().flatten();
+        let withdrawn = |i: &Id| self.withdrawn.get(i).cloned().unwrap_or(Ok(None));
+        let taken_down = |_: &Id| Vec::new();
+        let settled = |_: &Id| -> Result<bool, Wait<Id>> { Ok(true) };
+        let lapsed = |_: &Id| false;
+        let lacks = |r: &PRow| self.lacks.get(&r.id).map(|x| Wait(*x));
+        let trusted = |_: &Key| false;
+        let named_by_trusted = |_: &Id| false;
+        let required = |_: &PRow| false;
+        let stranger_public = |_: &PRow| false;
+        let sending = |_: &Key, _: &PRow| Sending::NotReplicated;
+        f(&Readings {
+            me,
+            roster: &roster,
+            person: &person,
+            joins: &joins,
+            owner_of: &owner_of,
+            withdrawn: &withdrawn,
+            taken_down: &taken_down,
+            takedown_settled: &settled,
+            lapsed: &lapsed,
+            lacks: &lacks,
+            trusted: &trusted,
+            named_by_trusted: &named_by_trusted,
+            required: &required,
+            stranger_public: &stranger_public,
+            sending: &sending,
+        })
+    }
+}
+
+/// **May this node (`me`) offer or serve the blob `sha256` to `peer`?** The
+/// Kernel's `blob::may_offer`, answered unchanged: `Verdict::word()` is its
+/// token (`go`, `own_receipt_pending`, `bytes_in_row`, `bytes_not_held`,
+/// `no_file_row`, a route's word, `wait_row`). Persist gathers every held file
+/// row naming the digest and every held `custody:ack:v1` row for it, presents
+/// them, and supplies this node's holding keys (its node key at a clear scope,
+/// the room key it keeps in a private room). Edge supplies `link` (the proven
+/// peer, the shaping, the declared whole size) and `bytes_held`.
+///
+/// # Errors
+/// [`BlobPlaneError::Waiting`] when a room the rows name cannot be read yet
+/// (the gate is not asked over an incomplete set); a read failure.
+pub async fn may_offer_blob<D>(
+    dir: &D,
+    me: &Key,
+    peer: &Key,
+    sha256: &[u8; 32],
+    link: &LinkFacts<Key>,
+    bytes_held: bool,
+) -> Result<Verdict<Id>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    may_offer_named(dir, me, peer, sha256, link, bytes_held, &[]).await
+}
+
+/// [`may_offer_blob`], with the chunked file rows `named` presents (v62.0.3,
+/// a chunked file's blob: [`crate::ask::chunks`]).
+pub(crate) async fn may_offer_named<D>(
+    dir: &D,
+    me: &Key,
+    peer: &Key,
+    sha256: &[u8; 32],
+    link: &LinkFacts<Key>,
+    bytes_held: bool,
+    named: &[NamedDigests],
+) -> Result<Verdict<Id>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let g = gather(dir, sha256, &[me, peer], named).await?;
+    let holding = holding_keys(dir, me, &g.files).await?;
+    let files: Vec<&PRow> = g.files.iter().collect();
+    let custody: Vec<&PCustody> = g.custody.iter().collect();
+    Ok(g.readings(me, |rd| {
+        kblob::may_offer(
+            &files,
+            &custody,
+            peer,
+            &holding,
+            &Some(*sha256),
+            link,
+            bytes_held,
+            rd,
+        )
+    }))
+}
+
+/// **May this node (`me`) take the blob `sha256` offered by `from`?** Asked
+/// before the pull and again when the bytes arrive. The Kernel's
+/// `blob::may_receive`, answered unchanged (`go`, `sender_no_receipt`,
+/// `unsolicited_blob`, `bytes_in_row`, ...). `from`'s holding keys are read as
+/// this node's own are ([`may_offer_blob`]). After the bytes verify, the
+/// receiver's own `here` is [`own_receipt`].
+///
+/// # Errors
+/// As [`may_offer_blob`].
+pub async fn may_receive_blob<D>(
+    dir: &D,
+    me: &Key,
+    from: &Key,
+    sha256: &[u8; 32],
+    link: &LinkFacts<Key>,
+) -> Result<Verdict<Id>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    may_receive_named(dir, me, from, sha256, link, &[]).await
+}
+
+/// [`may_receive_blob`], with the chunked file rows `named` presents
+/// (v62.0.3, a chunked file's blob: [`crate::ask::chunks`]).
+pub(crate) async fn may_receive_named<D>(
+    dir: &D,
+    me: &Key,
+    from: &Key,
+    sha256: &[u8; 32],
+    link: &LinkFacts<Key>,
+    named: &[NamedDigests],
+) -> Result<Verdict<Id>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let g = gather(dir, sha256, &[me, from], named).await?;
+    let holding = holding_keys(dir, from, &g.files).await?;
+    let files: Vec<&PRow> = g.files.iter().collect();
+    let custody: Vec<&PCustody> = g.custody.iter().collect();
+    Ok(g.readings(me, |rd| {
+        kblob::may_receive(&files, &custody, &holding, &Some(*sha256), link, rd)
+    }))
+}
+
+/// **This node's own receipt for the file row `row`**: a draft the host has
+/// the holding key sign (the node key at a clear scope, the room key in a
+/// private room) and submits through the door. `here` once the bytes verify
+/// against the digest, `none` when it holds no copy. Built from the held file
+/// statement by [`crate::ask::produce::custody_ack`].
+///
+/// # Errors
+/// [`BlobPlaneError::Waiting`] when the file row is not held;
+/// [`BlobPlaneError::Directory`] for the producer's refusal (a file with no
+/// blob, a privacy that is not the row's).
+pub async fn own_receipt<D>(
+    dir: &D,
+    pen: &crate::ask::produce::Pen,
+    row: &RowId,
+    state: crate::federation::custody_ack::CustodyState,
+    voice: crate::ask::produce::RoomVoice<'_>,
+    asserted_at_ms: u64,
+) -> Result<crate::federation::edition2::emit::Draft, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let held = dir.edition2_voices(row).await?;
+    let Some(statement) = held.first() else {
+        return Err(BlobPlaneError::Waiting { lacks: vec![*row] });
+    };
+    Ok(crate::ask::produce::custody_ack(
+        pen,
+        &crate::ask::produce::Receipt {
+            file_statement: statement,
+            state,
+            voice,
+            asserted_at_ms,
+        },
+    )?)
 }
 
 /// The most bytes [`FilePark`] holds at once (all parked files together).
@@ -324,7 +916,7 @@ pub const PARK_TTL: std::time::Duration = std::time::Duration::from_secs(600);
 /// is dropped. Never written to the store: unreferenced bytes are not kept.
 #[derive(Debug, Default)]
 pub struct FilePark {
-    items: std::collections::BTreeMap<[u8; 32], (Vec<u8>, std::time::Instant)>,
+    items: std::collections::BTreeMap<[u8; 32], (Vec<u8>, crate::host::clock::Instant)>,
     bytes: usize,
 }
 
@@ -340,7 +932,7 @@ pub enum ParkRefusal {
 
 impl FilePark {
     fn expire(&mut self) {
-        let now = std::time::Instant::now();
+        let now = crate::host::clock::monotonic_now();
         let gone: Vec<[u8; 32]> = self
             .items
             .iter()
@@ -373,7 +965,7 @@ impl FilePark {
         }
         self.bytes += bytes.len();
         self.items
-            .insert(sha, (bytes.to_vec(), std::time::Instant::now()));
+            .insert(sha, (bytes.to_vec(), crate::host::clock::monotonic_now()));
         Ok(sha)
     }
 

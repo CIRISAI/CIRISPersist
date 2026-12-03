@@ -19,7 +19,8 @@
      "kind": "genesis",
      "records": [
       "S"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "x",
@@ -31,7 +32,8 @@
      "kind": "genesis",
      "records": [
       "rec.x"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -56,8 +58,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 1000
+      },
+      "cohort_scope": "federation"
      }
     },
     "rec.x": {
@@ -78,8 +81,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 2000
+      },
+      "cohort_scope": "federation"
      }
     },
     "at": {
@@ -93,8 +97,9 @@
      "author": "x",
      "payload": {
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "federation"
      },
      "refs": {
       "also": {
@@ -170,7 +175,8 @@
      "kind": "genesis",
      "records": [
       "S"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "k2",
@@ -182,7 +188,8 @@
      "kind": "occurrence",
      "records": [
       "rec.k2"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "x",
@@ -194,7 +201,8 @@
      "kind": "genesis",
      "records": [
       "rec.x"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -219,7 +227,36 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 1000
+      },
+      "cohort_scope": "federation"
+     }
+    },
+    "a2": {
+     "row_type": "scores",
+     "family": "identity:occurrence",
+     "sub": {
+      "$key_ref": "k2"
+     },
+     "authorship": "authored",
+     "author": "k1",
+     "payload": {
+      "identity_key_id": {
+       "$identity": "k1"
+      },
+      "occurrence_key_id": {
+       "$key_ref": "k2"
+      },
+      "device_class": "phone",
+      "asserted_at": {
+       "$ms": 2000
+      },
+      "cohort_scope": "self"
+     },
+     "refs": {
+      "head": {
+       "label": "S",
+       "id": "row"
       }
      }
     },
@@ -241,35 +278,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
-     }
-    },
-    "a2": {
-     "row_type": "scores",
-     "family": "identity:occurrence",
-     "sub": {
-      "$key_ref": "k2"
-     },
-     "authorship": "authored",
-     "author": "k1",
-     "payload": {
-      "identity_key_id": {
-       "$identity": "k1"
+       "$ms": 2000
       },
-      "occurrence_key_id": {
-       "$key_ref": "k2"
-      },
-      "device_class": "phone",
-      "asserted_at": {
-       "$ms": 0
-      }
-     },
-     "refs": {
-      "head": {
-       "label": "S",
-       "id": "row"
-      }
+      "cohort_scope": "federation"
      }
     },
     "rec.x": {
@@ -290,8 +301,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "federation"
      }
     },
     "at": {
@@ -305,8 +317,9 @@
      "author": "x",
      "payload": {
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 4000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "also": {
@@ -327,17 +340,17 @@
      "as": "self"
     },
     {
-     "of": "rec.k2",
-     "key": "k2",
-     "as": "occurrence"
-    },
-    {
      "of": "a2",
      "key": "k1",
      "as": "self"
     },
     {
      "of": "a2",
+     "key": "k2",
+     "as": "occurrence"
+    },
+    {
+     "of": "rec.k2",
      "key": "k2",
      "as": "occurrence"
     },
@@ -411,7 +424,8 @@
      "kind": "genesis",
      "records": [
       "S"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "k2",
@@ -423,7 +437,8 @@
      "kind": "occurrence",
      "records": [
       "rec.k2"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "x",
@@ -435,7 +450,8 @@
      "kind": "genesis",
      "records": [
       "rec.x"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -460,7 +476,36 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 1000
+      },
+      "cohort_scope": "federation"
+     }
+    },
+    "a2": {
+     "row_type": "scores",
+     "family": "identity:occurrence",
+     "sub": {
+      "$key_ref": "k2"
+     },
+     "authorship": "authored",
+     "author": "k1",
+     "payload": {
+      "identity_key_id": {
+       "$identity": "k1"
+      },
+      "occurrence_key_id": {
+       "$key_ref": "k2"
+      },
+      "device_class": "phone",
+      "asserted_at": {
+       "$ms": 2000
+      },
+      "cohort_scope": "self"
+     },
+     "refs": {
+      "head": {
+       "label": "S",
+       "id": "row"
       }
      }
     },
@@ -482,35 +527,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
-     }
-    },
-    "a2": {
-     "row_type": "scores",
-     "family": "identity:occurrence",
-     "sub": {
-      "$key_ref": "k2"
-     },
-     "authorship": "authored",
-     "author": "k1",
-     "payload": {
-      "identity_key_id": {
-       "$identity": "k1"
+       "$ms": 2000
       },
-      "occurrence_key_id": {
-       "$key_ref": "k2"
-      },
-      "device_class": "phone",
-      "asserted_at": {
-       "$ms": 0
-      }
-     },
-     "refs": {
-      "head": {
-       "label": "S",
-       "id": "row"
-      }
+      "cohort_scope": "federation"
      }
     },
     "rec.x": {
@@ -531,8 +550,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "federation"
      }
     },
     "at": {
@@ -546,8 +566,9 @@
      "author": "x",
      "payload": {
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 4000
+      },
+      "cohort_scope": "federation"
      },
      "refs": {
       "also": {
@@ -568,17 +589,17 @@
      "as": "self"
     },
     {
-     "of": "rec.k2",
-     "key": "k2",
-     "as": "occurrence"
-    },
-    {
      "of": "a2",
      "key": "k1",
      "as": "self"
     },
     {
      "of": "a2",
+     "key": "k2",
+     "as": "occurrence"
+    },
+    {
+     "of": "rec.k2",
      "key": "k2",
      "as": "occurrence"
     },
@@ -652,7 +673,8 @@
      "kind": "genesis",
      "records": [
       "S"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "k2",
@@ -664,7 +686,8 @@
      "kind": "occurrence",
      "records": [
       "rec.k2"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "k3",
@@ -676,7 +699,8 @@
      "kind": "occurrence",
      "records": [
       "rec.k3"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "x",
@@ -688,7 +712,8 @@
      "kind": "genesis",
      "records": [
       "rec.x"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -713,7 +738,36 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 1000
+      },
+      "cohort_scope": "federation"
+     }
+    },
+    "a2": {
+     "row_type": "scores",
+     "family": "identity:occurrence",
+     "sub": {
+      "$key_ref": "k2"
+     },
+     "authorship": "authored",
+     "author": "k1",
+     "payload": {
+      "identity_key_id": {
+       "$identity": "k1"
+      },
+      "occurrence_key_id": {
+       "$key_ref": "k2"
+      },
+      "device_class": "phone",
+      "asserted_at": {
+       "$ms": 2000
+      },
+      "cohort_scope": "self"
+     },
+     "refs": {
+      "head": {
+       "label": "S",
+       "id": "row"
       }
      }
     },
@@ -735,15 +789,16 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 2000
+      },
+      "cohort_scope": "federation"
      }
     },
-    "a2": {
+    "a3": {
      "row_type": "scores",
      "family": "identity:occurrence",
      "sub": {
-      "$key_ref": "k2"
+      "$key_ref": "k3"
      },
      "authorship": "authored",
      "author": "k1",
@@ -752,16 +807,43 @@
        "$identity": "k1"
       },
       "occurrence_key_id": {
-       "$key_ref": "k2"
+       "$key_ref": "k3"
       },
       "device_class": "phone",
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
-       "label": "S",
+       "label": "a2",
+       "id": "row"
+      }
+     }
+    },
+    "as.a3.k2": {
+     "row_type": "scores",
+     "family": "objection:.state",
+     "dimension": "objection:assent:v1",
+     "sub": {
+      "$identity": "k1"
+     },
+     "authorship": "authored",
+     "author": "k1",
+     "payload": {
+      "cohort": "self",
+      "cohort_key_id": {
+       "$identity": "k1"
+      },
+      "cohort_scope": "self",
+      "asserted_at": {
+       "$ms": 4000
+      }
+     },
+     "refs": {
+      "answers": {
+       "label": "a3",
        "id": "row"
       }
      }
@@ -784,35 +866,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
-     }
-    },
-    "a3": {
-     "row_type": "scores",
-     "family": "identity:occurrence",
-     "sub": {
-      "$key_ref": "k3"
-     },
-     "authorship": "authored",
-     "author": "k1",
-     "payload": {
-      "identity_key_id": {
-       "$identity": "k1"
+       "$ms": 3000
       },
-      "occurrence_key_id": {
-       "$key_ref": "k3"
-      },
-      "device_class": "phone",
-      "asserted_at": {
-       "$ms": 0
-      }
-     },
-     "refs": {
-      "head": {
-       "label": "a2",
-       "id": "row"
-      }
+      "cohort_scope": "federation"
      }
     },
     "e3": {
@@ -830,14 +886,15 @@
        "$key_ref": "k3"
       },
       "revoked_at": {
-       "$ms": 0
+       "$ms": 5000
       },
       "effective_at": {
-       "$ms": 0
+       "$ms": 5000
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 5000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
@@ -848,6 +905,10 @@
        "cites": [
         {
          "label": "S",
+         "id": "row"
+        },
+        {
+         "label": "as.a3.k2",
          "id": "row"
         },
         {
@@ -876,8 +937,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 6000
+      },
+      "cohort_scope": "federation"
      }
     },
     "at": {
@@ -891,12 +953,17 @@
      "author": "x",
      "payload": {
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 7000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "also": {
        "ack": [
+        {
+         "label": "as.a3.k2",
+         "id": "row"
+        },
         {
          "label": "e3",
          "id": "row"
@@ -913,37 +980,37 @@
      "as": "self"
     },
     {
+     "of": "a2",
+     "key": "k1",
+     "as": "self"
+    },
+    {
+     "of": "a2",
+     "key": "k2",
+     "as": "occurrence"
+    },
+    {
      "of": "rec.k2",
      "key": "k2",
      "as": "occurrence"
     },
     {
-     "of": "a2",
+     "of": "a3",
      "key": "k1",
      "as": "self"
     },
     {
-     "of": "a2",
+     "of": "a3",
+     "key": "k3",
+     "as": "occurrence"
+    },
+    {
+     "of": "as.a3.k2",
      "key": "k2",
      "as": "occurrence"
     },
     {
      "of": "rec.k3",
-     "key": "k3",
-     "as": "occurrence"
-    },
-    {
-     "of": "a3",
-     "key": "k1",
-     "as": "self"
-    },
-    {
-     "of": "a3",
-     "key": "k2",
-     "as": "occurrence"
-    },
-    {
-     "of": "a3",
      "key": "k3",
      "as": "occurrence"
     },
@@ -1040,7 +1107,8 @@
      "kind": "genesis",
      "records": [
       "S"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "k2",
@@ -1052,7 +1120,8 @@
      "kind": "occurrence",
      "records": [
       "rec.k2"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "k3",
@@ -1064,7 +1133,8 @@
      "kind": "occurrence",
      "records": [
       "rec.k3"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "x",
@@ -1076,7 +1146,8 @@
      "kind": "genesis",
      "records": [
       "rec.x"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -1101,7 +1172,36 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 1000
+      },
+      "cohort_scope": "federation"
+     }
+    },
+    "a2": {
+     "row_type": "scores",
+     "family": "identity:occurrence",
+     "sub": {
+      "$key_ref": "k2"
+     },
+     "authorship": "authored",
+     "author": "k1",
+     "payload": {
+      "identity_key_id": {
+       "$identity": "k1"
+      },
+      "occurrence_key_id": {
+       "$key_ref": "k2"
+      },
+      "device_class": "phone",
+      "asserted_at": {
+       "$ms": 2000
+      },
+      "cohort_scope": "self"
+     },
+     "refs": {
+      "head": {
+       "label": "S",
+       "id": "row"
       }
      }
     },
@@ -1123,15 +1223,16 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 2000
+      },
+      "cohort_scope": "federation"
      }
     },
-    "a2": {
+    "a3": {
      "row_type": "scores",
      "family": "identity:occurrence",
      "sub": {
-      "$key_ref": "k2"
+      "$key_ref": "k3"
      },
      "authorship": "authored",
      "author": "k1",
@@ -1140,16 +1241,43 @@
        "$identity": "k1"
       },
       "occurrence_key_id": {
-       "$key_ref": "k2"
+       "$key_ref": "k3"
       },
       "device_class": "phone",
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
-       "label": "S",
+       "label": "a2",
+       "id": "row"
+      }
+     }
+    },
+    "as.a3.k2": {
+     "row_type": "scores",
+     "family": "objection:.state",
+     "dimension": "objection:assent:v1",
+     "sub": {
+      "$identity": "k1"
+     },
+     "authorship": "authored",
+     "author": "k1",
+     "payload": {
+      "cohort": "self",
+      "cohort_key_id": {
+       "$identity": "k1"
+      },
+      "cohort_scope": "self",
+      "asserted_at": {
+       "$ms": 4000
+      }
+     },
+     "refs": {
+      "answers": {
+       "label": "a3",
        "id": "row"
       }
      }
@@ -1172,35 +1300,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
-     }
-    },
-    "a3": {
-     "row_type": "scores",
-     "family": "identity:occurrence",
-     "sub": {
-      "$key_ref": "k3"
-     },
-     "authorship": "authored",
-     "author": "k1",
-     "payload": {
-      "identity_key_id": {
-       "$identity": "k1"
+       "$ms": 3000
       },
-      "occurrence_key_id": {
-       "$key_ref": "k3"
-      },
-      "device_class": "phone",
-      "asserted_at": {
-       "$ms": 0
-      }
-     },
-     "refs": {
-      "head": {
-       "label": "a2",
-       "id": "row"
-      }
+      "cohort_scope": "federation"
      }
     },
     "e3": {
@@ -1218,14 +1320,15 @@
        "$key_ref": "k3"
       },
       "revoked_at": {
-       "$ms": 0
+       "$ms": 5000
       },
       "effective_at": {
-       "$ms": 0
+       "$ms": 5000
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 5000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
@@ -1236,6 +1339,10 @@
        "cites": [
         {
          "label": "S",
+         "id": "row"
+        },
+        {
+         "label": "as.a3.k2",
          "id": "row"
         },
         {
@@ -1264,8 +1371,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 6000
+      },
+      "cohort_scope": "federation"
      }
     },
     "at": {
@@ -1279,12 +1387,17 @@
      "author": "x",
      "payload": {
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 7000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "also": {
        "ack": [
+        {
+         "label": "as.a3.k2",
+         "id": "row"
+        },
         {
          "label": "e3",
          "id": "row"
@@ -1301,37 +1414,37 @@
      "as": "self"
     },
     {
+     "of": "a2",
+     "key": "k1",
+     "as": "self"
+    },
+    {
+     "of": "a2",
+     "key": "k2",
+     "as": "occurrence"
+    },
+    {
      "of": "rec.k2",
      "key": "k2",
      "as": "occurrence"
     },
     {
-     "of": "a2",
+     "of": "a3",
      "key": "k1",
      "as": "self"
     },
     {
-     "of": "a2",
+     "of": "a3",
+     "key": "k3",
+     "as": "occurrence"
+    },
+    {
+     "of": "as.a3.k2",
      "key": "k2",
      "as": "occurrence"
     },
     {
      "of": "rec.k3",
-     "key": "k3",
-     "as": "occurrence"
-    },
-    {
-     "of": "a3",
-     "key": "k1",
-     "as": "self"
-    },
-    {
-     "of": "a3",
-     "key": "k2",
-     "as": "occurrence"
-    },
-    {
-     "of": "a3",
      "key": "k3",
      "as": "occurrence"
     },
@@ -1429,7 +1542,8 @@
      "records": [
       "S",
       "rec"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "x",
@@ -1441,7 +1555,8 @@
      "kind": "genesis",
      "records": [
       "rec.x"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -1466,8 +1581,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 1000
+      },
+      "cohort_scope": "federation"
      }
     },
     "rec": {
@@ -1488,8 +1604,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 2000
+      },
+      "cohort_scope": "federation"
      },
      "refs": {
       "also": {
@@ -1511,9 +1628,13 @@
      "authorship": "authored",
      "author": "k1",
      "payload": {
+      "revoked_after": {
+       "$ms": 3000
+      },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "federation"
      },
      "refs": {
       "trusted_through": [
@@ -1546,8 +1667,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 4000
+      },
+      "cohort_scope": "federation"
      }
     },
     "at": {
@@ -1561,8 +1683,9 @@
      "author": "x",
      "payload": {
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 5000
+      },
+      "cohort_scope": "federation"
      },
      "refs": {
       "also": {
@@ -1647,7 +1770,8 @@
      "records": [
       "S",
       "rec"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "x",
@@ -1659,7 +1783,8 @@
      "kind": "genesis",
      "records": [
       "rec.x"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -1684,8 +1809,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 1000
+      },
+      "cohort_scope": "federation"
      }
     },
     "rec": {
@@ -1706,8 +1832,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 2000
+      },
+      "cohort_scope": "federation"
      },
      "refs": {
       "also": {
@@ -1729,9 +1856,13 @@
      "authorship": "authored",
      "author": "k1",
      "payload": {
+      "revoked_after": {
+       "$ms": 3000
+      },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "federation"
      },
      "refs": {
       "trusted_through": [
@@ -1764,8 +1895,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 4000
+      },
+      "cohort_scope": "federation"
      }
     },
     "at": {
@@ -1779,8 +1911,9 @@
      "author": "x",
      "payload": {
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 5000
+      },
+      "cohort_scope": "federation"
      },
      "refs": {
       "also": {
@@ -1864,7 +1997,8 @@
      "kind": "genesis",
      "records": [
       "S1"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "p1b",
@@ -1876,7 +2010,8 @@
      "kind": "occurrence",
      "records": [
       "rec.p1b"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "p2",
@@ -1888,7 +2023,8 @@
      "kind": "genesis",
      "records": [
       "S2"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "p3",
@@ -1900,7 +2036,8 @@
      "kind": "genesis",
      "records": [
       "S3"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "p4",
@@ -1912,7 +2049,8 @@
      "kind": "genesis",
      "records": [
       "S4"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "z",
@@ -1924,7 +2062,8 @@
      "kind": "genesis",
      "records": [
       "rec.z"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -1939,7 +2078,7 @@
         "p4"
        ],
        "founded_at": {
-        "$ms": 0
+        "$ms": 6000
        },
        "nonce": {
         "$fill": {
@@ -1970,8 +2109,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 1000
+      },
+      "cohort_scope": "federation"
      }
     },
     "S2": {
@@ -1992,8 +2132,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 2000
+      },
+      "cohort_scope": "federation"
      }
     },
     "S3": {
@@ -2014,8 +2155,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "federation"
      }
     },
     "S4": {
@@ -2036,7 +2178,39 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 4000
+      },
+      "cohort_scope": "federation"
+     }
+    },
+    "a1b": {
+     "row_type": "scores",
+     "family": "identity:occurrence",
+     "sub": {
+      "$key_ref": "p1b"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "identity_key_id": {
+       "$identity": "p1"
+      },
+      "occurrence_key_id": {
+       "$key_ref": "p1b"
+      },
+      "device_class": "phone",
+      "asserted_at": {
+       "$ms": 5000
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "gc"
+      }
+     },
+     "refs": {
+      "head": {
+       "label": "S1",
+       "id": "row"
       }
      }
     },
@@ -2058,35 +2232,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
-     }
-    },
-    "a1b": {
-     "row_type": "scores",
-     "family": "identity:occurrence",
-     "sub": {
-      "$key_ref": "p1b"
-     },
-     "authorship": "authored",
-     "author": "p1",
-     "payload": {
-      "identity_key_id": {
-       "$identity": "p1"
+       "$ms": 5000
       },
-      "occurrence_key_id": {
-       "$key_ref": "p1b"
-      },
-      "device_class": "phone",
-      "asserted_at": {
-       "$ms": 0
-      }
-     },
-     "refs": {
-      "head": {
-       "label": "S1",
-       "id": "row"
-      }
+      "cohort_scope": "federation"
      }
     },
     "gc": {
@@ -2110,7 +2258,7 @@
           "$identity": "p1"
          },
          "joined_at": {
-          "$ms": 0
+          "$ms": 6000
          }
         },
         {
@@ -2118,7 +2266,7 @@
           "$identity": "p2"
          },
          "joined_at": {
-          "$ms": 0
+          "$ms": 6000
          }
         },
         {
@@ -2126,7 +2274,7 @@
           "$identity": "p3"
          },
          "joined_at": {
-          "$ms": 0
+          "$ms": 6000
          }
         },
         {
@@ -2134,13 +2282,13 @@
           "$identity": "p4"
          },
          "joined_at": {
-          "$ms": 0
+          "$ms": 6000
          }
         }
        ]
       },
       "founded_at": {
-       "$ms": 0
+       "$ms": 6000
       },
       "nonce": {
        "$fill": {
@@ -2150,7 +2298,11 @@
       },
       "consensus_protocol": "majority",
       "asserted_at": {
-       "$ms": 0
+       "$ms": 6000
+      },
+      "cohort_scope": "community",
+      "community_id": {
+       "$group": "gc"
       }
      },
      "refs": {
@@ -2194,8 +2346,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 7000
+      },
+      "cohort_scope": "federation"
      }
     },
     "prop.az": {
@@ -2224,10 +2377,10 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 8000
       },
       "expires_at": {
-       "$ms": 2592000000
+       "$ms": 2592008000
       }
      },
      "refs": {
@@ -2256,7 +2409,7 @@
        "$group": "gc"
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 9000
       }
      },
      "refs": {
@@ -2287,13 +2440,13 @@
        "$identity": "z"
       },
       "joined_at": {
-       "$ms": 0
+       "$ms": 10000
       },
       "effective_at": {
-       "$ms": 0
+       "$ms": 10000
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 10000
       }
      },
      "refs": {
@@ -2334,17 +2487,17 @@
      "as": "self"
     },
     {
-     "of": "rec.p1b",
-     "key": "p1b",
-     "as": "occurrence"
-    },
-    {
      "of": "a1b",
      "key": "p1",
      "as": "self"
     },
     {
      "of": "a1b",
+     "key": "p1b",
+     "as": "occurrence"
+    },
+    {
+     "of": "rec.p1b",
      "key": "p1b",
      "as": "occurrence"
     },
@@ -2467,7 +2620,8 @@
      "kind": "genesis",
      "records": [
       "S1"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "p1b",
@@ -2479,7 +2633,8 @@
      "kind": "occurrence",
      "records": [
       "rec.p1b"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "p1c",
@@ -2491,7 +2646,8 @@
      "kind": "occurrence",
      "records": [
       "rec.p1c"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "p1d",
@@ -2503,7 +2659,8 @@
      "kind": "occurrence",
      "records": [
       "rec.p1d"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -2528,7 +2685,36 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 1000
+      },
+      "cohort_scope": "federation"
+     }
+    },
+    "a1b": {
+     "row_type": "scores",
+     "family": "identity:occurrence",
+     "sub": {
+      "$key_ref": "p1b"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "identity_key_id": {
+       "$identity": "p1"
+      },
+      "occurrence_key_id": {
+       "$key_ref": "p1b"
+      },
+      "device_class": "phone",
+      "asserted_at": {
+       "$ms": 2000
+      },
+      "cohort_scope": "self"
+     },
+     "refs": {
+      "head": {
+       "label": "S1",
+       "id": "row"
       }
      }
     },
@@ -2550,15 +2736,16 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 2000
+      },
+      "cohort_scope": "federation"
      }
     },
-    "a1b": {
+    "a1c": {
      "row_type": "scores",
      "family": "identity:occurrence",
      "sub": {
-      "$key_ref": "p1b"
+      "$key_ref": "p1c"
      },
      "authorship": "authored",
      "author": "p1",
@@ -2567,16 +2754,43 @@
        "$identity": "p1"
       },
       "occurrence_key_id": {
-       "$key_ref": "p1b"
+       "$key_ref": "p1c"
       },
       "device_class": "phone",
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
-       "label": "S1",
+       "label": "a1b",
+       "id": "row"
+      }
+     }
+    },
+    "as.a1c.p1b": {
+     "row_type": "scores",
+     "family": "objection:.state",
+     "dimension": "objection:assent:v1",
+     "sub": {
+      "$identity": "p1"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "cohort": "self",
+      "cohort_key_id": {
+       "$identity": "p1"
+      },
+      "cohort_scope": "self",
+      "asserted_at": {
+       "$ms": 4000
+      }
+     },
+     "refs": {
+      "answers": {
+       "label": "a1c",
        "id": "row"
       }
      }
@@ -2599,15 +2813,16 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "federation"
      }
     },
-    "a1c": {
+    "a1d": {
      "row_type": "scores",
      "family": "identity:occurrence",
      "sub": {
-      "$key_ref": "p1c"
+      "$key_ref": "p1d"
      },
      "authorship": "authored",
      "author": "p1",
@@ -2616,16 +2831,51 @@
        "$identity": "p1"
       },
       "occurrence_key_id": {
-       "$key_ref": "p1c"
+       "$key_ref": "p1d"
       },
       "device_class": "phone",
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 5000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
-       "label": "a1b",
+       "label": "a1c",
+       "id": "row"
+      },
+      "also": {
+       "cites": [
+        {
+         "label": "as.a1c.p1b",
+         "id": "row"
+        }
+       ]
+      }
+     }
+    },
+    "as.a1d.p1b": {
+     "row_type": "scores",
+     "family": "objection:.state",
+     "dimension": "objection:assent:v1",
+     "sub": {
+      "$identity": "p1"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "cohort": "self",
+      "cohort_key_id": {
+       "$identity": "p1"
+      },
+      "cohort_scope": "self",
+      "asserted_at": {
+       "$ms": 6000
+      }
+     },
+     "refs": {
+      "answers": {
+       "label": "a1d",
        "id": "row"
       }
      }
@@ -2648,35 +2898,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
-     }
-    },
-    "a1d": {
-     "row_type": "scores",
-     "family": "identity:occurrence",
-     "sub": {
-      "$key_ref": "p1d"
-     },
-     "authorship": "authored",
-     "author": "p1",
-     "payload": {
-      "identity_key_id": {
-       "$identity": "p1"
+       "$ms": 5000
       },
-      "occurrence_key_id": {
-       "$key_ref": "p1d"
-      },
-      "device_class": "phone",
-      "asserted_at": {
-       "$ms": 0
-      }
-     },
-     "refs": {
-      "head": {
-       "label": "a1c",
-       "id": "row"
-      }
+      "cohort_scope": "federation"
      }
     },
     "e1d": {
@@ -2694,14 +2918,15 @@
        "$key_ref": "p1d"
       },
       "revoked_at": {
-       "$ms": 0
+       "$ms": 7000
       },
       "effective_at": {
-       "$ms": 0
+       "$ms": 7000
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 7000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
@@ -2712,6 +2937,14 @@
        "cites": [
         {
          "label": "S1",
+         "id": "row"
+        },
+        {
+         "label": "as.a1c.p1b",
+         "id": "row"
+        },
+        {
+         "label": "as.a1d.p1b",
          "id": "row"
         },
         {
@@ -2734,17 +2967,32 @@
      "as": "self"
     },
     {
-     "of": "rec.p1b",
-     "key": "p1b",
-     "as": "occurrence"
-    },
-    {
      "of": "a1b",
      "key": "p1",
      "as": "self"
     },
     {
      "of": "a1b",
+     "key": "p1b",
+     "as": "occurrence"
+    },
+    {
+     "of": "rec.p1b",
+     "key": "p1b",
+     "as": "occurrence"
+    },
+    {
+     "of": "a1c",
+     "key": "p1",
+     "as": "self"
+    },
+    {
+     "of": "a1c",
+     "key": "p1c",
+     "as": "occurrence"
+    },
+    {
+     "of": "as.a1c.p1b",
      "key": "p1b",
      "as": "occurrence"
     },
@@ -2754,37 +3002,22 @@
      "as": "occurrence"
     },
     {
-     "of": "a1c",
+     "of": "a1d",
      "key": "p1",
      "as": "self"
     },
     {
-     "of": "a1c",
-     "key": "p1b",
-     "as": "occurrence"
-    },
-    {
-     "of": "a1c",
-     "key": "p1c",
-     "as": "occurrence"
-    },
-    {
-     "of": "rec.p1d",
+     "of": "a1d",
      "key": "p1d",
      "as": "occurrence"
     },
     {
-     "of": "a1d",
-     "key": "p1",
-     "as": "self"
-    },
-    {
-     "of": "a1d",
+     "of": "as.a1d.p1b",
      "key": "p1b",
      "as": "occurrence"
     },
     {
-     "of": "a1d",
+     "of": "rec.p1d",
      "key": "p1d",
      "as": "occurrence"
     },
@@ -2838,7 +3071,8 @@
      "kind": "genesis",
      "records": [
       "S1"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "p1b",
@@ -2851,7 +3085,8 @@
      "records": [
       "rec.p1b",
       "brec"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "p1c",
@@ -2863,7 +3098,8 @@
      "kind": "occurrence",
      "records": [
       "rec.p1c"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "p1d",
@@ -2875,7 +3111,8 @@
      "kind": "occurrence",
      "records": [
       "rec.p1d"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -2900,7 +3137,36 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 1000
+      },
+      "cohort_scope": "federation"
+     }
+    },
+    "a1b": {
+     "row_type": "scores",
+     "family": "identity:occurrence",
+     "sub": {
+      "$key_ref": "p1b"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "identity_key_id": {
+       "$identity": "p1"
+      },
+      "occurrence_key_id": {
+       "$key_ref": "p1b"
+      },
+      "device_class": "phone",
+      "asserted_at": {
+       "$ms": 2000
+      },
+      "cohort_scope": "self"
+     },
+     "refs": {
+      "head": {
+       "label": "S1",
+       "id": "row"
       }
      }
     },
@@ -2922,15 +3188,16 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 2000
+      },
+      "cohort_scope": "federation"
      }
     },
-    "a1b": {
+    "a1c": {
      "row_type": "scores",
      "family": "identity:occurrence",
      "sub": {
-      "$key_ref": "p1b"
+      "$key_ref": "p1c"
      },
      "authorship": "authored",
      "author": "p1",
@@ -2939,16 +3206,43 @@
        "$identity": "p1"
       },
       "occurrence_key_id": {
-       "$key_ref": "p1b"
+       "$key_ref": "p1c"
       },
       "device_class": "phone",
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
-       "label": "S1",
+       "label": "a1b",
+       "id": "row"
+      }
+     }
+    },
+    "as.a1c.p1b": {
+     "row_type": "scores",
+     "family": "objection:.state",
+     "dimension": "objection:assent:v1",
+     "sub": {
+      "$identity": "p1"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "cohort": "self",
+      "cohort_key_id": {
+       "$identity": "p1"
+      },
+      "cohort_scope": "self",
+      "asserted_at": {
+       "$ms": 4000
+      }
+     },
+     "refs": {
+      "answers": {
+       "label": "a1c",
        "id": "row"
       }
      }
@@ -2971,15 +3265,16 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "federation"
      }
     },
-    "a1c": {
+    "a1d": {
      "row_type": "scores",
      "family": "identity:occurrence",
      "sub": {
-      "$key_ref": "p1c"
+      "$key_ref": "p1d"
      },
      "authorship": "authored",
      "author": "p1",
@@ -2988,16 +3283,51 @@
        "$identity": "p1"
       },
       "occurrence_key_id": {
-       "$key_ref": "p1c"
+       "$key_ref": "p1d"
       },
       "device_class": "phone",
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 5000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
-       "label": "a1b",
+       "label": "a1c",
+       "id": "row"
+      },
+      "also": {
+       "cites": [
+        {
+         "label": "as.a1c.p1b",
+         "id": "row"
+        }
+       ]
+      }
+     }
+    },
+    "as.a1d.p1b": {
+     "row_type": "scores",
+     "family": "objection:.state",
+     "dimension": "objection:assent:v1",
+     "sub": {
+      "$identity": "p1"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "cohort": "self",
+      "cohort_key_id": {
+       "$identity": "p1"
+      },
+      "cohort_scope": "self",
+      "asserted_at": {
+       "$ms": 6000
+      }
+     },
+     "refs": {
+      "answers": {
+       "label": "a1d",
        "id": "row"
       }
      }
@@ -3020,35 +3350,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
-     }
-    },
-    "a1d": {
-     "row_type": "scores",
-     "family": "identity:occurrence",
-     "sub": {
-      "$key_ref": "p1d"
-     },
-     "authorship": "authored",
-     "author": "p1",
-     "payload": {
-      "identity_key_id": {
-       "$identity": "p1"
+       "$ms": 5000
       },
-      "occurrence_key_id": {
-       "$key_ref": "p1d"
-      },
-      "device_class": "phone",
-      "asserted_at": {
-       "$ms": 0
-      }
-     },
-     "refs": {
-      "head": {
-       "label": "a1c",
-       "id": "row"
-      }
+      "cohort_scope": "federation"
      }
     },
     "e1d": {
@@ -3066,14 +3370,15 @@
        "$key_ref": "p1d"
       },
       "revoked_at": {
-       "$ms": 0
+       "$ms": 7000
       },
       "effective_at": {
-       "$ms": 0
+       "$ms": 7000
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 7000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
@@ -3084,6 +3389,14 @@
        "cites": [
         {
          "label": "S1",
+         "id": "row"
+        },
+        {
+         "label": "as.a1c.p1b",
+         "id": "row"
+        },
+        {
+         "label": "as.a1d.p1b",
          "id": "row"
         },
         {
@@ -3116,8 +3429,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 8000
+      },
+      "cohort_scope": "federation"
      }
     },
     "brv": {
@@ -3129,9 +3443,13 @@
      "authorship": "authored",
      "author": "p1",
      "payload": {
+      "revoked_after": {
+       "$ms": 9000
+      },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 9000
+      },
+      "cohort_scope": "federation"
      },
      "refs": {
       "trusted_through": [
@@ -3154,17 +3472,32 @@
      "as": "self"
     },
     {
-     "of": "rec.p1b",
-     "key": "p1b",
-     "as": "occurrence"
-    },
-    {
      "of": "a1b",
      "key": "p1",
      "as": "self"
     },
     {
      "of": "a1b",
+     "key": "p1b",
+     "as": "occurrence"
+    },
+    {
+     "of": "rec.p1b",
+     "key": "p1b",
+     "as": "occurrence"
+    },
+    {
+     "of": "a1c",
+     "key": "p1",
+     "as": "self"
+    },
+    {
+     "of": "a1c",
+     "key": "p1c",
+     "as": "occurrence"
+    },
+    {
+     "of": "as.a1c.p1b",
      "key": "p1b",
      "as": "occurrence"
     },
@@ -3174,37 +3507,22 @@
      "as": "occurrence"
     },
     {
-     "of": "a1c",
+     "of": "a1d",
      "key": "p1",
      "as": "self"
     },
     {
-     "of": "a1c",
-     "key": "p1b",
-     "as": "occurrence"
-    },
-    {
-     "of": "a1c",
-     "key": "p1c",
-     "as": "occurrence"
-    },
-    {
-     "of": "rec.p1d",
+     "of": "a1d",
      "key": "p1d",
      "as": "occurrence"
     },
     {
-     "of": "a1d",
-     "key": "p1",
-     "as": "self"
-    },
-    {
-     "of": "a1d",
+     "of": "as.a1d.p1b",
      "key": "p1b",
      "as": "occurrence"
     },
     {
-     "of": "a1d",
+     "of": "rec.p1d",
      "key": "p1d",
      "as": "occurrence"
     },
@@ -3251,10 +3569,10 @@
    ]
   },
   {
-   "id": "persons.keys_genesis_revoked",
+   "id": "persons.keys_device_revoked_all",
    "source": {
     "check": "models/causal_kernel/check_key_person.py",
-    "case": "a person whose genesis key revoked itself has no live key"
+    "case": "built from its row builders: device_revoked_all"
    },
    "keys": [
     {
@@ -3266,9 +3584,9 @@
      ],
      "kind": "genesis",
      "records": [
-      "S1",
-      "prec"
-     ]
+      "S1"
+     ],
+     "scope": "federation"
     },
     {
      "name": "p1b",
@@ -3279,8 +3597,10 @@
      ],
      "kind": "occurrence",
      "records": [
-      "rec.p1b"
-     ]
+      "rec.p1b",
+      "brec"
+     ],
+     "scope": "federation"
     },
     {
      "name": "p1c",
@@ -3292,7 +3612,8 @@
      "kind": "occurrence",
      "records": [
       "rec.p1c"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "p1d",
@@ -3304,7 +3625,8 @@
      "kind": "occurrence",
      "records": [
       "rec.p1d"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -3329,7 +3651,36 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 1000
+      },
+      "cohort_scope": "federation"
+     }
+    },
+    "a1b": {
+     "row_type": "scores",
+     "family": "identity:occurrence",
+     "sub": {
+      "$key_ref": "p1b"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "identity_key_id": {
+       "$identity": "p1"
+      },
+      "occurrence_key_id": {
+       "$key_ref": "p1b"
+      },
+      "device_class": "phone",
+      "asserted_at": {
+       "$ms": 2000
+      },
+      "cohort_scope": "self"
+     },
+     "refs": {
+      "head": {
+       "label": "S1",
+       "id": "row"
       }
      }
     },
@@ -3351,15 +3702,16 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 2000
+      },
+      "cohort_scope": "federation"
      }
     },
-    "a1b": {
+    "a1c": {
      "row_type": "scores",
      "family": "identity:occurrence",
      "sub": {
-      "$key_ref": "p1b"
+      "$key_ref": "p1c"
      },
      "authorship": "authored",
      "author": "p1",
@@ -3368,16 +3720,43 @@
        "$identity": "p1"
       },
       "occurrence_key_id": {
-       "$key_ref": "p1b"
+       "$key_ref": "p1c"
       },
       "device_class": "phone",
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
-       "label": "S1",
+       "label": "a1b",
+       "id": "row"
+      }
+     }
+    },
+    "as.a1c.p1b": {
+     "row_type": "scores",
+     "family": "objection:.state",
+     "dimension": "objection:assent:v1",
+     "sub": {
+      "$identity": "p1"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "cohort": "self",
+      "cohort_key_id": {
+       "$identity": "p1"
+      },
+      "cohort_scope": "self",
+      "asserted_at": {
+       "$ms": 4000
+      }
+     },
+     "refs": {
+      "answers": {
+       "label": "a1c",
        "id": "row"
       }
      }
@@ -3400,15 +3779,16 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "federation"
      }
     },
-    "a1c": {
+    "a1d": {
      "row_type": "scores",
      "family": "identity:occurrence",
      "sub": {
-      "$key_ref": "p1c"
+      "$key_ref": "p1d"
      },
      "authorship": "authored",
      "author": "p1",
@@ -3417,16 +3797,51 @@
        "$identity": "p1"
       },
       "occurrence_key_id": {
-       "$key_ref": "p1c"
+       "$key_ref": "p1d"
       },
       "device_class": "phone",
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 5000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
-       "label": "a1b",
+       "label": "a1c",
+       "id": "row"
+      },
+      "also": {
+       "cites": [
+        {
+         "label": "as.a1c.p1b",
+         "id": "row"
+        }
+       ]
+      }
+     }
+    },
+    "as.a1d.p1b": {
+     "row_type": "scores",
+     "family": "objection:.state",
+     "dimension": "objection:assent:v1",
+     "sub": {
+      "$identity": "p1"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "cohort": "self",
+      "cohort_key_id": {
+       "$identity": "p1"
+      },
+      "cohort_scope": "self",
+      "asserted_at": {
+       "$ms": 6000
+      }
+     },
+     "refs": {
+      "answers": {
+       "label": "a1d",
        "id": "row"
       }
      }
@@ -3449,8 +3864,434 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 5000
+      },
+      "cohort_scope": "federation"
+     }
+    },
+    "e1d": {
+     "row_type": "scores",
+     "family": "identity:occurrence_revocation",
+     "sub": {
+      "$key_ref": "p1d"
+     },
+     "authorship": "counted",
+     "payload": {
+      "identity_key_id": {
+       "$identity": "p1"
+      },
+      "occurrence_key_id": {
+       "$key_ref": "p1d"
+      },
+      "revoked_at": {
+       "$ms": 7000
+      },
+      "effective_at": {
+       "$ms": 7000
+      },
+      "asserted_at": {
+       "$ms": 7000
+      },
+      "cohort_scope": "self"
+     },
+     "refs": {
+      "head": {
+       "label": "a1d",
+       "id": "row"
+      },
+      "also": {
+       "cites": [
+        {
+         "label": "S1",
+         "id": "row"
+        },
+        {
+         "label": "as.a1c.p1b",
+         "id": "row"
+        },
+        {
+         "label": "as.a1d.p1b",
+         "id": "row"
+        },
+        {
+         "label": "rec.p1b",
+         "id": "row"
+        },
+        {
+         "label": "rec.p1c",
+         "id": "row"
+        }
+       ]
       }
+     }
+    },
+    "brec": {
+     "row_type": "scores",
+     "family": "key:record",
+     "sub": {
+      "$key_ref": "p1b"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "key": {
+       "$cose_key": "p1b"
+      },
+      "identity_type": {
+       "$set": [
+        "user"
+       ]
+      },
+      "asserted_at": {
+       "$ms": 8000
+      },
+      "cohort_scope": "federation"
+     }
+    },
+    "brv": {
+     "row_type": "scores",
+     "family": "key:revocation",
+     "sub": {
+      "$key_ref": "p1b"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "asserted_at": {
+       "$ms": 9000
+      },
+      "cohort_scope": "federation"
+     },
+     "refs": {
+      "trusted_through": [
+       {
+        "label": "brec",
+        "id": "row"
+       },
+       {
+        "label": "e1d",
+        "id": "row"
+       }
+      ]
+     }
+    }
+   },
+   "statements": [
+    {
+     "of": "S1",
+     "key": "p1",
+     "as": "self"
+    },
+    {
+     "of": "a1b",
+     "key": "p1",
+     "as": "self"
+    },
+    {
+     "of": "a1b",
+     "key": "p1b",
+     "as": "occurrence"
+    },
+    {
+     "of": "rec.p1b",
+     "key": "p1b",
+     "as": "occurrence"
+    },
+    {
+     "of": "a1c",
+     "key": "p1",
+     "as": "self"
+    },
+    {
+     "of": "a1c",
+     "key": "p1c",
+     "as": "occurrence"
+    },
+    {
+     "of": "as.a1c.p1b",
+     "key": "p1b",
+     "as": "occurrence"
+    },
+    {
+     "of": "rec.p1c",
+     "key": "p1c",
+     "as": "occurrence"
+    },
+    {
+     "of": "a1d",
+     "key": "p1",
+     "as": "self"
+    },
+    {
+     "of": "a1d",
+     "key": "p1d",
+     "as": "occurrence"
+    },
+    {
+     "of": "as.a1d.p1b",
+     "key": "p1b",
+     "as": "occurrence"
+    },
+    {
+     "of": "rec.p1d",
+     "key": "p1d",
+     "as": "occurrence"
+    },
+    {
+     "of": "e1d",
+     "key": "p1",
+     "as": "self"
+    },
+    {
+     "of": "e1d",
+     "key": "p1b",
+     "as": "occurrence"
+    },
+    {
+     "of": "e1d",
+     "key": "p1c",
+     "as": "occurrence"
+    },
+    {
+     "of": "brec",
+     "key": "p1b",
+     "as": "occurrence"
+    },
+    {
+     "of": "brv",
+     "key": "p1b",
+     "as": "occurrence"
+    }
+   ],
+   "reader": {
+    "identity": null
+   },
+   "questions": [
+    {
+     "fn": "seat::person_keys",
+     "subject": {
+      "key": "p1"
+     },
+     "expected": [
+      "p1"
+     ]
+    }
+   ]
+  },
+  {
+   "id": "persons.keys_genesis_revoked",
+   "source": {
+    "check": "models/causal_kernel/check_key_person.py",
+    "case": "a person whose genesis key revoked itself has no live key"
+   },
+   "keys": [
+    {
+     "name": "p1",
+     "seed": 1,
+     "identity": "p1",
+     "identity_type": [
+      "user"
+     ],
+     "kind": "genesis",
+     "records": [
+      "S1",
+      "prec"
+     ],
+     "scope": "federation"
+    },
+    {
+     "name": "p1b",
+     "seed": 2,
+     "identity": "p1",
+     "identity_type": [
+      "user"
+     ],
+     "kind": "occurrence",
+     "records": [
+      "rec.p1b"
+     ],
+     "scope": "federation"
+    },
+    {
+     "name": "p1c",
+     "seed": 3,
+     "identity": "p1",
+     "identity_type": [
+      "user"
+     ],
+     "kind": "occurrence",
+     "records": [
+      "rec.p1c"
+     ],
+     "scope": "federation"
+    },
+    {
+     "name": "p1d",
+     "seed": 4,
+     "identity": "p1",
+     "identity_type": [
+      "user"
+     ],
+     "kind": "occurrence",
+     "records": [
+      "rec.p1d"
+     ],
+     "scope": "federation"
+    }
+   ],
+   "placement": {
+    "groups": {}
+   },
+   "rows": {
+    "S1": {
+     "row_type": "scores",
+     "family": "key:record",
+     "sub": {
+      "$key_ref": "p1"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "key": {
+       "$cose_key": "p1"
+      },
+      "identity_type": {
+       "$set": [
+        "user"
+       ]
+      },
+      "asserted_at": {
+       "$ms": 1000
+      },
+      "cohort_scope": "federation"
+     }
+    },
+    "a1b": {
+     "row_type": "scores",
+     "family": "identity:occurrence",
+     "sub": {
+      "$key_ref": "p1b"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "identity_key_id": {
+       "$identity": "p1"
+      },
+      "occurrence_key_id": {
+       "$key_ref": "p1b"
+      },
+      "device_class": "phone",
+      "asserted_at": {
+       "$ms": 2000
+      },
+      "cohort_scope": "self"
+     },
+     "refs": {
+      "head": {
+       "label": "S1",
+       "id": "row"
+      }
+     }
+    },
+    "rec.p1b": {
+     "row_type": "scores",
+     "family": "key:record",
+     "sub": {
+      "$key_ref": "p1b"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "key": {
+       "$cose_key": "p1b"
+      },
+      "identity_type": {
+       "$set": [
+        "user"
+       ]
+      },
+      "asserted_at": {
+       "$ms": 2000
+      },
+      "cohort_scope": "federation"
+     }
+    },
+    "a1c": {
+     "row_type": "scores",
+     "family": "identity:occurrence",
+     "sub": {
+      "$key_ref": "p1c"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "identity_key_id": {
+       "$identity": "p1"
+      },
+      "occurrence_key_id": {
+       "$key_ref": "p1c"
+      },
+      "device_class": "phone",
+      "asserted_at": {
+       "$ms": 3000
+      },
+      "cohort_scope": "self"
+     },
+     "refs": {
+      "head": {
+       "label": "a1b",
+       "id": "row"
+      }
+     }
+    },
+    "as.a1c.p1b": {
+     "row_type": "scores",
+     "family": "objection:.state",
+     "dimension": "objection:assent:v1",
+     "sub": {
+      "$identity": "p1"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "cohort": "self",
+      "cohort_key_id": {
+       "$identity": "p1"
+      },
+      "cohort_scope": "self",
+      "asserted_at": {
+       "$ms": 4000
+      }
+     },
+     "refs": {
+      "answers": {
+       "label": "a1c",
+       "id": "row"
+      }
+     }
+    },
+    "rec.p1c": {
+     "row_type": "scores",
+     "family": "key:record",
+     "sub": {
+      "$key_ref": "p1c"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "key": {
+       "$cose_key": "p1c"
+      },
+      "identity_type": {
+       "$set": [
+        "user"
+       ]
+      },
+      "asserted_at": {
+       "$ms": 3000
+      },
+      "cohort_scope": "federation"
      }
     },
     "a1d": {
@@ -3470,14 +4311,72 @@
       },
       "device_class": "phone",
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 5000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
        "label": "a1c",
        "id": "row"
+      },
+      "also": {
+       "cites": [
+        {
+         "label": "as.a1c.p1b",
+         "id": "row"
+        }
+       ]
       }
+     }
+    },
+    "as.a1d.p1b": {
+     "row_type": "scores",
+     "family": "objection:.state",
+     "dimension": "objection:assent:v1",
+     "sub": {
+      "$identity": "p1"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "cohort": "self",
+      "cohort_key_id": {
+       "$identity": "p1"
+      },
+      "cohort_scope": "self",
+      "asserted_at": {
+       "$ms": 6000
+      }
+     },
+     "refs": {
+      "answers": {
+       "label": "a1d",
+       "id": "row"
+      }
+     }
+    },
+    "rec.p1d": {
+     "row_type": "scores",
+     "family": "key:record",
+     "sub": {
+      "$key_ref": "p1d"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "key": {
+       "$cose_key": "p1d"
+      },
+      "identity_type": {
+       "$set": [
+        "user"
+       ]
+      },
+      "asserted_at": {
+       "$ms": 5000
+      },
+      "cohort_scope": "federation"
      }
     },
     "e1d": {
@@ -3495,14 +4394,15 @@
        "$key_ref": "p1d"
       },
       "revoked_at": {
-       "$ms": 0
+       "$ms": 7000
       },
       "effective_at": {
-       "$ms": 0
+       "$ms": 7000
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 7000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
@@ -3513,6 +4413,14 @@
        "cites": [
         {
          "label": "S1",
+         "id": "row"
+        },
+        {
+         "label": "as.a1c.p1b",
+         "id": "row"
+        },
+        {
+         "label": "as.a1d.p1b",
          "id": "row"
         },
         {
@@ -3545,8 +4453,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 8000
+      },
+      "cohort_scope": "federation"
      },
      "refs": {
       "also": {
@@ -3568,9 +4477,13 @@
      "authorship": "authored",
      "author": "p1",
      "payload": {
+      "revoked_after": {
+       "$ms": 9000
+      },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 9000
+      },
+      "cohort_scope": "federation"
      },
      "refs": {
       "trusted_through": [
@@ -3593,17 +4506,32 @@
      "as": "self"
     },
     {
-     "of": "rec.p1b",
-     "key": "p1b",
-     "as": "occurrence"
-    },
-    {
      "of": "a1b",
      "key": "p1",
      "as": "self"
     },
     {
      "of": "a1b",
+     "key": "p1b",
+     "as": "occurrence"
+    },
+    {
+     "of": "rec.p1b",
+     "key": "p1b",
+     "as": "occurrence"
+    },
+    {
+     "of": "a1c",
+     "key": "p1",
+     "as": "self"
+    },
+    {
+     "of": "a1c",
+     "key": "p1c",
+     "as": "occurrence"
+    },
+    {
+     "of": "as.a1c.p1b",
      "key": "p1b",
      "as": "occurrence"
     },
@@ -3613,37 +4541,22 @@
      "as": "occurrence"
     },
     {
-     "of": "a1c",
+     "of": "a1d",
      "key": "p1",
      "as": "self"
     },
     {
-     "of": "a1c",
-     "key": "p1b",
-     "as": "occurrence"
-    },
-    {
-     "of": "a1c",
-     "key": "p1c",
-     "as": "occurrence"
-    },
-    {
-     "of": "rec.p1d",
+     "of": "a1d",
      "key": "p1d",
      "as": "occurrence"
     },
     {
-     "of": "a1d",
-     "key": "p1",
-     "as": "self"
-    },
-    {
-     "of": "a1d",
+     "of": "as.a1d.p1b",
      "key": "p1b",
      "as": "occurrence"
     },
     {
-     "of": "a1d",
+     "of": "rec.p1d",
      "key": "p1d",
      "as": "occurrence"
     },
@@ -3703,7 +4616,8 @@
      "kind": "genesis",
      "records": [
       "agrec"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "p1",
@@ -3715,7 +4629,8 @@
      "kind": "genesis",
      "records": [
       "S1"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "p1b",
@@ -3727,7 +4642,8 @@
      "kind": "occurrence",
      "records": [
       "rec.p1b"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "p1c",
@@ -3739,7 +4655,8 @@
      "kind": "occurrence",
      "records": [
       "rec.p1c"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "p1d",
@@ -3751,7 +4668,8 @@
      "kind": "occurrence",
      "records": [
       "rec.p1d"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -3776,7 +4694,36 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 1000
+      },
+      "cohort_scope": "federation"
+     }
+    },
+    "a1b": {
+     "row_type": "scores",
+     "family": "identity:occurrence",
+     "sub": {
+      "$key_ref": "p1b"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "identity_key_id": {
+       "$identity": "p1"
+      },
+      "occurrence_key_id": {
+       "$key_ref": "p1b"
+      },
+      "device_class": "phone",
+      "asserted_at": {
+       "$ms": 2000
+      },
+      "cohort_scope": "self"
+     },
+     "refs": {
+      "head": {
+       "label": "S1",
+       "id": "row"
       }
      }
     },
@@ -3798,15 +4745,16 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 2000
+      },
+      "cohort_scope": "federation"
      }
     },
-    "a1b": {
+    "a1c": {
      "row_type": "scores",
      "family": "identity:occurrence",
      "sub": {
-      "$key_ref": "p1b"
+      "$key_ref": "p1c"
      },
      "authorship": "authored",
      "author": "p1",
@@ -3815,16 +4763,43 @@
        "$identity": "p1"
       },
       "occurrence_key_id": {
-       "$key_ref": "p1b"
+       "$key_ref": "p1c"
       },
       "device_class": "phone",
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
-       "label": "S1",
+       "label": "a1b",
+       "id": "row"
+      }
+     }
+    },
+    "as.a1c.p1b": {
+     "row_type": "scores",
+     "family": "objection:.state",
+     "dimension": "objection:assent:v1",
+     "sub": {
+      "$identity": "p1"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "cohort": "self",
+      "cohort_key_id": {
+       "$identity": "p1"
+      },
+      "cohort_scope": "self",
+      "asserted_at": {
+       "$ms": 4000
+      }
+     },
+     "refs": {
+      "answers": {
+       "label": "a1c",
        "id": "row"
       }
      }
@@ -3847,15 +4822,16 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "federation"
      }
     },
-    "a1c": {
+    "a1d": {
      "row_type": "scores",
      "family": "identity:occurrence",
      "sub": {
-      "$key_ref": "p1c"
+      "$key_ref": "p1d"
      },
      "authorship": "authored",
      "author": "p1",
@@ -3864,16 +4840,51 @@
        "$identity": "p1"
       },
       "occurrence_key_id": {
-       "$key_ref": "p1c"
+       "$key_ref": "p1d"
       },
       "device_class": "phone",
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 5000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
-       "label": "a1b",
+       "label": "a1c",
+       "id": "row"
+      },
+      "also": {
+       "cites": [
+        {
+         "label": "as.a1c.p1b",
+         "id": "row"
+        }
+       ]
+      }
+     }
+    },
+    "as.a1d.p1b": {
+     "row_type": "scores",
+     "family": "objection:.state",
+     "dimension": "objection:assent:v1",
+     "sub": {
+      "$identity": "p1"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "cohort": "self",
+      "cohort_key_id": {
+       "$identity": "p1"
+      },
+      "cohort_scope": "self",
+      "asserted_at": {
+       "$ms": 6000
+      }
+     },
+     "refs": {
+      "answers": {
+       "label": "a1d",
        "id": "row"
       }
      }
@@ -3896,35 +4907,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
-     }
-    },
-    "a1d": {
-     "row_type": "scores",
-     "family": "identity:occurrence",
-     "sub": {
-      "$key_ref": "p1d"
-     },
-     "authorship": "authored",
-     "author": "p1",
-     "payload": {
-      "identity_key_id": {
-       "$identity": "p1"
+       "$ms": 5000
       },
-      "occurrence_key_id": {
-       "$key_ref": "p1d"
-      },
-      "device_class": "phone",
-      "asserted_at": {
-       "$ms": 0
-      }
-     },
-     "refs": {
-      "head": {
-       "label": "a1c",
-       "id": "row"
-      }
+      "cohort_scope": "federation"
      }
     },
     "e1d": {
@@ -3942,14 +4927,15 @@
        "$key_ref": "p1d"
       },
       "revoked_at": {
-       "$ms": 0
+       "$ms": 7000
       },
       "effective_at": {
-       "$ms": 0
+       "$ms": 7000
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 7000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
@@ -3960,6 +4946,14 @@
        "cites": [
         {
          "label": "S1",
+         "id": "row"
+        },
+        {
+         "label": "as.a1c.p1b",
+         "id": "row"
+        },
+        {
+         "label": "as.a1d.p1b",
          "id": "row"
         },
         {
@@ -3992,11 +4986,12 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 8000
       },
       "valid_until": {
        "$ms": 7776000000
-      }
+      },
+      "cohort_scope": "federation"
      }
     },
     "aag": {
@@ -4016,12 +5011,47 @@
       },
       "device_class": "phone",
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 9000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
        "label": "a1c",
+       "id": "row"
+      },
+      "also": {
+       "cites": [
+        {
+         "label": "as.a1c.p1b",
+         "id": "row"
+        }
+       ]
+      }
+     }
+    },
+    "as.aag.p1b": {
+     "row_type": "scores",
+     "family": "objection:.state",
+     "dimension": "objection:assent:v1",
+     "sub": {
+      "$identity": "p1"
+     },
+     "authorship": "authored",
+     "author": "p1",
+     "payload": {
+      "cohort": "self",
+      "cohort_key_id": {
+       "$identity": "p1"
+      },
+      "cohort_scope": "self",
+      "asserted_at": {
+       "$ms": 10000
+      }
+     },
+     "refs": {
+      "answers": {
+       "label": "aag",
        "id": "row"
       }
      }
@@ -4034,17 +5064,32 @@
      "as": "self"
     },
     {
-     "of": "rec.p1b",
-     "key": "p1b",
-     "as": "occurrence"
-    },
-    {
      "of": "a1b",
      "key": "p1",
      "as": "self"
     },
     {
      "of": "a1b",
+     "key": "p1b",
+     "as": "occurrence"
+    },
+    {
+     "of": "rec.p1b",
+     "key": "p1b",
+     "as": "occurrence"
+    },
+    {
+     "of": "a1c",
+     "key": "p1",
+     "as": "self"
+    },
+    {
+     "of": "a1c",
+     "key": "p1c",
+     "as": "occurrence"
+    },
+    {
+     "of": "as.a1c.p1b",
      "key": "p1b",
      "as": "occurrence"
     },
@@ -4054,37 +5099,22 @@
      "as": "occurrence"
     },
     {
-     "of": "a1c",
+     "of": "a1d",
      "key": "p1",
      "as": "self"
     },
     {
-     "of": "a1c",
-     "key": "p1b",
-     "as": "occurrence"
-    },
-    {
-     "of": "a1c",
-     "key": "p1c",
-     "as": "occurrence"
-    },
-    {
-     "of": "rec.p1d",
+     "of": "a1d",
      "key": "p1d",
      "as": "occurrence"
     },
     {
-     "of": "a1d",
-     "key": "p1",
-     "as": "self"
-    },
-    {
-     "of": "a1d",
+     "of": "as.a1d.p1b",
      "key": "p1b",
      "as": "occurrence"
     },
     {
-     "of": "a1d",
+     "of": "rec.p1d",
      "key": "p1d",
      "as": "occurrence"
     },
@@ -4115,13 +5145,13 @@
     },
     {
      "of": "aag",
-     "key": "p1b",
-     "as": "occurrence"
-    },
-    {
-     "of": "aag",
      "key": "ag",
      "as": "self"
+    },
+    {
+     "of": "as.aag.p1b",
+     "key": "p1b",
+     "as": "occurrence"
     }
    ],
    "reader": {
@@ -4158,7 +5188,8 @@
      "kind": "genesis",
      "records": [
       "S"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "x",
@@ -4170,7 +5201,8 @@
      "kind": "genesis",
      "records": [
       "rec.x"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -4195,8 +5227,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 1000
+      },
+      "cohort_scope": "federation"
      }
     },
     "occ": {
@@ -4216,8 +5249,9 @@
       },
       "device_class": "server",
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 2000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "head": {
@@ -4244,8 +5278,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 3000
+      },
+      "cohort_scope": "federation"
      }
     },
     "at": {
@@ -4259,8 +5294,9 @@
      "author": "x",
      "payload": {
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 4000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "also": {
@@ -4341,7 +5377,8 @@
      "kind": "genesis",
      "records": [
       "rec.n1"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "n2",
@@ -4353,7 +5390,8 @@
      "kind": "genesis",
      "records": [
       "rec.n2"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "o1",
@@ -4365,7 +5403,8 @@
      "kind": "genesis",
      "records": [
       "rec.o1"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -4390,11 +5429,12 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 1000
       },
       "valid_until": {
        "$ms": 7776000000
-      }
+      },
+      "cohort_scope": "federation"
      }
     },
     "rec.o1": {
@@ -4415,8 +5455,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 2000
+      },
+      "cohort_scope": "federation"
      }
     },
     "nb1": {
@@ -4432,7 +5473,7 @@
       "delegation_purpose": "owner_binding",
       "cohort_scope": "self",
       "asserted_at": {
-       "$ms": 0
+       "$ms": 3000
       }
      }
     },
@@ -4454,11 +5495,12 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 4000
       },
       "valid_until": {
        "$ms": 7776000000
-      }
+      },
+      "cohort_scope": "federation"
      }
     },
     "nb2": {
@@ -4474,7 +5516,7 @@
       "delegation_purpose": "owner_binding",
       "cohort_scope": "self",
       "asserted_at": {
-       "$ms": 0
+       "$ms": 5000
       }
      }
     }
@@ -4563,7 +5605,8 @@
      "kind": "genesis",
      "records": [
       "rec.n1"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "n2",
@@ -4575,7 +5618,8 @@
      "kind": "genesis",
      "records": [
       "rec.n2"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "o1",
@@ -4587,7 +5631,8 @@
      "kind": "genesis",
      "records": [
       "rec.o1"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "o2",
@@ -4599,7 +5644,8 @@
      "kind": "genesis",
      "records": [
       "rec.o2"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -4624,11 +5670,12 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 1000
       },
       "valid_until": {
        "$ms": 7776000000
-      }
+      },
+      "cohort_scope": "federation"
      }
     },
     "rec.o1": {
@@ -4649,8 +5696,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 2000
+      },
+      "cohort_scope": "federation"
      }
     },
     "nb1": {
@@ -4666,7 +5714,7 @@
       "delegation_purpose": "owner_binding",
       "cohort_scope": "self",
       "asserted_at": {
-       "$ms": 0
+       "$ms": 3000
       }
      }
     },
@@ -4688,11 +5736,12 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 4000
       },
       "valid_until": {
        "$ms": 7776000000
-      }
+      },
+      "cohort_scope": "federation"
      }
     },
     "nb2": {
@@ -4708,7 +5757,7 @@
       "delegation_purpose": "owner_binding",
       "cohort_scope": "self",
       "asserted_at": {
-       "$ms": 0
+       "$ms": 5000
       }
      }
     },
@@ -4722,8 +5771,9 @@
      "author": "o1",
      "payload": {
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 6000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "target": {
@@ -4750,8 +5800,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 7000
+      },
+      "cohort_scope": "federation"
      }
     },
     "nb": {
@@ -4767,7 +5818,7 @@
       "delegation_purpose": "owner_binding",
       "cohort_scope": "self",
       "asserted_at": {
-       "$ms": 0
+       "$ms": 8000
       }
      }
     }
@@ -4875,7 +5926,8 @@
      "kind": "genesis",
      "records": [
       "rec.n1"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "n2",
@@ -4887,7 +5939,8 @@
      "kind": "genesis",
      "records": [
       "rec.n2"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "o1",
@@ -4899,7 +5952,8 @@
      "kind": "genesis",
      "records": [
       "rec.o1"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "o2",
@@ -4911,7 +5965,8 @@
      "kind": "genesis",
      "records": [
       "rec.o2"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -4936,11 +5991,12 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 1000
       },
       "valid_until": {
        "$ms": 7776000000
-      }
+      },
+      "cohort_scope": "federation"
      }
     },
     "rec.o1": {
@@ -4961,8 +6017,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 2000
+      },
+      "cohort_scope": "federation"
      }
     },
     "nb1": {
@@ -4978,7 +6035,7 @@
       "delegation_purpose": "owner_binding",
       "cohort_scope": "self",
       "asserted_at": {
-       "$ms": 0
+       "$ms": 3000
       }
      }
     },
@@ -5000,11 +6057,12 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 4000
       },
       "valid_until": {
        "$ms": 7776000000
-      }
+      },
+      "cohort_scope": "federation"
      }
     },
     "nb2": {
@@ -5020,7 +6078,7 @@
       "delegation_purpose": "owner_binding",
       "cohort_scope": "self",
       "asserted_at": {
-       "$ms": 0
+       "$ms": 5000
       }
      }
     },
@@ -5034,8 +6092,9 @@
      "author": "o1",
      "payload": {
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 6000
+      },
+      "cohort_scope": "self"
      },
      "refs": {
       "target": {
@@ -5062,8 +6121,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 7000
+      },
+      "cohort_scope": "federation"
      }
     },
     "nb": {
@@ -5079,7 +6139,7 @@
       "delegation_purpose": "owner_binding",
       "cohort_scope": "self",
       "asserted_at": {
-       "$ms": 0
+       "$ms": 8000
       }
      }
     }
@@ -5187,7 +6247,8 @@
      "kind": "genesis",
      "records": [
       "rec.n1"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "n4",
@@ -5199,7 +6260,8 @@
      "kind": "genesis",
      "records": [
       "rec.n4"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "o1",
@@ -5211,7 +6273,8 @@
      "kind": "genesis",
      "records": [
       "rec.o1"
-     ]
+     ],
+     "scope": "federation"
     },
     {
      "name": "o2",
@@ -5223,7 +6286,8 @@
      "kind": "genesis",
      "records": [
       "rec.o2"
-     ]
+     ],
+     "scope": "federation"
     }
    ],
    "placement": {
@@ -5248,11 +6312,12 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 1000
       },
       "valid_until": {
        "$ms": 7776000000
-      }
+      },
+      "cohort_scope": "federation"
      }
     },
     "rec.o1": {
@@ -5273,8 +6338,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 2000
+      },
+      "cohort_scope": "federation"
      }
     },
     "nb1": {
@@ -5290,7 +6356,7 @@
       "delegation_purpose": "owner_binding",
       "cohort_scope": "self",
       "asserted_at": {
-       "$ms": 0
+       "$ms": 3000
       }
      }
     },
@@ -5312,11 +6378,12 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
+       "$ms": 4000
       },
       "valid_until": {
        "$ms": 7776000000
-      }
+      },
+      "cohort_scope": "federation"
      }
     },
     "nb4a": {
@@ -5332,7 +6399,7 @@
       "delegation_purpose": "owner_binding",
       "cohort_scope": "self",
       "asserted_at": {
-       "$ms": 0
+       "$ms": 5000
       }
      }
     },
@@ -5354,8 +6421,9 @@
        ]
       },
       "asserted_at": {
-       "$ms": 0
-      }
+       "$ms": 6000
+      },
+      "cohort_scope": "federation"
      }
     },
     "nb4b": {
@@ -5371,7 +6439,7 @@
       "delegation_purpose": "owner_binding",
       "cohort_scope": "self",
       "asserted_at": {
-       "$ms": 0
+       "$ms": 7000
       }
      }
     }

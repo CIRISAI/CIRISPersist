@@ -134,7 +134,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 197 delegations, generated. Every one: fault first, then delegate.
+// 208 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -295,11 +295,23 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.dial_hints_for(node).await
     }
+    async fn disclosure_seal_of(&self, digest: &[u8; 32]) -> Result<Option<[u8; 32]>, Error> {
+        if let Some(e) = self.faulted("disclosure_seal_of") {
+            return Err(e);
+        }
+        self.inner.disclosure_seal_of(digest).await
+    }
     async fn drop_cosign_rows(&self, quorum_key: &str) -> Result<u64, Error> {
         if let Some(e) = self.faulted("drop_cosign_rows") {
             return Err(e);
         }
         self.inner.drop_cosign_rows(quorum_key).await
+    }
+    async fn drop_erased_row(&self, row_id: &edition2::names::RowId) -> Result<u64, Error> {
+        if let Some(e) = self.faulted("drop_erased_row") {
+            return Err(e);
+        }
+        self.inner.drop_erased_row(row_id).await
     }
     async fn drop_held_row(&self, row_id: &edition2::names::RowId) -> Result<u64, Error> {
         if let Some(e) = self.faulted("drop_held_row") {
@@ -331,6 +343,31 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.edition2_roster_proposal(row_id_hex).await
     }
+    async fn edition2_rows_addressed_to(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        if let Some(e) = self.faulted("edition2_rows_addressed_to") {
+            return Err(e);
+        }
+        self.inner
+            .edition2_rows_addressed_to(key, after, limit)
+            .await
+    }
+    async fn edition2_rows_authored_in_family(
+        &self,
+        family: &str,
+        author: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        if let Some(e) = self.faulted("edition2_rows_authored_in_family") {
+            return Err(e);
+        }
+        self.inner
+            .edition2_rows_authored_in_family(family, author)
+            .await
+    }
     async fn edition2_rows_naming(
         &self,
         named: &edition2::names::RowId,
@@ -340,6 +377,30 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.edition2_rows_naming(named, role).await
+    }
+    async fn edition2_rows_of_key(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        if let Some(e) = self.faulted("edition2_rows_of_key") {
+            return Err(e);
+        }
+        self.inner.edition2_rows_of_key(key, after, limit).await
+    }
+    async fn edition2_rows_open_of_key(
+        &self,
+        key: &str,
+        after: Option<&crate::federation::edition2::names::RowId>,
+        limit: usize,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        if let Some(e) = self.faulted("edition2_rows_open_of_key") {
+            return Err(e);
+        }
+        self.inner
+            .edition2_rows_open_of_key(key, after, limit)
+            .await
     }
     async fn edition2_statement(&self, statement_id: &[u8; 32]) -> Result<Option<Vec<u8>>, Error> {
         if let Some(e) = self.faulted("edition2_statement") {
@@ -821,6 +882,12 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.list_dial_hints().await
+    }
+    async fn list_disclosure_seals(&self) -> Result<Vec<([u8; 32], [u8; 32], String)>, Error> {
+        if let Some(e) = self.faulted("list_disclosure_seals") {
+            return Err(e);
+        }
+        self.inner.list_disclosure_seals().await
     }
     async fn list_expired_attestation_ids(
         &self,
@@ -1468,6 +1535,21 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.purge_delete_tombstoned_trace(trace_id).await
     }
+    async fn purge_drop_tombstoned_row(
+        &self,
+        row_id: &[u8; 32],
+        plane: &str,
+        record_ref: &str,
+        notice_id: &str,
+        stub: Option<&str>,
+    ) -> Result<u64, Error> {
+        if let Some(e) = self.faulted("purge_drop_tombstoned_row") {
+            return Err(e);
+        }
+        self.inner
+            .purge_drop_tombstoned_row(row_id, plane, record_ref, notice_id, stub)
+            .await
+    }
     async fn purge_execution(
         &self,
         notice_id: &str,
@@ -1496,6 +1578,12 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.purge_put_execution(execution, tombstones).await
+    }
+    async fn purge_row_stub(&self, row_id_hex: &str) -> Result<Option<String>, Error> {
+        if let Some(e) = self.faulted("purge_row_stub") {
+            return Err(e);
+        }
+        self.inner.purge_row_stub(row_id_hex).await
     }
     async fn purge_scan_attestations(
         &self,
@@ -1575,6 +1663,21 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.put_dial_hints(hints).await
     }
+    async fn put_disclosure_seal(
+        &self,
+        digest: &[u8; 32],
+        at_rest_sha256: &[u8; 32],
+        row_id: &str,
+        wrapped_dek: &str,
+        cohort_scope: &str,
+    ) -> Result<(), Error> {
+        if let Some(e) = self.faulted("put_disclosure_seal") {
+            return Err(e);
+        }
+        self.inner
+            .put_disclosure_seal(digest, at_rest_sha256, row_id, wrapped_dek, cohort_scope)
+            .await
+    }
     async fn put_edition2_genesis(
         &self,
         write: &edition2::genesis::GenesisWrite,
@@ -1601,6 +1704,18 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.put_edition2_statement(row).await
+    }
+    async fn put_erasure_execution(
+        &self,
+        execution: &steward_purge::PurgeExecution,
+        tombstones: &[steward_purge::PurgeTombstone],
+    ) -> Result<(), Error> {
+        if let Some(e) = self.faulted("put_erasure_execution") {
+            return Err(e);
+        }
+        self.inner
+            .put_erasure_execution(execution, tombstones)
+            .await
     }
     async fn put_family(&self, family: SignedFamily) -> Result<(), Error> {
         if let Some(e) = self.faulted("put_family") {

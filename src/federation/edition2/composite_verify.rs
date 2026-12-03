@@ -17,6 +17,9 @@
 use ciris_crypto::composite::{MLDSA65_SIG_LEN, SIGNATURE_LEN};
 use ciris_verify_core::edition2::keys::KeyRecord;
 
+use super::emit::KEY_RECORD_FAMILY;
+use super::ingest::kid_of_identity_ref;
+use super::liveness::statement_parts;
 use crate::federation::FederationDirectory;
 
 /// The signer is not named by an edition-2 identity-ref.
@@ -172,18 +175,84 @@ pub fn now_ms() -> u64 {
 /// [] () until it reads the key plane
 /// through .
 pub async fn verify_composite_via_directory<F>(
-    _dir: &F,
-    _message: &[u8],
-    _identity_ref: &str,
-    _composite_sig: &[u8],
-    _at_ms: u64,
+    dir: &F,
+    message: &[u8],
+    identity_ref: &str,
+    composite_sig: &[u8],
+    at_ms: u64,
 ) -> Result<LiveSigner, CompositeVerifyError>
 where
     F: FederationDirectory + ?Sized,
 {
-    Err(CompositeVerifyError::Directory(
-        crate::federation::Error::Unsupported {
-            method: "verify_composite_via_directory",
-        },
-    ))
+    // v62.0.3 — restored on the v62 reads: how the key stands at the
+    // instant is the Kernel's (`ask::route_read::key_state_of`, the key
+    // lane); the verifying key is a held `key:record` of the key (Verify's
+    // `check_key_record`) covering the instant.
+    require_composite_length(composite_sig.len())?;
+    let Some(kid) = kid_of_identity_ref(identity_ref) else {
+        return Err(CompositeVerifyError::NotIdentityRef(
+            identity_ref.to_owned(),
+        ));
+    };
+    let at = i64::try_from(at_ms).unwrap_or(i64::MAX);
+    let state = match crate::ask::route_read::key_state_of(dir, identity_ref, at).await {
+        Ok(s) => s,
+        Err(crate::ask::route_read::RouteReadError::Waiting { lacks }) => {
+            return Err(CompositeVerifyError::Waiting {
+                identity_ref: identity_ref.to_owned(),
+                missing: lacks.len(),
+            });
+        }
+        Err(e) => {
+            return Err(CompositeVerifyError::Directory(
+                crate::federation::Error::Backend(format!("key state of {identity_ref}: {e}")),
+            ));
+        }
+    };
+    let held = dir
+        .edition2_statements_about(KEY_RECORD_FAMILY, identity_ref)
+        .await?;
+    let covering = |r: &KeyRecord| {
+        r.kid == kid && r.asserted_at <= at_ms && r.valid_until.is_none_or(|u| at_ms < u)
+    };
+    let records: Vec<KeyRecord> = held
+        .iter()
+        .filter_map(|st| statement_parts(st))
+        .filter_map(|(_, payload)| {
+            ciris_verify_core::edition2::keys::check_key_record(&payload).ok()
+        })
+        .filter(|r| r.kid == kid)
+        .collect();
+    use crate::present::k5::route::KeyState;
+    match state {
+        KeyState::Revoked => {
+            return Err(CompositeVerifyError::Revoked(identity_ref.to_owned()));
+        }
+        KeyState::Lapsed if records.is_empty() => {
+            return Err(CompositeVerifyError::UnknownKey(identity_ref.to_owned()));
+        }
+        KeyState::Lapsed => {
+            return Err(CompositeVerifyError::NotCovered {
+                identity_ref: identity_ref.to_owned(),
+                at_ms,
+            });
+        }
+        KeyState::Live => {}
+    }
+    let Some(record) = records.into_iter().find(covering) else {
+        return Err(CompositeVerifyError::NotCovered {
+            identity_ref: identity_ref.to_owned(),
+            at_ms,
+        });
+    };
+    let record = Box::new(record);
+    record.key.verify(message, composite_sig).map_err(|e| {
+        CompositeVerifyError::Invalid(format!(
+            "the composite signature does not verify under {identity_ref}'s live key: {e}"
+        ))
+    })?;
+    Ok(LiveSigner {
+        identity_ref: identity_ref.to_owned(),
+        record,
+    })
 }

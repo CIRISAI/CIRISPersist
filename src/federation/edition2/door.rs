@@ -193,6 +193,9 @@ fn waiting(missing: &[MissingKey]) -> Error {
             // door ([`waiting_at`] holds it as a target wait); named by id if
             // another caller passes one.
             MissingKey::Row(r) => format!("row:{}", hex::encode(r)),
+            // v62.0.3 (CC 2.6.1.11, pre12) — a key record or seat binding that
+            // states no `cohort_scope` waits on the genesis bundle that names it.
+            MissingKey::Placement(r) => format!("row:{}", hex::encode(r)),
             other => format!("{other:?}"),
         })
         .unwrap_or_else(|| "<unnamed key>".to_owned());
@@ -357,7 +360,7 @@ pub fn pure_statement_gates(bytes: &[u8], keys: &dyn KeyDirectory) -> Result<(),
     // cosigned event (a supersedes there would read as a revocation of the
     // revocation, a cosign of the cosign).
     if row_type == crate::federation::types::attestation_type::SUPERSEDES
-        && super::typed::never_replaced(family, &payload)
+        && super::typed::never_replaced(family)
     {
         return Err(refuse(
             crate::federation::malformed_row::SUPERSEDES_NOT_A_REPLACEMENT,

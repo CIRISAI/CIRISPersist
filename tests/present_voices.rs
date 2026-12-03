@@ -4,15 +4,15 @@
 //! rows, presented through `derive`, concluded by the crate's own
 //! `seat::conclude` with `SeatCut` and the law of persist's vendored tables
 //! (`seat_law`), and the crate's `person_at` / `person_keys` must give the
-//! answers Kernel's own set states (`kernel_voices_9f53537.json`).
+//! answers Kernel's own set states (`kernel_voices_f5d2c58.json`).
 //!
 //! Pinned inputs (sha256):
 //! - voices_minted.json
-//!   3c63fb1753f5c9fc2a9e78ef69d72c90b850201c2e35e1e886a14004c7286096
+//!   aa20a4d1ceccc86cd3f6452e3f45c6ca8e7978a29224c2d33736ae1871c54f6a
 //! - voices_minted_pool_0.json
-//!   2253de477b89d6e5914498755a9c53dc1580674be932d378c8ff5a5fe38d3c79
-//! - kernel_voices_9f53537.json
-//!   9f15b3c1705bb4ece0f76e7361444877f2a164459a287da0403d63985bd1bb42
+//!   4415afc19234ccd3ea84d5452f705d20bd330770f272eafc2cf66744735fba3c
+//! - kernel_voices_f5d2c58.json
+//!   28ebee65e99d2b3b1d610db64842e5701bea1e2623043bda2864195673d1c161
 //!
 //! No check is written that refuses or drops a re-add of an ended room key, an
 //! add under an agent's one-key voice, or a further key's own withdrawal
@@ -289,15 +289,15 @@ fn the_five_voices_cases_through_the_crate() {
 fn five_voices(with_further_records: bool) {
     let minted = read(
         "voices_minted.json",
-        "3c63fb1753f5c9fc2a9e78ef69d72c90b850201c2e35e1e886a14004c7286096",
+        "aa20a4d1ceccc86cd3f6452e3f45c6ca8e7978a29224c2d33736ae1871c54f6a",
     );
     let pool = read(
         "voices_minted_pool_0.json",
-        "2253de477b89d6e5914498755a9c53dc1580674be932d378c8ff5a5fe38d3c79",
+        "4415afc19234ccd3ea84d5452f705d20bd330770f272eafc2cf66744735fba3c",
     );
     let kernel = read(
-        "kernel_voices_9f53537.json",
-        "9f15b3c1705bb4ece0f76e7361444877f2a164459a287da0403d63985bd1bb42",
+        "kernel_voices_f5d2c58.json",
+        "28ebee65e99d2b3b1d610db64842e5701bea1e2623043bda2864195673d1c161",
     );
     let pools: BTreeMap<String, String> = pool
         .as_object()
@@ -383,17 +383,21 @@ fn five_voices(with_further_records: bool) {
 fn run_seat_case(id: &str) {
     let minted = read(
         "seats_minted.json",
-        "d38077437927eb4470fd91c58296a7bc1ae76a7f6bd7c489dc294173d0852c0d",
+        "bb34c023236cc1dd026eabb9e5b69953378ba841c1a02da68e39cbb512e37404",
     );
     let mut pools: BTreeMap<String, String> = BTreeMap::new();
     for (n, sha) in [
         (
             "seats_minted_pool_0.json",
-            "445659a90978dfab0b6f001732d26d2d914440d598320ed378cf4c7f1a871162",
+            "f4e932c59d664bfffff0668e084436768dc61bf5612c5fa92353cf62135ddd2e",
         ),
         (
             "seats_minted_pool_1.json",
-            "e980d2df15fc790c9bf184e4e50ba5b8bcd7715450b8b98c79d28173f5658e39",
+            "9eb465def3edf240efa7225319616aa585c9b4d35c1a23cec8cb72923b355fc1",
+        ),
+        (
+            "seats_minted_pool_2.json",
+            "d0cc73086a82a505ba653c9f99644671bfd5c51bdd9c46a945be5394fdfd7a45",
         ),
     ] {
         for (k, v) in read(n, sha).as_object().expect("pool") {

@@ -46,8 +46,8 @@ pub struct KeyFacts {
     /// `Some((asserted_at, the covering record's id))` for a statement.
     pub statement: Option<(Ms, Id)>,
     /// `Some((sub, revoked_after))` for a `key:revocation` row; an absent
-    /// `revoked_after` is `Ms::MIN` (revoke-all, `WIRE_MAP.md` section 5).
-    pub revocation: Option<(Key, Ms)>,
+    /// `revoked_after` is `None`, a revoke-all (CC 2.4.1.1; kernel 0.6.10).
+    pub revocation: Option<(Key, Option<Ms>)>,
     /// The key a counted self-roster removal removes (a [`KeyCtx`] input).
     pub roster_end: Option<Key>,
     /// Every voice key but the presenting one (`signer`).
@@ -159,8 +159,7 @@ pub fn derive(row: &mut PRow, ctx: &KeyCtx) -> Result<(), KeyDeriveError> {
             end: end_rule(row),
         });
     } else if row.family == "key:revocation" {
-        let after = ms_member(row, "revoked_after").unwrap_or(Ms::MIN);
-        f.revocation = Some((row.sub.clone(), after));
+        f.revocation = Some((row.sub.clone(), ms_member(row, "revoked_after")));
     }
     row.key = f;
     Ok(())
@@ -182,7 +181,7 @@ impl KeyEndRow for PRow {
     fn statement(&self) -> Option<(Ms, &Id)> {
         self.key.statement.as_ref().map(|(t, c)| (*t, c))
     }
-    fn revocation(&self) -> Option<(&Key, Ms)> {
+    fn revocation(&self) -> Option<(&Key, Option<Ms>)> {
         self.key.revocation.as_ref().map(|(k, t)| (k, *t))
     }
     /// Every row's signed instant (`WIRE_MAP.md` 7.5 `instant()`).

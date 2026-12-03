@@ -24,6 +24,9 @@ pub struct AudFacts {
     pub room: Option<Id>,
     /// The keys the row names: `sub`, `subject_key_ids`, `for_key_id`.
     pub named: Vec<Key>,
+    /// 0.6.12 (`AudienceRow::recipient`): the one key a row stating `self` is
+    /// addressed to: `for_key_id`, else a Welcome's `sub`.
+    pub recipient: Option<Key>,
     /// Every row the row names.
     pub names: Vec<Id>,
     /// Offer on a widening, Unseat on a removal.
@@ -54,6 +57,17 @@ pub struct AudFacts {
     /// the presented `signer`). `None` on every other row, and where the
     /// owner's statement is not held or not one.
     pub binding_owner: Option<Key>,
+    /// v62.0.3 (Kernel 0.6.6 `blob::FileRow::digest`): on a `file:v1` row
+    /// addressed by `digest`, the SHA-256 it names; `None` on every other row
+    /// (and on a chunked file, which names a stream).
+    pub digest: Option<[u8; 32]>,
+    /// v62.0.3 (Kernel 0.6.10 `blob::FileRow::names_digest`, CC C18): on a
+    /// `file:v1` row, the digests of its blind members (the SD-CWT
+    /// `redacted_claim_keys` of its payload and its body, CC 2.6.1.10): the
+    /// SHA-256 of each disclosure's bytes, as CIRISVerify's
+    /// `edition2::disclosure::open` yields it. A takedown may cite one as its
+    /// `content_sha256`. Empty on every other row.
+    pub blind: Vec<[u8; 32]>,
 }
 
 /// What a key row says of its room, owned (the crate's `KeyRoom` borrows).
@@ -192,6 +206,53 @@ fn binding_owner(r: &PRow) -> Option<Key> {
     by_author.next().is_none().then(|| one.key.clone())
 }
 
+/// The SHA-256 a `file:v1` row's `body.digest` (`sha256:` and 64 hex)
+/// names; `None` for any other row or a digest not of that form.
+fn file_digest(r: &PRow) -> Option<[u8; 32]> {
+    if registry_pattern(&r.family) != "file:{version}" {
+        return None;
+    }
+    let d = r
+        .payload
+        .as_ref()?
+        .get_text("body")?
+        .get_text("digest")?
+        .as_text()?;
+    <[u8; 32]>::try_from(hex::decode(d.strip_prefix("sha256:")?).ok()?.as_slice()).ok()
+}
+
+/// The CDE simple value whose map entry holds a map's redacted-key digests
+/// (SD-CWT `redacted_claim_keys`).
+const SIMPLE_REDACTED_KEYS: u8 = 59;
+
+/// The digests of a `file:v1` row's blind members: the 32-byte entries of the
+/// `redacted_claim_keys` array of its payload and of its `body`. Empty on
+/// any other row, and on an entry that is not 32 bytes.
+#[must_use]
+pub fn blind_digests(r: &PRow) -> Vec<[u8; 32]> {
+    if registry_pattern(&r.family) != "file:{version}" {
+        return Vec::new();
+    }
+    let Some(p) = r.payload.as_ref() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for map in [Some(p), p.get_text("body")].into_iter().flatten() {
+        let Some(a) = map
+            .get(&ciris_verify_core::cde::Value::Simple(SIMPLE_REDACTED_KEYS))
+            .and_then(ciris_verify_core::cde::Value::as_array)
+        else {
+            continue;
+        };
+        out.extend(
+            a.iter()
+                .filter_map(ciris_verify_core::cde::Value::as_bytes)
+                .filter_map(|b| <[u8; 32]>::try_from(b).ok()),
+        );
+    }
+    out
+}
+
 /// Fill `row.aud` from its own bytes and `ctx`. Reads nothing else.
 /// # Errors
 /// [`ContentError::RoomUnresolved`] where the row names a room (or a seat
@@ -204,10 +265,16 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
             && r.author.is_none()
             && text(r, "dimension").is_some_and(|d| d.split(':').nth(1) == Some(s))
     };
+    // Kernel 0.6.3: a membership proposal (authored, unlike the counted
+    // stages) puts its invitee within its audience; it seats nobody.
+    let proposal = r.family.starts_with("membership:")
+        && text(r, "dimension").is_some_and(|d| d.split(':').nth(1) == Some("proposal"));
     let seat_act = if dim_stage("widening") {
         Some(SeatAct::Offer)
     } else if dim_stage("removal") {
         Some(SeatAct::Unseat)
+    } else if proposal {
+        Some(SeatAct::Propose)
     } else {
         None
     };
@@ -219,6 +286,14 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
         None if follows_family(&r.family) => ctx.placed_scope.unwrap_or("").to_owned(),
         None => String::new(),
     };
+    // Kernel 0.6.12 (`AudienceRow::recipient`; CC 5.1): an addressed row is,
+    // on the wire, a row that states `self` and names one recipient, its
+    // `for_key_id` where it carries one, else a Welcome's `sub` (the joiner).
+    let recipient: Option<Key> = for_key.map(str::to_owned).or_else(|| {
+        (r.family == ciris_verify_core::namespace_match::family_id(crate::present::mls::P_WELCOME)
+            && r.sub.starts_with(KEY_PREFIX))
+        .then(|| r.sub.clone())
+    });
     let mut named: Vec<Key> = Vec::new();
     if r.sub.starts_with(KEY_PREFIX) {
         named.push(r.sub.clone());
@@ -242,9 +317,24 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
                 ),
                 None => None,
             },
-            text(r, "member")
-                .map(|m| vec![m.to_owned()])
-                .unwrap_or_default(),
+            if proposal {
+                // The invitee: the proposal's `subject_key_ids`.
+                r.payload
+                    .as_ref()
+                    .and_then(|p| p.get_text("subject_key_ids"))
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_text())
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                text(r, "member")
+                    .map(|m| vec![m.to_owned()])
+                    .unwrap_or_default()
+            },
         ),
         None => (None, Vec::new()),
     };
@@ -253,6 +343,7 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
         scope,
         room,
         named,
+        recipient,
         names: r.names.clone(),
         seat_act,
         obj,
@@ -266,6 +357,8 @@ pub fn derive(row: &mut PRow, ctx: &AudCtx<'_>) -> Result<(), ContentError> {
         key_room: None,
         cited_by_bundle: false,
         binding_owner: binding_owner(r),
+        digest: file_digest(r),
+        blind: blind_digests(r),
     };
     row.aud = facts;
     Ok(())
@@ -283,6 +376,22 @@ impl super::k5::audience::AudienceRow for PRow {
     fn scope(&self) -> &str {
         &self.aud.scope
     }
+    /// v62.0.3 (Kernel 0.6.11; CC 2.6.1.11 at pre12): the scope the row STATES,
+    /// `None` where it states none (an empty fact), never a defaulted one.
+    fn stated_scope(&self) -> Option<&str> {
+        (!self.aud.scope.is_empty()).then_some(self.aud.scope.as_str())
+    }
+    /// v62.0.3 (Kernel 0.6.11): what this node holds of the genesis bundles
+    /// that name the row. A row a counted bundle (one Valid under the reader's
+    /// anchor: `ask::accord::bundle_facts`) cites under `refs.also.cites` is
+    /// named by a Valid bundle; otherwise no held bundle is read as naming it.
+    fn genesis(&self) -> super::k5::audience::Genesis {
+        if self.aud.cited_by_bundle {
+            super::k5::audience::Genesis::Valid
+        } else {
+            super::k5::audience::Genesis::Absent
+        }
+    }
     fn room(&self) -> Option<&Id> {
         self.aud.room.as_ref()
     }
@@ -291,6 +400,9 @@ impl super::k5::audience::AudienceRow for PRow {
     }
     fn named(&self) -> &[Key] {
         &self.aud.named
+    }
+    fn recipient(&self) -> Option<&Key> {
+        self.aud.recipient.as_ref()
     }
     fn names(&self) -> &[Id] {
         &self.aud.names

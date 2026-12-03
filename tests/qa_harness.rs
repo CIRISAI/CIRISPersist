@@ -1057,26 +1057,45 @@ async fn local_door_keeps_the_trace_as_emitted_on<B: QaBackend>(backend: Arc<B>)
         d
     });
     trace["trace_level"] = serde_json::json!("full_traces");
+    // One LLM_CALL component: its row lands in `trace_llm_calls`, which has
+    // no dedup key, so the replay below must not store it again.
+    let mut call = trace["components"][0].clone();
+    call["component_type"] = serde_json::json!("llm_call");
+    call["event_type"] = serde_json::json!("LLM_CALL");
+    call["data"] = serde_json::json!({
+        "attempt_index": 3, "seq": 3,
+        "handler_name": "EthicalPDMA",
+        "service_name": "OpenAICompatibleLLM",
+        "duration_ms": 900.0,
+        "status": "ok",
+        "prompt_tokens": 81,
+        "completion_tokens": 12,
+    });
+    trace["components"].as_array_mut().unwrap().push(call);
     let kept = keep_trace_local(&*backend, &trace)
         .await
         .expect("kept locally");
-    assert_eq!(kept.events, 3, "{kept:?}");
+    assert_eq!(kept.events, 4, "{kept:?}");
+    assert_eq!(kept.llm_calls, 1, "{kept:?}");
     let rows = events(&*backend).await;
     let mine: Vec<_> = rows
         .iter()
         .filter(|r| r.trace_id == "trace-local")
         .collect();
-    assert_eq!(mine.len(), 3);
+    assert_eq!(mine.len(), 4);
     for r in &mine {
-        assert_eq!(
-            r.payload["content"],
-            serde_json::json!(TEXT),
-            "stored as emitted"
-        );
+        if r.payload.contains_key("content") {
+            assert_eq!(
+                r.payload["content"],
+                serde_json::json!(TEXT),
+                "stored as emitted"
+            );
+        }
         assert!(!r.signature_verified, "persist verified no signature");
     }
     let again = keep_trace_local(&*backend, &trace).await.expect("a replay");
     assert_eq!(again.events, 0, "a replay stores nothing");
+    assert_eq!(again.llm_calls, 0, "nor its LLM call rows again");
 
     let mut own = trace.clone();
     own["trace_id"] = serde_json::json!("trace-local-self");

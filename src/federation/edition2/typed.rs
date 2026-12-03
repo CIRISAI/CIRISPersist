@@ -159,10 +159,9 @@ pub fn typed_plane_of(row_type: &str, family: &str) -> Option<TypedPlane> {
 /// by a LATER revocation in its own right (the effective bound is the
 /// minimum across them), a second row beside the first. So `refs.target`
 /// keeps ONE meaning on each of these planes (the revoked row, the
-/// cosigned event). A peer DE-ADMISSION rides the revocation family but is a
-/// retractable `scores` denial ([`typed_plane_of_row`]): not one of these.
+/// cosigned event).
 #[must_use]
-pub fn never_replaced(family: &str, payload: &Value) -> bool {
+pub fn never_replaced(family: &str) -> bool {
     if family == super::liveness::KEY_REVOCATION_FAMILY {
         return true;
     }
@@ -174,34 +173,12 @@ pub fn never_replaced(family: &str, payload: &Value) -> bool {
         return false;
     };
     match plane {
-        TypedPlane::Revocation => !payload
-            .get_text("dimension")
-            .and_then(Value::as_text)
-            .is_some_and(crate::federation::admission::is_peer_deadmission_dimension),
-        TypedPlane::OccurrenceRevocation | TypedPlane::Cosign | TypedPlane::KeyGrant => true,
+        TypedPlane::Revocation
+        | TypedPlane::OccurrenceRevocation
+        | TypedPlane::Cosign
+        | TypedPlane::KeyGrant => true,
         TypedPlane::Takedown | TypedPlane::Custody | TypedPlane::DeliveryReceipt => false,
     }
-}
-
-/// v62.0.0 (P1-fix4, E3's finding) — [`typed_plane_of`] for an admitted row:
-/// a peer DE-ADMISSION (`revocation:peer_admission:{reason}:v1`) carries the
-/// revocation family but is a `scores` denial about a peer, read by
-/// `admission::check_peer_deadmission` from the attestation plane; it is no
-/// entity revocation, so it rides no typed plane (no `revoked_at` to
-/// project). Every other row as [`typed_plane_of`].
-#[must_use]
-pub fn typed_plane_of_row(row: &AdmittedRow) -> Option<TypedPlane> {
-    let plane = typed_plane_of(&row.row_type, &row.family)?;
-    if plane == TypedPlane::Revocation
-        && row
-            .payload
-            .get_text("dimension")
-            .and_then(Value::as_text)
-            .is_some_and(crate::federation::admission::is_peer_deadmission_dimension)
-    {
-        return None;
-    }
-    Some(plane)
 }
 
 /// v62.0.0 (SL-fix1) — the `slashing:{outcome}` family, as CC's registry
@@ -360,14 +337,6 @@ fn identity_refs_of(p: &Value, member: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// `body.note`, the free text a coded `reason` leaves (CC 2.6.1.10).
-fn note_of(p: &Value) -> Option<String> {
-    p.get_text("body")
-        .and_then(|b| b.get_text("note"))
-        .and_then(Value::as_text)
-        .map(str::to_owned)
-}
-
 /// The `n`-th segment of the payload's `dimension` (0 is the stem).
 fn dimension_segment(p: &Value, n: usize) -> Option<&str> {
     text_of(p, "dimension")?.split(':').nth(n)
@@ -455,7 +424,7 @@ fn put_digests_hex(row: &AdmittedRow, o: &mut serde_json::Map<String, serde_json
 ///   2), `family_id` → `family_key_id`.
 /// - `delivery_receipt`: `chunk_root` as hex.
 pub fn project_envelope(row: &AdmittedRow, o: &mut serde_json::Map<String, serde_json::Value>) {
-    let Some(plane) = typed_plane_of_row(row) else {
+    let Some(plane) = typed_plane_of(&row.row_type, &row.family) else {
         return;
     };
     match plane {
@@ -560,7 +529,7 @@ pub fn unproject_payload(family_id: &str, m: &mut Vec<(Value, Value)>) {
 
 /// **An `identity:occurrence_revocation` statement as the revocation it
 /// states**: `identity_key_id`, `occurrence_key_id` (the row's `sub`),
-/// `revoked_at`, `effective_at`, the coded `reason` (or `body.note`), the
+/// `revoked_at`, `effective_at`, the coded `reason` (`body.note` is blinded and never read), the
 /// `witness_set`. `persist_row_hash` is the store's.
 ///
 /// # Errors
@@ -579,7 +548,8 @@ pub fn occurrence_revocation_of(row: &AdmittedRow) -> Result<IdentityOccurrenceR
     }
     let reason = match p.get_text("reason") {
         Some(Value::Uint(n)) => Some(n.to_string()),
-        _ => note_of(p),
+        // `body.note` is blinded (CC 2.6.1.10): never read here.
+        _ => None,
     };
     Ok(IdentityOccurrenceRevocation {
         identity_key_id: identity.to_owned(),
@@ -601,7 +571,7 @@ const REVOCATION_INSTANTS: [&str; 4] =
 /// [`Revocation`] it states**, for an entity with a key (the row's `sub`, an
 /// identity-ref): the subject digest (`revoked_key_sha256_ed25519_raw`, the
 /// sub's held Ed25519 half, read by the caller), the revoker (`iss`), the
-/// instants, the reason (`body.note`, else the coded `{reason}` leaf). The
+/// instants, the reason (the coded `{reason}` leaf; `body.note` is blinded). The
 /// envelope is the payload's projection with the earlier binding stamped
 /// in (`admission::bind_revocation_into_envelope`); the signature columns
 /// hold the statement's composite (base64), which the vouch names.
@@ -623,7 +593,8 @@ pub fn revocation_of(
             }
         }
     }
-    let reason = note_of(p).or_else(|| dimension_segment(p, 2).map(str::to_owned));
+    // The coded `{reason}` leaf; `body.note` is blinded and never read.
+    let reason = dimension_segment(p, 2).map(str::to_owned);
     let marker = composite_signature_b64(&row.bytes);
     let mut revocation = Revocation {
         revocation_id: row.row_id.hex(),
@@ -1231,6 +1202,7 @@ fn refs_naming(role: &str, row: &RowId) -> Value {
 ///
 /// # Errors
 /// An instant before 1970.
+#[allow(clippy::too_many_arguments)]
 pub fn occurrence_revocation_payload(
     revocation: &IdentityOccurrenceRevocation,
     author: Option<&str>,
@@ -1239,6 +1211,7 @@ pub fn occurrence_revocation_payload(
     further_heads: &[RowId],
     cites: &[RowId],
     asserted_at_ms: u64,
+    at: &crate::ask::produce::BindingScope<'_>,
 ) -> Result<Value, Error> {
     let mut m = vec![
         ("asserted_at", Value::Uint(asserted_at_ms)),
@@ -1260,14 +1233,22 @@ pub fn occurrence_revocation_payload(
     if !revocation.witness_set.is_empty() {
         m.push(("witness_set", identity_set(&revocation.witness_set)));
     }
+    // CC 2.1 at pre12: `cohort_scope` REQUIRED, no wire default. The family
+    // takes self, a family, a room, addressed or the commons
+    // (`manifests/family_placement.tsv`): the caller says which.
+    push_placement(&mut m, at);
     Ok(det_map(m))
 }
 
-/// The payload of a `revocation:{entity_type}:{reason}` row by `author`.
-/// `note` rides `body.note` (the free text); `target` names a revoked row.
+/// The payload of a `revocation:{entity_type}:{reason}` row by `author`, and
+/// the disclosures of its blind members. `target` names a revoked row. A
+/// `note` (free text) is `body.note`, which every family blinds (CC
+/// 2.6.1.10): it is minted as a disclosure
+/// ([`crate::federation::erasable::seal`]), its digest in `body`'s redacted
+/// keys, and rides beside the statement, never in the payload.
 ///
 /// # Errors
-/// An instant before 1970.
+/// An instant before 1970; a note the minter refuses (no salt drawn).
 #[allow(clippy::too_many_arguments)]
 pub fn revocation_payload(
     author: &str,
@@ -1279,7 +1260,8 @@ pub fn revocation_payload(
     note: Option<&str>,
     target: Option<&RowId>,
     asserted_at_ms: u64,
-) -> Result<Value, Error> {
+    at: &crate::ask::produce::BindingScope<'_>,
+) -> Result<(Value, crate::federation::erasable::DisclosureSet), Error> {
     let mut m = vec![
         ("asserted_at", Value::Uint(asserted_at_ms)),
         ("author", text(author)),
@@ -1299,7 +1281,17 @@ pub fn revocation_payload(
     if let Some(t) = target {
         m.push(("refs", refs_naming(TARGET_ROLE, t)));
     }
-    Ok(det_map(m))
+    // CC 2.1 at pre12: placement REQUIRED; the caller chooses (the family
+    // takes self, a family, a room or the commons).
+    push_placement(&mut m, at);
+    let payload = det_map(m);
+    if note.is_none() {
+        return Ok((
+            payload,
+            crate::federation::erasable::DisclosureSet::default(),
+        ));
+    }
+    Ok(crate::federation::erasable::seal(&payload, &["body.note"])?)
 }
 
 /// The members of a takedown notice beyond its claimant and content.
@@ -1633,5 +1625,16 @@ pub fn fill_context_from_bytes(
         } else {
             vec![crate::federation::types::identity_type::USER.to_owned()]
         });
+    }
+}
+
+/// The `cohort_scope` member, and the id member the scope needs, pushed onto a
+/// payload under construction (CC 2.1: `community_id` iff the scope is
+/// `community` or `affiliations`, `family_id` iff `family`).
+fn push_placement(m: &mut Vec<(&'static str, Value)>, at: &crate::ask::produce::BindingScope<'_>) {
+    let (cohort, id) = at.members();
+    m.push(("cohort_scope", text(cohort)));
+    if let Some((member, v)) = id {
+        m.push((member, text(v)));
     }
 }

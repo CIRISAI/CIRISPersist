@@ -212,6 +212,7 @@ async fn bind(node: &World, author: Option<&World>, head: RowId) -> RowId {
             onion_hop_xwing_pubkey: Some(xw(11, 3)),
         }),
         head: Some(head),
+        cohort_scope: Some("federation".into()),
         ..Default::default()
     };
     let d = node.eng.federation_directory();
@@ -323,6 +324,8 @@ async fn owned() -> (World, World, RowId, RowId, RowId) {
             &["infra:serve".to_owned()],
             &owner.iref,
             &hex::encode(identity_ref_thumbprint(&owner.iref).expect("an identity-ref")),
+            &ciris_persist::ask::produce::BindingScope::Federation,
+            None,
             now_ms(),
         )
         .await

@@ -388,6 +388,7 @@ pub const FAMILIES: &[FamilyPayload] = &[
             m("encryption_pubkeys", Ty::Map, O, "encryption_pubkeys: exactly x25519 (bstr 32) and ml_kem_768 (bstr 1184)"),
             m("build_manifest_hash", Ty::Digest, O, "build_manifest_hash"),
             m("valid_until", Ty::Ms, O, "valid_until (absent: indefinite; present: later than asserted_at)"),
+            m("for_key_id", Ty::IdentityRef, O, "for_key_id: the one contact an ADDRESSED occurrence is for, with cohort_scope self (CC 5.4.6, 6.1.9)"),
         ],
         refs: &[
             RefRole { role: "head", presence: R, from: "the last landed self-roster row of the identity (CC 2.7 rulings item 2); the first bind of a new identity names the genesis key's own key:record row" },
@@ -413,6 +414,7 @@ pub const FAMILIES: &[FamilyPayload] = &[
             m("effective_at", Ty::Ms, R, "effective_at (may be later than asserted_at)"),
             m("reason", Ty::Uint, O, "reason, as a code of the closed registry (free text: body.note)"),
             m("witness_set", Ty::IdentityRefs, O, "witness_set"),
+            m("for_key_id", Ty::IdentityRef, O, "for_key_id: the contact the revoked occurrence was addressed to, with cohort_scope self (CC 5.4.6, 6.1.9)"),
         ],
         refs: &[
             RefRole { role: "head", presence: R, from: "the last landed self-roster row of the identity (CC 2.7 rulings item 2); the first bind of a new identity names the genesis key's own key:record row" },
@@ -1044,9 +1046,6 @@ pub enum Leaves {
     /// The table maps these leaves; a payload at another registered leaf
     /// is not this table's (its forward payload is OPEN) and passes.
     Mapped(&'static [&'static str]),
-    /// v62.0.0 (wave P1e) — the table maps every leaf but these; a payload at
-    /// one of these is not this table's and passes.
-    Except(&'static [&'static str]),
 }
 
 /// v62.0.0 (wave P1) — the leaves each parameterised family's table
@@ -1063,14 +1062,6 @@ pub const LEAVES: &[(&str, Leaves)] = &[
     (
         "deferral:response:{outcome}",
         Leaves::Closed(&["approved", "rejected"]),
-    ),
-    // v62.0.0 (wave P1e, E3) — a peer de-admission
-    // (`revocation:peer_admission:{reason}:v1`) is a `scores` denial (a
-    // negative score about the peer), not an entity revocation: its payload
-    // is not this table's (no `revoked_at` / `effective_at`).
-    (
-        "revocation:{entity_type}:{reason}",
-        Leaves::Except(&["peer_admission"]),
     ),
 ];
 
@@ -1934,19 +1925,20 @@ fn check_prose(family_id: &str, payload: &Value, names: &[Name]) -> Result<(), S
             }
         }
         "location_proof:{version}" => {
+            // v62.0.3 (CIRISServer#912) — the v61 door's whole one-row gate,
+            // restored: lowercase hex, a structurally valid H3 cell, its
+            // encoded resolution equal to `cell_resolution`, and that
+            // resolution at most 7 (rough-only, CC 2.6.6.1).
             let res = payload.get_text("cell_resolution").and_then(Value::as_u64);
-            if res.is_some_and(|r| r > 7) {
-                return Err(format!(
-                    "cell_resolution {res:?} is finer than 7: a location proof is rough-only (CC 2.6.6.1)"
-                ));
-            }
+            let res = res
+                .and_then(|r| u8::try_from(r).ok())
+                .ok_or_else(|| format!("cell_resolution {res:?} is not an H3 resolution"))?;
             let cell = payload
                 .get_text("cell_id")
                 .and_then(Value::as_text)
                 .unwrap_or("");
-            if cell.is_empty() || !cell.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-                return Err("cell_id is the H3 cell in lowercase hex".into());
-            }
+            crate::federation::location::validate_location_cell(cell, res)
+                .map_err(|e| e.to_string())?;
         }
         "custody:{kind}" => {
             // CC 3.1.3.3: the 72-hour window is read from the instant; the
@@ -2027,7 +2019,6 @@ pub fn check(family_id: &str, payload: &Value) -> Result<(), Error> {
                 return Err(fail(format!("`{l}` is not a leaf of this family")));
             }
             (Leaves::Mapped(set), Some(l)) if !set.contains(&l) => return Ok(()),
-            (Leaves::Except(set), Some(l)) if set.contains(&l) => return Ok(()),
             _ => {}
         }
     }
@@ -2118,10 +2109,6 @@ pub fn render_markdown() -> String {
                 Leaves::Closed(set) => {
                     out.push_str(&format!("- **Leaves (closed):** {}\n", codes(set)));
                 }
-                Leaves::Except(set) => out.push_str(&format!(
-                    "- **Leaves not mapped:** {} (that leaf's payload is not this table's)\n",
-                    codes(set)
-                )),
                 Leaves::Mapped(set) => out.push_str(&format!(
                     "- **Leaves mapped:** {} (another leaf's payload is OPEN, not this table's)\n",
                     codes(set)

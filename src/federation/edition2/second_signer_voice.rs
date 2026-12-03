@@ -201,7 +201,8 @@ where
         StatementOutcome::Row { row_id, .. }
         | StatementOutcome::Voice { row_id, .. }
         | StatementOutcome::KeyPlane { row_id, .. }
-        | StatementOutcome::Pending { row_id, .. } => *row_id,
+        | StatementOutcome::Pending { row_id, .. }
+        | StatementOutcome::Dropped { row_id, .. } => *row_id,
     };
     row_status(dir, &row_id).await
 }

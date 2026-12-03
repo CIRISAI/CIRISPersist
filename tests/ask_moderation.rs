@@ -1,0 +1,2181 @@
+//! v62.0.3 — a room's moderation rows over a real store, both backends
+//! (`ciris_persist::ask::moderation`; CIRISServer#911, #914). Every row is
+//! made by a producer, signed by a person's own key and put through the
+//! statement door; every answer is the crate's (`seat::act_in_force`,
+//! `seat::members_at`).
+//!
+//! Postgres runs when `CIRIS_PERSIST_TEST_PG_URL` is set; the people are
+//! fresh random keys each run, so a shared database holds no earlier run's
+//! answer for them.
+
+#![cfg(feature = "sqlite")]
+
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::moderation::{
+    act_standing, content_class_flag, content_class_flags, lifted_item_view, lone_act_in_force,
+    members_action_tombstone, members_count, members_vote, members_window_step, moderation_ballot,
+    objection_raised, peer_readmission, peer_refusal, peer_refusal_update, quarantine_release,
+    quarantine_withhold, refused_peers, report_state, slashing_verdict, view_consent,
+    window_landing, Flag, Landing, PeerRefusal, RoomAct, Standing, WindowAt, WindowStep,
+    MEMBERS_ACTION_BASIS,
+};
+use ciris_persist::ask::produce::{
+    content_row, content_withdraw, found_room, further_voice, ContentFacts, Founder, Founding,
+    GroupKind, Pen, Retraction, RoomVoice,
+};
+use ciris_persist::ask::seats::group_id32;
+use ciris_persist::ask::seats::AskError;
+use ciris_persist::federation::edition2::emit::{draft_row, sorted_map};
+use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::present::k5::moderation::{ReportState, Viewer, Vote};
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ciris_verify_core::cde::Value;
+use ed25519_dalek::SigningKey;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+fn fresh() -> [u8; 32] {
+    let mut b = [0u8; 32];
+    b[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b
+}
+
+struct Person {
+    engine: Engine,
+    pen: Pen,
+    record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
+}
+
+async fn person(dsn: &str) -> Person {
+    let seed: [u8; 32] = fresh();
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "ask-moderation").unwrap();
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&seed),
+        format!("ask-moderation-{}", hex::encode(&seed[..4])),
+        Some(Arc::new(mldsa)),
+        Some("ask-moderation".into()),
+    ));
+    let engine = Engine::with_signer_pre_genesis(signer.clone(), dsn)
+        .await
+        .expect("engine");
+    let (kid, iss) = signer_identity(&signer).await.expect("identity");
+    let key = composite_public_key(&signer).await.expect("key");
+    let rec: Draft = key_record_draft(&key, &["user"], 0, None, None).expect("record draft");
+    let record = engine.sign_draft(&rec).await.expect("sign record");
+    Person {
+        engine,
+        pen: Pen { kid, iss },
+        record,
+        key,
+    }
+}
+
+async fn sign(p: &Person, d: &Draft) -> Vec<u8> {
+    p.engine.sign_draft(d).await.expect("sign draft")
+}
+
+async fn put(e: &Engine, st: &[u8]) -> RowId {
+    e.put_edition2_statement(st, None).await.expect("kept");
+    RowId::of_statement(st).expect("row id")
+}
+
+async fn people(dsn: &str, n: usize) -> Vec<Person> {
+    let mut v = Vec::new();
+    for _ in 0..n {
+        v.push(person(dsn).await);
+    }
+    for p in &v {
+        v[0].engine
+            .put_edition2_statement(&p.record, None)
+            .await
+            .expect("record");
+    }
+    v
+}
+
+/// A community founded by `a` and `b`, `a` holding `moderate` and `slash`.
+async fn room(a: &Person, b: &Person) -> (String, RowId) {
+    let founders = [
+        Founder {
+            key: a.pen.iss.clone(),
+            role: None,
+        },
+        Founder {
+            key: b.pen.iss.clone(),
+            role: None,
+        },
+    ];
+    let holder = [a.pen.iss.as_str()];
+    let duties: [(&str, &[&str]); 2] = [("moderate", &holder), ("slash", &holder)];
+    let founded = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "moderated",
+            founders: &founders,
+            duty_holders: &duties,
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &fresh(),
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found");
+    let fa = sign(a, &founded.draft).await;
+    let fb = sign(b, &further_voice(&fa, &b.pen).unwrap()).await;
+    let head = put(&a.engine, &fa).await;
+    put(&a.engine, &fb).await;
+    (founded.group, head)
+}
+
+fn act<'a>(group: &'a str, head: &'a RowId, at: u64) -> RoomAct<'a> {
+    RoomAct {
+        kind: GroupKind::Community,
+        group,
+        head: &head.0,
+        voice: RoomVoice::Public,
+        asserted_at_ms: at,
+    }
+}
+
+// ------------------------------------------------------------- quarantine
+
+async fn ladder_body(dsn: &str) {
+    let ps = people(dsn, 2).await;
+    let (a, b) = (&ps[0], &ps[1]);
+    let e = &a.engine;
+    let dir = e.federation_directory();
+    let (group, head) = room(a, b).await;
+    let gid = group_id32(&group).expect("group id");
+
+    // a holds `slash`: its withhold of b's key is in force.
+    let w = sign(
+        a,
+        &quarantine_withhold(&a.pen, &act(&group, &head, 2000), &b.pen.iss).unwrap(),
+    )
+    .await;
+    let w_id = put(e, &w).await;
+    assert!(
+        lone_act_in_force(dir.as_ref(), &gid, &w_id)
+            .await
+            .expect("ask"),
+        "a slash holder's withhold is in force"
+    );
+
+    // b holds no `slash`: its withhold of a's key is not.
+    let x = sign(
+        b,
+        &quarantine_withhold(&b.pen, &act(&group, &head, 2100), &a.pen.iss).unwrap(),
+    )
+    .await;
+    let x_id = put(e, &x).await;
+    assert!(
+        !lone_act_in_force(dir.as_ref(), &gid, &x_id)
+            .await
+            .expect("ask"),
+        "a withhold by a key with no slash seat is not in force"
+    );
+
+    // A slashing verdict on a proven ground fires; `not_proven` does not.
+    let s = sign(
+        a,
+        &slashing_verdict(
+            &a.pen,
+            &act(&group, &head, 2200),
+            &b.pen.iss,
+            "proven_rogue",
+        )
+        .unwrap(),
+    )
+    .await;
+    let s_id = put(e, &s).await;
+    assert!(lone_act_in_force(dir.as_ref(), &gid, &s_id)
+        .await
+        .expect("ask"));
+    let n = sign(
+        a,
+        &slashing_verdict(&a.pen, &act(&group, &head, 2300), &b.pen.iss, "not_proven").unwrap(),
+    )
+    .await;
+    let n_id = put(e, &n).await;
+    assert!(!lone_act_in_force(dir.as_ref(), &gid, &n_id)
+        .await
+        .expect("ask"));
+
+    // The withholder's release lifts the withhold.
+    let r = sign(
+        a,
+        &quarantine_release(&a.pen, &act(&group, &head, 2400), &b.pen.iss, &w_id.0).unwrap(),
+    )
+    .await;
+    put(e, &r).await;
+    assert!(
+        !lone_act_in_force(dir.as_ref(), &gid, &w_id)
+            .await
+            .expect("ask"),
+        "a release in force lifts the withhold"
+    );
+
+    // A row not held is waited on, never answered.
+    let missing = RowId(fresh());
+    assert!(matches!(
+        lone_act_in_force(dir.as_ref(), &gid, &missing).await,
+        Err(ciris_persist::ask::seats::AskError::Waiting { .. })
+    ));
+
+    // A peer refusal is not a `revocation:*` row (CC's ruling on #914): a
+    // `revocation:peer_admission:v1` row is refused at the door.
+    let t = |x: &str| Value::Text(x.to_owned());
+    let payload = sorted_map(vec![
+        (t("author"), t(&a.pen.iss)),
+        (t("dimension"), t("revocation:peer_admission:v1")),
+        (t("revoked_at"), Value::Uint(2500)),
+        (t("effective_at"), Value::Uint(2500)),
+        (t("asserted_at"), Value::Uint(2500)),
+        (t("cohort_scope"), t("self")),
+    ]);
+    let family = ciris_verify_core::namespace_match::family_id("revocation:{entity_type}:{reason}");
+    let rev = draft_row(
+        &a.pen.kid, &a.pen.iss, &b.pen.iss, "scores", &family, &payload,
+    )
+    .expect("draft");
+    let rev = sign(a, &rev).await;
+    assert!(
+        e.put_edition2_statement(&rev, None).await.is_err(),
+        "a revocation:peer_admission:v1 row must be refused"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_the_admin_ladder_is_the_crates_lone_acts() {
+    ladder_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_the_admin_ladder_is_the_crates_lone_acts() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    ladder_body(&dsn).await;
+}
+
+// ------------------------------------------------------------------ flags
+
+async fn flags_body(dsn: &str) {
+    let ps = people(dsn, 2).await;
+    let (a, b) = (&ps[0], &ps[1]);
+    let e = &a.engine;
+    let dir = e.federation_directory();
+    let (group, head) = room(a, b).await;
+    let gid = group_id32(&group).expect("group id");
+
+    // b's message.
+    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2000,
+    };
+    let msg = sign(
+        b,
+        &content_row(&b.pen, "chat:message:v1", &body, &facts).unwrap(),
+    )
+    .await;
+    let item = put(e, &msg).await;
+
+    // The moderator's flag, and a label by a member who holds no duty.
+    let flag = |p: &Person, at| {
+        content_class_flag(
+            &p.pen,
+            &act(&group, &head, at),
+            &Flag {
+                item: &item.0,
+                author: &b.pen.iss,
+                class: "reported",
+            },
+        )
+        .unwrap()
+    };
+    let fa = sign(a, &flag(a, 2100)).await;
+    let fa_id = put(e, &fa).await;
+    let fb = sign(b, &flag(b, 2200)).await;
+    let fb_id = put(e, &fb).await;
+
+    let got = content_class_flags(dir.as_ref(), &gid, &item)
+        .await
+        .expect("flags");
+    assert!(got.waiting.is_empty(), "{got:?}");
+    assert_eq!(got.flags.len(), 2, "{got:?}");
+    let of = |id: &RowId| got.flags.iter().find(|f| f.flag == *id).expect("flag read");
+    assert!(of(&fa_id).by_moderator, "a holds moderate at the head");
+    assert!(!of(&fb_id).by_moderator, "b holds no moderate seat");
+    assert_eq!(of(&fa_id).class, "reported");
+    assert!(of(&fa_id).retractions.is_empty());
+
+    // The moderator clears its flag: the withdrawal is held and named.
+    let clear = sign(
+        a,
+        &content_withdraw(
+            &a.pen,
+            &Retraction {
+                target_statement: &fa,
+                head: &head.0,
+                voice: RoomVoice::Public,
+                asserted_at_ms: 2300,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let clear_id = put(e, &clear).await;
+    let got = content_class_flags(dir.as_ref(), &gid, &item)
+        .await
+        .expect("flags");
+    let f = got.flags.iter().find(|f| f.flag == fa_id).expect("flag");
+    assert_eq!(f.retractions, vec![clear_id]);
+
+    // A member's ballot on b's `reported` flag names it in `refs.answers`.
+    let ballot = sign(
+        a,
+        &moderation_ballot(&a.pen, &act(&group, &head, 2400), &fb_id.0, "against").unwrap(),
+    )
+    .await;
+    let ballot_id = put(e, &ballot).await;
+    assert!(moderation_ballot(&a.pen, &act(&group, &head, 2400), &fb_id.0, "maybe").is_err());
+    let got = content_class_flags(dir.as_ref(), &gid, &item)
+        .await
+        .expect("flags");
+    let f = got.flags.iter().find(|f| f.flag == fb_id).expect("flag");
+    assert_eq!(f.ballots, vec![ballot_id]);
+
+    // The viewer's reveal of the item is kept by the door.
+    let rv = sign(
+        a,
+        &view_consent(&a.pen, &act(&group, &head, 2500), "reported", &item.0).unwrap(),
+    )
+    .await;
+    put(e, &rv).await;
+    let held = ciris_persist::ask::rows::RowSet::gather(
+        dir.as_ref(),
+        &[RowId::of_statement(&rv).unwrap()],
+    )
+    .await
+    .expect("gather");
+    assert!(held.lacks.is_empty(), "the reveal is held");
+
+    // No flag on another item.
+    let none = content_class_flags(dir.as_ref(), &gid, &RowId(fresh()))
+        .await
+        .expect("flags");
+    assert!(none.flags.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_flags_name_their_item_and_the_crate_reads_the_moderator() {
+    flags_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_flags_name_their_item_and_the_crate_reads_the_moderator() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    flags_body(&dsn).await;
+}
+
+// ------------------------------------------------------------ peer refusal
+
+async fn refusal_body(dsn: &str) {
+    let ps = people(dsn, 3).await;
+    let (n, b, c) = (&ps[0], &ps[1], &ps[2]);
+    let e = &n.engine;
+    let dir = e.federation_directory();
+    let set =
+        |xs: &[&Person]| -> BTreeSet<String> { xs.iter().map(|p| p.pen.iss.clone()).collect() };
+
+    // Nothing configured: nobody is refused.
+    assert!(refused_peers(dir.as_ref(), &n.pen.iss)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // The node refuses b and c: its own `config:admission` row at self.
+    let both = set(&[b, c]);
+    let first = sign(
+        n,
+        &peer_refusal(
+            &n.pen,
+            &PeerRefusal {
+                node: &n.pen.iss,
+                refused: &both,
+                head: None,
+                asserted_at_ms: 1000,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    put(e, &first).await;
+    assert_eq!(refused_peers(dir.as_ref(), &n.pen.iss).await.unwrap(), both);
+
+    // An owner-less node's row naming a head is refused by the producer
+    // (the node's own row names none).
+    assert!(peer_refusal(
+        &n.pen,
+        &PeerRefusal {
+            node: &n.pen.iss,
+            refused: &both,
+            head: Some(&fresh()),
+            asserted_at_ms: 1000,
+        },
+    )
+    .is_err());
+
+    // Re-admitting b supersedes the row with the set without b.
+    let r = PeerRefusal {
+        node: &n.pen.iss,
+        refused: &both,
+        head: None,
+        asserted_at_ms: 2000,
+    };
+    assert!(peer_readmission(&n.pen, &r, "nobody", &first).is_err());
+    let second = sign(
+        n,
+        &peer_readmission(&n.pen, &r, &b.pen.iss, &first).unwrap(),
+    )
+    .await;
+    put(e, &second).await;
+    assert_eq!(
+        refused_peers(dir.as_ref(), &n.pen.iss).await.unwrap(),
+        set(&[c])
+    );
+
+    // A change states the whole new set.
+    let none = BTreeSet::new();
+    let third = sign(
+        n,
+        &peer_refusal_update(
+            &n.pen,
+            &PeerRefusal {
+                node: &n.pen.iss,
+                refused: &none,
+                head: None,
+                asserted_at_ms: 3000,
+            },
+            &second,
+        )
+        .unwrap(),
+    )
+    .await;
+    put(e, &third).await;
+    assert!(refused_peers(dir.as_ref(), &n.pen.iss)
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_peer_refusal_is_the_nodes_admission_config() {
+    refusal_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_peer_refusal_is_the_nodes_admission_config() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    refusal_body(&dsn).await;
+}
+
+// ------------------------------------------- the members' action tombstone
+
+/// A proposal this node does not hold is waited on, and no tombstone is
+/// written.
+async fn tombstone_waits_body(dsn: &str) {
+    let ps = people(dsn, 2).await;
+    let (a, b) = (&ps[0], &ps[1]);
+    let (group, _) = room(a, b).await;
+    let gid = group_id32(&group).expect("group id");
+    let dir = a.engine.federation_directory();
+    let proposal = RowId(fresh());
+    assert!(matches!(
+        members_vote(dir.as_ref(), &gid, &proposal).await,
+        Err(AskError::Waiting { .. })
+    ));
+    let sha = hex::encode(fresh());
+    assert!(matches!(
+        members_action_tombstone(
+            dir.as_ref(),
+            &gid,
+            &proposal,
+            &sha,
+            &a.pen.iss,
+            chrono::Utc::now()
+        )
+        .await,
+        Err(AskError::Waiting { .. })
+    ));
+    // A malformed digest is refused before anything is asked.
+    assert!(matches!(
+        members_action_tombstone(
+            dir.as_ref(),
+            &gid,
+            &proposal,
+            "XY",
+            &a.pen.iss,
+            chrono::Utc::now()
+        )
+        .await,
+        Err(AskError::Directory(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_the_members_tombstone_waits_for_the_count() {
+    tombstone_waits_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_the_members_tombstone_waits_for_the_count() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    tombstone_waits_body(&dsn).await;
+}
+
+/// CC 4.5.13, the protective default: a report raised in the room that
+/// reaches the close of its window with no keep-decision and no vote carried
+/// is REMOVED, and each node reads that from the closed window. The tombstone
+/// (the proposal id where a notice id stands, the bytes plane, the content
+/// digest, `community_standards`, 30 days) is written once on every node, and
+/// a re-run writes nothing. A vote that carried to KEEP writes none (Kernel
+/// 0.6.11 `moderation::report_state`: the vote to keep is `Keep`), and neither
+/// does an open window. The Kernel's window reading counts; nothing here does.
+async fn tombstone_written_body(dsn: &str) {
+    let ps = people(dsn, 2).await;
+    let (a, b) = (&ps[0], &ps[1]);
+    let (group, head) = room(a, b).await;
+    let gid = group_id32(&group).expect("group id");
+    let dir = a.engine.federation_directory();
+    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 1500,
+    };
+    let msg = sign(
+        b,
+        &content_row(&b.pen, "chat:message:v1", &body, &facts).unwrap(),
+    )
+    .await;
+    let item = put(&a.engine, &msg).await;
+    // b (no duty) raises a `reported` flag on its own item.
+    let flag = sign(
+        b,
+        &content_class_flag(
+            &b.pen,
+            &act(&group, &head, 1600),
+            &Flag {
+                item: &item.0,
+                author: &b.pen.iss,
+                class: "reported",
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let proposal = put(&a.engine, &flag).await;
+    let sha = hex::encode(fresh());
+    let now = chrono::Utc::now();
+    let later = now + chrono::Duration::days(3);
+
+    // The window is open: nothing is written.
+    assert!(matches!(
+        members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, now).await,
+        Err(AskError::Undecided { .. })
+    ));
+    // Undefended, the window closed: removed, and the tombstone is written.
+    let t = members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
+        .await
+        .expect("removed");
+    assert_eq!(t.notice_id, hex::encode(proposal.0));
+    assert!(t.tombstoned);
+    assert_eq!(t.settles_at, later + chrono::Duration::days(30));
+    assert_eq!(MEMBERS_ACTION_BASIS, "community_standards");
+    let again = members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
+        .await
+        .expect("removed");
+    assert!(!again.tombstoned);
+
+    // A second report kept by the moderator's own `for` writes no tombstone.
+    let flag2 = sign(
+        b,
+        &content_class_flag(
+            &b.pen,
+            &act(&group, &head, 1650),
+            &Flag {
+                item: &item.0,
+                author: &b.pen.iss,
+                class: "reported",
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    // (same item, another instant: a distinct row)
+    let kept = put(&a.engine, &flag2).await;
+    let v = sign(
+        a,
+        &moderation_ballot(&a.pen, &act(&group, &head, 1700), &kept.0, "for").unwrap(),
+    )
+    .await;
+    put(&a.engine, &v).await;
+    assert!(matches!(
+        members_action_tombstone(dir.as_ref(), &gid, &kept, &sha, &a.pen.iss, later).await,
+        Err(AskError::Undecided { .. })
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_an_undefended_report_writes_the_tombstone() {
+    tombstone_written_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_an_undefended_report_writes_the_tombstone() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    tombstone_written_body(&dsn).await;
+}
+
+// ----------------------------------------- the members' lift (CC 4.5.13)
+
+/// A community founded by every person in `ps`, the people at `holders` each
+/// holding `moderate` and `slash`.
+async fn room_n(ps: &[Person], holders: &[usize]) -> (String, RowId) {
+    let founders: Vec<Founder> = ps
+        .iter()
+        .map(|p| Founder {
+            key: p.pen.iss.clone(),
+            role: None,
+        })
+        .collect();
+    let hs: Vec<&str> = holders.iter().map(|&i| ps[i].pen.iss.as_str()).collect();
+    let duties: [(&str, &[&str]); 2] = [("moderate", &hs), ("slash", &hs)];
+    let founded = found_room(
+        &ps[0].pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "moderated",
+            founders: &founders,
+            duty_holders: &duties,
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &fresh(),
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found");
+    let first = sign(&ps[0], &founded.draft).await;
+    let head = put(&ps[0].engine, &first).await;
+    for p in &ps[1..] {
+        let v = sign(p, &further_voice(&first, &p.pen).unwrap()).await;
+        put(&ps[0].engine, &v).await;
+    }
+    (founded.group, head)
+}
+
+fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// One objector of a lift case: who (an index into the room), and the signed
+/// instant as a distance behind now (ms); the node holds it NOW either way.
+struct Obj {
+    by: usize,
+    signed_behind_ms: i64,
+}
+
+fn obj(by: usize) -> Obj {
+    Obj {
+        by,
+        signed_behind_ms: 0,
+    }
+}
+
+struct LiftCase {
+    name: &'static str,
+    /// Members of the room (person 0 holds the duties and authors the act).
+    members: usize,
+    objectors: Vec<Obj>,
+    /// The caller's instant, ms ahead of now.
+    now_ahead_ms: i64,
+    want: Standing,
+    /// The voices still needed.
+    needed: usize,
+    /// How many members are still unheard.
+    unheard: usize,
+}
+
+async fn lift_body(dsn: &str) {
+    let cases = vec![
+        LiftCase {
+            name: "below the floor: one voice of a base of two stands",
+            members: 3,
+            objectors: vec![obj(1)],
+            now_ahead_ms: 0,
+            want: Standing::Stands,
+            needed: 1,
+            unheard: 1,
+        },
+        LiftCase {
+            name: "a strict majority of the base lifts",
+            members: 4,
+            objectors: vec![obj(1), obj(2)],
+            now_ahead_ms: 0,
+            want: Standing::Lifted,
+            needed: 0,
+            unheard: 1,
+        },
+        LiftCase {
+            name: "exactly half of the base stands",
+            members: 5,
+            objectors: vec![obj(1), obj(2)],
+            now_ahead_ms: 0,
+            want: Standing::Stands,
+            needed: 1,
+            unheard: 2,
+        },
+        LiftCase {
+            name: "the author's own objection is no voice",
+            members: 3,
+            objectors: vec![obj(0), obj(1)],
+            now_ahead_ms: 0,
+            want: Standing::Stands,
+            needed: 1,
+            unheard: 1,
+        },
+        LiftCase {
+            name: "an objection first held later than W after it was signed is no voice",
+            members: 3,
+            objectors: vec![
+                obj(1),
+                Obj {
+                    by: 2,
+                    signed_behind_ms: 4 * DAY_MS,
+                },
+            ],
+            now_ahead_ms: 0,
+            want: Standing::Stands,
+            needed: 1,
+            unheard: 1,
+        },
+        LiftCase {
+            name: "short of the count when the window closes, the act stands for good",
+            members: 4,
+            objectors: vec![obj(1)],
+            now_ahead_ms: 3 * DAY_MS,
+            want: Standing::WindowClosed,
+            needed: 1,
+            unheard: 0,
+        },
+    ];
+    for case in cases {
+        let ps = people(dsn, case.members).await;
+        let a = &ps[0];
+        let dir = a.engine.federation_directory();
+        let (group, head) = room_n(&ps, &[0]).await;
+        let gid = group_id32(&group).expect("group id");
+        // a slash holder withholds the last member's key.
+        let target = ps[case.members - 1].pen.iss.clone();
+        let w = sign(
+            a,
+            &quarantine_withhold(&a.pen, &act(&group, &head, 2000), &target).unwrap(),
+        )
+        .await;
+        let w_id = put(&a.engine, &w).await;
+        let now = now_ms();
+        for o in &case.objectors {
+            let p = &ps[o.by];
+            let at = u64::try_from(now - o.signed_behind_ms).unwrap();
+            let st = sign(
+                p,
+                &objection_raised(&p.pen, &act(&group, &head, at), &w_id.0, Some("overreach"))
+                    .unwrap(),
+            )
+            .await;
+            put(&a.engine, &st).await;
+        }
+        let got = act_standing(dir.as_ref(), &gid, &w_id, now + case.now_ahead_ms)
+            .await
+            .unwrap_or_else(|e| panic!("{}: {e}", case.name));
+        assert_eq!(got.standing, case.want, "{}: {got:?}", case.name);
+        assert_eq!(got.missing.needed, case.needed, "{}: {got:?}", case.name);
+        assert_eq!(
+            got.missing.unheard.len(),
+            case.unheard,
+            "{}: {got:?}",
+            case.name
+        );
+        assert_eq!(got.author, a.pen.iss, "{}", case.name);
+        assert_eq!(got.members.len(), case.members, "{}: {got:?}", case.name);
+        assert_eq!(got.window_ms, 172_800_000, "{}", case.name);
+        assert_eq!(got.objections.len(), case.objectors.len(), "{}", case.name);
+        assert!(
+            got.objections.iter().all(|o| o.first_held_ms.is_some()),
+            "{}: the store keeps the first-held instant of every objection",
+            case.name
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_the_members_lift_counts_the_crates_way() {
+    lift_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_the_members_lift_counts_the_crates_way() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    lift_body(&dsn).await;
+}
+
+/// The members' count on a report, in the Kernel's window lane: a holder of
+/// `moderate` resolves it by its own ballot, two holders that disagree resolve
+/// nothing, and otherwise a strict majority of those who voted carries, floor
+/// two voices.
+async fn vote_body(dsn: &str) {
+    // (name, holders, ballots (person, choice), want)
+    type VoteCase<'a> = (&'a str, Vec<usize>, Vec<(usize, &'a str)>, Vote);
+    let cases: Vec<VoteCase<'_>> = vec![
+        ("no ballot: nothing carried", vec![0], vec![], Vote::None),
+        (
+            "a holder's own for resolves the window",
+            vec![0],
+            vec![(0, "for")],
+            Vote::For,
+        ),
+        (
+            "a holder's own against resolves the window",
+            vec![0],
+            vec![(0, "against")],
+            Vote::Against,
+        ),
+        (
+            "members' ballots alone: the count at the close needs a landing, not presented yet",
+            vec![0],
+            vec![(1, "for"), (2, "for")],
+            Vote::None,
+        ),
+        (
+            "one for and one against: not a strict majority",
+            vec![0],
+            vec![(1, "for"), (2, "against")],
+            Vote::None,
+        ),
+        (
+            "one voice alone is below the floor of two",
+            vec![0],
+            vec![(1, "for")],
+            Vote::None,
+        ),
+        (
+            "two holders that disagree resolve nothing",
+            vec![0, 1],
+            vec![(0, "for"), (1, "against")],
+            Vote::None,
+        ),
+    ];
+    for (name, holders, ballots, want) in cases {
+        let ps = people(dsn, 3).await;
+        let a = &ps[0];
+        let dir = a.engine.federation_directory();
+        let (group, head) = room_n(&ps, &holders).await;
+        let gid = group_id32(&group).expect("group id");
+        let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+        let facts = ContentFacts {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 1500,
+        };
+        let msg = sign(
+            &ps[2],
+            &content_row(&ps[2].pen, "chat:message:v1", &body, &facts).unwrap(),
+        )
+        .await;
+        let item = put(&a.engine, &msg).await;
+        let flag = sign(
+            &ps[2],
+            &content_class_flag(
+                &ps[2].pen,
+                &act(&group, &head, 1600),
+                &Flag {
+                    item: &item.0,
+                    author: &ps[2].pen.iss,
+                    class: "reported",
+                },
+            )
+            .unwrap(),
+        )
+        .await;
+        let proposal = put(&a.engine, &flag).await;
+        for (who, choice) in ballots {
+            let p = &ps[who];
+            let v = sign(
+                p,
+                &moderation_ballot(&p.pen, &act(&group, &head, 1700), &proposal.0, choice).unwrap(),
+            )
+            .await;
+            put(&a.engine, &v).await;
+        }
+        let got = members_vote(dir.as_ref(), &gid, &proposal)
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(got, want, "{name}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_the_members_vote_is_the_window_lanes() {
+    vote_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_the_members_vote_is_the_window_lanes() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    vote_body(&dsn).await;
+}
+
+/// CC 4.5.13: an item restored by the members' lift returns CONSENT-GATED,
+/// never to plain view. Unlifted, nothing is answered; lifted, a viewer is
+/// held behind the interstitial until its OWN live `view_consent` row names
+/// the item (another person's never counts), and its own withdrawal puts the
+/// interstitial back. The reading is the Kernel's `moderation::held_for`.
+async fn object_to(p: &Person, a: &Person, group: &str, head: &RowId, w: &RowId, now: i64) {
+    let st = sign(
+        p,
+        &objection_raised(
+            &p.pen,
+            &act(group, head, u64::try_from(now).unwrap()),
+            &w.0,
+            None,
+        )
+        .unwrap(),
+    )
+    .await;
+    put(&a.engine, &st).await;
+}
+
+async fn view(
+    dir: &std::sync::Arc<dyn ciris_persist::federation::FederationDirectory>,
+    gid: &[u8; 32],
+    w: &RowId,
+    item: &RowId,
+    who: &Person,
+    now: i64,
+) -> Option<Viewer> {
+    lifted_item_view(dir.as_ref(), gid, w, item, &who.pen.iss, "reported", now)
+        .await
+        .expect("ask")
+}
+
+async fn gated_body(dsn: &str) {
+    let ps = people(dsn, 4).await;
+    let a = &ps[0];
+    let dir = a.engine.federation_directory();
+    let (group, head) = room_n(&ps, &[0]).await;
+    let gid = group_id32(&group).expect("group id");
+    let d = &ps[3];
+    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 1500,
+    };
+    let msg = sign(
+        d,
+        &content_row(&d.pen, "chat:message:v1", &body, &facts).unwrap(),
+    )
+    .await;
+    let item = put(&a.engine, &msg).await;
+    // The slash holder withholds the item's author; one objection of three
+    // is below the count: not lifted.
+    let w = sign(
+        a,
+        &quarantine_withhold(&a.pen, &act(&group, &head, 2000), &d.pen.iss).unwrap(),
+    )
+    .await;
+    let w_id = put(&a.engine, &w).await;
+    let now = now_ms();
+    object_to(&ps[1], a, &group, &head, &w_id, now).await;
+    let (b, c) = (&ps[1], &ps[2]);
+    let none = lifted_item_view(
+        dir.as_ref(),
+        &gid,
+        &w_id,
+        &item,
+        &b.pen.iss,
+        "reported",
+        now,
+    )
+    .await
+    .expect("ask");
+    assert_eq!(none, None, "not lifted: nothing is answered");
+
+    // The second objection lifts it: the item is gated for everyone.
+    object_to(&ps[2], a, &group, &head, &w_id, now).await;
+    assert_eq!(
+        view(&dir, &gid, &w_id, &item, b, now).await,
+        Some(Viewer::Held)
+    );
+    assert_eq!(
+        view(&dir, &gid, &w_id, &item, c, now).await,
+        Some(Viewer::Held)
+    );
+
+    // b chooses to see it: shown to b by choice, and to nobody else.
+    let consent = sign(
+        b,
+        &view_consent(
+            &b.pen,
+            &act(&group, &head, u64::try_from(now).unwrap()),
+            "reported",
+            &item.0,
+        )
+        .unwrap(),
+    )
+    .await;
+    put(&a.engine, &consent).await;
+    assert_eq!(
+        view(&dir, &gid, &w_id, &item, b, now).await,
+        Some(Viewer::ShownByChoice)
+    );
+    assert_eq!(
+        view(&dir, &gid, &w_id, &item, c, now).await,
+        Some(Viewer::Held),
+        "another's consent never counts"
+    );
+
+    // b's own withdrawal puts the interstitial back.
+    let back = sign(
+        b,
+        &content_withdraw(
+            &b.pen,
+            &Retraction {
+                target_statement: &consent,
+                head: &head.0,
+                voice: RoomVoice::Public,
+                asserted_at_ms: u64::try_from(now).unwrap() + 1,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    put(&a.engine, &back).await;
+    assert_eq!(
+        view(&dir, &gid, &w_id, &item, b, now).await,
+        Some(Viewer::Held)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_lifted_item_returns_consent_gated() {
+    gated_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_lifted_item_returns_consent_gated() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    gated_body(&dsn).await;
+}
+
+/// CC 3.3.6.4 (ruled 12-02): the self-roster vote is the same producer family.
+/// `objection:assent:v1` and `objection:raised:v1`, `cohort` and
+/// `cohort_scope` both `self`, `cohort_key_id` the fedID, `refs.answers` the
+/// proposal; admitted by the door; a draft signed by the proposer is refused.
+/// Nothing is counted here.
+async fn roster_vote_body(dsn: &str) {
+    use ciris_persist::ask::moderation::{roster_vote, VoteState};
+    use ciris_persist::ask::produce::{
+        key_record, occurrence, BindingScope, KeyRecord, Occurrence, OccurrenceKind,
+    };
+    // P (ps[0]) with a concluded first device D1 (ps[1]): D1's key record is
+    // issued by P, and the add is P's occurrence cosigned by D1's voice. The
+    // proposal is P's add of D2 (ps[2]) at self; D1 answers it.
+    let a = person(dsn).await;
+    a.engine
+        .put_edition2_statement(&a.record, None)
+        .await
+        .expect("P's record");
+    let (b, d2, outsider) = (person(dsn).await, person(dsn).await, person(dsn).await);
+    // The outsider's own record is held, but P's roster does not seat it.
+    a.engine
+        .put_edition2_statement(&outsider.record, None)
+        .await
+        .expect("record");
+    let (a, b, d2, outsider) = (&a, &b, &d2, &outsider);
+    let now = u64::try_from(now_ms()).unwrap();
+    let head = RowId::of_statement(&a.record).unwrap();
+    fn issued<'a>(p: &'a Person, dev: &'a Person) -> KeyRecord<'a> {
+        KeyRecord {
+            key: &dev.key,
+            identity_types: &["user"],
+            asserted_at_ms: 1_000,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: Some(&p.pen.iss),
+        }
+    }
+    fn add<'a>(a: &'a Person, head: &'a RowId, dev: &'a Person, at: u64) -> Occurrence<'a> {
+        Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &a.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: at,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        }
+    }
+    let rec1 = sign(b, &key_record(&issued(a, b)).unwrap()).await;
+    put(&a.engine, &rec1).await;
+    let d1_add = sign(a, &occurrence(&a.pen, &add(a, &head, b, 2_000)).unwrap()).await;
+    let d1_voice = sign(b, &further_voice(&d1_add, &b.pen).unwrap()).await;
+    put(&a.engine, &d1_add).await;
+    put(&a.engine, &d1_voice).await;
+    let rec2 = sign(d2, &key_record(&issued(a, d2)).unwrap()).await;
+    put(&a.engine, &rec2).await;
+    let prop = sign(a, &occurrence(&a.pen, &add(a, &head, d2, now)).unwrap()).await;
+    let prop_id = put(&a.engine, &prop).await;
+    let at = u64::try_from(now_ms()).unwrap();
+    let dir = a.engine.federation_directory();
+    let dir = dir.as_ref();
+    // D1's add is concluded: P's devices include it.
+    let devices = ciris_persist::ask::seats::devices_of(dir, &a.pen.iss, false)
+        .await
+        .expect("devices");
+    // P's own key and D1; D2's add (the proposal) is not concluded.
+    assert_eq!(devices.len(), 2, "{devices:?}");
+    assert_eq!(
+        devices
+            .iter()
+            .filter(|d| d.live && d.occurrence_row.is_some())
+            .count(),
+        1,
+        "{devices:?}"
+    );
+    let vote = |who: &Person, state, grounds| {
+        let pen = who.pen.clone();
+        let (id, iss) = (prop_id.0, a.pen.iss.clone());
+        async move { roster_vote(dir, &pen, state, &iss, &id, &iss, grounds, at).await }
+    };
+    // The proposer's own vote is refused at the draft, both states.
+    for state in [VoteState::Assent, VoteState::Raised] {
+        assert!(vote(a, state, None).await.is_err());
+    }
+    // b assents, then is refused a second answer either way; c raises, then
+    // is refused an assent.
+    let d = vote(b, VoteState::Assent, Some("mine"))
+        .await
+        .expect("vote draft");
+    let p = ciris_verify_core::cde::decode(&d.payload).expect("cbor");
+    let text = |k: &str| p.get_text(k).and_then(Value::as_text).map(str::to_owned);
+    assert_eq!(text("cohort").as_deref(), Some("self"));
+    assert_eq!(text("cohort_scope").as_deref(), Some("self"));
+    assert_eq!(text("cohort_key_id"), Some(a.pen.iss.clone()));
+    let st = sign(b, &d).await;
+    put(&a.engine, &st).await;
+    assert!(
+        vote(b, VoteState::Assent, None).await.is_err(),
+        "a second assent is refused"
+    );
+    assert!(
+        vote(b, VoteState::Raised, None).await.is_err(),
+        "a raised after an assent is refused"
+    );
+    // A key that is NOT on P's roster: the door's answer (reported, not a
+    // rule added here).
+    let r = vote(outsider, VoteState::Raised, None)
+        .await
+        .expect("raised draft");
+    let admitted = a
+        .engine
+        .put_edition2_statement(&sign(outsider, &r).await, None)
+        .await
+        .is_ok();
+    eprintln!("a roster vote by a key NOT on P's roster: admitted by the door = {admitted}");
+    assert!(
+        admitted,
+        "the door admits a roster vote by a key outside the roster (CC/Kernel question)"
+    );
+    assert!(vote(outsider, VoteState::Assent, None).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_roster_vote_is_well_formed_and_admitted() {
+    roster_vote_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_roster_vote_is_well_formed_and_admitted() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    roster_vote_body(&dsn).await;
+}
+
+// ------------------------------------------ the self roster's vote lands it
+
+/// One person P {genesis, D1} with D1's add concluded and P's add of D2 held
+/// as a proposal (Open: the proposer alone is one of two).
+use ciris_persist::ask::moderation::VoteState;
+
+struct RosterWorld {
+    a: Person,
+    b: Person,
+    d2: Person,
+    head: RowId,
+    d1_add: RowId,
+    prop: RowId,
+    revoke_at: u64,
+}
+
+async fn roster_world(dsn: &str) -> RosterWorld {
+    use ciris_persist::ask::produce::{
+        key_record, occurrence, BindingScope, KeyRecord, Occurrence, OccurrenceKind,
+    };
+    let a = person(dsn).await;
+    a.engine
+        .put_edition2_statement(&a.record, None)
+        .await
+        .expect("P's record");
+    let (b, d2) = (person(dsn).await, person(dsn).await);
+    let now = u64::try_from(now_ms()).unwrap();
+    let head = RowId::of_statement(&a.record).unwrap();
+    fn issued<'a>(p: &'a Person, dev: &'a Person) -> KeyRecord<'a> {
+        KeyRecord {
+            key: &dev.key,
+            identity_types: &["user"],
+            asserted_at_ms: 1_000,
+            valid_until_ms: None,
+            evidence: None,
+            room: None,
+            issuer: Some(&p.pen.iss),
+        }
+    }
+    fn add<'a>(a: &'a Person, head: &'a RowId, dev: &'a Person, at: u64) -> Occurrence<'a> {
+        Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &a.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: at,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        }
+    }
+    let rec1 = sign(&b, &key_record(&issued(&a, &b)).unwrap()).await;
+    put(&a.engine, &rec1).await;
+    let d1_add_st = sign(&a, &occurrence(&a.pen, &add(&a, &head, &b, 2_000)).unwrap()).await;
+    let d1_voice = sign(&b, &further_voice(&d1_add_st, &b.pen).unwrap()).await;
+    let d1_add = put(&a.engine, &d1_add_st).await;
+    put(&a.engine, &d1_voice).await;
+    // P's add of D2 stands on the last landed self-roster row: D1's add.
+    let rec2 = sign(&d2, &key_record(&issued(&a, &d2)).unwrap()).await;
+    put(&a.engine, &rec2).await;
+    let prop_st = sign(
+        &a,
+        &occurrence(&a.pen, &add(&a, &d1_add, &d2, now)).unwrap(),
+    )
+    .await;
+    // the new key cosigns the addition: its own consent (CC 3.3.6.4)
+    let d2_voice = sign(&d2, &further_voice(&prop_st, &d2.pen).unwrap()).await;
+    let prop = put(&a.engine, &prop_st).await;
+    put(&a.engine, &d2_voice).await;
+    RosterWorld {
+        a,
+        b,
+        d2,
+        head,
+        d1_add,
+        prop,
+        revoke_at: now + 5_000,
+    }
+}
+
+impl RosterWorld {
+    /// P's live occurrence devices (the genesis key has no occurrence row).
+    async fn devices(&self) -> BTreeSet<String> {
+        let dir = self.a.engine.federation_directory();
+        ciris_persist::ask::seats::devices_of(dir.as_ref(), &self.a.pen.iss, false)
+            .await
+            .expect("devices")
+            .into_iter()
+            .filter(|d| d.live && d.occurrence_row.is_some())
+            .map(|d| d.key)
+            .collect()
+    }
+    /// A vote draft on `proposal`, signed by `who` (drafted, not yet held).
+    async fn vote(&self, who: &Person, state: VoteState, proposal: &RowId) -> Vec<u8> {
+        use ciris_persist::ask::moderation::roster_vote;
+        let dir = self.a.engine.federation_directory();
+        let at = u64::try_from(now_ms()).unwrap() + 1_000;
+        let d = roster_vote(
+            dir.as_ref(),
+            &who.pen,
+            state,
+            &self.a.pen.iss,
+            &proposal.0,
+            &self.a.pen.iss,
+            None,
+            at,
+        )
+        .await
+        .expect("vote draft");
+        sign(who, &d).await
+    }
+    async fn reading(&self, row: &RowId) -> ciris_persist::ask::seats::RowReading {
+        let dir = self.a.engine.federation_directory();
+        ciris_persist::ask::seats::row_reading(dir.as_ref(), row)
+            .await
+            .expect("reading")
+    }
+}
+
+async fn roster_landing_body(dsn: &str) {
+    use ciris_persist::ask::produce::{evict_device, Eviction, GrantPlacement};
+    use ciris_persist::ask::seats::RowReading::{Concluded, NotConcluded};
+
+    // Open: P's add alone is one of two. The device list has D1 and no D2.
+    let w = roster_world(dsn).await;
+    let (d1, d2) = (w.b.pen.iss.clone(), w.d2.pen.iss.clone());
+    assert_eq!(w.devices().await, BTreeSet::from([d1.clone()]));
+    assert_eq!(w.reading(&w.prop).await, NotConcluded);
+    // A vote by a key NOT on the roster is admitted and changes nothing.
+    let outsider = person(dsn).await;
+    w.a.engine
+        .put_edition2_statement(&outsider.record, None)
+        .await
+        .expect("record");
+    let out = w.vote(&outsider, VoteState::Assent, &w.prop).await;
+    put(&w.a.engine, &out).await;
+    assert_eq!(w.devices().await, BTreeSet::from([d1.clone()]));
+    assert_eq!(w.reading(&w.prop).await, NotConcluded);
+    // D1's assent lands it: D2 is seated.
+    let yes = w.vote(&w.b, VoteState::Assent, &w.prop).await;
+    let yes_id = put(&w.a.engine, &yes).await;
+    assert_eq!(w.reading(&w.prop).await, Concluded);
+    assert_eq!(
+        w.devices().await,
+        BTreeSet::from([d1.clone(), d2.clone()]),
+        "an assent of the roster's majority seats D2"
+    );
+
+    // A counted eviction of D2 by P (the proposer) with D1's assent lands:
+    // D2 leaves the device list. The roster is three, two is a majority.
+    let evict = sign(
+        &w.a,
+        &evict_device(
+            &w.a.pen,
+            &Eviction {
+                placement: GrantPlacement::SelfScope,
+                identity_key_id: &w.a.pen.iss,
+                occurrence_key_id: &d2,
+                author: None,
+                for_key_id: None,
+                revoked_at_ms: w.revoke_at,
+                effective_at_ms: w.revoke_at,
+                head: &w.prop.0,
+                further_heads: &[],
+                // a row standing on the landed add names the answer that landed it
+                cites: &[w.head.0, yes_id.0],
+                asserted_at_ms: w.revoke_at,
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let ev = put(&w.a.engine, &evict).await;
+    assert_eq!(w.reading(&ev).await, NotConcluded, "the eviction is open");
+    assert!(
+        w.devices().await.contains(&d2),
+        "an open eviction cuts nothing"
+    );
+    let ev_yes = w.vote(&w.b, VoteState::Assent, &ev).await;
+    put(&w.a.engine, &ev_yes).await;
+    assert_eq!(w.reading(&ev).await, Concluded);
+    assert_eq!(w.devices().await, BTreeSet::from([d1.clone()]));
+    let _ = w.d1_add;
+
+    // D1 raising instead: D2 is not seated.
+    let w = roster_world(dsn).await;
+    let no = w.vote(&w.b, VoteState::Raised, &w.prop).await;
+    put(&w.a.engine, &no).await;
+    assert_eq!(w.reading(&w.prop).await, NotConcluded);
+    assert_eq!(w.devices().await, BTreeSet::from([w.b.pen.iss.clone()]));
+
+    // One key answering both ways says nothing: two rows, neither in the
+    // other's past (both drafted before either is held).
+    let w = roster_world(dsn).await;
+    let yes = w.vote(&w.b, VoteState::Assent, &w.prop).await;
+    let no = w.vote(&w.b, VoteState::Raised, &w.prop).await;
+    put(&w.a.engine, &yes).await;
+    put(&w.a.engine, &no).await;
+    assert_eq!(w.reading(&w.prop).await, NotConcluded);
+    assert_eq!(w.devices().await, BTreeSet::from([w.b.pen.iss.clone()]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_self_rosters_votes_land_its_change() {
+    roster_landing_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_self_rosters_votes_land_its_change() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    roster_landing_body(&dsn).await;
+}
+
+// ------------------------------------------------ the clock of a window
+
+fn dimension_of(d: &Draft) -> String {
+    let p = ciris_verify_core::cde::decode(&d.payload).expect("cbor");
+    p.get_text("dimension")
+        .and_then(Value::as_text)
+        .unwrap()
+        .to_owned()
+}
+
+/// CC 4.5.13, the clock of a window: a member holds an open report, and once
+/// ITS OWN window has run (the landing's instant less the held row's, at least
+/// 172 800 s) lands it. Which word the landing states is the Kernel's reading
+/// over the rows held (a strict majority of those who voted, two voices at
+/// least); a landing stating the other word concludes nothing.
+async fn window_body(dsn: &str) {
+    type Case<'a> = (&'a str, Vec<(usize, &'a str)>, Landing, Vote);
+    let cases: Vec<Case<'_>> = vec![
+        (
+            "two for: a strict majority of two voices carries",
+            vec![(1, "for"), (2, "for")],
+            Landing::Landed,
+            Vote::For,
+        ),
+        (
+            "one for and one against: not a strict majority",
+            vec![(1, "for"), (2, "against")],
+            Landing::Refused,
+            Vote::None,
+        ),
+        (
+            "one voice alone is below the floor",
+            vec![(1, "for")],
+            Landing::Refused,
+            Vote::None,
+        ),
+    ];
+    for (name, ballots, want, vote) in cases {
+        let ps = people(dsn, 3).await;
+        let (a, b, c) = (&ps[0], &ps[1], &ps[2]);
+        let dir = a.engine.federation_directory();
+        let (group, head) = room_n(&ps, &[0]).await;
+        let gid = group_id32(&group).expect("group id");
+        let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+        let facts = ContentFacts {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &head.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 1500,
+        };
+        let msg = sign(
+            c,
+            &content_row(&c.pen, "chat:message:v1", &body, &facts).unwrap(),
+        )
+        .await;
+        let item = put(&a.engine, &msg).await;
+        let flag = sign(
+            c,
+            &content_class_flag(
+                &c.pen,
+                &act(&group, &head, 1600),
+                &Flag {
+                    item: &item.0,
+                    author: &c.pen.iss,
+                    class: "reported",
+                },
+            )
+            .unwrap(),
+        )
+        .await;
+        let proposal = put(&a.engine, &flag).await;
+        for (who, choice) in &ballots {
+            let p = &ps[*who];
+            let v = sign(
+                p,
+                &moderation_ballot(&p.pen, &act(&group, &head, 1700), &proposal.0, choice).unwrap(),
+            )
+            .await;
+            put(&a.engine, &v).await;
+        }
+        // The held row is the member's own instant, a window's length ago; the
+        // landing is signed now (the door refuses a future instant).
+        let now = now_ms() - 172_800_000;
+        let step = |at: i64| {
+            let d = dir.clone();
+            let pen = b.pen.clone();
+            async move {
+                members_window_step(d.as_ref(), &gid, &proposal, &pen, at)
+                    .await
+                    .unwrap_or_else(|e| panic!("{e}"))
+            }
+        };
+        // First held: b's held draft.
+        let WindowStep::Hold(h) = step(now).await else {
+            panic!("{name}: a held draft first");
+        };
+        assert_eq!(dimension_of(&h), "window:held:v1");
+        let held_st = sign(b, &h).await;
+        put(&a.engine, &held_st).await;
+        // Before 172 800 s: no landing draft.
+        assert!(
+            matches!(step(now + 172_799_000).await, WindowStep::Waiting { .. }),
+            "{name}: before the window has run there is no landing"
+        );
+        // Before the landing, the members' count reads open.
+        assert_eq!(
+            members_vote(dir.as_ref(), &gid, &proposal).await.unwrap(),
+            Vote::None,
+            "{name}"
+        );
+        // At the window's length: the landing the Kernel concludes.
+        let WindowStep::Land(l) = step(now + 172_800_000).await else {
+            panic!("{name}: a landing draft once the window has run");
+        };
+        let word = match want {
+            Landing::Landed => "window:landed:v1",
+            Landing::Refused => "window:refused:v1",
+        };
+        assert_eq!(dimension_of(&l), word, "{name}");
+        // A landing stating the OTHER word concludes nothing.
+        let held_id = RowId::of_statement(&held_st).unwrap();
+        let at = WindowAt {
+            cohort_scope: "community",
+            group: Some(("community_id", &group)),
+        };
+        let other = if want == Landing::Landed {
+            Landing::Refused
+        } else {
+            Landing::Landed
+        };
+        let counted: Vec<[u8; 32]> = ballots_ids(&a.engine, &proposal).await;
+        let wrong = sign(
+            b,
+            &window_landing(
+                &b.pen,
+                &at,
+                other,
+                &proposal.0,
+                &held_id.0,
+                &counted,
+                u64::try_from(now + 172_800_000).unwrap(),
+            )
+            .unwrap(),
+        )
+        .await;
+        put(&a.engine, &wrong).await;
+        assert_eq!(
+            members_vote(dir.as_ref(), &gid, &proposal).await.unwrap(),
+            Vote::None,
+            "{name}: a landing stating the other word concludes nothing"
+        );
+        // The Kernel's own landing carries (or not).
+        // Before the Kernel's landing: ballots held, nothing concluded, no
+        // tombstone even past the window.
+        let later = chrono::Utc::now() + chrono::Duration::days(4);
+        let sha = hex::encode(fresh());
+        assert!(
+            matches!(
+                members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
+                    .await,
+                Err(AskError::Undecided { .. })
+            ),
+            "{name}: no tombstone before a landing concludes"
+        );
+        put(&a.engine, &sign(b, &l).await).await;
+        assert_eq!(
+            members_vote(dir.as_ref(), &gid, &proposal).await.unwrap(),
+            vote,
+            "{name}"
+        );
+        // After it: a carried vote (to keep) writes none; a `window:refused`
+        // (the count carried nothing) lets the undefended tombstone be written.
+        let t =
+            members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later).await;
+        if want == Landing::Landed {
+            assert!(matches!(t, Err(AskError::Undecided { .. })), "{name}");
+        } else {
+            assert!(t.expect("refused: removed").tombstoned, "{name}");
+        }
+    }
+}
+
+/// The ballot rows held for a proposal (by the directory's scan).
+async fn ballots_ids(e: &Engine, proposal: &RowId) -> Vec<[u8; 32]> {
+    let dir = e.federation_directory();
+    let scan = ciris_persist::ask::rows::Scan::of(dir.as_ref())
+        .await
+        .expect("scan");
+    let fam = ciris_verify_core::namespace_match::family_id("ballot:moderation_action");
+    scan.naming(proposal)
+        .into_iter()
+        .filter(|i| scan.rows.get(i).is_some_and(|r| r.family == fam))
+        .map(|i| i.0)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_the_clock_of_a_window_lands_what_the_kernel_concludes() {
+    window_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_the_clock_of_a_window_lands_what_the_kernel_concludes() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    window_body(&dsn).await;
+}
+
+// ------------- the recount is over a landing's causal past and what is concurrent
+
+/// One step of a report's window, in the order the rows are held.
+enum Step<'a> {
+    /// A ballot by person `.0` saying `.1`; `.2` names the landing at step
+    /// index `.2` (it came after that landing).
+    Ballot(usize, &'a str, Option<usize>),
+    /// A landing by person `.0` stating `.1`, citing the ballots at the step
+    /// indexes `.2` (every ballot it counted).
+    Land(usize, Landing, Vec<usize>),
+}
+
+/// What a scenario reads.
+struct Read {
+    state: ReportState,
+    vote: Vote,
+    contested: bool,
+    tombstone: Result<bool, AskError>,
+}
+
+/// A report in a room of five whose window the steps run (persons 1..=4 are
+/// members with held rows; person 2 is also the reporter's ballot-caster as
+/// the steps say; person 0 holds `moderate`; person 2 raises the report).
+/// The count is the Kernel's; nothing here counts.
+async fn scenario(dsn: &str, steps: &[Step<'_>]) -> Read {
+    let ps = people(dsn, 6).await;
+    let (a, c) = (&ps[0], &ps[2]);
+    let dir = a.engine.federation_directory();
+    let (group, head) = room_n(&ps[..5], &[0]).await;
+    let gid = group_id32(&group).expect("group id");
+    let body = Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: &group,
+        head: &head.0,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 1500,
+    };
+    let msg = sign(
+        c,
+        &content_row(&c.pen, "chat:message:v1", &body, &facts).unwrap(),
+    )
+    .await;
+    let item = put(&a.engine, &msg).await;
+    let flag = sign(
+        c,
+        &content_class_flag(
+            &c.pen,
+            &act(&group, &head, 1600),
+            &Flag {
+                item: &item.0,
+                author: &c.pen.iss,
+                class: "reported",
+            },
+        )
+        .unwrap(),
+    )
+    .await;
+    let proposal = put(&a.engine, &flag).await;
+    let now = now_ms() - 172_800_000;
+    // each landing's signer holds the report first (its own window's start)
+    let mut held: std::collections::BTreeMap<usize, RowId> = Default::default();
+    for st in steps {
+        if let Step::Land(by, ..) = st {
+            if held.contains_key(by) {
+                continue;
+            }
+            let p = &ps[*by];
+            let WindowStep::Hold(h) =
+                members_window_step(dir.as_ref(), &gid, &proposal, &p.pen, now)
+                    .await
+                    .expect("step")
+            else {
+                panic!("a held draft first");
+            };
+            let st = sign(p, &h).await;
+            put(&a.engine, &st).await;
+            held.insert(*by, RowId::of_statement(&st).unwrap());
+        }
+    }
+    let at = WindowAt {
+        cohort_scope: "community",
+        group: Some(("community_id", &group)),
+    };
+    let mut ids: Vec<RowId> = Vec::new();
+    for st in steps {
+        let id = match st {
+            Step::Ballot(who, choice, names) => {
+                let p = &ps[*who];
+                let mut d =
+                    moderation_ballot(&p.pen, &act(&group, &head, 1700), &proposal.0, choice)
+                        .unwrap();
+                if let Some(l) = names {
+                    d = name_also(&d, &p.pen, &ids[*l]);
+                }
+                put(&a.engine, &sign(p, &d).await).await
+            }
+            Step::Land(by, state, cites) => {
+                let p = &ps[*by];
+                let counted: Vec<[u8; 32]> = cites.iter().map(|i| ids[*i].0).collect();
+                let l = sign(
+                    p,
+                    &window_landing(
+                        &p.pen,
+                        &at,
+                        *state,
+                        &proposal.0,
+                        &held[by].0,
+                        &counted,
+                        u64::try_from(now + 172_800_000).unwrap(),
+                    )
+                    .unwrap(),
+                )
+                .await;
+                put(&a.engine, &l).await
+            }
+        };
+        ids.push(id);
+    }
+    let later = chrono::Utc::now() + chrono::Duration::days(4);
+    let count = members_count(dir.as_ref(), &gid, &proposal)
+        .await
+        .expect("count");
+    let state = report_state(
+        dir.as_ref(),
+        &gid,
+        &proposal,
+        None,
+        later.timestamp_millis(),
+    )
+    .await
+    .expect("state");
+    let sha = hex::encode(fresh());
+    let tombstone =
+        members_action_tombstone(dir.as_ref(), &gid, &proposal, &sha, &a.pen.iss, later)
+            .await
+            .map(|t| t.tombstoned);
+    Read {
+        state,
+        vote: count.vote,
+        contested: count.contested,
+        tombstone,
+    }
+}
+
+/// `d` with its payload's `refs.also.cites` naming `landing`: a row that
+/// came after the landing.
+fn name_also(d: &Draft, pen: &Pen, landing: &RowId) -> Draft {
+    let Value::Map(mut m) = ciris_verify_core::cde::decode(&d.payload).unwrap() else {
+        panic!("payload")
+    };
+    for (k, v) in m.iter_mut() {
+        if k.as_text() == Some("refs") {
+            let Value::Map(refs) = v else { panic!("refs") };
+            refs.push((
+                Value::Text("also".into()),
+                Value::Map(vec![(
+                    Value::Text("cites".into()),
+                    Value::Array(vec![ciris_verify_core::edition2::row_ref(&landing.0)]),
+                )]),
+            ));
+            refs.sort_by_key(|(k, _)| ciris_verify_core::cde::encode(k));
+        }
+    }
+    m.sort_by_key(|(k, _)| ciris_verify_core::cde::encode(k));
+    let protected = ciris_verify_core::cde::decode(&d.protected).unwrap();
+    let text = |v: Option<&Value>| v.and_then(Value::as_text).unwrap().to_owned();
+    let claims = protected.get_int(15).unwrap();
+    draft_row(
+        &pen.kid,
+        &pen.iss,
+        &text(claims.get_int(2)),
+        &text(protected.get_int(-70001)),
+        &text(protected.get_int(-70002)),
+        &Value::Map(m),
+    )
+    .unwrap()
+}
+
+async fn recount_body(dsn: &str) {
+    use Step::{Ballot, Land};
+    // (a) against carries: refused, consent-gated, never deleted, no tombstone
+    let r = scenario(
+        dsn,
+        &[
+            Ballot(1, "against", None),
+            Ballot(2, "against", None),
+            Land(1, Landing::Refused, vec![0, 1]),
+        ],
+    )
+    .await;
+    assert_eq!(r.state, ReportState::Gated, "(a) the against count carried");
+    assert!(
+        matches!(r.tombstone, Err(AskError::Undecided { .. })),
+        "(a) {:?}",
+        r.tombstone
+    );
+    // (b) nothing carried: one voice, and a tie: removed, tombstone written
+    for (name, steps) in [
+        (
+            "one voice",
+            vec![
+                Ballot(1, "against", None),
+                Land(1, Landing::Refused, vec![0]),
+            ],
+        ),
+        (
+            "a tie",
+            vec![
+                Ballot(1, "for", None),
+                Ballot(2, "against", None),
+                Land(1, Landing::Refused, vec![0, 1]),
+            ],
+        ),
+    ] {
+        let r = scenario(dsn, &steps).await;
+        assert_eq!(r.state, ReportState::Removed, "(b) {name}");
+        assert!(r.tombstone.expect("(b) tombstone written"), "(b) {name}");
+    }
+    // (c) a landed keep: kept, no tombstone
+    let r = scenario(
+        dsn,
+        &[
+            Ballot(1, "for", None),
+            Ballot(2, "for", None),
+            Land(1, Landing::Landed, vec![0, 1]),
+        ],
+    )
+    .await;
+    assert_eq!(r.state, ReportState::Keep, "(c)");
+    assert!(
+        matches!(r.tombstone, Err(AskError::Undecided { .. })),
+        "(c)"
+    );
+    // (d1) a ballot that NAMES the landing came after it and changes nothing
+    // (CC 3.3.6.4): the landing still stands with its outcome.
+    let r = scenario(
+        dsn,
+        &[
+            Ballot(1, "for", None),
+            Ballot(2, "for", None),
+            Land(1, Landing::Landed, vec![0, 1]),
+            Ballot(3, "against", Some(2)),
+            Ballot(4, "against", Some(2)),
+        ],
+    )
+    .await;
+    assert_eq!(r.vote, Vote::For, "(d1) a later ballot changes nothing");
+    assert_eq!(r.state, ReportState::Keep, "(d1)");
+    assert!(
+        matches!(r.tombstone, Err(AskError::Undecided { .. })),
+        "(d1)"
+    );
+    // (d2) a ballot CONCURRENT with the landing is counted with it: two
+    // against (a tie, with the two for) leave the landing not standing.
+    let r = scenario(
+        dsn,
+        &[
+            Ballot(1, "for", None),
+            Ballot(2, "for", None),
+            Land(1, Landing::Landed, vec![0, 1]),
+            Ballot(3, "against", None),
+            Ballot(4, "against", None),
+        ],
+    )
+    .await;
+    assert_ne!(r.vote, Vote::For, "(d2) the landing no longer stands");
+    assert_ne!(r.state, ReportState::Keep, "(d2)");
+    assert!(
+        matches!(r.tombstone, Err(AskError::Undecided { .. })),
+        "(d2) a landing that does not stand writes no tombstone: {:?}",
+        r.tombstone
+    );
+    // (e) a second landing that does not stand (the outsider's ballots are no
+    // voice) is no voice against the one that does: kept, not contested, no
+    // tombstone. (Two concluded landings that state different outcomes cannot
+    // be built from persist's rows: a ballot concurrent with a landing is
+    // counted with it, so two concurrent landings recount alike; the
+    // contested arm is pinned by `contested_never_removes` in the crate.)
+    let r = scenario(
+        dsn,
+        &[
+            Ballot(1, "for", None),
+            Ballot(2, "for", None),
+            Ballot(5, "against", None),
+            Ballot(5, "against", None),
+            Land(1, Landing::Landed, vec![0, 1]),
+            Land(3, Landing::Refused, vec![0, 1, 2, 3]),
+        ],
+    )
+    .await;
+    assert_eq!(r.vote, Vote::For, "(e)");
+    assert!(!r.contested, "(e)");
+    assert_eq!(r.state, ReportState::Keep, "(e)");
+    assert!(
+        matches!(r.tombstone, Err(AskError::Undecided { .. })),
+        "(e)"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_the_recount_is_over_the_causal_past_and_the_concurrent() {
+    recount_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_the_recount_is_over_the_causal_past_and_the_concurrent() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    recount_body(&dsn).await;
+}
+
+// --------------------------------------- an agent key's lone removal (CC 4.5.13)
+
+/// The ordinary `membership:removal` of persist's producer, signed by ONE
+/// moderator: it stands on that one voice for a key that holds an AGENT seat,
+/// and for no other member (a removal from the roster is a counted change
+/// under the room's protocol, CC 4.4.3.6). The standing is the Kernel's seat
+/// reading over the rows held (`concluded_room`'s roster).
+async fn agent_removal_body(dsn: &str) {
+    use ciris_persist::ask::produce::{
+        accept_invitation, counted_removal, counted_widening, propose_member, Change, Proposal,
+    };
+    use ciris_persist::ask::seats::concluded_room;
+    let ps = people(dsn, 4).await;
+    let (a, b, m) = (&ps[0], &ps[1], &ps[2]);
+    // The agent's key record is typed `agent` (its own, signed by itself).
+    let g = {
+        let p = person(dsn).await;
+        let rec = key_record_draft(&p.key, &["agent"], 0, None, None).expect("agent record");
+        let record = p.engine.sign_draft(&rec).await.expect("sign");
+        (p, record)
+    };
+    let (agent, agent_record) = (&g.0, &g.1);
+    let e = &a.engine;
+    e.put_edition2_statement(agent_record, None)
+        .await
+        .expect("agent record");
+    let dir = e.federation_directory();
+    let (group, founding) = room_n(&ps[..3], &[0]).await;
+    let gid = group_id32(&group).expect("group id");
+    // Seat the agent: proposal, its acceptance, the counted widening (two of
+    // three voices).
+    let prop = propose_member(
+        &a.pen,
+        &agent.pen.iss,
+        &Proposal {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &founding.0,
+            role: None,
+            asserted_at_ms: 2000,
+            expires_at_ms: 9_000_000_000_000,
+            voice: RoomVoice::Public,
+        },
+    )
+    .unwrap();
+    let proposal = put(e, &sign(a, &prop).await).await;
+    let acc = accept_invitation(
+        &agent.pen,
+        GroupKind::Community,
+        &group,
+        &proposal.0,
+        None,
+        &RoomVoice::Public,
+        3000,
+    )
+    .unwrap();
+    let acceptance = put(e, &sign(agent, &acc).await).await;
+    let change = |member: &str, head: &RowId, at: u64| Change {
+        kind: GroupKind::Community,
+        group: &group,
+        member: member.to_owned().leak(),
+        head: Box::leak(Box::new(head.0)),
+        effective_at_ms: at,
+        asserted_at_ms: at,
+        voice: RoomVoice::Public,
+    };
+    let wd = counted_widening(
+        &a.pen,
+        &change(&agent.pen.iss, &founding, 4000),
+        &acceptance.0,
+        None,
+        4000,
+    )
+    .unwrap();
+    let wd_a = sign(a, &wd).await;
+    let widening = put(e, &wd_a).await;
+    put(e, &sign(b, &further_voice(&wd_a, &b.pen).unwrap()).await).await;
+    let cr = concluded_room(dir.as_ref(), &gid).await.expect("room");
+    assert!(cr.roster().contains(&agent.pen.iss), "the agent is seated");
+
+    // One moderator's removal of an ordinary member stands on nothing.
+    let rm_member = counted_removal(
+        &a.pen,
+        &change(&m.pen.iss, &widening, 5000),
+        5000,
+        &[],
+        None,
+    )
+    .unwrap();
+    put(e, &sign(a, &rm_member).await).await;
+    let cr = concluded_room(dir.as_ref(), &gid).await.expect("room");
+    assert!(
+        cr.roster().contains(&m.pen.iss),
+        "a lone removal of a member removes nobody"
+    );
+    // ... and the same row for the agent's key stands on the one voice.
+    let rm_agent = counted_removal(
+        &a.pen,
+        &change(&agent.pen.iss, &widening, 5100),
+        5100,
+        &[],
+        None,
+    )
+    .unwrap();
+    put(e, &sign(a, &rm_agent).await).await;
+    let cr = concluded_room(dir.as_ref(), &gid).await.expect("room");
+    assert!(
+        !cr.roster().contains(&agent.pen.iss),
+        "a lone removal of an agent's key stands: {:?}",
+        cr.roster()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sqlite_a_lone_removal_stands_only_for_an_agent_seat() {
+    agent_removal_body("sqlite::memory:").await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn postgres_a_lone_removal_stands_only_for_an_agent_seat() {
+    let Ok(dsn) = std::env::var("CIRIS_PERSIST_TEST_PG_URL") else {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    agent_removal_body(&dsn).await;
+}

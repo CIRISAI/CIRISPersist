@@ -61,12 +61,19 @@ pub struct CallerAdmission {
     /// `list_families_for_member(identity_key_id)` against
     /// `federation_families` (V059 §5.6.8.9). Members are IDENTITY
     /// keys, NOT occurrence keys.
+    ///
+    /// v62.0.3: the group ids (`group-…`) of the rooms whose concluded
+    /// roster seats the identity and whose founding the crate reads as a
+    /// family (`ask::seats::rooms_of`, `RoomRef::kind`).
     pub family_key_ids: BTreeSet<KeyId>,
 
     /// Every community the caller's IDENTITY is a member of — resolved
     /// via `list_communities_for_member(identity_key_id)` against
     /// `federation_communities` (V060, Commit D). Same
     /// identity-keys-as-members shape as families.
+    ///
+    /// v62.0.3: the group ids of every other seating room (a community, and
+    /// the crate's other room kinds).
     pub community_key_ids: BTreeSet<KeyId>,
 
     /// v46.3.1 (CIRISPersist#888, `FSD/OCCURRENCE_PRINCIPAL.md` §6) — the
@@ -130,14 +137,43 @@ pub enum AdmissionError {
 /// which only exists when a `postgres`/`sqlite` backend is compiled in.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub async fn build_caller_admission(
-    _engine: &Engine,
-    _occurrence_key_id: &KeyId,
+    engine: &Engine,
+    occurrence_key_id: &KeyId,
 ) -> Result<CallerAdmission, AdmissionError> {
-    // v62: re-sourced on ask::* (was deleted code)
-    Err(AdmissionError::Resolution(
-        crate::federation::Error::Unsupported {
-            method: "build_caller_admission",
-        },
+    // v62.0.3 — restored on the seat lane: the occurrence's one live person
+    // (`ask::seats::person_of_key`; none, or an evicted device, is the
+    // singleton fallback), and the rooms whose concluded roster seats that
+    // person (`ask::seats::rooms_of`). A room the lane cannot decide is left
+    // out (fail closed). A family is a room whose founding the crate reads as
+    // `CommunityKind::Family` (`seat::kind_of`): it goes in the family set,
+    // every other seating room in the community set.
+    let dir = engine.federation_directory();
+    let ask = |e: crate::ask::seats::AskError| {
+        AdmissionError::Resolution(crate::federation::Error::Backend(format!(
+            "build_caller_admission: {e}"
+        )))
+    };
+    let identity = crate::ask::seats::person_of_key(dir.as_ref(), occurrence_key_id)
+        .await
+        .map_err(ask)?
+        .unwrap_or_else(|| occurrence_key_id.clone());
+    let rooms = crate::ask::seats::rooms_of(dir.as_ref(), &identity)
+        .await
+        .map_err(ask)?;
+    let (families, communities): (Vec<_>, Vec<_>) = rooms
+        .rooms
+        .iter()
+        .partition(|r| r.kind == Some(crate::present::k5::seat::CommunityKind::Family));
+    let text = |v: Vec<&crate::ask::seats::RoomRef>| -> Vec<KeyId> {
+        v.into_iter()
+            .map(|r| crate::ask::seats::group_text(&r.group))
+            .collect()
+    };
+    Ok(CallerAdmission::from_resolved(
+        occurrence_key_id.clone(),
+        identity,
+        text(families),
+        text(communities),
     ))
 }
 

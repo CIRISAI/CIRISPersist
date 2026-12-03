@@ -86,26 +86,6 @@ pub fn combine_principal_stances(stances: &[ConsentState]) -> ConsentState {
     }
 }
 
-/// `k`'s own live peers (the strict V109 projection) ∪ the peers of each
-/// steward's grants whose `for_key_id == k` (the V147 projection). A
-/// steward's grant for a sibling agent contributes nothing. Sorted, deduped.
-///
-/// v59.0.0 (CIRISPersist#1099, CC 3.3.6.3) — a steward's grant is one its
-/// author signs AS a steward ([`grant_is_authored_by_a_steward`]): the
-/// steward's own key, or a live roster key of the steward's self at the
-/// grant's `asserted_at`. Read over the live grants themselves (the V147
-/// projection's sources), so the ONE predicate decides here and in
-/// [`grant_is_authored_for`].
-pub async fn consent_peers_by_principals(
-    _directory: &dyn FederationDirectory,
-    _k: &str,
-) -> Result<Vec<String>, Error> {
-    // v62: re-sourced on ask::* (was deleted code)
-    Err(crate::federation::Error::Unsupported {
-        method: "consent_peers_by_principals",
-    })
-}
-
 /// `k`'s own stance (the existing fold, unchanged) and, for each steward `p`,
 /// the fold over `p`'s rows that name `k` — combined by
 /// [`combine_principal_stances`]. A steward's row naming another key, or

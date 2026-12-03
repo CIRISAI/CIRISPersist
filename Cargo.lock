@@ -805,8 +805,8 @@ dependencies = [
 
 [[package]]
 name = "ciris-crypto"
-version = "23.9.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.9.0#5deb3b44e82b468ca4fd3d7427447710248b9d59"
+version = "23.12.0"
+source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.12.0#f146f9d0e266edfa2294a509313afbed464834a9"
 dependencies = [
  "chacha20poly1305",
  "ed25519-dalek",
@@ -833,8 +833,8 @@ dependencies = [
 
 [[package]]
 name = "ciris-host-abi"
-version = "23.9.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.9.0#5deb3b44e82b468ca4fd3d7427447710248b9d59"
+version = "23.12.0"
+source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.12.0#f146f9d0e266edfa2294a509313afbed464834a9"
 dependencies = [
  "proc-macro2",
  "wasmparser",
@@ -845,13 +845,13 @@ dependencies = [
 
 [[package]]
 name = "ciris-kernel"
-version = "0.6.2"
-source = "git+https://github.com/CIRISAI/CIRISKernel?tag=kernel-v0.6.2#6f7222ddc072fcf73943bb66a641bcf441427ed3"
+version = "0.6.13"
+source = "git+https://github.com/CIRISAI/CIRISKernel?tag=kernel-v0.6.13#dbb71a95ed8703ec3304b3078e2832cd4c0ee2cf"
 
 [[package]]
 name = "ciris-keyring"
-version = "23.9.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.9.0#5deb3b44e82b468ca4fd3d7427447710248b9d59"
+version = "23.12.0"
+source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.12.0#f146f9d0e266edfa2294a509313afbed464834a9"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -886,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "ciris-persist"
-version = "62.0.2"
+version = "62.0.3"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -957,8 +957,8 @@ dependencies = [
 
 [[package]]
 name = "ciris-verify-core"
-version = "23.9.0"
-source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.9.0#5deb3b44e82b468ca4fd3d7427447710248b9d59"
+version = "23.12.0"
+source = "git+https://github.com/CIRISAI/CIRISVerify?tag=v23.12.0#f146f9d0e266edfa2294a509313afbed464834a9"
 dependencies = [
  "android_system_properties",
  "async-trait",

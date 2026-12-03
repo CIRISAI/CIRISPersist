@@ -19,7 +19,9 @@
 //!    vendored registry, and `delegation_purpose = owner_binding` only under
 //!    the ownership family.
 //!
-//! Then the bytes are stored as received with the names they carry
+//! Then the bytes are stored as received, less any disclosures they present
+//! (`receipts::held_bytes`: blind members are minted as disclosures and held
+//! on the bytes plane, [`crate::ask::disclosures`]), with the names they carry
 //! ([`FederationDirectory::put_edition2_statement`]), and the row is reported
 //! [`Admitted::Kept`] or, when it names a row or object this node does not
 //! hold or waits on a key, [`Admitted::Held`]. A held row is kept, never
@@ -140,6 +142,18 @@ pub enum Admitted {
         /// never admits one.
         key_walk_truncated: bool,
     },
+    /// v62.0.3 (CC 3.1.3.4) — NOT kept, and not refused: the statement's row
+    /// is a file row carrying its `bytes` that was erased (dropped whole on
+    /// its withdrawal), and this node holds the withdrawal that erased it.
+    /// "A node that holds that record does not keep the dropped row if it is
+    /// offered again, a deletion duty and not a verdict on the row."
+    /// Nothing is stored.
+    Dropped {
+        /// The row id, computed by this node.
+        row_id: RowId,
+        /// This voice's statement id.
+        statement_id: Digest32,
+    },
 }
 
 /// A statement held because its signing key is not (yet) provably a key of
@@ -157,7 +171,9 @@ impl Admitted {
     #[must_use]
     pub fn row_id(&self) -> RowId {
         match self {
-            Self::Kept { row_id, .. } | Self::Held { row_id, .. } => *row_id,
+            Self::Kept { row_id, .. }
+            | Self::Held { row_id, .. }
+            | Self::Dropped { row_id, .. } => *row_id,
         }
     }
 
@@ -165,7 +181,9 @@ impl Admitted {
     #[must_use]
     pub fn statement_id(&self) -> Digest32 {
         match self {
-            Self::Kept { statement_id, .. } | Self::Held { statement_id, .. } => *statement_id,
+            Self::Kept { statement_id, .. }
+            | Self::Held { statement_id, .. }
+            | Self::Dropped { statement_id, .. } => *statement_id,
         }
     }
 
@@ -174,6 +192,7 @@ impl Admitted {
     pub fn is_new(&self) -> bool {
         match self {
             Self::Kept { new, .. } | Self::Held { new, .. } => *new,
+            Self::Dropped { .. } => false,
         }
     }
 }
@@ -297,6 +316,102 @@ fn one_row_checks(bytes: &[u8]) -> Result<(), Error> {
         if !ciris_verify_core::namespace_match::is_registered_family_id(family) {
             return Err(unregistered(family));
         }
+        // (b2) v62.0.3 (CC 2.6.1.10; Kernel 0.6.6 `blind`): a member the
+        // family blinds is never carried in clear. The crate decides; the
+        // door states how the row carries each member.
+        if let super::super::present::k5::blind::Answer::Refused(r) =
+            super::super::present::k5::blind::admits(&crate::present::blind::BlindView::new(
+                family, &payload,
+            ))
+        {
+            return Err(refuse(
+                r.as_str(),
+                format!(
+                    "the family `{family}` blinds a member this row carries in clear, or                      names no family pattern (CC 2.6.1.10)"
+                ),
+            ));
+        }
+        // (b3) v62.0.3 (CC 5.3): a file row addressed by `digest` carries its
+        // bytes in the row exactly when the file is at most 16,384 bytes, and
+        // they are the bytes the digest names (the producer's own check).
+        if crate::present::audience::registry_pattern(family) == "file:{version}" {
+            if let Some(body) = payload.get_text("body") {
+                if let (Some(d), Some(size)) = (
+                    body.get_text("digest").and_then(Value::as_text),
+                    body.get_text("size").and_then(Value::as_u64),
+                ) {
+                    let bytes = match body.get_text("bytes") {
+                        None => None,
+                        Some(Value::Bytes(b)) => Some(b.as_slice()),
+                        Some(_) => {
+                            return Err(refuse(
+                                crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+                                "file:v1 `bytes` is a byte string",
+                            ))
+                        }
+                    };
+                    if let Err(why) = crate::ask::produce::check_file_bytes(d, size, bytes) {
+                        return Err(refuse(
+                            crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+                            format!("file:v1: {why}"),
+                        ));
+                    }
+                } else if body.get_text("bytes").is_some() {
+                    return Err(refuse(
+                        crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+                        "file:v1 `bytes` belongs only beside a `digest`",
+                    ));
+                }
+            }
+        }
+        // (b4) v62.0.3 (CIRISServer#912; CC 2.6.6, 2.6.6.1) — a location
+        // proof's cell, the v61 door's one-row gate restored: lowercase hex,
+        // a valid H3 cell, its own resolution equal to `cell_resolution`,
+        // and at most 7 (rough-only). Its `withdraws` carries no cell.
+        if crate::present::audience::registry_pattern(family) == "location_proof:{version}"
+            && protected.get_int(-70001).and_then(Value::as_text)
+                == Some(crate::federation::types::attestation_type::SCORES)
+        {
+            let res = payload
+                .get_text("cell_resolution")
+                .and_then(Value::as_u64)
+                .and_then(|r| u8::try_from(r).ok());
+            let cell = payload.get_text("cell_id").and_then(Value::as_text);
+            let checked = match (cell, res) {
+                (Some(c), Some(r)) => crate::federation::location::validate_location_cell(c, r)
+                    .map_err(|e| e.to_string()),
+                _ => Err("`cell_id` and `cell_resolution` are required".to_owned()),
+            };
+            if let Err(why) = checked {
+                return Err(refuse(
+                    crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+                    format!("location_proof: {why}"),
+                ));
+            }
+            // CC 4.5.9, ruling C38: subject-only. The attester (`iss`), the
+            // `author` and the subject (`sub`) are one.
+            let claims = protected.get_int(15);
+            let iss = claims.and_then(|c| c.get_int(1)).and_then(Value::as_text);
+            let sub = claims.and_then(|c| c.get_int(2)).and_then(Value::as_text);
+            let author = payload.get_text("author").and_then(Value::as_text);
+            if iss.is_none() || iss != sub || iss != author {
+                return Err(refuse(
+                    crate::federation::malformed_row::EDITION2_PAYLOAD_INVALID,
+                    format!(
+                        "location_proof: a proof is its subject's own (CC 4.5.9): iss {iss:?}, \
+                         author {author:?}, sub {sub:?}"
+                    ),
+                ));
+            }
+        }
+        // (b4) v62.0.3 (CC 2.1, CC 3.1.2.1) — a root grant is placed: every
+        // row carries `cohort_scope`, and a grant with none is malformed.
+        let dimension = payload.get_text("dimension").and_then(Value::as_text);
+        if dimension == Some(crate::ask::produce::GRANT_DIMENSION)
+            && payload.get_text("cohort_scope").is_none()
+        {
+            return Err(malformed("cohort_scope"));
+        }
         // (c) `delegation_purpose = owner_binding` is the ownership family's
         // alone (Verify checks the other half).
         let purpose = payload
@@ -315,6 +430,101 @@ fn one_row_checks(bytes: &[u8]) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// v62.0.3 (CC 3.1.3.4): "A file row that carries `bytes` is erased by
+/// dropping the whole row, on each route that erases a file's bytes ... A
+/// node that holds that record does not keep the dropped row if it is offered
+/// again." True when `statement` is a `file:v1` row carrying `bytes` and a
+/// held withdrawal retracts its row (the Kernel's `copy::withdrawn_by` with
+/// every party persist reads, [`crate::ask::withdrawals`], as
+/// [`crate::ask::blobs::cut_if_withdrawn`] reads it).
+async fn erased_file_row<D>(dir: &D, statement: &[u8], row_id: &RowId) -> Result<bool, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some((protected, payload)) = statement_parts(statement) else {
+        return Ok(false);
+    };
+    let family = protected.get_int(-70002).and_then(Value::as_text);
+    if !family.is_some_and(|f| crate::present::audience::registry_pattern(f) == "file:{version}")
+        || payload
+            .get_text("body")
+            .and_then(|b| b.get_text("bytes"))
+            .is_none()
+    {
+        return Ok(false);
+    }
+    let ws = dir.edition2_rows_naming(row_id, "target").await?;
+    if ws.is_empty() {
+        return Ok(false);
+    }
+    let Ok(v) = crate::ask::rows::decode_statement(statement) else {
+        return Ok(false);
+    };
+    let Ok(target) = crate::present::PRow::from_voices(&[v], &[None]) else {
+        return Ok(false);
+    };
+    let withdrawals = crate::ask::withdrawals::withdrawals_naming(dir, row_id)
+        .await
+        .map_err(|e| Error::Backend(format!("erased file row: {e}")))?;
+    let read = crate::ask::withdrawals::withdrawn_over(dir, &target, &withdrawals)
+        .await
+        .map_err(|e| Error::Backend(format!("erased file row: {e}")))?;
+    Ok(matches!(read, Ok(Some(_))))
+}
+
+/// v62.0.3 (CC 4.5.3) — refuse a row a tombstone stands for on the
+/// attestation plane: `purge_tombstoned`, its detail naming the row, the
+/// record that stands (`withdrawal`: an admitted withdrawal's descent;
+/// `purge`: a steward purge; `notice`: any other notice) and the header's
+/// notice id.
+async fn tombstoned_row<D>(dir: &D, row_id: &RowId) -> Result<(), Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::federation::steward_purge::{
+        self as sp, PurgePlane, STEWARD_PURGE_BASIS, WITHDRAWAL_DESCENT_BASIS,
+    };
+    // A directory with no tombstone store holds no tombstone.
+    let Some(notice_id) = (match dir
+        .purge_tombstoned(PurgePlane::Attestation.as_str(), &row_id.hex())
+        .await
+    {
+        Err(Error::Unsupported { .. }) => None,
+        r => r?,
+    }) else {
+        return Ok(());
+    };
+    let basis = match dir.purge_execution(&notice_id).await {
+        Err(Error::Unsupported { .. }) => None,
+        r => r?,
+    }
+    .map(|e| e.legal_basis)
+    .unwrap_or_default();
+    // CC 4.5.3: a counted ruling `reversed` lifts a steward purge's
+    // standing, and a lifted record may be offered again.
+    if basis == STEWARD_PURGE_BASIS {
+        let mut id = [0u8; 32];
+        if hex::decode_to_slice(&notice_id, &mut id).is_ok()
+            && crate::ask::steward::reversed(dir, &RowId(id)).await?
+        {
+            return Ok(());
+        }
+    }
+    let record = match basis.as_str() {
+        WITHDRAWAL_DESCENT_BASIS => "withdrawal",
+        STEWARD_PURGE_BASIS => "purge",
+        _ => "notice",
+    };
+    Err(refuse(
+        sp::token::TOMBSTONED,
+        format!(
+            "row {} was dropped here and is not kept again: a {record} stands for it \
+             (notice_id={notice_id}); a deletion duty, not a verdict on the row (CC 4.5.3)",
+            row_id.hex()
+        ),
+    ))
 }
 
 fn unregistered(family: &str) -> Error {
@@ -421,6 +631,22 @@ where
                 ),
             ));
         }
+    }
+
+    // v62.0.3 (CC 4.5.3, CC 6.1.5): a row this node dropped (its family
+    // descends `row` on an admitted withdrawal, or a notice or purge took it
+    // down) is refused when offered again, under the tombstone that stands
+    // for its id. A deletion duty, not a verdict on the row: nothing is
+    // stored and the row is never read Invalid.
+    tombstoned_row(dir, &row_id).await?;
+
+    // v62.0.3 (CC 3.1.3.4): an erased small file is not kept again. Not a
+    // refusal: a deletion duty, answered before anything is stored.
+    if erased_file_row(dir, statement, &row_id).await? {
+        return Ok(Admitted::Dropped {
+            row_id,
+            statement_id,
+        });
     }
 
     // The key directory is CIRISVerify's own `KeyRecordDirectory`, filled
@@ -624,7 +850,12 @@ where
     // N4: a floor family's group and seats are a count over other rows; the
     // row's own bytes must not assert them (`fill_context_from_bytes` would).
     // DRY(lead): typed::fill_context_from_bytes without its floor arm.
-    if !family.is_some_and(typed::is_floor_family) {
+    // v62.0.3 (CC ruling C36, rc23-pre11): an AUTHORED notice is not Held
+    // for want of a group: the door checks its signature and shape and admits
+    // it under the authored arm (no deciding seats), and the rule crate says
+    // whether it counts. Only a COUNTED floor-family row's group and seats
+    // stay unread here (N4).
+    if !family.is_some_and(typed::is_floor_family) || payload.get_text("author").is_some() {
         typed::fill_context_from_bytes(statement, &mut ctx);
     }
     Ok(ctx)
@@ -904,10 +1135,23 @@ where
         }
         ordered.extend(recs);
     }
+    // v62.0.3 (CC 2.6.1.11, pre12): a key record or seat binding that states
+    // no `cohort_scope` is placed at `federation` only by a genesis bundle
+    // Valid under the anchor that names it, else it waits
+    // (`MissingKey::Placement`). The verifier asks about the statement's own
+    // row and, resolving the key that signed it, about that key's record (a
+    // grant voiced by a holder whose record the bundle places), so the placed
+    // rows are held for every statement. The verifier decides when to ask.
+    let mut genesis_placed: Vec<Digest32> = Vec::new();
+    let held = crate::federation::edition2::genesis::genesis_in_force(dir).await?;
+    for p in &held.valid {
+        genesis_placed.extend(p.placing_rows());
+    }
     Ok(Gathered {
         records: ordered.into_iter().map(|r| r.statement).collect(),
         occurrences,
         truncated,
+        genesis_placed,
     })
 }
 
@@ -917,12 +1161,15 @@ struct Gathered {
     records: Vec<Vec<u8>>,
     occurrences: Vec<(RowId, Vec<u8>)>,
     truncated: bool,
+    /// The rows Valid genesis bundles place (`GenesisPlacement::placing_rows`).
+    genesis_placed: Vec<Digest32>,
 }
 
 impl Gathered {
     /// Verify's directory over every record and the occurrences in `include`.
     fn directory(&self, include: &BTreeSet<RowId>) -> KeyRecordDirectory {
         let mut kd = KeyRecordDirectory::new();
+        kd.hold_genesis_placed_rows(self.genesis_placed.iter().copied());
         for r in &self.records {
             kd.insert(r.clone());
         }
@@ -933,6 +1180,32 @@ impl Gathered {
         }
         kd
     }
+}
+
+/// **Verify's key directory over the keys `statements` involve**: every held
+/// key record the walk of the door reaches for each (as [`admit`] gathers),
+/// with the genesis bundles' placed rows, and no occurrence or revocation.
+/// For a reader that hands the bytes to a Verify reading
+/// (`build_standing::grant_in_force`).
+///
+/// # Errors
+/// Directory read failures.
+pub async fn key_directory_over<D>(
+    dir: &D,
+    statements: &[&[u8]],
+) -> Result<KeyRecordDirectory, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut kd = KeyRecordDirectory::new();
+    for s in statements {
+        let g = gather_keys(dir, s).await?;
+        kd.hold_genesis_placed_rows(g.genesis_placed.iter().copied());
+        for r in &g.records {
+            kd.insert(r.clone());
+        }
+    }
+    Ok(kd)
 }
 
 /// The names that no held statement or object carries as its row id,
@@ -1189,6 +1462,10 @@ pub fn statement_outcome(admitted: &Admitted, family: &str) -> StatementOutcome 
         Admitted::Held { row_id, new, .. } => StatementOutcome::Pending {
             row_id: *row_id,
             new: *new,
+        },
+        Admitted::Dropped { row_id, .. } => StatementOutcome::Dropped {
+            row_id: *row_id,
+            new: false,
         },
     }
 }

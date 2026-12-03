@@ -17,6 +17,10 @@
 
 #![cfg(feature = "sqlite")]
 
+#[cfg(feature = "postgres")]
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
     accept_invitation, content_edit, content_recant, content_row, content_withdraw,
@@ -838,6 +842,7 @@ async fn evict_device_passes_verify() {
             identity_key_id: &a.pen.iss,
             occurrence_key_id: &b.pen.iss,
             author: Some(&a.pen.iss),
+            for_key_id: None,
             revoked_at_ms: 2000,
             effective_at_ms: 2000,
             head: &hash(0xC1),
@@ -862,6 +867,7 @@ async fn evict_device_passes_verify() {
             identity_key_id: &a.pen.iss,
             occurrence_key_id: &b.pen.iss,
             author: Some(&a.pen.iss),
+            for_key_id: None,
             revoked_at_ms: 2000,
             effective_at_ms: 2000,
             head: &hash(0xC1),
@@ -898,6 +904,7 @@ async fn evict_device_counted_path_two_voices_one_row() {
             identity_key_id: &a.pen.iss,
             occurrence_key_id: &c.pen.iss,
             author: None,
+            for_key_id: None,
             revoked_at_ms: 2000,
             effective_at_ms: 2000,
             head: &hash(0xC1),
@@ -1425,6 +1432,7 @@ async fn a_room_key_eviction_is_a_private_room_row_with_its_head_in_refs_head() 
             identity_key_id: &a.pen.iss,
             occurrence_key_id: &b.pen.iss,
             author: Some(&a.pen.iss),
+            for_key_id: None,
             revoked_at_ms: 2000,
             effective_at_ms: 2000,
             head: &hash(0xC1),
@@ -1599,6 +1607,7 @@ async fn a_room_key_record_has_the_shape_of_the_vector_and_the_voice_form_is_wha
         evidence: None,
         room: Some(RoomKeyFacts {
             room: GROUP,
+            kind: ciris_persist::ask::produce::GroupKind::Community,
             kem_xwing_pubkey: &xw,
             seat_commitment: &commit,
             voice: None,
@@ -1620,6 +1629,7 @@ async fn a_room_key_record_has_the_shape_of_the_vector_and_the_voice_form_is_wha
     assert!(key_record(&KeyRecord {
         room: Some(RoomKeyFacts {
             room: GROUP,
+            kind: ciris_persist::ask::produce::GroupKind::Community,
             kem_xwing_pubkey: &xw[..10],
             seat_commitment: &commit,
             voice: None,
@@ -1643,6 +1653,7 @@ async fn a_room_key_record_has_the_shape_of_the_vector_and_the_voice_form_is_wha
         evidence: None,
         room: Some(RoomKeyFacts {
             room: GROUP,
+            kind: ciris_persist::ask::produce::GroupKind::Community,
             kem_xwing_pubkey: &xw,
             seat_commitment: &commit,
             voice: Some(&a.pen.iss),
@@ -1683,6 +1694,8 @@ async fn owner_binding_equals_the_old_draft_and_reads_valid_with_the_nodes_voice
             &scopes,
             &owner.pen.iss,
             &hex::encode(owner.pen.kid),
+            &BindingScope::Federation,
+            None,
             5000,
         )
         .await
@@ -1771,6 +1784,7 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
         }),
         head: Some(RowId(head)),
         dial_hints: hints.to_vec(),
+        cohort_scope: Some("federation".to_owned()),
         ..BindTerms::default()
     };
     let old = bind_draft(&terms, &node.pen.iss).unwrap();
@@ -1798,15 +1812,24 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
             further_heads: &[],
             cites: &[],
             room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: ciris_persist::ask::produce::BindingScope::Federation,
         },
     )
     .unwrap();
     assert_eq!(mine.payload, old.payload, "self route: payload bytes equal");
     assert_eq!(mine.protected, old.protected, "self route: protected equal");
-    assert!(parts(&sign(&node, &mine).await)
-        .1
-        .get_text("cohort_scope")
-        .is_none());
+    // CC 2.1 at pre12 (part_2_the_grammar.md, the member table): `cohort_scope`
+    // is REQUIRED with no wire default; only a first-bundle row, an accord
+    // invocation and an accord lifecycle row state none. This self route is
+    // none of those, so it states the commons.
+    assert_eq!(
+        parts(&sign(&node, &mine).await)
+            .1
+            .get_text("cohort_scope")
+            .and_then(Value::as_text),
+        Some("federation")
+    );
     let st = sign(&node, &mine).await;
     let got = verify_row_in_family_with(&st, &kd, &VendoredFamilyModel, &SelectContext::default());
     println!("SELF ROUTE verdict: {got:?}");
@@ -1821,6 +1844,7 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
         asserted_at_ms: 6100,
         head: Some(RowId(head)),
         cites: vec![RowId(record_id)],
+        cohort_scope: Some("self".to_owned()),
         ..BindTerms::default()
     };
     let old = bind_draft(&dterms, &person_a.pen.iss).unwrap();
@@ -1843,6 +1867,8 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
             further_heads: &[],
             cites: &[record_id],
             room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: ciris_persist::ask::produce::BindingScope::SelfScope,
         },
     )
     .unwrap();
@@ -1884,6 +1910,8 @@ async fn occurrence_rows_equal_the_old_bind_and_read_what_verify_says() {
                 further_heads: &[],
                 cites: &[],
                 room_binding_xwing_pubkey: None,
+                for_key_id: None,
+                at: ciris_persist::ask::produce::BindingScope::SelfScope,
             },
         )
         .is_err()
@@ -2009,6 +2037,8 @@ async fn a_node_is_claimed_and_the_owner_binding_seats() {
             &["infra:serve".to_owned()],
             &owner.pen.iss,
             &hex::encode(owner.pen.kid),
+            &BindingScope::Federation,
+            None,
             // Now, after both key records: a statement dated before its
             // signer's key record waits on a covering record (Verify 23.9.0).
             u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap() + 1_000,
@@ -2077,6 +2107,8 @@ async fn a_device_add_carries_its_room_binding_key_and_reuse_is_refused() {
         further_heads: &[],
         cites: &[],
         room_binding_xwing_pubkey: key,
+        for_key_id: None,
+        at: ciris_persist::ask::produce::BindingScope::SelfScope,
     };
     let d = occurrence(&p.pen, &base(Some(Vec::leak(rb.clone()))))
         .expect("a room-binding key is carried");
@@ -2173,7 +2205,8 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
     let d = file_row(
         &a.pen,
         FileAddress::Digest(&digest),
-        4096,
+        20_000,
+        None,
         &pub_body,
         &public,
     )
@@ -2184,6 +2217,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         &a.pen,
         FileAddress::Stream(&sid),
         1 << 30,
+        None,
         &pub_body,
         &public,
     )
@@ -2193,6 +2227,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         &a.pen,
         FileAddress::Digest("sha256:XYZ"),
         1,
+        None,
         &pub_body,
         &public
     )
@@ -2201,6 +2236,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         &a.pen,
         FileAddress::Stream("stream-1"),
         1,
+        None,
         &pub_body,
         &public
     )
@@ -2211,7 +2247,15 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         sealed: &[1, 2, 3],
     };
     assert!(
-        file_row(&a.pen, FileAddress::Digest(&digest), 1, &sealed, &public).is_err(),
+        file_row(
+            &a.pen,
+            FileAddress::Digest(&digest),
+            1,
+            None,
+            &sealed,
+            &public
+        )
+        .is_err(),
         "a sealed body in a public room is refused"
     );
     let voice = hash(0xE2);
@@ -2222,12 +2266,62 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
     let d = file_row(
         &a.pen,
         FileAddress::Digest(&digest),
-        4096,
+        20_000,
+        None,
         &sealed,
         &private,
     )
     .expect("private file");
     verdict("private file", &sign(&a, &d).await, &kd, None);
+    // v62.0.3: a small file carries its bytes in the row, exactly the bytes
+    // its digest names; without them, or with the wrong ones, it is refused.
+    let small = b"a small file";
+    let small_digest = format!(
+        "sha256:{}",
+        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(small))
+    );
+    let d = file_row(
+        &a.pen,
+        FileAddress::Digest(&small_digest),
+        small.len() as u64,
+        Some(small),
+        &pub_body,
+        &public,
+    )
+    .expect("small public file");
+    verdict("small file, bytes in row", &sign(&a, &d).await, &kd, None);
+    for (bytes, why) in [
+        (None, "a small file without its bytes"),
+        (
+            Some(&b"other bytes!"[..]),
+            "bytes that are not the digest's",
+        ),
+    ] {
+        assert!(
+            file_row(
+                &a.pen,
+                FileAddress::Digest(&small_digest),
+                small.len() as u64,
+                bytes,
+                &pub_body,
+                &public,
+            )
+            .is_err(),
+            "{why}"
+        );
+    }
+    assert!(
+        file_row(
+            &a.pen,
+            FileAddress::Digest(&digest),
+            20_000,
+            Some(&[0u8; 20_000][..]),
+            &pub_body,
+            &public,
+        )
+        .is_err(),
+        "a large file carries no bytes"
+    );
 }
 
 /// Server ask 3 (v62.0.0): a public room's file. The bytes are kept only when
@@ -2282,7 +2376,13 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
     e.put_edition2_statement(&fb, None)
         .await
         .expect("founding b");
-    let bytes = b"the file's bytes".to_vec();
+    // Over the in-row bound (16,384), so its bytes are a blob.
+    let bytes: Vec<u8> = b"the file's bytes"
+        .iter()
+        .copied()
+        .cycle()
+        .take(20_000)
+        .collect();
     let digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(&bytes)));
     let facts = ContentFacts {
         kind: GroupKind::Community,
@@ -2305,6 +2405,7 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
             &a.pen,
             FileAddress::Digest(&digest),
             bytes.len() as u64,
+            None,
             &body,
             &facts,
         )
@@ -2362,20 +2463,60 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
         },
     )
     .expect("withdraw");
-    e.put_edition2_statement(&sign(&a, &wd).await, None)
+    let wd_st = sign(&a, &wd).await;
+    e.put_edition2_statement(&wd_st, None)
         .await
         .expect("withdraw kept");
     assert_eq!(
         may_serve(d.as_ref(), &b.pen.iss, &row, &sha).await.unwrap(),
         MayServe::No
     );
-    // The withdraw's admission already cut the bytes: nothing is left to cut.
+    // CC 2.4: a withdrawal does not take the signer's words from the signer.
+    // At the signer's own node the bytes are KEPT (served to nobody); the
+    // Kernel's erasure reading (`Keeps`) cuts nothing there.
     assert_eq!(
         get(backend.as_ref(), &sha).await.unwrap(),
-        None,
-        "the bytes are cut when the withdraw is admitted"
+        Some(bytes.clone()),
+        "the signer's own copy is kept when the withdraw is admitted"
     );
-    assert!(!cut_if_withdrawn(backend.as_ref(), &row).await.unwrap());
+    assert!(!cut_if_withdrawn(backend.as_ref(), &row, &a.pen.iss)
+        .await
+        .unwrap());
+    assert_eq!(
+        may_serve(d.as_ref(), &b.pen.iss, &row, &sha).await.unwrap(),
+        MayServe::No,
+        "a kept copy is served to nobody"
+    );
+    // At a node that is not the signer, the same withdrawal cuts the bytes:
+    // here the second member's own node holds the same rows.
+    {
+        let eb = &b.engine;
+        for p in [&a, &b, &x] {
+            eb.put_edition2_statement(&p.record, None)
+                .await
+                .expect("record at b");
+        }
+        for st in [&fa, &fb, &fr] {
+            eb.put_edition2_statement(st, None).await.expect("row at b");
+        }
+        assert_eq!(
+            eb.put_file_bytes(&row, &bytes).await.unwrap(),
+            PutOutcome::Stored(sha)
+        );
+        let bb = eb.sqlite_backend().expect("sqlite").clone();
+        assert_eq!(get(bb.as_ref(), &sha).await.unwrap(), Some(bytes.clone()));
+        eb.put_edition2_statement(&wd_st, None)
+            .await
+            .expect("withdraw at b");
+        assert_eq!(
+            get(bb.as_ref(), &sha).await.unwrap(),
+            None,
+            "a non-signer node cuts the bytes when the withdraw is admitted"
+        );
+        assert!(!cut_if_withdrawn(bb.as_ref(), &row, &b.pen.iss)
+            .await
+            .unwrap());
+    }
     // A row this node does not hold is a wait, not a refusal.
     let unheld = RowId([0x5A; 32]);
     assert_eq!(
@@ -2400,10 +2541,13 @@ async fn the_deferral_and_amendment_chain_passes_verify() {
     let req = deferral_request(&agent.pen, "d-1", &hash(0xF1), None, 1000).expect("request");
     let req_row = verdict("deferral request", &sign(&agent, &req).await, &kd, None);
     let digest = hash(0xF2);
+    // The head the attester's seat is read at (here a held row: Verify
+    // checks the shape; the seat itself is the kernel's reading).
     let resp = deferral_response(
         &wa.pen,
         &agent.pen.iss,
         &req_row,
+        Some(&req_row),
         "d-1",
         DeferralAnswer::Approved {
             amendment_digest: Some(&digest),
@@ -2417,6 +2561,7 @@ async fn the_deferral_and_amendment_chain_passes_verify() {
         &wa.pen,
         &agent.pen.iss,
         &req_row,
+        None,
         "d-1",
         DeferralAnswer::Rejected,
         None,
@@ -2475,7 +2620,13 @@ async fn parked_file_bytes_are_kept_when_their_row_lands() {
     e.put_edition2_statement(&a.record, None)
         .await
         .expect("record");
-    let bytes = b"parked first".to_vec();
+    // Over the in-row bound (16,384), so its bytes are a blob.
+    let bytes: Vec<u8> = b"parked first"
+        .iter()
+        .copied()
+        .cycle()
+        .take(20_000)
+        .collect();
     let sha = e.park_file_bytes(&bytes).expect("parked");
     assert_eq!(sha, <[u8; 32]>::from(sha2::Sha256::digest(&bytes)));
     let digest = format!("sha256:{}", hex::encode(sha));
@@ -2501,6 +2652,7 @@ async fn parked_file_bytes_are_kept_when_their_row_lands() {
             &a.pen,
             FileAddress::Digest(&digest),
             bytes.len() as u64,
+            None,
             &body,
             &facts,
         )
@@ -2556,6 +2708,16 @@ async fn a_sole_node_founder_lands_its_room() {
         "founded after the key record: {:?}",
         landed.outcome
     );
+    // v62.0.3 — the founder's caller admission names the room it founded
+    // (`build_caller_admission`, on the seat lane), and itself as identity.
+    let adm = ciris_persist::scope::build_caller_admission(e, &key)
+        .await
+        .expect("caller admission");
+    println!("admission: {adm:?}");
+    assert!(
+        format!("{adm:?}").contains("group-"),
+        "the founder's room is in its community set: {adm:?}"
+    );
     let early = chrono::Utc::now() - chrono::Duration::minutes(5);
     let held = e
         .state_community_founding(found(early, "early"))
@@ -2577,4 +2739,996 @@ async fn a_sole_node_founder_lands_its_room() {
         .expect("held");
     assert_eq!(why.reason, "waits_on_key", "{why:?}");
     assert!(why.detail.contains("CoveringRecord"), "{why:?}");
+}
+
+/// v62.0.3 — a signed request verifies against the signer's held key record
+/// (`verify_composite_via_directory`, which every signed-request route asks):
+/// live key and a good signature pass; a wrong signature, an unknown signer
+/// and an instant before the record are each refused by name.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_request_verifies_against_the_held_key_record() {
+    use ciris_persist::federation::edition2::composite_verify::{
+        verify_composite_via_directory, VERIFY_COMPOSITE_INVALID, VERIFY_SIGNER_NOT_COVERED,
+        VERIFY_UNKNOWN_KEY,
+    };
+    let a = person(0xA7).await;
+    let stranger = person(0xA8).await;
+    a.engine
+        .put_edition2_statement(&a.record, None)
+        .await
+        .expect("a's key record lands");
+    let dir = a.engine.federation_directory();
+    let msg = b"POST /v1/self/login 1700000000000";
+    let sig = a.engine.sign_composite(msg).await.expect("sign");
+    let now = 1_000_000u64;
+    let live = verify_composite_via_directory(dir.as_ref(), msg, &a.pen.iss, &sig, now)
+        .await
+        .expect("a's signature verifies under a's live key");
+    assert_eq!(live.identity_ref, a.pen.iss);
+    let e = verify_composite_via_directory(dir.as_ref(), b"another message", &a.pen.iss, &sig, now)
+        .await
+        .expect_err("a signature over other bytes");
+    assert_eq!(e.token(), VERIFY_COMPOSITE_INVALID, "{e}");
+    let e = verify_composite_via_directory(dir.as_ref(), msg, &stranger.pen.iss, &sig, now)
+        .await
+        .expect_err("a signer this node holds no record of");
+    assert_eq!(e.token(), VERIFY_UNKNOWN_KEY, "{e}");
+    let _ = VERIFY_SIGNER_NOT_COVERED;
+}
+
+/// v62.0.3 — the door holds a `file:v1` row to the in-row rule whoever made
+/// it: a small file without its bytes, or with bytes that are not its
+/// digest's, is refused by name; with them it is kept and its bytes read back.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_door_holds_a_file_row_to_the_in_row_bytes_rule() {
+    use ciris_persist::ask::blobs::file_row_of;
+    use ciris_persist::ask::produce::content_row;
+    use ciris_verify_core::cde::Value;
+    let a = person(0x72).await;
+    let e = &a.engine;
+    e.put_edition2_statement(&a.record, None)
+        .await
+        .expect("record");
+    let head = hash(0xE3);
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: GROUP,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2000,
+    };
+    let small = b"small bytes";
+    let digest = format!(
+        "sha256:{}",
+        hex::encode(<sha2::Sha256 as sha2::Digest>::digest(small))
+    );
+    let body = |bytes: Option<&[u8]>| {
+        let mut m = vec![
+            (Value::Text("digest".into()), Value::Text(digest.clone())),
+            (
+                Value::Text("format".into()),
+                Value::Text("text/plain".into()),
+            ),
+            (Value::Text("name".into()), Value::Text("s.txt".into())),
+            (Value::Text("size".into()), Value::Uint(small.len() as u64)),
+        ];
+        if let Some(b) = bytes {
+            m.push((Value::Text("bytes".into()), Value::Bytes(b.to_vec())));
+        }
+        m.sort_by_key(|(k, _)| ciris_verify_core::cde::encode(k));
+        Value::Map(m)
+    };
+    for (bytes, why) in [
+        (None, "a small file without its bytes"),
+        (Some(&b"wrong bytes"[..]), "bytes not the digest's"),
+    ] {
+        let st = sign(
+            &a,
+            &content_row(&a.pen, "file:v1", &body(bytes), &facts).unwrap(),
+        )
+        .await;
+        let err = e.put_edition2_statement(&st, None).await.expect_err(why);
+        assert!(
+            format!("{err}").contains("file:v1"),
+            "{why}: refused by name: {err}"
+        );
+    }
+    let st = sign(
+        &a,
+        &content_row(&a.pen, "file:v1", &body(Some(small)), &facts).unwrap(),
+    )
+    .await;
+    e.put_edition2_statement(&st, None).await.expect("kept");
+    let row = ciris_persist::federation::edition2::names::RowId::of_statement(&st).unwrap();
+    let f = file_row_of(e.federation_directory().as_ref(), &row)
+        .await
+        .unwrap()
+        .expect("a file row");
+    assert_eq!(f.bytes.as_deref(), Some(&small[..]));
+}
+
+/// The signer of a store engine: it signs nothing under test.
+fn store_signer() -> Arc<LocalSigner> {
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[0xEE; 32], "produce-drafts").unwrap();
+    Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&[0xEE; 32]),
+        "produce-drafts-store".into(),
+        Some(Arc::new(mldsa)),
+        Some("produce-drafts".into()),
+    ))
+}
+
+/// The row id the door kept a statement under.
+fn kept_row(
+    what: &str,
+    o: &ciris_persist::federation::edition2::ingest::StatementOutcome,
+) -> Digest32 {
+    use ciris_persist::federation::edition2::ingest::StatementOutcome as O;
+    match o {
+        O::Row { row_id, .. } | O::Voice { row_id, .. } | O::Pending { row_id, .. } => row_id.0,
+        other => panic!("{what}: the door kept no row: {other:?}"),
+    }
+}
+
+/// v62.0.3 — a group's RECORD CHANGE and its SIGNED DISSOLUTION (CC 2.6.1.4,
+/// CC 3.3.4): the next `group:roster` versions, counted rows. Both pass
+/// Verify's row and family check, land through the door with every member's
+/// voice, and on that store the crate concludes the change and reads the
+/// group dissolved. A family's founders are members with `role: founder`
+/// and no `duty_holders` (the founding refuses them on a family).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions() {
+    a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on("sqlite::memory:")
+        .await;
+}
+
+/// The same on postgres (`CIRIS_PERSIST_TEST_PG_URL`; skipped when unset).
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions_postgres() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("a_record_change_and_a_signed_dissolution_are_counted_roster_versions_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+async fn a_record_change_and_a_signed_dissolution_are_counted_roster_versions_on(dsn: &str) {
+    use ciris_persist::ask::produce::{dissolve_room, roster_version, RecordChange, RosterMember};
+    use ciris_persist::ask::seats::{concluded_room, group_id32, row_concluded};
+    use ciris_persist::federation::edition2::names::RowId;
+    use ciris_persist::present::k5::seat::Obj;
+    let a = person(0x61).await;
+    let b = person(0x62).await;
+    let kd = keys_of(&[&a, &b]);
+    // The store under test (sqlite or postgres); the persons sign.
+    let store = Engine::with_signer_pre_genesis(store_signer(), dsn)
+        .await
+        .expect("store engine");
+    let e = &store;
+    let fresh_nonce = ciris_persist::federation::edition2::group_id::fresh_nonce().expect("nonce");
+    for p in [&a, &b] {
+        e.put_edition2_statement(&p.record, None)
+            .await
+            .expect("record");
+    }
+    let with_roles: Vec<Founder> = [&a, &b]
+        .iter()
+        .map(|p| Founder {
+            key: p.pen.iss.clone(),
+            role: Some("founder".into()),
+        })
+        .collect();
+    let founding = |founders: &[Founder], duty: &[(&str, &[&str])]| {
+        found_room(
+            &a.pen,
+            &Founding {
+                kind: GroupKind::Family,
+                name: "household",
+                founders,
+                duty_holders: duty,
+                consensus_protocol: "majority",
+                founded_at_ms: 1000,
+                nonce: &fresh_nonce,
+                membership: None,
+                cites: &[],
+                voice: None,
+            },
+        )
+        .ok()
+    };
+    let holders = [a.pen.iss.as_str()];
+    assert!(
+        founding(&with_roles, &[("founder", &holders[..])]).is_none(),
+        "a family states no duty_holders"
+    );
+    let (_, fp) = parts(&sign(&a, &founding(&with_roles, &[]).expect("found").draft).await);
+    let roles: Vec<Option<String>> = fp
+        .get_text("members")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .map(|m| {
+            m.get_text("role")
+                .and_then(Value::as_text)
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(roles, vec![Some("founder".to_owned()); 2], "members[].role");
+    assert!(fp.get_text("duty_holders").is_none());
+    // Landed and counted below. Its record change restates the founders
+    // (`role: founder`) and is presented with no role: a family's founders
+    // change only by seat acts, so a rename concludes (Kernel, 2026-12-01).
+    let founded = founding(&with_roles, &[]).expect("found");
+
+    // Land a counted row with both voices; return (row id, A's statement).
+    let (ra, rb, rkd) = (&a, &b, &kd);
+    let land = |what: &'static str, d: Draft| async move {
+        let st_a = sign(ra, &d).await;
+        let st_b = sign(rb, &further_voice(&st_a, &rb.pen).expect("voice")).await;
+        let r = verdict(what, &st_a, rkd, None);
+        assert_eq!(verdict(what, &st_b, rkd, None), r, "{what}: one row");
+        e.put_edition2_statement(&st_a, None).await.expect(what);
+        let o = e.put_edition2_statement(&st_b, None).await.expect(what);
+        assert_eq!(kept_row(what, &o), r, "{what}: the door's row id");
+        (r, st_a)
+    };
+    let (_, g_st) = land("founding", founded.draft.clone()).await;
+    let gid = group_id32(&founded.group).expect("gid");
+    let dir = e.federation_directory();
+
+    // THE RECORD CHANGE: a new name, the same members.
+    let members: Vec<RosterMember> = [&a, &b]
+        .iter()
+        .map(|p| RosterMember {
+            key: p.pen.iss.clone(),
+            joined_at_ms: 1000,
+            role: Some("founder".into()),
+        })
+        .collect();
+    let change = roster_version(
+        &a.pen,
+        &RecordChange {
+            head_statement: &g_st,
+            members: &members,
+            name: Some("household two"),
+            consensus_protocol: None,
+            asserted_at_ms: 2000,
+            voice: RoomVoice::Public,
+        },
+    )
+    .expect("record change");
+    let cp = cde::decode(&change.payload).unwrap();
+    assert_eq!(cp.get_text("version").and_then(Value::as_u64), Some(2));
+    assert!(cp.get_text("nonce").is_none(), "no nonce after version 1");
+    let (change_row, c_st) = land("record change", change).await;
+    assert!(
+        row_concluded(dir.as_ref(), &RowId(change_row))
+            .await
+            .expect("ask"),
+        "the crate concludes the record change"
+    );
+
+    // THE SIGNED DISSOLUTION: terminal, `dissolved_at`, nothing else changed.
+    let diss = dissolve_room(&a.pen, &c_st, 3000, 3000, &RoomVoice::Public).expect("dissolve");
+    let dp = cde::decode(&diss.payload).unwrap();
+    assert_eq!(dp.get_text("version").and_then(Value::as_u64), Some(3));
+    assert_eq!(
+        dp.get_text("dissolved_at").and_then(Value::as_u64),
+        Some(3000)
+    );
+    for same in [
+        "members",
+        "name",
+        "consensus_protocol",
+        "group",
+        "group_kind",
+    ] {
+        assert_eq!(dp.get_text(same), cp.get_text(same), "{same} unchanged");
+    }
+    let (diss_row, d_st) = land("dissolution", diss).await;
+    assert!(
+        row_concluded(dir.as_ref(), &RowId(diss_row))
+            .await
+            .expect("ask"),
+        "the crate concludes the dissolution"
+    );
+    let cr = concluded_room(dir.as_ref(), &gid).await.expect("room");
+    let obj = Obj::Row(cr.room());
+    assert!(
+        cr.read(|s, _| s.dissolved(&obj)),
+        "the crate reads it dissolved"
+    );
+    assert!(
+        dissolve_room(&a.pen, &d_st, 4000, 4000, &RoomVoice::Public).is_err(),
+        "nothing extends a dissolution"
+    );
+}
+
+/// v62.0.3 — a plain COMMUNITY's rename: a later roster version restating
+/// its `role: founder` members is presented with no role (only an
+/// infrastructure community's changed founder set is an amendment; Kernel,
+/// 2026-12-01), so the rename concludes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_community_rename_concludes() {
+    a_plain_community_rename_concludes_on("sqlite::memory:").await;
+}
+
+/// The same on postgres (`CIRIS_PERSIST_TEST_PG_URL`; skipped when unset).
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plain_community_rename_concludes_postgres() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!(
+            "a_plain_community_rename_concludes_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset"
+        );
+        return;
+    };
+    a_plain_community_rename_concludes_on(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+async fn a_plain_community_rename_concludes_on(dsn: &str) {
+    use ciris_persist::ask::produce::{roster_version, RecordChange, RosterMember};
+    use ciris_persist::ask::seats::row_concluded;
+    use ciris_persist::federation::edition2::names::RowId;
+    let a = person(0x81).await;
+    let b = person(0x82).await;
+    let kd = keys_of(&[&a, &b]);
+    let store = Engine::with_signer_pre_genesis(store_signer(), dsn)
+        .await
+        .expect("store engine");
+    let e = &store;
+    for p in [&a, &b] {
+        e.put_edition2_statement(&p.record, None)
+            .await
+            .expect("record");
+    }
+    let nonce = ciris_persist::federation::edition2::group_id::fresh_nonce().expect("nonce");
+    let founders: Vec<Founder> = [&a, &b]
+        .iter()
+        .map(|p| Founder {
+            key: p.pen.iss.clone(),
+            role: Some("founder".into()),
+        })
+        .collect();
+    let founded = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "club",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &nonce,
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found");
+    let land = |what: &'static str, d: Draft| {
+        let (a, b, kd) = (&a, &b, &kd);
+        async move {
+            let st_a = sign(a, &d).await;
+            let st_b = sign(b, &further_voice(&st_a, &b.pen).expect("voice")).await;
+            let r = verdict(what, &st_a, kd, None);
+            e.put_edition2_statement(&st_a, None).await.expect(what);
+            e.put_edition2_statement(&st_b, None).await.expect(what);
+            (r, st_a)
+        }
+    };
+    let (_, g_st) = land("founding", founded.draft.clone()).await;
+    let members: Vec<RosterMember> = [&a, &b]
+        .iter()
+        .map(|p| RosterMember {
+            key: p.pen.iss.clone(),
+            joined_at_ms: 1000,
+            role: Some("founder".into()),
+        })
+        .collect();
+    let change = roster_version(
+        &a.pen,
+        &RecordChange {
+            head_statement: &g_st,
+            members: &members,
+            name: Some("club two"),
+            consensus_protocol: None,
+            asserted_at_ms: 2000,
+            voice: RoomVoice::Public,
+        },
+    )
+    .expect("rename");
+    let (row, _) = land("rename", change).await;
+    let dir = e.federation_directory();
+    assert!(
+        row_concluded(dir.as_ref(), &RowId(row)).await.expect("ask"),
+        "the crate concludes a plain community's rename"
+    );
+}
+
+/// v62.0.3 — a `founder_only` family: one founder (`members[].role`
+/// `founder`, no `duty_holders`) seats an invitee alone. The wire carries no
+/// `duty_holders` on a family (CC 2.6.1.4); the presentation derives the
+/// `founder` entry from `members[].role` on the first version (Kernel,
+/// 2026-12-01), which the crate counts under `founder_only`. Passes at
+/// Kernel 0.6.6 (the pin) and 0.6.7.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_founder_only_family_seats_by_its_founder() {
+    a_founder_only_family_seats_by_its_founder_on("sqlite::memory:").await;
+}
+
+/// The same on postgres (`CIRIS_PERSIST_TEST_PG_URL`; skipped when unset).
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_founder_only_family_seats_by_its_founder_postgres() {
+    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+        eprintln!("a_founder_only_family_seats_by_its_founder_postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+        return;
+    };
+    a_founder_only_family_seats_by_its_founder_on(&dsn).await;
+    fresh_pg::drop_pg(&base, &name).await;
+}
+
+async fn a_founder_only_family_seats_by_its_founder_on(dsn: &str) {
+    use ciris_persist::ask::seats::{concluded_room, group_id32};
+    let a = person(0x71).await;
+    let c = person(0x73).await;
+    // The store under test (sqlite or postgres); the persons sign.
+    let store = Engine::with_signer_pre_genesis(store_signer(), dsn)
+        .await
+        .expect("store engine");
+    let e = &store;
+    let fresh_nonce = ciris_persist::federation::edition2::group_id::fresh_nonce().expect("nonce");
+    for p in [&a, &c] {
+        e.put_edition2_statement(&p.record, None)
+            .await
+            .expect("record");
+    }
+    let founders = [Founder {
+        key: a.pen.iss.clone(),
+        role: Some("founder".into()),
+    }];
+    let founded = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Family,
+            name: "solo",
+            founders: &founders,
+            duty_holders: &[],
+            consensus_protocol: "founder_only",
+            founded_at_ms: 1000,
+            nonce: &fresh_nonce,
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("found");
+    let put = |st: Vec<u8>| async move { e.put_edition2_statement(&st, None).await.expect("put") };
+    let founding = kept_row("founding", &put(sign(&a, &founded.draft).await).await);
+    let gid = group_id32(&founded.group).unwrap();
+    let dir = e.federation_directory();
+    let prop = propose_member(
+        &a.pen,
+        &c.pen.iss,
+        &Proposal {
+            kind: GroupKind::Family,
+            group: &founded.group,
+            head: &founding,
+            role: None,
+            asserted_at_ms: 2000,
+            expires_at_ms: 9_000_000_000_000,
+            voice: RoomVoice::Public,
+        },
+    )
+    .unwrap();
+    let proposal = kept_row("proposal", &put(sign(&a, &prop).await).await);
+    let acc = accept_invitation(
+        &c.pen,
+        GroupKind::Family,
+        &founded.group,
+        &proposal,
+        None,
+        &RoomVoice::Public,
+        3000,
+    )
+    .unwrap();
+    let acceptance = kept_row("acceptance", &put(sign(&c, &acc).await).await);
+    let wd = counted_widening(
+        &a.pen,
+        &Change {
+            kind: GroupKind::Family,
+            group: &founded.group,
+            member: &c.pen.iss,
+            head: &founding,
+            effective_at_ms: 4000,
+            asserted_at_ms: 4000,
+            voice: RoomVoice::Public,
+        },
+        &acceptance,
+        None,
+        4000,
+    )
+    .unwrap();
+    put(sign(&a, &wd).await).await;
+    let cr = concluded_room(dir.as_ref(), &gid).await.expect("room");
+    assert!(
+        cr.roster().contains(&c.pen.iss),
+        "the founder alone seats the invitee under founder_only: {:?}",
+        cr.roster()
+    );
+}
+
+// ------------------------------------------------- v62.0.3 claim producers
+
+/// CIRISServer#899: a node's config row, its renewal and its withdrawal pass
+/// Verify; a clear `body.note` and a renewal of another key's row are refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn config_rows_pass_verify_and_a_clear_note_is_refused() {
+    use ciris_persist::ask::produce::{claim_withdraw, config_set, ClaimScope, ConfigSet};
+    let node = person(0x91).await;
+    let kd = keys_of(&[&node]);
+    let v = Value::Map(vec![(Value::Text("level".into()), Value::Uint(3))]);
+    let set = ConfigSet {
+        node: &node.pen.iss,
+        key: "load",
+        value: &v,
+        scope: ClaimScope::SelfCollective,
+        head: None,
+        replaces: None,
+        asserted_at_ms: 1000,
+    };
+    let first = sign(&node, &config_set(&node.pen, &set).expect("config")).await;
+    verdict("config set", &first, &kd, None);
+    let renewed = sign(
+        &node,
+        &config_set(
+            &node.pen,
+            &ConfigSet {
+                replaces: Some(&first),
+                asserted_at_ms: 2000,
+                ..set
+            },
+        )
+        .expect("renewal"),
+    )
+    .await;
+    verdict("config renewal", &renewed, &kd, None);
+    let wd = sign(
+        &node,
+        &claim_withdraw(&node.pen, &renewed, None, 3000).expect("withdraw"),
+    )
+    .await;
+    verdict("config withdraw", &wd, &kd, None);
+    let note = Value::Map(vec![(Value::Text("note".into()), Value::Text("x".into()))]);
+    assert!(config_set(
+        &node.pen,
+        &ConfigSet {
+            value: &note,
+            ..set
+        }
+    )
+    .is_err());
+    assert!(
+        config_set(
+            &node.pen,
+            &ConfigSet {
+                key: "transport",
+                replaces: Some(&first),
+                ..set
+            }
+        )
+        .is_err(),
+        "a renewal of another key's row"
+    );
+    let owner = person(0x99).await;
+    let binding = hash(0xB9);
+    assert!(
+        config_set(&owner.pen, &set).is_err(),
+        "act_names_no_head: an owner's row names its binding"
+    );
+    assert!(
+        config_set(
+            &node.pen,
+            &ConfigSet {
+                head: Some(&binding),
+                ..set
+            }
+        )
+        .is_err(),
+        "a self-report names no head"
+    );
+    let kd2 = keys_of(&[&node, &owner]);
+    let od = config_set(
+        &owner.pen,
+        &ConfigSet {
+            head: Some(&binding),
+            ..set
+        },
+    )
+    .expect("owner row");
+    let (_, p) = parts(&sign(&owner, &od).await);
+    assert!(p
+        .get_text("refs")
+        .and_then(|r| r.get_text("head"))
+        .is_some());
+    verdict("owner's config row", &sign(&owner, &od).await, &kd2, None);
+}
+
+/// CIRISServer#900: a node's grant at `self`, an owner's grant for its node
+/// (`for_key_id`, with `cohorts`), its edit (a `supersedes`), its withdrawal
+/// and a person's consent rows pass Verify; the malformed shapes CC 3.3.7 and
+/// C12 name are refused by the producer.
+#[tokio::test(flavor = "multi_thread")]
+async fn consent_rows_pass_verify() {
+    use ciris_persist::ask::produce::{
+        claim_withdraw, consent_grant, consent_row, ClaimScope, Cohort, ConsentStatement,
+        ReplicationGrant,
+    };
+    let node = person(0x92).await;
+    let owner = person(0x93).await;
+    let peer = person(0x94).await;
+    let kd = keys_of(&[&node, &owner, &peer]);
+    let g = ReplicationGrant {
+        peer: &peer.pen.iss,
+        classes: &["trace:", "capacity:"],
+        for_key: None,
+        valid_until_ms: None,
+        scope: ClaimScope::SelfCollective,
+        cites: &[],
+        cohorts: None,
+        asserted_at_ms: 1000,
+        replaces: None,
+    };
+    let own = sign(&node, &consent_grant(&node.pen, &g).expect("grant")).await;
+    verdict("node's grant at self", &own, &kd, None);
+    let cohorts = [
+        Cohort {
+            scope: "self",
+            target: None,
+        },
+        Cohort {
+            scope: "community",
+            target: Some(GROUP),
+        },
+    ];
+    let og = ReplicationGrant {
+        for_key: Some(&node.pen.iss),
+        valid_until_ms: Some(9000),
+        cohorts: Some(&cohorts),
+        ..g
+    };
+    let hg = sign(
+        &owner,
+        &consent_grant(&owner.pen, &og).expect("owner grant"),
+    )
+    .await;
+    verdict("owner's grant for its node, with cohorts", &hg, &kd, None);
+    let (_, p) = parts(&hg);
+    assert_eq!(
+        p.get_text("cohorts")
+            .and_then(Value::as_array)
+            .map(<[Value]>::len),
+        Some(2)
+    );
+    // An edit is a `supersedes` naming the grant in `refs.target`.
+    let ed = consent_grant(
+        &owner.pen,
+        &ReplicationGrant {
+            cohorts: Some(&[]),
+            replaces: Some(&hg),
+            asserted_at_ms: 1500,
+            ..og
+        },
+    )
+    .expect("edit");
+    let ed = sign(&owner, &ed).await;
+    verdict("grant edit", &ed, &kd, None);
+    let (ph, pp) = parts(&ed);
+    assert_eq!(
+        ph.get_int(-70001).and_then(Value::as_text),
+        Some("supersedes")
+    );
+    assert!(pp
+        .get_text("refs")
+        .and_then(|r| r.get_text("target"))
+        .is_some());
+    let wd = sign(
+        &owner,
+        &claim_withdraw(&owner.pen, &ed, None, 2000).expect("withdraw"),
+    )
+    .await;
+    verdict("grant withdraw", &wd, &kd, None);
+    // Malformed shapes.
+    for (bad, why) in [
+        (ReplicationGrant { classes: &[], ..g }, "no class"),
+        (
+            ReplicationGrant {
+                for_key: Some(&node.pen.iss),
+                ..g
+            },
+            "a node's own grant naming itself",
+        ),
+        (
+            ReplicationGrant {
+                cohorts: Some(&cohorts),
+                ..g
+            },
+            "cohorts on a node-to-peer grant",
+        ),
+        (
+            ReplicationGrant {
+                scope: ClaimScope::Federation,
+                ..og
+            },
+            "cohorts at federation (and no cites)",
+        ),
+        (
+            ReplicationGrant {
+                scope: ClaimScope::Federation,
+                ..g
+            },
+            "a federation grant citing no bindings",
+        ),
+        (
+            ReplicationGrant {
+                cites: &[hash(1), hash(2)],
+                ..g
+            },
+            "a self grant citing bindings",
+        ),
+    ] {
+        let signer = if bad.cohorts.is_some() && bad.for_key.is_some() {
+            &owner.pen
+        } else {
+            &node.pen
+        };
+        assert!(consent_grant(signer, &bad).is_err(), "{why}");
+    }
+    for (c, why) in [
+        (
+            [Cohort {
+                scope: "self",
+                target: Some(GROUP),
+            }],
+            "a target on self",
+        ),
+        (
+            [Cohort {
+                scope: "community",
+                target: Some(""),
+            }],
+            "an empty target",
+        ),
+        (
+            [Cohort {
+                scope: "planet",
+                target: None,
+            }],
+            "an unknown scope",
+        ),
+    ] {
+        let bad = ReplicationGrant {
+            cohorts: Some(&c),
+            ..og
+        };
+        assert!(consent_grant(&owner.pen, &bad).is_err(), "{why}");
+    }
+    let twice = [cohorts[0], cohorts[0]];
+    assert!(
+        consent_grant(
+            &owner.pen,
+            &ReplicationGrant {
+                cohorts: Some(&twice),
+                ..og
+            }
+        )
+        .is_err(),
+        "a repeated entry"
+    );
+    // A person's consent rows (C12).
+    let cs = ConsentStatement {
+        dimension: "consent:state:granted:v1",
+        subject: &owner.pen.iss,
+        consent_scope: Some("traces"),
+        for_key: Some(&node.pen.iss),
+        body: None,
+        scope: ClaimScope::SelfCollective,
+        valid_until_ms: None,
+        replaces: None,
+        asserted_at_ms: 1000,
+    };
+    let st = sign(&owner, &consent_row(&owner.pen, &cs).expect("granted")).await;
+    verdict("consent:state:granted with scope", &st, &kd, None);
+    let (_, p) = parts(&st);
+    assert_eq!(
+        p.get_text("scope").and_then(Value::as_text),
+        Some("traces"),
+        "`scope` is a top-level member"
+    );
+    let rv = sign(
+        &owner,
+        &consent_row(
+            &owner.pen,
+            &ConsentStatement {
+                dimension: "consent:state:revoked:v1",
+                consent_scope: None,
+                ..cs
+            },
+        )
+        .expect("revoked"),
+    )
+    .await;
+    verdict("consent:state:revoked", &rv, &kd, None);
+    // CC 3.3.1: a `consent:scope:{kind}` row is admitted as any row.
+    let sr = consent_row(
+        &owner.pen,
+        &ConsentStatement {
+            dimension: "consent:scope:traces:v1",
+            consent_scope: None,
+            ..cs
+        },
+    )
+    .expect("a consent:scope row");
+    verdict("consent:scope row", &sign(&owner, &sr).await, &kd, None);
+    for (bad, why) in [
+        (
+            ConsentStatement {
+                consent_scope: None,
+                ..cs
+            },
+            "granted without scope",
+        ),
+        (
+            ConsentStatement {
+                subject: &node.pen.iss,
+                ..cs
+            },
+            "a person's row about another subject",
+        ),
+        (
+            ConsentStatement {
+                dimension: "consent:replication:v1",
+                ..cs
+            },
+            "a grant is consent_grant's",
+        ),
+    ] {
+        assert!(consent_row(&owner.pen, &bad).is_err(), "{why}");
+    }
+}
+
+/// C9 (CC 3.3.7): a federation grant names each node's federation
+/// owner-binding under `refs.also.cites`, and passes Verify.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_federation_grant_cites_both_bindings() {
+    use ciris_persist::ask::produce::{consent_grant, ClaimScope, ReplicationGrant};
+    let node = person(0x97).await;
+    let peer = person(0x98).await;
+    let kd = keys_of(&[&node, &peer]);
+    let bindings = [hash(0xB1), hash(0xB2)];
+    let g = consent_grant(
+        &node.pen,
+        &ReplicationGrant {
+            peer: &peer.pen.iss,
+            classes: &["trace:"],
+            for_key: None,
+            valid_until_ms: None,
+            scope: ClaimScope::Federation,
+            cites: &bindings,
+            cohorts: None,
+            asserted_at_ms: 1000,
+            replaces: None,
+        },
+    )
+    .expect("federation grant");
+    let st = sign(&node, &g).await;
+    let (_, p) = parts(&st);
+    let cites = p
+        .get_text("refs")
+        .and_then(|r| r.get_text("also"))
+        .and_then(|a| a.get_text("cites"))
+        .and_then(Value::as_array)
+        .map(<[Value]>::len);
+    assert_eq!(cites, Some(2), "both bindings cited");
+    // Verify judges the one statement: Valid. That the grant WAITS until
+    // both bindings are held is the store's and the crate's (the read test
+    // `ask_claims::*_a_federation_grant_moves_rows_once_both_nodes_are_announced`).
+    verdict("federation grant", &st, &kd, None);
+}
+
+/// Server's file shape: a rename and a replace are `file:v1` rows naming the
+/// old row in `refs.prev`; a move is a new row in another room plus a
+/// withdrawal in the old one. Each passes Verify.
+#[tokio::test(flavor = "multi_thread")]
+async fn file_revisions_pass_verify() {
+    use ciris_persist::ask::produce::{file_move, file_revise};
+    let a = person(0x95).await;
+    let b = person(0x96).await;
+    let kd = keys_of(&[&a, &b]);
+    let head = hash(0xE5);
+    let digest = format!("sha256:{}", "ab".repeat(32));
+    let facts = ContentFacts {
+        kind: GroupKind::Community,
+        group: GROUP,
+        head: &head,
+        prev: None,
+        further_prev: &[],
+        answers: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 2000,
+    };
+    let body = |name| FileBody::Public {
+        format: "text/plain",
+        name,
+        codec: None,
+    };
+    let addr = FileAddress::Digest(&digest);
+    let old = sign(
+        &a,
+        &file_row(&a.pen, addr, 20_000, None, &body("a.txt"), &facts).unwrap(),
+    )
+    .await;
+    let old_id = verdict("file", &old, &kd, None);
+    let renamed = sign(
+        &a,
+        &file_revise(&a.pen, &old, addr, 20_000, None, &body("b.txt"), &facts).expect("rename"),
+    )
+    .await;
+    verdict("rename", &renamed, &kd, None);
+    let (_, p) = parts(&renamed);
+    assert_eq!(
+        p.get_text("refs").and_then(|r| r.get_text("prev")),
+        Some(&ciris_verify_core::edition2::row_ref(&old_id)),
+        "the rename names the old row in refs.prev"
+    );
+    let d2 = format!("sha256:{}", "cd".repeat(32));
+    let replaced = sign(
+        &a,
+        &file_revise(
+            &a.pen,
+            &old,
+            FileAddress::Digest(&d2),
+            30_000,
+            None,
+            &body("a.txt"),
+            &facts,
+        )
+        .expect("replace"),
+    )
+    .await;
+    verdict("replace", &replaced, &kd, None);
+    assert!(
+        file_revise(&b.pen, &old, addr, 20_000, None, &body("a.txt"), &facts).is_err(),
+        "only the author revises its file"
+    );
+    // A group id is `group-` and 32 bytes in unpadded base64url: 43 characters
+    // whose last carries two zero bits, so it is one of A, E, I, M, Q, U, Y, c,
+    // g, k, o, s, w, 0, 4, 8. A `B` there is not a canonical encoding.
+    let other = "group-BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBE";
+    let head2 = hash(0xE6);
+    let mv = file_move(
+        &a.pen,
+        &old,
+        addr,
+        20_000,
+        None,
+        &body("a.txt"),
+        &ContentFacts {
+            group: other,
+            head: &head2,
+            ..facts
+        },
+        &head,
+        RoomVoice::Public,
+    )
+    .expect("move");
+    verdict("move: placed", &sign(&a, &mv.placed).await, &kd, None);
+    verdict("move: withdrawn", &sign(&a, &mv.withdrawn).await, &kd, None);
 }

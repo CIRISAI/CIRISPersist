@@ -379,6 +379,23 @@ fn map(mut m: Vec<(&str, Value)>) -> Value {
     Value::Map(m.into_iter().map(|(k, v)| (text(k), v)).collect())
 }
 
+/// v62.0.3 (CC 2.6.1.11, pre12) — a row a LATER bundle names states its own
+/// placement ("its newly named rows state their own"; only the rows a
+/// lineage's first bundle names may state none): the same payload with
+/// `cohort_scope` = `federation`, entries re-sorted by their keys' encodings.
+fn at_federation(payload: &Value) -> Value {
+    let mut m: Vec<(Value, Value)> = payload
+        .as_map()
+        .expect("a fixture row's payload is a map")
+        .iter()
+        .filter(|(k, _)| k.as_text() != Some("cohort_scope"))
+        .cloned()
+        .collect();
+    m.push((text("cohort_scope"), text("federation")));
+    m.sort_by_key(|(k, _)| cde::encode(k));
+    Value::Map(m)
+}
+
 /// A CBOR set: members sorted by their encodings.
 fn set(mut xs: Vec<Value>) -> Value {
     xs.sort_by_key(cde::encode);
@@ -463,8 +480,23 @@ fn chain_of(table: [(u8, [&str; 2]); 7], seed: u8) -> Vec<Vec<u8>> {
 }
 
 fn mint_holder(seed: u8, t0_ms: u64) -> HolderV2 {
+    mint_holder_in(seed, t0_ms, false)
+}
+
+/// [`mint_holder`] for a holder a LATER bundle first names (CC 2.6.1.11,
+/// ruled 2026-12-02): its record states `cohort_scope: federation`, stated
+/// at signing, before any bundle names it.
+fn mint_holder_later(seed: u8, t0_ms: u64) -> HolderV2 {
+    mint_holder_in(seed, t0_ms, true)
+}
+
+fn mint_holder_in(seed: u8, t0_ms: u64, later: bool) -> HolderV2 {
     let iref = identity_ref_of(seed);
-    let record = holder_record(&iref, &test_key(seed), holder_chain(seed), t0_ms);
+    let record = if later {
+        holder_record_later(&iref, &test_key(seed), holder_chain(seed), t0_ms)
+    } else {
+        holder_record(&iref, &test_key(seed), holder_chain(seed), t0_ms)
+    };
     let recovery_seed = seed + RECOVERY_SEED_OFFSET;
     HolderV2 {
         seed,
@@ -491,6 +523,19 @@ fn holder_record(iref: &str, key: &CompositeSigningKey, chain: Vec<Vec<u8>>, at:
     holder_record_with_evidence(iref, key, evidence, at)
 }
 
+/// [`holder_record`] for a LATER bundle: it states its own placement.
+fn holder_record_later(
+    iref: &str,
+    key: &CompositeSigningKey,
+    chain: Vec<Vec<u8>>,
+    at: u64,
+) -> NamedRow {
+    let first = holder_record(iref, key, chain, at);
+    let (_, payload) = super::liveness::statement_parts(&first.statement)
+        .expect("a fixture record is a statement");
+    sign_row_as(key, iref, iref, KEY_RECORD_FAMILY, &at_federation(&payload))
+}
+
 /// A holder's `key:record` as [`holder_record`], carrying `evidence` as its
 /// `attestation_evidence` verbatim (whatever its shape).
 fn holder_record_with_evidence(
@@ -512,12 +557,13 @@ fn holder_record_with_evidence(
 /// A recovery key's own record: authored under the holder's identity,
 /// signed by the recovery key (CC 4.2.6; Verify's `recovery_key_record`).
 fn recovery_key_record(iref: &str, rk: &CompositeSigningKey, at: u64) -> NamedRow {
-    let payload = map(vec![
+    // Named by a LATER bundle (a recovery), so it states its own placement.
+    let payload = at_federation(&map(vec![
         ("key", cose_key(rk.public_key())),
         ("author", text(iref)),
         ("asserted_at", Value::Uint(at)),
         ("identity_type", text_set(&["accord_holder"])),
-    ]);
+    ]));
     sign_row_as(rk, iref, iref, KEY_RECORD_FAMILY, &payload)
 }
 
@@ -527,16 +573,27 @@ fn xwing_key(label: &[u8], seed: u8) -> [u8; XWING_PUBKEY_LEN] {
 }
 
 fn mint_seat(seed: u8, t0_ms: u64) -> SeatV2 {
+    mint_seat_in(seed, t0_ms, false)
+}
+
+/// [`mint_seat`] for a seat a LATER bundle first names: its record and its
+/// binding state `cohort_scope: federation` (CC 2.6.1.11, ruled 2026-12-02).
+fn mint_seat_later(seed: u8, t0_ms: u64) -> SeatV2 {
+    mint_seat_in(seed, t0_ms, true)
+}
+
+fn mint_seat_in(seed: u8, t0_ms: u64, later: bool) -> SeatV2 {
+    let placed = |p: Value| if later { at_federation(&p) } else { p };
     let k = test_key(seed);
     let kid = thumbprint(k.public_key());
     let iref = identity_ref(&kid);
-    let record_payload = map(vec![
+    let record_payload = placed(map(vec![
         ("key", cose_key(k.public_key())),
         ("author", text(&iref)),
         ("asserted_at", Value::Uint(t0_ms)),
         ("identity_type", text_set(&["node"])),
         ("valid_until", Value::Uint(t0_ms + YEAR_MS)),
-    ]);
+    ]));
     let record = sign_row(&k, &iref, KEY_RECORD_FAMILY, &record_payload);
     let transit = xwing_key(b"transit", seed);
     let onion = xwing_key(b"onion", seed);
@@ -554,7 +611,7 @@ fn mint_seat(seed: u8, t0_ms: u64) -> SeatV2 {
     ]);
     // CC 3.3.6 (O1's ruling): every identity:occurrence names its identity,
     // its occurrence and its device class. A seat binding is the self pair.
-    let binding_payload = map(vec![
+    let binding_payload = placed(map(vec![
         ("identity_key_id", text(&iref)),
         ("occurrence_key_id", text(&iref)),
         ("device_class", text("server")),
@@ -582,7 +639,7 @@ fn mint_seat(seed: u8, t0_ms: u64) -> SeatV2 {
                 ),
             ]),
         ),
-    ]);
+    ]));
     let binding = sign_row(&k, &iref, BINDING_FAMILY, &binding_payload);
     SeatV2 {
         seed,
@@ -963,7 +1020,7 @@ pub fn later_v2(
     let held_holder = |h: u8| prev.holders.iter().find(|x| x.holder_seed == h).cloned();
     let placed: Vec<HolderV2> = holders
         .iter()
-        .map(|h| held_holder(*h).unwrap_or_else(|| mint_holder(*h, spec.t0_ms)))
+        .map(|h| held_holder(*h).unwrap_or_else(|| mint_holder_later(*h, spec.t0_ms)))
         .collect();
     let seats: Vec<SeatV2> = serve_nodes
         .iter()
@@ -972,7 +1029,7 @@ pub fn later_v2(
                 .iter()
                 .find(|x| x.seed == *s)
                 .cloned()
-                .unwrap_or_else(|| mint_seat(*s, spec.t0_ms))
+                .unwrap_or_else(|| mint_seat_later(*s, spec.t0_ms))
         })
         .collect();
     let voices: Vec<(CompositeSigningKey, String)> = signers
@@ -1065,7 +1122,7 @@ pub fn recover_v2_with(
     let rows_at = at - 1000;
     let rk = test_key(recovery_signer_seed);
     let chain = chain_for_key(holder_seed, new_key_seed);
-    let record = holder_record(&iref, &test_key(new_key_seed), chain, rows_at);
+    let record = holder_record_later(&iref, &test_key(new_key_seed), chain, rows_at);
     let rk_record = recovery_key_record(&iref, &rk, rows_at);
     let mut holders = prev.holders.clone();
     holders[i] = HolderV2 {
@@ -1141,7 +1198,7 @@ pub fn reseat_xwing_v2(
                 &test_key(seat.seed),
                 &seat.identity_ref,
                 BINDING_FAMILY,
-                &Value::Map(members),
+                &at_federation(&Value::Map(members)),
             );
             SeatV2 {
                 binding,
@@ -1220,14 +1277,14 @@ pub fn rekey_seat_v2(
     let (k0, k1) = (test_key(old.seed), test_key(new_key_seed));
     // A key record is filed under the key it records (its `sub`).
     let new_ref = identity_ref_of(new_key_seed);
-    let record_payload = map(vec![
+    let record_payload = at_federation(&map(vec![
         ("key", cose_key(k1.public_key())),
         ("author", text(&iref)),
         ("asserted_at", Value::Uint(rows_at)),
         ("identity_type", text_set(&["node"])),
         ("valid_until", Value::Uint(prev.spec.t0_ms + YEAR_MS)),
         ("refs", map(vec![("target", row_ref(&old.record.row_id))])),
-    ]);
+    ]));
     let record = sign_row_as(&k1, &iref, &new_ref, KEY_RECORD_FAMILY, &record_payload);
     let by_predecessor = sign_row_as(&k0, &iref, &new_ref, KEY_RECORD_FAMILY, &record_payload);
     assert_eq!(
@@ -1269,7 +1326,13 @@ pub fn rekey_seat_v2(
             (k.clone(), v)
         })
         .collect();
-    let binding = sign_row_as(&k1, &iref, &iref, BINDING_FAMILY, &Value::Map(members));
+    let binding = sign_row_as(
+        &k1,
+        &iref,
+        &iref,
+        BINDING_FAMILY,
+        &at_federation(&Value::Map(members)),
+    );
     let mut seats = prev.seats.clone();
     seats[i] = SeatV2 {
         seed: new_key_seed,

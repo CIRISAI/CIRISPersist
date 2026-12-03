@@ -14851,19 +14851,20 @@
     "decimal_id": "5.3.3.7",
     "claim_id": "CLM-one-chunk-seal",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/chunk_dag_cascade.rs#stream_epoch_verdict",
+    "path#symbol": "src/ask/chunks.rs#plan_file",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v55-981"
-   },
+    "manifest_round": "v62.0.3",
+    "witness": "tests/chunked_files.rs (sqlite, postgres)"
+  },
    {
     "decimal_id": "5.3.3.7",
     "claim_id": "CLM-one-chunk-seal",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/chunk_dag_cascade.rs#holds_this_dek",
+    "path#symbol": "src/ask/chunks.rs#open_chunk",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60.1-a",
-    "witness": "I1401 (sqlite, postgres)"
-   },
+    "manifest_round": "v62.0.3",
+    "witness": "tests/chunked_files.rs (sqlite, postgres)"
+  },
    {
     "decimal_id": "3.4.5",
     "claim_id": "CLM-config-self-or-owner-gate",
@@ -15102,18 +15103,20 @@
     "decimal_id": "3.1.3.3",
     "claim_id": "CLM-custody-receipt",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/holding_claim.rs#check_holding_claim_scope",
+    "path#symbol": "src/ask/blobs.rs#may_offer_blob",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc7-536b8cb-989"
-   },
+    "manifest_round": "v62.0.3",
+    "witness": "tests/custody_receipts.rs (sqlite, postgres)"
+  },
    {
     "decimal_id": "3.1.3.3",
     "claim_id": "CLM-custody-receipt",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/custody_ack.rs#check_custody_withdraws_signer",
+    "path#symbol": "src/ask/blobs.rs#may_receive_blob",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "cc-rc7-536b8cb-989"
-   },
+    "manifest_round": "v62.0.3",
+    "witness": "tests/custody_receipts.rs (sqlite, postgres)"
+  },
    {
     "decimal_id": "3.1.9.4",
     "claim_id": "CLM-composer-convergent-rank",
@@ -15178,11 +15181,11 @@
     "decimal_id": "4.5.3",
     "claim_id": "CLM-one-tombstone-row",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/takedown_tombstone.rs#already_recorded",
+    "path#symbol": "src/ask/takedown.rs#execute",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60.1-a",
-    "witness": "I1403 (sqlite, postgres)"
-   },
+    "manifest_round": "v62.0.3",
+    "witness": "tests/takedown_v62.rs (sqlite, postgres)"
+  },
    {
     "decimal_id": "4.5.3",
     "claim_id": "CLM-one-tombstone-row",
@@ -15701,11 +15704,11 @@
     "decimal_id": "3.1.1",
     "claim_id": "CLM-takedown-notice-row",
     "repo": "CIRISPersist",
-    "path#symbol": "src/federation/takedown_tombstone.rs#takedown_terms",
+    "path#symbol": "src/ask/produce.rs#takedown_notice",
     "tsv_target": "evidence/cc_impl.tsv",
-    "manifest_round": "v60-s1",
-    "witness": "I786, I787, I789, I1171 (memory, sqlite, postgres)"
-   },
+    "manifest_round": "v62.0.3",
+    "witness": "tests/takedown_v62.rs (sqlite, postgres)"
+  },
    {
     "decimal_id": "3.1.1",
     "claim_id": "CLM-takedown-notice-row",

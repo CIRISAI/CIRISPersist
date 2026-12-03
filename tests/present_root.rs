@@ -121,6 +121,7 @@ fn row(
         content: Default::default(),
         aud: Default::default(),
         standing: Default::default(),
+        mls: Default::default(),
     }
 }
 
@@ -652,10 +653,7 @@ fn a_grant_without_the_voice_split_is_not_presentable() {
 }
 
 fn revocation(key_n: u8, bound: Option<RowId>) -> k5::root::Revocation<RowId, String> {
-    k5::root::Revocation {
-        key: key(key_n),
-        bound,
-    }
+    k5::root::Revocation::own(key(key_n), bound)
 }
 
 #[test]
@@ -703,7 +701,18 @@ fn rev_row(sub: &str, signer: &str, revoked_after: Option<u64>, named: &[u8]) ->
     let refs: Vec<(&str, u8)> = named.iter().map(|n| ("trusted_through", *n)).collect();
     let mut r = row("key:revocation", "scores", None, sub, None, extra, &refs);
     r.signer = signer.to_owned();
+    r.voices = vec![voice_by(signer, 1)];
     r
+}
+
+fn voice_by(k: &str, n: u8) -> PVoice {
+    PVoice {
+        statement_id: [n; 32],
+        key: k.to_owned(),
+        iss: k.to_owned(),
+        iat: Some(1),
+        first_held_us: None,
+    }
 }
 
 fn rctx_rev(named: &[(u8, i64)], newest: Option<u8>) -> RevocationCtx {
@@ -800,7 +809,7 @@ fn two_named_not_in_one_line_have_no_bound_and_raise_the_flag() {
 }
 
 #[test]
-fn only_a_holder_keys_own_revocation_is_presented() {
+fn only_a_holder_keys_revocation_row_is_presented() {
     let c = rctx_rev(&[(41, 5_000)], None);
     // not a holder key
     let mut not_holder = c.clone();
@@ -810,14 +819,66 @@ fn only_a_holder_keys_own_revocation_is_presented() {
             .unwrap()
             .is_none()
     );
-    // a revocation by another key (an owner's, a roster's)
-    assert!(revocation_of(&rev_row(&key(4), &key(5), None, &[41]), &c)
-        .unwrap()
-        .is_none());
     // not a key:revocation row
     let mut other = rev_row(&key(4), &key(4), None, &[41]);
     other.family = "key:record".to_owned();
     assert!(revocation_of(&other, &c).unwrap().is_none());
+}
+
+#[test]
+fn a_revocation_another_key_signed_is_presented_with_its_signer_and_revokes_nothing() {
+    // an owner's or a roster's revocation of a holder key: presented, `by`
+    // the key that signed (Kernel 0.6.13), and the key is not revoked
+    let c = rctx_rev(&[(41, 5_000)], None);
+    let o = revocation_of(&rev_row(&key(4), &key(5), None, &[41]), &c)
+        .unwrap()
+        .unwrap();
+    assert_eq!(o.revocation.key, key(4));
+    assert_eq!(o.revocation.by, key(5));
+    assert_eq!(o.revocation.bound, Some(rid(41)));
+    assert!(o.further.is_empty());
+    let held = HolderRevocations::Presented(vec![o.revocation]);
+    assert!(held.revoked_keys().is_empty());
+    // the key's own: `by` is the key, and it is revoked
+    let o = revocation_of(&rev_row(&key(4), &key(4), None, &[41]), &c)
+        .unwrap()
+        .unwrap();
+    assert_eq!(o.revocation.by, key(4));
+    let held = HolderRevocations::Presented(vec![o.revocation]);
+    assert_eq!(held.revoked_keys(), [key(4)].into_iter().collect());
+}
+
+#[test]
+fn a_revocation_row_several_keys_voice_is_presented_once_per_voice() {
+    // one `key:revocation` row of key 4, voiced by key 5 and by key 4 itself:
+    // one Revocation per voice, each `by` its own voice's key, same bound
+    let c = rctx_rev(&[(41, 5_000)], None);
+    let mut r = rev_row(&key(4), &key(5), None, &[41]);
+    r.voices = vec![voice_by(&key(5), 1), voice_by(&key(4), 2)];
+    let o = revocation_of(&r, &c).unwrap().unwrap();
+    let mut all = vec![o.revocation];
+    all.extend(o.further);
+    assert_eq!(
+        all.iter()
+            .map(|x| (x.key.clone(), x.by.clone(), x.bound))
+            .collect::<Vec<_>>(),
+        vec![
+            (key(4), key(5), Some(rid(41))),
+            (key(4), key(4), Some(rid(41))),
+        ]
+    );
+    // the key's own voice is among them: the key is revoked
+    assert_eq!(
+        HolderRevocations::Presented(all).revoked_keys(),
+        [key(4)].into_iter().collect()
+    );
+    // voiced only by other keys: two voices, no own, nothing revoked
+    r.voices = vec![voice_by(&key(5), 1), voice_by(&key(6), 2)];
+    let o = revocation_of(&r, &c).unwrap().unwrap();
+    let mut all = vec![o.revocation];
+    all.extend(o.further);
+    assert_eq!(all.len(), 2);
+    assert!(HolderRevocations::Presented(all).revoked_keys().is_empty());
 }
 
 // ------------------------------------------------------------ conferral and standing

@@ -63,7 +63,7 @@ PINNED TAG is the authority. Updated by the lead as answers land.
 - A member, a founder included, LEAVES by `membership:resignation` only (an authored `withdraws` of a counted roster row fails the family check). A person's device signs under the PERSON's identity (`iss` the person, `kid` the device key).
 - WHO OWNS WHAT ON v62 (Eric, first-hand to Server, relayed 2026-11-29): PERSIST owns the row PRODUCERS (chat content rows, replies, revise / withdraw / recant, room roster and membership rows: proposal, acceptance, widening, cosign; key-grant rows; file metadata rows), through its emitters and presentation module. EDGE owns room crypto and protocol (MLS state, the welcome wrap, the content seal, re-key on removal, the wrap courier, file transfer); its state at rest uses persist's one sealed key root. SERVER signs as the person or node and wires. So a content producer takes ALREADY-SEALED ciphertext plus the row's facts; a person-signed row is produced as a DRAFT to sign and taken back signed.
 - Adding a device, the wiring (Verify, Kernel, Constitution agree): `insert()` every held key record into Verify's directory at once (possession, never belonging); the door admits the occurrence's two statements (the person's by the person's key; the device's by possession, `iss` = the device's own key); persist presents the add; ONLY on the kernel's conclusion call `insert_occurrence()`; then re-check the held record and the device's statements under the person's identity.
-- ROOM-CRYPTO ARTIFACTS AND CONTENT ROWS (Kernel's reading at v1.0-rc23-pre2, confirmed by the Constitution, 2026-11-29): the MLS Commit, Welcome and KeyPackage are TRANSPORT (Edge's), not rows: persist admits and stores none and needs no door. Row-side facts are `key_grant:{axis}` (payload `wrapped_dek`, `wrap_algorithm`, `community`, `minter`, `epoch`...; no refs; authored by the sealer; sub the recipient), `mls:leaf_vouch`, and the group roster. After a removal (`membership:removal:v1`) what follows on rows is the new epoch's `key_grant:epoch:v1` wraps, one per remaining recipient; there is NO "commit row".
+- ROOM-CRYPTO ARTIFACTS AND CONTENT ROWS (Kernel's reading at v1.0-rc23-pre2, confirmed by the Constitution, 2026-11-29): SUPERSEDED at `v1.0-rc23-pre12`: the MLS KeyPackage, Commit, Welcome and leaf vouch are ROWS (`mls:key_package`, `mls:commit`, `mls:welcome`, `mls:leaf_vouch`); persist builds their drafts (`ask::produce::mls`), admits and stores them, and reads them through the Kernel's `mls` (`ask::mls`). The MLS bytes inside `message` stay Edge's and opaque to persist. Other row-side facts are `key_grant:{axis}` (payload `wrapped_dek`, `wrap_algorithm`, `community`, `minter`, `epoch`...; no refs; authored by the sealer; sub the recipient), `mls:leaf_vouch`, and the group roster. After a removal (`membership:removal:v1`) what follows on rows is the new epoch's `key_grant:epoch:v1` wraps, one per remaining recipient; the Commit is a row now.
 - `chat:*` and `file:{version}` rows ride the GENERAL row payload: `author`, `dimension`, `refs`, `asserted_at` and `body`, an OPEN MAP (CC 2.6.1.10). The sealed ciphertext, its epoch or key reference and a file's digest are members of `body`, NAMED BY THE PRODUCERS (Server and Client). Persist stores the wire bytes, checks the envelope and reads NO member of `body`; the kernel reads none. `refs`: `prev` / `further_prev` (the author's series), `answers` (a reply), `target` (supersedes / withdraws / recants), `also.voice` in a private room. The tie from a content row to the grant or epoch that opens it is not a rule in v62.
 - CIRISVerify v23.8.0 bug (fixed in v23.8.1, prepared; tag needs Eric): family shape rules run on a `withdraws` / `recants` of four families: ownership, `mls:leaf_vouch`, `window:{state}`, `act:ack`. Chat and membership withdrawals are NOT affected. A Verify re-pin must be one step for persist, Edge and Server together.
 
@@ -191,15 +191,27 @@ halts among them). A decider's rule: a signed object of typ
 served with it. The pinned seat's binding states no `cohort_scope` and needs
 none.
 
-AN ORDINARY NODE'S ROUTE ROW states no `cohort_scope` BY DESIGN (the
-occurrence's payload has no such member). An occurrence FOLLOWS ITS BINDINGS:
-it is placed where the live owner bindings of its occurrence key are placed
-(federation where the owner announced the node, a group where the binding
-was re-signed there, `self` otherwise), found by key. A node with no owner
-is a public possession row: commons. So `publish_bind` must NOT write a
-scope. The Constitution's placement cell for `identity:occurrence` lacks
-this "follows" and is corrected after the wave; the crate's reading of it is
-a Kernel 0.5.3 item.
+A NODE'S ROUTE ROW STATES ITS `cohort_scope` (62.0.3, Constitution pre12;
+joint Constitution and Kernel ruling 2026-12-02). This REPLACES the 62.0
+text, which said an ordinary node's route row states none and follows its
+owner bindings. Every row states its placement; an `identity:occurrence` is
+placed by the Kernel's `place` over the scope it STATES, like every row, and
+a binding never widens it.
+
+- `BindTerms { cohort_scope: None, .. }` is for ONE row only: a seat binding
+  that the FIRST genesis bundle of a lineage names. Any other bind with no
+  scope is not landed (`publish_bind` answers `landed: false`): it waits for
+  a bundle that will never place it.
+- `federation`: the route reaches every node. For a node its owner has
+  announced.
+- `self`: the route reaches the person's own nodes only. It is not replicated
+  to another person's node.
+- A room or family scope (with its id member): the route reaches that room.
+- Persist chooses for a node's OWN route when asked:
+  `ask::occurrence_plan::own_route_scope(dir, node)` answers `federation`
+  only where a live, un-withdrawn owner binding of the node sits at
+  federation, else `self`; `ask::occurrence_plan::self_route(dir, pen, o)`
+  drafts the row with that scope and ignores the caller's `at`.
 
 DAY ONE, with no rule in persist:
 

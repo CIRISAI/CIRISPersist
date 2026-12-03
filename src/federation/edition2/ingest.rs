@@ -700,6 +700,17 @@ pub enum StatementOutcome {
         /// Was the statement new.
         new: bool,
     },
+    /// v62.0.3 (CC 3.1.3.4) — not kept: the statement's row was erased (a
+    /// file row carrying its `bytes`, dropped whole on its withdrawal or
+    /// purge) and this node holds the record that erased it. A deletion
+    /// duty, not a verdict on the row: nothing is refused and nothing is
+    /// stored. `new` is always false. APPENDED.
+    Dropped {
+        /// The row id.
+        row_id: super::names::RowId,
+        /// Always false: nothing was stored.
+        new: bool,
+    },
 }
 
 /// G0-fix8 — the planes whose door is `voices::put_counted_row`, which
@@ -816,15 +827,15 @@ pub fn route_of(admitted: &AdmittedRow) -> Route {
         return Route::Trust;
     }
     // v62.0.0 (SL-fix4) — a counted takedown notice stays a takedown row
-    // (its envelope projection keys on `typed::typed_plane_of_row`) and is
+    // (its envelope projection keys on `typed::typed_plane_of`) and is
     // stored by the counted attestation tail (CC 2.6.1.9). SL-fix3a hid it
-    // from `typed_plane_of_row` instead, which also dropped the projection:
+    // from the typed-plane routing instead, which also dropped the projection:
     // the door then read no `claimant_key_id` and held it `count_short`
     // forever.
     if super::typed::is_counted_takedown(admitted) {
         return Route::Attestation;
     }
-    if let Some(plane) = super::typed::typed_plane_of_row(admitted) {
+    if let Some(plane) = super::typed::typed_plane_of(&admitted.row_type, &admitted.family) {
         return Route::Typed(plane);
     }
     if admitted.family == super::transport_rebind::REBIND_FAMILY {
@@ -1039,15 +1050,47 @@ where
     // names). No fold, plane door, projection or descent runs after it. The
     // clock is read ONCE here and handed to the door. `tier` and `origin`
     // are unused until the next step removes them.
-    let _ = (tier, origin);
+    let _ = tier;
     let now_ms = u64::try_from(crate::host::clock::now().timestamp_millis()).unwrap_or(0);
     // A device's add counts only when the kernel concludes it
     // (`ask::seats::occurrence_concluded`); any error reads "not concluded".
     let concluded = crate::ask::concluded::SeatsConcluded::new(dir.as_dyn_directory());
+    // v62.0.3 (CC 4.5.3) — a small file a standing takedown tombstone names
+    // is refused at every arrival (`purge_tombstoned`).
+    crate::ask::takedown::refuse_tombstoned_statement(dir, bytes).await?;
+    // v62.0.3 (CC 5.4.6, 6.1.9) — an addressed row (`self` plus a signed
+    // `for_key_id`) is held by the signer's self and that contact alone.
+    if !matches!(
+        origin,
+        crate::federation::replication::admission::WriteOrigin::Authored
+    ) {
+        crate::ask::addressed::refuse_not_recipient(dir, bytes).await?;
+    }
     let admitted = crate::ask::admit::admit(dir, bytes, offered_id, &concluded, now_ms).await?;
     let family = super::emit::family_of_statement(bytes)
         .map(|(f, _)| f)
         .unwrap_or_default();
+    // v62.0.3 (CIRISServer#915; restored, v62.0.0 slice J0) — a kept
+    // `key:record` or `key:revocation` refreshes its key's read models:
+    // `federation_keys` (`projection::project_recorded_key`) and
+    // `federation_revocations` (`projection::project_key_revocations`, the
+    // crate's `key_end::key_ends`). Storage the earlier store's readers need
+    // (the signer FKs, the hard_case door's attester, `revocations_for`),
+    // never read back by an edition-2 gate.
+    if matches!(admitted, crate::ask::admit::Admitted::Kept { .. }) {
+        let kid = if family == KEY_RECORD_FAMILY {
+            super::liveness::recorded_kid(bytes)
+        } else if family == super::liveness::KEY_REVOCATION_FAMILY {
+            crate::ask::rows::decode_statement(bytes)
+                .ok()
+                .and_then(|a| kid_of_identity_ref(&a.sub))
+        } else {
+            None
+        };
+        if let Some(kid) = kid {
+            super::projection::project_key_revocations(dir, &kid).await?;
+        }
+    }
     Ok(crate::ask::admit::statement_outcome(&admitted, &family))
 }
 
@@ -1075,7 +1118,8 @@ where
                 StatementOutcome::KeyPlane { new, .. }
                 | StatementOutcome::Voice { new, .. }
                 | StatementOutcome::Row { new, .. }
-                | StatementOutcome::Pending { new, .. } => *new,
+                | StatementOutcome::Pending { new, .. }
+                | StatementOutcome::Dropped { new, .. } => *new,
             };
             Ok(if new {
                 ReplicatedStatementOutcome::Admitted(out)

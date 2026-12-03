@@ -16,20 +16,44 @@
 //! - [`rows`]: gathering. The set of held rows an answer needs (Kernel's
 //!   WIRE_MAP section 8), read from storage and presented.
 //! - [`route`]: a node's route, read off its `identity:occurrence` row.
+//! - [`content_grants`]: the self/family content-grant cascade
+//!   (`key_grant:content:v1`): a sealed disclosure's DEK wrapped to the
+//!   recipients the Kernel's seat lane reads, served sealed to a live one.
+//! - [`disclosures`]: blind members are minted as disclosures and held on the
+//!   bytes plane: kept, fetched under the Kernel's audience reading, cut when
+//!   an admitted withdrawal of the row is held.
 //!
 //! Outcomes are answers of the crate over the rows presented, cached in
 //! memory only, keyed by the presented row ids.
 
 pub mod accord;
+pub mod accord_root;
+pub mod addressed;
 pub mod admit;
 pub mod audience;
 pub mod blobs;
+pub mod chunks;
+pub mod claims;
 pub mod concluded;
+pub mod content_grants;
+#[cfg(all(test, feature = "sqlite"))]
+mod content_grants_invariants;
+pub mod disclosures;
+#[cfg(all(test, feature = "sqlite"))]
+mod disclosures_invariants;
 pub mod hello;
+pub mod mls;
+pub mod moderation;
+pub mod occurrence_plan;
+pub mod person;
 pub mod produce;
 pub mod reads;
 pub mod root;
 pub mod route;
 pub mod route_read;
 pub mod rows;
+pub mod scoring;
 pub mod seats;
+pub mod steward;
+pub mod takedown;
+pub mod withdrawals;

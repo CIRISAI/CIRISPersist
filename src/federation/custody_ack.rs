@@ -43,26 +43,20 @@
 //!   and size rides the row; its name and format stay in the sealed
 //!   descriptor.
 //!
-//! # The fold (read time; never a stored verdict)
+//! # Whether a receipt counts is the Kernel's
 //!
-//! Per device: the device's latest non-retired report for the blob by signed
-//! instant (ties by row hash). It is LIVE for [`CUSTODY_LIVE_SECS`] (72 h)
-//! from its instant, judged on the READER's clock. Then, per CC 3.1.3.3:
-//!
-//! - **here** — a live `here` report;
-//! - **received** — a CC 5.3.3.6 delivery receipt with no LATER live report;
-//! - **none** — a live `none` report;
-//! - **unknown** — no live report and no receipt.
-//!
-//! The count of *here* is the number of known copies. *Unknown* is never
-//! *none*, and a lapsed `here` is never a copy.
+//! v62.0.3 — the read-time fold that lived here (latest report per device,
+//! LIVE for 72 h on the reader's clock, `here` / `received` / `none` /
+//! `unknown`) is deleted. Whether a `here` counts is Kernel 0.6.6's
+//! `blob::held_here`: HELD, not live (the owner's ruling, 2026-12-01), ended
+//! only by a withdrawal or a later `none` by the same holder at the same scope
+//! and room. Persist presents the rows (`present::blob::PCustody`) and asks
+//! `blob::may_offer` / `blob::may_receive` through `ask::blobs`.
 //!
 //! # No possession challenge (CC 3.1.3.3, CIRISPersist#976)
 //!
 //! A `here` report is trusted as signed by the device. Nothing yet asks the
-//! device to prove it still holds the bytes. The view carries a
-//! `challengeable` flag (a live `here` that names its size) so the challenge
-//! protocol can attach to exactly the reports it would test.
+//! device to prove it still holds the bytes.
 
 use std::collections::BTreeSet;
 
@@ -265,60 +259,6 @@ pub fn parse_custody_ack(row: &Attestation) -> Result<Option<CustodyAck>, Error>
     }))
 }
 
-/// Is `row` on the custody family (`custody:*`)? The one family test the
-/// retraction rule and the binding fold share.
-#[must_use]
-pub fn is_custody_row(row: &Attestation) -> bool {
-    super::admission::envelope_dimension(&row.attestation_envelope)
-        .is_some_and(|d| d.starts_with(CUSTODY_FAMILY_STEM))
-}
-
-/// Refusal token (CC 3.1.3.3 rule 4): a `withdraws` or `recants` naming a
-/// custody report signed by anyone but the report's own device.
-pub const CUSTODY_ACK_WITHDRAWS_NOT_THE_HOLDER: &str = "custody_ack_withdraws_not_the_holder";
-
-/// **CC 3.1.3.3 rule 4 — a holding claim is retracted by its signer alone.**
-/// A device ends its own report by re-acknowledging `none` or by its own
-/// `withdraws`; "nobody withdraws another device's report, and a takedown is
-/// the CC 2.3 tombstone path, not a withdrawal of holders". So a retraction
-/// whose target is a custody report and whose attester is not that report's
-/// attester is refused at the door (the read-side fold,
-/// `precedence::retraction_entitled`, never lets one retire it either).
-///
-/// # Errors
-///
-/// `custody_ack_withdraws_not_the_holder`.
-///
-/// v62.0.0 (wave GC3; CC 2.7.3) — the target's signer is another row's
-/// content: the target is declared as a fold read, and a retraction by
-/// another device is HELD (`custody_ack_withdraws_not_the_holder`) inside a
-/// fold attempt — it concludes nothing, which is what the read-side fold
-/// already makes of it. Outside an attempt it is the refusal it was.
-pub fn check_custody_withdraws_signer(
-    retraction: &Attestation,
-    target: &Attestation,
-) -> Result<(), Error> {
-    super::edition2::fold::reads(
-        super::edition2::fold::Dep::row_hex(&target.attestation_id)
-            .unwrap_or_else(|| super::edition2::fold::Dep::key(&target.attestation_id)),
-    );
-    if !is_custody_row(target) || retraction.attesting_key_id == target.attesting_key_id {
-        return Ok(());
-    }
-    Err(super::edition2::fold::hold(
-        super::edition2::fold::reason::CUSTODY_ACK_WITHDRAWS_NOT_THE_HOLDER,
-        Error::InvalidArgument(format!(
-            "{CUSTODY_ACK_WITHDRAWS_NOT_THE_HOLDER}: {} is not the device {} whose holding claim \
-             {} this {} names — a holding claim is retracted by its signer alone, and a takedown \
-             is the CC 2.3 tombstone path (CC 3.1.3.3 rule 4)",
-            retraction.attesting_key_id,
-            target.attesting_key_id,
-            target.attestation_id,
-            retraction.attestation_type
-        )),
-    ))
-}
-
 /// **The envelope of a custody report** for `blob` — what a device signs.
 /// `size` is REQUIRED for `here` and refused for `none`; the cohort target is
 /// written under `community_id` (community) or `family_key_id` (family).
@@ -369,86 +309,6 @@ pub fn custody_ack_envelope(
     Ok(env)
 }
 
-/// What a cohort member sees for one device (CC 3.1.3.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CustodyVerdict {
-    /// A live `here` report.
-    Here,
-    /// A delivery receipt with no later live report.
-    Received,
-    /// A live `none` report.
-    None,
-    /// No live report and no receipt. Never rendered as `none`.
-    Unknown,
-}
-
-/// One device's custody of one blob, folded at read time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DeviceCustody {
-    /// The device.
-    pub device_key_id: String,
-    /// `here` | `received` | `none` | `unknown`.
-    pub state: CustodyVerdict,
-    /// The latest report's signed instant, live or not.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reported_at: Option<DateTime<Utc>>,
-    /// The latest delivery receipt's instant, when one was consulted: since
-    /// v60.1.0 (CIRISPersist#1006) the instant the SUBSCRIBER signed on its
-    /// `delivery_receipt:{stream_id}` row ([`signed_receipt_at`]), never this
-    /// node's storage stamp.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub received_at: Option<DateTime<Utc>>,
-    /// The size a live `here` report names.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub size: Option<u64>,
-    /// A live `here` naming its size: what a possession challenge
-    /// (CIRISPersist#976) would test. No challenge exists yet.
-    pub challengeable: bool,
-}
-
-/// Is a report signed at `instant` live at `now`? `≤`: a report exactly 72 h
-/// old still counts; one second later it does not.
-pub fn is_live(instant: DateTime<Utc>, now: DateTime<Utc>) -> bool {
-    now.signed_duration_since(instant) <= chrono::Duration::seconds(CUSTODY_LIVE_SECS)
-}
-
-/// **The per-device fold.** `acks` are the device's admitted, non-retired
-/// reports for ONE blob (any order); `receipt_at` the latest delivery
-/// receipt's instant for that device, if one was consulted; `now` the
-/// reader's clock.
-pub fn fold_device_custody(
-    device_key_id: &str,
-    acks: &[CustodyAck],
-    receipt_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> DeviceCustody {
-    let latest = acks
-        .iter()
-        .max_by(|a, b| (a.instant, &a.row_hash).cmp(&(b.instant, &b.row_hash)));
-    let live = latest.filter(|a| is_live(a.instant, now));
-    let state = match (live, receipt_at) {
-        (Some(l), Some(r)) if r > l.instant => CustodyVerdict::Received,
-        (Some(l), _) => match l.state {
-            CustodyState::Here => CustodyVerdict::Here,
-            CustodyState::None => CustodyVerdict::None,
-        },
-        (None, Some(_)) => CustodyVerdict::Received,
-        (None, None) => CustodyVerdict::Unknown,
-    };
-    let size = live
-        .filter(|_| state == CustodyVerdict::Here)
-        .and_then(|l| l.size);
-    DeviceCustody {
-        device_key_id: device_key_id.to_owned(),
-        state,
-        reported_at: latest.map(|a| a.instant),
-        received_at: receipt_at,
-        size,
-        challengeable: state == CustodyVerdict::Here && size.is_some(),
-    }
-}
-
 /// v60.1.0 (CIRISPersist#1006, CC 3.4.6) — the dimension of a subscriber's
 /// signed delivery receipt row for `stream_id`: CC's
 /// `delivery_receipt:{stream_id}` family with the version segment the
@@ -458,120 +318,4 @@ pub fn fold_device_custody(
 #[must_use]
 pub fn delivery_receipt_dimension(stream_id: &str) -> String {
     format!("delivery_receipt:{stream_id}:v1")
-}
-
-/// The custody of one blob across the devices this node can name.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CustodyView {
-    /// Lowercase hex of the at-rest sha256.
-    pub sha256_hex: String,
-    /// One entry per device, sorted by device.
-    pub devices: Vec<DeviceCustody>,
-    /// The devices whose verdict is `here`: the known copies.
-    pub copies_here: u32,
-    /// Whether delivery receipts were consulted (a `stream_id` was given).
-    pub receipts_consulted: bool,
-}
-
-/// The devices a node can name for a blob: the key recipients of its tier
-/// (at-rest grants for `self`/`family`, the sealing epoch's member grants for
-/// `community`) and this node itself.
-async fn candidate_devices<B>(
-    backend: &B,
-    at_rest_sha256: &[u8; 32],
-    tier: cs::CryptoTier,
-) -> Result<BTreeSet<String>, BlobError>
-where
-    B: BlobStorage + FederationDirectory + Sync,
-{
-    let mut out: BTreeSet<String> = BTreeSet::new();
-    match tier {
-        cs::CryptoTier::InvisibleEncrypted => {
-            out.extend(
-                backend
-                    .list_at_rest_grants(at_rest_sha256)
-                    .await?
-                    .into_iter()
-                    .map(|g| g.recipient_key_id)
-                    .filter(|r| r != super::at_rest_cascade::PERSIST_SELF_RECIPIENT),
-            );
-        }
-        cs::CryptoTier::CommunityDek => {
-            if let Some((community, minter, epoch)) =
-                backend.community_dek_blob_epoch(at_rest_sha256).await?
-            {
-                out.extend(
-                    backend
-                        .community_dek_member_grant_recipients(&community, &minter, epoch)
-                        .await?,
-                );
-            }
-        }
-        cs::CryptoTier::Plaintext => {}
-    }
-    if let Some(me) = backend.node_key_id() {
-        out.insert(me);
-    }
-    Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn at(secs: i64) -> DateTime<Utc> {
-        DateTime::<Utc>::from_timestamp(1_800_000_000 + secs, 0).unwrap()
-    }
-
-    fn ack(state: CustodyState, instant: DateTime<Utc>, hash: &str) -> CustodyAck {
-        CustodyAck {
-            device_key_id: "d".into(),
-            blob_sha256_hex: "ab".repeat(32),
-            state,
-            size: (state == CustodyState::Here).then_some(7),
-            instant,
-            row_hash: hash.into(),
-            attestation_id: hash.into(),
-        }
-    }
-
-    #[test]
-    fn a_tie_at_one_instant_breaks_by_row_hash() {
-        let v = fold_device_custody(
-            "d",
-            &[
-                ack(CustodyState::None, at(0), "b"),
-                ack(CustodyState::Here, at(0), "a"),
-            ],
-            None,
-            at(10),
-        );
-        assert_eq!(
-            v.state,
-            CustodyVerdict::None,
-            "the larger row hash wins a tie"
-        );
-    }
-
-    #[test]
-    fn a_receipt_older_than_the_live_report_does_not_win() {
-        let v = fold_device_custody(
-            "d",
-            &[ack(CustodyState::None, at(100), "a")],
-            Some(at(50)),
-            at(200),
-        );
-        assert_eq!(v.state, CustodyVerdict::None);
-        let v = fold_device_custody(
-            "d",
-            &[ack(CustodyState::None, at(100), "a")],
-            Some(at(150)),
-            at(200),
-        );
-        assert_eq!(
-            v.state,
-            CustodyVerdict::Received,
-            "a later receipt outranks the report"
-        );
-    }
 }

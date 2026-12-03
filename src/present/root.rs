@@ -864,20 +864,26 @@ pub fn cosign_rows(grant: &PGrant) -> Vec<PGrant> {
 /// it looked and holds none. Omitting them is fail-open.
 #[derive(Clone, Debug)]
 pub enum HolderRevocations {
-    /// The caller looked: no own-revocation of any seated holder's key is
-    /// held.
+    /// The caller looked: no revocation of any seated holder's key is held.
     NoneHeld,
-    /// Every held own-revocation of a seated holder's key, presented.
+    /// Every held revocation of a seated holder's key, presented once per
+    /// voice with the key that signed it (`by`).
     Presented(Vec<k5::root::Revocation<Id, Key>>),
 }
 
 impl HolderRevocations {
-    /// The keys revoked: no grant voice by one of them is presented.
+    /// The keys revoked: no grant voice by one of them is presented. A key
+    /// is revoked only by its OWN revocation (`by == key`, CC 2.6.1.11), the
+    /// rule the crate applies to the same list.
     #[must_use]
     pub fn revoked_keys(&self) -> BTreeSet<Key> {
         match self {
             Self::NoneHeld => BTreeSet::new(),
-            Self::Presented(v) => v.iter().map(|r| r.key.clone()).collect(),
+            Self::Presented(v) => v
+                .iter()
+                .filter(|r| r.by == r.key)
+                .map(|r| r.key.clone())
+                .collect(),
         }
     }
 }
@@ -924,25 +930,35 @@ pub struct RevocationCtx {
 /// bound it could not name.
 #[derive(Clone, Debug)]
 pub struct RevocationOutcome {
-    /// The crate's revocation.
+    /// The crate's revocation, as the row's presenting voice signed it
+    /// (`by` is that voice's key).
     pub revocation: k5::root::Revocation<Id, Key>,
+    /// The same revocation once per FURTHER voice of the row (Kernel 0.6.13
+    /// `Revocation::by`): a row several keys voice is presented once per
+    /// voice, and the crate keeps the one the key itself signed.
+    pub further: Vec<k5::root::Revocation<Id, Key>>,
     /// Several bundles remained named and are NOT in one line: no bound; the
     /// Constitution wants to be told.
     pub not_in_one_line: bool,
 }
 
-/// A holder key's OWN revocation as `root::Revocation` (ruled by the
-/// Constitution 2026-11-29). Source: ONLY a `key:revocation` row whose
-/// presenting signer's key equals its `sub`; any other revocation (an
-/// owner's, a roster's) and any whose key is no holder key
-/// (`ctx.is_holder_key`) is `Ok(None)`. `key` is `sub`. `bound` is the bundle
-/// named among `refs.trusted_through`. The stricter of two rules (ruled, until
-/// the text is fixed): where the revocation states `revoked_after` at or
-/// before the `asserted_at` of a bundle it names, that name holds nothing
-/// good and is dropped. After dropping: none left, no bound; one, that one;
-/// several, `ctx.newest_in_one_line` if given, else no bound and
-/// `not_in_one_line`. Where `trusted_through` cannot be read the bound is
-/// None (fail closed).
+/// A holder key's revocation as `root::Revocation` (CC 2.6.1.11; Kernel
+/// 0.6.13). Source: a `key:revocation` row whose `sub` is a holder key
+/// (`ctx.is_holder_key`); any other row is `Ok(None)`. `key` is `sub`.
+///
+/// WHO SIGNED is presented, not decided here: one `Revocation` per voice of
+/// the row, `by` that voice's key. A holder's key leaves a root count only
+/// through its OWN revocation, and the crate keeps exactly the revocations
+/// whose `by` is `key`; a revocation of a holder key that only another key
+/// signed (an owner's, a roster's) is presented and takes nothing out.
+///
+/// `bound` is the bundle named among `refs.trusted_through`. The stricter of
+/// two rules (ruled, until the text is fixed): where the revocation states
+/// `revoked_after` at or before the `asserted_at` of a bundle it names, that
+/// name holds nothing good and is dropped. After dropping: none left, no
+/// bound; one, that one; several, `ctx.newest_in_one_line` if given, else no
+/// bound and `not_in_one_line`. Where `trusted_through` cannot be read the
+/// bound is None (fail closed).
 ///
 /// # Errors
 /// None today; the signature keeps the lane's error type for a later ruling.
@@ -951,7 +967,7 @@ pub fn revocation_of(
     row: &PRow,
     ctx: &RevocationCtx,
 ) -> Result<Option<RevocationOutcome>, RootPresentError> {
-    if row.family != "key:revocation" || row.signer != row.sub || !ctx.is_holder_key {
+    if row.family != "key:revocation" || !ctx.is_holder_key {
         return Ok(None);
     }
     let key = row.sub.clone();
@@ -981,8 +997,25 @@ pub fn revocation_of(
             _ => (None, true),
         },
     };
+    // One per voice: the presenting signer first, then every other key that
+    // voiced the row.
+    let mut by: Vec<Key> = vec![row.signer.clone()];
+    for v in &row.voices {
+        if !by.contains(&v.key) {
+            by.push(v.key.clone());
+        }
+    }
+    let mut each = by.into_iter().map(|by| k5::root::Revocation {
+        key: key.clone(),
+        by,
+        bound,
+    });
+    let Some(revocation) = each.next() else {
+        return Ok(None);
+    };
     Ok(Some(RevocationOutcome {
-        revocation: k5::root::Revocation { key, bound },
+        revocation,
+        further: each.collect(),
         not_in_one_line,
     }))
 }
