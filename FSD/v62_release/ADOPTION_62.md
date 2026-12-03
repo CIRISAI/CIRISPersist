@@ -53,6 +53,7 @@ door and no standing proposal.
 | `Engine::execute_self_roster_due` | the earlier window sweep; the kernel counts the rows | `ask::seats::pending_of` |
 | `Engine::resolve_quarantine` | no quarantine rows | none |
 | Python `put_public_key`, `register_federation_key` | the JSON key-record door | `put_edition2_statement` with an `ask::produce::key_record` draft |
+| `FederationDirectory::put_public_key`, `put_community`; `Engine::register_federation_key` (62.0.4) | answered `Ok` on both backends and stored nothing | `put_edition2_statement` with an `ask::produce` draft |
 
 ## Not built in 62.0: these return `Unsupported` or a neutral value
 

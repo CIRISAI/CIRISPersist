@@ -35,6 +35,19 @@ longer be signed as a bare one by accident. Found by Server on 62.0.3.
   the drop, and nothing of its content. A small file dropped under its
   author's withdrawal keeps no set; the held `withdraws` row is written
   under the target's own family and names it.
+- **`put_public_key` and `put_community` refuse (behaviour change).** On
+  both backends these trait doors answered `Ok(())` and stored nothing; they
+  now return `Unsupported` like the rest of the retired earlier-form doors.
+  `Engine::register_federation_key` stores through `put_public_key`, so it
+  now returns `Unsupported` too. A key or a community arrives as an
+  edition-2 statement.
+- **The earlier-form gate is green.** `scripts/earlier_form_doors.py check`
+  had been red since v62.0.0 (110 lines): rows for deleted doors, doors
+  retired to `Unsupported` still listed as refusing, a capsule dispatch v62
+  deleted, and sealed doors whose callers were deleted. The table follows the
+  code; the gate learns that persist runs no capsule op and that a sealed
+  door may have no callers (both still red on any call), with self-test
+  witnesses (94/94).
 - **Benchmarks.** `ingest_pipeline` and `scores_read`, removed at v62.0.0,
   are back under the same group names and ids, so their trend lines
   continue from v61.4.4.

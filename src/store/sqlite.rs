@@ -3834,8 +3834,11 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         &self,
         _record: crate::federation::SignedKeyRecord,
     ) -> Result<(), crate::federation::Error> {
-        // v60.0.0 (CIRISPersist#934 step 3) — the decision is the shared plan's.
-        Ok(())
+        // v62.0.4 — retired like its siblings: it answered Ok and stored
+        // nothing. A key arrives as an edition-2 statement.
+        Err(crate::federation::Error::Unsupported {
+            method: "put_public_key",
+        })
     }
 
     async fn lookup_public_key(
@@ -5226,7 +5229,11 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         &self,
         _community: crate::federation::SignedCommunity,
     ) -> Result<(), crate::federation::Error> {
-        Ok(())
+        // v62.0.4 — retired like its siblings: it answered Ok and stored
+        // nothing. A community arrives as an edition-2 statement.
+        Err(crate::federation::Error::Unsupported {
+            method: "put_community",
+        })
     }
 
     async fn list_lineage_head_cosigns_for(
