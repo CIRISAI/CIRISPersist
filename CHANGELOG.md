@@ -5,6 +5,63 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.0.4] - 2026-12-03
+
+A host reads its own rows with their blind members, and a blind draft can no
+longer be signed as a bare one by accident. Found by Server on 62.0.3.
+
+- **A host's read of its own rows.** `Engine::row_payload_opened(row)` returns
+  a held row's payload with every blind member this node holds put back in
+  place, at every scope: a `self` or `family` row's disclosures are opened
+  with the node's own at-rest key. A member this node does not hold, or has
+  erased, stays blind and reads as absent. `None` when the row is not held.
+  The pure half is `federation::erasable::opened(payload, disclosures)`.
+  62.0.3 had no public call for this (CC 2.6.1.10).
+- **`BlindDraft` no longer derefs to its `Draft` (breaking).** `content_row`,
+  `content_edit`, `file_row`, `file_revise` and `leaf_vouch` return a
+  `BlindDraft`: the draft and the disclosures of its blind members. Passing
+  one where a `Draft` was taken compiled, signed the bare statement and lost
+  the set, which nobody then held. It is now a compile error. Sign with
+  `Engine::sign_blind_draft(&blind)` (new), or sign
+  `blind.sig_structure()` yourself and put `blind.assemble(signature)`; that
+  statement presents the set in `sd_claims`, the door keeps it and stores the
+  statement bare. The bare statement is spelled `blind.draft.assemble(...)`.
+- **Docs.** ADOPTION_62 and CALLER_DUTIES state the duty: the statement a
+  producer puts is the one presenting its disclosures.
+- **A dropped row is named by its kind.** `Engine::erased_row(row)` returns
+  the family (as its registry pattern, `file:.version` for `file:v1`), row
+  type, dimension and `asserted_at` of a row this node
+  dropped whole under a takedown or a purge, from the kept set written at
+  the drop, and nothing of its content. A small file dropped under its
+  author's withdrawal keeps no set; the held `withdraws` row is written
+  under the target's own family and names it.
+- **`put_public_key` and `put_community` refuse (behaviour change).** On
+  both backends these trait doors answered `Ok(())` and stored nothing; they
+  now return `Unsupported` like the rest of the retired earlier-form doors.
+  `Engine::register_federation_key` stores through `put_public_key`, so it
+  now returns `Unsupported` too. A key or a community arrives as an
+  edition-2 statement.
+- **The earlier-form gate is green.** `scripts/earlier_form_doors.py check`
+  had been red since v62.0.0 (110 lines): rows for deleted doors, doors
+  retired to `Unsupported` still listed as refusing, a capsule dispatch v62
+  deleted, and sealed doors whose callers were deleted. The table follows the
+  code; the gate learns that persist runs no capsule op and that a sealed
+  door may have no callers (both still red on any call), with self-test
+  witnesses (94/94).
+- **The three ratchet gates are green.** `one_threshold`, `one_consent` and
+  `one_standing` had been red since v62.0.0: every allowance whose code v62
+  deleted is lowered or removed (the lists only shrink). The receipt
+  quorum in `check_roster_duties_and_services` calls the shared
+  `strict_majority` (the same `n / 2 + 1`). Two v62.0.3 sites that read a
+  genesis bundle's holders (`ask::admit::gather_keys`,
+  `ask::root::holder_revocations`) are added to `one_standing`'s ratchet,
+  reviewed, until the one `standing::` reader lands. With these and the
+  earlier-form gate green, CI's lint job reaches clippy again.
+- **Pins:** CIRISVerify `v23.13.0` (wheel floor `ciris-verify>=23.13.0,<24`),
+  whose root count is Kernel 0.6.13's. Unchanged: Constitution
+  `v1.0-rc23-pre12`, `ciris-kernel` `kernel-v0.6.13`. The vendored
+  `kernel_cases` are the same bytes at v23.12.0 and v23.13.0.
+
 ## [62.0.3] - 2026-12-02
 
 The pre12 roll, with the features v62.0 removed restored on the statement

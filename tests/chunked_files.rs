@@ -197,7 +197,8 @@ async fn run(dsn: &str, base: u64) {
             &body,
             &facts(base + 1000),
         )
-        .unwrap(),
+        .unwrap()
+        .draft,
     )
     .await;
     let file = RowId::of_statement(&fr).unwrap();
@@ -359,7 +360,8 @@ async fn run(dsn: &str, base: u64) {
             &body,
             &facts(base + 1100),
         )
-        .unwrap(),
+        .unwrap()
+        .draft,
     )
     .await;
     let irow = RowId::of_statement(&ir).unwrap();
@@ -636,7 +638,8 @@ async fn run(dsn: &str, base: u64) {
                 ..facts(base + 4000)
             },
         )
-        .unwrap(),
+        .unwrap()
+        .draft,
     )
     .await;
     let prow = RowId::of_statement(&pr).unwrap();

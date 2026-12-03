@@ -436,7 +436,8 @@ async fn files_body(dsn: &str) {
             &body("a.txt"),
             &facts(&ga, &ha.0, 2000),
         )
-        .unwrap(),
+        .unwrap()
+        .draft,
     )
     .await;
     let f1_id = put(e, &f1).await;
@@ -456,7 +457,8 @@ async fn files_body(dsn: &str) {
             &body("b.txt"),
             &facts(&ga, &ha.0, 3000),
         )
-        .unwrap(),
+        .unwrap()
+        .draft,
     )
     .await;
     let f2_id = put(e, &f2).await;
@@ -476,7 +478,8 @@ async fn files_body(dsn: &str) {
             &body("b.txt"),
             &facts(&ga, &ha.0, 4000),
         )
-        .unwrap(),
+        .unwrap()
+        .draft,
     )
     .await;
     let f3_id = put(e, &f3).await;
@@ -496,7 +499,7 @@ async fn files_body(dsn: &str) {
         RoomVoice::Public,
     )
     .unwrap();
-    let f4_id = put(e, &sign(a, &mv.placed).await).await;
+    let f4_id = put(e, &sign(a, &mv.placed.draft).await).await;
     let w_id = put(e, &sign(a, &mv.withdrawn).await).await;
     let in_a = file_heads(dir.as_ref(), &ga).await.unwrap();
     assert!(in_a.heads.is_empty(), "moved out: {in_a:?}");
@@ -507,7 +510,7 @@ async fn files_body(dsn: &str) {
     );
     // Two revisions of one row, neither naming the other: a fork, no head.
     let f4 = mv.placed;
-    let f4_st = sign(a, &f4).await;
+    let f4_st = sign(a, &f4.draft).await;
     let mut forks = Vec::new();
     for (name, at) in [("x.txt", 6000), ("y.txt", 6001)] {
         let st = sign(
@@ -521,7 +524,8 @@ async fn files_body(dsn: &str) {
                 &body(name),
                 &facts(&gb, &hb.0, at),
             )
-            .unwrap(),
+            .unwrap()
+            .draft,
         )
         .await;
         forks.push(put(e, &st).await);

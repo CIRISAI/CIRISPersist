@@ -327,6 +327,92 @@ pub fn digests(v: &Value) -> Vec<DisclosureDigest> {
     out
 }
 
+/// **`payload` with the given disclosures put back in place** (CC 2.6.1.10):
+/// each disclosure that opens a digest the payload carries (or a value
+/// already put back carries) is restored, a map member under its own name
+/// and an array element in its position, and its digest leaves the
+/// `simple(59)` array (the array itself, once empty). A digest no given
+/// disclosure opens stays as it is: the member is absent, as for a reader
+/// it was never disclosed to. A disclosure that opens nothing, is no
+/// `[salt, value]` / `[salt, value, key]` array, or names a member the map
+/// already holds is not used.
+///
+/// This is a READ: the result is not the signed payload and never re-encodes
+/// to it.
+#[must_use]
+pub fn opened(payload: &Value, disclosures: &[Vec<u8>]) -> Value {
+    use std::collections::BTreeMap;
+    // digest -> (value, member name or None for an element)
+    let mut by: BTreeMap<DisclosureDigest, (Value, Option<String>)> = BTreeMap::new();
+    for d in disclosures {
+        let Ok(Value::Array(mut a)) = cde::decode(d) else {
+            continue;
+        };
+        let key = match a.len() {
+            2 => None,
+            3 => match a.pop() {
+                Some(Value::Text(k)) => Some(k),
+                _ => continue,
+            },
+            _ => continue,
+        };
+        let Some(value) = a.pop() else { continue };
+        by.insert(digest_of(d), (value, key));
+    }
+    fn digest(d: &Value) -> Option<DisclosureDigest> {
+        d.as_bytes().and_then(|b| <[u8; 32]>::try_from(b).ok())
+    }
+    fn walk(v: &Value, by: &BTreeMap<DisclosureDigest, (Value, Option<String>)>) -> Value {
+        match v {
+            Value::Map(m) => {
+                let mut out: Vec<(Value, Value)> = Vec::with_capacity(m.len());
+                let mut restored: Vec<(Value, Value)> = Vec::new();
+                for (k, x) in m {
+                    if *k != Value::Simple(SIMPLE_REDACTED_KEYS) {
+                        out.push((k.clone(), walk(x, by)));
+                        continue;
+                    }
+                    let mut left = Vec::new();
+                    for d in x.as_array().into_iter().flatten() {
+                        let hit = digest(d).and_then(|h| by.get(&h)).and_then(|(val, key)| {
+                            let name = key.as_ref()?;
+                            let taken = m.iter().any(|(mk, _)| mk.as_text() == Some(name.as_str()))
+                                || restored
+                                    .iter()
+                                    .any(|(rk, _)| rk.as_text() == Some(name.as_str()));
+                            (!taken).then(|| (Value::Text(name.clone()), walk(val, by)))
+                        });
+                        match hit {
+                            Some(member) => restored.push(member),
+                            None => left.push(d.clone()),
+                        }
+                    }
+                    if !left.is_empty() {
+                        out.push((k.clone(), Value::Array(left)));
+                    }
+                }
+                out.extend(restored);
+                Value::Map(out)
+            }
+            Value::Array(a) => Value::Array(
+                a.iter()
+                    .map(|x| match x {
+                        Value::Tag(t, d) if *t == TAG_REDACTED_ELEMENT => {
+                            match digest(d).and_then(|h| by.get(&h)) {
+                                Some((val, None)) => walk(val, by),
+                                _ => x.clone(),
+                            }
+                        }
+                        _ => walk(x, by),
+                    })
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+    walk(payload, &by)
+}
+
 /// A drafted statement whose blind members are minted: the draft to sign
 /// and the disclosures to carry beside the signed statement.
 #[derive(Debug, Clone)]
@@ -337,18 +423,18 @@ pub struct BlindDraft {
     pub disclosures: DisclosureSet,
 }
 
-/// A blind draft reads as its draft (`sig_structure`, `payload`, `assemble`
-/// of the bare statement); [`BlindDraft::assemble`] presents the set too.
-impl std::ops::Deref for BlindDraft {
-    type Target = Draft;
-    fn deref(&self) -> &Draft {
-        &self.draft
-    }
-}
-
 impl BlindDraft {
+    /// The bytes to sign (the draft's `Sig_structure`).
+    #[must_use]
+    pub fn sig_structure(&self) -> &[u8] {
+        &self.draft.sig_structure
+    }
+
     /// The tag-18 statement over `signature`, presenting its disclosures in
-    /// `sd_claims`.
+    /// `sd_claims`. This is the statement to put: the door keeps the set and
+    /// stores the statement bare. The inner `draft.assemble` gives the bare
+    /// statement, and a set never presented is held by nobody. A blind draft
+    /// does not deref to its draft, so the bare path is always written out.
     #[must_use]
     pub fn assemble(&self, signature: Vec<u8>) -> Vec<u8> {
         let statement = self.draft.assemble(signature);
@@ -498,6 +584,64 @@ mod tests {
         // Salted: the same note mints a different digest each time.
         let (again, _) = seal(&p, &["body.note"]).unwrap();
         assert_ne!(digests(&again), digests(&sealed));
+    }
+
+    #[test]
+    fn opened_puts_held_members_and_elements_back_and_leaves_the_rest_blind() {
+        let p = map(vec![
+            ("asserted_at", Value::Uint(1)),
+            (
+                "body",
+                map(vec![
+                    ("n", Value::Uint(2)),
+                    ("note", text("free text")),
+                    ("text", text("hello")),
+                ]),
+            ),
+        ]);
+        let (sealed, set) = seal(&p, &["body.note", "body.text"]).unwrap();
+        // every disclosure held: the read equals what was sealed
+        let all = opened(&sealed, &set.disclosures);
+        assert!(digests(&all).is_empty());
+        let body = all.get_text("body").unwrap();
+        assert_eq!(body.get_text("note"), Some(&text("free text")));
+        assert_eq!(body.get_text("text"), Some(&text("hello")));
+        assert_eq!(body.get_text("n"), Some(&Value::Uint(2)));
+        // one held: the other stays its digest
+        let one = opened(&sealed, &set.disclosures[..1]);
+        assert_eq!(digests(&one).len(), 1);
+        let body = one.get_text("body").unwrap();
+        assert_eq!(
+            [
+                body.get_text("note").is_some(),
+                body.get_text("text").is_some()
+            ]
+            .iter()
+            .filter(|b| **b)
+            .count(),
+            1
+        );
+        // none held, or a disclosure of another payload: nothing changes
+        assert_eq!(opened(&sealed, &[]), sealed);
+        let (_, other) = seal(&p, &["body.note"]).unwrap();
+        assert_eq!(opened(&sealed, &other.disclosures), sealed);
+        // not a disclosure at all
+        assert_eq!(opened(&sealed, &[vec![0xff, 0x00]]), sealed);
+
+        // array elements, in position; padding stays
+        let arr = map(vec![("entries", Value::Array(vec![text("a"), text("b")]))]);
+        let (sealed, set) = seal_elements(&arr, "entries", vec![text("a"), text("b")], 2).unwrap();
+        let back = opened(&sealed, &set.disclosures);
+        let entries = back.get_text("entries").unwrap().as_array().unwrap();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|e| **e == text("a") || **e == text("b"))
+                .count(),
+            2
+        );
+        assert_eq!(digests(&back).len(), 2, "the padding opens to nothing");
     }
 
     #[test]

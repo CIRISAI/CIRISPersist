@@ -53,6 +53,7 @@ door and no standing proposal.
 | `Engine::execute_self_roster_due` | the earlier window sweep; the kernel counts the rows | `ask::seats::pending_of` |
 | `Engine::resolve_quarantine` | no quarantine rows | none |
 | Python `put_public_key`, `register_federation_key` | the JSON key-record door | `put_edition2_statement` with an `ask::produce::key_record` draft |
+| `FederationDirectory::put_public_key`, `put_community`; `Engine::register_federation_key` (62.0.4) | answered `Ok` on both backends and stored nothing | `put_edition2_statement` with an `ask::produce` draft |
 
 ## Not built in 62.0: these return `Unsupported` or a neutral value
 
@@ -142,6 +143,48 @@ token revocation, incidents, maintenance, signing. Their names and
 signatures are unchanged.
 
 Findings from hosts after this tag go into 62.1.
+
+## 62.0.4 (blind drafts and the host's own read)
+
+Pins: CIRISVerify moves to `v23.13.0` (wheel floor
+`ciris-verify>=23.13.0,<24`); Constitution `v1.0-rc23-pre12` and
+`ciris-kernel` `kernel-v0.6.13` are unchanged. A host that pins Verify
+directly moves with it.
+
+**A producer puts the statement that PRESENTS its disclosures.** The members
+of a body that the row's family blinds (a message's text, a sealed body's
+`minter`, `epoch` and `sealed`, a note) are blind members (CC 2.6.1.10): the
+signed payload carries each one's digest in the body, and the value travels
+beside the statement as a disclosure. Which members is the family's, read
+through the Kernel. `content_row`, `content_edit`, `file_row`, `file_revise` and
+`leaf_vouch` return a `BlindDraft { draft, disclosures }`.
+
+| Step | Call |
+| --- | --- |
+| sign with the engine's key | `Engine::sign_blind_draft(&blind)` (new) |
+| sign with another key | sign `blind.sig_structure()`, then `blind.assemble(signature)` |
+| put | `Engine::put_edition2_statement(&statement, None)`: the door keeps the set (at `self` / `family`, sealed, with the content grants) and stores the statement bare |
+
+A `BlindDraft` no longer derefs to its `Draft`: `sign_draft(&blind)` and
+`blind.payload` stop compiling. Where that compiled before, the bare statement
+was put and the blind members were lost. The bare statement is now written
+`blind.draft.assemble(signature)`; nothing a host does needs it.
+
+**A host reads its own rows through `Engine::row_payload_opened(row)`**
+(`Result<Option<cde::Value>, DisclosureError>`): the payload with every blind
+member this node holds put back, at every scope. A member not held or erased
+stays blind and reads as absent. What a PEER is given is unchanged:
+`statement_for_peer` and `fetch_disclosures` ask the audience, and a
+`self` / `family` row's disclosures leave only sealed to a granted key.
+
+**A dropped row's kind: `Engine::erased_row(row)`**
+(`Result<Option<ErasedRow { family, row_type, dimension, asserted_at_ms }>, Error>`),
+for a row dropped whole under a takedown or a purge. `family` is the
+family's registry pattern (`file:.version` for `file:v1`), not the id
+with its version. A small file dropped
+under its author's withdrawal keeps no record of its own: the held
+`withdraws` row is written under the target's family and `sub`, and its
+`refs.target` is the erased id.
 
 ## 62.0.3 (the pre12 roll)
 

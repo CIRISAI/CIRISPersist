@@ -115,7 +115,8 @@ async fn body(dsn: &str) {
                 &Value::Map(vec![(Value::Text("a".into()), Value::Uint(1))]),
                 &facts,
             )
-            .expect("content row"),
+            .expect("content row")
+            .draft,
         )
         .await
         .expect("p signs the message");

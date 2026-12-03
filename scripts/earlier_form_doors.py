@@ -221,6 +221,8 @@ NODE_LOCAL_ENTRIES = ("require_node_local_producer",)
 # the ONLY functions that may call it (`path.rs::fn`, `|`-separated): every
 # production call of the method, and every `DoorToken::new(`, must sit in one
 # of them. A future caller anywhere else is red.
+# v62.0.4 — a sealed door whose callers were all deleted has route `-`: then
+# no production call of the method and no `DoorToken::new(` may exist at all.
 SEALED_TOKEN = "DoorToken"
 SEALED_EXEMPT_FILES = ("src/federation/directory_double.rs",)
 VERDICTS = ("refuses", "edition2", "retired", "exempt", "composite", "pending", "node_local",
@@ -830,6 +832,36 @@ def capsule_dispatch_arms(code: str, errors: list[str]) -> list[tuple[str, set[s
     return out
 
 
+_RUNS_OP = re.compile(
+    rf"from_(?:slice|str|reader|value)\s*::\s*<\s*(?:'\w+\s*,\s*)?{CAPSULE_ENUM}\s*>")
+
+
+def capsule_runners(tree: Tree) -> list[str]:
+    """Every production fn in src/ that RUNS a capsule op: takes a
+    `CAPSULE_ENUM` parameter, answers its `...Result` and branches on the
+    op's variants; or decodes bytes into the enum. A fn that only serializes
+    an op and sends it (the proxy's `run_op`) is not, nor a classifier that
+    answers something else."""
+    out = []
+    for rel in tree.glob("src/**/*.rs"):
+        code = tree.code(rel) or ""
+        if CAPSULE_ENUM not in code:
+            continue
+        for fm in FN_RE.finditer(code):
+            params = params_of(code, fm.start())
+            k = fm.start() + code[fm.start():].index("(") + len(params) + 2
+            brace = code.find("{", k)
+            semi = code.find(";", k)
+            ret = code[k:brace if brace != -1 and (semi == -1 or brace < semi) else semi]
+            body = block_body(code, fm.start())
+            text = code[body[0]:body[1]] if body else ""
+            if (re.search(rf"\b{CAPSULE_ENUM}\b", params)
+                    and re.search(rf"\b{CAPSULE_ENUM}Result\b", ret)
+                    and ARM_RE.search(text)) or _RUNS_OP.search(text):
+                out.append(f"{rel}::{fm.group(1)}")
+    return sorted(set(out))
+
+
 def capsule_doors(tree: Tree, errors: list[str]) -> dict[str, Door]:
     code = tree.code(CAPSULE_FILE)
     if code is None:
@@ -853,6 +885,20 @@ def capsule_doors(tree: Tree, errors: list[str]) -> dict[str, Door]:
             cur, start = m.group(1), m.end()
     if cur:
         variants[cur] = body[start:]
+    # v62.0.4 — the v62 delete lane removed the capsule's PRODUCER side
+    # (`build_persist_directory`, `persist_directory_build_op`,
+    # `fn CAPSULE_DISPATCH`): persist now only SENDS ops (the OpsDirectory
+    # proxy) and runs none, so no op is a door here. That holds only while
+    # nothing in src/ runs an op: a fn that takes a `DirectoryOp` and answers
+    # a `DirectoryOpResult`, or decodes bytes into a `DirectoryOp`. Any such
+    # fn under another name is the dispatch moved, and is red.
+    if not re.search(rf"\bfn\s+{CAPSULE_DISPATCH}\b", code):
+        runners = capsule_runners(tree)
+        if runners:
+            errors.append(
+                f"{CAPSULE_FILE}: no `fn {CAPSULE_DISPATCH}`, but {', '.join(runners)} "
+                f"runs a `{CAPSULE_ENUM}`: point CAPSULE_DISPATCH at the dispatch")
+        return {}
     dispatch_arms = capsule_dispatch_arms(code, errors)
     doors = {}
     for v, fields in variants.items():
@@ -923,9 +969,9 @@ def read_rows(base: Path, errors: list[str]) -> dict[tuple[str, str], tuple[str,
             errors.append(f"{TSV}:{n}: an exemption has no route and must say why in `note`")
         if verdict == "retired" and hops:
             errors.append(f"{TSV}:{n}: a retired door has no route")
-        if verdict == "sealed" and (not hops or any(len(c) != 1 for c in hops)):
+        if verdict == "sealed" and any(len(c) != 1 for c in hops):
             errors.append(f"{TSV}:{n}: a sealed door's route names its callers, one hop each, "
-                          f"`a.rs::f | b.rs::g`")
+                          f"`a.rs::f | b.rs::g`, or `-` for none")
         if verdict == "pending" and (hops or not re.search(r"\bowner:\s*\S", note)):
             errors.append(f"{TSV}:{n}: a pending door has no route and its note names `owner: <who>`")
         if (surface, door) in rows:
@@ -1777,6 +1823,34 @@ def _self_test() -> int:
         ("a classifier's arm over the same op is not its door",
          {"src/ffi/directory_capsule.rs": FIX_CAPSULE + "fn plane(op: &DirectoryOp) -> Option<&str> { match op { DirectoryOp::PutFamily { .. } | DirectoryOp::ListFamilies => Some(\"family\"), _ => None } }\n"},
          None),
+        # v62.0.4 — a sealed door whose callers were all deleted (route `-`).
+        ("a sealed door with no callers and no call is green",
+         {"src/federation/mod.rs": FIX_MOD.replace("    async fn put_local_note", "    async fn put_bind_e2(&self, b: Bind, door: DoorToken) -> Result<(), Error> { Ok(()) }\n    async fn put_local_note"), TSV: FIX_TSV + "trait\tput_bind_e2\tsealed\t-\tno caller left\n"},
+         None),
+        ("a sealed door with no named callers is red once anything calls it",
+         {"src/federation/mod.rs": FIX_MOD.replace("    async fn put_local_note", "    async fn put_bind_e2(&self, b: Bind, door: DoorToken) -> Result<(), Error> { Ok(()) }\n    async fn put_local_note"),
+           TSV: FIX_TSV + "trait\tput_bind_e2\tsealed\t-\tno caller left\n",
+           "src/federation/door_x.rs": FIX_DOOR + "pub(crate) async fn later(d: &D) { d.put_bind_e2(b, t).await; }\n"},
+         "trait `put_bind_e2`: 1 production call(s) outside its sealed callers"),
+        ("a sealed door with no named callers is red once a token is minted",
+         {"src/federation/mod.rs": FIX_MOD.replace("    async fn put_local_note", "    async fn put_bind_e2(&self, b: Bind, door: DoorToken) -> Result<(), Error> { Ok(()) }\n    async fn put_local_note"),
+           TSV: FIX_TSV + "trait\tput_bind_e2\tsealed\t-\tno caller left\n",
+           "src/federation/door_x.rs": FIX_DOOR + "pub(crate) fn later() { let t = DoorToken::new(); }\n"},
+         "outside a sealed door's named callers"),
+        # v62.0.4 — persist runs no capsule op once the producer side is gone.
+        ("a dispatch renamed is red, not a capsule with no doors",
+         {"src/ffi/directory_capsule.rs": FIX_CAPSULE.replace(
+             "fn dispatch_directory_op(", "fn run_directory_op(")},
+         "but src/ffi/directory_capsule.rs::run_directory_op runs a `DirectoryOp`"),
+        ("an op decoded from bytes outside the dispatch is red",
+         {"src/ffi/directory_capsule.rs": FIX_CAPSULE.replace(
+             "fn dispatch_directory_op(", "fn run_directory_op(")
+          + "fn take(b: &[u8]) { let op = serde_json::from_slice::<DirectoryOp>(b); }\n"},
+         "src/ffi/directory_capsule.rs::take"),
+        ("no producer at all leaves the capsule's rows stale",
+         {"src/ffi/directory_capsule.rs": FIX_CAPSULE.split("async fn dispatch_directory_op")[0]
+          + "async fn run_op(&self, op: &DirectoryOp) -> Result<DirectoryOpResult, Error> { send(op) }\n"},
+         "STALE row capsule `PutFamily`"),
         ("an op with no dispatch arm is red",
          {"src/ffi/directory_capsule.rs": FIX_CAPSULE.replace(
              "        DirectoryOp::PutFamily { family } => match", "        DirectoryOp::Other { family } => match")},

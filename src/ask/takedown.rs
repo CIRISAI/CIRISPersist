@@ -727,6 +727,52 @@ where
         .await
 }
 
+/// What this node keeps to NAME a row it dropped whole (a withdrawal its
+/// family descends to `row`, a takedown of a small file, a steward purge):
+/// the row's kind, and nothing of its content.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ErasedRow {
+    /// The registry pattern of the family the row was written under
+    /// (`file:.version` for `file:v1`): the family, without its version.
+    pub family: String,
+    /// The row type, as written.
+    pub row_type: String,
+    /// The payload's `dimension`, where the row stated one.
+    pub dimension: Option<String>,
+    /// The row's `asserted_at`, in milliseconds.
+    pub asserted_at_ms: i64,
+}
+
+/// **The kind of a row this node dropped whole** (CC 2.7.10, CC 6.1.5), read
+/// from the kept set written at the drop; no content member is returned.
+/// `None` where no kept set is held for `row`: the row is held, was never
+/// held, or was erased without one.
+///
+/// A kept set is written by a takedown's small-file drop, a steward purge of
+/// a row, and a withdrawal of a family that descends to `row`. A small file
+/// dropped under its author's WITHDRAWAL keeps none
+/// ([`crate::ask::blobs::cut_if_withdrawn`]); there the held `withdraws` row
+/// names the kind: it is written under the target's own family and `sub`
+/// ([`crate::ask::produce::content_withdraw`]).
+///
+/// # Errors
+/// As [`stub_row`].
+pub async fn erased_row<D>(dir: &D, row: &RowId) -> Result<Option<ErasedRow>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(stub_row(dir, row).await?.map(|r| ErasedRow {
+        dimension: r
+            .payload
+            .as_ref()
+            .and_then(crate::present::kind::dimension)
+            .map(str::to_owned),
+        family: r.family,
+        row_type: r.row_type,
+        asserted_at_ms: r.asserted_at_ms,
+    }))
+}
+
 /// The kept set of a row a takedown dropped whole, presented as the row (for
 /// the rule crate only: it is never served, and the row reads not held
 /// everywhere else). `None` when no stub is kept for `row`.

@@ -236,14 +236,14 @@ async fn content(node: &Engine, people: [&Person; 3]) -> Content {
         .expect("file row")
     };
     let big = big_bytes(b"mock trace ");
-    let big_row_st = sign(c, &file(&big, false, 2000)).await;
+    let big_row_st = sign(c, &file(&big, false, 2000).draft).await;
     let big_row = row_of(&big_row_st);
     put(node, &big_row_st).await;
     node.put_file_bytes(&big_row, &big)
         .await
         .expect("bytes kept");
     let small = b"a small harness row".to_vec();
-    let small_row_st = sign(c, &file(&small, true, 2100)).await;
+    let small_row_st = sign(c, &file(&small, true, 2100).draft).await;
     let small_row = row_of(&small_row_st);
     put(node, &small_row_st).await;
     Content {

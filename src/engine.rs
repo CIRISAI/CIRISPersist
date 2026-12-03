@@ -2448,6 +2448,24 @@ impl Engine {
         Ok(draft.assemble(sig))
     }
 
+    /// v62.0.4 (CC 2.6.1.10) — **sign a blind draft** with this engine's
+    /// composite key: the statement over the draft's `sig_structure`
+    /// PRESENTING its disclosures in `sd_claims`
+    /// ([`crate::federation::erasable::BlindDraft::assemble`]). This is the
+    /// statement to put through the door, which keeps the set and stores the
+    /// statement bare; a blind draft signed as its inner draft
+    /// ([`Self::sign_draft`]) loses the set, and nobody holds it.
+    ///
+    /// # Errors
+    /// As [`Self::sign_composite`].
+    pub async fn sign_blind_draft(
+        &self,
+        blind: &crate::federation::erasable::BlindDraft,
+    ) -> Result<Vec<u8>, SignError> {
+        let sig = self.sign_composite(blind.sig_structure()).await?;
+        Ok(blind.assemble(sig))
+    }
+
     /// v9.3.0 (CIRISPersist#247) — the local signer's **registered
     /// (derived) federation key_id**: `derive_key_id(<keystore alias>,
     /// <ed25519 pubkey>)` = `"<label>-<fingerprint>"`.
@@ -6816,6 +6834,52 @@ impl Engine {
             #[cfg(feature = "postgres")]
             BackendDispatch::Postgres(b) => {
                 crate::ask::disclosures::fetch(b.as_ref(), peer, row).await
+            }
+        }
+    }
+
+    /// v62.0.4 (CC 2.7.10, CC 6.1.5) — the kind of a row this node dropped
+    /// whole (an admitted withdrawal of a family that descends to `row`, a
+    /// takedown, a purge): its family, row type, dimension and `asserted_at`,
+    /// and nothing of its content ([`crate::ask::takedown::erased_row`]).
+    /// `None` where the row is held or no kept set stands for it; a small
+    /// file dropped under its author's withdrawal keeps none, and the held
+    /// `withdraws` row (written under the target's own family) names it.
+    ///
+    /// # Errors
+    /// Directory reads.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn erased_row(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<Option<crate::ask::takedown::ErasedRow>, crate::federation::Error> {
+        let dir = self.federation_directory();
+        crate::ask::takedown::erased_row(dir.as_ref(), row).await
+    }
+
+    /// v62.0.4 (CC 2.6.1.10) — held row `row`'s payload as THIS node may
+    /// read it: every blind member whose disclosure this node holds is put
+    /// back in place, at every scope (`self` / `family` included)
+    /// ([`crate::ask::disclosures::payload_opened`]). The host's read of its
+    /// own rows; a member not held or erased stays blind. `None` when the
+    /// row is not held.
+    ///
+    /// # Errors
+    /// [`crate::ask::disclosures::DisclosureError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn row_payload_opened(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<Option<ciris_verify_core::cde::Value>, crate::ask::disclosures::DisclosureError>
+    {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::disclosures::payload_opened(b.as_ref(), row).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::disclosures::payload_opened(b.as_ref(), row).await
             }
         }
     }

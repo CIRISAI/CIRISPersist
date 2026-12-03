@@ -663,7 +663,10 @@ async fn content_rows_pass_verify_and_the_body_bytes_are_as_written_by_hand() {
     let d = content_row(&a.pen, "chat:message:v1", &small, &facts).expect("small");
     let expected: [u8; 9] = [0x64, 0x62, 0x6f, 0x64, 0x79, 0xa1, 0x61, 0x61, 0x01];
     assert!(
-        d.payload.windows(expected.len()).any(|w| w == expected),
+        d.draft
+            .payload
+            .windows(expected.len())
+            .any(|w| w == expected),
         "the payload does not hold the hand-written body bytes"
     );
 
@@ -681,7 +684,7 @@ async fn content_rows_pass_verify_and_the_body_bytes_are_as_written_by_hand() {
     let mut target_st = Vec::new();
     for dim in ["chat:message:v1", "chat:call:v1"] {
         let d = content_row(&a.pen, dim, &body, &facts).expect("content");
-        let st = sign(&a, &d).await;
+        let st = sign(&a, &d.draft).await;
         assert_eq!(
             parts(&st)
                 .1
@@ -701,7 +704,7 @@ async fn content_rows_pass_verify_and_the_body_bytes_are_as_written_by_hand() {
         ..facts
     };
     let ed = content_edit(&a.pen, "chat:message:v1", &target_st, &body, &facts2).expect("edit");
-    verdict("content_edit", &sign(&a, &ed).await, &kd, None);
+    verdict("content_edit", &sign(&a, &ed.draft).await, &kd, None);
     let r = Retraction {
         target_statement: &target_st,
         head: &head,
@@ -749,7 +752,9 @@ async fn private_room_content_and_its_retraction_carry_scope_and_voice() {
     let body = Value::Map(vec![(t("sealed"), Value::Bytes(vec![9; 8]))]);
     let msg = sign(
         &a,
-        &content_row(&a.pen, "chat:message:v1", &body, &facts).expect("private row"),
+        &content_row(&a.pen, "chat:message:v1", &body, &facts)
+            .expect("private row")
+            .draft,
     )
     .await;
     verdict("private content row", &msg, &kd, None);
@@ -807,7 +812,8 @@ async fn a_voice_signed_by_another_kid_keeps_the_row_id() {
                 asserted_at_ms: 1,
             },
         )
-        .unwrap(),
+        .unwrap()
+        .draft,
     )
     .await;
     // A pen whose kid is NOT the thumbprint its iss names (a device or a
@@ -960,13 +966,17 @@ async fn an_edit_takes_the_targets_placement_and_refuses_another() {
     let body = Value::Map(vec![(t("sealed"), Value::Bytes(vec![1; 4]))]);
     let msg = sign(
         &a,
-        &content_row(&a.pen, "chat:message:v1", &body, &facts).unwrap(),
+        &content_row(&a.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft,
     )
     .await;
     // The same placement: copied from the target, and Valid.
     let ed = sign(
         &a,
-        &content_edit(&a.pen, "chat:message:v1", &msg, &body, &facts).unwrap(),
+        &content_edit(&a.pen, "chat:message:v1", &msg, &body, &facts)
+            .unwrap()
+            .draft,
     )
     .await;
     assert_eq!(text_of(&ed, "community_id").as_deref(), Some(GROUP));
@@ -1364,12 +1374,15 @@ async fn a_private_row_cannot_be_drafted_without_its_head_nor_a_public_row_with_
             &body,
             &facts(RoomVoice::Private(&voice)),
         )
-        .unwrap(),
+        .unwrap()
+        .draft,
     )
     .await;
     let public_msg = sign(
         &a,
-        &content_row(&a.pen, "chat:message:v1", &body, &facts(RoomVoice::Public)).unwrap(),
+        &content_row(&a.pen, "chat:message:v1", &body, &facts(RoomVoice::Public))
+            .unwrap()
+            .draft,
     )
     .await;
     fn retraction<'a>(st: &'a [u8], head: &'a Digest32, v: RoomVoice<'a>) -> Retraction<'a> {
@@ -1473,7 +1486,9 @@ async fn a_retraction_names_the_signers_voice_head_not_the_targets() {
     let body = Value::Map(vec![(t("a"), Value::Uint(1))]);
     let msg = sign(
         &a,
-        &content_row(&a.pen, "chat:message:v1", &body, &facts).unwrap(),
+        &content_row(&a.pen, "chat:message:v1", &body, &facts)
+            .unwrap()
+            .draft,
     )
     .await;
     let voice_of = |st: &[u8]| {
@@ -1510,7 +1525,9 @@ async fn a_retraction_names_the_signers_voice_head_not_the_targets() {
     };
     let ed = sign(
         &a,
-        &content_edit(&a.pen, "chat:message:v1", &msg, &body, &edit_facts).unwrap(),
+        &content_edit(&a.pen, "chat:message:v1", &msg, &body, &edit_facts)
+            .unwrap()
+            .draft,
     )
     .await;
     assert_eq!(voice_of(&ed), want);
@@ -1984,7 +2001,9 @@ async fn a_room_row_is_served_to_a_member_and_not_to_a_stranger() {
     let body = Value::Map(vec![(Value::Text("text".into()), Value::Text("hi".into()))]);
     let chat = sign(
         &a,
-        &content_row(&a.pen, "chat:message:v1", &body, &facts).expect("chat"),
+        &content_row(&a.pen, "chat:message:v1", &body, &facts)
+            .expect("chat")
+            .draft,
     )
     .await;
     let chat_row = verdict("chat", &chat, &kd, None);
@@ -2211,7 +2230,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         &public,
     )
     .expect("public file");
-    verdict("public file", &sign(&a, &d).await, &kd, None);
+    verdict("public file", &sign(&a, &d.draft).await, &kd, None);
     let sid = format!("file-{}", "cd".repeat(32));
     let d = file_row(
         &a.pen,
@@ -2222,7 +2241,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         &public,
     )
     .expect("chunked file");
-    verdict("chunked public file", &sign(&a, &d).await, &kd, None);
+    verdict("chunked public file", &sign(&a, &d.draft).await, &kd, None);
     assert!(file_row(
         &a.pen,
         FileAddress::Digest("sha256:XYZ"),
@@ -2272,7 +2291,7 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         &private,
     )
     .expect("private file");
-    verdict("private file", &sign(&a, &d).await, &kd, None);
+    verdict("private file", &sign(&a, &d.draft).await, &kd, None);
     // v62.0.3: a small file carries its bytes in the row, exactly the bytes
     // its digest names; without them, or with the wrong ones, it is refused.
     let small = b"a small file";
@@ -2289,7 +2308,12 @@ async fn file_rows_pass_verify_and_a_bad_address_is_refused() {
         &public,
     )
     .expect("small public file");
-    verdict("small file, bytes in row", &sign(&a, &d).await, &kd, None);
+    verdict(
+        "small file, bytes in row",
+        &sign(&a, &d.draft).await,
+        &kd,
+        None,
+    );
     for (bytes, why) in [
         (None, "a small file without its bytes"),
         (
@@ -2409,7 +2433,8 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
             &body,
             &facts,
         )
-        .expect("file row"),
+        .expect("file row")
+        .draft,
     )
     .await;
     let row = RowId(verdict("file row", &fr, &kd, None));
@@ -2516,7 +2541,12 @@ async fn a_files_bytes_follow_its_row_and_a_withdrawal_cuts_them() {
         assert!(!cut_if_withdrawn(bb.as_ref(), &row, &b.pen.iss)
             .await
             .unwrap());
+        // A blob-backed file's row stays (its bytes and words go): nothing
+        // was dropped whole, so there is no erased row to name.
+        assert_eq!(eb.erased_row(&row).await.unwrap(), None);
     }
+    assert_eq!(e.erased_row(&row).await.unwrap(), None);
+    assert_eq!(e.erased_row(&RowId([0x5B; 32])).await.unwrap(), None);
     // A row this node does not hold is a wait, not a refusal.
     let unheld = RowId([0x5A; 32]);
     assert_eq!(
@@ -2656,7 +2686,8 @@ async fn parked_file_bytes_are_kept_when_their_row_lands() {
             &body,
             &facts,
         )
-        .expect("file row"),
+        .expect("file row")
+        .draft,
     )
     .await;
     verdict("parked file row", &fr, &kd, None);
@@ -2827,7 +2858,9 @@ async fn the_door_holds_a_file_row_to_the_in_row_bytes_rule() {
     ] {
         let st = sign(
             &a,
-            &content_row(&a.pen, "file:v1", &body(bytes), &facts).unwrap(),
+            &content_row(&a.pen, "file:v1", &body(bytes), &facts)
+                .unwrap()
+                .draft,
         )
         .await;
         let err = e.put_edition2_statement(&st, None).await.expect_err(why);
@@ -2838,7 +2871,9 @@ async fn the_door_holds_a_file_row_to_the_in_row_bytes_rule() {
     }
     let st = sign(
         &a,
-        &content_row(&a.pen, "file:v1", &body(Some(small)), &facts).unwrap(),
+        &content_row(&a.pen, "file:v1", &body(Some(small)), &facts)
+            .unwrap()
+            .draft,
     )
     .await;
     e.put_edition2_statement(&st, None).await.expect("kept");
@@ -3672,13 +3707,17 @@ async fn file_revisions_pass_verify() {
     let addr = FileAddress::Digest(&digest);
     let old = sign(
         &a,
-        &file_row(&a.pen, addr, 20_000, None, &body("a.txt"), &facts).unwrap(),
+        &file_row(&a.pen, addr, 20_000, None, &body("a.txt"), &facts)
+            .unwrap()
+            .draft,
     )
     .await;
     let old_id = verdict("file", &old, &kd, None);
     let renamed = sign(
         &a,
-        &file_revise(&a.pen, &old, addr, 20_000, None, &body("b.txt"), &facts).expect("rename"),
+        &file_revise(&a.pen, &old, addr, 20_000, None, &body("b.txt"), &facts)
+            .expect("rename")
+            .draft,
     )
     .await;
     verdict("rename", &renamed, &kd, None);
@@ -3700,7 +3739,8 @@ async fn file_revisions_pass_verify() {
             &body("a.txt"),
             &facts,
         )
-        .expect("replace"),
+        .expect("replace")
+        .draft,
     )
     .await;
     verdict("replace", &replaced, &kd, None);
@@ -3729,6 +3769,6 @@ async fn file_revisions_pass_verify() {
         RoomVoice::Public,
     )
     .expect("move");
-    verdict("move: placed", &sign(&a, &mv.placed).await, &kd, None);
+    verdict("move: placed", &sign(&a, &mv.placed.draft).await, &kd, None);
     verdict("move: withdrawn", &sign(&a, &mv.withdrawn).await, &kd, None);
 }

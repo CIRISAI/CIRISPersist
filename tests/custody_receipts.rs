@@ -197,7 +197,8 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
             &body,
             &facts,
         )
-        .unwrap(),
+        .unwrap()
+        .draft,
     )
     .await;
     let file = RowId(verdict("file row", &fr, &kd));
@@ -317,7 +318,8 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
             &body,
             &facts,
         )
-        .unwrap(),
+        .unwrap()
+        .draft,
     )
     .await;
     let srow = RowId(verdict("small file row", &sr, &kd));
@@ -568,7 +570,7 @@ fn small_file(
         },
     )
     .unwrap();
-    (redraft(&d, pen, edit), sha)
+    (redraft(&d.draft, pen, edit), sha)
 }
 
 /// A payload edit.
@@ -849,7 +851,8 @@ async fn run_reach(dsn: &str, base: u64) {
                 asserted_at_ms: base + 100,
             },
         )
-        .unwrap(),
+        .unwrap()
+        .draft,
     )
     .await;
     let file = RowId::of_statement(&fr).unwrap();

@@ -172,7 +172,8 @@ async fn blob_in(a: &Person, group: &str, head: &Digest32, at: u64, tag: &str) -
                 asserted_at_ms: at,
             },
         )
-        .unwrap(),
+        .unwrap()
+        .draft,
     )
     .await;
     a.engine
