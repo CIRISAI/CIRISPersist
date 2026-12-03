@@ -169,14 +169,41 @@ async fn holds(e: &Engine, sha: &[u8; 32]) -> bool {
 /// A node on the backend under test: its own store, its own key.
 type NodeMaker = Box<dyn Fn(u8) -> std::pin::Pin<Box<dyn std::future::Future<Output = Engine>>>>;
 
+/// v62.0.5 — the SQLite nodes' directory: each node is a file here, so the
+/// finalize steps can scan the disk for what they erased (the erasure floor).
+static HOME: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
 fn sqlite_nodes() -> NodeMaker {
-    Box::new(|seed| {
+    let home = HOME
+        .get_or_init(|| tempfile::tempdir().expect("home").keep())
+        .clone();
+    Box::new(move |seed| {
+        let dsn = format!(
+            "sqlite:///{}",
+            home.join(format!("node-{seed:02x}.db")).display()
+        );
         Box::pin(async move {
-            Engine::with_signer_pre_genesis(signer(seed), "sqlite::memory:")
+            Engine::with_signer_pre_genesis(signer(seed), &dsn)
                 .await
                 .expect("sqlite node")
         })
     })
+}
+
+/// The files of node `seed` (its store, -wal, -shm) that hold `mark`; empty
+/// off SQLite.
+fn on_disk(seed: u8, mark: &[u8]) -> Vec<String> {
+    let Some(home) = HOME.get() else {
+        return Vec::new();
+    };
+    let prefix = format!("node-{seed:02x}.db");
+    std::fs::read_dir(home)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+        .filter(|e| std::fs::read(e.path()).is_ok_and(|b| b.windows(mark.len()).any(|w| w == mark)))
+        .map(|e| e.path().display().to_string())
+        .collect()
 }
 
 // ------------------------------------------------------------------ the scenario
@@ -288,7 +315,7 @@ async fn scenario(nodes: NodeMaker) {
     node.put_file_bytes(&big_row, &big)
         .await
         .expect("bytes kept");
-    let small = b"a small file".to_vec();
+    let small = b"a small file TAKEDOWN-FLOOR-SMALL".to_vec();
     let small_row_st = sign(&c, &file(&small, true, 2100).draft).await;
     let small_row = RowId(verdict("small file row", &small_row_st, &kd));
     put(&node, &small_row_st).await;
@@ -488,6 +515,14 @@ async fn scenario(nodes: NodeMaker) {
         .expect("finalized");
     assert_eq!(f.blobs_evicted, 1);
     assert!(!holds(&node, &big_sha).await, "the bytes are gone");
+    // v62.0.5 — gone from the disk too (the erasure floor), when the store
+    // is a file: nothing of them in the database, its -wal or its -shm.
+    let big_mark = &big[..33];
+    assert!(
+        HOME.get().is_none() || !on_disk(0xD2, big_mark).is_empty(),
+        "the scan is live: node2 still holds the bytes it was not asked to finalize"
+    );
+    assert_eq!(on_disk(0xD1, big_mark), Vec::<String>::new());
     assert!(
         matches!(
             ciris_persist::ask::rows::load_row(dir.as_ref(), &big_row)
@@ -501,11 +536,20 @@ async fn scenario(nodes: NodeMaker) {
         .await
         .expect("still read");
     assert!(r.in_force, "the notice stays readable after finalize");
+    assert!(
+        HOME.get().is_none() || !on_disk(0xD1, &small).is_empty(),
+        "the scan is live: the small file's bytes are on disk before its finalize"
+    );
     let f = node
         .purge_finalize(&hex::encode(n2.0))
         .await
         .expect("finalized");
     assert_eq!(f.rows_dropped, 1, "the small file's row is dropped whole");
+    assert_eq!(
+        on_disk(0xD1, &small),
+        Vec::<String>::new(),
+        "the dropped row's bytes are gone from the disk"
+    );
     assert!(matches!(
         ciris_persist::ask::rows::load_row(dir.as_ref(), &small_row)
             .await

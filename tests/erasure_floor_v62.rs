@@ -237,8 +237,15 @@ async fn a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk() {
         );
     }
 
-    // The author withdraws each.
-    for (i, target) in [&chat, &small_st, &large_st].into_iter().enumerate() {
+    // The author withdraws each, and each erasure clears its own bytes off
+    // the disk before the next one runs: a later erasure's truncation would
+    // otherwise sweep an earlier door's leftovers and hide it.
+    let steps = [
+        (&chat, &chat_m),
+        (&small_st, &small_m),
+        (&large_st, &large_m),
+    ];
+    for (i, (target, m)) in steps.into_iter().enumerate() {
         let w = content_withdraw(
             &a.pen,
             &Retraction {
@@ -253,6 +260,12 @@ async fn a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk() {
         e.put_edition2_statement(&w, None)
             .await
             .expect("withdrawal kept");
+        let left = found_on_disk(home.path(), std::slice::from_ref(m));
+        assert!(
+            left.is_empty(),
+            "{} still stands on disk after its own withdrawal: {left:#?}",
+            String::from_utf8_lossy(m)
+        );
     }
     assert!(
         e.file_bytes(&sha2::Sha256::digest(&large).into())
