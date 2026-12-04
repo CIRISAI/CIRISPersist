@@ -17762,9 +17762,27 @@ fn sqlite_row_to_trace_summary(
         iris_v_failed: sqlite_opt_bool(row, "iris_v_failed")?,
         iris_g_failed: sqlite_opt_bool(row, "iris_g_failed")?,
         iris_f_failed: sqlite_opt_bool(row, "iris_f_failed")?,
+        agent_identity_ref: None,
         benefit_exchanged: sqlite_opt_bool(row, "benefit_exchanged")?,
         requester_kind: row.get("requester_kind")?,
         run_kind: row.get("run_kind")?,
+        agent_version: row.get("agent_version")?,
+        verify_version: row.get("verify_version")?,
+        policy_version: row
+            .get::<_, Option<i64>>("policy_version")?
+            .map(i32::try_from)
+            .transpose()
+            .map_err(|e| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    0,
+                    rusqlite::types::Type::Integer,
+                    Box::new(e),
+                )
+            })?,
+        signed_guidance_in_force: sqlite_opt_bool(row, "signed_guidance_in_force")?,
+        amendment_in_force: sqlite_opt_bool(row, "amendment_in_force")?,
+        id_scoped: sqlite_opt_bool(row, "id_scoped")?,
+        advisory_rule: sqlite_opt_bool(row, "advisory_rule")?,
         selected_action: row.get("selected_action")?,
         action_success: sqlite_opt_bool(row, "action_success")?,
         llm_calls: row.get("llm_calls")?,
@@ -17970,6 +17988,21 @@ fn sqlite_filter_where(
         parts.push(format!("admitted_at >= ?{}", binds.len()));
         binds.push(SqlValue::Text(at(w.until)));
         parts.push(format!("admitted_at < ?{}", binds.len()));
+    }
+    // v62.0.5 (CIRISServer#931) — the trace's signed completion instant,
+    // `from < MAX(ts) <= to`, decided per TRACE so a trace is in or out
+    // whole. Bound in the spelling the ingest writes `ts` in
+    // (`to_rfc3339()`, always `+00:00` for UTC): the column is TEXT and
+    // MAX/compare are string orders.
+    if let Some(w) = filter.completed_window {
+        binds.push(SqlValue::Text(w.from.to_rfc3339()));
+        let from = binds.len();
+        binds.push(SqlValue::Text(w.to.to_rfc3339()));
+        let to = binds.len();
+        parts.push(format!(
+            "trace_id IN (SELECT trace_id FROM trace_events GROUP BY trace_id \
+             HAVING MAX(ts) > ?{from} AND MAX(ts) <= ?{to})"
+        ));
     }
     if let Some(h) = &filter.agent_id_hash {
         binds.push(SqlValue::Text(h.clone()));
@@ -18257,7 +18290,7 @@ impl crate::read::ReadEngine for SqliteBackend {
         }
         // v53.1.5 — two phases (see `sqlite_trace_summary_plan`).
         let plan = sqlite_trace_summary_plan(&filter, cursor.as_ref(), limit, &scope)?;
-        let items = self
+        let mut items = self
             .read(
                 move |conn| -> Result<Vec<crate::read::TraceSummary>, crate::read::Error> {
                     // One deferred transaction: both phases read one
@@ -18300,6 +18333,9 @@ impl crate::read::ReadEngine for SqliteBackend {
                 },
             )
             .await?;
+        // v62.0.5 (CIRISServer#931) — the agent's identity reference.
+        let refs: Vec<_> = items.iter_mut().collect();
+        crate::ceg::list::agent_identity::fill(self, refs).await?;
 
         let next_cursor = if items.len() as i64 == limit {
             items
@@ -18324,24 +18360,28 @@ impl crate::read::ReadEngine for SqliteBackend {
             "cohort_target_id",
             1,
         );
-        self.read(
-            move |conn| -> Result<Option<crate::read::TraceSummary>, crate::read::Error> {
-                let sql = format!(
-                    "SELECT {select} FROM trace_events \
+        let mut summary = self
+            .read(
+                move |conn| -> Result<Option<crate::read::TraceSummary>, crate::read::Error> {
+                    let sql = format!(
+                        "SELECT {select} FROM trace_events \
                      WHERE trace_id = ?1 AND {scope_frag} GROUP BY trace_id",
-                    select = *SQLITE_TRACE_SUMMARY_SELECT,
-                );
-                let mut stmt = conn
-                    .prepare(&sql)
-                    .map_err(sqlite_read_err("get_trace_summary prepare"))?;
-                let mut binds: Vec<SqlValue> = vec![SqlValue::Text(trace_id.clone())];
-                binds.extend(scope_binds);
-                stmt.query_row(params_from_iter(binds.iter()), sqlite_row_to_trace_summary)
-                    .optional()
-                    .map_err(sqlite_read_err("get_trace_summary query"))
-            },
-        )
-        .await
+                        select = *SQLITE_TRACE_SUMMARY_SELECT,
+                    );
+                    let mut stmt = conn
+                        .prepare(&sql)
+                        .map_err(sqlite_read_err("get_trace_summary prepare"))?;
+                    let mut binds: Vec<SqlValue> = vec![SqlValue::Text(trace_id.clone())];
+                    binds.extend(scope_binds);
+                    stmt.query_row(params_from_iter(binds.iter()), sqlite_row_to_trace_summary)
+                        .optional()
+                        .map_err(sqlite_read_err("get_trace_summary query"))
+                },
+            )
+            .await?;
+        let refs: Vec<_> = summary.iter_mut().collect();
+        crate::ceg::list::agent_identity::fill(self, refs).await?;
+        Ok(summary)
     }
 
     async fn get_trace_detail(
@@ -18360,31 +18400,32 @@ impl crate::read::ReadEngine for SqliteBackend {
             "cohort_target_id",
             1,
         );
-        self.read(
-            move |conn| -> Result<Option<crate::read::TraceDetail>, crate::read::Error> {
-                // Summary first — early-out on absent OR scope-invisible trace.
-                let summary_sql = format!(
-                    "SELECT {select} FROM trace_events \
+        let mut detail = self
+            .read(
+                move |conn| -> Result<Option<crate::read::TraceDetail>, crate::read::Error> {
+                    // Summary first — early-out on absent OR scope-invisible trace.
+                    let summary_sql = format!(
+                        "SELECT {select} FROM trace_events \
                      WHERE trace_id = ?1 AND {scope_frag} GROUP BY trace_id",
-                    select = *SQLITE_TRACE_SUMMARY_SELECT,
-                );
-                let summary = {
-                    let mut stmt = conn
-                        .prepare(&summary_sql)
-                        .map_err(sqlite_read_err("get_trace_detail summary prepare"))?;
-                    let mut sbinds: Vec<SqlValue> = vec![SqlValue::Text(trace_id.clone())];
-                    sbinds.extend(scope_binds.iter().cloned());
-                    stmt.query_row(params_from_iter(sbinds.iter()), sqlite_row_to_trace_summary)
-                        .optional()
-                        .map_err(sqlite_read_err("get_trace_detail summary"))?
-                };
-                let summary = match summary {
-                    Some(s) => s,
-                    None => return Ok(None),
-                };
+                        select = *SQLITE_TRACE_SUMMARY_SELECT,
+                    );
+                    let summary = {
+                        let mut stmt = conn
+                            .prepare(&summary_sql)
+                            .map_err(sqlite_read_err("get_trace_detail summary prepare"))?;
+                        let mut sbinds: Vec<SqlValue> = vec![SqlValue::Text(trace_id.clone())];
+                        sbinds.extend(scope_binds.iter().cloned());
+                        stmt.query_row(params_from_iter(sbinds.iter()), sqlite_row_to_trace_summary)
+                            .optional()
+                            .map_err(sqlite_read_err("get_trace_detail summary"))?
+                    };
+                    let summary = match summary {
+                        Some(s) => s,
+                        None => return Ok(None),
+                    };
 
-                // Components — full event-row spread, chronological.
-                let cols = "event_id, trace_id, thought_id, task_id, step_point, \
+                    // Components — full event-row spread, chronological.
+                    let cols = "event_id, trace_id, thought_id, task_id, step_point, \
                             event_type, attempt_index, ts, agent_name, agent_id_hash, \
                             cognitive_state, trace_level, payload, cost_llm_calls, \
                             cost_tokens, cost_usd, signature, signing_key_id, \
@@ -18408,79 +18449,82 @@ impl crate::read::ReadEngine for SqliteBackend {
                           WHERE k.key_id = trace_events.pqc_key_id) \
                           AS pubkey_ml_dsa_65, \
                         pqc_key_id";
-                let event_rows: Vec<(i64, TraceEventRow)> = {
-                    let sql = format!(
-                        "SELECT {cols} FROM trace_events \
+                    let event_rows: Vec<(i64, TraceEventRow)> = {
+                        let sql = format!(
+                            "SELECT {cols} FROM trace_events \
                          WHERE trace_id = ?1 ORDER BY ts ASC"
-                    );
-                    let mut stmt = conn
-                        .prepare(&sql)
-                        .map_err(sqlite_read_err("get_trace_detail components prepare"))?;
-                    let collected = stmt
-                        .query_map([&trace_id], sqlite_row_to_event_row)
-                        .map_err(sqlite_read_err("get_trace_detail components query"))?
-                        .collect::<Result<Vec<_>, _>>();
-                    collected.map_err(sqlite_read_err("get_trace_detail components row"))?
-                };
-                if event_rows.is_empty() {
-                    // Concurrent delete between the two reads — caller retries.
-                    return Ok(None);
-                }
+                        );
+                        let mut stmt = conn
+                            .prepare(&sql)
+                            .map_err(sqlite_read_err("get_trace_detail components prepare"))?;
+                        let collected = stmt
+                            .query_map([&trace_id], sqlite_row_to_event_row)
+                            .map_err(sqlite_read_err("get_trace_detail components query"))?
+                            .collect::<Result<Vec<_>, _>>();
+                        collected.map_err(sqlite_read_err("get_trace_detail components row"))?
+                    };
+                    if event_rows.is_empty() {
+                        // Concurrent delete between the two reads — caller retries.
+                        return Ok(None);
+                    }
 
-                // Envelope refs — per-trace constants from the first row.
-                let first = &event_rows[0].1;
-                let envelope = crate::read::TraceEnvelopeRefs {
-                    signature: first.signature.clone(),
-                    signature_key_id: first.signing_key_id.clone(),
-                    original_content_hash: first.original_content_hash.clone(),
-                    scrub_signature: first.scrub_signature.clone(),
-                    scrub_key_id: first.scrub_key_id.clone(),
-                    scrub_timestamp: first.scrub_timestamp,
-                    pii_scrubbed: first.pii_scrubbed,
-                };
-                let components: Vec<crate::read::TraceComponentRow> = event_rows
-                    .into_iter()
-                    .map(|(_id, full)| crate::read::TraceComponentRow {
-                        step_point: full.step_point,
-                        event_type: full.event_type,
-                        attempt_index: full.attempt_index,
-                        ts: full.ts,
-                        payload: full.payload,
-                    })
-                    .collect();
+                    // Envelope refs — per-trace constants from the first row.
+                    let first = &event_rows[0].1;
+                    let envelope = crate::read::TraceEnvelopeRefs {
+                        signature: first.signature.clone(),
+                        signature_key_id: first.signing_key_id.clone(),
+                        original_content_hash: first.original_content_hash.clone(),
+                        scrub_signature: first.scrub_signature.clone(),
+                        scrub_key_id: first.scrub_key_id.clone(),
+                        scrub_timestamp: first.scrub_timestamp,
+                        pii_scrubbed: first.pii_scrubbed,
+                    };
+                    let components: Vec<crate::read::TraceComponentRow> = event_rows
+                        .into_iter()
+                        .map(|(_id, full)| crate::read::TraceComponentRow {
+                            step_point: full.step_point,
+                            event_type: full.event_type,
+                            attempt_index: full.attempt_index,
+                            ts: full.ts,
+                            payload: full.payload,
+                        })
+                        .collect();
 
-                // LLM calls — chronological.
-                let llm_cols = "trace_id, thought_id, task_id, parent_event_id, \
+                    // LLM calls — chronological.
+                    let llm_cols = "trace_id, thought_id, task_id, parent_event_id, \
                                 parent_event_type, parent_attempt_index, attempt_index, \
                                 ts, duration_ms, handler_name, service_name, model, \
                                 base_url, response_model, prompt_tokens, completion_tokens, \
                                 prompt_bytes, completion_bytes, cost_usd, status, \
                                 error_class, attempt_count, retry_count, prompt_hash, \
                                 prompt, response_text";
-                let llm_calls: Vec<TraceLlmCallRow> = {
-                    let sql = format!(
-                        "SELECT {llm_cols} FROM trace_llm_calls \
+                    let llm_calls: Vec<TraceLlmCallRow> = {
+                        let sql = format!(
+                            "SELECT {llm_cols} FROM trace_llm_calls \
                          WHERE trace_id = ?1 ORDER BY ts ASC"
-                    );
-                    let mut stmt = conn
-                        .prepare(&sql)
-                        .map_err(sqlite_read_err("get_trace_detail llm prepare"))?;
-                    let collected = stmt
-                        .query_map([&trace_id], sqlite_row_to_llm_call_row)
-                        .map_err(sqlite_read_err("get_trace_detail llm query"))?
-                        .collect::<Result<Vec<_>, _>>();
-                    collected.map_err(sqlite_read_err("get_trace_detail llm row"))?
-                };
+                        );
+                        let mut stmt = conn
+                            .prepare(&sql)
+                            .map_err(sqlite_read_err("get_trace_detail llm prepare"))?;
+                        let collected = stmt
+                            .query_map([&trace_id], sqlite_row_to_llm_call_row)
+                            .map_err(sqlite_read_err("get_trace_detail llm query"))?
+                            .collect::<Result<Vec<_>, _>>();
+                        collected.map_err(sqlite_read_err("get_trace_detail llm row"))?
+                    };
 
-                Ok(Some(crate::read::TraceDetail {
-                    summary,
-                    components,
-                    llm_calls,
-                    envelope,
-                }))
-            },
-        )
-        .await
+                    Ok(Some(crate::read::TraceDetail {
+                        summary,
+                        components,
+                        llm_calls,
+                        envelope,
+                    }))
+                },
+            )
+            .await?;
+        let refs: Vec<_> = detail.iter_mut().map(|d| &mut d.summary).collect();
+        crate::ceg::list::agent_identity::fill(self, refs).await?;
+        Ok(detail)
     }
 
     async fn list_tasks(
@@ -18570,49 +18614,50 @@ impl crate::read::ReadEngine for SqliteBackend {
             )
         );
         let limit_usize = limit as usize;
-        self.read(
-            move |conn| -> Result<crate::read::TaskListPage, crate::read::Error> {
-                struct TaskHeader {
-                    task_id: String,
-                    earliest_at: chrono::DateTime<chrono::Utc>,
-                    latest_at: chrono::DateTime<chrono::Utc>,
-                    initial_observation: Option<String>,
-                }
-                let headers: Vec<TaskHeader> = {
-                    let mut stmt = conn
-                        .prepare(&task_page_sql)
-                        .map_err(sqlite_read_err("list_tasks page prepare"))?;
-                    let collected = stmt
-                        .query_map(params_from_iter(binds.iter()), |r| {
-                            let earliest: String = r.get("earliest_at")?;
-                            let latest: String = r.get("latest_at")?;
-                            Ok(TaskHeader {
-                                task_id: r.get("task_id")?,
-                                earliest_at: parse_rfc3339(&earliest),
-                                latest_at: parse_rfc3339(&latest),
-                                initial_observation: r.get("initial_observation")?,
+        let mut page = self
+            .read(
+                move |conn| -> Result<crate::read::TaskListPage, crate::read::Error> {
+                    struct TaskHeader {
+                        task_id: String,
+                        earliest_at: chrono::DateTime<chrono::Utc>,
+                        latest_at: chrono::DateTime<chrono::Utc>,
+                        initial_observation: Option<String>,
+                    }
+                    let headers: Vec<TaskHeader> = {
+                        let mut stmt = conn
+                            .prepare(&task_page_sql)
+                            .map_err(sqlite_read_err("list_tasks page prepare"))?;
+                        let collected = stmt
+                            .query_map(params_from_iter(binds.iter()), |r| {
+                                let earliest: String = r.get("earliest_at")?;
+                                let latest: String = r.get("latest_at")?;
+                                Ok(TaskHeader {
+                                    task_id: r.get("task_id")?,
+                                    earliest_at: parse_rfc3339(&earliest),
+                                    latest_at: parse_rfc3339(&latest),
+                                    initial_observation: r.get("initial_observation")?,
+                                })
                             })
-                        })
-                        .map_err(sqlite_read_err("list_tasks page query"))?
-                        .collect::<Result<Vec<_>, _>>();
-                    collected.map_err(sqlite_read_err("list_tasks page row"))?
-                };
-                if headers.is_empty() {
-                    return Ok(crate::read::TaskListPage {
-                        items: Vec::new(),
-                        next_cursor: None,
-                    });
-                }
+                            .map_err(sqlite_read_err("list_tasks page query"))?
+                            .collect::<Result<Vec<_>, _>>();
+                        collected.map_err(sqlite_read_err("list_tasks page row"))?
+                    };
+                    if headers.is_empty() {
+                        return Ok(crate::read::TaskListPage {
+                            items: Vec::new(),
+                            next_cursor: None,
+                        });
+                    }
 
-                // Trace summaries for every task on the page. SQLite has
-                // no array binding — build an IN (?,?,…) list.
-                let task_ids: Vec<String> = headers.iter().map(|h| h.task_id.clone()).collect();
-                let placeholders: String = (1..=task_ids.len())
-                    .map(|i| format!("?{i}"))
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let traces_sql = format!(
-                    "SELECT MAX(task_id) AS _tg_task_id, {select}, \
+                    // Trace summaries for every task on the page. SQLite has
+                    // no array binding — build an IN (?,?,…) list.
+                    let task_ids: Vec<String> = headers.iter().map(|h| h.task_id.clone()).collect();
+                    let placeholders: String = (1..=task_ids.len())
+                        .map(|i| format!("?{i}"))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    let traces_sql = format!(
+                        "SELECT MAX(task_id) AS _tg_task_id, {select}, \
                             MAX(CASE WHEN event_type = 'THOUGHT_START' \
                                 THEN json_extract(payload, '$.thought_depth') END) \
                                 AS _tg_depth \
@@ -18620,60 +18665,69 @@ impl crate::read::ReadEngine for SqliteBackend {
                      GROUP BY trace_id \
                      ORDER BY _tg_task_id ASC, \
                               _tg_depth IS NULL, _tg_depth ASC, started_at ASC",
-                    select = *SQLITE_TRACE_SUMMARY_SELECT,
-                );
-                let trace_binds: Vec<SqlValue> =
-                    task_ids.iter().map(|t| SqlValue::Text(t.clone())).collect();
-                let mut bucket: std::collections::HashMap<String, Vec<crate::read::TraceSummary>> =
-                    std::collections::HashMap::new();
-                {
-                    let mut stmt = conn
-                        .prepare(&traces_sql)
-                        .map_err(sqlite_read_err("list_tasks traces prepare"))?;
-                    let mut rows = stmt
-                        .query(params_from_iter(trace_binds.iter()))
-                        .map_err(sqlite_read_err("list_tasks traces query"))?;
-                    while let Some(row) = rows
-                        .next()
-                        .map_err(sqlite_read_err("list_tasks traces row"))?
+                        select = *SQLITE_TRACE_SUMMARY_SELECT,
+                    );
+                    let trace_binds: Vec<SqlValue> =
+                        task_ids.iter().map(|t| SqlValue::Text(t.clone())).collect();
+                    let mut bucket: std::collections::HashMap<
+                        String,
+                        Vec<crate::read::TraceSummary>,
+                    > = std::collections::HashMap::new();
                     {
-                        let tg_task_id: String = row
-                            .get("_tg_task_id")
-                            .map_err(sqlite_read_err("list_tasks _tg_task_id"))?;
-                        let summary = sqlite_row_to_trace_summary(row)
-                            .map_err(sqlite_read_err("list_tasks trace decode"))?;
-                        bucket.entry(tg_task_id).or_default().push(summary);
-                    }
-                }
-
-                let items: Vec<crate::read::TaskGroup> = headers
-                    .into_iter()
-                    .map(|h| {
-                        let traces = bucket.remove(&h.task_id).unwrap_or_default();
-                        let task_class = crate::read::TaskClass::from_task_id(&h.task_id);
-                        crate::read::TaskGroup {
-                            task_id: h.task_id,
-                            initial_observation: h.initial_observation,
-                            task_class,
-                            earliest_at: h.earliest_at,
-                            latest_at: h.latest_at,
-                            traces,
+                        let mut stmt = conn
+                            .prepare(&traces_sql)
+                            .map_err(sqlite_read_err("list_tasks traces prepare"))?;
+                        let mut rows = stmt
+                            .query(params_from_iter(trace_binds.iter()))
+                            .map_err(sqlite_read_err("list_tasks traces query"))?;
+                        while let Some(row) = rows
+                            .next()
+                            .map_err(sqlite_read_err("list_tasks traces row"))?
+                        {
+                            let tg_task_id: String = row
+                                .get("_tg_task_id")
+                                .map_err(sqlite_read_err("list_tasks _tg_task_id"))?;
+                            let summary = sqlite_row_to_trace_summary(row)
+                                .map_err(sqlite_read_err("list_tasks trace decode"))?;
+                            bucket.entry(tg_task_id).or_default().push(summary);
                         }
-                    })
-                    .collect();
-                let next_cursor = if items.len() == limit_usize {
-                    let last = &items[items.len() - 1];
-                    Some(crate::read::TaskCursor::from_trailing(
-                        last.earliest_at,
-                        last.task_id.clone(),
-                    ))
-                } else {
-                    None
-                };
-                Ok(crate::read::TaskListPage { items, next_cursor })
-            },
-        )
-        .await
+                    }
+
+                    let items: Vec<crate::read::TaskGroup> = headers
+                        .into_iter()
+                        .map(|h| {
+                            let traces = bucket.remove(&h.task_id).unwrap_or_default();
+                            let task_class = crate::read::TaskClass::from_task_id(&h.task_id);
+                            crate::read::TaskGroup {
+                                task_id: h.task_id,
+                                initial_observation: h.initial_observation,
+                                task_class,
+                                earliest_at: h.earliest_at,
+                                latest_at: h.latest_at,
+                                traces,
+                            }
+                        })
+                        .collect();
+                    let next_cursor = if items.len() == limit_usize {
+                        let last = &items[items.len() - 1];
+                        Some(crate::read::TaskCursor::from_trailing(
+                            last.earliest_at,
+                            last.task_id.clone(),
+                        ))
+                    } else {
+                        None
+                    };
+                    Ok(crate::read::TaskListPage { items, next_cursor })
+                },
+            )
+            .await?;
+        let refs: Vec<_> = page
+            .items
+            .iter_mut()
+            .flat_map(|g| g.traces.iter_mut())
+            .collect();
+        crate::ceg::list::agent_identity::fill(self, refs).await?;
+        Ok(page)
     }
 
     async fn list_llm_calls(

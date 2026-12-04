@@ -20,4 +20,4 @@ pub mod window;
 pub use aggregate::Aggregate;
 pub use cursor::TraceCursor;
 pub use filter::{canonical_window_bytes, DeviationMetric, Filter, TraceFilter};
-pub use window::TimeWindow;
+pub use window::{CompletedWindow, TimeWindow};

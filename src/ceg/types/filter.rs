@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::window::TimeWindow;
+use super::window::{CompletedWindow, TimeWindow};
 use crate::schema::TraceLevel;
 
 /// Filter struct for [`crate::ceg::ReadEngine::list_trace_summaries`]
@@ -43,6 +43,15 @@ pub struct TraceFilter {
     /// before #606 carry no `admitted_at` and never match a window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitted_window: Option<TimeWindow>,
+
+    /// v62.0.5 (CIRISServer#931) — window on the trace's signed completion
+    /// instant (`from < completed_at <= to`, `completed_at` = the latest
+    /// component timestamp, as the summary reports it). A TRACE-level
+    /// predicate: a trace is in or out whole, never cut to the rows that
+    /// fall inside. The capacity scorer's window (RATCHET crc-v1e §5 rule 7);
+    /// unlike [`Self::admitted_window`] no node clock decides membership.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_window: Option<CompletedWindow>,
 
     /// Filter by `agent_id_hash`. `None` returns all agents.
     /// **AV-9**: trace-scoped reads MUST gate on `agent_id_hash`

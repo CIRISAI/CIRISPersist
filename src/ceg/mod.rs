@@ -135,7 +135,9 @@ pub use list::tasks::{TaskClass, TaskCursor, TaskFilter, TaskGroup, TaskListPage
 pub use list::traces::{
     TraceComponentRow, TraceDetail, TraceEnvelopeRefs, TraceListPage, TraceSummary,
 };
-pub use types::{Aggregate, DeviationMetric, Filter, TimeWindow, TraceCursor, TraceFilter};
+pub use types::{
+    Aggregate, CompletedWindow, DeviationMetric, Filter, TimeWindow, TraceCursor, TraceFilter,
+};
 
 /// Federation read primitives — typed read surface lens / lens-core /
 /// sovereign agents consume.

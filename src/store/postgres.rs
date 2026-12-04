@@ -21812,9 +21812,17 @@ fn pg_row_to_trace_summary(
         iris_v_failed: row.safe_get("iris_v_failed")?,
         iris_g_failed: row.safe_get("iris_g_failed")?,
         iris_f_failed: row.safe_get("iris_f_failed")?,
+        agent_identity_ref: None,
         benefit_exchanged: row.safe_get("benefit_exchanged")?,
         requester_kind: row.safe_get("requester_kind")?,
         run_kind: row.safe_get("run_kind")?,
+        agent_version: row.safe_get("agent_version")?,
+        verify_version: row.safe_get("verify_version")?,
+        policy_version: row.safe_get("policy_version")?,
+        signed_guidance_in_force: row.safe_get("signed_guidance_in_force")?,
+        amendment_in_force: row.safe_get("amendment_in_force")?,
+        id_scoped: row.safe_get("id_scoped")?,
+        advisory_rule: row.safe_get("advisory_rule")?,
         selected_action: row.safe_get("selected_action")?,
         action_success: row.safe_get("action_success")?,
         llm_calls: row.safe_get("llm_calls")?,
@@ -22081,6 +22089,9 @@ impl crate::read::ReadEngine for PostgresBackend {
         tx.rollback()
             .await
             .map_err(|e| crate::read::Error::Backend(format!("list_trace_summaries end: {e}")))?;
+        // v62.0.5 (CIRISServer#931) — the agent's identity reference.
+        let refs: Vec<_> = items.iter_mut().collect();
+        crate::ceg::list::agent_identity::fill(self, refs).await?;
 
         // Cursor for next page: trailing edge of this page.
         let next_cursor = if items.len() as i64 == limit {
@@ -22129,10 +22140,13 @@ impl crate::read::ReadEngine for PostgresBackend {
             .query_opt(&sql, &params_ref[..])
             .await
             .map_err(|e| crate::read::Error::Backend(format!("get_trace_summary: {e}")))?;
-        match row_opt {
-            None => Ok(None),
-            Some(row) => Ok(Some(pg_row_to_trace_summary(&row)?)),
-        }
+        let mut summary = match row_opt {
+            None => None,
+            Some(row) => Some(pg_row_to_trace_summary(&row)?),
+        };
+        let refs: Vec<_> = summary.iter_mut().collect();
+        crate::ceg::list::agent_identity::fill(self, refs).await?;
+        Ok(summary)
     }
 
     /// Section B: full trace reconstruction.
@@ -22266,6 +22280,8 @@ impl crate::read::ReadEngine for PostgresBackend {
             llm_calls.push(pg_row_to_llm_call_row(&row)?);
         }
 
+        // `summary` came through `get_trace_summary`, which fills
+        // `agent_identity_ref`.
         Ok(Some(crate::read::TraceDetail {
             summary,
             components,
@@ -22514,6 +22530,9 @@ impl crate::read::ReadEngine for PostgresBackend {
             None
         };
 
+        let mut items = items;
+        let refs: Vec<_> = items.iter_mut().flat_map(|g| g.traces.iter_mut()).collect();
+        crate::ceg::list::agent_identity::fill(self, refs).await?;
         Ok(crate::read::TaskListPage { items, next_cursor })
     }
 
@@ -24487,6 +24506,19 @@ fn pg_trace_filter_parts(
         where_parts.push(format!("admitted_at >= ${}", params.len()));
         params.push(Box::new(w.until));
         where_parts.push(format!("admitted_at < ${}", params.len()));
+    }
+    // v62.0.5 (CIRISServer#931) — the trace's signed completion instant,
+    // `from < MAX(ts) <= to`, decided per TRACE so a trace is in or out
+    // whole.
+    if let Some(w) = filter.completed_window {
+        params.push(Box::new(w.from));
+        let from = params.len();
+        params.push(Box::new(w.to));
+        let to = params.len();
+        where_parts.push(format!(
+            "trace_id IN (SELECT trace_id FROM cirislens.trace_events GROUP BY trace_id \
+             HAVING MAX(ts) > ${from} AND MAX(ts) <= ${to})"
+        ));
     }
     if let Some(h) = &filter.agent_id_hash {
         params.push(Box::new(h.clone()));

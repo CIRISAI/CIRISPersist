@@ -4,6 +4,9 @@
 //! federation}` list-shaped types. Aggregate-shaped siblings live under
 //! [`crate::ceg::aggregates`].
 
+/// v62.0.5 (CIRISServer#931) — `TraceSummary::agent_identity_ref`.
+pub(crate) mod agent_identity;
+
 /// v46.4.0 (CIRISPersist#891) — the drive query's witnesses.
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod drive_query_invariants;
@@ -14,7 +17,13 @@ pub mod tasks;
 /// and as a pushed-down window.
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod trace_admission_invariants;
-/// v62.0.5 — trace schema version 4's ten summary rows, both backends.
+/// v62.0.5 (CIRISServer#931) — `agent_identity_ref`, both backends.
+#[cfg(test)]
+mod trace_agent_identity;
+/// v62.0.5 (CIRISServer#931) — the completed-at window, both backends.
+#[cfg(test)]
+mod trace_completed_window;
+/// v62.0.5 — trace schema version 4's summary rows, both backends.
 #[cfg(test)]
 mod trace_schema_v4_summary;
 pub mod traces;

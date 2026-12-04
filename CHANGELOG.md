@@ -49,17 +49,23 @@ Agent 3 uses trace schema version 4 (CIRISAgent 2.25.0, trace format 4.0.0).
   (CONSCIENCE_RESULT, any). The existing rows stay, so v2.24.x agents still
   read. `TraceSummary` gains one `Option` field per row (a struct literal
   must name them); `TRACE_SUMMARY_EXTRACTION_SHA256` moves to
-  `afae3eb3…`, which Server's `/v1/health` and the agent's emitter test
+  `33b85a76…`, which Server's `/v1/health` and the agent's emitter test
   assert.
 - **Three ACTION_RESULT rows.** `benefit_exchanged` (any),
   `requester_kind` (owner | other | none) and `run_kind` (the signed run
   kind the scorer selects production rows by), each a `TraceSummary`
   field. The requester's pseudonym, `requester_id`, is stored with the row
   but is not a summary row and is never listed.
+- **Seven version and policy rows.** `agent_version`, `verify_version`
+  (SNAPSHOT_AND_CONTEXT); `policy_version` (the max over the thought's
+  model calls) and `signed_guidance_in_force`, `amendment_in_force`,
+  `id_scoped`, `advisory_rule` (any), flat on ACTION_RESULT: the per-call
+  context manifest lives in `trace_llm_calls`, which the summary does not
+  read, so the agent folds its calls into ACTION_RESULT.
 - **The `"4.0.0"` label.** `SUPPORTED_VERSIONS` admits it on the JCS path,
   as 3.1.0–3.3.0 before it.
 - **Trace format 4.0.0 vendored.** `trace_format_v4_0_0.json`, byte-exact
-  from CIRISAgent@24a8049f (blob 1db1812f), pinned by
+  from CIRISAgent@d4147c05 (blob ed234a62), pinned by
   `TRACE_FORMAT_V4_0_0_PIN`; a trace declaring
   `deployment_profile.trace_format_version` "4.0.0" validates against it.
   The agent declares it once its `TRACE_FORMAT_MIN_PERSIST` names this
@@ -73,6 +79,21 @@ Agent 3 uses trace schema version 4 (CIRISAgent 2.25.0, trace format 4.0.0).
   exchange a benefit. Those batches come from a 0.5.255
   seal (stamped 3.0.0, no format declared); a whole trace declaring 4.0.0
   comes only from a 0.6 seal.
+
+The capacity scorer's reads (CIRISServer#931; Eric: all of it rides this cut).
+
+- **`TraceFilter::completed_window`.** `CompletedWindow { from, to }` keeps
+  a trace when `from < completed_at <= to`, `completed_at` being the
+  summary's (the latest component timestamp). Decided per trace, so a
+  trace is in or out whole; no node clock decides membership (RATCHET
+  crc-v1e §5 rule 7), unlike `admitted_window`.
+- **`TraceSummary::agent_identity_ref`.** The agent's identity reference in
+  `iss` form, on every summary read of both backends. An admitted trace's
+  `signature_key_id` is already its row's verified `iss`, stable across
+  rotation, and is used as is. An earlier-form named key an upgraded node
+  holds resolves to its composite key's thumbprint URI. Otherwise `None`
+  (a locally kept trace, a key not held, a hybrid-pending key). A scorer
+  names the agent by this, never by `agent_key_id`.
 
 ## [62.0.4] - 2026-12-03
 

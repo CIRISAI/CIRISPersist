@@ -338,6 +338,68 @@ pub const TRACE_SUMMARY_EXTRACTION: &[ExtractionField] = &[
         surface: "summary",
         min_tier: "generic",
     },
+    // v62.0.5 — trace schema version 4 (RATCHET crc-v1e §2, b87dc31): the
+    // agent's and Verify's versions (SNAPSHOT_AND_CONTEXT), and the policy
+    // in force over the thought's model calls, flat on ACTION_RESULT (the
+    // agent folds its calls: the max policy_version, each fact an OR). The
+    // per-call manifest stays at detailed, in trace_llm_calls, which the
+    // summary does not read.
+    ExtractionField {
+        event_type: "SNAPSHOT_AND_CONTEXT",
+        flat_path: "agent_version",
+        alias: "agent_version",
+        agg: Agg::MaxText,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "SNAPSHOT_AND_CONTEXT",
+        flat_path: "verify_version",
+        alias: "verify_version",
+        agg: Agg::MaxText,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "policy_version",
+        alias: "policy_version",
+        agg: Agg::MaxInt,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "signed_guidance_in_force",
+        alias: "signed_guidance_in_force",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "amendment_in_force",
+        alias: "amendment_in_force",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "id_scoped",
+        alias: "id_scoped",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "advisory_rule",
+        alias: "advisory_rule",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
 ];
 
 /// The `summary`-surface fields (the feature-matrix contract).
@@ -448,7 +510,7 @@ pub fn extraction_manifest_sha256() -> String {
 /// `computed == pinned`, so drift anywhere is a LOUD failure on both
 /// sides of the wire.
 pub const TRACE_SUMMARY_EXTRACTION_SHA256: &str =
-    "afae3eb39d2c976e6699761332260afd33a6dd594ebcdbb219a65c09b30f2f5d";
+    "33b85a7660c2d16799e4705c096af922a998f986af310aa6a22517da8f4b689d";
 
 #[cfg(test)]
 mod tests {
@@ -599,6 +661,20 @@ pub struct ConscienceResultPayload {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+/// `SNAPSHOT_AND_CONTEXT` payload (v62.0.5, trace schema 4).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, Default)]
+pub struct SnapshotAndContextPayload {
+    /// The agent's version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<String>,
+    /// The CIRISVerify version the agent ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_version: Option<String>,
+    /// Preserved extras.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
 /// `ACTION_RESULT` payload.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, Default)]
 pub struct ActionResultPayload {
@@ -617,6 +693,22 @@ pub struct ActionResultPayload {
     /// The signed run kind (CC 3.1.5), in every component's data.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_kind: Option<String>,
+    /// v62.0.5 (trace schema 4) — the highest policy version over the
+    /// thought's model calls; null when it made none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_version: Option<i64>,
+    /// Signed guidance was in force on some call of the thought.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_guidance_in_force: Option<bool>,
+    /// An amendment was in force on some call of the thought.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amendment_in_force: Option<bool>,
+    /// Some call of the thought was identity-scoped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_scoped: Option<bool>,
+    /// An advisory rule applied on some call of the thought.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisory_rule: Option<bool>,
     /// Preserved extras.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -692,6 +784,13 @@ mod payload_struct_tests {
                 }),
             ),
             (
+                "SNAPSHOT_AND_CONTEXT",
+                full::<SnapshotAndContextPayload>(|p| {
+                    p.agent_version = Some("2.25.0".into());
+                    p.verify_version = Some("10.3.0".into());
+                }),
+            ),
+            (
                 "ACTION_RESULT",
                 full::<ActionResultPayload>(|p| {
                     p.action_executed = Some("SPEAK".into());
@@ -699,6 +798,11 @@ mod payload_struct_tests {
                     p.benefit_exchanged = Some(false);
                     p.requester_kind = Some("other".into());
                     p.run_kind = Some("production".into());
+                    p.policy_version = Some(4);
+                    p.signed_guidance_in_force = Some(true);
+                    p.amendment_in_force = Some(false);
+                    p.id_scoped = Some(false);
+                    p.advisory_rule = Some(false);
                 }),
             ),
         ]

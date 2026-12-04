@@ -10,7 +10,9 @@
 //! RATCHET's mock run on the agent's 24a8049f (`detailed`), which carries
 //! ACTION_RESULT `requester_kind` / `requester_id` / `benefit_exchanged`
 //! and CONSCIENCE_RESULT `iris_f.draft_declines`: one with requester kind
-//! `other`, one `owner`. They are sealed by Server 0.5.255's
+//! `other`, one `owner`. Two from its mock run on d4147c05 carry the
+//! version and policy members, one with signed guidance and an amendment
+//! in force, one with an amendment in force. They are sealed by Server 0.5.255's
 //! lens-core, which stamps `trace_schema_version` "3.0.0" and declares no
 //! `deployment_profile.trace_format_version`: their COMPONENTS carry the
 //! format-4 members, the trace envelope does not. So they witness that the
@@ -24,7 +26,7 @@ use ciris_persist::store::Backend as _;
 use ciris_persist::trace_summary_contract::{summary_fields, Agg};
 use serde_json::Value;
 
-const FIXTURES: [(&str, &str); 7] = [
+const FIXTURES: [(&str, &str); 9] = [
     (
         "mock generic",
         include_str!("fixtures/trace_format/agent_2_25_0_mock_generic.json"),
@@ -53,7 +55,57 @@ const FIXTURES: [(&str, &str); 7] = [
         "24a8049f mock, requester owner",
         include_str!("fixtures/trace_format/agent_2_25_0_24a8049f_mock_requester_owner.json"),
     ),
+    (
+        "d4147c05 mock, owner, guidance and amendment in force",
+        include_str!(
+            "fixtures/trace_format/agent_2_25_0_d4147c05_mock_owner_guidance_amendment.json"
+        ),
+    ),
+    (
+        "d4147c05 mock, other, amendment in force",
+        include_str!("fixtures/trace_format/agent_2_25_0_d4147c05_mock_other_amendment.json"),
+    ),
 ];
+
+/// The agent's d4147c05 batches carry the seven version and policy members
+/// (two with a policy fact TRUE), so the round trip checks real values, not
+/// only absence.
+#[test]
+fn the_d4147c05_fixtures_carry_the_version_and_policy_members() {
+    for (name, batch) in &FIXTURES[7..] {
+        let t = trace(batch);
+        let data = |et: &str| {
+            &t.components
+                .iter()
+                .find(|c| c.event_type.as_str() == et)
+                .unwrap_or_else(|| panic!("{name}: a {et}"))
+                .data
+        };
+        let snap = data("SNAPSHOT_AND_CONTEXT");
+        assert!(
+            snap.get("agent_version").is_some_and(|v| v.is_string()),
+            "{name}"
+        );
+        assert!(
+            snap.get("verify_version").is_some_and(|v| v.is_string()),
+            "{name}"
+        );
+        let act = data("ACTION_RESULT");
+        assert!(
+            act.get("policy_version").is_some_and(|v| v.is_i64()),
+            "{name}"
+        );
+        for f in [
+            "signed_guidance_in_force",
+            "amendment_in_force",
+            "id_scoped",
+            "advisory_rule",
+        ] {
+            assert!(act.get(f).is_some_and(|v| v.is_boolean()), "{name}: {f}");
+        }
+        assert_eq!(act["amendment_in_force"], Value::Bool(true), "{name}");
+    }
+}
 
 /// The agent's 24a8049f batches carry the three ACTION_RESULT members
 /// (`benefit_exchanged` false: a mock run cannot exchange one) and
@@ -125,6 +177,7 @@ async fn the_requester_members_read_back_and_the_pseudonym_is_never_listed() {
         );
     }
     kinds.sort();
+    kinds.dedup();
     assert_eq!(kinds, ["other", "owner"], "both requester kinds read back");
     assert!(
         draft_declines_seen,
@@ -132,10 +185,11 @@ async fn the_requester_members_read_back_and_the_pseudonym_is_never_listed() {
     );
 }
 
-/// The trace schema version 4 aliases: the ten the agent's fixtures carry,
-/// then the three ACTION_RESULT rows (c9fb5731), which these 0.5.255-sealed
-/// fixtures predate except for `run_kind`.
-const V4: [&str; 13] = [
+/// The trace schema version 4 aliases: the ten every fixture carries, the
+/// three ACTION_RESULT requester rows (24a8049f) and the seven version and
+/// policy rows (650ad94b). Fixtures sealed before a row's members existed
+/// must read `None` for it.
+const V4: [&str; 20] = [
     "pdma_plausibility_score",
     "pdma_domain_alignment",
     "pdma_ethical_alignment_score",
@@ -149,6 +203,13 @@ const V4: [&str; 13] = [
     "benefit_exchanged",
     "requester_kind",
     "run_kind",
+    "agent_version",
+    "verify_version",
+    "policy_version",
+    "signed_guidance_in_force",
+    "amendment_in_force",
+    "id_scoped",
+    "advisory_rule",
 ];
 
 /// The rows every fixture must carry. The other V4 rows are checked when a
@@ -212,6 +273,7 @@ fn every_v4_row_is_a_member_of_the_vendored_format() {
         "IDMA_RESULT" => "IdmaResultData",
         "CONSCIENCE_RESULT" => "ConscienceResultData",
         "ACTION_RESULT" => "ActionResultData",
+        "SNAPSHOT_AND_CONTEXT" => "SnapshotAndContextData",
         other => panic!("no v4 row reads {other}"),
     };
     for f in summary_fields().iter().filter(|f| V4.contains(&f.alias)) {
@@ -228,7 +290,7 @@ fn every_v4_row_is_a_member_of_the_vendored_format() {
             .iter()
             .filter(|f| V4.contains(&f.alias))
             .count(),
-        13
+        20
     );
 }
 
@@ -237,11 +299,14 @@ fn every_v4_row_is_a_member_of_the_vendored_format() {
 /// its component carries.
 #[tokio::test]
 async fn the_agents_components_reach_the_ten_summary_fields() {
-    let b = ciris_persist::store::sqlite::SqliteBackend::open_in_memory()
-        .await
-        .unwrap();
-    b.run_migrations().await.unwrap();
+    // One store per fixture: the mock generic and mock detailed batches are
+    // ONE trace at two levels, so in a shared store the dedup key keeps
+    // whichever came first.
     for (name, batch) in FIXTURES {
+        let b = ciris_persist::store::sqlite::SqliteBackend::open_in_memory()
+            .await
+            .unwrap();
+        b.run_migrations().await.unwrap();
         let t = trace(batch);
         let rows = ciris_persist::store::decompose::decompose(&t)
             .unwrap()

@@ -13,7 +13,7 @@ use crate::read::TraceFilter;
 use crate::schema::ReasoningEventType as E;
 use crate::scope::CallerScope;
 
-fn row(
+pub(super) fn row(
     trace_id: &str,
     agent: &str,
     event_type: E,
@@ -135,7 +135,17 @@ where
             0,
             json!({"action_executed": "speak", "success": true,
                    "benefit_exchanged": true, "requester_kind": "other",
-                   "requester_id": REQUESTER_ID, "run_kind": "production"}),
+                   "requester_id": REQUESTER_ID, "run_kind": "production",
+                   "policy_version": 4, "signed_guidance_in_force": true,
+                   "amendment_in_force": false, "id_scoped": false,
+                   "advisory_rule": true}),
+        ),
+        row(
+            &v4,
+            &agent,
+            E::SnapshotAndContext,
+            0,
+            json!({"agent_version": "2.25.0-stable", "verify_version": "10.3.0"}),
         ),
         row(
             &old,
@@ -201,6 +211,25 @@ where
     assert_eq!(t.benefit_exchanged, Some(true), "benefit_exchanged");
     assert_eq!(t.requester_kind.as_deref(), Some("other"), "requester_kind");
     assert_eq!(t.run_kind.as_deref(), Some("production"), "run_kind");
+    assert_eq!(
+        t.agent_version.as_deref(),
+        Some("2.25.0-stable"),
+        "agent_version"
+    );
+    assert_eq!(
+        t.verify_version.as_deref(),
+        Some("10.3.0"),
+        "verify_version"
+    );
+    assert_eq!(t.policy_version, Some(4), "policy_version");
+    assert_eq!(
+        t.signed_guidance_in_force,
+        Some(true),
+        "signed_guidance_in_force"
+    );
+    assert_eq!(t.amendment_in_force, Some(false), "amendment_in_force");
+    assert_eq!(t.id_scoped, Some(false), "id_scoped");
+    assert_eq!(t.advisory_rule, Some(true), "advisory_rule");
     // The requester's pseudonym is stored (the count reads it) but never
     // listed: neither the member nor its value reaches the summary.
     let listed = serde_json::to_string(&t).unwrap();
@@ -234,11 +263,18 @@ where
         ("iris_g_failed", o.iris_g_failed),
         ("iris_f_failed", o.iris_f_failed),
         ("benefit_exchanged", o.benefit_exchanged),
+        ("signed_guidance_in_force", o.signed_guidance_in_force),
+        ("amendment_in_force", o.amendment_in_force),
+        ("id_scoped", o.id_scoped),
+        ("advisory_rule", o.advisory_rule),
     ] {
         assert_eq!(v, None, "v2.24 trace: {what}");
     }
     assert_eq!(o.requester_kind, None, "v2.24 trace: requester_kind");
     assert_eq!(o.run_kind, None, "v2.24 trace: run_kind");
+    assert_eq!(o.agent_version, None, "v2.24 trace: agent_version");
+    assert_eq!(o.verify_version, None, "v2.24 trace: verify_version");
+    assert_eq!(o.policy_version, None, "v2.24 trace: policy_version");
 }
 
 #[cfg(feature = "sqlite")]

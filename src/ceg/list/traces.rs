@@ -41,6 +41,15 @@ pub struct TraceSummary {
     /// federated to this node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_key_id: Option<String>,
+    /// v62.0.5 (CIRISServer#931) — the agent's identity reference, in the
+    /// form a statement's `iss` takes. For a trace admitted with its
+    /// statement it IS the admitted row's `iss` (stable across rotation);
+    /// for an earlier-form named key an upgraded node holds, that key's
+    /// thumbprint URI; `None` when neither (a locally kept trace on a v62
+    /// node, a key not held, a hybrid-pending key). A scorer names the agent
+    /// by this, never by `agent_key_id`. See `ceg::list::agent_identity`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_identity_ref: Option<String>,
     /// Thought-iteration identifier within the trace.
     pub thought_id: String,
     /// Optional originating task identifier.
@@ -143,6 +152,21 @@ pub struct TraceSummary {
     pub requester_kind: Option<String>,
     /// The trace's signed run kind (ACTION_RESULT `run_kind`).
     pub run_kind: Option<String>,
+    /// v62.0.5 (trace schema 4) — the agent's version (SNAPSHOT_AND_CONTEXT).
+    pub agent_version: Option<String>,
+    /// The CIRISVerify version the agent ran (SNAPSHOT_AND_CONTEXT).
+    pub verify_version: Option<String>,
+    /// The highest policy version over the trace's model calls
+    /// (ACTION_RESULT); `None` when it made none.
+    pub policy_version: Option<i32>,
+    /// Signed guidance was in force on some call (ACTION_RESULT).
+    pub signed_guidance_in_force: Option<bool>,
+    /// An amendment was in force on some call (ACTION_RESULT).
+    pub amendment_in_force: Option<bool>,
+    /// Some call was identity-scoped (ACTION_RESULT).
+    pub id_scoped: Option<bool>,
+    /// An advisory rule applied on some call (ACTION_RESULT).
+    pub advisory_rule: Option<bool>,
 
     // ── Action (extracted from ACTION_RESULT.payload) ──
     /// The action the agent selected (`speak` / `tool` / `defer` /

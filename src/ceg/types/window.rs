@@ -40,3 +40,30 @@ impl TimeWindow {
         self.until - self.since
     }
 }
+
+/// v62.0.5 (CIRISServer#931, RATCHET crc-v1e §5 rule 7) — a window on a
+/// trace's SIGNED completion instant: `from < completed_at <= to`, where
+/// `completed_at` is what [`crate::read::TraceSummary::completed_at`]
+/// reports (the latest component timestamp). Open below, closed above, so
+/// consecutive windows partition the traces. No node clock enters
+/// membership: two nodes holding the same rows answer the same set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompletedWindow {
+    /// Exclusive lower bound.
+    pub from: DateTime<Utc>,
+    /// Inclusive upper bound.
+    pub to: DateTime<Utc>,
+}
+
+impl CompletedWindow {
+    /// Construct + validate. Returns
+    /// [`crate::ceg::Error::InvalidArgument`] if `from >= to`.
+    pub fn new(from: DateTime<Utc>, to: DateTime<Utc>) -> Result<Self, crate::ceg::Error> {
+        if from >= to {
+            return Err(crate::ceg::Error::InvalidArgument(format!(
+                "CompletedWindow: from ({from}) must be < to ({to})"
+            )));
+        }
+        Ok(CompletedWindow { from, to })
+    }
+}
