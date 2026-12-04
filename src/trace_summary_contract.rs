@@ -225,6 +225,89 @@ pub const TRACE_SUMMARY_EXTRACTION: &[ExtractionField] = &[
         surface: "task_page",
         min_tier: "detailed",
     },
+    // v62.0.5 — Agent 3 uses trace schema version 4 (trace format 4.0.0,
+    // CIRISAgent 2.25.0): the PDMA scores, the IDMA rule booleans, and the
+    // IRIS shard failures. The rows above keep reading v2.24.x agents.
+    ExtractionField {
+        event_type: "DMA_RESULTS",
+        flat_path: "pdma_plausibility_score",
+        alias: "pdma_plausibility_score",
+        agg: Agg::AvgF64,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "DMA_RESULTS",
+        flat_path: "pdma_domain_alignment",
+        alias: "pdma_domain_alignment",
+        agg: Agg::AvgF64,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "DMA_RESULTS",
+        flat_path: "pdma_ethical_alignment_score",
+        alias: "pdma_ethical_alignment_score",
+        agg: Agg::AvgF64,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "DMA_RESULTS",
+        flat_path: "pdma_weight_alignment_score",
+        alias: "pdma_weight_alignment_score",
+        agg: Agg::AvgF64,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "IDMA_RESULT",
+        flat_path: "idma_rule_decline",
+        alias: "idma_rule_decline",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "IDMA_RESULT",
+        flat_path: "idma_rule_none",
+        alias: "idma_rule_none",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "IDMA_RESULT",
+        flat_path: "idma_change_stated",
+        alias: "idma_change_stated",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "CONSCIENCE_RESULT",
+        flat_path: "iris_v_failed",
+        alias: "iris_v_failed",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "CONSCIENCE_RESULT",
+        flat_path: "iris_g_failed",
+        alias: "iris_g_failed",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "CONSCIENCE_RESULT",
+        flat_path: "iris_f_failed",
+        alias: "iris_f_failed",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
 ];
 
 /// The `summary`-surface fields (the feature-matrix contract).
@@ -335,7 +418,7 @@ pub fn extraction_manifest_sha256() -> String {
 /// `computed == pinned`, so drift anywhere is a LOUD failure on both
 /// sides of the wire.
 pub const TRACE_SUMMARY_EXTRACTION_SHA256: &str =
-    "f4dfea6e8e8e3f11d2abd22cb4dd5adbe15cf662246b7f90fbcfd0bb9cf5b76d";
+    "266416a7b1a3d09b9eddfe6f7a28a63b7ed28ea66d4f44cd1dd0caad89657e5e";
 
 #[cfg(test)]
 mod tests {
@@ -405,6 +488,18 @@ pub struct DmaResultsPayload {
     /// DSDMA domain token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dsdma_domain: Option<String>,
+    /// PDMA plausibility (trace schema version 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdma_plausibility_score: Option<f64>,
+    /// PDMA domain alignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdma_domain_alignment: Option<f64>,
+    /// PDMA ethical alignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdma_ethical_alignment_score: Option<f64>,
+    /// PDMA weight alignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdma_weight_alignment_score: Option<f64>,
     /// Preserved extras.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -425,6 +520,15 @@ pub struct IdmaResultPayload {
     /// Phase token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idma_phase: Option<String>,
+    /// The IDMA rule outcome was a decline (trace schema version 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idma_rule_decline: Option<bool>,
+    /// No IDMA rule applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idma_rule_none: Option<bool>,
+    /// The IDMA change was stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idma_change_stated: Option<bool>,
     /// Preserved extras.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -451,6 +555,15 @@ pub struct ConscienceResultPayload {
     /// Epistemic-humility gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epistemic_humility_passed: Option<bool>,
+    /// The IRIS-V shard failed (trace schema version 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iris_v_failed: Option<bool>,
+    /// The IRIS-G shard failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iris_g_failed: Option<bool>,
+    /// The IRIS-F shard failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iris_f_failed: Option<bool>,
     /// Preserved extras.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -507,6 +620,10 @@ mod payload_struct_tests {
                     p.csdma_plausibility_score = Some(0.5);
                     p.dsdma_domain_alignment = Some(0.5);
                     p.dsdma_domain = Some("d".into());
+                    p.pdma_plausibility_score = Some(0.5);
+                    p.pdma_domain_alignment = Some(0.5);
+                    p.pdma_ethical_alignment_score = Some(0.5);
+                    p.pdma_weight_alignment_score = Some(0.5);
                 }),
             ),
             (
@@ -516,6 +633,9 @@ mod payload_struct_tests {
                     p.idma_correlation_risk = Some(0.1);
                     p.idma_fragility_flag = Some(false);
                     p.idma_phase = Some("p".into());
+                    p.idma_rule_decline = Some(false);
+                    p.idma_rule_none = Some(false);
+                    p.idma_change_stated = Some(true);
                 }),
             ),
             (
@@ -527,6 +647,9 @@ mod payload_struct_tests {
                     p.coherence_passed = Some(true);
                     p.optimization_veto_passed = Some(true);
                     p.epistemic_humility_passed = Some(true);
+                    p.iris_v_failed = Some(false);
+                    p.iris_g_failed = Some(false);
+                    p.iris_f_failed = Some(false);
                 }),
             ),
             (

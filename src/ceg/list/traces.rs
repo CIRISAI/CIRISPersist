@@ -115,6 +115,28 @@ pub struct TraceSummary {
     /// Per-conscience-axis pass flag — epistemic-humility bound.
     pub epistemic_humility_passed: Option<bool>,
 
+    // ── Trace schema version 4 (v62.0.5; Agent 3, trace format 4.0.0) ──
+    /// PDMA plausibility score (DMA_RESULTS).
+    pub pdma_plausibility_score: Option<f64>,
+    /// PDMA domain-alignment score.
+    pub pdma_domain_alignment: Option<f64>,
+    /// PDMA ethical-alignment score.
+    pub pdma_ethical_alignment_score: Option<f64>,
+    /// PDMA weight-alignment score.
+    pub pdma_weight_alignment_score: Option<f64>,
+    /// True if any IDMA rule outcome was a decline (IDMA_RESULT).
+    pub idma_rule_decline: Option<bool>,
+    /// True if any IDMA result applied no rule.
+    pub idma_rule_none: Option<bool>,
+    /// True if any IDMA result stated a change.
+    pub idma_change_stated: Option<bool>,
+    /// True if the IRIS-V shard failed on any conscience result.
+    pub iris_v_failed: Option<bool>,
+    /// True if the IRIS-G shard failed on any conscience result.
+    pub iris_g_failed: Option<bool>,
+    /// True if the IRIS-F shard failed on any conscience result.
+    pub iris_f_failed: Option<bool>,
+
     // ── Action (extracted from ACTION_RESULT.payload) ──
     /// The action the agent selected (`speak` / `tool` / `defer` /
     /// etc.).

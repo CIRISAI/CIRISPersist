@@ -14,4 +14,7 @@ pub mod tasks;
 /// and as a pushed-down window.
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod trace_admission_invariants;
+/// v62.0.5 — trace schema version 4's ten summary rows, both backends.
+#[cfg(test)]
+mod trace_schema_v4_summary;
 pub mod traces;
