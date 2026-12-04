@@ -22,13 +22,13 @@ use rusqlite::Connection;
 /// Any store owes a truncation; the fast path of every write reads only this.
 static ANY: AtomicBool = AtomicBool::new(false);
 static OWED: Mutex<Option<HashSet<usize>>> = Mutex::new(None);
-/// How long an erasure's truncation waits for readers: not the writer's
+/// How long an erasure's truncation waits for readers (ms): not the writer's
 /// 30 s busy timeout, which would hold the writer's mutex that long behind
 /// one slow reader.
-const WAIT: std::time::Duration = std::time::Duration::from_millis(500);
-/// The writer's busy timeout, restored after the truncation (both pragma
-/// blocks in `sqlite.rs` set 30000 ms).
-const WRITER_BUSY: std::time::Duration = std::time::Duration::from_millis(30_000);
+const WAIT_MS: u32 = 500;
+/// The writer's busy timeout (ms), restored after the truncation (both
+/// pragma blocks in `sqlite.rs` set 30000).
+const WRITER_BUSY_MS: u32 = 30_000;
 
 fn set(key: usize, owed: bool) {
     let mut set = OWED
@@ -63,11 +63,14 @@ pub(crate) fn owed(key: usize) -> bool {
 /// mark; `busy = 1` (a reader's snapshot kept a frame) or an error leaves it
 /// owed.
 pub(crate) fn checkpoint(key: usize, conn: &Connection) {
-    let _ = conn.busy_timeout(WAIT);
+    // `PRAGMA busy_timeout`, not rusqlite's `Connection::busy_timeout`: the
+    // latter links `sqlite3_set_clientdata` (SQLite 3.44), which the Apple
+    // system SQLite the darwin and iOS builds link does not export.
+    let _ = conn.execute_batch(&format!("PRAGMA busy_timeout = {WAIT_MS};"));
     let r = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
         r.get::<_, i64>(0)
     });
-    let _ = conn.busy_timeout(WRITER_BUSY);
+    let _ = conn.execute_batch(&format!("PRAGMA busy_timeout = {WRITER_BUSY_MS};"));
     match r {
         Ok(0) => set(key, false),
         Ok(_) => {
@@ -88,6 +91,51 @@ pub(crate) fn checkpoint(key: usize, conn: &Connection) {
 #[cfg(test)]
 mod tests {
     use crate::store::sqlite::SqliteBackend;
+
+    /// v62.0.5 — **no production line calls a rusqlite API that links
+    /// `sqlite3_set_clientdata`** (SQLite 3.44): `busy_timeout`,
+    /// `busy_handler`, `trace_v2`. The darwin and iOS builds link Apple's
+    /// system SQLite, which does not export it, so the call fails at link time
+    /// there and nowhere else (the 62.0.5 CI red). Comment lines and test
+    /// modules are skipped.
+    #[test]
+    fn no_production_line_links_sqlite3_set_clientdata() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|x| x == "rs") {
+                    out.push(p);
+                }
+            }
+        }
+        let mut files = Vec::new();
+        walk(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut files,
+        );
+        assert!(files.len() > 50, "the scan reads the tree");
+        let mut hits = Vec::new();
+        for f in files {
+            let text = std::fs::read_to_string(&f).unwrap();
+            for (i, line) in text.lines().enumerate() {
+                let t = line.trim_start();
+                if t.starts_with("#[cfg(test)]") {
+                    break;
+                }
+                if t.starts_with("//") {
+                    continue;
+                }
+                for api in [".busy_timeout(", ".busy_handler(", ".trace_v2("] {
+                    if t.contains(api) {
+                        hits.push(format!("{}:{}: {api}", f.display(), i + 1));
+                    }
+                }
+            }
+        }
+        assert_eq!(hits, Vec::<String>::new(), "use the PRAGMA, not the API");
+    }
 
     fn on_disk(dir: &std::path::Path, mark: &[u8]) -> Vec<String> {
         std::fs::read_dir(dir)

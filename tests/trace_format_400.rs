@@ -1,9 +1,12 @@
 //! v62.0.5 — **Agent 3 uses trace schema version 4**, against the agent's
 //! own sealed traces.
 //!
-//! The fixtures are two batches from CIRISAgent 2.25.0's mock accord_metrics
-//! run (feat/m4-next-design @ cea818faf), one at `generic` and one at
-//! `detailed`, copied byte-exact. They are sealed by Server 0.5.255's
+//! The fixtures are batches from CIRISAgent 2.25.0 (feat/m4-next-design @
+//! cea818faf), copied byte-exact: two from its mock accord_metrics run (one
+//! at `generic`, one at `detailed`) and three from a live smoke (qwen3.6-35b
+//! on public-rubric test questions, `detailed`), chosen for what the mock
+//! cannot produce: a rule that acted, a declined rule with a failed IRIS-G
+//! shard and an overridden action, and a stated change. They are sealed by Server 0.5.255's
 //! lens-core, which stamps `trace_schema_version` "3.0.0" and declares no
 //! `deployment_profile.trace_format_version`: their COMPONENTS carry the
 //! format-4 members, the trace envelope does not. So they witness that the
@@ -17,8 +20,28 @@ use ciris_persist::store::Backend as _;
 use ciris_persist::trace_summary_contract::{summary_fields, Agg};
 use serde_json::Value;
 
-const GENERIC: &str = include_str!("fixtures/trace_format/agent_2_25_0_mock_generic.json");
-const DETAILED: &str = include_str!("fixtures/trace_format/agent_2_25_0_mock_detailed.json");
+const FIXTURES: [(&str, &str); 5] = [
+    (
+        "mock generic",
+        include_str!("fixtures/trace_format/agent_2_25_0_mock_generic.json"),
+    ),
+    (
+        "mock detailed",
+        include_str!("fixtures/trace_format/agent_2_25_0_mock_detailed.json"),
+    ),
+    (
+        "live act",
+        include_str!("fixtures/trace_format/agent_2_25_0_live_act.json"),
+    ),
+    (
+        "live decline, iris_g failed",
+        include_str!("fixtures/trace_format/agent_2_25_0_live_decline_iris_g_failed.json"),
+    ),
+    (
+        "live change stated",
+        include_str!("fixtures/trace_format/agent_2_25_0_live_change_stated.json"),
+    ),
+];
 
 /// The ten trace schema version 4 aliases.
 const V4: [&str; 10] = [
@@ -42,10 +65,30 @@ fn trace(batch: &str) -> CompleteTrace {
 
 #[test]
 fn the_agents_batches_parse_and_pass_the_format_gate() {
-    for (name, batch) in [("generic", GENERIC), ("detailed", DETAILED)] {
+    for (name, batch) in FIXTURES {
         let t = trace(batch);
         assert_eq!(t.trace_schema_version.as_str(), "3.0.0", "{name}");
         check_trace_format(&t).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// The live fixtures carry what the round trip must see TRUE at least once
+/// (the mock set carries every boolean false or absent).
+#[test]
+fn the_live_fixtures_carry_true_rule_and_shard_outcomes() {
+    for (member, event_type) in [
+        ("idma_rule_decline", "IDMA_RESULT"),
+        ("idma_rule_none", "IDMA_RESULT"),
+        ("idma_change_stated", "IDMA_RESULT"),
+        ("iris_g_failed", "CONSCIENCE_RESULT"),
+    ] {
+        let seen = FIXTURES.iter().any(|(_, batch)| {
+            trace(batch).components.iter().any(|c| {
+                c.event_type.as_str() == event_type
+                    && c.data.get(member) == Some(&Value::Bool(true))
+            })
+        });
+        assert!(seen, "no fixture carries {member} true");
     }
 }
 
@@ -87,7 +130,7 @@ async fn the_agents_components_reach_the_ten_summary_fields() {
         .await
         .unwrap();
     b.run_migrations().await.unwrap();
-    for (name, batch) in [("generic", GENERIC), ("detailed", DETAILED)] {
+    for (name, batch) in FIXTURES {
         let t = trace(batch);
         let rows = ciris_persist::store::decompose::decompose(&t)
             .unwrap()
