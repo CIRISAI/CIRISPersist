@@ -39,6 +39,33 @@ Erased content leaves the disk, not only the reads. Found by Server on
   scans every file under the store's directory for each payload's marker
   (found before, none after). Red on 62.0.4.
 
+Agent 3 uses trace schema version 4 (CIRISAgent 2.25.0, trace format 4.0.0).
+
+- **Ten summary rows.** `TRACE_SUMMARY_EXTRACTION` appends
+  `pdma_plausibility_score`, `pdma_domain_alignment`,
+  `pdma_ethical_alignment_score`, `pdma_weight_alignment_score` (DMA_RESULTS,
+  mean); `idma_rule_decline`, `idma_rule_none`, `idma_change_stated`
+  (IDMA_RESULT, any); `iris_v_failed`, `iris_g_failed`, `iris_f_failed`
+  (CONSCIENCE_RESULT, any). The existing rows stay, so v2.24.x agents still
+  read. `TraceSummary` gains one `Option` field per row (a struct literal
+  must name them); `TRACE_SUMMARY_EXTRACTION_SHA256` moves to
+  `266416a7…`, which Server's `/v1/health` and the agent's emitter test
+  assert.
+- **The `"4.0.0"` label.** `SUPPORTED_VERSIONS` admits it on the JCS path,
+  as 3.1.0–3.3.0 before it.
+- **Trace format 4.0.0 vendored.** `trace_format_v4_0_0.json`, byte-exact
+  from CIRISAgent@cea818fa (blob 76e0b8c6), pinned by
+  `TRACE_FORMAT_V4_0_0_PIN`; a trace declaring
+  `deployment_profile.trace_format_version` "4.0.0" validates against it.
+  The agent declares it once its `TRACE_FORMAT_MIN_PERSIST` names this
+  release.
+- **Witnesses.** `trace_schema_v4_summary` (sqlite + postgres: each fold,
+  and a v2.24 trace reads `None` for all ten); `tests/trace_format_400.rs`
+  (the agent's own sealed mock batches, generic and detailed: each field
+  reads back what its component carried). Those batches come from a 0.5.255
+  seal (stamped 3.0.0, no format declared); a whole trace declaring 4.0.0
+  comes only from a 0.6 seal.
+
 ## [62.0.4] - 2026-12-03
 
 A host reads its own rows with their blind members, and a blind draft can no

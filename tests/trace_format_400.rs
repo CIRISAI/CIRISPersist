@@ -1,0 +1,141 @@
+//! v62.0.5 — **Agent 3 uses trace schema version 4**, against the agent's
+//! own sealed traces.
+//!
+//! The fixtures are two batches from CIRISAgent 2.25.0's mock accord_metrics
+//! run (feat/m4-next-design @ cea818faf), one at `generic` and one at
+//! `detailed`, copied byte-exact. They are sealed by Server 0.5.255's
+//! lens-core, which stamps `trace_schema_version` "3.0.0" and declares no
+//! `deployment_profile.trace_format_version`: their COMPONENTS carry the
+//! format-4 members, the trace envelope does not. So they witness that the
+//! ten summary rows read the agent's real payload names; a whole trace that
+//! declares 4.0.0 only comes from a 0.6 seal.
+#![cfg(feature = "sqlite")]
+
+use ciris_persist::schema::trace_format::{check_trace_format, TRACE_FORMAT_V4_0_0_PIN};
+use ciris_persist::schema::{BatchEnvelope, BatchEvent, CompleteTrace};
+use ciris_persist::store::Backend as _;
+use ciris_persist::trace_summary_contract::{summary_fields, Agg};
+use serde_json::Value;
+
+const GENERIC: &str = include_str!("fixtures/trace_format/agent_2_25_0_mock_generic.json");
+const DETAILED: &str = include_str!("fixtures/trace_format/agent_2_25_0_mock_detailed.json");
+
+/// The ten trace schema version 4 aliases.
+const V4: [&str; 10] = [
+    "pdma_plausibility_score",
+    "pdma_domain_alignment",
+    "pdma_ethical_alignment_score",
+    "pdma_weight_alignment_score",
+    "idma_rule_decline",
+    "idma_rule_none",
+    "idma_change_stated",
+    "iris_v_failed",
+    "iris_g_failed",
+    "iris_f_failed",
+];
+
+fn trace(batch: &str) -> CompleteTrace {
+    let env = BatchEnvelope::from_json(batch.as_bytes()).expect("persist admits the batch");
+    let BatchEvent::CompleteTrace { trace, .. } = &env.events[0];
+    trace.clone()
+}
+
+#[test]
+fn the_agents_batches_parse_and_pass_the_format_gate() {
+    for (name, batch) in [("generic", GENERIC), ("detailed", DETAILED)] {
+        let t = trace(batch);
+        assert_eq!(t.trace_schema_version.as_str(), "3.0.0", "{name}");
+        check_trace_format(&t).unwrap_or_else(|e| panic!("{name}: {e}"));
+    }
+}
+
+/// Each format-4 member a summary row reads is a property of its event's
+/// data definition in the vendored 4.0.0 file.
+#[test]
+fn every_v4_row_is_a_member_of_the_vendored_format() {
+    let schema: Value = serde_json::from_str(TRACE_FORMAT_V4_0_0_PIN.schema).unwrap();
+    let def = |et: &str| match et {
+        "DMA_RESULTS" => "DmaResultsData",
+        "IDMA_RESULT" => "IdmaResultData",
+        "CONSCIENCE_RESULT" => "ConscienceResultData",
+        other => panic!("no v4 row reads {other}"),
+    };
+    for f in summary_fields().iter().filter(|f| V4.contains(&f.alias)) {
+        let props = &schema["definitions"][def(f.event_type)]["properties"];
+        assert!(
+            props.get(f.flat_path).is_some(),
+            "{}::{} is not in the vendored 4.0.0 format",
+            f.event_type,
+            f.flat_path
+        );
+    }
+    assert_eq!(
+        summary_fields()
+            .iter()
+            .filter(|f| V4.contains(&f.alias))
+            .count(),
+        10
+    );
+}
+
+/// The agent's real components, decomposed and stored, read back through
+/// `list_trace_summaries` with each of the ten fields equal to the value
+/// its component carries.
+#[tokio::test]
+async fn the_agents_components_reach_the_ten_summary_fields() {
+    let b = ciris_persist::store::sqlite::SqliteBackend::open_in_memory()
+        .await
+        .unwrap();
+    b.run_migrations().await.unwrap();
+    for (name, batch) in [("generic", GENERIC), ("detailed", DETAILED)] {
+        let t = trace(batch);
+        let rows = ciris_persist::store::decompose::decompose(&t)
+            .unwrap()
+            .events;
+        b.insert_trace_events_batch(&rows).await.unwrap();
+
+        let items = ciris_persist::ceg::ReadEngine::list_trace_summaries(
+            &b,
+            ciris_persist::read::TraceFilter {
+                agent_id_hash: Some(t.agent_id_hash.clone()),
+                ..Default::default()
+            },
+            None,
+            100,
+            ciris_persist::scope::CallerScope::Unauthenticated,
+        )
+        .await
+        .unwrap()
+        .items;
+        let s = items
+            .iter()
+            .find(|s| s.trace_id == t.trace_id)
+            .unwrap_or_else(|| panic!("{name}: the trace is listed"));
+        let got = serde_json::to_value(s).unwrap();
+
+        for f in summary_fields().iter().filter(|f| V4.contains(&f.alias)) {
+            let want = t
+                .components
+                .iter()
+                .find(|c| c.event_type.as_str() == f.event_type)
+                .and_then(|c| c.data.get(f.flat_path))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "{name}: the agent's {} carries {}",
+                        f.event_type, f.flat_path
+                    )
+                });
+            match f.agg {
+                Agg::AvgF64 => {
+                    let (w, g) = (want.as_f64().unwrap(), got[f.alias].as_f64());
+                    assert!(
+                        g.is_some_and(|g| (g - w).abs() < 1e-9),
+                        "{name}: {} {g:?}, the agent sent {w}",
+                        f.alias
+                    );
+                }
+                _ => assert_eq!(&got[f.alias], want, "{name}: {}", f.alias),
+            }
+        }
+    }
+}
