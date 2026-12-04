@@ -38,6 +38,15 @@ Erased content leaves the disk, not only the reads. Found by Server on
   and a large file at a node that did not sign them, withdraws each, and
   scans every file under the store's directory for each payload's marker
   (found before, none after). Red on 62.0.4.
+- **A withdrawn small file leaves no live rows** (found by Server's erasure
+  witness). The small-file cut dropped the row BEFORE the disclosure cut
+  ran, so that cut found no row and the file's `name` disclosure stayed in
+  `federation_blobs`. A copy of the bytes held at the file's digest (a host
+  that also offers them through `put_file_bytes`) was never deleted either.
+  `blobs::cut_if_withdrawn` now cuts the row's disclosures (tombstoned) while
+  the row is held, then drops the row, then deletes the blob at its digest.
+  The witness now signs both files blind with marked names and offers the
+  small file's bytes too; removing either half of the fix turns it red.
 
 Agent 3 uses trace schema version 4 (CIRISAgent 2.25.0, trace format 4.0.0).
 

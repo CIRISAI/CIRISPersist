@@ -115,6 +115,9 @@ async fn a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk() {
     let tag = format!("{base:x}");
     let mark = |what: &str| format!("ERASED-{tag}-{what}").into_bytes();
     let (chat_m, small_m, large_m) = (mark("chat"), mark("small"), mark("large"));
+    // A file's `name` is a blind member (CC 2.6.1.10): minted as a
+    // disclosure and held on the bytes plane, cut with its row.
+    let (small_name_m, large_name_m) = (mark("small-name"), mark("large-name"));
 
     // `a` writes, `b` co-founds; the node `n` that erases signs none of it
     // (CC 2.4.1.1: the signer's own copy is kept at self).
@@ -170,9 +173,11 @@ async fn a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk() {
         voice: RoomVoice::Public,
         asserted_at_ms: at,
     };
-    let body = FileBody::Public {
+    let small_name = String::from_utf8(small_name_m.clone()).unwrap();
+    let large_name = String::from_utf8(large_name_m.clone()).unwrap();
+    let body = |name| FileBody::Public {
         format: "application/octet-stream",
-        name: "f.bin",
+        name,
         codec: None,
     };
 
@@ -186,7 +191,8 @@ async fn a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk() {
     let chat = a.engine.sign_blind_draft(&chat_d).await.expect("signs");
     e.put_edition2_statement(&chat, None).await.expect("chat");
 
-    // A small file: bytes in its row.
+    // A small file: bytes in its row, its name blind, and (as a host's
+    // put-file does) its bytes also offered at their digest.
     let mut small = small_m.clone();
     small.extend_from_slice(b" a small file");
     let small_digest = format!("sha256:{}", hex::encode(sha2::Sha256::digest(&small)));
@@ -195,14 +201,18 @@ async fn a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk() {
         FileAddress::Digest(&small_digest),
         small.len() as u64,
         Some(&small),
-        &body,
+        &body(&small_name),
         &facts(base + 2000),
     )
     .expect("small file");
-    let small_st = a.engine.sign_draft(&small_d.draft).await.expect("signs");
+    let small_st = a.engine.sign_blind_draft(&small_d).await.expect("signs");
+    let small_row = RowId::of_statement(&small_st).unwrap();
     e.put_edition2_statement(&small_st, None)
         .await
         .expect("small file");
+    e.put_file_bytes(&small_row, &small)
+        .await
+        .expect("small bytes offered");
 
     // A large file: its bytes on the blob plane.
     let mut large = large_m.clone();
@@ -213,11 +223,11 @@ async fn a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk() {
         FileAddress::Digest(&large_digest),
         large.len() as u64,
         None,
-        &body,
+        &body(&large_name),
         &facts(base + 3000),
     )
     .expect("large file");
-    let large_st = a.engine.sign_draft(&large_d.draft).await.expect("signs");
+    let large_st = a.engine.sign_blind_draft(&large_d).await.expect("signs");
     let large_row = RowId::of_statement(&large_st).unwrap();
     e.put_edition2_statement(&large_st, None)
         .await
@@ -227,7 +237,13 @@ async fn a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk() {
         .expect("large bytes kept");
 
     // Before: the scan finds what it looks for.
-    let all = [chat_m.clone(), small_m.clone(), large_m.clone()];
+    let all = [
+        chat_m.clone(),
+        small_m.clone(),
+        small_name_m.clone(),
+        large_m.clone(),
+        large_name_m.clone(),
+    ];
     let before = found_on_disk(home.path(), &all);
     for m in &all {
         assert!(
@@ -241,9 +257,9 @@ async fn a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk() {
     // the disk before the next one runs: a later erasure's truncation would
     // otherwise sweep an earlier door's leftovers and hide it.
     let steps = [
-        (&chat, &chat_m),
-        (&small_st, &small_m),
-        (&large_st, &large_m),
+        (&chat, vec![chat_m.clone()]),
+        (&small_st, vec![small_m.clone(), small_name_m.clone()]),
+        (&large_st, vec![large_m.clone(), large_name_m.clone()]),
     ];
     for (i, (target, m)) in steps.into_iter().enumerate() {
         let w = content_withdraw(
@@ -260,11 +276,10 @@ async fn a_withdrawal_leaves_nothing_of_the_withdrawn_on_disk() {
         e.put_edition2_statement(&w, None)
             .await
             .expect("withdrawal kept");
-        let left = found_on_disk(home.path(), std::slice::from_ref(m));
+        let left = found_on_disk(home.path(), &m);
         assert!(
             left.is_empty(),
-            "{} still stands on disk after its own withdrawal: {left:#?}",
-            String::from_utf8_lossy(m)
+            "step {i} still stands on disk after its own withdrawal: {left:#?}"
         );
     }
     assert!(

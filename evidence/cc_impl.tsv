@@ -41,7 +41,7 @@ decimal_id	claim_id	repo	path#symbol	crate@version	span_sha256
 3.4.13	CLM-nsproc-age-band-one-way-coarsening-child-protection	CIRISPersist	src/federation/age.rs#coarsen	ciris-persist@62.0.5	ff63e496a3496f63ebd3c998f97ba243d61ff8e05d14f3bff7497f4f5501592f
 4.4.3.34	CLM-trust-root	CIRISPersist	src/federation/edition2/genesis.rs#put_genesis_bundle	ciris-persist@62.0.5	cba6eb2c48231bdbef38f06ccb9b5aace9d7b232b08a2994cf3bcacf48d2cb2a
 4.5.8.3	CLM-nsproc-attestation-prefixes-trace-summary	CIRISPersist	src/federation/consent_grammar.rs#covers	ciris-persist@62.0.5	96df39fd72974b766e6fba58c9f295068f39a185b543c1d85fc4e2b0ba5fe16b
-4.5.8.3	CLM-nsproc-agent-key-id-trace-summary	CIRISPersist	src/store/sqlite.rs#list_trace_summaries	ciris-persist@62.0.5	966cc4049ee73798ee39191abff01a2f16bd534abbfeedd61441f762ca2a491a
+4.5.8.3	CLM-nsproc-agent-key-id-trace-summary	CIRISPersist	src/store/sqlite.rs#list_trace_summaries	ciris-persist@62.0.5	4c700b9a548ac55f26975097a025c4bd24f2567c07ebb57a2867907f8a295b87
 4.5.8.3	CLM-nsproc-extraction-manifest-hash-trace-summary	CIRISPersist	src/trace_summary_contract.rs#extraction_manifest_sha256	ciris-persist@62.0.5	d602e5f27baf92e6189fe7f7b7333d13655eef67bac1451216150e099f2ceb9f
 5.3.2.4	CLM-nsproc-restrictions-op-strip-field-trace	CIRISPersist	src/federation/consent_grammar.rs#strip_field	ciris-persist@62.0.5	41f5563eaf427e7dc533f81114ea526604f1f725733a74f3f128835479b1b995
 5.3.2.4	CLM-nsproc-cohort-scope-trace	CIRISPersist	src/engine.rs#Engine::promote_consented_backlog	ciris-persist@62.0.5	397e5ae948153abe5e735a3a9f1aaac8fd0cc15b77156392448bc8e0e1fb258f
