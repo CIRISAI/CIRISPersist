@@ -52,6 +52,8 @@ use crate::ask::rows::{self, Loaded, Scan};
 use crate::ask::seats::{self, group_id32, group_text, AskError, GroupId32};
 use crate::federation::edition2::names::RowId;
 use crate::federation::{BlobStorage, FederationDirectory};
+use crate::present::k5::graph::Graph;
+use crate::present::k5::layers::Concluded;
 use crate::present::k5::mls::{self, CommitHead, Delta};
 use crate::present::k5::seat::Obj;
 use crate::present::k5::withdraws::Parties;
@@ -155,8 +157,14 @@ fn same_group(row: &PRow, group: &str) -> bool {
     })
 }
 
-/// The held disclosures of a vouch row: whether one names `room`.
-async fn vouch_names_room<D>(dir: &D, row: &PRow, room: &str) -> Result<bool, MlsError>
+/// The held disclosures of a vouch row: whether one names `room` (and, where
+/// `leaf` is given, that leaf key).
+async fn vouch_names<D>(
+    dir: &D,
+    row: &PRow,
+    room: &str,
+    leaf: Option<&[u8; 32]>,
+) -> Result<bool, MlsError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
@@ -169,12 +177,20 @@ where
             ciris_verify_core::cde::decode(d),
             Ok(Value::Array(a)) if a.get(1)
                 .and_then(read_leaf_vouch_entry)
-                .is_some_and(|e| e.room == room)
+                .is_some_and(|e| e.room == room && leaf.is_none_or(|k| e.leaf_key == *k))
         )
     }))
 }
 
-async fn gather<D>(dir: &D, room: &GroupId32) -> Result<Gathered, MlsError>
+/// The held disclosures of a vouch row: whether one names `room`.
+async fn vouch_names_room<D>(dir: &D, row: &PRow, room: &str) -> Result<bool, MlsError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    vouch_names(dir, row, room, None).await
+}
+
+async fn gather<D>(dir: &D, room: &GroupId32, extra: &[RowId]) -> Result<Gathered, MlsError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -197,6 +213,7 @@ where
             }
         }
     }
+    want.extend(extra.iter().copied());
     let cr = seats::concluded_room_with(dir, room, want).await?;
     let mut rows: Vec<PRow> = cr.presented().rows().to_vec();
     for r in &mut rows {
@@ -227,7 +244,7 @@ async fn gather_with_vouches<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather(dir, room).await?;
+    let mut g = gather(dir, room, &[]).await?;
     let group = group_text(room);
     let obj = Obj::Row(g.cr.room());
     for r in &mut g.rows {
@@ -476,4 +493,127 @@ where
         Ok(false) | Err(MlsError::Ask(_) | MlsError::Waiting(_)) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// How one vouch reads at a row ([`leaf_vouches_at`]): the Kernel's
+/// `mls::leaf_vouch_live`, asked at two instants.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VouchStatus {
+    /// Live at the row's own `asserted_at`.
+    Live,
+    /// Not live at the row's `asserted_at`, its stated `valid_until` is not
+    /// after it, and the Kernel reads it live at `valid_until - 1`: ended by
+    /// its term alone (CC 5.1 accepts a lapsed leaf's signature on exactly an
+    /// Update that replaces it).
+    Lapsed,
+    /// Every other matching vouch: withdrawn, its device revoked, superseded,
+    /// not yet valid, its member not seated.
+    NotLive,
+}
+
+/// One `mls:leaf_vouch` that names a leaf in a room, read at a row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeafVouchAt {
+    /// The vouch row.
+    pub vouch: RowId,
+    /// Its signer: the device key.
+    pub signer: Key,
+    /// How it reads.
+    pub status: VouchStatus,
+}
+
+/// **The vouches of a leaf key in a room, read at the held row `at`** (CC
+/// 5.1, Kernel `mls::leaf_vouch_live`): every held `mls:leaf_vouch` whose HELD
+/// disclosure `[leaf_key, room, 77]` names this leaf key and room, each with
+/// its [`VouchStatus`], sorted by vouch row id. None is picked.
+///
+/// CC 5.1: a Commit does not name vouches; the vouches are read as held, the
+/// seat side in `at`'s past (the Kernel's `members_for_commit` reading). The
+/// seat side is "who is seated, the removals concluded, the device
+/// revocations": a device revocation counts only where it is in `at`'s past
+/// (key records are read beside the cut, as `SeatReading` reads them). Device
+/// ends are read in `at`'s past (Kernel 0.6.19 `members_for_commit`); CC
+/// M10.5's held-end reading is adopted at the Kernel 0.6.20 pin, through
+/// `seat::author_person_at`.
+///
+/// The instant is `at`'s own `asserted_at` (no caller clock). The seat side
+/// (the member seated, the device a live key of it, a device revocation) is
+/// read over `at`'s concluded past and the key records; the vouches and their
+/// withdrawals are those HELD, as the Kernel's `members_for_commit` reads them
+/// (CC 5.1: a Commit names no vouch). A `Lapsed` vouch is the Kernel's own
+/// answer at `valid_until - 1`, never a persist-side liveness.
+///
+/// # Errors
+/// [`MlsError::Waiting`] where `at` is not held; [`MlsError`].
+pub async fn leaf_vouches_at<D>(
+    dir: &D,
+    room: &GroupId32,
+    leaf_key: &[u8; 32],
+    at: &RowId,
+) -> Result<Vec<LeafVouchAt>, MlsError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let mut g = match gather(dir, room, std::slice::from_ref(at)).await {
+        Err(MlsError::Ask(AskError::Waiting { lacks, .. })) if lacks.contains(at) => {
+            return Err(MlsError::Waiting(*at));
+        }
+        other => other?,
+    };
+    if !g.rows.iter().any(|r| r.id == *at) {
+        return Err(MlsError::Waiting(*at));
+    }
+    let group = group_text(room);
+    let obj = Obj::Row(g.cr.room());
+    let mut named: BTreeSet<RowId> = BTreeSet::new();
+    for r in &mut g.rows {
+        if r.mls.is_leaf_vouch && vouch_names(dir, r, &group, Some(leaf_key)).await? {
+            r.mls.room = Some(obj.clone());
+            named.insert(r.id);
+        }
+    }
+    let chat = g.chat;
+    let out = g.ask(chat, Trees::Unstated, |c, spec, law, who, obj, _| {
+        let i = c.g.idx(at)?;
+        let t = c.g.row(i).asserted_at_ms;
+        // `at`'s concluded past, the key lane, and the held vouches with their
+        // withdrawals.
+        let rows: Vec<&PRow> = c
+            .cs()
+            .iter()
+            .copied()
+            .filter(|&q| {
+                let r = c.g.row(q);
+                q == i
+                    || c.g.in_past(q, i)
+                    || r.key.record.is_some()
+                    || r.mls.is_leaf_vouch
+                    || r.mls.withdraws.is_some()
+            })
+            .map(|q| c.g.row(q))
+            .collect();
+        let sub = Concluded::with(Graph::new(rows.iter().copied()), None);
+        let mut found = Vec::new();
+        for r in rows.iter().filter(|r| named.contains(&r.id)) {
+            let live_at = |inst: i64| {
+                mls::leaf_vouch_live(&sub, law, spec, who, obj, &r.signer, &inst).contains(&r.id)
+            };
+            let status = if live_at(t) {
+                VouchStatus::Live
+            } else if r.mls.until.is_some_and(|u| u <= t && live_at(u - 1)) {
+                VouchStatus::Lapsed
+            } else {
+                VouchStatus::NotLive
+            };
+            found.push(LeafVouchAt {
+                vouch: r.id,
+                signer: r.signer.clone(),
+                status,
+            });
+        }
+        Some(found)
+    });
+    let mut out = out.ok_or(MlsError::Waiting(*at))?;
+    out.sort_by_key(|v| v.vouch);
+    Ok(out)
 }

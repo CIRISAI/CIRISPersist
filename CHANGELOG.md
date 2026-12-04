@@ -10,6 +10,25 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 Erased content leaves the disk, not only the reads. Found by Server on
 62.0.4 (its `erasure_floor_v62` witness).
 
+- **Two reads for Edge's MLS door, to compare persons each read at its own
+  row.** `Engine::party_at(signer, row)` is the Kernel's `party_of` over the
+  seat lane's reading (the one capacity consent uses): `Party::Person(p)`
+  where the person the signer speaks for AT THAT ROW (never at the head, so
+  an evicted device's earlier rows still name its person) is `p`, else
+  `Party::Unresolved(signer)`; an agent key is itself, a voice's first room
+  key is the voice; `AskError::Waiting` where the row is not held. The
+  gather is the row, its past, the signer's key lane and the lane of each
+  identity the signer's occurrence rows name (the evicted rosters
+  included). `Party` is the Kernel's, re-exported as `ask::party::Party`.
+  `Engine::mls_leaf_vouches(room, leaf_key, at)` returns every held
+  `mls:leaf_vouch` whose held disclosure names `(leaf_key, room)`, each as a
+  `LeafVouchAt { vouch, signer, status }`, sorted by row id, none picked:
+  `Live` (the Kernel's `leaf_vouch_live` at `at`'s own `asserted_at`),
+  `Lapsed` (not live, its `valid_until` is not after `at`, and the Kernel
+  reads it live at `valid_until - 1`: ended by its term alone, which CC 5.1
+  accepts on exactly an Update that replaces the leaf) or `NotLive`
+  (withdrawn, device revoked, superseded, not yet valid, member unseated).
+  No caller clock; liveness is never re-derived in persist.
 - **The SQLite erasure floor.** On 62.0.4 a withdrawal answered every read
   clean and still left the withdrawn chat text, the small file's bytes and
   the large file's blob in `-wal`; a checkpoint would have moved them into

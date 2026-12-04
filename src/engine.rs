@@ -5884,6 +5884,27 @@ impl Engine {
         .await
     }
 
+    /// v62.0.5 — **the party `signer` speaks for at the held row `row`**
+    /// (CC C1.8; the Kernel's `party_of` over the seat lane's reading): the
+    /// person at THAT row, never at the head, so an evicted device's earlier
+    /// rows still name its person. See [`ask::party::party_at`](crate::ask::party::party_at).
+    ///
+    /// # Errors
+    /// [`crate::ask::seats::AskError::Waiting`] where `row` is not held.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn party_at(
+        &self,
+        signer: &crate::present::Key,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::party::Party<crate::present::Key>, crate::ask::seats::AskError> {
+        crate::ask::party::party_at(
+            self.federation_directory().as_ref(),
+            &signer.to_owned(),
+            row,
+        )
+        .await
+    }
+
     /// v62.0.5 — the `refs` a consent row of `signer` for `for_key` must name
     /// (`head`, `also.voice`, `prev`, `also.cites`; CC C2). See
     /// [`ask::consent::consent_refs`](crate::ask::consent::consent_refs).
