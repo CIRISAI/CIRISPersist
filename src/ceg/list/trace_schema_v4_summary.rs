@@ -6,7 +6,8 @@
 //! two `IDMA_RESULT` rows and two `CONSCIENCE_RESULT` rows (the booleans are
 //! a disjunction; a field neither row carries stays `None`). One v2.24.x
 //! trace beside it carries the old keys only: its ten new fields are `None`,
-//! and its old CSDMA score still reads.
+//! and its old CSDMA score still reads. One `ACTION_RESULT` carries the
+//! three ACTION_RESULT rows and a `requester_id` the summary must not list.
 
 use crate::read::TraceFilter;
 use crate::schema::ReasoningEventType as E;
@@ -66,6 +67,9 @@ fn row(
     }
 }
 
+/// A per-agent requester pseudonym, 16 lowercase hex.
+const REQUESTER_ID: &str = "0123456789abcdef";
+
 fn close(got: Option<f64>, want: f64, what: &str) {
     let got = got.unwrap_or_else(|| panic!("{what}: None, want {want}"));
     assert!((got - want).abs() < 1e-9, "{what}: {got}, want {want}");
@@ -123,6 +127,15 @@ where
             E::ConscienceResult,
             1,
             json!({"iris_v_failed": false, "iris_g_failed": false}),
+        ),
+        row(
+            &v4,
+            &agent,
+            E::ActionResult,
+            0,
+            json!({"action_executed": "speak", "success": true,
+                   "benefit_exchanged": true, "requester_kind": "other",
+                   "requester_id": REQUESTER_ID, "run_kind": "production"}),
         ),
         row(
             &old,
@@ -185,6 +198,16 @@ where
     assert_eq!(t.iris_g_failed, Some(false), "iris_g_failed: no row failed");
     assert_eq!(t.iris_f_failed, None, "iris_f_failed: no row carries it");
     assert_eq!(t.csdma_plausibility_score, None, "a v4 trace has no CSDMA");
+    assert_eq!(t.benefit_exchanged, Some(true), "benefit_exchanged");
+    assert_eq!(t.requester_kind.as_deref(), Some("other"), "requester_kind");
+    assert_eq!(t.run_kind.as_deref(), Some("production"), "run_kind");
+    // The requester's pseudonym is stored (the count reads it) but never
+    // listed: neither the member nor its value reaches the summary.
+    let listed = serde_json::to_string(&t).unwrap();
+    assert!(
+        !listed.contains("requester_id") && !listed.contains(REQUESTER_ID),
+        "the summary lists the requester's pseudonym: {listed}"
+    );
 
     let o = get(&old);
     close(
@@ -210,9 +233,12 @@ where
         ("iris_v_failed", o.iris_v_failed),
         ("iris_g_failed", o.iris_g_failed),
         ("iris_f_failed", o.iris_f_failed),
+        ("benefit_exchanged", o.benefit_exchanged),
     ] {
         assert_eq!(v, None, "v2.24 trace: {what}");
     }
+    assert_eq!(o.requester_kind, None, "v2.24 trace: requester_kind");
+    assert_eq!(o.run_kind, None, "v2.24 trace: run_kind");
 }
 
 #[cfg(feature = "sqlite")]

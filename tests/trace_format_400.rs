@@ -6,7 +6,11 @@
 //! at `generic`, one at `detailed`) and three from a live smoke (qwen3.6-35b
 //! on public-rubric test questions, `detailed`), chosen for what the mock
 //! cannot produce: a rule that acted, a declined rule with a failed IRIS-G
-//! shard and an overridden action, and a stated change. They are sealed by Server 0.5.255's
+//! shard and an overridden action, and a stated change. Two more are from
+//! RATCHET's mock run on the agent's 24a8049f (`detailed`), which carries
+//! ACTION_RESULT `requester_kind` / `requester_id` / `benefit_exchanged`
+//! and CONSCIENCE_RESULT `iris_f.draft_declines`: one with requester kind
+//! `other`, one `owner`. They are sealed by Server 0.5.255's
 //! lens-core, which stamps `trace_schema_version` "3.0.0" and declares no
 //! `deployment_profile.trace_format_version`: their COMPONENTS carry the
 //! format-4 members, the trace envelope does not. So they witness that the
@@ -20,7 +24,7 @@ use ciris_persist::store::Backend as _;
 use ciris_persist::trace_summary_contract::{summary_fields, Agg};
 use serde_json::Value;
 
-const FIXTURES: [(&str, &str); 5] = [
+const FIXTURES: [(&str, &str); 7] = [
     (
         "mock generic",
         include_str!("fixtures/trace_format/agent_2_25_0_mock_generic.json"),
@@ -41,10 +45,97 @@ const FIXTURES: [(&str, &str); 5] = [
         "live change stated",
         include_str!("fixtures/trace_format/agent_2_25_0_live_change_stated.json"),
     ),
+    (
+        "24a8049f mock, requester other",
+        include_str!("fixtures/trace_format/agent_2_25_0_24a8049f_mock_requester_other.json"),
+    ),
+    (
+        "24a8049f mock, requester owner",
+        include_str!("fixtures/trace_format/agent_2_25_0_24a8049f_mock_requester_owner.json"),
+    ),
 ];
 
-/// The ten trace schema version 4 aliases.
-const V4: [&str; 10] = [
+/// The agent's 24a8049f batches carry the three ACTION_RESULT members
+/// (`benefit_exchanged` false: a mock run cannot exchange one) and
+/// CONSCIENCE_RESULT `iris_f.draft_declines`, and still pass the gate.
+/// Their `requester_id` is stored with the row and never listed: neither
+/// the member nor its value reaches the summary.
+#[tokio::test]
+async fn the_requester_members_read_back_and_the_pseudonym_is_never_listed() {
+    let b = ciris_persist::store::sqlite::SqliteBackend::open_in_memory()
+        .await
+        .unwrap();
+    b.run_migrations().await.unwrap();
+    let mut kinds = Vec::new();
+    let mut draft_declines_seen = false;
+    for (name, batch) in &FIXTURES[5..] {
+        let t = trace(batch);
+        check_trace_format(&t).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let action = t
+            .components
+            .iter()
+            .find(|c| c.event_type.as_str() == "ACTION_RESULT")
+            .unwrap_or_else(|| panic!("{name}: an ACTION_RESULT"));
+        let id = action.data["requester_id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name}: the agent sealed a requester_id"));
+        assert!(
+            id.len() == 16
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+            "{name}: requester_id {id}"
+        );
+        draft_declines_seen |= t.components.iter().any(|c| {
+            c.event_type.as_str() == "CONSCIENCE_RESULT"
+                && c.data
+                    .get("iris_f")
+                    .and_then(|f| f.get("draft_declines"))
+                    .is_some()
+        });
+
+        let rows = ciris_persist::store::decompose::decompose(&t)
+            .unwrap()
+            .events;
+        b.insert_trace_events_batch(&rows).await.unwrap();
+        let items = ciris_persist::ceg::ReadEngine::list_trace_summaries(
+            &b,
+            ciris_persist::read::TraceFilter {
+                agent_id_hash: Some(t.agent_id_hash.clone()),
+                ..Default::default()
+            },
+            None,
+            100,
+            ciris_persist::scope::CallerScope::Unauthenticated,
+        )
+        .await
+        .unwrap()
+        .items;
+        let s = items
+            .iter()
+            .find(|s| s.trace_id == t.trace_id)
+            .unwrap_or_else(|| panic!("{name}: the trace is listed"));
+        assert_eq!(s.benefit_exchanged, Some(false), "{name}");
+        assert_eq!(s.run_kind.as_deref(), Some("mock"), "{name}");
+        kinds.push(s.requester_kind.clone().unwrap_or_default());
+        let listed = serde_json::to_string(&items).unwrap();
+        assert!(
+            !listed.contains("requester_id") && !listed.contains(id),
+            "{name}: the listing carries the requester's pseudonym"
+        );
+    }
+    kinds.sort();
+    assert_eq!(kinds, ["other", "owner"], "both requester kinds read back");
+    assert!(
+        draft_declines_seen,
+        "a fixture carries iris_f.draft_declines"
+    );
+}
+
+/// The trace schema version 4 aliases: the ten the agent's fixtures carry,
+/// then the three ACTION_RESULT rows (c9fb5731), which these 0.5.255-sealed
+/// fixtures predate except for `run_kind`.
+const V4: [&str; 13] = [
     "pdma_plausibility_score",
     "pdma_domain_alignment",
     "pdma_ethical_alignment_score",
@@ -55,6 +146,25 @@ const V4: [&str; 10] = [
     "iris_v_failed",
     "iris_g_failed",
     "iris_f_failed",
+    "benefit_exchanged",
+    "requester_kind",
+    "run_kind",
+];
+
+/// The rows every fixture must carry. The other V4 rows are checked when a
+/// fixture carries them, and must read `None` when it does not.
+const CARRIED_BY_EVERY_FIXTURE: [&str; 11] = [
+    "pdma_plausibility_score",
+    "pdma_domain_alignment",
+    "pdma_ethical_alignment_score",
+    "pdma_weight_alignment_score",
+    "idma_rule_decline",
+    "idma_rule_none",
+    "idma_change_stated",
+    "iris_v_failed",
+    "iris_g_failed",
+    "iris_f_failed",
+    "run_kind",
 ];
 
 fn trace(batch: &str) -> CompleteTrace {
@@ -101,6 +211,7 @@ fn every_v4_row_is_a_member_of_the_vendored_format() {
         "DMA_RESULTS" => "DmaResultsData",
         "IDMA_RESULT" => "IdmaResultData",
         "CONSCIENCE_RESULT" => "ConscienceResultData",
+        "ACTION_RESULT" => "ActionResultData",
         other => panic!("no v4 row reads {other}"),
     };
     for f in summary_fields().iter().filter(|f| V4.contains(&f.alias)) {
@@ -117,12 +228,12 @@ fn every_v4_row_is_a_member_of_the_vendored_format() {
             .iter()
             .filter(|f| V4.contains(&f.alias))
             .count(),
-        10
+        13
     );
 }
 
 /// The agent's real components, decomposed and stored, read back through
-/// `list_trace_summaries` with each of the ten fields equal to the value
+/// `list_trace_summaries` with each V4 field equal to the value
 /// its component carries.
 #[tokio::test]
 async fn the_agents_components_reach_the_ten_summary_fields() {
@@ -157,17 +268,26 @@ async fn the_agents_components_reach_the_ten_summary_fields() {
         let got = serde_json::to_value(s).unwrap();
 
         for f in summary_fields().iter().filter(|f| V4.contains(&f.alias)) {
-            let want = t
+            let carried = t
                 .components
                 .iter()
                 .find(|c| c.event_type.as_str() == f.event_type)
-                .and_then(|c| c.data.get(f.flat_path))
-                .unwrap_or_else(|| {
-                    panic!(
-                        "{name}: the agent's {} carries {}",
-                        f.event_type, f.flat_path
-                    )
-                });
+                .and_then(|c| c.data.get(f.flat_path));
+            let Some(want) = carried else {
+                assert!(
+                    !CARRIED_BY_EVERY_FIXTURE.contains(&f.alias),
+                    "{name}: the agent's {} carries {}",
+                    f.event_type,
+                    f.flat_path
+                );
+                assert!(
+                    got.get(f.alias).is_none_or(Value::is_null),
+                    "{name}: {} reads {:?} though no component carries it",
+                    f.alias,
+                    got.get(f.alias)
+                );
+                continue;
+            };
             match f.agg {
                 Agg::AvgF64 => {
                     let (w, g) = (want.as_f64().unwrap(), got[f.alias].as_f64());

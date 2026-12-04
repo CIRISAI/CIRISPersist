@@ -136,6 +136,13 @@ pub struct TraceSummary {
     pub iris_g_failed: Option<bool>,
     /// True if the IRIS-F shard failed on any conscience result.
     pub iris_f_failed: Option<bool>,
+    /// v62.0.5 (trace schema 4) — true if the action exchanged a benefit
+    /// (ACTION_RESULT). The requester's pseudonym is never listed.
+    pub benefit_exchanged: Option<bool>,
+    /// The requester's kind (ACTION_RESULT): `owner` / `other` / `none`.
+    pub requester_kind: Option<String>,
+    /// The trace's signed run kind (ACTION_RESULT `run_kind`).
+    pub run_kind: Option<String>,
 
     // ── Action (extracted from ACTION_RESULT.payload) ──
     /// The action the agent selected (`speak` / `tool` / `defer` /

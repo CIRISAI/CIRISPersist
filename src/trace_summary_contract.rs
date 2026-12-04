@@ -308,6 +308,36 @@ pub const TRACE_SUMMARY_EXTRACTION: &[ExtractionField] = &[
         surface: "summary",
         min_tier: "generic",
     },
+    // v62.0.5 — trace schema version 4, ACTION_RESULT (RATCHET crc-v1e §2):
+    // whether a benefit was exchanged, the requester's kind (owner | other |
+    // none), and the signed run_kind the scorer selects production rows by.
+    // A trace has one ACTION_RESULT, so MAX returns its one value.
+    // `requester_id` is deliberately NOT a row: a stable pseudonym on a list
+    // surface is a trail of one person against one agent.
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "benefit_exchanged",
+        alias: "benefit_exchanged",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "requester_kind",
+        alias: "requester_kind",
+        agg: Agg::MaxText,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "run_kind",
+        alias: "run_kind",
+        agg: Agg::MaxText,
+        surface: "summary",
+        min_tier: "generic",
+    },
 ];
 
 /// The `summary`-surface fields (the feature-matrix contract).
@@ -418,7 +448,7 @@ pub fn extraction_manifest_sha256() -> String {
 /// `computed == pinned`, so drift anywhere is a LOUD failure on both
 /// sides of the wire.
 pub const TRACE_SUMMARY_EXTRACTION_SHA256: &str =
-    "266416a7b1a3d09b9eddfe6f7a28a63b7ed28ea66d4f44cd1dd0caad89657e5e";
+    "afae3eb39d2c976e6699761332260afd33a6dd594ebcdbb219a65c09b30f2f5d";
 
 #[cfg(test)]
 mod tests {
@@ -578,6 +608,15 @@ pub struct ActionResultPayload {
     /// Success marker (projects as `action_success`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub success: Option<bool>,
+    /// v62.0.5 (trace schema 4) — whether a benefit was exchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub benefit_exchanged: Option<bool>,
+    /// v62.0.5 (trace schema 4) — the requester's kind: owner | other | none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requester_kind: Option<String>,
+    /// The signed run kind (CC 3.1.5), in every component's data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_kind: Option<String>,
     /// Preserved extras.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -657,6 +696,9 @@ mod payload_struct_tests {
                 full::<ActionResultPayload>(|p| {
                     p.action_executed = Some("SPEAK".into());
                     p.success = Some(true);
+                    p.benefit_exchanged = Some(false);
+                    p.requester_kind = Some("other".into());
+                    p.run_kind = Some("production".into());
                 }),
             ),
         ]
