@@ -103,6 +103,28 @@ The capacity scorer's reads (CIRISServer#931; Eric: all of it rides this cut).
   holds resolves to its composite key's thumbprint URI. Otherwise `None`
   (a locally kept trace, a key not held, a hybrid-pending key). A scorer
   names the agent by this, never by `agent_key_id`.
+- **`Engine::capacity_consent(scorer, subject, at, now_ms)`.** Does
+  subject K's consent cover `analyze:capacity`? It returns a stance
+  (`Granted`, `Revoked`, `Expired` or `Unspecified`), the rows behind it
+  (`principal`, `path`, `row_id`; the grants a capacity row names), and the
+  rows still waiting on their past. No consent row names a scorer: the
+  scorer argument only refuses a key scoring itself (`SelfScoring`). The
+  parties are K and its owner's identity, the latter one party across
+  every key its roster ever held. Each row belongs to the person its signer
+  spoke for at that row. Any party's standing revoke wins, a withdrawn
+  revoke still blocks, and an expired grant neither grants nor blocks. A
+  bare `analyze` grant covers the ask. The rule is the Kernel's (0.6.17
+  `consent_read_why`; Constitution rulings C1, C1.9). A person subject is
+  refused as not yet supported.
+- **Consent rows name their context** (Constitution ruling C2).
+  `ConsentStatement` gains `head` (the owner-binding, required on an
+  owner's row for another key), `voice` (the signer's roster head), `prev`
+  (the party's previous consent row for that key) and `cites` (its
+  concurrent revocations). `Engine::consent_refs(signer, for_key)` works
+  all four out from held rows, so a host never assembles them. A grant
+  that omits them is a valid row that undoes nothing. Callers building a
+  `ConsentStatement` literal must add the four fields.
+- Kernel pin: `kernel-v0.6.17`.
 
 ## [62.0.4] - 2026-12-03
 

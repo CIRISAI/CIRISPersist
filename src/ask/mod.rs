@@ -35,6 +35,7 @@ pub mod blobs;
 pub mod chunks;
 pub mod claims;
 pub mod concluded;
+pub mod consent;
 pub mod content_grants;
 #[cfg(all(test, feature = "sqlite"))]
 mod content_grants_invariants;

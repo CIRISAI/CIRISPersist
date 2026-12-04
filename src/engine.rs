@@ -5858,6 +5858,52 @@ impl Engine {
         .await
     }
 
+    /// v62.0.5 (CIRISServer#931) — does `subject`'s consent cover
+    /// `analyze:capacity`, and which rows decide it. The parties are the
+    /// subject and its owner's whole identity; `scorer` is read only for
+    /// anti-self (a key cannot score itself, CC 3.4.5). See
+    /// [`ask::consent::capacity_consent`](crate::ask::consent::capacity_consent).
+    ///
+    /// # Errors
+    /// As [`ask::consent::capacity_consent`](crate::ask::consent::capacity_consent).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn capacity_consent(
+        &self,
+        scorer: &str,
+        subject: &str,
+        at: Option<&crate::federation::edition2::names::RowId>,
+        now_ms: Option<i64>,
+    ) -> Result<crate::ask::consent::CapacityConsent, crate::ask::seats::AskError> {
+        crate::ask::consent::capacity_consent(
+            self.federation_directory().as_ref(),
+            scorer,
+            subject,
+            at,
+            now_ms,
+        )
+        .await
+    }
+
+    /// v62.0.5 — the `refs` a consent row of `signer` for `for_key` must name
+    /// (`head`, `also.voice`, `prev`, `also.cites`; CC C2). See
+    /// [`ask::consent::consent_refs`](crate::ask::consent::consent_refs).
+    ///
+    /// # Errors
+    /// As [`ask::consent::consent_refs`](crate::ask::consent::consent_refs).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn consent_refs(
+        &self,
+        signer: &str,
+        for_key: &str,
+    ) -> Result<crate::ask::consent::ConsentRefs, crate::ask::seats::AskError> {
+        crate::ask::consent::consent_refs(
+            self.federation_directory().as_ref(),
+            &signer.to_owned(),
+            &for_key.to_owned(),
+        )
+        .await
+    }
+
     /// #249 Cut B — inbound `delegates_to` edges naming `key_id` as
     /// recipient. See
     /// [`FederationDirectory::delegations_to`](crate::federation::FederationDirectory::delegations_to).

@@ -253,6 +253,10 @@ pub enum AskError {
         /// The row.
         row: RowId,
     },
+    /// A key asked to score itself: the subject of a capacity score cannot be
+    /// its own scorer (CC 3.4.5).
+    #[error("the subject cannot score itself (CC 3.4.5)")]
+    SelfScoring,
     /// The seat law could not be built from the vendored tables.
     #[error("the seat law: {0}")]
     Law(String),

@@ -3568,6 +3568,7 @@ async fn consent_rows_pass_verify() {
         "a repeated entry"
     );
     // A person's consent rows (C12).
+    let owner_binding_head = [7u8; 32];
     let cs = ConsentStatement {
         dimension: "consent:state:granted:v1",
         subject: &owner.pen.iss,
@@ -3577,6 +3578,10 @@ async fn consent_rows_pass_verify() {
         scope: ClaimScope::SelfCollective,
         valid_until_ms: None,
         replaces: None,
+        head: Some(&owner_binding_head),
+        voice: None,
+        prev: None,
+        cites: &[],
         asserted_at_ms: 1000,
     };
     let st = sign(&owner, &consent_row(&owner.pen, &cs).expect("granted")).await;
@@ -3613,6 +3618,10 @@ async fn consent_rows_pass_verify() {
     .expect("a consent:scope row");
     verdict("consent:scope row", &sign(&owner, &sr).await, &kd, None);
     for (bad, why) in [
+        (
+            ConsentStatement { head: None, ..cs },
+            "a row for another key names no head",
+        ),
         (
             ConsentStatement {
                 consent_scope: None,
