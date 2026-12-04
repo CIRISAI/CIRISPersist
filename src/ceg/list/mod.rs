@@ -23,6 +23,9 @@ mod trace_agent_identity;
 /// v62.0.5 (CIRISServer#931) — the completed-at window, both backends.
 #[cfg(test)]
 mod trace_completed_window;
+/// v62.0.5 (CIRISServer#931) — the people count, both backends.
+#[cfg(test)]
+mod trace_people_count;
 /// v62.0.5 — trace schema version 4's summary rows, both backends.
 #[cfg(test)]
 mod trace_schema_v4_summary;

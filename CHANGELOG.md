@@ -74,7 +74,9 @@ Agent 3 uses trace schema version 4 (CIRISAgent 2.25.0, trace format 4.0.0).
 - **The `"4.0.0"` label.** `SUPPORTED_VERSIONS` admits it on the JCS path,
   as 3.1.0–3.3.0 before it.
 - **Trace format 4.0.0 vendored.** `trace_format_v4_0_0.json`, byte-exact
-  from CIRISAgent@d4147c05 (blob ed234a62), pinned by
+  from CIRISAgent@0b546b038 (blob 3b51b40a, the agent's LOCKED 4.0.0;
+  it adds VERB_SECOND_PASS_RESULT `m1_confidence` and CONSCIENCE_RESULT
+  `iris_f.difference_required`, neither a summary row), pinned by
   `TRACE_FORMAT_V4_0_0_PIN`; a trace declaring
   `deployment_profile.trace_format_version` "4.0.0" validates against it.
   The agent declares it once its `TRACE_FORMAT_MIN_PERSIST` names this
@@ -124,7 +126,45 @@ The capacity scorer's reads (CIRISServer#931; Eric: all of it rides this cut).
   all four out from held rows, so a host never assembles them. A grant
   that omits them is a valid row that undoes nothing. Callers building a
   `ConsentStatement` literal must add the four fields.
-- Kernel pin: `kernel-v0.6.17`.
+- **`capacity_score`: the capacity evidence row** (CC 2.6.1.4 tables).
+  Grants travel in `refs.also.cites`. `consent_basis` is
+  `[{principal, paths, grant}]`. Sets are sorted by the bytes of each
+  element's encoding. The grant set must equal the cites only where a
+  basis is present. `score` and `confidence` are both present or both
+  absent; both absent is an indeterminate row. An indeterminate factor row
+  requires its eleven members (`consent_basis`, `sample_size`,
+  `feature_dim`, `n_eff_pr`, `n_eff_h`, `window`, `rows_excluded`,
+  `distinct_requesters`, `window_from`, `window_to`, `projection`). An
+  indeterminate composite is refused. `capacity:relay_delivery` has no
+  indeterminate form and always requires `advertiser_key_id`, `stream_id`
+  and `epoch`. The read-back compares sets in any order.
+- **A trace names its owner** (Constitution ruling T1, CC 3.1.5).
+  `seal_trace_row(signer, trace, level, heads)` takes `&seats::OwnerHeads`,
+  from `Engine::trace_owner_heads(agent)`. It writes the newest live
+  owner-binding in `refs.head` and the others in `refs.further_heads`; an
+  agent with no owner gets no `refs`. This is a clean break: the host is
+  the caller and passes the heads.
+- **`Engine::distinct_requesters` and `Engine::owner_change_in`: the
+  people count** (CIRISServer#931). The count is the distinct non-null
+  `requester_id` over the agent's production traces (`run_kind` in
+  production, prod-personal or prod-managed) with `benefit_exchanged`
+  true and completion in `(from, to]`. Both backends run the same filter,
+  `ReadEngine::served_traces`. Each trace's owner is read over its own
+  trace row's causal past, with Kernel `seat::one_owner` /
+  `owner_at_rows`. A window whose traces read two owners is refused
+  `OwnerChangedInWindow { at_ms }`. A trace that reads no owner, including
+  one with no held row, is refused `NoOwnerAtCompletion { at_ms }`;
+  `NoOwner` takes precedence over `Two`. `owner_change_in(agent, window)`
+  returns `Result<Option<u64>, PeopleCountError>`, and `PeopleCountError`
+  gains `Row`. The agent is named by its identity reference.
+- **Interim, removed at Kernel 0.6.19:** persist's presentation gives an
+  owner-binding offer edges to the held `key:record` rows of its keys, so
+  the owner's registration gate is read beside a trace's cut (Kernel
+  12-04: the 0.6.18 fixture wrongly has the binding name the registration;
+  0.6.19 reads it from the concluded set). No signed byte changes. A trace
+  row's `refs.head` and `refs.further_heads` are now edges of its causal
+  past.
+- Kernel pin: `kernel-v0.6.18` (`seat::one_owner`, `owner_at_rows`).
 
 ## [62.0.4] - 2026-12-03
 

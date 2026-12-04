@@ -1667,7 +1667,8 @@ where
         .into_iter()
         .filter(|r| !unproven.contains(&r.id))
         .collect();
-    let (rows, geographic_held) = without_unadmitted_geographic(rows, law);
+    let (mut rows, geographic_held) = without_unadmitted_geographic(rows, law);
+    name_owner_records(&mut rows);
     Ok(Presented {
         rows,
         over,
@@ -1675,6 +1676,33 @@ where
         stalled,
         geographic_held,
     })
+}
+
+/// v62.0.5 (CC ruling T1; Kernel `seat::owner_at_rows`) -- an owner binding
+/// stands on the owner's own registration (the Kernel's `ru~W` offer): the
+/// owner is seated only where its `key:record` is concluded. The reading over
+/// a row's own causal past must therefore carry that record, so an owner
+/// binding NAMES, in the presentation, the `key:record` rows of the keys it is
+/// offered to (held in the set). A presentation fact: no signed byte changes.
+fn name_owner_records(rows: &mut [PRow]) {
+    let records: BTreeMap<Key, Vec<RowId>> =
+        rows.iter()
+            .filter(|r| fam(r, P_KEY_RECORD))
+            .fold(BTreeMap::new(), |mut m, r| {
+                m.entry(r.sub.clone()).or_default().push(r.id);
+                m
+            });
+    for r in rows.iter_mut() {
+        if r.seat.kind == SeatKind::Offer && r.seat.scope.as_deref() == Some("owner") {
+            for k in r.seat.to.clone() {
+                for id in records.get(&k).into_iter().flatten() {
+                    if *id != r.id && !r.names.contains(id) {
+                        r.names.push(*id);
+                    }
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3089,4 +3117,146 @@ where
         in_force,
         over: presented.over(),
     })
+}
+
+/// v62.0.5 (CC ruling T1; CC 3.1.8.1) -- the owner-binding rows a row of the
+/// agent names: its `refs.head` (the newest live binding) and its
+/// `refs.further_heads` (the other live bindings of the same owner).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnerHeads {
+    /// The newest live owner binding; `None` for an agent that has none.
+    pub head: Option<RowId>,
+    /// The other live bindings, newest first. Empty where `head` is `None`.
+    pub further_heads: Vec<RowId>,
+}
+
+/// The live owner bindings of `o` as [`OwnerHeads`]: the crate's `live` set
+/// (never a withdrawn, re-bound or rival binding), the newest signed instant
+/// (then the larger row id) first. Shared by the trace producer and, in
+/// shape, by `consent_refs`.
+///
+/// # Errors
+/// A row read failure.
+pub async fn live_heads<D>(dir: &D, o: &OwnerReading) -> Result<OwnerHeads, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut live: Vec<(i64, RowId)> = Vec::new();
+    for id in &o.live {
+        if let rows::Loaded::Row(r) = rows::load_row(dir, id).await? {
+            live.push((r.asserted_at_ms, *id));
+        }
+    }
+    live.sort_by(|a, b| b.cmp(a));
+    let mut it = live.into_iter().map(|(_, id)| id);
+    Ok(OwnerHeads {
+        head: it.next(),
+        further_heads: it.collect(),
+    })
+}
+
+/// v62.0.5 -- **the heads a trace row of `agent` names**: the agent's live
+/// owner bindings by the existing owner reading ([`owner_reading`] over the
+/// ownership rows about the agent). An agent with no owner names none.
+///
+/// # Errors
+/// As [`owner_reading`].
+pub async fn owner_heads<D>(dir: &D, agent: &Key) -> Result<OwnerHeads, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let ids = rows::rows_about_in_family(dir, &family_id(super::claims::OWNERSHIP), agent).await?;
+    if ids.is_empty() {
+        return Ok(OwnerHeads::default());
+    }
+    let o = owner_reading(dir, agent, &ids).await?;
+    live_heads(dir, &o).await
+}
+
+/// Why a set of trace rows names no one owner (the Kernel's `OwnerSplit`,
+/// with each row named by its POSITION in the rows asked, not its graph index).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerSplitAt {
+    /// No rows asked.
+    NoRows,
+    /// The first row whose own causal past reads no owner (or that is not
+    /// held): its position.
+    NoOwner(usize),
+    /// Two owners: the position of the FIRST row that reads the second one.
+    Two(usize),
+}
+
+/// **The one owner `agent` has over each of `rows`' own causal past** (CC
+/// 2.4.1.1 rule 5; CC 3.1.8.1): the Kernel's `seat::one_owner` over ONE
+/// presentation of all the rows (and the agent's and the voices' key lane), by
+/// causal past, never by instant. A withdrawal or re-binding that came after a
+/// row is not in its past, so the row still reads the owner it named. A row
+/// not held reads no owner. `rows` in completion order.
+///
+/// # Errors
+/// As [`person_keys`]: a row whose past is not all held is
+/// [`AskError::Waiting`].
+pub async fn one_owner_of_rows<D>(
+    dir: &D,
+    agent: &Key,
+    rows: &[RowId],
+) -> Result<Result<Key, OwnerSplitAt>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if rows.is_empty() {
+        return Ok(Err(OwnerSplitAt::NoRows));
+    }
+    let p0 = present_for(
+        dir,
+        &Seed {
+            rows: rows.to_vec(),
+            keys: vec![agent.clone()],
+            ..Seed::default()
+        },
+    )
+    .await?;
+    // The owner's own key lane too: an owner that ended its key is no longer
+    // the owner.
+    let mut keys: BTreeSet<Key> = BTreeSet::new();
+    keys.insert(agent.clone());
+    for r in p0.rows() {
+        keys.extend(r.voices.iter().map(|v| v.key.clone()));
+        keys.extend(r.seat.to.iter().cloned());
+    }
+    let p = present_for(
+        dir,
+        &Seed {
+            rows: rows.to_vec(),
+            keys: keys.into_iter().collect(),
+            ..Seed::default()
+        },
+    )
+    .await?;
+    let law = p.law;
+    Ok(p.read(|sc, spec| {
+        // A row not in the graph reads no owner.
+        let mut ix: Vec<usize> = Vec::with_capacity(rows.len());
+        for (pos, id) in rows.iter().enumerate() {
+            match sc.g.idx(id) {
+                Some(i) => ix.push(i),
+                None => return Err(OwnerSplitAt::NoOwner(pos)),
+            }
+        }
+        match seat::one_owner(sc, law, spec, agent, &ix) {
+            Ok(o) => Ok(o),
+            Err(seat::OwnerSplit::NoRows) => Err(OwnerSplitAt::NoRows),
+            Err(seat::OwnerSplit::NoOwner(gi)) => Err(OwnerSplitAt::NoOwner(
+                ix.iter().position(|i| *i == gi).unwrap_or(0),
+            )),
+            Err(seat::OwnerSplit::Two(_, b)) => {
+                let per = seat::owner_at_rows(sc, law, spec, agent, &ix);
+                Err(OwnerSplitAt::Two(
+                    per.iter()
+                        .position(|o| o.as_ref().is_some_and(|(k, _)| *k == b))
+                        .unwrap_or(0),
+                ))
+            }
+        }
+    }))
 }

@@ -5884,6 +5884,84 @@ impl Engine {
         .await
     }
 
+    /// v62.0.5 (CIRISServer#931; CC 3.1.8.1) -- **the instant a change of
+    /// `agent`'s owner shows in `window`** (`(from, to]` on each trace's
+    /// completion instant), POSIX ms, or `None`: the completion instant of the
+    /// first trace, in completion order, whose own causal past reads a
+    /// different owner from an earlier trace's. `agent` is the agent's identity
+    /// reference (the thumbprint URI a row names it by, and an admitted
+    /// trace's `signing_key_id`). See
+    /// [`ask::scoring::owner_change_in`](crate::ask::scoring::owner_change_in).
+    ///
+    /// # Errors
+    /// [`PeopleCountError`](crate::ask::scoring::PeopleCountError).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn owner_change_in(
+        &self,
+        agent: &str,
+        window: crate::read::CompletedWindow,
+    ) -> Result<Option<u64>, crate::ask::scoring::PeopleCountError> {
+        let dir = self.federation_directory();
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::scoring::owner_change_in(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::scoring::owner_change_in(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+        }
+    }
+
+    /// v62.0.5 (CC ruling T1) -- **the owner bindings a trace row of `agent`
+    /// names** (`refs.head`, `refs.further_heads`): the agent's live bindings
+    /// by the existing owner reading, the newest first. Pass the result to
+    /// [`crate::ingest::seal_trace_row`]. An agent with no owner names none.
+    ///
+    /// # Errors
+    /// As [`ask::seats::owner_heads`](crate::ask::seats::owner_heads).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn trace_owner_heads(
+        &self,
+        agent: &str,
+    ) -> Result<crate::ask::seats::OwnerHeads, crate::ask::seats::AskError> {
+        crate::ask::seats::owner_heads(self.federation_directory().as_ref(), &agent.to_owned())
+            .await
+    }
+
+    /// v62.0.5 (CIRISServer#931; CC 3.1.8.1 "the people count") -- **how many
+    /// distinct people `agent` served in `window`** (`(from, to]` on each
+    /// trace's completion instant), the number of distinct non-empty
+    /// `requester_id` among its production traces whose `benefit_exchanged` is
+    /// true. `agent` is the agent's identity reference, as in
+    /// [`Self::owner_change_in`]. Refused with
+    /// [`PeopleCountError::OwnerChangedInWindow`](crate::ask::scoring::PeopleCountError)
+    /// (no number) where the traces it reads do not all belong to one owner,
+    /// and [`PeopleCountError::NoOwnerAtCompletion`](crate::ask::scoring::PeopleCountError)
+    /// where one belongs to none.
+    ///
+    /// # Errors
+    /// [`PeopleCountError`](crate::ask::scoring::PeopleCountError).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn distinct_requesters(
+        &self,
+        agent: &str,
+        window: crate::read::CompletedWindow,
+    ) -> Result<u64, crate::ask::scoring::PeopleCountError> {
+        let dir = self.federation_directory();
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::scoring::people_count(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::scoring::people_count(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+        }
+    }
+
     /// v62.0.5 — the `refs` a consent row of `signer` for `for_key` must name
     /// (`head`, `also.voice`, `prev`, `also.cites`; CC C2). See
     /// [`ask::consent::consent_refs`](crate::ask::consent::consent_refs).
