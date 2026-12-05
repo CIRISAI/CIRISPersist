@@ -2951,6 +2951,44 @@ pub fn deferral_request(
     )
 }
 
+/// The five bands a person may declare about themselves (CC 3.4.11): the
+/// coarse `minor` and the four finer ones. `level` is reserved and refused.
+pub const AGE_SELF_DECLARED_BANDS: &[&str] = &["minor", "under_13", "13_15", "16_17", "adult"];
+
+/// **A SELF-DECLARED AGE BAND**: `age_self_declared:band:{band}:v1` (row type
+/// `scores`), a person's own row about themselves (`sub` = the signer),
+/// placed at `self` ONLY: no placement parameter (CC ruling 2026-12-04).
+/// Admission is the door's own: a row signed by another key is held, never
+/// read. `expires_at_ms` is optional.
+///
+/// # Errors
+/// `edition2_payload_invalid` for a band outside the five (including
+/// `level`) or a row that fails persist's own payload check.
+pub fn age_self_declared(
+    pen: &Pen,
+    band: &str,
+    asserted_at_ms: u64,
+    expires_at_ms: Option<u64>,
+) -> Result<Draft, Error> {
+    if !AGE_SELF_DECLARED_BANDS.contains(&band) {
+        return Err(Error::InvalidArgument(format!(
+            "edition2_payload_invalid: {band:?} is not an age band (minor, under_13, 13_15, 16_17, adult)"
+        )));
+    }
+    let dim = format!("age_self_declared:band:{band}:v1");
+    let mut m = self_members(pen, &dim, None, asserted_at_ms);
+    if let Some(e) = expires_at_ms {
+        m.push((t("expires_at"), Value::Uint(e)));
+    }
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(&dim)?,
+        m,
+    )
+}
+
 /// The Wise Authority's answer to a deferral request.
 #[derive(Clone, Copy, Debug)]
 pub enum DeferralAnswer<'a> {

@@ -145,11 +145,24 @@ Erased content leaves the disk, not only the reads. Found by Server on
   0302027f) and the Kernel `tag = "kernel-v0.6.22"`; the wheel requires
   `ciris-verify>=23.15.0,<24`. A consumer pins Verify by the same tag, or
   its lock holds two copies.
-- **Not in this cut:** the self-declared age band (`produce::age_self_declared`,
-  `Engine::age_band_fine`), `roster_now` / `standing` on the self roster,
-  the first-join witness, and reading an agent's owner through its node.
-  (The library reads in `federation::age` are present; no Engine or Python
-  door calls them.)
+- **The self-declared age band (CC 3.4.11; CC ruling 2026-12-04; #1307).**
+  `ask::produce::age_self_declared(pen, band, asserted_at_ms, expires_at_ms)`
+  drafts a person's own row about themselves: family
+  `age_self_declared:band:{band}:v1`, type `scores`, placed at `self` (no
+  placement parameter), one of `minor`, `under_13`, `13_15`, `16_17`,
+  `adult`; `level` is refused. `Engine::age_band_fine(caller, subject)`
+  answers this node's owner about themselves only
+  (`age_band_read_not_subject`, `age_band_read_not_owner`). It reads the
+  edition-2 rows held about the subject and signed by the subject
+  (`federation::age::self_declared_band_fine`): the newest of that series is
+  current; expired or withdrawn it reads `unknown`; a self-declared `adult`
+  raises nothing and reads `unknown`. No witness (`age_assurance`) row is
+  read by this door. The older `federation::age::age_band_fine` /
+  `age_band` are built on the pre-62 attestation query and do not see
+  edition-2 rows; no door calls them. Witness `tests/age_self_declared.rs`
+  (sqlite, postgres). Not witnessed: a withdrawn declaration.
+- **Not in this cut:** `roster_now` / `standing` on the self roster, the
+  first-join witness, and reading an agent's owner through its node.
 - **A room's content row is served to the node of a member, and to no other
   (CC 5.2, CC 2.1; witness only, no logic change).** `may_receive` already
   answers Yes for a row placed in a room when the asking peer is a node whose

@@ -650,5 +650,81 @@ pub async fn age_band_fine_for_owner(
             "{READ_NOT_OWNER}: only this node's owner reads its band"
         )));
     }
-    age_band_fine(directory, subject).await
+    self_declared_band_fine(directory, subject).await
+}
+
+/// v62.0.5 — **the subject's own self-declared band, read now** over the
+/// edition-2 rows held about `subject` (CC 3.4.11 self rung; CC 3.5.1: within
+/// one holder's own series the newest stands). The candidates are the
+/// `scores` rows about `subject` SIGNED BY `subject` whose dimension is
+/// `age_self_declared:band:{band}:v1`, asserted by now and not withdrawn. The
+/// newest (by `asserted_at`; a tie goes to the lowest row id) is the current
+/// row and supersedes the older ones for good: expired, it leaves none
+/// ([`AgeBandFine::Unknown`]). A self-declared `adult` raises nothing and
+/// reads `Unknown`. No witness row is read here: this is the answer the
+/// person's own session is given, not the policy reading of another's key.
+///
+/// # Errors
+/// Directory reads; a withdrawal of a candidate whose own past is not held
+/// yet (the reading waits, it does not guess).
+pub async fn self_declared_band_fine(
+    directory: &dyn FederationDirectory,
+    subject: &str,
+) -> Result<AgeBandFine, Error> {
+    use crate::ask::rows::{self, Loaded};
+    let read = |e: rows::Error| Error::Backend(format!("age_self_declared: {e}"));
+    let now = crate::host::clock::now().timestamp_millis();
+    let mut newest: Option<(i64, crate::present::Id, AgeBandFine, Option<u64>)> = None;
+    for id in rows::rows_about(directory, subject).await.map_err(read)? {
+        let Loaded::Row(r) = rows::load_row(directory, &id).await.map_err(read)? else {
+            continue;
+        };
+        if r.sub != subject || r.signer != subject || r.row_type != "scores" {
+            continue;
+        }
+        let Some(payload) = r.payload.as_ref() else {
+            continue;
+        };
+        let Some(dim) = payload.get_text("dimension").and_then(|v| v.as_text()) else {
+            continue;
+        };
+        if !dim.starts_with("age_self_declared:band:") || r.asserted_at_ms > now {
+            continue;
+        }
+        let Some(band) = parse_age_band_fine_token(dim) else {
+            continue;
+        };
+        match crate::ask::withdrawals::withdrawn_held(directory, &r)
+            .await
+            .map_err(read)?
+        {
+            Ok(None) => {}
+            Ok(Some(_)) => continue,
+            Err(_) => {
+                return Err(Error::Backend(format!(
+                    "age_self_declared: a withdrawal of row {} cannot be read yet",
+                    r.id.hex()
+                )))
+            }
+        }
+        let expires = match payload.get_text("expires_at") {
+            Some(ciris_verify_core::cde::Value::Uint(u)) => Some(*u),
+            _ => None,
+        };
+        let newer = newest.as_ref().is_none_or(|(at, cur, _, _)| {
+            r.asserted_at_ms > *at || (r.asserted_at_ms == *at && r.id < *cur)
+        });
+        if newer {
+            newest = Some((r.asserted_at_ms, r.id, band, expires));
+        }
+    }
+    Ok(match newest {
+        Some((_, _, band, expires))
+            if band != AgeBandFine::Adult
+                && expires.is_none_or(|e| i64::try_from(e).is_ok_and(|e| e > now)) =>
+        {
+            band
+        }
+        _ => AgeBandFine::Unknown,
+    })
 }

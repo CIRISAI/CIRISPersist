@@ -5877,6 +5877,34 @@ impl Engine {
             .await
     }
 
+    /// **The self-declared age band, answered to this node's owner about
+    /// themselves only** (CC ruling 2026-12-04). `caller` is the
+    /// authenticated session's key id; the read answers only when
+    /// `caller == subject` AND `caller` is this node's owner, else
+    /// [`Error::InvalidArgument`](crate::federation::Error::InvalidArgument)
+    /// naming `age_band_read_not_subject` or `age_band_read_not_owner`. There
+    /// is no read by another's key id.
+    ///
+    /// # Errors
+    /// The two refusals; the node's own key; directory reads.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn age_band_fine(
+        &self,
+        caller: &str,
+        subject: &str,
+    ) -> Result<crate::federation::age::AgeBandFine, crate::federation::Error> {
+        let node = self.local_derived_key_id().await.map_err(|e| {
+            crate::federation::Error::Backend(format!("age_band_fine: node key: {e}"))
+        })?;
+        crate::federation::age::age_band_fine_for_owner(
+            self.federation_directory().as_ref(),
+            &node,
+            caller,
+            subject,
+        )
+        .await
+    }
+
     /// v44.6.0 (#857 §4); v62.0.3 re-sourced on the crate — the peers some
     /// class moves to from `key_id`: `consent::replication_set` over every
     /// held grant ([`ask::claims::consent_peers_by_principals`](crate::ask::claims::consent_peers_by_principals),
