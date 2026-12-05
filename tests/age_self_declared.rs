@@ -93,7 +93,6 @@ fn fresh() -> [u8; 32] {
 
 struct Person {
     engine: Engine,
-    signer: Arc<LocalSigner>,
     pen: Pen,
     record: Vec<u8>,
 }
@@ -116,7 +115,6 @@ async fn person(dsn: &str, ty: &str) -> Person {
     let record = engine.sign_draft(&rec).await.expect("sign record");
     Person {
         engine,
-        signer,
         pen: Pen { kid, iss },
         record,
     }
@@ -245,10 +243,13 @@ async fn body(store: &Store) {
     let forged = age_self_declared(&owner.pen, "under_13", now - 4_000, None).unwrap();
     let st = other.engine.sign_draft(&forged).await;
     if let Ok(st) = st {
-        match k.engine.put_edition2_statement(&st, None).await {
-            Ok(StatementOutcome::Row { .. }) => panic!("a row signed by another key is admitted"),
-            _ => {}
-        }
+        assert!(
+            !matches!(
+                k.engine.put_edition2_statement(&st, None).await,
+                Ok(StatementOutcome::Row { .. })
+            ),
+            "a row signed by another key is admitted"
+        );
     }
     assert_eq!(
         k.engine.age_band_fine(&me, &me).await.unwrap(),
