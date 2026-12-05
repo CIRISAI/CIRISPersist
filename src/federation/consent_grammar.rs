@@ -296,7 +296,7 @@ pub struct ConsentTransferPolicy {
     /// [`RestrictionOp`].
     #[serde(default)]
     pub restrictions: Vec<RestrictionOp>,
-    /// v44.6.0 (CIRISPersist#857, `FSD/CONSENT_BY_HUMANS.md` §4) — **the
+    /// v44.6.0 (CIRISPersist#857, `FSD/archive/CONSENT_BY_HUMANS.md` §4) — **the
     /// machine this grant is FOR.** A human's consent to ship traces is for
     /// THIS agent, never for every machine the human stewards (operator,
     /// 2026-09-17). A steward's grant counts for machine `k` only when this

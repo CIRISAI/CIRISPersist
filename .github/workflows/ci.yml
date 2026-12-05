@@ -621,6 +621,17 @@ jobs:
             sleep $((attempt * 5))
             [ "$attempt" = "3" ] && { echo "::error::pip install failed 3x"; exit 1; }
           done
+          # v62.0.5 — persist consumes CIRISVerify by its TAG, not by its PyPI
+          # assets. The wheel's `ciris-verify>=X,<24` requirement is satisfied
+          # here from the same tag the Rust crates pin (read from Cargo.toml,
+          # so the two cannot drift), so a Verify tag whose PyPI upload has not
+          # landed yet does not red this leg. pip still checks the requirement
+          # against the version the tag carries.
+          VERIFY_TAG="$(sed -n 's/^ciris-keyring .*tag = "\(v[0-9.]*\)".*/\1/p' Cargo.toml | sort -u)"
+          [ -n "${VERIFY_TAG}" ] && [ "$(printf '%s\n' "${VERIFY_TAG}" | wc -l)" = 1 ] \
+            || { echo "::error::Cargo.toml must pin exactly one CIRISVerify tag, got: ${VERIFY_TAG}"; exit 1; }
+          echo "ciris-verify ← CIRISVerify@${VERIFY_TAG}"
+          pip install "ciris-verify @ git+https://github.com/CIRISAI/CIRISVerify@${VERIFY_TAG}#subdirectory=bindings/python"
           # v25.x (CIRISPersist#580/#581) — `sqlite` added to the wheel.
           #
           # Without a substrate feature every engine-level test in
@@ -1700,7 +1711,7 @@ jobs:
       # nightly job.
       - name: mutation matrix witnesses
         run: python3 scripts/mutants_matrix_test.py
-      # docs/V60_TASK_PLAN.md §3 — every scripts/mutants/scope-*.txt
+      # docs/archive/V60_TASK_PLAN.md §3 — every scripts/mutants/scope-*.txt
       # resolves, names tests that exist, and every allow-list line an issue.
       - name: mutation scopes are well-formed (from disk)
         run: python3 scripts/mutants_scopes_check.py --self-test && python3 scripts/mutants_scopes_check.py

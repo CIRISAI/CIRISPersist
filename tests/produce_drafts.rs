@@ -326,7 +326,7 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
         "found_room",
         &founding_a,
         &real("seat.duty.three_founders", "g/A"),
-        &[],
+        &["mls"], // the vector predates `mls` (CC M5′: required on every roster version); named witness change
     );
     let founding_row = verdict("found_room voice A", &founding_a, &kd, None);
     // Two voices of ONE row: a second founder's draft over the same payload.
@@ -396,7 +396,9 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
         &group,
         &ResignRefs::PublicRoom {
             head: &founding_row,
+            trusted_through: &[],
         },
+        None,
         9000,
     )
     .expect("resign");
@@ -589,7 +591,7 @@ async fn private_founding_has_the_shape_of_the_private_vector_row() {
         "private founding",
         &st,
         &real("seat.private.removed_room_key_not_reseated", "g/m1"),
-        &[],
+        &["mls"], // as above: the vector predates the required roster `mls`
     );
     assert_eq!(text_of(&st, "membership").as_deref(), Some("private"));
     assert!(parts(&st).1.get_text("policy").is_none());
@@ -854,6 +856,7 @@ async fn evict_device_passes_verify() {
             head: &hash(0xC1),
             further_heads: &[],
             cites: &[hash(0xC2)],
+            trusted_through: &[],
             asserted_at_ms: 2000,
         },
     )
@@ -879,6 +882,7 @@ async fn evict_device_passes_verify() {
             head: &hash(0xC1),
             further_heads: &[],
             cites: &[hash(0xC2)],
+            trusted_through: &[],
             asserted_at_ms: 2000,
         },
     )
@@ -916,6 +920,7 @@ async fn evict_device_counted_path_two_voices_one_row() {
             head: &hash(0xC1),
             further_heads: &[],
             cites: &[hash(0xC2)],
+            trusted_through: &[],
             asserted_at_ms: 2000,
         },
     )
@@ -1233,7 +1238,9 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
         &ResignRefs::PrivateRoom {
             head: &hash(0xF3),
             voice: &voice,
+            trusted_through: &[],
         },
+        None,
         3000,
     )
     .unwrap();
@@ -1423,7 +1430,9 @@ async fn a_private_row_cannot_be_drafted_without_its_head_nor_a_public_row_with_
         &ResignRefs::PrivateRoom {
             head: &head,
             voice: &voice,
+            trusted_through: &[],
         },
+        None,
         4,
     )
     .unwrap();
@@ -1451,6 +1460,7 @@ async fn a_room_key_eviction_is_a_private_room_row_with_its_head_in_refs_head() 
             head: &hash(0xC1),
             further_heads: &[],
             cites: &[hash(0xC2)],
+            trusted_through: &[],
             asserted_at_ms: 2000,
         },
     )
@@ -3568,6 +3578,7 @@ async fn consent_rows_pass_verify() {
         "a repeated entry"
     );
     // A person's consent rows (C12).
+    let owner_binding_head = [7u8; 32];
     let cs = ConsentStatement {
         dimension: "consent:state:granted:v1",
         subject: &owner.pen.iss,
@@ -3577,6 +3588,10 @@ async fn consent_rows_pass_verify() {
         scope: ClaimScope::SelfCollective,
         valid_until_ms: None,
         replaces: None,
+        head: Some(&owner_binding_head),
+        voice: None,
+        prev: None,
+        cites: &[],
         asserted_at_ms: 1000,
     };
     let st = sign(&owner, &consent_row(&owner.pen, &cs).expect("granted")).await;
@@ -3613,6 +3628,10 @@ async fn consent_rows_pass_verify() {
     .expect("a consent:scope row");
     verdict("consent:scope row", &sign(&owner, &sr).await, &kd, None);
     for (bad, why) in [
+        (
+            ConsentStatement { head: None, ..cs },
+            "a row for another key names no head",
+        ),
         (
             ConsentStatement {
                 consent_scope: None,

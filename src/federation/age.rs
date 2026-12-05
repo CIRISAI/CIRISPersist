@@ -530,3 +530,201 @@ fn void_over_rows_with(
     }
     minor && !adult_before
 }
+
+// ──────────────────────────────────────────────────────────────────────────
+// The host-edge read (62.0.5; the self-declared age band, CC 3.4.11)
+// ──────────────────────────────────────────────────────────────────────────
+
+/// The refusal token of an age-band read whose caller is not the subject:
+/// a band is read about oneself only.
+pub const READ_NOT_SUBJECT: &str = "age_band_read_not_subject";
+
+/// The refusal token of an age-band read whose caller is not this node's
+/// owner (an unowned node has no one to answer).
+pub const READ_NOT_OWNER: &str = "age_band_read_not_owner";
+
+/// The ids of `rows` a retraction among them retires: a `withdraws` or
+/// `recants` composer filed about `k` that names the row and is signed by the
+/// subject (its own declaration) or by the row's own attester (a witness its
+/// own verdict).
+async fn retired_age_rows(
+    directory: &dyn FederationDirectory,
+    k: &str,
+    rows: &[super::types::Attestation],
+) -> Result<std::collections::HashSet<String>, Error> {
+    let ids: Vec<String> = rows.iter().map(|r| r.attestation_id.clone()).collect();
+    if ids.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let by_id: std::collections::HashMap<&str, &super::types::Attestation> = rows
+        .iter()
+        .map(|r| (r.attestation_id.as_str(), r))
+        .collect();
+    let mut retired = std::collections::HashSet::new();
+    for c in directory
+        .list_composers_referencing_any(&ids, Some(k), None)
+        .await?
+    {
+        if c.attestation_type != super::types::attestation_type::WITHDRAWS
+            && c.attestation_type != super::types::attestation_type::RECANTS
+        {
+            continue;
+        }
+        for id in &ids {
+            let Some(row) = by_id.get(id.as_str()) else {
+                continue;
+            };
+            let names = c.attestation_envelope.to_string().contains(id.as_str());
+            if names && (c.attesting_key_id == k || c.attesting_key_id == row.attesting_key_id) {
+                retired.insert(id.clone());
+            }
+        }
+    }
+    Ok(retired)
+}
+
+/// **The finer age band of `k`, read now** (HOST EDGE, CC 2.7.9: no act is
+/// judged, so the reading is taken at this node's own clock and means nothing
+/// beyond this node). The CC 3.4.11 read-union over the rows about `k` that
+/// are held, covering this instant and not retracted (`band_fine_of_rows`);
+/// [`AgeBandFine::Unknown`] with no usable row. A self-declared adult is
+/// ignored for raising (one-way ratchet) but, as the subject's current row,
+/// replaces its older self-declared minor.
+///
+/// Unauthenticated: it answers about ANY key. A host that serves it to a
+/// person goes through [`age_band_fine_for_owner`].
+///
+/// # Errors
+/// Directory reads.
+pub async fn age_band_fine(
+    directory: &dyn FederationDirectory,
+    k: &str,
+) -> Result<AgeBandFine, Error> {
+    super::edition2::fold::reads(super::edition2::fold::Dep::key(k));
+    let now = crate::host::clock::now();
+    let rows = age_rows_about(directory, k).await?;
+    let retired = retired_age_rows(directory, k, &rows).await?;
+    Ok(band_fine_of_rows(
+        &rows,
+        &retired,
+        |r| r.asserted_at <= now,
+        |r| r.expires_at.is_none_or(|exp| exp > now),
+    ))
+}
+
+/// [`age_band_fine`] coarsened to the binary wire predicate.
+///
+/// # Errors
+/// As [`age_band_fine`].
+pub async fn age_band(directory: &dyn FederationDirectory, k: &str) -> Result<AgeBand, Error> {
+    Ok(age_band_fine(directory, k).await?.coarsen())
+}
+
+/// **The self-declared band, served to the person's own owner session
+/// only** (CC ruling 2026-12-04): answers when `caller == subject` AND
+/// `caller` is `node`'s one owner (the kernel's seat-lane owner reading),
+/// else refuses by name ([`READ_NOT_SUBJECT`], [`READ_NOT_OWNER`]). No read
+/// by another's key id. `node` is this node's own identity reference; the
+/// caller's authentication is the host's.
+///
+/// # Errors
+/// [`Error::InvalidArgument`] carrying the refusal token; directory reads;
+/// an owner reading that cannot conclude (rows not yet held).
+pub async fn age_band_fine_for_owner(
+    directory: &dyn FederationDirectory,
+    node: &str,
+    caller: &str,
+    subject: &str,
+) -> Result<AgeBandFine, Error> {
+    if caller != subject {
+        return Err(Error::InvalidArgument(format!(
+            "{READ_NOT_SUBJECT}: a band is read about oneself only"
+        )));
+    }
+    let owner = crate::ask::accord_root::owner_of(directory, node)
+        .await
+        .map_err(|e| Error::Backend(format!("age_band_fine: owner of the node: {e}")))?
+        .owner;
+    if owner.as_deref() != Some(caller) {
+        return Err(Error::InvalidArgument(format!(
+            "{READ_NOT_OWNER}: only this node's owner reads its band"
+        )));
+    }
+    self_declared_band_fine(directory, subject).await
+}
+
+/// v62.0.5 — **the subject's own self-declared band, read now** over the
+/// edition-2 rows held about `subject` (CC 3.4.11 self rung; CC 3.5.1: within
+/// one holder's own series the newest stands). The candidates are the
+/// `scores` rows about `subject` SIGNED BY `subject` whose dimension is
+/// `age_self_declared:band:{band}:v1`, asserted by now and not withdrawn. The
+/// newest (by `asserted_at`; a tie goes to the lowest row id) is the current
+/// row and supersedes the older ones for good: expired, it leaves none
+/// ([`AgeBandFine::Unknown`]). A self-declared `adult` raises nothing and
+/// reads `Unknown`. No witness row is read here: this is the answer the
+/// person's own session is given, not the policy reading of another's key.
+///
+/// # Errors
+/// Directory reads; a withdrawal of a candidate whose own past is not held
+/// yet (the reading waits, it does not guess).
+pub async fn self_declared_band_fine(
+    directory: &dyn FederationDirectory,
+    subject: &str,
+) -> Result<AgeBandFine, Error> {
+    use crate::ask::rows::{self, Loaded};
+    let read = |e: rows::Error| Error::Backend(format!("age_self_declared: {e}"));
+    let now = crate::host::clock::now().timestamp_millis();
+    let mut newest: Option<(i64, crate::present::Id, AgeBandFine, Option<u64>)> = None;
+    for id in rows::rows_about(directory, subject).await.map_err(read)? {
+        let Loaded::Row(r) = rows::load_row(directory, &id).await.map_err(read)? else {
+            continue;
+        };
+        if r.sub != subject || r.signer != subject || r.row_type != "scores" {
+            continue;
+        }
+        let Some(payload) = r.payload.as_ref() else {
+            continue;
+        };
+        let Some(dim) = payload.get_text("dimension").and_then(|v| v.as_text()) else {
+            continue;
+        };
+        if !dim.starts_with("age_self_declared:band:") || r.asserted_at_ms > now {
+            continue;
+        }
+        let Some(band) = parse_age_band_fine_token(dim) else {
+            continue;
+        };
+        match crate::ask::withdrawals::withdrawn_held(directory, &r)
+            .await
+            .map_err(read)?
+        {
+            Ok(None) => {}
+            Ok(Some(_)) => continue,
+            Err(_) => {
+                return Err(Error::Backend(format!(
+                    "age_self_declared: a withdrawal of row {} cannot be read yet",
+                    r.id.hex()
+                )))
+            }
+        }
+        let expires = match payload.get_text("expires_at") {
+            Some(ciris_verify_core::cde::Value::Uint(u)) => Some(*u),
+            _ => None,
+        };
+        let newer = newest.as_ref().is_none_or(|(at, cur, _, _)| {
+            r.asserted_at_ms > *at || (r.asserted_at_ms == *at && r.id < *cur)
+        });
+        if newer {
+            newest = Some((r.asserted_at_ms, r.id, band, expires));
+        }
+    }
+    Ok(match newest {
+        Some((_, _, band, expires))
+            if band != AgeBandFine::Adult
+                && expires.is_none_or(|e| i64::try_from(e).is_ok_and(|e| e > now)) =>
+        {
+            band
+        }
+        _ => AgeBandFine::Unknown,
+    })
+}

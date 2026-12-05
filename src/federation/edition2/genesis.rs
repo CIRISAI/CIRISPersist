@@ -2867,3 +2867,176 @@ where
         in_force,
     })
 }
+
+// ──────────────────────────────────────────────────────────────────────────
+// The accord roster (62.0.5; CSD-067 §2 `accord:holders`, §3 "the holder
+// roster")
+// ──────────────────────────────────────────────────────────────────────────
+
+/// **One bundle in force**, as its signed payload names it: nothing here is a
+/// name a ceremony gave (`A1`/`B1`/`C1` are ceremony metadata and ride no
+/// wire).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AccordRosterBundle {
+    /// The bundle's object id, lowercase hex.
+    pub object_id: String,
+    /// `version`.
+    pub version: u32,
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+    /// `refs.prev`, lowercase hex, on a later bundle.
+    pub prev: Option<String>,
+    /// The charter's halt fuse, seconds (the reader's default applied where
+    /// the charter states none).
+    pub halt_fuse_secs: u32,
+    /// The charter's scope set.
+    pub scope: Vec<String>,
+}
+
+/// **A seated accord holder**, as the bundle in force places it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AccordRosterHolder {
+    /// The holder's identity reference.
+    pub identity_ref: String,
+    /// The thumbprint of the key its named record holds, lowercase hex.
+    pub kid: String,
+    /// The hardware class admitted through the custody gate.
+    pub hardware_class: String,
+    /// The ML-DSA-65 half's custody token (`removable_offline` when seated).
+    pub pq_custody: String,
+    /// The charter's recovery commitment for the holder, lowercase hex.
+    pub recovery_commitment: String,
+    /// The named key record's row id, lowercase hex: fetch the record for the
+    /// key's bytes.
+    pub record: String,
+}
+
+/// **A seated serve node**, as the bundle in force places it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AccordRosterSeat {
+    /// The seat's identity reference.
+    pub identity_ref: String,
+    /// The thumbprint of the key its named record holds, lowercase hex.
+    pub kid: String,
+    /// The record's `valid_until`, POSIX ms.
+    pub valid_until_ms: u64,
+    /// The named key record's row id, lowercase hex.
+    pub record: String,
+    /// The named binding's row id, lowercase hex.
+    pub binding: String,
+}
+
+/// **Who the accord is on this node**: what the bundle in force SIGNS, in one
+/// read. Not served: any name for a holder (the ceremony's `A1`/`B1`/`C1`
+/// are not on the wire; CSD-067 §3.1: they name nothing), and a key's bytes
+/// (fetch the `record`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AccordRoster {
+    /// Is a Valid genesis held? `false`: nothing else here is meaningful, and
+    /// that is a fact, not a failure to read.
+    pub held: bool,
+    /// The accord's name (`family_key_id`).
+    pub family_key_id: Option<String>,
+    /// The head, or each tip of a fork of successors; empty with none held.
+    pub tips: Vec<AccordRosterBundle>,
+    /// A fork of the lineage: there is no head.
+    pub forked: bool,
+    /// The holders every tip seats under the same key.
+    pub holders: Vec<AccordRosterHolder>,
+    /// The seats every tip lists alike.
+    pub seats: Vec<AccordRosterSeat>,
+    /// The accord threshold `(m, n)`, as [`crate::Engine::accord_threshold`]
+    /// answers it.
+    pub threshold: (usize, usize),
+}
+
+/// [`AccordRoster`] of `state`. Pure: `threshold` is the accord threshold
+/// the caller read (the kernel's roster count, one source), never restated
+/// here.
+#[must_use]
+pub fn accord_roster_of(state: &GenesisInForce, threshold: (usize, usize)) -> AccordRoster {
+    let hex = |d: &Digest32| hex::encode(d);
+    AccordRoster {
+        held: state.is_held(),
+        family_key_id: state.family_key_id().map(str::to_owned),
+        tips: state
+            .tips()
+            .into_iter()
+            .map(|p| AccordRosterBundle {
+                object_id: hex(&p.object_id),
+                version: p.version,
+                asserted_at_ms: p.asserted_at,
+                prev: p.prev.as_ref().map(hex),
+                halt_fuse_secs: p.charter.halt_fuse(),
+                scope: p.charter.scope.clone(),
+            })
+            .collect(),
+        forked: !state.forks.is_empty(),
+        holders: state
+            .holders()
+            .iter()
+            .map(|h| AccordRosterHolder {
+                identity_ref: h.identity_ref.clone(),
+                kid: hex(&h.kid),
+                hardware_class: h.hardware_class.clone(),
+                pq_custody: h.pq_custody.as_str().to_owned(),
+                recovery_commitment: hex(&h.recovery_commitment),
+                record: hex(&h.record),
+            })
+            .collect(),
+        seats: state
+            .seats()
+            .iter()
+            .map(|s| AccordRosterSeat {
+                identity_ref: s.identity_ref.clone(),
+                kid: hex(&s.kid),
+                valid_until_ms: s.valid_until,
+                record: hex(&s.record),
+                binding: hex(&s.binding),
+            })
+            .collect(),
+        threshold,
+    }
+}
+
+/// [`AccordRoster`] of the genesis in force in `dir`, the threshold as
+/// [`crate::federation::accord_threshold_now`] answers it (what the PyO3
+/// `accord_threshold` serves). Nothing held answers `held: false` with the
+/// strict majority of no holders, never an error.
+///
+/// # Errors
+/// Directory read failures.
+pub async fn accord_roster_now<F>(dir: &F) -> Result<AccordRoster, Error>
+where
+    F: FederationDirectory + ?Sized,
+{
+    accord_roster_with(dir, || crate::federation::accord_threshold_now(dir)).await
+}
+
+/// [`AccordRoster`] of the genesis in force in `dir`, the threshold of a
+/// HELD accord read by `threshold` (the caller's one reader: the directory's
+/// standing roster, or an Engine's own node reader). The ONE place the roster
+/// reads the bundle in force. With nothing held `threshold` is not asked:
+/// the holders in force are none, and the threshold is the strict majority
+/// of that count.
+///
+/// # Errors
+/// Directory read failures; `threshold`'s own.
+pub async fn accord_roster_with<F, T, Fut>(dir: &F, threshold: T) -> Result<AccordRoster, Error>
+where
+    F: FederationDirectory + ?Sized,
+    T: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<crate::federation::AccordThreshold, Error>>,
+{
+    let state = genesis_in_force(dir).await?;
+    let t = if state.is_held() {
+        threshold().await?
+    } else {
+        let n = state.holders().len();
+        crate::federation::AccordThreshold {
+            m: crate::federation::admission::accord_threshold(n),
+            n,
+        }
+    };
+    Ok(accord_roster_of(&state, (t.m, t.n)))
+}

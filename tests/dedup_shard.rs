@@ -66,7 +66,6 @@ fn row(agent_hash: &str, trace_id: &str, thought_id: &str, ts: DateTime<Utc>) ->
         deployment_region: None,
         deployment_trust_mode: None,
         original_content_hash: None,
-        scrub_signature: None,
         scrub_key_id: None,
         scrub_timestamp: None,
         // v32.0.0 (#690) — no scrub ran here, so no claim is made.

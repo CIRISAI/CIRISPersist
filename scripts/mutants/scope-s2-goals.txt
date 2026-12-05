@@ -1,5 +1,5 @@
 # Mutation scope: v60 slice S2 — goals onto `goal:{scale}`
-# (CIRISPersist#988 item 4; docs/V60_TASK_PLAN.md §4 S2).
+# (CIRISPersist#988 item 4; docs/archive/V60_TASK_PLAN.md §4 S2).
 #
 # - The row and its gate: `src/federation/goal.rs` (the scope rule, the body
 #   parser every door shares, the M-1 admission gate, the four planners, the

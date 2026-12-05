@@ -41,6 +41,15 @@ pub struct TraceSummary {
     /// federated to this node.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_key_id: Option<String>,
+    /// v62.0.5 (CIRISServer#931) — the agent's identity reference, in the
+    /// form a statement's `iss` takes. For a trace admitted with its
+    /// statement it IS the admitted row's `iss` (stable across rotation);
+    /// for an earlier-form named key an upgraded node holds, that key's
+    /// thumbprint URI; `None` when neither (a locally kept trace on a v62
+    /// node, a key not held, a hybrid-pending key). A scorer names the agent
+    /// by this, never by `agent_key_id`. See `ceg::list::agent_identity`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_identity_ref: Option<String>,
     /// Thought-iteration identifier within the trace.
     pub thought_id: String,
     /// Optional originating task identifier.
@@ -114,6 +123,54 @@ pub struct TraceSummary {
     pub optimization_veto_passed: Option<bool>,
     /// Per-conscience-axis pass flag — epistemic-humility bound.
     pub epistemic_humility_passed: Option<bool>,
+
+    // ── Trace schema version 4 (v62.0.5; Agent 3, trace format 4.0.0) ──
+    /// PDMA plausibility score (DMA_RESULTS).
+    pub pdma_plausibility_score: Option<f64>,
+    /// PDMA domain-alignment score.
+    pub pdma_domain_alignment: Option<f64>,
+    /// PDMA ethical-alignment score.
+    pub pdma_ethical_alignment_score: Option<f64>,
+    /// PDMA weight-alignment score.
+    pub pdma_weight_alignment_score: Option<f64>,
+    /// True if any IDMA rule outcome was a decline (IDMA_RESULT).
+    pub idma_rule_decline: Option<bool>,
+    /// True if any IDMA result applied no rule.
+    pub idma_rule_none: Option<bool>,
+    /// True if any IDMA result stated a change.
+    pub idma_change_stated: Option<bool>,
+    /// True if the IRIS-V shard failed on any conscience result.
+    pub iris_v_failed: Option<bool>,
+    /// True if the IRIS-G shard failed on any conscience result.
+    pub iris_g_failed: Option<bool>,
+    /// True if the IRIS-F shard failed on any conscience result.
+    pub iris_f_failed: Option<bool>,
+    /// v62.0.5 (RATCHET crc-v1e §7) — the agent's confidence in its M1
+    /// verdict, 0..1 (VERB_SECOND_PASS_RESULT `m1_confidence`; the mean when
+    /// a trace carries more than one). `None` when no such result.
+    pub m1_confidence: Option<f64>,
+    /// v62.0.5 (trace schema 4) — true if the action exchanged a benefit
+    /// (ACTION_RESULT). The requester's pseudonym is never listed.
+    pub benefit_exchanged: Option<bool>,
+    /// The requester's kind (ACTION_RESULT): `owner` / `other` / `none`.
+    pub requester_kind: Option<String>,
+    /// The trace's signed run kind (ACTION_RESULT `run_kind`).
+    pub run_kind: Option<String>,
+    /// v62.0.5 (trace schema 4) — the agent's version (SNAPSHOT_AND_CONTEXT).
+    pub agent_version: Option<String>,
+    /// The CIRISVerify version the agent ran (SNAPSHOT_AND_CONTEXT).
+    pub verify_version: Option<String>,
+    /// The highest policy version over the trace's model calls
+    /// (ACTION_RESULT); `None` when it made none.
+    pub policy_version: Option<i32>,
+    /// Signed guidance was in force on some call (ACTION_RESULT).
+    pub signed_guidance_in_force: Option<bool>,
+    /// An amendment was in force on some call (ACTION_RESULT).
+    pub amendment_in_force: Option<bool>,
+    /// Some call was identity-scoped (ACTION_RESULT).
+    pub id_scoped: Option<bool>,
+    /// An advisory rule applied on some call (ACTION_RESULT).
+    pub advisory_rule: Option<bool>,
 
     // ── Action (extracted from ACTION_RESULT.payload) ──
     /// The action the agent selected (`speak` / `tool` / `defer` /
@@ -191,11 +248,9 @@ pub struct TraceEnvelopeRefs {
     pub signature_key_id: String,
     /// sha256(canonical(component.data_pre_scrub)).
     pub original_content_hash: Option<String>,
-    /// base64(ed25519_sign(canonical(component.data_post_scrub))).
-    pub scrub_signature: Option<String>,
     /// Deployment's signing-key id (lens-scrub-v1, etc.).
     pub scrub_key_id: Option<String>,
-    /// When the scrub+sign happened.
+    /// When the scrub happened.
     pub scrub_timestamp: Option<DateTime<Utc>>,
     /// True after the scrubber pass ran.
     pub pii_scrubbed: bool,

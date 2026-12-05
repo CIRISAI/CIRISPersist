@@ -325,6 +325,97 @@ pub(crate) mod bodies {
             "I1566: the wrong pinned signer is refused: {err}"
         );
     }
+
+    /// **I1568** (v62.0.5) — a head the PRODUCER signs (the one function both
+    /// Merkle hooks call), stored through the real store and read back by
+    /// `latest_sth`, is the head that was signed: the same instant, a
+    /// producer signature that verifies under the pinned signer on the SERVED
+    /// copy. Postgres keeps microseconds, so a head signed at nanoseconds
+    /// came back at another instant and no longer verified.
+    pub(crate) async fn i1568_produced_head(log_id: &str) -> (SignedTreeHead, String, String) {
+        let signer = crate::federation::tier_ingest::test_support::local_signer(SIGNER);
+        let sth = crate::audit::merkle_store::sign_audit_head(
+            &signer,
+            log_id.to_owned(),
+            1,
+            [0x5Au8; 32],
+        )
+        .await
+        .expect("sign_audit_head");
+        let ed_pk = B64.encode(signer.ed25519_public_key_bytes());
+        let pqc_pk = signer
+            .pqc_public_key_b64()
+            .await
+            .expect("pqc pubkey")
+            .expect("the fixture signer carries a PQC key");
+        (sth, ed_pk, pqc_pk)
+    }
+
+    /// The served leg of I1568 (blocking: called from a blocking thread).
+    pub(crate) fn i1568_served_head_is_the_signed_one(
+        store: &dyn TransparencyStore<AuditLeaf>,
+        sth: &SignedTreeHead,
+        ed_pk: &str,
+        pqc_pk: &str,
+        who: &str,
+    ) {
+        store
+            .store_sth(sth)
+            .unwrap_or_else(|e| panic!("I1568 {who}: a produced head is stored: {e}"));
+        let served = store
+            .latest_sth()
+            .expect("I1568: latest_sth")
+            .expect("I1568: the head is held");
+        assert_eq!(
+            served.timestamp, sth.timestamp,
+            "I1568 {who}: the served instant is the signed one"
+        );
+        verify_audit_sth(&served, ed_pk, pqc_pk).unwrap_or_else(|e| {
+            panic!("I1568 {who}: the SERVED head's producer signature must verify: {e}")
+        });
+    }
+
+    /// The refusal leg of I1568: a head signed at nanosecond resolution is
+    /// refused at store, by name, before anything is written.
+    pub(crate) async fn i1568_fine_head(log_id: &str) -> SignedTreeHead {
+        use chrono::Timelike as _;
+        let signer = crate::federation::tier_ingest::test_support::local_signer(SIGNER);
+        let t = crate::verify::utc::from_verify(
+            crate::verify::utc::to_verify(chrono::Utc::now()).unwrap(),
+        )
+        .unwrap()
+        .with_nanosecond(123_456_789)
+        .unwrap();
+        let timestamp = crate::verify::utc::to_verify(t).unwrap();
+        let root_hash = [0x5Bu8; 32];
+        let bytes = SignedTreeHead::signing_bytes(log_id, 2, &root_hash, timestamp);
+        let signature = crate::federation::sth_form::sign_sth(&signer, &bytes)
+            .await
+            .expect("sign_sth");
+        SignedTreeHead {
+            log_id: log_id.to_owned(),
+            tree_size: 2,
+            root_hash,
+            timestamp,
+            signature,
+            witness_signatures: Vec::new(),
+        }
+    }
+
+    pub(crate) fn i1568_store_refuses_a_fine_instant(
+        store: &dyn TransparencyStore<AuditLeaf>,
+        fine: &SignedTreeHead,
+        who: &str,
+    ) {
+        let err = store
+            .store_sth(fine)
+            .expect_err("I1568: a nanosecond-instant head must be refused at store");
+        assert!(
+            err.to_string()
+                .contains(crate::audit::merkle_store::AUDIT_STH_INSTANT_FINER_THAN_SUBSTRATE),
+            "I1568 {who}: refused by name: {err}"
+        );
+    }
 }
 
 #[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
@@ -373,6 +464,29 @@ mod tests {
             })
             .await
             .expect("I1564 sqlite");
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn i1568() {
+            let backend = open().await;
+            let t = tenant("1568s");
+            let log_id = log_id_for_tenant(&t);
+            let (sth, ed_pk, pqc_pk) = b::i1568_produced_head(&log_id).await;
+            let fine = b::i1568_fine_head(&log_id).await;
+            let store: Arc<dyn TransparencyStore<AuditLeaf>> =
+                Arc::new(SqliteMerkleStore::new(backend.conn_handle(), t));
+            tokio::task::spawn_blocking(move || {
+                b::i1568_served_head_is_the_signed_one(
+                    store.as_ref(),
+                    &sth,
+                    &ed_pk,
+                    &pqc_pk,
+                    "sqlite",
+                );
+                b::i1568_store_refuses_a_fine_instant(store.as_ref(), &fine, "sqlite");
+            })
+            .await
+            .expect("I1568 sqlite");
         }
 
         #[tokio::test(flavor = "multi_thread")]
@@ -518,6 +632,29 @@ mod tests {
             .await
             .expect("I1564 postgres");
             eprintln!("i1564 postgres: RAN");
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn i1568() {
+            let Some(backend) = open().await else { return };
+            let t = tenant("1568p");
+            let log_id = log_id_for_tenant(&t);
+            let (sth, ed_pk, pqc_pk) = b::i1568_produced_head(&log_id).await;
+            let fine = b::i1568_fine_head(&log_id).await;
+            let store = pg_sync(&backend, t);
+            tokio::task::spawn_blocking(move || {
+                b::i1568_served_head_is_the_signed_one(
+                    store.as_ref(),
+                    &sth,
+                    &ed_pk,
+                    &pqc_pk,
+                    "postgres",
+                );
+                b::i1568_store_refuses_a_fine_instant(store.as_ref(), &fine, "postgres");
+            })
+            .await
+            .expect("I1568 postgres");
+            eprintln!("i1568 postgres: RAN");
         }
 
         #[tokio::test(flavor = "multi_thread")]

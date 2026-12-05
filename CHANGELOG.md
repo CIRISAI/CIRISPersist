@@ -5,6 +5,611 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.0.5] - unreleased
+
+Every classical-only signature persist made or kept moves under the
+composite (ML-DSA-65 + Ed25519), or goes (CC P1, ahead of the roll).
+
+- **The trace scrub signature is retired.** `ingest::sign_scrub_envelopes`
+  signed a preimage with the plain Ed25519 signer, and nothing verified it.
+  The step is gone; the scrub FACTS stay (`original_content_hash`,
+  `scrub_key_id`, `scrub_timestamp`, `scrub_ner_ran`,
+  `scrub_applied_trace_level`, `scrub_model_digest`: all read by something).
+  Removed: `ingest::ScrubEnvelope::scrub_signature`,
+  `ingest::scrub_preimage`, `ingest::scrub_preimage_v1`,
+  `ingest::SCRUB_PREIMAGE_DOMAIN_V2`, `TraceEventRow::scrub_signature`,
+  `TraceEnvelopeRefs::scrub_signature`, and the `IngestPipeline::signer`
+  field (the pipeline holds `signer_key_id` and no signer); `spawn_persister`
+  loses its `signer` parameter. The `trace_events.scrub_signature` column is
+  LEFT in the shipped schema, no longer written (a shipped migration is
+  immutable); its partial index `trace_events_scrub_key` (`WHERE
+  scrub_signature IS NOT NULL`) therefore indexes no new row.
+- **An earlier-form trace is refused under every verify mode.** A trace with
+  no `trace:complete:v1` statement was refused `earlier_form_object` under
+  `VerifyMode::Full` but stored under `TrustPreVerified` with the agent's
+  bare Ed25519 `signature` and `signature_verified: true`. It is now refused
+  under both, by the same refusal. `TrustPreVerified` stays: it records
+  `verification_source = 'edge'` and nothing else (the statement door
+  verifies in either mode). `signature_ml_dsa_65` stays `Option` for rows
+  stored before 62.0.5.
+- **Only composite signing is exported for the classical key.** No public
+  path signs with Ed25519 alone. (`LocalSigner::pqc_signer()` still returns
+  the ML-DSA-65 signer for public-key reads; a lone ML-DSA-65 signature is
+  not a CIRIS signature.) Removed Rust: `Engine::signer()`,
+  `LocalSigner::sign_ed25519`, `PyEngine::keyring_signer()`,
+  `signing::LocalSignerHardwareAdapter` (now crate-private: the last public
+  route to a bare classical `HardwareSigner::sign`),
+  `ffi::signer_capsule::SignerOp::{Sign, PqcSign}` and
+  `SignerOpResult::MaybeSignature`; the fields of `KeyringSignerHandle` are
+  crate-private. Added: `SignerOp::SignComposite { data }` (answers
+  `SignerOpResult::Signature`, 3373 bytes; an engine with no local signer or
+  no ML-DSA-65 half answers `Err`, never a classical-only signature).
+  Removed Python (`PyEngine`): `keyring_signer_capsule`,
+  `local_signer_capsule`; a consumer that read `signer_ops_capsule`'s `Sign`
+  or `PqcSign` op by name gets an `Err` result. `RAW_LAYOUT_CAPSULES` is
+  five rows, not seven.
+- **A stream head's witness cosignatures are checked at store.**
+  `ask::chunks::put_manifest` kept a head's `witness_signatures` unchecked
+  (its doc named `blobs::verify_stream_sth_witnesses`, which never existed).
+  Each is now verified before the head is kept: the witness's key is held,
+  its consistency proof chains to the head, and its composite verifies under
+  that PINNED key (the read-side `sth_form` check). A bad one refuses the
+  head `NotTheHead` led by `stream_sth_witness_cosignature_refused`.
+- **A stream head's signed instant is cut to the substrate's resolution.**
+  `produce_stream_sth` (so `Engine::sign_stream_sth`) truncates its instant
+  (`truncate_to_substrate_resolution`, milliseconds) BEFORE signing. A head
+  signed at nanoseconds was served back by Postgres (microseconds) with
+  different signing bytes, so its producer signature and every cosignature
+  stopped verifying on the served copy. `put_manifest` now refuses a head
+  whose instant has sub-microsecond digits, `NotTheHead` led by
+  `stream_sth_instant_finer_than_substrate`.
+- **The audit STH gets the same fix.** Both Merkle hooks now sign through one
+  producer, `audit::merkle_store::sign_audit_head`, which cuts the instant to
+  the substrate's resolution before signing. Reproduced first (I1568): a
+  head signed at nanoseconds and stored through the real store was served by
+  `latest_sth` at another instant (microseconds) on BOTH sqlite and Postgres,
+  and its signature no longer verified. `store_sth` (both backends) now
+  refuses a head with sub-microsecond digits, led by
+  `audit_sth_instant_finer_than_substrate`, before anything is written.
+- **A trace body over 1 MiB is stored (Eric 12-04, "one blob, local now").**
+  RATCHET measured 7/133 full traces over the 1 MiB inline cap; the door
+  refused them with a generic `store_backend` error. `trace_blob_floor` now
+  stores a trace body up to `TRACE_BLOB_MAX_BYTES` (64 MiB, the whole-read
+  door's bound) as ONE `Inline` row at its SHA-256: the row's `content_hash`,
+  `get_blob`/`has_blob`, the floor, I14 and a sealed envelope are unchanged,
+  and the deployment `inline_bytes_cap` is unchanged for every other blob
+  (`store_blob_local_planned_capped` takes the cap; the old name wraps it).
+  Over the bound the door refuses `trace_blob_too_large`
+  (`IngestError::TraceRefused`) BEFORE the blob or the row is stored.
+  **Held only where ingested:** persist plans and serves no trace body to a
+  peer (`file_row_of` is `None`, `may_serve` is `No` and `may_offer_blob` says
+  `no_file_row` for a trace row), so a body over Edge's `EDGE_MAX_BLOB_LEN`
+  (1 MiB + 4096) never reaches its wire; replication of those bodies is
+  post-roll (#1293). `held_blob_claim_window` (the holding-claim backlog) no longer
+  lists an inline blob over `EDGE_MAX_BLOB_LEN`, so such a body is never
+  advertised as held. A non-file row named to Edge's plan read parks on `file_row_of`
+  returning `None`, a general non-file gap on the post-roll list (a
+  `file_row_of` sibling answering NotHeld / NotAFile / File, #1291).
+
+Erased content leaves the disk, not only the reads. Found by Server on
+62.0.4 (its `erasure_floor_v62` witness).
+
+- **The scrubber leaves a trace's own ids alone.** The members
+  `trace_format` 4.0.0 types as ids (`trace_id`, `thought_id`, `task_id`,
+  `agent_id_hash`, `follow_up_thought_id`, `parent_thought_id`,
+  `task_thought_ids`, `grant_id`, `call_id`, `subject_id`, `requester_id`,
+  `authorizer_id`, `attestation_ids`, `audit_entry_id`, `discharge_ids`,
+  `veto_id`) pass the scrub untouched, whatever their value. A `grant_id`
+  such as `defer_<uuid>_1796371421.07844` holds a year-shaped window every
+  time, so every trace with a deferral segment failed its share. Witness
+  `trace_id_members_pass_the_detailed_scrub_untouched`.
+- **An owner's `consent:community_trust` grant names its head.** Ruling R2
+  (a row about another key names the owner binding) and the community-trust
+  producer landed on separate branches: together the owner's grant could not
+  be produced (`act_names_no_head`). `community_trust_refs` now gives the
+  live owner binding as `head` where the signer's person owns the node; the
+  node's own grant names none. Hosts pass `refs.head` through.
+- **The scrubber no longer eats hex ids (found by the agent on a real 3.0
+  run).** The regex pass replaced any word holding a year-shaped digit window
+  (1700 to 2023) beside a letter with `[IDENTIFIER]`, skipping only 64-hex
+  digests and UUIDs. A 16-hex `subject_id` or `agent_id_hash` and a 32-hex
+  `call_id` were replaced about one time in six. Two faults followed on the
+  share path: the scrubbed trace failed its own format's `call_id` /
+  `subject_id` patterns (`schema_trace_format_violation`, the trace kept
+  locally only), and a trace whose `agent_id_hash` was replaced stored its
+  shared rows beside the local ones (a different dedup key), so it read back
+  with every component twice. A string that is exactly one hex run of 16 or
+  more characters with at least one hex letter now passes untouched; a bare
+  16-digit number is still read as a card number. Unit witness
+  `hex_ids_pass_untouched`. A store that shared traces on the old rule keeps
+  its `[IDENTIFIER]` rows; nothing repairs them.
+- **A node keeps the addressed rows its owner makes (Server#921).** The
+  addressed copy of an owner binding (`for_key_id`) is an ownership row about
+  the node; held in the owner's voice alone, it makes the node's live-owner
+  read wait, so the node read as unowned and refused its own voice over that
+  binding (`federation_addressed_not_recipient`), which left the read
+  waiting for good. The recipient gate now passes a voice this node itself
+  signed. Until that voice lands, other addressed rows of the owner are
+  still refused there (the transport sends again). Witness `senders_node` in
+  `tests/ask_addressed_occurrence.rs` (sqlite, postgres).
+- **`submit_owner_binding` names the wait for the node's voice.** Submitted
+  through an Engine whose key is not the binding's `sub`, a row held with no
+  reason of its own answers `Waiting { reason: "waits_on_node_voice",
+  detail: <sub> }` (`engine::WAITS_ON_NODE_VOICE`); in a split home the
+  voice is due from the node's Engine. `tests/owner_binding_node_voice.rs`.
+- **The `agent_identity_ref` filter and `trace_agents` use the one resolver
+  the summaries use (rules 1 to 3).** A held named key whose summaries read
+  `thumbprint(x)` is found by filtering on `thumbprint(x)`, on both
+  backends; `trace_agents` is exactly the set of non-null references.
+- **Pins by tag.** The seven Verify deps pin `tag = "v23.15.0"` (commit
+  0302027f) and the Kernel `tag = "kernel-v0.6.22"`; the wheel requires
+  `ciris-verify>=23.15.0,<24`. A consumer pins Verify by the same tag, or
+  its lock holds two copies.
+- **The self-declared age band (CC 3.4.11; CC ruling 2026-12-04; #1307).**
+  `ask::produce::age_self_declared(pen, band, asserted_at_ms, expires_at_ms)`
+  drafts a person's own row about themselves: family
+  `age_self_declared:band:{band}:v1`, type `scores`, placed at `self` (no
+  placement parameter), one of `minor`, `under_13`, `13_15`, `16_17`,
+  `adult`; `level` is refused. `Engine::age_band_fine(caller, subject)`
+  answers this node's owner about themselves only
+  (`age_band_read_not_subject`, `age_band_read_not_owner`). It reads the
+  edition-2 rows held about the subject and signed by the subject
+  (`federation::age::self_declared_band_fine`): the newest of that series is
+  current; expired or withdrawn it reads `unknown`; a self-declared `adult`
+  raises nothing and reads `unknown`. No witness (`age_assurance`) row is
+  read by this door. The older `federation::age::age_band_fine` /
+  `age_band` are built on the pre-62 attestation query and do not see
+  edition-2 rows; no door calls them. Witness `tests/age_self_declared.rs`
+  (sqlite, postgres). Not witnessed: a withdrawn declaration.
+- **Not in this cut:** `roster_now` / `standing` on the self roster, the
+  first-join witness, and reading an agent's owner through its node.
+- **A room's content row is served to the node of a member, and to no other
+  (CC 5.2, CC 2.1; witness only, no logic change).** `may_receive` already
+  answers Yes for a row placed in a room when the asking peer is a node whose
+  in-room owner binding (authored by a room key of the concluded roster) or
+  whose one live owner's person key is in that roster, and No otherwise; a
+  missing row is Waiting. The cut is the CONCLUDED ROSTER NOW: a member who
+  joins later is served the earlier rows, a removed member nothing further.
+  `statement_for_peer` / `keep_set` go through this one answer. A chat row
+  therefore reaches the member's node WITH its disclosures (the body opens
+  there) and a stranger's node bare. A node served bare was one whose
+  in-room binding was not held and concluded on the sending node.
+  `tests/ask_room_rows.rs` (sqlite, postgres): a private pair both ways, the
+  binding decides (and a non-member's binding is No), a later joiner.
+- **`community_trust_consent_for` is re-sourced on `ask::*` (the capture gate,
+  CC 3.3.1).** It was a v62 stub (`Unsupported`), so Server's trace-sharing
+  loop read no grant. `ask::consent::community_trust_consent` reads the held
+  `consent:community_trust` rows about the node exactly as capacity consent
+  reads its rows: the parties are the node and its owner as one identity
+  (`devices_of` with history, each row's party at that row), the Kernel
+  `consent_state` fold decides, a withdrawn grant is its party's revocation.
+  It reads by CAUSAL PAST: the old `asserted_at` boundary (a signer-chosen
+  instant) is gone, so a fresh grant stands only where it names the
+  withdrawal it follows (`refs.prev`). A row of any other key is never
+  counted. `None` is "no grant held here", never "no grant exists". A
+  grant counts only where its `subject_key_ids` names BOTH the node and its
+  owner (the agent stays optional): the READ fails closed on it, so a grant
+  stated through plain `consent_row` (no subjects) is not counted, whatever
+  door admitted it. The public signature (`Engine::community_trust_consent_for`, pyo3
+  `community_trust_consent_json`) is unchanged. Witness
+  `tests/community_trust_consent.rs` (sqlite, postgres).
+- **The owner can withdraw the node's capture grant; a fresh grant names the
+  withdrawal it follows (CC 3.3.1, CC 2.4.1.1 rule 2).** Withdrawal authority
+  for a non-author reads the TARGET's `subject_key_ids`, and `consent_row`
+  wrote none for this leaf, so the owner's withdrawal of the node's grant was
+  not admitted. New `produce::community_trust_grant(pen, statement, owner,
+  agent)` states `subject_key_ids` = the node, its owner and the agent key
+  where the host passes one (the producer reads no store: the caller names the
+  owner at the draft's instant). `consent_row` is unchanged. New
+  `ask::consent::community_trust_refs` / `Engine::community_trust_refs`
+  compute `also.voice`, `prev` and `also.cites` over the leaf's held rows
+  about the node, so a fresh grant after a withdrawal has it in its causal
+  past with no row id threaded by the host (a sibling of `consent_refs`, not a
+  flag on it: the two series are told apart only by which leaf is being
+  stated). The Kernel's joint rule still holds: a party's standing withdrawal
+  blocks until THAT party grants again.
+- **An addressed row is served to the peer it addresses (Server#921; CC 2.1,
+  CC 5.4.6, CC 6.1.9).** `ask::audience::may_receive` already answered by the
+  crate's placement (an addressed row is placed at the signer's self and its
+  ONE `for_key_id` recipient) and by the peer's own key or its one live owner's
+  keys; only its docs still said commons-only and `peer` unused. They now say
+  what it does, and `tests/ask_addressed_occurrence.rs` (sqlite, postgres)
+  witnesses it: an occurrence at `self` addressed to A's person is `Yes` for
+  A's node and A, `No` for a third node and a third person; addressed to a node
+  key, `Yes` for that node only; an unaddressed self row is `No` for a
+  stranger; a commons row stays `Yes`; `may_receive_many` agrees. A second
+  occurrence of the SAME device addressed to a contact leaves the device
+  listed once (`seats::devices_of`): its `refs.head` is a held row of the
+  person's roster (the key record or the newest occurrence row), `also.cites`
+  of the device's record is optional, and nothing names the addressed binding.
+- **The node seat belongs to the node key (Server's split home).**
+  `register_self_federation_key` told the backend "this key is the node" on
+  EVERY call, so after the split the agent engine registering `agent` again
+  silently moved the node seat back to the agent key. The seat is what
+  `ingest`'s run_kind=mock refusal asks (`is_canonical_effective(seat)`: a
+  seat on the agent key let a signed mock trace through on a canonical node),
+  and what fountain admission and the rotation-on-removal bump read. It now
+  tells the seat ONLY when the identity set includes `node`; the constructors
+  and `ensure_backend_node_key` still tell an engine's own key. No new
+  refusal. Witness `tests/node_seat_and_retired_key_door.rs` (sqlite,
+  postgres): the seat is the node's after every step of the split home's
+  sequence, and the shared constructor still gives `node_key_conflict`.
+- **The PyO3 surface no longer refuses every call of the agent Engine in a
+  split home (`node_key_conflict`).** Every PyO3 door built its per-call
+  `Engine` view through `try_from_shared_with_local`, which claims and
+  conflict-checks the node seat; after the node split off and took the seat,
+  every later call through the agent's Python `Engine` (Server's 365-day
+  `register_self_federation_key("agent")` renewal) was a `RuntimeError`. The
+  claim belongs to OPENING an engine. The 24 per-call views (`shared_view`)
+  and the consent-sweep view in `receive_and_persist` now use the crate-private
+  `Engine::view_of_opened`: the same fields, no conflict, an empty seat may be
+  filled, a held seat is never moved or refused. The open paths
+  (`try_from_shared_with_local`, the process-singleton `current_rust_engine`)
+  keep the conflict; the Rust assertion that the agent key after the split is
+  `NodeKeyConflict` stays. Witness `ffi::pyo3::node_seat_view_tests` (sqlite,
+  postgres): the agent Engine re-registers `agent` after the split, gets the
+  same identity ref, one more ordinary call succeeds, the seat stays the node's,
+  and each key has one record with one type.
+- **`Engine::register_federation_key` is retired by name.** The JSON key
+  door's `put_public_key` has been `Unsupported` since 62.0.4, so the door
+  failed with "directory ops proxy: method put_public_key has no DirectoryOp"
+  (not a capsule gap). It now answers `Unsupported { method:
+  "register_federation_key" }` before the directory is asked, as the Python
+  arm does (`RuntimeError`), and writes nothing. Register a key as its
+  edition-2 statement (`register_self_federation_key`,
+  `put_edition2_statement`). The docs that called it live are corrected.
+- **One key, one identity set: `register_self_federation_key` refuses a
+  re-type.** Before, a key whose held own record said `agent`, asked to
+  register as `node`, signed and admitted a SECOND own record; the two
+  disagreed, `ask::admit::identity_types_of` read `None`, and every row the
+  key signed was Held (traces included). CIRISServer's split home (the
+  folded agent's engine key is `agent`; the node mints its own key) hit this
+  when its boot registered `node` first. It now refuses
+  `key_record_identity_type_change` (`Error::InvalidArgument`, `ValueError`
+  in Python) before anything is signed and before the backend is told the
+  key is the node's. A restart with the same set still re-registers nothing
+  and succeeds. Witness `tests/register_self_key_type_change.rs` (sqlite,
+  postgres); dropping the guard turns both red.
+- **The two agent manifests the steward signed are frozen.**
+  `tests/agent_manifest_frozen_vectors.rs` pins
+  `accord_manifest_v2_message` / `identity_template_v1_message` and both
+  domain-preimage hashes for the A1 signatures of 2026-12-04, so a change to
+  the message, the canonicalizer or the preimage fails before it invalidates
+  a signature already made.
+- **Two reads for Edge's MLS door, to compare persons each read at its own
+  row.** `Engine::party_at(signer, row)` is the Kernel's `party_of` over the
+  seat lane's reading (the one capacity consent uses): `Party::Person(p)`
+  where the person the signer speaks for AT THAT ROW (never at the head, so
+  an evicted device's earlier rows still name its person) is `p`, else
+  `Party::Unresolved(signer)`; an agent key is itself, a voice's first room
+  key is the voice; `AskError::Waiting` where the row is not held. The
+  gather is the row, its past, the signer's key lane and the lane of each
+  identity the signer's occurrence rows name (the evicted rosters
+  included). `Party` is the Kernel's, re-exported as `ask::party::Party`.
+  `Engine::mls_leaf_vouches(room: &GroupId32, leaf_key: &[u8], at: &RowId, presented: &[PresentedVouch])` returns every PRESENTED
+  `mls:leaf_vouch` whose opening names `(leaf_key, room)`, each as a
+  `LeafVouchAt { vouch, signer, status, suite }` (`suite` is the entry's:
+  77 on the pinned Verify), sorted by row id, none picked:
+  `Live` (the Kernel's `leaf_vouch_live` at `at`'s own `asserted_at`),
+  `Lapsed` (not live, its `valid_until` is not after `at`, and the Kernel
+  reads it live at `valid_until - 1`: ended by its term alone, which CC 5.1
+  accepts on exactly an Update that replaces the leaf) or `NotLive`
+  (withdrawn, device revoked, not yet valid, member unseated; no replacement: CC pre17, no row names a vouch but its withdrawal).
+  A leaf key is 32 bytes (suite 77) or 1984 (suite 61517): any other width
+  is `MlsError::LeafKeyWidth(width)`; a 1984-byte key matches nothing until
+  Verify's entry carries one. No caller clock; liveness is never re-derived
+  in persist.
+- **Which vouches ended, in one pass (CC pre17, tag 0cfb94b1, commit
+  844d6edd).** `Engine::mls_vouch_ends(room, at, presented)` returns, for
+  every presented vouch of the room (all leaf keys), `VouchEnd { vouch,
+  leaf_key, signer, how }` with `how` `Withdrawn` (a withdrawal in `at`'s past
+  ended it) or `Lapsed` (its term is over); sorted by vouch id; a vouch not
+  live for another reason is not reported; there is no `Replaced`.
+  `Engine::mls_vouch_ends_draft(room, parents, at_ms, presented)` is the same
+  fold over a Commit not yet placed: the union of the parents' pasts plus the
+  parents, at `at_ms`; `parents` must include the roster head row (a placed
+  Commit names `head`; without it the seat side is empty). The draft answer
+  equals the placed answer for the same parents and instant.
+  **A vouch's room comes only from the presented tree.** `PresentedVouch {
+  statement, opening }` is one leaf credential: the vouch statement bytes and
+  the opening of its `[leaf_key, room, 77]` entry; persist checks the opening
+  against the vouch's blinded digest and reads the room from it alone. An
+  opening this node holds elsewhere gives no room, so two nodes with the same
+  rows read alike. A presented vouch persist cannot read is
+  `MlsError::PresentedVouch { index, vouch, why }` naming that leaf. A
+  withdrawal ends a vouch only for the room whose scope it is placed at (read
+  from the withdrawal row's own placement); `produce::mls::leaf_vouch_withdraw`
+  writes one. Where `at`, or a row `at`'s past names, is not held, BOTH reads
+  return `MlsError::Waiting(row)`, naming it, never a partial answer.
+  **A read waits only on rows inside its own causal past.** The room is
+  presented over the anchor (or the draft's parents) and the presented
+  vouches, each with its past, never over every Commit of the room: a Commit
+  whose `prev` nobody holds stalls only the reads whose past holds it (before,
+  one such Commit made every later read of the room wait, a room-wide denial
+  of service). `seats.rs`' general rule is unchanged. A withdrawal counts only
+  from the vouch's author (the Kernel's `withdraws::admits`; a stranger's
+  withdrawal of another's vouch ends nothing).
+- **Consent rows, CC pre13 rulings R2 and R3 (`produce::consent_row`).**
+  R2 (CC 3.3.1): a row names `refs.head` where its signer is the OWNER of the
+  key the row is about, whether that key is its `for_key_id` or, with none,
+  its attested key (`sub`): an owner's `consent:community_trust` for its node
+  needs no `for_key_id` and now carries (and REQUIRES) the owner binding; the
+  refusal for no head names `act_names_no_head`. The one decision is "the key
+  the row is about is not the signer's own"; a person's row about itself
+  still takes no head. R3: a consent-leaf renewal or changed grant
+  (`consent:state:*`, `consent:stream:*`, `consent:partnership_grant`,
+  `consent:community_trust`, `consent:scope:*`) is row type `scores` naming
+  its latest earlier row under `refs.prev`: no `supersedes`, no
+  `refs.target`. `ConsentStatement.replaces` is kept: it is the earlier row's
+  statement, checked as before (same family, sub, dimension, author) and now
+  WRITTEN AS `refs.prev` (where `prev` is also set the two must name one
+  row). `consent:replication` (`consent_grant`) is unchanged: `supersedes` +
+  `refs.target`. No reader of a consent-leaf row depends on its `supersedes`
+  (`ask::consent` folds by the Kernel's `consent_read_why`; its `target_of`
+  was never called).
+- **`occurrence_revocation_payload` refuses an empty `cites`** with
+  `InvalidArgument` (it omitted `refs.also`, which fp:138 requires), as
+  `evict_device` does. Doc fixes: `capacity_score` is placed where the caller
+  says (it writes `cohort_scope`), and `resign`'s doc no longer says the
+  schema has no table for a resignation (pre13 `membership-resignation`,
+  fp:86; its `trusted_through` and `reason` are the MLS step).
+- **The MLS step (CC 5.1, pre17; Kernel 0.6.22, Verify 23.15).** Pins as
+  under "Pins by tag"; the CC vendored files at pre17 (194 families). Producers: `group:roster`
+  `mls`; Commit `mls`/`call`/tree digest, no `group`; KeyPackage `suite`,
+  `last_resort` and the one joined-at cite (`KeyPackageFacts::joined_at`;
+  two cites are Verify's refusal, an unheld cite waits); Welcome `voice`;
+  leaf vouch `suite` and variable key; `also.voice` on the four.
+  `evict_device` and the resignation take `trusted_through` (at most 64,
+  `trusted_through_too_many`); `revoke_key` writes `key:revocation`;
+  `Engine::trusted_through_of`.
+  **Withdrawals.** `produce::mls::leaf_vouch_withdrawal` writes a vouch
+  withdrawal at a room's scope from the vouch's statement and refuses a
+  signer that is not its author; `leaf_vouch_withdraw` is the row-id form
+  with no author check. The Engine's `mls_leaf_vouch_withdrawal`
+  refuses with `MlsError::WithdrawalUnanswered(row)` while the device has an
+  uncited withdrawal in the room (at most one unanswered). A Commit's
+  `also.cites` carry the withdrawals it answers, oldest first
+  (`CommitFacts::follows`; no count bound). `Engine::mls_uncited_withdrawals`
+  is the committer's read. Admission adds no scope or signer rule (Verify's tables
+  give a `withdraws` none); the reads apply both: a withdrawal ends a vouch
+  only where its author signed it and it is placed at that room's scope. The
+  limit of one unanswered withdrawal is per room, counting a cite from a
+  Commit of any group of the room. Known gap: the withdrawal reads still
+  gather the whole room, so a Commit nobody can complete makes them wait.
+  **Reads.** The `_from` reads take `me: &[Key]` (0.6.22's "reader's
+  start"); the gather includes the room's Welcome rows;
+  `Engine::mls_welcome_starts`; `CommitRow::is_acceptance` (a
+  `membership:` row whose dimension is `membership:acceptance:v1`);
+  `welcome_counts` and the `key_package_served` gate go through the Kernel.
+  A non-empty array of tag-60 redacted elements reads as Blind
+  (Verify 23.14 `carries_clear`).
+  **Trace door (M3, M3b).** A trace row's `run_kind` is derived at seal from
+  its components' signed `data.run_kind`: uniform gives that value; on a
+  trace that declares no format, one `mock` gives `mock` (a declared-format
+  trace whose components disagree, mock included, is refused
+  `schema_run_kind_conflict` by the format gate); a mix of two non-mock kinds, a component with none, a
+  value outside the six (production, prod-personal, prod-managed, qa,
+  battery, mock) or no components is `trace_field_shape_violation`, in
+  `seal_trace_row` and `keep_trace_local`. Persist's manifest-`schema` check
+  and signer-kind pre-check are gone: Verify's `check_trace_complete` and
+  `identity_types_at` judge them (`trace_field_shape_violation`,
+  `trace_signer_not_agent`), named by Verify's own tokens. Kept: manifest
+  required, the hash/length/count binding, `trace_run_kind_mock`. The blob is
+  written first; a row the door then refuses leaves no blob behind (the
+  blob is discarded unless it was held before; a store fault keeps it).
+  **Wire change:** the row states `run_kind` as a top-level member and the
+  manifest states none. A row whose manifest carries `run_kind` (every row
+  sealed by 62.0.4) is refused, and a 62.0.4 door refuses a 62.0.5 row whose
+  trace has a run kind. Upgrade sealers and receivers together.
+  Witnesses: `mls_step`, `mls_rows`, `mls_reads`, `present_mls`,
+  `trace_run_kind`, on sqlite and Postgres.
+- **The SQLite erasure floor.** On 62.0.4 a withdrawal answered every read
+  clean and still left the withdrawn chat text, the small file's bytes and
+  the large file's blob in `-wal`; a checkpoint would have moved them into
+  the main file's freed pages. Now the writer runs with
+  `PRAGMA secure_delete = ON` (a deleted cell and a freed page are zeroed),
+  and every SQLite write that erases withdrawn, taken-down or purged content
+  runs `PRAGMA wal_checkpoint(TRUNCATE)` once it commits
+  (`SqliteBackend::write_erasing`). Those writes: blob deletion (disclosures,
+  file blobs, chunks), the erased-row drop, the purge's row drop, trace
+  erasure (purge and per-agent), the tombstoned attestation and statement
+  deletes, fountain hard eviction, an abandoned stream, and a community DEK's
+  destruction (CC 2.6.1.10, CC 6.1.5).
+- **A truncation a reader blocks is owed, not passed.** The checkpoint waits
+  500 ms for readers rather than the writer's 30 s busy timeout; what a
+  reader's snapshot still holds is marked and truncated after the next write
+  on the store. `SqliteBackend::erasure_floor_pending()` reads the mark.
+- **Not covered: age-based retention** (`retention::sqlite`,
+  `maintenance::sqlite`). It deletes on its own connection, outside the
+  erasure door, and is not a withdrawal.
+- **Postgres: a deployment matter.** `VACUUM` marks dead tuples reusable but
+  does not zero them, and the WAL and any archives keep old images for their
+  retention. Physical erasure on Postgres needs per-row keys destroyed on
+  erasure (crypto-shredding), which is not in this release; size WAL archive
+  retention to the erasure SLA.
+- **Witness.** `tests/erasure_floor_v62.rs` puts a chat row, a small file
+  and a large file at a node that did not sign them, withdraws each, and
+  scans every file under the store's directory for each payload's marker
+  (found before, none after). Red on 62.0.4.
+- **A withdrawn small file leaves no live rows** (found by Server's erasure
+  witness). The small-file cut dropped the row BEFORE the disclosure cut
+  ran, so that cut found no row and the file's `name` disclosure stayed in
+  `federation_blobs`. A copy of the bytes held at the file's digest (a host
+  that also offers them through `put_file_bytes`) was never deleted either.
+  `blobs::cut_if_withdrawn` now cuts the row's disclosures (tombstoned) while
+  the row is held, then drops the row, then deletes the blob at its digest.
+  The witness now signs both files blind with marked names and offers the
+  small file's bytes too; removing either half of the fix turns it red.
+
+Agent 3 uses trace schema version 4 (CIRISAgent 2.25.0, trace format 4.0.0).
+
+- **Ten summary rows.** `TRACE_SUMMARY_EXTRACTION` appends
+  `pdma_plausibility_score`, `pdma_domain_alignment`,
+  `pdma_ethical_alignment_score`, `pdma_weight_alignment_score` (DMA_RESULTS,
+  mean); `idma_rule_decline`, `idma_rule_none`, `idma_change_stated`
+  (IDMA_RESULT, any); `iris_v_failed`, `iris_g_failed`, `iris_f_failed`
+  (CONSCIENCE_RESULT, any). The existing rows stay, so v2.24.x agents still
+  read. `TraceSummary` gains one `Option` field per row (a struct literal
+  must name them); `TRACE_SUMMARY_EXTRACTION_SHA256` moves (to
+  `91e5fa5b…` with the eleventh row below), which Server's `/v1/health` and
+  the agent's emitter test assert.
+- **Three ACTION_RESULT rows.** `benefit_exchanged` (any),
+  `requester_kind` (owner | other | none) and `run_kind` (the signed run
+  kind the scorer selects production rows by), each a `TraceSummary`
+  field. The requester's pseudonym, `requester_id`, is stored with the row
+  but is not a summary row and is never listed.
+- **Seven version and policy rows.** `agent_version`, `verify_version`
+  (SNAPSHOT_AND_CONTEXT); `policy_version` (the max over the thought's
+  model calls) and `signed_guidance_in_force`, `amendment_in_force`,
+  `id_scoped`, `advisory_rule` (any), flat on ACTION_RESULT: the per-call
+  context manifest lives in `trace_llm_calls`, which the summary does not
+  read, so the agent folds its calls into ACTION_RESULT.
+- **The `"4.0.0"` label.** `SUPPORTED_VERSIONS` admits it on the JCS path,
+  as 3.1.0–3.3.0 before it.
+- **Trace format 4.0.0 vendored.** `trace_format_v4_0_0.json`, byte-exact
+  from CIRISAgent@0b546b038 (blob 3b51b40a, the agent's LOCKED 4.0.0;
+  it adds VERB_SECOND_PASS_RESULT `m1_confidence`, a summary row
+  (below), and CONSCIENCE_RESULT `iris_f.difference_required`, not one), pinned by
+  `TRACE_FORMAT_V4_0_0_PIN`; a trace declaring
+  `deployment_profile.trace_format_version` "4.0.0" validates against it.
+  Re-pinned to CIRISAgent@f20bbe087 (blob a678e501, sha256 c6dd24f7…, the
+  file RATCHET locked in crc-v1e §8) for ACTION_RESULT `manifest_digest_alg`
+  and `thought_manifests_digest` (both REQUIRED), `call_manifest_digests`
+  and, on a task-ending thought, `task_thought_ids`,
+  `task_thought_manifests`, `task_policy_digests`, `task_manifests_digest`;
+  CONSCIENCE_RESULT `verdict_read_stages`, `verdict_read_calls`; the
+  manifest segment's `output_of`. A call with no manifest is the string
+  "none" in `call_manifest_digests` (a null item is refused); `output_of`
+  is a 32-hex call id, "engine" or "unknown". None is a
+  summary row, so the extraction manifest does not move for them. Found
+  by the agent on Server's wheel (pinned at 5aaa2d06, blob 3b51b40a): every
+  real 3.0 trace was refused `schema_trace_format_violation`.
+  `tests/trace_format_400_section8.rs` checks the agent's own 3.0 detailed
+  traces from a 0.6 node (agent 186fdd7f7, mock run, unsigned local
+  copies): each passes; each without `manifest_digest_alg` or
+  `thought_manifests_digest` is refused; a "none" item passes, a null item,
+  an unknown member and a stage outside the four are refused. Against the
+  old blob the positive cases go red. RATCHET's six live traces (CI run
+  47476053126, qa) pass the same gate when stamped 4.0.0; live traces are
+  not committed.
+  The agent declares it once its `TRACE_FORMAT_MIN_PERSIST` names this
+  release.
+- **Witnesses.** `trace_schema_v4_summary` (sqlite + postgres: each fold,
+  and a v2.24 trace reads `None` for every new field); `tests/trace_format_400.rs`
+  (the agent's own sealed batches: each field reads back what its
+  component carried, and the requester's pseudonym never reaches a listing).
+  `benefit_exchanged` true is witnessed by the fold test on constructed
+  rows: every sealed harness run is mock, qa or battery, which cannot
+  exchange a benefit. Those batches come from a 0.5.255
+  seal (stamped 3.0.0, no format declared); a whole trace declaring 4.0.0
+  comes only from a 0.6 seal.
+- **An eleventh summary row, `m1_confidence`** (RATCHET crc-v1e §7).
+  VERB_SECOND_PASS_RESULT `m1_confidence` (the agent's confidence in its M1
+  verdict, 0..1, generic), mean over the trace's results, appended to
+  `TRACE_SUMMARY_EXTRACTION` and read as `TraceSummary::m1_confidence`;
+  `TRACE_SUMMARY_EXTRACTION_SHA256` is
+  `91e5fa5b…` (it was `33b85a76…` before this row). `iris_f.difference_required`
+  stays not a row.
+
+**`Engine::accord_roster` / `Engine.accord_roster_json`** (CSD-067 §2
+`accord:holders`, §3 "the holder roster"). One read of who the accord is on
+this node: the bundle(s) in force (object id, version, `asserted_at`, `prev`,
+halt fuse, scope; each tip of a fork, `forked` true), the holders (identity
+reference, `kid`, hardware class, post-quantum custody, recovery commitment,
+key-record row id), the serve seats, and the threshold `(m, n)` as
+`accord_threshold` answers it. A host no longer decodes
+`trust_root_bundle_response_json`. Only what the bundle SIGNS is served: no
+holder names (the ceremony's `A1`/`B1`/`C1` ride no wire) and no key bytes
+(fetch the record). Nothing held answers `held: false`, empty lists and the
+strict majority of no holders, never an error; a directory failure raises.
+`genesis::accord_roster_of` is the pure form.
+
+The capacity scorer's reads (CIRISServer#931; Eric: all of it rides this cut).
+
+- **`TraceFilter::completed_window`.** `CompletedWindow { from, to }` keeps
+  a trace when `from < completed_at <= to`, `completed_at` being the
+  summary's (the latest component timestamp). Decided per trace, so a
+  trace is in or out whole; no node clock decides membership (RATCHET
+  crc-v1e §5 rule 7), unlike `admitted_window`.
+- **`TraceFilter::agent_identity_ref` and `ReadEngine::trace_agents`**
+  (`Engine::trace_agents`). The filter keeps the traces whose row `iss` is the
+  given identity reference (the admitted row's `signing_key_id`, as
+  `distinct_requesters` reads it), AND-composed with every other filter; a
+  kept-local trace (signed by a name) and a value that is not a reference
+  match nothing. `trace_agents(window, scope)` returns the distinct
+  identity references of the trace rows admitted in `window` (the
+  `admitted_window` rule), sorted, from one `SELECT DISTINCT` per backend;
+  the scope gate (§4.3) applies as on every trace read. Both read rule 1 only:
+  an earlier-form named key an upgraded node holds is not matched by name.
+- **`TraceSummary::agent_identity_ref`.** The agent's identity reference in
+  `iss` form, on every summary read of both backends. An admitted trace's
+  `signature_key_id` is already its row's verified `iss`, stable across
+  rotation, and is used as is. An earlier-form named key an upgraded node
+  holds resolves to its composite key's thumbprint URI. Otherwise `None`
+  (a locally kept trace, a key not held, a hybrid-pending key). A scorer
+  names the agent by this, never by `agent_key_id`.
+- **`Engine::capacity_consent(scorer, subject, at, now_ms)`.** Does
+  subject K's consent cover `analyze:capacity`? It returns a stance
+  (`Granted`, `Revoked`, `Expired` or `Unspecified`), the rows behind it
+  (`principal`, `path`, `row_id`; the grants a capacity row names), and the
+  rows still waiting on their past. No consent row names a scorer: the
+  scorer argument only refuses a key scoring itself (`SelfScoring`). The
+  parties are K and its owner's identity, the latter one party across
+  every key its roster ever held. Each row belongs to the person its signer
+  spoke for at that row. Any party's standing revoke wins, a withdrawn
+  revoke still blocks, and an expired grant neither grants nor blocks. A
+  bare `analyze` grant covers the ask. The rule is the Kernel's (0.6.17
+  `consent_read_why`; Constitution rulings C1, C1.9). A person subject is
+  refused as not yet supported.
+- **Consent rows name their context** (Constitution ruling C2).
+  `ConsentStatement` gains `head` (the owner-binding, required on an
+  owner's row for another key), `voice` (the signer's roster head), `prev`
+  (the party's previous consent row for that key) and `cites` (its
+  concurrent revocations). `Engine::consent_refs(signer, for_key)` works
+  all four out from held rows, so a host never assembles them. A grant
+  that omits them is a valid row that undoes nothing. Callers building a
+  `ConsentStatement` literal must add the four fields.
+- **`capacity_score`: the capacity evidence row** (CC 2.6.1.4 tables).
+  Grants travel in `refs.also.cites`. `consent_basis` is
+  `[{principal, paths, grant}]`. Sets are sorted by the bytes of each
+  element's encoding. The grant set must equal the cites only where a
+  basis is present. `score` and `confidence` are both present or both
+  absent; both absent is an indeterminate row. An indeterminate factor row
+  requires its eleven members (`consent_basis`, `sample_size`,
+  `feature_dim`, `n_eff_pr`, `n_eff_h`, `window`, `rows_excluded`,
+  `distinct_requesters`, `window_from`, `window_to`, `projection`). An
+  indeterminate composite is refused. `capacity:relay_delivery` has no
+  indeterminate form and always requires `advertiser_key_id`, `stream_id`
+  and `epoch`. The read-back compares sets in any order.
+- **A trace names its owner** (Constitution ruling T1, CC 3.1.5).
+  `seal_trace_row(signer, trace, level, heads)` takes `&seats::OwnerHeads`,
+  from `Engine::trace_owner_heads(agent)`. It writes the newest live
+  owner-binding in `refs.head` and the others in `refs.further_heads`; an
+  agent with no owner gets no `refs`. This is a clean break: the host is
+  the caller and passes the heads.
+- **`Engine::distinct_requesters` and `Engine::owner_change_in`: the
+  people count** (CIRISServer#931). The count is the distinct non-null
+  `requester_id` over the agent's production traces (`run_kind` in
+  production, prod-personal or prod-managed) with `benefit_exchanged`
+  true and completion in `(from, to]`. Both backends run the same filter,
+  `ReadEngine::served_traces`. Each trace's owner is read over its own
+  trace row's causal past, with Kernel `seat::one_owner` /
+  `owner_at_rows`. A window whose traces read two owners is refused
+  `OwnerChangedInWindow { at_ms }`. A trace that reads no owner, including
+  one with no held row, is refused `NoOwnerAtCompletion { at_ms }`;
+  `NoOwner` takes precedence over `Two`. `owner_change_in(agent, window)`
+  returns `Result<Option<u64>, PeopleCountError>`, and `PeopleCountError`
+  gains `Row`. The agent is named by its identity reference.
+- **Interim, still in this cut:** persist's presentation gives an
+  owner-binding offer edges to the held `key:record` rows of its keys
+  (`ask::seats::name_owner_records`), so the owner's registration gate is
+  read beside a trace's cut. No signed byte changes. It goes once persist
+  takes the Kernel's reading of the registration from the concluded set. A
+  trace row's `refs.head` and `refs.further_heads` are now edges of its
+  causal past.
+- The owner reading is the Kernel's `seat::one_owner` / `owner_at_rows`
+  (the Kernel pin is under "Pins by tag").
+
 ## [62.0.4] - 2026-12-03
 
 A host reads its own rows with their blind members, and a blind draft can no

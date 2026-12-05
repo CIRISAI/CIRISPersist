@@ -3,11 +3,14 @@
 **Audience:** the CIRISLens team. Lens hands every inbound trace batch to
 `ciris_persist.Engine.receive_and_persist(bytes)` instead of writing rows
 itself ([FSD §3.5](../FSD/CIRIS_PERSIST.md)). Persist parses, verifies,
-scrubs, signs and stores the batch; lens keeps its scrubber and its derived
+scrubs and stores the batch; lens keeps its scrubber and its derived
 analytics.
 
-Every persisted row carries a cryptographic scrub envelope (FSD §3.3 step 3.5;
-THREAT_MODEL.md AV-24), so `Engine` always requires a `signing_key_id`. See §11.
+Every persisted row carries the scrub facts (`original_content_hash`,
+`scrub_key_id`, `scrub_timestamp`, the treatment claims; FSD §3.3 step 3.5).
+Since v62.0.5 they are recorded, not signed: the signed object is the trace's
+composite edition-2 statement (THREAT_MODEL.md AV-24). `Engine` still requires
+a `signing_key_id`. See §11.
 
 ---
 
@@ -23,9 +26,9 @@ ENGINE = Engine(
     scrubber=lambda envelope: (scrub_envelope_dict(envelope), 0),
 )
 
-# One-time, at deploy: publish the lens's public key. The same key signs
-# every row's scrub envelope and is the key the registry stores
-# (PoB §3.2 — addressing IS identity).
+# One-time, at deploy: publish the lens's public key, the key the registry
+# stores (PoB §3.2 — addressing IS identity). Since v62.0.5 it signs no
+# scrub envelope.
 publish_to_registry("lens-scrub-v1", ENGINE.public_key_b64())
 
 # Every request:
@@ -132,18 +135,17 @@ THREAT_MODEL.md AV-26 is the background.
 
 Trace verification looks the signer up by `signature_key_id` in
 `federation_keys` (`lookup_public_key`; an expired row does not match).
-Register each agent's key there as a `SignedKeyRecord`:
+Register each agent's key there as its edition-2 `key:record` statement
+(CC 2.4.1.1):
 
 ```python
-ENGINE.register_federation_key(signed_key_record_json)  # verify-then-store
-# or, during the hybrid-pending (Ed25519-only) window:
-ENGINE.put_public_key(signed_key_record_json)
+ENGINE.put_edition2_statement(key_record_statement)   # an agent's key record
+ENGINE.register_self_federation_key("agent")          # this engine's own key
 ```
 
-`register_federation_key` hybrid-verifies the record's scrub signature
-(Ed25519 + ML-DSA-65, Strict) before storing; any failure stores nothing.
-`put_public_key` accepts a hybrid-pending record whose PQC half is attached
-later. Both are idempotent on identical content.
+**v62: the JSON doors are retired.** `register_federation_key` and
+`put_public_key` (the `SignedKeyRecord` JSON) refuse `Unsupported`
+(`RuntimeError`) and write nothing; a key arrives as a statement.
 
 `register_public_key(signature_key_id, public_key_b64, agent_id_hash=None)`
 writes the separate **lens audit-chain directory** (`accord_public_keys`). It
@@ -277,7 +279,7 @@ supported set is rejected with HTTP 422 and detail
 
 ```python
 import ciris_persist as cp
-print(cp.SUPPORTED_SCHEMA_VERSIONS)  # → ["2.7.0", "2.7.9", "2.7.legacy", "3.0.0", "3.1.0", "3.1.1", "3.2.0", "3.3.0"]
+print(cp.SUPPORTED_SCHEMA_VERSIONS)  # → ["2.7.0", "2.7.9", "2.7.legacy", "3.0.0", "3.1.0", "3.1.1", "3.2.0", "3.3.0", "4.0.0"]
 ```
 
 The set is `crate::schema::version::SUPPORTED_VERSIONS`. Supporting a new
@@ -347,10 +349,15 @@ Use plain `postgres:16`, the image CI uses.
 
 ## 11. Scrub-signing pipeline
 
-Every persisted row carries a cryptographic scrub envelope:
-`(original_content_hash, scrub_signature, scrub_key_id, scrub_timestamp)`.
-**Always populated, every component, every trace level.** There is no
-"skip signing" path.
+Every persisted row carries the scrub facts:
+`(original_content_hash, scrub_key_id, scrub_timestamp)` and the treatment
+claims. **Always populated, every component, every trace level.**
+
+> **v62.0.5 — the scrub signature is retired.** The plain-Ed25519
+> `scrub_signature` below is no longer produced or served (the column is
+> left unwritten; `TraceComponentRow` / `TraceEnvelopeRefs` have no such
+> field). The signed object is the trace's composite edition-2 statement.
+> What follows describes the design before v62.0.5.
 
 ### Key custody
 

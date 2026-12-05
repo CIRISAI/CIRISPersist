@@ -36,11 +36,11 @@ use crate::present::k5::derived::{self, Claim};
 use crate::present::k5::graph::Graph;
 use crate::present::k5::key_end::KeyView;
 use crate::present::k5::layers::{self, Concluded};
-use crate::present::k5::seat::{Persons, SeatLaw, Seats};
+use crate::present::k5::seat::{self, Persons, SeatLaw, Seats};
 use crate::present::seat::PersistCut;
 use crate::present::{Id, Key, PRow};
 
-const OWNERSHIP: &str = "ownership:{relation}:{target_kind}:{version}";
+pub(super) const OWNERSHIP: &str = "ownership:{relation}:{target_kind}:{version}";
 
 fn text(r: &PRow, member: &str) -> Option<String> {
     r.payload
@@ -54,11 +54,11 @@ fn named(r: &PRow, role: &str) -> Option<RowId> {
     r.refs.iter().find(|n| n.role == role).map(|n| n.row)
 }
 
-fn ends(r: &PRow) -> bool {
+pub(super) fn ends(r: &PRow) -> bool {
     r.row_type == attestation_type::WITHDRAWS || r.row_type == attestation_type::RECANTS
 }
 
-fn fam(dimension: &str) -> Result<String, AskError> {
+pub(super) fn fam(dimension: &str) -> Result<String, AskError> {
     family_of_dimension(dimension).ok_or(AskError::Undecided {
         what: "the dimension resolves to no registered family at this pin",
     })
@@ -680,11 +680,11 @@ impl ConsentRow for CRow<'_> {
 /// The readings consent asks of the rest of the crate, over the seat lane's
 /// ONE conclusion (`Presented::read`): the key view, `Persons::voice`, and
 /// `Seats::owner`, each over the concluded rows in a row's past.
-struct SeatReading<'c, 'a, 's> {
-    sc: &'c Concluded<'a, PRow>,
-    law: &'c SeatLaw,
-    spec: &'c PersistCut<'s>,
-    kv: &'c dyn KeyView<Id, Key>,
+pub(super) struct SeatReading<'c, 'a, 's> {
+    pub(super) sc: &'c Concluded<'a, PRow>,
+    pub(super) law: &'c SeatLaw,
+    pub(super) spec: &'c PersistCut<'s>,
+    pub(super) kv: &'c dyn KeyView<Id, Key>,
 }
 
 impl<'a> SeatReading<'_, 'a, '_> {
@@ -716,8 +716,22 @@ impl Reading<Id, Key> for SeatReading<'_, '_, '_> {
         self.kv.counts(row, key)
     }
     fn person(&self, key: &Key, row: &Id, inclusive: bool) -> Option<Key> {
+        if inclusive {
+            // v62.0.5 (Kernel 0.6.20, M10.5): the party of a row `key`
+            // AUTHORED is `seat::author_person_at`: the voice, unless an end of
+            // the key this node holds (a landed self-roster eviction, a
+            // revocation) does not reach the row.
+            let at = self.sc.g.idx(row)?;
+            return seat::author_person_at(self.sc, at, self.law, self.spec, key);
+        }
         let rows = self.past(Some(row), inclusive);
         Persons::over(&rows, self.law, self.spec, None, self.kv).voice(key)
+    }
+    /// M10.6′ (Kernel 0.6.20): the party of a revocation `key` authored, in
+    /// the revocation's own past, no end read (`seat::author_revoker_at`).
+    fn revoker(&self, key: &Key, row: &Id) -> Option<Key> {
+        let at = self.sc.g.idx(row)?;
+        seat::author_revoker_at(self.sc, at, self.law, self.spec, key)
     }
     /// `Seats::owner` over the concluded rows in the row's past (the Kernel,
     /// retracting K14: the key lane already reads a revocation once by causal

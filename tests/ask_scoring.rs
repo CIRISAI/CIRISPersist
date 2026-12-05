@@ -15,18 +15,19 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::produce::Pen;
+use ciris_persist::ask::consent::capacity_consent;
+use ciris_persist::ask::produce::{consent_row, ClaimScope, ConsentStatement, Pen};
 use ciris_persist::ask::rows::decode_statement;
 use ciris_persist::ask::scoring::{
     capacity_rows_about, capacity_rows_by, capacity_score, equivocations, retraction_ledger,
-    trace_holding, trace_holding_by_hash, CapacityMeasure, CapacityScore, RelayDelivery,
-    RetractionKind, EQUIVOCATION_KIND,
+    trace_holding, trace_holding_by_hash, CapacityMeasure, CapacityScore, ConsentBasisEntry,
+    RelayDelivery, RetractionKind, EQUIVOCATION_KIND,
 };
 use ciris_persist::ask::seats::{key_ends_of, key_revoked_at};
 use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
-use ciris_persist::federation::hard_case::HardCaseFilter;
+use ciris_persist::federation::hard_case::{ConsentState, HardCaseFilter};
 use ciris_persist::federation::FederationDirectory;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
@@ -134,11 +135,93 @@ async fn scorer_and(store: &Store, seed: u8, helper_identity: &[&str]) -> (Party
     (node, other)
 }
 
-fn score<'a>(subject: &'a str, dimension: &'a str, s: f64, at: u64) -> CapacityScore<'a> {
+/// The grants a capacity row relies on: `agent`'s own consent to be analysed
+/// (a REAL `consent:state:granted:v1` row of the subject, kept in the scorer's
+/// store), read back by `capacity_consent`: its basis rows are the row's
+/// `consent_basis` and its cites.
+struct Grants {
+    basis: Vec<ConsentBasisEntry>,
+    cites: Vec<RowId>,
+}
+
+async fn grants(node: &Party, agent: &Party) -> Grants {
+    let refs = node
+        .engine
+        .consent_refs(&agent.pen.iss, &agent.pen.iss)
+        .await
+        .expect("the refs");
+    let head = refs.head.map(|h| h.0);
+    let voice = refs.voice.map(|h| h.0);
+    let prev = refs.prev.map(|h| h.0);
+    let cites: Vec<[u8; 32]> = refs.cites.iter().map(|c| c.0).collect();
+    let d = consent_row(
+        &agent.pen,
+        &ConsentStatement {
+            dimension: "consent:state:granted:v1",
+            subject: &agent.pen.iss,
+            consent_scope: Some("analyze:capacity"),
+            for_key: None,
+            body: None,
+            scope: ClaimScope::SelfCollective,
+            valid_until_ms: None,
+            replaces: None,
+            head: head.as_ref(),
+            voice: voice.as_ref(),
+            prev: prev.as_ref(),
+            cites: &cites,
+            asserted_at_ms: T0 - 500,
+        },
+    )
+    .expect("the producer makes the grant");
+    let st = agent.engine.sign_draft(&d).await.expect("sign");
+    node.engine
+        .put_edition2_statement(&st, None)
+        .await
+        .expect("grant kept");
+    let c = capacity_consent(
+        node.engine.federation_directory().as_ref(),
+        &node.pen.iss,
+        &agent.pen.iss,
+        None,
+        Some(T0 as i64),
+    )
+    .await
+    .expect("consent read");
+    assert_eq!(c.stance, ConsentState::Granted, "{c:?}");
+    assert!(!c.basis.is_empty());
+    let mut basis: Vec<ConsentBasisEntry> = Vec::new();
+    for b in &c.basis {
+        match basis
+            .iter_mut()
+            .find(|e| e.principal == b.principal && e.grant == b.row_id)
+        {
+            Some(e) => e.paths.push(b.path),
+            None => basis.push(ConsentBasisEntry {
+                principal: b.principal.clone(),
+                paths: vec![b.path],
+                grant: b.row_id,
+            }),
+        }
+    }
+    let cites = basis.iter().map(|e| e.grant).collect();
+    Grants { basis, cites }
+}
+
+/// A scored row (score and confidence) resting on `g`.
+fn score<'a>(
+    subject: &'a str,
+    dimension: &'a str,
+    s: f64,
+    at: u64,
+    g: &Grants,
+) -> CapacityScore<'a> {
     CapacityScore {
         subject,
         dimension,
-        score: s,
+        score: Some(s),
+        confidence: Some(0.8),
+        consent_basis: g.basis.clone(),
+        cites: g.cites.clone(),
         asserted_at_ms: at,
         expires_at_ms: Some(at + 7 * 86_400_000),
         measure: CapacityMeasure {
@@ -151,6 +234,7 @@ fn score<'a>(subject: &'a str, dimension: &'a str, s: f64, at: u64) -> CapacityS
             n_eff_h: Some(4.5),
             target_n_eff: Some(8.0),
             n_eff_floor: Some(1.25),
+            ..CapacityMeasure::default()
         },
         relay: None,
         at: ciris_persist::ask::produce::BindingScope::Federation,
@@ -200,25 +284,32 @@ async fn a_kept_key_record_projects_its_key_postgres() {
 async fn capacity_body(store: &Store) {
     let (node, agent) = scorer_and(store, 0x31, &["agent"]).await;
     let subject = agent.pen.iss.as_str();
+    let g = grants(&node, &agent).await;
 
     // Producer refusals, before any signing: a self-score, relay members on
     // a factor row, a relay row without them, a dimension of no capacity
     // family.
-    let me = score(&node.pen.iss, "capacity:sustained_coherence:v1", 0.5, T0);
+    let me = score(
+        &node.pen.iss,
+        "capacity:sustained_coherence:v1",
+        0.5,
+        T0,
+        &g,
+    );
     assert!(
         capacity_score(&node.pen, &me).is_err(),
         "a self-score is refused"
     );
-    let mut relay_on_factor = score(subject, "capacity:sustained_coherence:v1", 0.5, T0);
+    let mut relay_on_factor = score(subject, "capacity:sustained_coherence:v1", 0.5, T0, &g);
     relay_on_factor.relay = Some(RelayDelivery {
         advertiser_key_id: subject,
         stream_id: "s-1",
         epoch: 1,
     });
     assert!(capacity_score(&node.pen, &relay_on_factor).is_err());
-    let bare_relay = score(subject, "capacity:relay_delivery:v1", 0.5, T0);
+    let bare_relay = score(subject, "capacity:relay_delivery:v1", 0.5, T0, &g);
     assert!(capacity_score(&node.pen, &bare_relay).is_err());
-    let not_capacity = score(subject, "deferral:request:v1", 0.5, T0);
+    let not_capacity = score(subject, "deferral:request:v1", 0.5, T0, &g);
     assert!(capacity_score(&node.pen, &not_capacity).is_err());
 
     // Three families, through the door.
@@ -229,17 +320,18 @@ async fn capacity_body(store: &Store) {
             "capacity:sustained_coherence:v1",
             0.625,
             T0,
+            &g,
         ))
         .await
         .expect("factor row");
     assert!(factor.is_seated(), "the factor row lands: {factor:?}");
     let composite = node
         .engine
-        .state_capacity_score(&score(subject, "capacity:composite:v1", 0.5, T0 + 1))
+        .state_capacity_score(&score(subject, "capacity:composite:v1", 0.5, T0 + 1, &g))
         .await
         .expect("composite row");
     assert!(composite.is_seated(), "{composite:?}");
-    let mut relay = score(subject, "capacity:relay_delivery:v1", 1.0, T0 + 2);
+    let mut relay = score(subject, "capacity:relay_delivery:v1", 1.0, T0 + 2, &g);
     relay.relay = Some(RelayDelivery {
         advertiser_key_id: subject,
         stream_id: "stream-7",
@@ -345,6 +437,7 @@ async fn retract(node: &Party, row_type: &str, target: &str, sub: &str, at: u64)
 async fn ledger_body(store: &Store) {
     let (node, agent) = scorer_and(store, 0x41, &["agent"]).await;
     let subject = agent.pen.iss.as_str();
+    let g = grants(&node, &agent).await;
     let dims = [
         "capacity:sustained_coherence:v1",
         "capacity:core_identity:v1",
@@ -354,7 +447,7 @@ async fn ledger_body(store: &Store) {
     for (i, d) in dims.iter().enumerate() {
         let out = node
             .engine
-            .state_capacity_score(&score(subject, d, 0.5, T0 + i as u64))
+            .state_capacity_score(&score(subject, d, 0.5, T0 + i as u64, &g))
             .await
             .expect("row");
         targets.push(out.row_id().to_owned());
@@ -456,6 +549,8 @@ fn trace_payload(agent: &str, trace_id: &str, hash: &str, at: u64) -> Value {
                 (t("component_count"), Value::Uint(1)),
             ]),
         ),
+        // v62.0.5 (Verify 23.15): a trace row states its run kind.
+        (t("run_kind"), t("production")),
         (t("subject_key_ids"), Value::Array(vec![t(agent)])),
         (t("trace_id"), t(trace_id)),
     ])
@@ -540,26 +635,27 @@ async fn trace_holding_counts_an_agents_held_trace_rows_postgres() {
 async fn equivocation_body(store: &Store) {
     let (node, agent) = scorer_and(store, 0x61, &["agent"]).await;
     let subject = agent.pen.iss.as_str();
+    let g = grants(&node, &agent).await;
     let dim = "capacity:sustained_coherence:v1";
     // Two scores at ONE signed instant: neither names the other.
     let a = node
         .engine
-        .state_capacity_score(&score(subject, dim, 0.25, T0))
+        .state_capacity_score(&score(subject, dim, 0.25, T0, &g))
         .await
         .unwrap();
     let b = node
         .engine
-        .state_capacity_score(&score(subject, dim, 0.75, T0))
+        .state_capacity_score(&score(subject, dim, 0.75, T0, &g))
         .await
         .unwrap();
     // A later restatement is a moving score, not a contradiction.
     node.engine
-        .state_capacity_score(&score(subject, dim, 0.5, T0 + 3_600_000))
+        .state_capacity_score(&score(subject, dim, 0.5, T0 + 3_600_000, &g))
         .await
         .unwrap();
     // The same instant under another dimension is another claim.
     node.engine
-        .state_capacity_score(&score(subject, "capacity:core_identity:v1", 0.9, T0))
+        .state_capacity_score(&score(subject, "capacity:core_identity:v1", 0.9, T0, &g))
         .await
         .unwrap();
 
@@ -633,10 +729,11 @@ async fn two_scores_at_one_signed_instant_are_an_equivocation_postgres() {
 async fn revoked_body(store: &Store) {
     let (node, agent) = scorer_and(store, 0x71, &["agent"]).await;
     let subject = agent.pen.iss.as_str();
+    let g = grants(&node, &agent).await;
     let dim = "capacity:sustained_coherence:v1";
     for s in [0.25, 0.75] {
         node.engine
-            .state_capacity_score(&score(subject, dim, s, T0))
+            .state_capacity_score(&score(subject, dim, s, T0, &g))
             .await
             .unwrap();
     }
@@ -887,5 +984,368 @@ async fn the_same_rotation_unvoided_ends_the_old_key_postgres() {
         return;
     };
     void_body(&s, false).await;
+    drop_store(s).await;
+}
+
+// ---- 6. the capacity evidence row (CC 3.1.8.1; CIRISServer#931) -------------
+
+/// An indeterminate `capacity:{factor}` row carrying everything the evidence
+/// row names, and every configured number.
+fn evidence<'a>(subject: &'a str, dimension: &'a str, at: u64, g: &Grants) -> CapacityScore<'a> {
+    CapacityScore {
+        score: None,
+        confidence: None,
+        measure: CapacityMeasure {
+            sample_size: Some(12),
+            feature_dim: Some(7),
+            window: Some(100),
+            sample_size_gate: Some(20),
+            min_feature_dim: Some(6),
+            n_eff_pr: Some(2.5),
+            n_eff_h: Some(3.25),
+            target_n_eff: Some(8.0),
+            n_eff_floor: Some(1.25),
+            projection: Some("proj:v1".to_owned()),
+            window_from: Some(at - 86_400_000),
+            window_to: Some(at),
+            rows_excluded: Some(3),
+            distinct_requesters: Some(2),
+            distinct_requesters_floor: Some(5),
+        },
+        ..score(subject, dimension, 0.5, at, g)
+    }
+}
+
+fn refusal(
+    r: Result<ciris_persist::federation::edition2::emit::Draft, ciris_persist::federation::Error>,
+) -> String {
+    match r {
+        Ok(_) => String::new(),
+        Err(e) => format!("{e}"),
+    }
+}
+
+async fn producer_body(store: &Store) {
+    let (node, agent) = scorer_and(store, 0x81, &["agent"]).await;
+    let subject = agent.pen.iss.as_str();
+    let g = grants(&node, &agent).await;
+    let dim = "capacity:sustained_coherence:v1";
+    #[allow(clippy::result_large_err)]
+    let ok = |c: &CapacityScore<'_>| capacity_score(&node.pen, c);
+
+    // The control: the full evidence row and a scored row both draft.
+    assert!(ok(&evidence(subject, dim, T0, &g)).is_ok());
+    assert!(ok(&score(subject, dim, 0.5, T0, &g)).is_ok());
+
+    // 1. Score and confidence: both or neither.
+    let mut c = score(subject, dim, 0.5, T0, &g);
+    c.confidence = None;
+    assert!(
+        refusal(ok(&c)).contains("together"),
+        "a score without a confidence"
+    );
+    let mut c = evidence(subject, dim, T0, &g);
+    c.confidence = Some(0.5);
+    assert!(
+        refusal(ok(&c)).contains("together"),
+        "a confidence without a score"
+    );
+    // Their ranges: score in [-1, 1], confidence in [0, 1].
+    assert!(ok(&score(subject, dim, 1.5, T0, &g)).is_err());
+    assert!(ok(&score(subject, dim, -1.5, T0, &g)).is_err());
+    assert!(ok(&score(subject, dim, -1.0, T0, &g)).is_ok());
+    let mut c = score(subject, dim, 0.5, T0, &g);
+    c.confidence = Some(1.2);
+    assert!(ok(&c).is_err());
+    c.confidence = Some(-0.1);
+    assert!(ok(&c).is_err());
+
+    // 2. No composite is emitted from an indeterminate result.
+    let comp = evidence(subject, "capacity:composite:v1", T0, &g);
+    assert!(
+        refusal(ok(&comp)).contains("composite"),
+        "an indeterminate composite is refused"
+    );
+    assert!(ok(&score(subject, "capacity:composite:v1", 0.5, T0, &g)).is_ok());
+
+    // 3. An indeterminate factor row missing any one of its eleven members is
+    // refused, naming it.
+    for name in [
+        "consent_basis",
+        "sample_size",
+        "feature_dim",
+        "n_eff_pr",
+        "n_eff_h",
+        "window",
+        "rows_excluded",
+        "distinct_requesters",
+        "window_from",
+        "window_to",
+        "projection",
+    ] {
+        let mut c = evidence(subject, dim, T0, &g);
+        match name {
+            "consent_basis" => c.consent_basis.clear(),
+            "sample_size" => c.measure.sample_size = None,
+            "feature_dim" => c.measure.feature_dim = None,
+            "n_eff_pr" => c.measure.n_eff_pr = None,
+            "n_eff_h" => c.measure.n_eff_h = None,
+            "window" => c.measure.window = None,
+            "rows_excluded" => c.measure.rows_excluded = None,
+            "distinct_requesters" => c.measure.distinct_requesters = None,
+            "window_from" => c.measure.window_from = None,
+            "window_to" => c.measure.window_to = None,
+            _ => c.measure.projection = None,
+        }
+        let r = ok(&c);
+        assert!(
+            r.is_err(),
+            "{name}: an indeterminate row without it is refused"
+        );
+        assert!(
+            refusal(r).contains(&format!("`{name}`")),
+            "{name}: the refusal names it"
+        );
+    }
+    // The five configured numbers are optional on the evidence row.
+    let mut c = evidence(subject, dim, T0, &g);
+    c.measure.sample_size_gate = None;
+    c.measure.target_n_eff = None;
+    c.measure.min_feature_dim = None;
+    c.measure.n_eff_floor = None;
+    c.measure.distinct_requesters_floor = None;
+    assert!(ok(&c).is_ok(), "no floors set: none carried");
+
+    // 4. The grants: a row naming none is malformed; the basis and the cites
+    // are one set.
+    let mut c = score(subject, dim, 0.5, T0, &g);
+    c.cites.clear();
+    c.consent_basis.clear();
+    assert!(
+        refusal(ok(&c)).contains("also.cites"),
+        "a row naming no grant is refused"
+    );
+    let stray = RowId([7u8; 32]);
+    let mut c = score(subject, dim, 0.5, T0, &g);
+    c.cites.push(stray);
+    assert!(
+        refusal(ok(&c)).contains("differ"),
+        "a cited grant outside the basis"
+    );
+    let mut c = score(subject, dim, 0.5, T0, &g);
+    c.consent_basis.push(ConsentBasisEntry {
+        principal: subject.to_owned(),
+        paths: vec![ciris_persist::federation::consent_by_humans::ConsentPrincipalPath::Subject],
+        grant: stray,
+    });
+    assert!(
+        refusal(ok(&c)).contains("differ"),
+        "a basis grant not cited"
+    );
+    let mut c = score(subject, dim, 0.5, T0, &g);
+    c.consent_basis[0].paths.clear();
+    assert!(ok(&c).is_err(), "an entry with no path");
+
+    // 4b. A scored row carries its basis OPTIONALLY (CC 3.1.8.1): cites with no
+    // `consent_basis` signs and states no basis; a basis that is present
+    // must equal the cites, or the row is refused. The indeterminate factor
+    // row still requires one (the eleven members, above).
+    let mut c = score(subject, dim, 0.5, T0, &g);
+    c.consent_basis.clear();
+    let d = ok(&c).expect("a scored row with cites and no consent_basis signs");
+    let p = ciris_verify_core::cde::decode(&d.payload).expect("payload");
+    assert!(p.get_text("consent_basis").is_none(), "none stated");
+    assert!(p
+        .get_text("refs")
+        .and_then(|r| r.get_text("also"))
+        .and_then(|a| a.get_text("cites"))
+        .is_some());
+    let mut c = score(subject, dim, 0.5, T0, &g);
+    c.consent_basis.push(ConsentBasisEntry {
+        principal: subject.to_owned(),
+        paths: vec![ciris_persist::federation::consent_by_humans::ConsentPrincipalPath::Subject],
+        grant: stray,
+    });
+    assert!(ok(&c).is_err(), "a present basis that differs is refused");
+    let mut c = evidence(subject, dim, T0, &g);
+    c.consent_basis.clear();
+    assert!(
+        refusal(ok(&c)).contains("consent_basis"),
+        "the evidence row requires its basis"
+    );
+
+    // 4c. A set is sorted by the bytes of each element's ENCODING (CC
+    // 2.6.1.4), not lexically: `subject` < `delegates_to` < `occurrence_of`
+    // (shorter first), where the lexical order puts `delegates_to` first.
+    {
+        use ciris_persist::federation::consent_by_humans::ConsentPrincipalPath as P;
+        let mut c = score(subject, dim, 0.5, T0, &g);
+        c.consent_basis = vec![ConsentBasisEntry {
+            principal: subject.to_owned(),
+            paths: vec![P::OccurrenceOf, P::DelegatesTo, P::Subject],
+            grant: g.cites[0],
+        }];
+        c.cites = vec![g.cites[0]];
+        let d = ok(&c).expect("signs");
+        let p = ciris_verify_core::cde::decode(&d.payload).expect("payload");
+        let paths: Vec<&str> = p
+            .get_text("consent_basis")
+            .and_then(Value::as_array)
+            .and_then(|a| a[0].get_text("paths"))
+            .and_then(Value::as_array)
+            .expect("paths")
+            .iter()
+            .filter_map(Value::as_text)
+            .collect();
+        assert_eq!(paths, ["subject", "delegates_to", "occurrence_of"]);
+    }
+
+    // 5. The window runs forward.
+    for (from, to) in [(T0, T0), (T0 + 1, T0)] {
+        let mut c = evidence(subject, dim, T0, &g);
+        c.measure.window_from = Some(from);
+        c.measure.window_to = Some(to);
+        assert!(
+            refusal(ok(&c)).contains("window_from"),
+            "window_from {from} >= window_to {to}"
+        );
+    }
+
+    // 6. A relay row's body lists none of the trace-window members, and a
+    // relay row states a score.
+    let mut relay = score(subject, "capacity:relay_delivery:v1", 1.0, T0, &g);
+    relay.relay = Some(RelayDelivery {
+        advertiser_key_id: subject,
+        stream_id: "s",
+        epoch: 1,
+    });
+    assert!(ok(&relay).is_ok());
+    for member in [
+        "projection",
+        "window_from",
+        "window_to",
+        "rows_excluded",
+        "distinct_requesters",
+        "distinct_requesters_floor",
+    ] {
+        let mut r = relay.clone();
+        match member {
+            "projection" => r.measure.projection = Some("p".into()),
+            "window_from" => r.measure.window_from = Some(1),
+            "window_to" => r.measure.window_to = Some(2),
+            "rows_excluded" => r.measure.rows_excluded = Some(1),
+            "distinct_requesters" => r.measure.distinct_requesters = Some(1),
+            _ => r.measure.distinct_requesters_floor = Some(1),
+        }
+        assert!(
+            refusal(ok(&r)).contains(member),
+            "{member} is not on a relay row"
+        );
+    }
+    let mut r = relay.clone();
+    r.score = None;
+    r.confidence = None;
+    assert!(ok(&r).is_err(), "a relay row has no indeterminate form");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_capacity_producer_refuses_what_the_text_refuses_sqlite() {
+    producer_body(&sqlite()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_capacity_producer_refuses_what_the_text_refuses_postgres() {
+    let Some(s) = postgres("producer").await else {
+        return;
+    };
+    producer_body(&s).await;
+    drop_store(s).await;
+}
+
+async fn evidence_row_body(store: &Store) {
+    let (node, agent) = scorer_and(store, 0x91, &["agent"]).await;
+    let subject = agent.pen.iss.as_str();
+    let g = grants(&node, &agent).await;
+    let dim = "capacity:sustained_coherence:v1";
+
+    // The indeterminate factor row signs, goes through the door, and reads
+    // back every member.
+    let ev = evidence(subject, dim, T0, &g);
+    let out = node
+        .engine
+        .state_capacity_score(&ev)
+        .await
+        .expect("the evidence row");
+    assert!(out.is_seated(), "{out:?}");
+    // A scored composite with a confidence beside it.
+    let mut sc = score(subject, "capacity:composite:v1", 0.5, T0 + 1, &g);
+    sc.measure.projection = Some("proj:v1".to_owned());
+    sc.measure.distinct_requesters = Some(9);
+    let sc_out = node.engine.state_capacity_score(&sc).await.expect("scored");
+    assert!(sc_out.is_seated(), "{sc_out:?}");
+
+    let dir = node.engine.federation_directory();
+    let rows = capacity_rows_about(dir.as_ref(), subject).await.unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    let ind = rows
+        .iter()
+        .find(|r| r.row_id == row_id(out.row_id()))
+        .expect("the evidence row is read");
+    assert_eq!(ind.score, None);
+    assert_eq!(ind.confidence, None);
+    assert_eq!(ind.measure, ev.measure, "every measure member reads back");
+    assert_eq!(ind.consent_basis, g.basis);
+    let mut want_cites = g.cites.clone();
+    want_cites.sort();
+    assert_eq!(ind.cites, want_cites);
+    assert_eq!(ind.dimension, dim);
+
+    let scored = rows
+        .iter()
+        .find(|r| r.row_id == row_id(sc_out.row_id()))
+        .expect("the scored row is read");
+    assert_eq!(scored.score, Some(0.5));
+    assert_eq!(scored.confidence, Some(0.8));
+    assert_eq!(scored.measure.distinct_requesters, Some(9));
+    assert_eq!(scored.measure.projection.as_deref(), Some("proj:v1"));
+    assert_eq!(scored.cites, want_cites);
+
+    // The stated bytes: `grant` is a row-ref (bytes), never hex text.
+    let ciris_persist::ask::rows::Loaded::Row(p) =
+        ciris_persist::ask::rows::load_row(dir.as_ref(), &ind.row_id)
+            .await
+            .expect("load")
+    else {
+        panic!("the row is held")
+    };
+    let pl = p.payload.as_ref().expect("payload");
+    let basis = pl
+        .get_text("consent_basis")
+        .and_then(Value::as_array)
+        .expect("consent_basis");
+    assert_eq!(
+        basis[0].get_text("grant"),
+        Some(&ciris_verify_core::edition2::row_ref(&g.cites[0].0)),
+        "the grant is stated as a row-ref"
+    );
+    assert!(pl.get_text("evidence_refs").is_none(), "no blob is cited");
+    assert_eq!(pl.get_text("score"), None);
+    assert_eq!(
+        pl.get_text("window_from").and_then(Value::as_u64),
+        Some(T0 - 86_400_000)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_evidence_row_lands_and_reads_back_every_member_sqlite() {
+    evidence_row_body(&sqlite()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_evidence_row_lands_and_reads_back_every_member_postgres() {
+    let Some(s) = postgres("evidence_row").await else {
+        return;
+    };
+    evidence_row_body(&s).await;
     drop_store(s).await;
 }

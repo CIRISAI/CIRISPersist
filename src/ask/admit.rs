@@ -737,6 +737,16 @@ where
                 .unwrap_or_default();
             return Err(unregistered(&family));
         }
+        // v62.0.5 (M3b): Verify's statement reader now owns the trace row's
+        // payload shape (`family_shapes::check_trace_complete`) and its
+        // signer's kind (`KeyDirectory::identity_types_at`); persist names
+        // the refusals by Verify's own tokens, as its own checks did.
+        FamilyVerdict::Invalid(
+            i @ (Invalid::TraceFieldShape { .. } | Invalid::TraceSignerNotAgent),
+        ) => {
+            let token = i.token().unwrap_or(token::STATEMENT_INVALID);
+            return Err(refuse(token, invalid_label(&i)));
+        }
         FamilyVerdict::Invalid(i) => {
             return Err(refuse(token::STATEMENT_INVALID, invalid_label(&i)));
         }

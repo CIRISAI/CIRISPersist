@@ -114,6 +114,8 @@ pub mod typed_fixtures;
 pub mod verdict;
 pub mod voices;
 
+#[cfg(all(test, any(feature = "sqlite", feature = "postgres")))]
+mod accord_roster_invariants;
 #[cfg(test)]
 mod ceremony_halt_invariants;
 #[cfg(test)]

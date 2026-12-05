@@ -632,7 +632,6 @@ mod tests {
             deployment_region: None,
             deployment_trust_mode: None,
             original_content_hash: None,
-            scrub_signature: None,
             scrub_key_id: None,
             scrub_timestamp: None,
             // A caller-supplied instant, deliberately absurd: the backend must

@@ -400,24 +400,6 @@ class Engine:
         """v1.6.8 — ``True`` once :meth:`close` has run on this
         engine (or any handle sharing its singleton cell)."""
 
-    def keyring_signer_capsule(self) -> Any:
-        """v2.7.0 (CIRISPersist#109) — the federation keyring signer handle as a
-        ``PyCapsule``.
-
-        **Not a Python object.** The capsule is an opaque C-ABI handle whose
-        only legal consumer is another CIRIS cdylib in THIS process. Passing it
-        anywhere else, or holding it past :meth:`close`, is undefined behaviour
-        at the C level — CIRISPersist#320 was exactly this class (a raw
-        ``Arc<dyn>`` vtable whose order the compiler does not guarantee, which
-        hung the process rather than erroring).
-
-        Named ``ciris_persist::keyring_signer@<version>`` (v61.2.0, CIRISPersist#1242):
-        the payload is a raw Rust layout, sound only between identical
-        persist builds, so the consumer unwraps it with
-        ``ffi::capsule_names::checked_pointer``, which refuses another
-        build's capsule before any dereference.
-        """
-
     def list_consumers(self) -> str:
         """v1.7.0 (CIRISPersist#80) — JSON snapshot of the attached-
         consumer registry: ``{name: {"substrates": [...],
@@ -428,24 +410,6 @@ class Engine:
     def list_subscriptions(self) -> str:
         """v1.9.0 (CIRISPersist#84) — JSON snapshot of the change-feed
         subscription registry: ``{"<id>": "<substrate>", ...}``."""
-
-    def local_signer_capsule(self) -> Any:
-        """v3.1.1 (CIRISPersist#119) — the agent's transport-identity
-        ``LocalSigner`` as a ``PyCapsule``.
-
-        **Not a Python object.** The capsule is an opaque C-ABI handle whose
-        only legal consumer is another CIRIS cdylib in THIS process. Passing it
-        anywhere else, or holding it past :meth:`close`, is undefined behaviour
-        at the C level — CIRISPersist#320 was exactly this class (a raw
-        ``Arc<dyn>`` vtable whose order the compiler does not guarantee, which
-        hung the process rather than erroring).
-
-        Named ``ciris_persist::local_signer@<version>`` (v61.2.0, CIRISPersist#1242):
-        the payload is a raw Rust layout, sound only between identical
-        persist builds, so the consumer unwraps it with
-        ``ffi::capsule_names::checked_pointer``, which refuses another
-        build's capsule before any dereference.
-        """
 
     def outbound_queue_capsule(self) -> Any:
         """v2.7.0 (CIRISPersist#109) — the shared outbound-queue substrate as a
@@ -549,9 +513,12 @@ class Engine:
 
     def signer_ops_capsule(self) -> Any:
         """v11.7.0 (CIRISPersist#320) — the **SECURITY-CRITICAL** ABI-stable
-        successor to :meth:`keyring_signer_capsule`. This hands another cdylib
-        the ability to SIGN AS THIS NODE. Prefer this one; hand it to nothing
-        that is not part of the same process's CIRIS stack.
+        signer capsule. This hands another cdylib the ability to SIGN AS THIS
+        NODE — with the composite (ML-DSA-65 + Ed25519) signature ONLY (v62.0.5:
+        the ``Sign`` and ``PqcSign`` ops, which signed with one half alone, and
+        ``keyring_signer_capsule`` / ``local_signer_capsule``, which handed out
+        a raw classical signer, are removed). Hand it to nothing that is not
+        part of the same process's CIRIS stack.
 
         **Not a Python object.** The capsule is an opaque C-ABI handle whose
         only legal consumer is another CIRIS cdylib in THIS process. Passing it
@@ -1080,7 +1047,14 @@ class Engine:
         self,
         signed_key_record_json: str,
     ) -> None:
-        """v8.8.0 (CIRISPersist#234, CEG 1.0-RC28/RC29 §5.6.8.15) — the
+        """RETIRED on 62 (v62.0.5): raises `RuntimeError`
+        (`Unsupported`, `register_federation_key`) and writes nothing, as
+        does the Rust `Engine.register_federation_key`. A key registers as
+        its edition-2 `key:record` statement: `register_self_federation_key`
+        for this engine's own key, `put_edition2_statement` for a statement.
+
+        The earlier door (v8.8.0, CIRISPersist#234, CEG 1.0-RC28/RC29
+        §5.6.8.15) — the
         **canonical federation-key registration admission gate**. FFI
         mirror of the Rust `Engine.register_federation_key`.
 
@@ -3035,6 +3009,9 @@ class Engine:
         (default 5). ``agent_occurrence_id`` default is
         ``"__shared__"`` (cross-occurrence work items).
         """
+
+    def accord_roster_json(self) -> str:
+        """(derived) empirical — v62.0.5 (CSD-067 §2 `accord:holders`) — who the accord is on this node, as JSON: held, family_key_id, tips, forked, holders, seats, threshold {m, n}. Only what the bundle in force SIGNS is served (no holder names, no key bytes); nothing held answers held: false, never an error..."""
 
     def trust_root_bundle_response_json(self) -> str:
         """(derived) empirical — v50.0.0 (CIRISPersist#926) — the CC 5.3.4 body (GET /v1/trust-root/bundle), as JSON {"statements": [hex, …]}: the held named rows and voices of eac..."""

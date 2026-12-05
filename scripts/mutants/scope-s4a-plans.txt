@@ -1,5 +1,5 @@
 # Mutation scope: v61 slice S4a — the identical doors onto shared plans
-# (CIRISPersist#934, docs/V61_TASK_PLAN.md §3 S4) and the bounded checkout
+# (CIRISPersist#934, docs/archive/V61_TASK_PLAN.md §3 S4) and the bounded checkout
 # (CIRISPersist#1166).
 #
 # - The plans, whole files (v62.0.0: `accord_admit` is deleted with the

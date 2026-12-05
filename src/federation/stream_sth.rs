@@ -226,6 +226,11 @@ pub async fn produce_stream_sth(
         .root()
         .map_err(|e| BlobError::Backend(format!("stream-sth root: {e}")))?;
     let log_id = log_id_for_stream(stream_id);
+    // v62.0.5 — the signed instant is cut to the substrate's resolution
+    // (microseconds) BEFORE signing: Postgres stores µs, so a head signed at
+    // nanoseconds would be served back with different signing bytes and its
+    // producer signature and every cosignature would stop verifying.
+    let timestamp = crate::federation::admission::truncate_to_substrate_resolution(timestamp);
     // v62.0.0 (PIN-fix2) — the head's instant crosses into Verify here.
     let timestamp = crate::verify::utc::to_verify(timestamp)
         .map_err(|e| BlobError::InvalidArgument(format!("produce_stream_sth: {e}")))?;
@@ -390,7 +395,8 @@ pub fn deserialize_signature(bytes: &[u8]) -> Result<Vec<u8>, BlobError> {
 /// having checked it, which is worse than not keeping it because it LOOKS like
 /// evidence (the #556 preserve-set-equals-verified-set rule, on the
 /// transparency plane). Every cosignature reaching this encoder has now passed
-/// [`blobs::verify_stream_sth_witnesses`](super::blobs) at the door. There is
+/// `ask::chunks::witness_refusal` at the door (v62.0.5: the function this doc
+/// used to name, `blobs::verify_stream_sth_witnesses`, never existed). There is
 /// still no cosign QUORUM — a quorum is a policy the consumer sets — but there
 /// is no longer an unverified one.
 pub fn serialize_witness_signatures(witnesses: &[WitnessSignature]) -> Result<String, BlobError> {

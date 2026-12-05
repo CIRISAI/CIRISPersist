@@ -46,10 +46,10 @@
 //! let signer = Arc::new(LocalSigner::from_config(/* … */)?);
 //! let engine = Engine::with_signer(signer.clone(), "sqlite:///agent.db").await?;
 //!
-//! // Sign a canonical envelope with the composed federation signer.
-//! // `Engine::signer()` returns `&Arc<dyn HardwareSigner>` (v1.13.0):
-//! use ciris_keyring::HardwareSigner;
-//! let sig = engine.signer().sign(canonical_bytes).await?;
+//! // Sign a canonical envelope with the engine's composite signer (ML-DSA-65
+//! // + Ed25519, one atomic signature; v62.0.5 — there is no classical-only
+//! // signing door on the Engine):
+//! let sig = engine.sign_composite(canonical_bytes).await?;
 //!
 //! // Dispatch on the backend to use the federation directory.
 //! match engine.backend() {
@@ -250,13 +250,10 @@ pub enum SignError {
     /// consumer but does not carry the LocalSigner through. Construct
     /// the Engine via [`Engine::with_signer`] /
     /// [`Engine::with_signer_arcs`] (or rebuild a LocalSigner from
-    /// `PyEngine::keyring_signer()`'s
-    /// [`KeyringSignerHandle`](crate::signing::KeyringSignerHandle))
-    /// for `sign_composite` to be available.
+    /// a `LocalSigner`) for `sign_composite` to be available.
     #[error(
         "Engine has no LocalSigner — sign_composite requires construction via with_signer / \
-         with_signer_arcs, not from_shared. Cohabitation consumers can rebuild a LocalSigner \
-         from PyEngine::keyring_signer()."
+         with_signer_arcs, not from_shared."
     )]
     LocalSignerUnavailable,
 
@@ -1150,20 +1147,6 @@ impl Engine {
         None
     }
 
-    /// Accessor for the composed federation signer `Arc`.
-    ///
-    /// v1.13.0 (CIRISPersist#92): returns `&Arc<dyn HardwareSigner>`
-    /// (previously `&Arc<LocalSigner>`). The federation signer
-    /// abstraction is the right type — a hardware-attested deployment
-    /// composes a real [`HardwareSigner`]; a software deployment
-    /// composes a [`LocalSigner`](crate::signing::LocalSigner) wrapped
-    /// in [`LocalSignerHardwareAdapter`](crate::signing::LocalSignerHardwareAdapter).
-    /// The signing-identity alias is reachable via
-    /// [`HardwareSigner::current_alias`].
-    pub fn signer(&self) -> &Arc<dyn HardwareSigner> {
-        &self.signer
-    }
-
     /// v1.13.0 (CIRISPersist#92) — construct an `Engine` from
     /// **already-live** parts: a connected + migrated backend and a
     /// federation signer.
@@ -1247,6 +1230,41 @@ impl Engine {
         };
         engine.tell_shared_backend_its_node_key()?;
         Ok(engine)
+    }
+
+    /// v62.0.5 — **a per-call view of an engine that is already open**: the
+    /// same fields as [`Self::try_from_shared_with_local`], with NO
+    /// node-seat conflict. Opening an engine claims (and conflict-checks) the
+    /// seat; a view built on every PyO3 call must not, or the agent engine of
+    /// a split home — whose node took the seat after the agent opened — is
+    /// refused `node_key_conflict` on every later call. It may fill an EMPTY
+    /// seat (the signer answers on the first poll); a held seat is never
+    /// moved or refused. A signer that answers `Pending` leaves the seat to
+    /// the lazy path, as the open constructors.
+    pub(crate) fn view_of_opened(
+        backend: BackendDispatch,
+        signer: Arc<dyn HardwareSigner>,
+        local_signer: Option<Arc<LocalSigner>>,
+    ) -> Engine {
+        let engine = Engine {
+            backend,
+            signer,
+            local_signer,
+            replication_config: None,
+            disk_pressure_config: None,
+            disk_pressure_state: None,
+            trace_signers: Arc::from(Vec::new()),
+            withdrawn_sweep: Arc::default(),
+            file_park: Arc::default(),
+            withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
+        };
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        if engine.backend_node_key_id().is_none() {
+            // An empty seat: the open path's claim, never a conflict (none
+            // is held to conflict with).
+            let _ = engine.tell_shared_backend_its_node_key();
+        }
+        engine
     }
 
     /// v62.0.3 — **the split home's node engine**: an engine over THIS
@@ -2656,8 +2674,6 @@ impl Engine {
             })?;
         let kid = thumbprint(&key);
         let iref = identity_ref(&kid);
-        // v30.2.0 (CIRISPersist#607) — tell the backend WHO THIS NODE IS.
-        self.set_backend_node_key_id(&iref);
 
         let roles: Vec<&str> = identity_type
             .split(',')
@@ -2696,6 +2712,53 @@ impl Engine {
         let held =
             crate::federation::edition2::ingest::held_keys_for_kid(dir.as_ref(), &kid).await?;
         let _ = held;
+        // v62.0.5 — one key, one identity set. A second own record that states
+        // another set does not replace the first: the two disagree and the
+        // key's type reads undetermined (`ask::admit::identity_types_of` →
+        // None), so every row it authors is Held. CIRISServer's split home
+        // (the folded agent's engine key is "agent"; the node mints its own
+        // key) relies on a mistaken re-type failing loudly, before anything
+        // is signed and before the backend is told this key is the node's.
+        for held_statement in dir.edition2_statements_about("key:record", &iref).await? {
+            if crate::federation::edition2::ingest::statement_kid(&held_statement) != Some(kid) {
+                continue;
+            }
+            let Some((_, p)) =
+                crate::federation::edition2::liveness::statement_parts(&held_statement)
+            else {
+                continue;
+            };
+            let held_type = p.get_text("identity_type");
+            if held_type != payload.get_text("identity_type") {
+                let shown = |v: Option<&ciris_verify_core::cde::Value>| {
+                    v.and_then(ciris_verify_core::cde::Value::as_text)
+                        .unwrap_or("?")
+                        .to_string()
+                };
+                return Err(crate::federation::Error::InvalidArgument(format!(
+                    "key_record_identity_type_change: this key's held key record states \
+                     identity_type \"{}\"; registering it as \"{}\" would leave its type \
+                     undetermined and hold every row it signs. One key, one identity set: \
+                     register the other role on its own key",
+                    shown(held_type),
+                    shown(payload.get_text("identity_type")),
+                )));
+            }
+        }
+        // v30.2.0 (CIRISPersist#607) — tell the backend WHO THIS NODE IS, when
+        // this registration says so. The node seat is the key the backend's
+        // node-keyed readers act for: `ingest`'s run_kind=mock refusal asks
+        // `is_canonical_effective(seat)` (a seat on the agent key would answer
+        // "not canonical" and let a signed mock trace through on a canonical
+        // node), fountain admission's `me`, the rotation-on-removal bump's own
+        // counter. A split home's agent engine registering `agent` must not
+        // move it off the node key; only an identity set that includes `node`
+        // states "this key is the node". Constructors tell the seat for an
+        // engine's own key (`with_signer*`, the shared constructors, and
+        // `ensure_backend_node_key`), so nothing here is the only way in.
+        if roles.contains(&"node") {
+            self.set_backend_node_key_id(&iref);
+        }
         // A restart is not a new registration: a held record of this key with the
         // same members, whose end is the one asked for or still far enough off.
         for held_statement in dir.edition2_statements_about("key:record", &iref).await? {
@@ -3534,6 +3597,14 @@ impl Engine {
     /// (`owner_binding_scope_not_infra`). The node's own voice is added only
     /// when the statement's `sub` is THIS Engine's key.
     ///
+    /// **The node's voice is due from the Engine whose key is `sub`** — in a
+    /// split home that is the node engine
+    /// ([`Self::try_split_node_engine`]), not the agent's. Submitted through
+    /// an Engine whose key is not `sub`, a row held with no reason of its own
+    /// answers `Waiting { reason: "waits_on_node_voice", detail: <sub> }`
+    /// (a row held for a real reason keeps that reason); submit the same
+    /// statement through the node's Engine to seat it.
+    ///
     /// # Errors
     /// `InvalidArgument` naming the fault above; the door's refusals;
     /// `composite_signing_unavailable` when the node's voice is due and this
@@ -3591,8 +3662,28 @@ impl Engine {
             )));
         }
         let (_, out) = self.put_and_status(statement).await?;
-        if out.is_seated() || self.local_derived_key_id().await.ok().as_deref() != Some(&sub) {
+        if out.is_seated() {
             return Ok(out);
+        }
+        if self.local_derived_key_id().await.ok().as_deref() != Some(&sub) {
+            // v62.0.5 — this Engine is not the binding's node, so the node's
+            // own voice is not due from it. A row held with no reason of its
+            // own is waiting for that voice: name it (a real held reason
+            // keeps its own name).
+            return Ok(match out {
+                crate::federation::edition2::second_signer_voice::VoiceOutcome::Waiting {
+                    row_id,
+                    reason,
+                    ..
+                } if reason.is_empty() => {
+                    crate::federation::edition2::second_signer_voice::VoiceOutcome::Waiting {
+                        row_id,
+                        reason: WAITS_ON_NODE_VOICE.to_owned(),
+                        detail: sub,
+                    }
+                }
+                other => other,
+            });
         }
         // The node is this Engine's key: add its own voice over the same payload.
         let pen = self.own_pen("submit_owner_binding").await?;
@@ -4055,15 +4146,14 @@ impl Engine {
     /// - **Canonicalizer**: persist's default
     ///   [`PythonJsonDumpsCanonicalizer`](crate::verify::PythonJsonDumpsCanonicalizer)
     ///   — a stateless unit struct; no `Engine` state.
-    /// - **Signer**: the `Engine`'s composed `Arc<dyn HardwareSigner>`
-    ///   — the federation signer abstraction `IngestPipeline`'s
-    ///   `&dyn HardwareSigner` bound wants directly (v1.13.0 / #92: no
-    ///   `LocalSignerHardwareAdapter` wrap is built here any more — the
-    ///   field is already the right type). The scrub-envelope
-    ///   `scrub_key_id` is the signer's [`current_alias`](ciris_keyring::HardwareSigner::current_alias).
+    /// - **Key id**: the scrub-envelope `scrub_key_id` is the Engine's derived
+    ///   federation key id (the signer's
+    ///   [`current_alias`](ciris_keyring::HardwareSigner::current_alias) when it
+    ///   cannot resolve). v62.0.5 — the pipeline signs nothing (the scrub
+    ///   signature is retired); it takes the key id and no signer.
     ///
     /// Adds zero new `Engine` fields — every dependency is either
-    /// already composed (`signer`) or facade-internal.
+    /// already composed or facade-internal.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn receive_and_persist(
         &self,
@@ -4111,7 +4201,6 @@ impl Engine {
                     backend: &**arc,
                     canonicalizer: &crate::verify::PythonJsonDumpsCanonicalizer,
                     scrubber,
-                    signer: &*self.signer,
                     signer_key_id: &key_id,
                 };
                 pipeline.receive_and_persist_with(bytes, verify_mode).await
@@ -4122,7 +4211,6 @@ impl Engine {
                     backend: &**arc,
                     canonicalizer: &crate::verify::PythonJsonDumpsCanonicalizer,
                     scrubber,
-                    signer: &*self.signer,
                     signer_key_id: &key_id,
                 };
                 pipeline.receive_and_persist_with(bytes, verify_mode).await
@@ -4236,8 +4324,9 @@ impl Engine {
 
     /// v52.0.0 (CIRISPersist#946; CC 3.3.1) — **the standing
     /// `consent:community_trust` grant for `node`**, or `None`: the capture
-    /// gate's answer, folded from the rows about the node (latest grant after
-    /// the latest admitted revocation; ties on the smallest id). See
+    /// gate's answer, read over the held v62 rows about the node by causal
+    /// past (a grant stands where no withdrawal of it, or standing revoke of
+    /// its party, causally follows it; `None` is "no grant held here"). See
     /// [`community_trust_consent`](crate::federation::community_trust_consent).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn community_trust_consent_for(
@@ -5239,7 +5328,7 @@ impl Engine {
 
     /// v3.5.0 (CIRISPersist#125) — Engine-facade for
     /// [`BlobStorage::evict_actor`](crate::federation::BlobStorage::evict_actor).
-    /// Sources the signer from `self.signer()` and delegates to the
+    /// Sources the signer from the engine's local signer and delegates to the
     /// backend's trait impl.
     ///
     /// See the trait method's doc-comment for the fail-honest contract
@@ -5788,6 +5877,34 @@ impl Engine {
             .await
     }
 
+    /// **The self-declared age band, answered to this node's owner about
+    /// themselves only** (CC ruling 2026-12-04). `caller` is the
+    /// authenticated session's key id; the read answers only when
+    /// `caller == subject` AND `caller` is this node's owner, else
+    /// [`Error::InvalidArgument`](crate::federation::Error::InvalidArgument)
+    /// naming `age_band_read_not_subject` or `age_band_read_not_owner`. There
+    /// is no read by another's key id.
+    ///
+    /// # Errors
+    /// The two refusals; the node's own key; directory reads.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn age_band_fine(
+        &self,
+        caller: &str,
+        subject: &str,
+    ) -> Result<crate::federation::age::AgeBandFine, crate::federation::Error> {
+        let node = self.local_derived_key_id().await.map_err(|e| {
+            crate::federation::Error::Backend(format!("age_band_fine: node key: {e}"))
+        })?;
+        crate::federation::age::age_band_fine_for_owner(
+            self.federation_directory().as_ref(),
+            &node,
+            caller,
+            subject,
+        )
+        .await
+    }
+
     /// v44.6.0 (#857 §4); v62.0.3 re-sourced on the crate — the peers some
     /// class moves to from `key_id`: `consent::replication_set` over every
     /// held grant ([`ask::claims::consent_peers_by_principals`](crate::ask::claims::consent_peers_by_principals),
@@ -5854,6 +5971,215 @@ impl Engine {
             scope,
             qualifier,
             now,
+        )
+        .await
+    }
+
+    /// v62.0.5 (CIRISServer#931) — does `subject`'s consent cover
+    /// `analyze:capacity`, and which rows decide it. The parties are the
+    /// subject and its owner's whole identity; `scorer` is read only for
+    /// anti-self (a key cannot score itself, CC 3.4.5). See
+    /// [`ask::consent::capacity_consent`](crate::ask::consent::capacity_consent).
+    ///
+    /// # Errors
+    /// As [`ask::consent::capacity_consent`](crate::ask::consent::capacity_consent).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn capacity_consent(
+        &self,
+        scorer: &str,
+        subject: &str,
+        at: Option<&crate::federation::edition2::names::RowId>,
+        now_ms: Option<i64>,
+    ) -> Result<crate::ask::consent::CapacityConsent, crate::ask::seats::AskError> {
+        crate::ask::consent::capacity_consent(
+            self.federation_directory().as_ref(),
+            scorer,
+            subject,
+            at,
+            now_ms,
+        )
+        .await
+    }
+
+    /// v62.0.5 (CIRISServer#931; CC 3.1.8.1) -- **the instant a change of
+    /// `agent`'s owner shows in `window`** (`(from, to]` on each trace's
+    /// completion instant), POSIX ms, or `None`: the completion instant of the
+    /// first trace, in completion order, whose own causal past reads a
+    /// different owner from an earlier trace's. `agent` is the agent's identity
+    /// reference (the thumbprint URI a row names it by, and an admitted
+    /// trace's `signing_key_id`). See
+    /// [`ask::scoring::owner_change_in`](crate::ask::scoring::owner_change_in).
+    ///
+    /// # Errors
+    /// [`PeopleCountError`](crate::ask::scoring::PeopleCountError).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn owner_change_in(
+        &self,
+        agent: &str,
+        window: crate::read::CompletedWindow,
+    ) -> Result<Option<u64>, crate::ask::scoring::PeopleCountError> {
+        let dir = self.federation_directory();
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::scoring::owner_change_in(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::scoring::owner_change_in(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+        }
+    }
+
+    /// v62.0.5 (CC ruling T1) -- **the owner bindings a trace row of `agent`
+    /// names** (`refs.head`, `refs.further_heads`): the agent's live bindings
+    /// by the existing owner reading, the newest first. Pass the result to
+    /// [`crate::ingest::seal_trace_row`]. An agent with no owner names none.
+    ///
+    /// # Errors
+    /// As [`ask::seats::owner_heads`](crate::ask::seats::owner_heads).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn trace_owner_heads(
+        &self,
+        agent: &str,
+    ) -> Result<crate::ask::seats::OwnerHeads, crate::ask::seats::AskError> {
+        crate::ask::seats::owner_heads(self.federation_directory().as_ref(), &agent.to_owned())
+            .await
+    }
+
+    /// v62.0.5 (CIRISServer#931; CC 3.1.8.1 "the people count") -- **how many
+    /// distinct people `agent` served in `window`** (`(from, to]` on each
+    /// trace's completion instant), the number of distinct non-empty
+    /// `requester_id` among its production traces whose `benefit_exchanged` is
+    /// true. `agent` is the agent's identity reference, as in
+    /// [`Self::owner_change_in`]. Refused with
+    /// [`PeopleCountError::OwnerChangedInWindow`](crate::ask::scoring::PeopleCountError)
+    /// (no number) where the traces it reads do not all belong to one owner,
+    /// and [`PeopleCountError::NoOwnerAtCompletion`](crate::ask::scoring::PeopleCountError)
+    /// where one belongs to none.
+    ///
+    /// # Errors
+    /// [`PeopleCountError`](crate::ask::scoring::PeopleCountError).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn distinct_requesters(
+        &self,
+        agent: &str,
+        window: crate::read::CompletedWindow,
+    ) -> Result<u64, crate::ask::scoring::PeopleCountError> {
+        let dir = self.federation_directory();
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::scoring::people_count(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::scoring::people_count(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+        }
+    }
+
+    /// v62.0.5 (RATCHET crc-v1e §7) -- **the agents that have traces admitted
+    /// in `window`**: the distinct agent identity references (the admitted
+    /// trace row's `iss`, [`TraceSummary::agent_identity_ref`](crate::read::TraceSummary))
+    /// of the trace rows this node admitted in `window` (`since <= admitted_at
+    /// < until`, the rule of
+    /// [`TraceFilter::admitted_window`](crate::read::TraceFilter)), sorted
+    /// ascending. A trace with no identity reference (kept local) names no
+    /// agent. Gated by `scope` as every trace read is (§4.3), where
+    /// [`Self::distinct_requesters`] (a count) is not: this lists identities.
+    ///
+    /// # Errors
+    /// [`crate::read::Error::Backend`] on a store failure.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn trace_agents(
+        &self,
+        window: crate::read::TimeWindow,
+        scope: crate::scope::CallerScope,
+    ) -> Result<Vec<String>, crate::read::Error> {
+        use crate::ceg::ReadEngine;
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => b.trace_agents(window, scope).await,
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => b.trace_agents(window, scope).await,
+        }
+    }
+
+    /// v62.0.5 — **the party `signer` speaks for at the held row `row`**
+    /// (CC C1.8; the Kernel's `party_of` over the seat lane's reading): the
+    /// person at THAT row, never at the head, so an evicted device's earlier
+    /// rows still name its person. See [`ask::party::party_at`](crate::ask::party::party_at).
+    ///
+    /// # Errors
+    /// [`crate::ask::seats::AskError::Waiting`] where `row` is not held.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn party_at(
+        &self,
+        signer: &crate::present::Key,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::party::Party<crate::present::Key>, crate::ask::seats::AskError> {
+        crate::ask::party::party_at(
+            self.federation_directory().as_ref(),
+            &signer.to_owned(),
+            row,
+        )
+        .await
+    }
+
+    /// v62.0.5 (CC R1, M10.6) — **the rows to name in `refs.trusted_through`**
+    /// when ending `key` (an eviction, a revocation, a resignation): the tips of
+    /// the rows `key` signed that this node holds, at most 64. See
+    /// [`ask::party::trusted_through_of`](crate::ask::party::trusted_through_of).
+    ///
+    /// # Errors
+    /// As [`ask::party::trusted_through_of`](crate::ask::party::trusted_through_of).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn trusted_through_of(
+        &self,
+        key: &crate::present::Key,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::ask::seats::AskError> {
+        crate::ask::party::trusted_through_of(self.federation_directory().as_ref(), key).await
+    }
+
+    /// v62.0.5 — the `refs` a consent row of `signer` for `for_key` must name
+    /// (`head`, `also.voice`, `prev`, `also.cites`; CC C2). See
+    /// [`ask::consent::consent_refs`](crate::ask::consent::consent_refs).
+    ///
+    /// # Errors
+    /// As [`ask::consent::consent_refs`](crate::ask::consent::consent_refs).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn consent_refs(
+        &self,
+        signer: &str,
+        for_key: &str,
+    ) -> Result<crate::ask::consent::ConsentRefs, crate::ask::seats::AskError> {
+        crate::ask::consent::consent_refs(
+            self.federation_directory().as_ref(),
+            &signer.to_owned(),
+            &for_key.to_owned(),
+        )
+        .await
+    }
+
+    /// v62.0.5 — the `refs` a `consent:community_trust` grant of `signer`
+    /// about `node` must name (`also.voice`, `prev`, `also.cites`): the
+    /// latest held row of the leaf about the node and its concurrent
+    /// withdrawals, so a fresh grant after a withdrawal follows it. See
+    /// [`ask::consent::community_trust_refs`](crate::ask::consent::community_trust_refs).
+    ///
+    /// # Errors
+    /// As [`ask::consent::community_trust_refs`](crate::ask::consent::community_trust_refs).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn community_trust_refs(
+        &self,
+        signer: &str,
+        node: &str,
+    ) -> Result<crate::ask::consent::ConsentRefs, crate::ask::seats::AskError> {
+        crate::ask::consent::community_trust_refs(
+            self.federation_directory().as_ref(),
+            &signer.to_owned(),
+            &node.to_owned(),
         )
         .await
     }
@@ -5939,19 +6265,27 @@ impl Engine {
     ///
     /// Unknown / unverified ⇒ not registered ⇒ that peer's replicated
     /// rows are not admitted. That is the whole point of §5.6.8.15.
+    ///
+    /// # Retired on 62
+    /// v62.0.5 — **this door is retired**, as `put_public_key` has been since
+    /// 62.0.4 (a key is an edition-2 `key:record` statement, not a JSON
+    /// record). It refuses [`Error::Unsupported`](crate::federation::Error::Unsupported)
+    /// (`method: "register_federation_key"`), the same as the Python
+    /// `register_federation_key`, BEFORE the directory is asked, so nothing
+    /// is written. Use [`Self::register_self_federation_key`] for this
+    /// engine's own key, or [`Self::put_edition2_statement`] for a statement.
+    ///
+    /// # Errors
+    /// Always [`Error::Unsupported`](crate::federation::Error::Unsupported).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn register_federation_key(
         &self,
         record: crate::federation::SignedKeyRecord,
     ) -> Result<(), crate::federation::Error> {
-        let directory = self.federation_directory();
-        // Verify BEFORE store. A reject returns here and never reaches
-        // put_public_key, so a rejected registration leaves no trace.
-        // v59.0.0 (CIRISPersist#1103, CC 2.6.8) — the id names its own key.
-        // Verified — store. put_public_key re-applies the accord_holder
-        // hardware-attestation gate + algorithm check + persist_row_hash
-        // + idempotent insert; we deliberately keep those there.
-        directory.put_public_key(record).await
+        let _ = record;
+        Err(crate::federation::Error::Unsupported {
+            method: "register_federation_key",
+        })
     }
 
     /// v13.0.0 (CIRISPersist#371) — **upgrade-aware replicated Key-plane
@@ -7128,6 +7462,36 @@ impl Engine {
             m: crate::federation::admission::accord_threshold(n),
             n,
         })
+    }
+
+    /// v62.0.5 (CSD-067 §2 `accord:holders`, §3 "the holder roster") —
+    /// **who the accord is on this node**, in one read: the bundle(s) in force
+    /// (object id, version, `asserted_at`, `prev`, halt fuse, scope), the
+    /// holders (identity reference, `kid`, hardware class, post-quantum
+    /// custody, recovery commitment, key-record row id), the serve seats, and
+    /// the threshold `(m, n)` exactly as [`Self::accord_threshold`] answers
+    /// it. A host no longer decodes `trust_root_bundle_response_json` itself.
+    ///
+    /// Only what the bundle SIGNS is served: no name for a holder (the
+    /// ceremony's `A1`/`B1`/`C1` ride no wire) and no key bytes (fetch the
+    /// `record`). A node holding no genesis answers `held: false` with empty
+    /// lists, never an error: "no accord" and "could not read" are opposite
+    /// facts.
+    ///
+    /// # Errors
+    /// A directory read failure.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn accord_roster(
+        &self,
+    ) -> Result<crate::federation::edition2::genesis::AccordRoster, crate::federation::Error> {
+        // The threshold is the one `accord_threshold` answers (the kernel's
+        // holders in force, not this roster's list); with no genesis held it
+        // is not asked (`accord_roster_with`).
+        let dir = self.federation_directory();
+        crate::federation::edition2::genesis::accord_roster_with(dir.as_ref(), || {
+            self.accord_threshold()
+        })
+        .await
     }
 
     /// v13.0.0 (CIRISPersist#372) — enumerate the **canonical / founding
@@ -8563,6 +8927,11 @@ pub enum EngineError {
 
 /// v62.0.0 (LF-fix2, P4) — the refusal token of [`EngineError::NodeKeyConflict`].
 pub const NODE_KEY_CONFLICT: &str = "node_key_conflict";
+
+/// v62.0.5 — the held reason `submit_owner_binding` names when the binding
+/// was submitted through an Engine whose key is not the binding's `sub`: the
+/// node's own voice is due from the Engine whose key is `sub`.
+pub const WAITS_ON_NODE_VOICE: &str = "waits_on_node_voice";
 
 /// v62.0.0 (TB2-prod5) — the refusal token of [`Engine::file_moderation`]
 /// asked for a duty other than `moderate`: the argument is honoured for

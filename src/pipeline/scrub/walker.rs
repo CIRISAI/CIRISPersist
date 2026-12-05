@@ -254,11 +254,35 @@ fn inject_walk(
 /// `effect_refs` (`kind`, `id` — a store id such as `PROP-E3C294709D85` —
 /// and `handed_sha256`) and `parameter_sources` (parameter name → source
 /// token).
+///
+/// v62.0.5 — and the trace's own ids, which `trace_format` 4.0.0 types the
+/// same way and which key the stored rows: a rewritten `thought_id` stored a
+/// component twice (the dedup key holds it), and a `grant_id` such as
+/// `defer_<uuid>_1796371421.07844` carries a year-like window every time, so
+/// the scrubbed copy failed the 4.0.0 pattern and the share was refused.
 fn is_identifier_member(key: &str) -> bool {
     key.ends_with("_sha256")
         || matches!(
             key,
-            "runtime_instance_id" | "effect_refs" | "parameter_sources"
+            "runtime_instance_id"
+                | "effect_refs"
+                | "parameter_sources"
+                | "trace_id"
+                | "thought_id"
+                | "task_id"
+                | "agent_id_hash"
+                | "follow_up_thought_id"
+                | "parent_thought_id"
+                | "task_thought_ids"
+                | "grant_id"
+                | "call_id"
+                | "subject_id"
+                | "requester_id"
+                | "authorizer_id"
+                | "attestation_ids"
+                | "audit_entry_id"
+                | "discharge_ids"
+                | "veto_id"
         )
 }
 

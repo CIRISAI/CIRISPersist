@@ -1,4 +1,4 @@
-//! v47.0.0 (CIRISPersist#897, #796, #797, `FSD/SCOPE_CLASSIFIER.md`) —
+//! v47.0.0 (CIRISPersist#897, #796, #797, `FSD/archive/SCOPE_CLASSIFIER.md`) —
 //! **one scope, one question, every gate.**
 //!
 //! #893 and #897 are the same defect from opposite directions: for one

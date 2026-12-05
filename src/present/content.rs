@@ -347,6 +347,14 @@ pub fn derive(row: &mut PRow, ctx: &ContentCtx<'_>) -> Result<(), ContentError> 
         parents.extend(head);
         parents.extend(under(&r.refs, "further_heads"));
     }
+    // v62.0.5 (CC ruling T1; CC 2.4.1.1 rule 5) -- a sealed trace row names the
+    // owner binding it was signed under in `refs.head` (`further_heads` for the
+    // others): that is its causal past, so the owner is read over the row's
+    // own past (`seat::owner_at_rows`), never over a later withdrawal.
+    if kind != Kind::Head && r.family == crate::ingest::TRACE_FAMILY_ID {
+        parents.extend(first(&r.refs, "head"));
+        parents.extend(under(&r.refs, "further_heads"));
+    }
     let removes = match kind {
         Kind::KeyEnd if r.family == "identity:occurrence_revocation" => {
             text(r, "occurrence_key_id").map(str::to_owned)

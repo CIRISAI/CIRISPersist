@@ -1,4 +1,4 @@
-//! CIRISPersist#857 — witnesses for `FSD/CONSENT_BY_HUMANS.md` §5. One body
+//! CIRISPersist#857 — witnesses for `FSD/archive/CONSENT_BY_HUMANS.md` §5. One body
 //! per invariant, generic over the directory, run by every backend that folds
 //! consent (memory, sqlite, postgres), so the three cannot diverge.
 //!

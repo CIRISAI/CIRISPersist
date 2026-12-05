@@ -666,6 +666,7 @@ async fn an_occurrence_and_its_revocation_state_every_listed_scope() {
             head: &head,
             further_heads: &[],
             cites: &[head],
+            trusted_through: &[],
             asserted_at_ms: 7_000,
         };
         for d in [
@@ -1082,6 +1083,7 @@ async fn an_addressed_occurrence_and_its_revocation_reach_two_readers(dsns: [&st
             head: &head.0,
             further_heads: &[],
             cites: &[head.0, occ_row.0],
+            trusted_through: &[],
             asserted_at_ms: 3_000,
         },
     )
@@ -1333,6 +1335,7 @@ async fn the_drafts_state_the_scope_they_place_and_end_and_an_addressed_one_is_a
         head: &head,
         further_heads: &[],
         cites: &[head],
+        trusted_through: &[],
         asserted_at_ms: 7_000,
     };
     let f = facts(

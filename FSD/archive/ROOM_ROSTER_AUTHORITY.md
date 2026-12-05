@@ -2,7 +2,7 @@
 
 **Issues:** CIRISPersist#907, CIRISPersist#908, CIRISPersist#909, CIRISPersist#910, CIRISPersist#912.
 **Surface:** roster rows carry co-signatures; `AdmitSpec` carries them too; a roster change is admitted only when the group's `consensus_protocol` is met (§2); `Error::RosterAuthorityUnauthorized`; `community_roster_signers`; the family planes and group amendments (§10); the listing plane (§11).
-**Builds on:** `FSD/ROOM_ROSTER_PLANES.md` (#860).
+**Builds on:** `FSD/archive/ROOM_ROSTER_PLANES.md` (#860).
 
 ## 0. Background
 
@@ -19,7 +19,7 @@
 - **CIRISServer `FSD/ROSTERED_GROUP_KEY_OPS.md`** — the accord catalogue: a family is `consensus_protocol` + entrenchment, a community is `consensus_protocol` + moderation; the accord's `verify_quorum_policy` requires `M` distinct founder co-signatures with strict majority. Same co-signing idea on a different plane.
 - **CIRISEdge `FSD/GROUP_CONTENT_ON_BLOBS.md`** — "widening" there means widening a **content row's audience** (`widen_audience`), not a roster. Same word, different plane; this document always says *membership widening*.
 - **CIRISServer `FSD/MESH_GOVERNANCE_AND_ADMIN_OPS.md`** — moderation, takedown and reverse quorum on content; nothing on roster standing.
-- **Persist** `FSD/ROOM_ROSTER_PLANES.md` (#860) defines the planes this document gives standing to; `FSD/SELF_FAMILY_DEK_CASCADE.md` and `FSD/V4_0_DATA_ACCESS_SURFACE.md` mention `consensus_protocol` only as a record field.
+- **Persist** `FSD/archive/ROOM_ROSTER_PLANES.md` (#860) defines the planes this document gives standing to; `FSD/SELF_FAMILY_DEK_CASCADE.md` and `FSD/V4_0_DATA_ACCESS_SURFACE.md` mention `consensus_protocol` only as a record field.
 
 **Decentralized moderation, as the CC builds it:**
 - **Two layers (CC 4.5.5).** *Open labeling*: anyone files a `scores` row against anything; readers compose hide / blur / down-rank filters as consumer policy. *Authoritative action*: a takedown, a moderation event, an appeal ruling requires a delegated duty (`moderate`, `takedown`, `review`, `slash`), exercised as-self or through a `delegates_to` chain whose every edge bears the scope, which attenuates and never expands, is depth ≤ 5, is revocable at any link, and roots in a steward-bound human. The principal is discovered by walking the chain, never read from a payload field — *takedown isn't a coup*.

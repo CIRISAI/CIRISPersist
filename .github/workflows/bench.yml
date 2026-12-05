@@ -9,7 +9,7 @@ name: Bench
 # benchmark` consumes for the gh-pages publish.
 #
 # This workflow is the per-batch latency regression baseline that
-# docs/SECURITY_AUDIT_v0.1.4.md §3.4 asks for.
+# docs/archive/SECURITY_AUDIT_v0.1.4.md §3.4 asks for.
 
 on:
   schedule:

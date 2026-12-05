@@ -93,3 +93,38 @@ fn identifier_members_pass_the_detailed_scrub_untouched() {
         .unwrap()
         .contains("[IDENTIFIER]"));
 }
+
+/// v62.0.5 — the trace's own ids pass the scrub untouched: a `grant_id`
+/// carrying a POSIX instant (a year-like window every time), a thought id
+/// whose hex holds one. Text beside them is still scrubbed.
+#[test]
+fn trace_id_members_pass_the_detailed_scrub_untouched() {
+    let ids = json!({
+        "trace_id": "trace-th_1999abcd-20261205",
+        "thought_id": "th_followup_ab1987cd_e5f6",
+        "task_id": "task_2001_x",
+        "agent_id_hash": "agent_1993f",
+        "follow_up_thought_id": "th_std_c1989d",
+        "parent_thought_id": "th_seed_b1776a",
+        "task_thought_ids": ["th_a1999b", "th_c2005d"],
+        "grant_id": "defer_8d44c350-3d58-4a5d-94ff-b0c313ee747c_1796371421.07844",
+        "call_id": "call_1999x",
+        "subject_id": "subj_1984a",
+        "requester_id": "req_1985b",
+        "authorizer_id": "auth_1986c",
+        "attestation_ids": ["att_1987d"],
+        "audit_entry_id": "audit_1988e",
+        "discharge_ids": ["dis_1989f"],
+        "veto_id": "veto_1990g",
+    });
+    let mut data = ids.clone();
+    data["note"] = json!("source: foo_1989_bar");
+    let out = scrubbed(json!({ "data": data }));
+    for (k, v) in ids.as_object().unwrap() {
+        assert_eq!(&out["data"][k], v, "{k}: {out}");
+    }
+    assert!(out["data"]["note"]
+        .as_str()
+        .unwrap()
+        .contains("[IDENTIFIER]"));
+}

@@ -112,13 +112,19 @@ where
             "this node cannot say who it is, so it is no recipient (CC 6.1.9)",
         ));
     };
-    let signer = text("author").map(str::to_owned).or_else(|| {
-        protected
-            .get_int(15)
-            .and_then(|c| c.get_int(1))
-            .and_then(|v| v.as_text())
-            .map(str::to_owned)
-    });
+    let voice = protected
+        .get_int(15)
+        .and_then(|c| c.get_int(1))
+        .and_then(|v| v.as_text())
+        .map(str::to_owned);
+    // A voice this node itself signed is a row it is party to (Server#921: a
+    // node's own voice over an addressed owner binding names the owner as
+    // `author`, and while the binding is held in one voice the node's owner
+    // reading waits, so the owner test below could not pass it).
+    if voice.as_deref() == Some(me.as_str()) {
+        return Ok(());
+    }
+    let signer = text("author").map(str::to_owned).or(voice);
     let contact = contact.to_owned();
     let recipient = in_selfs_of(dir, &me, &contact).await?
         || match &signer {

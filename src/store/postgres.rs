@@ -5407,6 +5407,21 @@ where
 }
 
 impl Backend for PostgresBackend {
+    /// v62.0.5 — see [`Backend::trace_blob_held`].
+    async fn trace_blob_held(&self, sha256: &[u8; 32]) -> Result<bool, Error> {
+        crate::federation::BlobStorage::has_blob(self, sha256)
+            .await
+            .map_err(|e| Error::Backend(format!("trace_blob_held: {e}")))
+    }
+
+    /// v62.0.5 — see [`Backend::discard_trace_blob`].
+    async fn discard_trace_blob(&self, sha256: &[u8; 32]) -> Result<(), Error> {
+        Self::delete_blob(self, sha256)
+            .await
+            .map(|_| ())
+            .map_err(|e| Error::Backend(format!("discard_trace_blob: {e}")))
+    }
+
     /// v62.0.1 — a trace blob on the blob plane
     /// (`crate::federation::trace_blob_floor::store_trace_blob_on`); restored
     /// after v62.0.0 deleted it, which refused every row-form trace.
@@ -5526,7 +5541,7 @@ impl Backend for PostgresBackend {
                             trace_level, payload, cost_llm_calls, cost_tokens, cost_usd, \
                             signature, signing_key_id, signature_verified, schema_version, \
                             pii_scrubbed, audit_sequence_number, audit_entry_hash, audit_signature, \
-                            original_content_hash, scrub_signature, scrub_key_id, scrub_timestamp, \
+                            original_content_hash, scrub_key_id, scrub_timestamp, \
                             agent_role, agent_template, deployment_domain, \
                             deployment_type, deployment_region, deployment_trust_mode, \
                             verification_source, cohort_scope, cohort_target_id, \
@@ -5635,7 +5650,6 @@ impl Backend for PostgresBackend {
             params.push(Box::new(audit_sig));
             // v0.1.3 scrub envelope columns (V003).
             params.push(Box::new(row.original_content_hash.clone()));
-            params.push(Box::new(row.scrub_signature.clone()));
             params.push(Box::new(row.scrub_key_id.clone()));
             params.push(Box::new(row.scrub_timestamp));
             // v0.3.4 deployment_profile columns (V006).
@@ -5665,9 +5679,9 @@ impl Backend for PostgresBackend {
             // a subset of the dedup key; a true duplicate computes the same
             // shard and still collides on the sharded UNIQUE index below.
             params.push(Box::new(super::decompose::trace_dedup_shard_key(row)));
-            // v32.0.0 (#690, V127) — the scrub TREATMENT claims. These sit
-            // INSIDE the `scrub_signature` preimage, so a row written without
-            // them carries a signature nobody can ever check.
+            // v32.0.0 (#690, V127) — the scrub TREATMENT claims (v62.0.5: the
+            // scrub signature that once covered them is retired; its column
+            // is no longer written).
             params.push(Box::new(row.scrub_ner_ran));
             params.push(Box::new(row.scrub_applied_trace_level.clone()));
             params.push(Box::new(row.scrub_model_digest.clone()));
@@ -6137,7 +6151,7 @@ impl Backend for PostgresBackend {
                             trace_level, payload, cost_llm_calls, cost_tokens, cost_usd, \
                             signature, signing_key_id, signature_verified, schema_version, \
                             pii_scrubbed, audit_sequence_number, audit_entry_hash, \
-                            audit_signature, original_content_hash, scrub_signature, \
+                            audit_signature, original_content_hash, \
                             scrub_key_id, scrub_timestamp, \
                             scrub_ner_ran, scrub_applied_trace_level, scrub_model_digest, \
                             admitted_at, \
@@ -6169,7 +6183,7 @@ impl Backend for PostgresBackend {
                             trace_level, payload, cost_llm_calls, cost_tokens, cost_usd, \
                             signature, signing_key_id, signature_verified, schema_version, \
                             pii_scrubbed, audit_sequence_number, audit_entry_hash, \
-                            audit_signature, original_content_hash, scrub_signature, \
+                            audit_signature, original_content_hash, \
                             scrub_key_id, scrub_timestamp, \
                             scrub_ner_ran, scrub_applied_trace_level, scrub_model_digest, \
                             admitted_at, \
@@ -19072,16 +19086,22 @@ const PG_ATTESTATION_COLUMNS: &str = "attestation_id::text, attesting_key_id, at
 /// federation_attestations_dimension_citation` (`dimension` and
 /// `evidence_refs[0]` in the index condition), 256 loops, 1,500 buffers.
 pub(crate) fn pg_held_blob_claim_window_sql() -> String {
-    "SELECT b.sha256, c.one IS NOT NULL AS claimed \
+    // v62.0.5 — an inline blob over Edge's wire limit (a trace body held only
+    // where it was ingested) is never listed: its holding is not advertised.
+    // The filter sits inside the window so `LIMIT` counts only listed blobs.
+    format!(
+        "SELECT b.sha256, c.one IS NOT NULL AS claimed \
        FROM (SELECT sha256 FROM cirislens.federation_blobs WHERE sha256 > $1 \
+              AND NOT (storage_kind = 'inline' AND size_bytes > {}) \
               ORDER BY sha256 LIMIT $2) b \
        LEFT JOIN LATERAL ( \
             SELECT 1 AS one FROM cirislens.federation_attestations a \
              WHERE a.attesting_key_id = $3 AND a.dimension COLLATE \"C\" = $4 \
                AND (a.attestation_envelope::jsonb->'evidence_refs'->>0) = encode(b.sha256, 'hex') \
                AND a.tier = 'federation' \
-             LIMIT 1) c ON true"
-        .to_owned()
+             LIMIT 1) c ON true",
+        crate::federation::trace_blob_floor::EDGE_MAX_BLOB_LEN
+    )
 }
 
 /// v61 — `list_attestations_by_dimension_citing`'s statement (`$1` the
@@ -21490,11 +21510,10 @@ fn pg_row_to_event_row(row: tokio_postgres::Row) -> Result<(i64, TraceEventRow),
             schema_version: row.safe_get_with("schema_version", Error::Backend)?,
             pii_scrubbed: row.safe_get_with("pii_scrubbed", Error::Backend)?,
             original_content_hash: row.safe_get_with("original_content_hash", Error::Backend)?,
-            scrub_signature: row.safe_get_with("scrub_signature", Error::Backend)?,
             scrub_key_id: row.safe_get_with("scrub_key_id", Error::Backend)?,
             scrub_timestamp: row.safe_get_with("scrub_timestamp", Error::Backend)?,
             // v32.0.0 (#690, V127) — read back so a verifier can rebuild the
-            // `scrub_signature` preimage. NULL stays NULL: a pre-v32.0.0 row
+            // scrub-treatment claim. NULL stays NULL: a pre-v32.0.0 row
             // made no treatment claim, and coercing that to `false` would
             // assert it was checked and found unscrubbed.
             // v32.1.0 (#606) — read back so callers can see this node's own
@@ -21802,6 +21821,28 @@ fn pg_row_to_trace_summary(
         coherence_passed: row.safe_get("coherence_passed")?,
         optimization_veto_passed: row.safe_get("optimization_veto_passed")?,
         epistemic_humility_passed: row.safe_get("epistemic_humility_passed")?,
+        pdma_plausibility_score: row.safe_get("pdma_plausibility_score")?,
+        pdma_domain_alignment: row.safe_get("pdma_domain_alignment")?,
+        pdma_ethical_alignment_score: row.safe_get("pdma_ethical_alignment_score")?,
+        pdma_weight_alignment_score: row.safe_get("pdma_weight_alignment_score")?,
+        idma_rule_decline: row.safe_get("idma_rule_decline")?,
+        idma_rule_none: row.safe_get("idma_rule_none")?,
+        idma_change_stated: row.safe_get("idma_change_stated")?,
+        iris_v_failed: row.safe_get("iris_v_failed")?,
+        iris_g_failed: row.safe_get("iris_g_failed")?,
+        iris_f_failed: row.safe_get("iris_f_failed")?,
+        m1_confidence: row.safe_get("m1_confidence")?,
+        agent_identity_ref: None,
+        benefit_exchanged: row.safe_get("benefit_exchanged")?,
+        requester_kind: row.safe_get("requester_kind")?,
+        run_kind: row.safe_get("run_kind")?,
+        agent_version: row.safe_get("agent_version")?,
+        verify_version: row.safe_get("verify_version")?,
+        policy_version: row.safe_get("policy_version")?,
+        signed_guidance_in_force: row.safe_get("signed_guidance_in_force")?,
+        amendment_in_force: row.safe_get("amendment_in_force")?,
+        id_scoped: row.safe_get("id_scoped")?,
+        advisory_rule: row.safe_get("advisory_rule")?,
         selected_action: row.safe_get("selected_action")?,
         action_success: row.safe_get("action_success")?,
         llm_calls: row.safe_get("llm_calls")?,
@@ -21913,6 +21954,46 @@ fn pg_task_class_having(classes: &[crate::ceg::TaskClass]) -> String {
     format!("({})", ors.join(" OR "))
 }
 
+/// Fill `agent_key_ids` on a filter that names an `agent_identity_ref`: the
+/// store's distinct non-reference keys, resolved by the one resolver.
+async fn pg_expand_agent_ref(
+    b: &PostgresBackend,
+    mut filter: crate::read::TraceFilter,
+) -> Result<crate::read::TraceFilter, crate::read::Error> {
+    let Some(r) = filter.agent_identity_ref.clone() else {
+        return Ok(filter);
+    };
+    if !ciris_verify_core::edition2::is_identity_ref(&r) {
+        return Ok(filter);
+    }
+    let client = b
+        .checkout()
+        .await
+        .map_err(|e| crate::read::Error::Backend(format!("pool: {e}")))?;
+    let rows = client
+        .query(
+            "SELECT DISTINCT signing_key_id FROM cirislens.trace_events \
+             WHERE signing_key_id IS NOT NULL",
+            &[],
+        )
+        .await
+        .map_err(|e| crate::read::Error::Backend(format!("agent_ref: {e}")))?;
+    let named = rows
+        .iter()
+        .map(|r| r.safe_get::<String, _>(0))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|k| !ciris_verify_core::edition2::is_identity_ref(k))
+        .collect();
+    drop(client);
+    filter.agent_key_ids = Some(
+        crate::ceg::list::agent_identity::keys_of(b, &r, named)
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("agent_ref resolve: {e}")))?,
+    );
+    Ok(filter)
+}
+
 impl crate::read::ReadEngine for PostgresBackend {
     /// Section A: paged trace summary listing.
     ///
@@ -21936,6 +22017,7 @@ impl crate::read::ReadEngine for PostgresBackend {
         limit: i64,
         scope: crate::scope::CallerScope,
     ) -> Result<crate::read::TraceListPage, crate::read::Error> {
+        let filter = pg_expand_agent_ref(self, filter).await?;
         if !(1..=10_000).contains(&limit) {
             return Err(crate::read::Error::InvalidArgument(format!(
                 "limit must be in 1..=10000, got {limit}"
@@ -22068,6 +22150,9 @@ impl crate::read::ReadEngine for PostgresBackend {
         tx.rollback()
             .await
             .map_err(|e| crate::read::Error::Backend(format!("list_trace_summaries end: {e}")))?;
+        // v62.0.5 (CIRISServer#931) — the agent's identity reference.
+        let refs: Vec<_> = items.iter_mut().collect();
+        crate::ceg::list::agent_identity::fill(self, refs).await?;
 
         // Cursor for next page: trailing edge of this page.
         let next_cursor = if items.len() as i64 == limit {
@@ -22082,6 +22167,120 @@ impl crate::read::ReadEngine for PostgresBackend {
     }
 
     /// Section A: single-trace summary lookup.
+    async fn trace_agents(
+        &self,
+        window: crate::read::TimeWindow,
+        scope: crate::scope::CallerScope,
+    ) -> Result<Vec<String>, crate::read::Error> {
+        let client = self
+            .checkout()
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("pool: {e}")))?;
+        // The window and the scope gate are the ones every trace read uses.
+        let filter = crate::read::TraceFilter {
+            admitted_window: Some(window),
+            ..Default::default()
+        };
+        let (where_sql, params) = build_scope_filter_where(&filter, &scope)?;
+        let sql = format!(
+            "SELECT DISTINCT signing_key_id FROM cirislens.trace_events {where_sql} \
+             AND signing_key_id IS NOT NULL"
+        );
+        let params_ref: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            params.iter().map(|p| p.as_ref() as _).collect();
+        let rows = client
+            .query(&sql, &params_ref[..])
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("trace_agents: {e}")))?;
+        let keys = rows
+            .iter()
+            .map(|r| r.safe_get::<String, _>(0))
+            .collect::<Result<Vec<_>, _>>()?;
+        crate::ceg::list::agent_identity::references_among(self, keys).await
+    }
+
+    async fn distinct_requesters(
+        &self,
+        agent_identity_ref: &str,
+        window: crate::read::CompletedWindow,
+    ) -> Result<u64, crate::read::Error> {
+        let client = self
+            .checkout()
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("pool: {e}")))?;
+        let row = client
+            .query_one(
+                "SELECT COUNT(DISTINCT rid)::bigint FROM ( \
+                   SELECT trace_id, \
+                     MAX(payload->>'requester_id') \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS rid, \
+                     BOOL_OR((payload->>'benefit_exchanged')::bool) \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS benefit, \
+                     MAX(payload->>'run_kind') \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS run_kind, \
+                     MAX(signing_key_id) \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS agent \
+                   FROM cirislens.trace_events GROUP BY trace_id \
+                   HAVING MAX(ts) > $1 AND MAX(ts) <= $2) t \
+                 WHERE agent = $3 AND benefit \
+                   AND run_kind IN ('production', 'prod-personal', 'prod-managed') \
+                   AND rid IS NOT NULL AND rid <> ''",
+                &[&window.from, &window.to, &agent_identity_ref],
+            )
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("distinct_requesters: {e}")))?;
+        let n: i64 = row
+            .try_get(0)
+            .map_err(|e| crate::read::Error::Backend(format!("distinct_requesters: {e}")))?;
+        u64::try_from(n)
+            .map_err(|e| crate::read::Error::Backend(format!("distinct_requesters: {e}")))
+    }
+
+    async fn served_traces(
+        &self,
+        agent_identity_ref: &str,
+        window: crate::read::CompletedWindow,
+    ) -> Result<Vec<crate::read::ServedTrace>, crate::read::Error> {
+        let client = self
+            .checkout()
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("pool: {e}")))?;
+        let rows = client
+            .query(
+                "SELECT trace_id, done FROM ( \
+                   SELECT trace_id, MAX(ts) AS done, \
+                     MAX(payload->>'requester_id') \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS rid, \
+                     BOOL_OR((payload->>'benefit_exchanged')::bool) \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS benefit, \
+                     MAX(payload->>'run_kind') \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS run_kind, \
+                     MAX(signing_key_id) \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS agent \
+                   FROM cirislens.trace_events GROUP BY trace_id \
+                   HAVING MAX(ts) > $1 AND MAX(ts) <= $2) t \
+                 WHERE agent = $3 AND benefit \
+                   AND run_kind IN ('production', 'prod-personal', 'prod-managed') \
+                   AND rid IS NOT NULL AND rid <> '' \
+                 ORDER BY done, trace_id",
+                &[&window.from, &window.to, &agent_identity_ref],
+            )
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("served_traces: {e}")))?;
+        rows.iter()
+            .map(|r| {
+                Ok(crate::read::ServedTrace {
+                    trace_id: r
+                        .try_get(0)
+                        .map_err(|e| crate::read::Error::Backend(format!("served_traces: {e}")))?,
+                    completed: r
+                        .try_get(1)
+                        .map_err(|e| crate::read::Error::Backend(format!("served_traces: {e}")))?,
+                })
+            })
+            .collect()
+    }
+
     async fn get_trace_summary(
         &self,
         trace_id: &str,
@@ -22116,10 +22315,13 @@ impl crate::read::ReadEngine for PostgresBackend {
             .query_opt(&sql, &params_ref[..])
             .await
             .map_err(|e| crate::read::Error::Backend(format!("get_trace_summary: {e}")))?;
-        match row_opt {
-            None => Ok(None),
-            Some(row) => Ok(Some(pg_row_to_trace_summary(&row)?)),
-        }
+        let mut summary = match row_opt {
+            None => None,
+            Some(row) => Some(pg_row_to_trace_summary(&row)?),
+        };
+        let refs: Vec<_> = summary.iter_mut().collect();
+        crate::ceg::list::agent_identity::fill(self, refs).await?;
+        Ok(summary)
     }
 
     /// Section B: full trace reconstruction.
@@ -22166,7 +22368,7 @@ impl crate::read::ReadEngine for PostgresBackend {
                         trace_level, payload, cost_llm_calls, cost_tokens, cost_usd, \
                         signature, signing_key_id, signature_verified, schema_version, \
                         pii_scrubbed, audit_sequence_number, audit_entry_hash, \
-                        audit_signature, original_content_hash, scrub_signature, \
+                        audit_signature, original_content_hash, \
                         scrub_key_id, scrub_timestamp, \
                         scrub_ner_ran, scrub_applied_trace_level, scrub_model_digest, \
                         admitted_at, \
@@ -22207,7 +22409,6 @@ impl crate::read::ReadEngine for PostgresBackend {
             signature: first.safe_get("signature")?,
             signature_key_id: first.safe_get("signing_key_id")?,
             original_content_hash: first.safe_get("original_content_hash")?,
-            scrub_signature: first.safe_get("scrub_signature")?,
             scrub_key_id: first.safe_get("scrub_key_id")?,
             scrub_timestamp: first.safe_get("scrub_timestamp")?,
             pii_scrubbed: first
@@ -22253,6 +22454,8 @@ impl crate::read::ReadEngine for PostgresBackend {
             llm_calls.push(pg_row_to_llm_call_row(&row)?);
         }
 
+        // `summary` came through `get_trace_summary`, which fills
+        // `agent_identity_ref`.
         Ok(Some(crate::read::TraceDetail {
             summary,
             components,
@@ -22501,6 +22704,9 @@ impl crate::read::ReadEngine for PostgresBackend {
             None
         };
 
+        let mut items = items;
+        let refs: Vec<_> = items.iter_mut().flat_map(|g| g.traces.iter_mut()).collect();
+        crate::ceg::list::agent_identity::fill(self, refs).await?;
         Ok(crate::read::TaskListPage { items, next_cursor })
     }
 
@@ -24203,6 +24409,7 @@ impl crate::read::ReadEngine for PostgresBackend {
         filter: crate::read::TraceFilter,
         scope: crate::scope::CallerScope,
     ) -> Result<i64, crate::read::Error> {
+        let filter = pg_expand_agent_ref(self, filter).await?;
         let client = self
             .checkout()
             .await
@@ -24229,6 +24436,7 @@ impl crate::read::ReadEngine for PostgresBackend {
         filter: crate::read::TraceFilter,
         scope: crate::scope::CallerScope,
     ) -> Result<i64, crate::read::Error> {
+        let filter = pg_expand_agent_ref(self, filter).await?;
         let client = self
             .checkout()
             .await
@@ -24264,6 +24472,7 @@ impl crate::read::ReadEngine for PostgresBackend {
         filter: crate::read::TraceFilter,
         scope: crate::scope::CallerScope,
     ) -> Result<i64, crate::read::Error> {
+        let filter = pg_expand_agent_ref(self, filter).await?;
         let client = self
             .checkout()
             .await
@@ -24292,6 +24501,7 @@ impl crate::read::ReadEngine for PostgresBackend {
         filter: crate::read::TraceFilter,
         scope: crate::scope::CallerScope,
     ) -> Result<crate::read::AuditChainAggregate, crate::read::Error> {
+        let filter = pg_expand_agent_ref(self, filter).await?;
         let client = self
             .checkout()
             .await
@@ -24475,9 +24685,43 @@ fn pg_trace_filter_parts(
         params.push(Box::new(w.until));
         where_parts.push(format!("admitted_at < ${}", params.len()));
     }
+    // v62.0.5 (CIRISServer#931) — the trace's signed completion instant,
+    // `from < MAX(ts) <= to`, decided per TRACE so a trace is in or out
+    // whole.
+    if let Some(w) = filter.completed_window {
+        params.push(Box::new(w.from));
+        let from = params.len();
+        params.push(Box::new(w.to));
+        let to = params.len();
+        where_parts.push(format!(
+            "trace_id IN (SELECT trace_id FROM cirislens.trace_events GROUP BY trace_id \
+             HAVING MAX(ts) > ${from} AND MAX(ts) <= ${to})"
+        ));
+    }
     if let Some(h) = &filter.agent_id_hash {
         params.push(Box::new(h.clone()));
         where_parts.push(format!("agent_id_hash = ${}", params.len()));
+    }
+    // v62.0.5 — the agent's identity reference: the `signing_key_id`s that
+    // RESOLVE to it (`agent_identity::keys_of`, filled by the backend before
+    // the SQL is built); unresolved, the reference alone (rule 1).
+    if let Some(r) = &filter.agent_identity_ref {
+        if ciris_verify_core::edition2::is_identity_ref(r) {
+            let ids = filter
+                .agent_key_ids
+                .clone()
+                .unwrap_or_else(|| vec![r.clone()]);
+            let mut marks = Vec::new();
+            for k in &ids {
+                params.push(Box::new(k.clone()));
+                marks.push(format!("${}", params.len()));
+            }
+            where_parts.push(format!("signing_key_id IN ({})", marks.join(", ")));
+        } else {
+            // A name is not a reference: never match a kept-local trace
+            // that carries that name.
+            where_parts.push("1 = 0".to_owned());
+        }
     }
     if let Some(n) = &filter.agent_name {
         params.push(Box::new(n.clone()));

@@ -2,7 +2,7 @@
 
 CIRISServer's CSD/4 catalogue (the requirements, the catalogue's vocabulary
 pin and the model's traces), the key persist's testing, QA and mutation
-scopes join to (docs/V60_TASK_PLAN.md §3b). TEST/REPORT fixtures: no CC tag
+scopes join to (docs/archive/V60_TASK_PLAN.md §3b). TEST/REPORT fixtures: no CC tag
 carries the catalogue.
 
 - Source: the TAGGED CIRISServer release `v0.5.234`, its `csd4-*` assets,

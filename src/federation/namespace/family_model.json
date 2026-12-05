@@ -3,7 +3,7 @@
   "cc_section": "3.1 (the family model manifest, CIRISConstitution#189)",
   "version": "0-draft",
   "taxonomy_version": "11+1 v1",
-  "registry_sha256": "c97776b4ed144f361188c39f2d7b4140694c025d9a2520f9187b8344df027285",
+  "registry_sha256": "0a17f6fa9d890d61c176fb22942c0aa84bf9622ef6776208c9bb66bd3d77acdc",
   "census": "CIRISPersist release-61.0.0 ea6ab724, #1130 comment 6563875341",
   "census_names": {
    "source": "formal/derivation/census_names.tsv",
@@ -76,10 +76,10 @@
    "binds_segment": "placeholder → signer | subject | group | none; a segment of class literal, vocab or external names no key (formal/derivation/confers_text.tsv)",
    "evidence": "{claim_ids, refusal tokens}"
   },
-  "families": 193,
+  "families": 194,
   "coverage": {
    "kind": {
-    "cc-table": 193,
+    "cc-table": 194,
     "code-v61": 0,
     "generic": 0,
     "prose": 0,
@@ -87,7 +87,7 @@
     "gap": 0
    },
    "side": {
-    "cc-table": 193,
+    "cc-table": 194,
     "code-v61": 0,
     "generic": 0,
     "prose": 0,
@@ -95,7 +95,7 @@
     "gap": 0
    },
    "verbs": {
-    "cc-table": 193,
+    "cc-table": 194,
     "code-v61": 0,
     "generic": 0,
     "prose": 0,
@@ -103,7 +103,7 @@
     "gap": 0
    },
    "maintains_record": {
-    "cc-table": 193,
+    "cc-table": 194,
     "code-v61": 0,
     "generic": 0,
     "prose": 0,
@@ -111,7 +111,7 @@
     "gap": 0
    },
    "reference": {
-    "cc-table": 193,
+    "cc-table": 194,
     "code-v61": 0,
     "generic": 0,
     "prose": 0,
@@ -119,7 +119,7 @@
     "gap": 0
    },
    "placement": {
-    "cc-table": 193,
+    "cc-table": 194,
     "code-v61": 0,
     "generic": 0,
     "prose": 0,
@@ -127,7 +127,7 @@
     "gap": 0
    },
    "signer_rule": {
-    "cc-table": 59,
+    "cc-table": 60,
     "code-v61": 112,
     "generic": 0,
     "prose": 16,
@@ -148,7 +148,7 @@
     "generic": 0,
     "prose": 0,
     "mixed": 13,
-    "gap": 20,
+    "gap": 21,
     "sub_cells": {
      "cc-table": 0,
      "code-v61": 917,
@@ -159,7 +159,7 @@
     }
    },
    "cosign_rule": {
-    "cc-table": 15,
+    "cc-table": 16,
     "code-v61": 166,
     "generic": 0,
     "prose": 6,
@@ -167,7 +167,7 @@
     "gap": 5
    },
    "polarity": {
-    "cc-table": 16,
+    "cc-table": 17,
     "code-v61": 177,
     "generic": 0,
     "prose": 0,
@@ -175,7 +175,7 @@
     "gap": 0
    },
    "body": {
-    "cc-table": 71,
+    "cc-table": 72,
     "code-v61": 0,
     "generic": 0,
     "prose": 26,
@@ -188,7 +188,7 @@
     "generic": 170,
     "prose": 7,
     "mixed": 0,
-    "gap": 15
+    "gap": 16
    },
    "lifecycle": {
     "cc-table": 1,
@@ -196,7 +196,7 @@
     "generic": 0,
     "prose": 0,
     "mixed": 0,
-    "gap": 15,
+    "gap": 16,
     "sub_cells": {
      "cc-table": 0,
      "code-v61": 865,
@@ -212,7 +212,7 @@
     "generic": 0,
     "prose": 0,
     "mixed": 172,
-    "gap": 16,
+    "gap": 17,
     "sub_cells": {
      "cc-table": 0,
      "code-v61": 510,
@@ -228,7 +228,7 @@
     "generic": 0,
     "prose": 0,
     "mixed": 0,
-    "gap": 16,
+    "gap": 17,
     "sub_cells": {
      "cc-table": 0,
      "code-v61": 344,
@@ -244,7 +244,7 @@
     "generic": 0,
     "prose": 0,
     "mixed": 0,
-    "gap": 15
+    "gap": 16
    },
    "names_head": {
     "cc-table": 0,
@@ -319,7 +319,7 @@
     "gap": 0
    },
    "blind": {
-    "cc-table": 12,
+    "cc-table": 16,
     "code-v61": 0,
     "generic": 0,
     "prose": 0,
@@ -332,10 +332,10 @@
     "generic": 0,
     "prose": 0,
     "mixed": 0,
-    "gap": 15
+    "gap": 16
    },
    "fold": {
-    "cc-table": 77,
+    "cc-table": 78,
     "code-v61": 0,
     "generic": 116,
     "prose": 0,
@@ -343,7 +343,7 @@
     "gap": 0
    },
    "count": {
-    "cc-table": 33,
+    "cc-table": 34,
     "code-v61": 0,
     "generic": 156,
     "prose": 0,
@@ -353,7 +353,7 @@
    "authorship": {
     "cc-table": 28,
     "code-v61": 0,
-    "generic": 165,
+    "generic": 166,
     "prose": 0,
     "mixed": 0,
     "gap": 0
@@ -361,7 +361,7 @@
    "second_signers": {
     "cc-table": 8,
     "code-v61": 0,
-    "generic": 185,
+    "generic": 186,
     "prose": 0,
     "mixed": 0,
     "gap": 0
@@ -372,10 +372,10 @@
     "generic": 0,
     "prose": 0,
     "mixed": 0,
-    "gap": 190
+    "gap": 191
    },
    "read_by": {
-    "cc-table": 193,
+    "cc-table": 194,
     "code-v61": 0,
     "generic": 0,
     "prose": 0,
@@ -383,7 +383,7 @@
     "gap": 0
    },
    "confers": {
-    "cc-table": 167,
+    "cc-table": 168,
     "code-v61": 0,
     "generic": 0,
     "prose": 0,
@@ -391,7 +391,7 @@
     "gap": 26
    },
    "binds_segment": {
-    "cc-table": 165,
+    "cc-table": 166,
     "code-v61": 0,
     "generic": 0,
     "prose": 0,
@@ -404,7 +404,7 @@
     "generic": 0,
     "prose": 0,
     "mixed": 0,
-    "gap": 138
+    "gap": 139
    }
   },
   "cites": {
@@ -534,7 +534,7 @@
   },
   "body": {
    "source": "constitution/signed_object.tsv",
-   "families_with_members": 71,
+   "families_with_members": 72,
    "presence_in_words": [
     "accord_root: accord:* rows",
     "confidence: scores",
@@ -568,7 +568,7 @@
     "witnesses: a witnessed lineage's charter"
    ],
    "members_from_text": {
-    "in_cddl": 99,
+    "in_cddl": 114,
     "named_by_the_text_alone": 143
    }
   },
@@ -677,8 +677,8 @@
      "cc_ref": "CC 4.4.2"
     }
    ],
-   "typed_families": 77,
-   "statements": 154,
+   "typed_families": 78,
+   "statements": 155,
    "marks": {
     "agree": 4,
     "authority": 1,
@@ -702,22 +702,22 @@
   },
   "conferral": {
    "confers": {
-    "default": 143,
+    "default": 144,
     "gap": 26,
     "shape": 20,
     "stated": 4
    },
    "binds_segment": {
-    "class": 163,
+    "class": 164,
     "gap": 28,
     "stated": 2
    },
    "derived": {
-    "gap": 190,
+    "gap": 191,
     "stated": 3
    },
    "read_by": {
-    "cells": 114,
+    "cells": 115,
     "default": 79
    },
    "read_by_default": {
@@ -870,7 +870,7 @@
   "authorship": {
    "source": "formal/derivation/authorship_text.tsv",
    "families": {
-    "authored": 172,
+    "authored": 173,
     "subject": 2,
     "counted": 3,
     "mixed": 16,
@@ -878,7 +878,7 @@
    },
    "second_signers": {
     "families_with_roles": 8,
-    "families_author_only": 185,
+    "families_author_only": 186,
     "roles": 11,
     "roles_without_member": 0
    },
@@ -1064,22 +1064,22 @@
     "subject_may_withdraw": {
      "by_value": {
       "by_selector": 10,
-      "false": 26,
+      "false": 27,
       "true": 157
      },
      "by_source": {
       "derived": 170,
-      "quote": 23,
+      "quote": 24,
       "ruling": 0,
       "open": 0
      }
     },
     "accountability_record": {
      "by_value": {
-      "false": 193
+      "false": 194
      },
      "by_source": {
-      "derived": 193,
+      "derived": 194,
       "quote": 0,
       "ruling": 0,
       "open": 0
@@ -1088,11 +1088,11 @@
     "may_carry_under": {
      "by_value": {
       "by_selector": 1,
-      "false": 190,
+      "false": 191,
       "open": 2
      },
      "by_source": {
-      "derived": 190,
+      "derived": 191,
       "quote": 1,
       "ruling": 0,
       "open": 2
@@ -1104,12 +1104,12 @@
       "by_selector": 3,
       "end": 2,
       "exercise": 156,
-      "none": 16,
+      "none": 17,
       "offer": 4,
       "open": 10
      },
      "by_source": {
-      "derived": 175,
+      "derived": 176,
       "quote": 8,
       "ruling": 0,
       "open": 10
@@ -1118,11 +1118,11 @@
     "room_content": {
      "by_value": {
       "by_selector": 1,
-      "false": 182,
+      "false": 183,
       "true": 10
      },
      "by_source": {
-      "derived": 182,
+      "derived": 183,
       "quote": 11,
       "ruling": 0,
       "open": 0
@@ -1130,11 +1130,11 @@
     },
     "names_stands_on": {
      "by_value": {
-      "false": 180,
+      "false": 181,
       "true": 13
      },
      "by_source": {
-      "derived": 180,
+      "derived": 181,
       "quote": 13,
       "ruling": 0,
       "open": 0
@@ -1231,13 +1231,13 @@
    "families_by_departures": {
     "0": 95,
     "1": 43,
-    "2": 10,
-    "3": 15,
+    "2": 9,
+    "3": 16,
     "4": 2,
     "5": 9,
     "6": 2,
-    "7": 3,
-    "8": 12,
+    "7": 5,
+    "8": 11,
     "9": 2
    },
    "reading": "a family's cell in one of these columns is the default unless the family is listed in departs; manifests/family_departures.tsv carries the departures alone"
@@ -1250,7 +1250,7 @@
      "when": "The store holds no rows of the family: the census read no cell for it, or the family is held shut.",
      "why": "Its cells are unread, not different. When the family is built each cell sits on the default or takes a reason of its own.",
      "basis": "census",
-     "cells": 153
+     "cells": 159
     },
     {
      "id": "key",
@@ -1375,8 +1375,18 @@
      "why": "One share alone tells its holder nothing. A share that travelled further could be joined with its twin and the member's answer read, so only the sender's node and the recipient's node hold it.",
      "basis": "text",
      "cc_ref": "CC 6.1.9",
-     "quote": "a row whose signed `for_key_id` names one recipient is held by the author's node and the recipient's node and by no other",
+     "quote": "a row whose signed `for_key_id` names one recipient is placed at the signer's own `self` and at that recipient, and nowhere else",
      "cells": 4
+    },
+    {
+     "id": "owner_binding_addressed",
+     "title": "An owner-binding may be addressed to one contact",
+     "when": "The binding states self and names one contact in its recipient field.",
+     "why": "An owner may show one contact which nodes it answers for without placing the binding in any cohort. The row is then held by the signer's own self and that contact alone.",
+     "basis": "text",
+     "cc_ref": "CC 3.1.1",
+     "quote": "An owner-binding addressed to one contact is placed as an addressed row",
+     "cells": 1
     },
     {
      "id": "census_published",
@@ -15563,6 +15573,20 @@
        "cc_ref": "CC 8.11.9"
       },
       {
+       "member": "distinct_requesters",
+       "type": "uint",
+       "presence": "optional",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "distinct_requesters_floor",
+       "type": "uint",
+       "presence": "optional",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
        "member": "feature_dim",
        "type": "uint",
        "presence": "optional",
@@ -15598,6 +15622,20 @@
        "cc_ref": "CC 8.11.9"
       },
       {
+       "member": "projection",
+       "type": "tstr",
+       "presence": "optional",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "rows_excluded",
+       "type": "uint",
+       "presence": "optional",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
        "member": "sample_size",
        "type": "uint",
        "presence": "optional",
@@ -15621,6 +15659,20 @@
       {
        "member": "window",
        "type": "uint",
+       "presence": "optional",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "window_from",
+       "type": "unstated",
+       "presence": "optional",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "window_to",
+       "type": "unstated",
        "presence": "optional",
        "in_cddl": true,
        "cc_ref": "CC 2.1"
@@ -15789,11 +15841,20 @@
    "read_by": {
     "value": [
      "state",
-     "stands"
+     "stands",
+     "may"
     ],
     "source": "cc-table",
     "rule": "cells",
     "by": [
+     {
+      "grammar": "guard",
+      "cell": "formal/derivation/guard_text.tsv#capacity:composite (CC 3.4.5)",
+      "answers": [
+       "state",
+       "may"
+      ]
+     },
      {
       "grammar": "fold",
       "cell": "formal/derivation/fold_text.tsv#capacity:composite (CC 3.4.5)",
@@ -16153,7 +16214,7 @@
        "member": "advertiser_key_id",
        "type": "key-id",
        "presence": "unstated",
-       "in_cddl": false,
+       "in_cddl": true,
        "cc_ref": "CC 3.1.4"
       },
       {
@@ -16167,7 +16228,7 @@
        "member": "epoch",
        "type": "uint",
        "presence": "unstated",
-       "in_cddl": false,
+       "in_cddl": true,
        "cc_ref": "CC 3.1.4"
       },
       {
@@ -16223,7 +16284,7 @@
        "member": "stream_id",
        "type": "tstr",
        "presence": "unstated",
-       "in_cddl": false,
+       "in_cddl": true,
        "cc_ref": "CC 3.1.4"
       },
       {
@@ -16725,6 +16786,20 @@
        "cc_ref": "CC 8.11.9"
       },
       {
+       "member": "distinct_requesters",
+       "type": "uint",
+       "presence": "optional",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "distinct_requesters_floor",
+       "type": "uint",
+       "presence": "optional",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
        "member": "feature_dim",
        "type": "uint",
        "presence": "optional",
@@ -16760,6 +16835,20 @@
        "cc_ref": "CC 8.11.9"
       },
       {
+       "member": "projection",
+       "type": "tstr",
+       "presence": "optional",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "rows_excluded",
+       "type": "uint",
+       "presence": "optional",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
        "member": "sample_size",
        "type": "uint",
        "presence": "optional",
@@ -16783,6 +16872,20 @@
       {
        "member": "window",
        "type": "uint",
+       "presence": "optional",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "window_from",
+       "type": "unstated",
+       "presence": "optional",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "window_to",
+       "type": "unstated",
        "presence": "optional",
        "in_cddl": true,
        "cc_ref": "CC 2.1"
@@ -16951,11 +17054,21 @@
    "read_by": {
     "value": [
      "state",
-     "stands"
+     "stands",
+     "may"
     ],
     "source": "cc-table",
     "rule": "cells",
-    "by": []
+    "by": [
+     {
+      "grammar": "guard",
+      "cell": "formal/derivation/guard_text.tsv#capacity:{factor} (CC 3.4.5)",
+      "answers": [
+       "state",
+       "may"
+      ]
+     }
+    ]
    },
    "confers": {
     "value": "nothing",
@@ -26411,8 +26524,7 @@
    },
    "verbs": {
     "value": [
-     "attest",
-     "replace"
+     "attest"
     ],
     "source": "cc-table"
    },
@@ -27278,7 +27390,6 @@
    "verbs": {
     "value": [
      "attest",
-     "replace",
      "withdraw"
     ],
     "source": "cc-table"
@@ -29788,7 +29899,6 @@
    "verbs": {
     "value": [
      "attest",
-     "replace",
      "withdraw"
     ],
     "source": "cc-table"
@@ -30383,7 +30493,6 @@
    "verbs": {
     "value": [
      "attest",
-     "replace",
      "withdraw"
     ],
     "source": "cc-table"
@@ -30812,7 +30921,6 @@
    "verbs": {
     "value": [
      "attest",
-     "replace",
      "withdraw"
     ],
     "source": "cc-table"
@@ -46065,6 +46173,14 @@
        "cc_ref": "CC 5.3.3.8"
       },
       {
+       "member": "mls",
+       "type": "mls-state",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 5.1"
+      },
+      {
        "member": "refs",
        "type": "refs",
        "presence": "optional",
@@ -48128,8 +48244,15 @@
     "source": "cc-table"
    },
    "placement": {
-    "value": "commons",
+    "value": [
+     "self_collective",
+     "targeted_family",
+     "targeted_room",
+     "commons"
+    ],
     "source": "cc-table",
+    "closed": "self_collective | targeted_family | targeted_room | commons",
+    "note": "self_collective | targeted_family | targeted_room | commons",
     "cc_ref": "CC 3.1.11",
     "code": {
      "value": null,
@@ -48185,6 +48308,30 @@
        "cc_ref": "CC 3.1.11"
       },
       {
+       "member": "cohort_scope",
+       "type": "\"self\" / \"family\" / \"community\" / \"affiliations\" / \"species\" / \"biosphere\" / \"federation\"",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "community_id",
+       "type": "group-ref",
+       "presence": "optional",
+       "when": "iff cohort_scope is community or affiliations",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "family_id",
+       "type": "group-ref",
+       "presence": "optional",
+       "when": "iff cohort_scope is family",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
        "member": "spec",
        "type": "tstr .size (1..128)",
        "presence": "required",
@@ -48201,7 +48348,7 @@
        "cc_ref": "CC 3.1.11"
       },
       {
-       "member": "view",
+       "member": "read",
        "type": "tstr .size (1..128)",
        "presence": "required",
        "when": "always",
@@ -48209,8 +48356,48 @@
        "cc_ref": "CC 3.1.11"
       },
       {
-       "member": "consumer",
+       "member": "readers",
+       "type": "[+ tstr .size (1..128)]",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 3.1.11"
+      },
+      {
+       "member": "among",
+       "type": "\"sequence\" / \"together\" / \"any\"",
+       "presence": "optional",
+       "when": "iff readers holds two readers or more",
+       "in_cddl": true,
+       "cc_ref": "CC 3.1.11"
+      },
+      {
+       "member": "order",
+       "type": "[+ tstr .size (1..128)]",
+       "presence": "optional",
+       "when": "iff among is sequence",
+       "in_cddl": true,
+       "cc_ref": "CC 3.1.11"
+      },
+      {
+       "member": "of",
+       "type": "\"reader\" / \"set\"",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 3.1.11"
+      },
+      {
+       "member": "reader",
        "type": "tstr .size (1..128)",
+       "presence": "optional",
+       "when": "iff of is reader",
+       "in_cddl": true,
+       "cc_ref": "CC 3.1.11"
+      },
+      {
+       "member": "joint",
+       "type": "\"single\" / \"held\" / \"nothing\" / \"not_measured\"",
        "presence": "required",
        "when": "always",
        "in_cddl": true,
@@ -48219,6 +48406,14 @@
       {
        "member": "kind",
        "type": "tstr .size (1..64)",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 3.1.11"
+      },
+      {
+       "member": "cut",
+       "type": "hash-digest",
        "presence": "required",
        "when": "always",
        "in_cddl": true,
@@ -48234,7 +48429,7 @@
       },
       {
        "member": "evidence_refs",
-       "type": "[+ hash-digest]",
+       "type": "[2* hash-digest]",
        "presence": "required",
        "when": "always",
        "in_cddl": true,
@@ -48268,7 +48463,7 @@
        "member": "refs",
        "type": "refs",
        "presence": "optional",
-       "when": "where the row follows an earlier row of its signer for the same claim",
+       "when": "where the row follows an earlier row of its signer for the same claim, or a stake",
        "in_cddl": true,
        "cc_ref": "CC 3.1.11"
       },
@@ -48368,8 +48563,8 @@
     "value": "none",
     "source": "ruled",
     "from": "formal/derivation/names_head_text.tsv",
-    "note": "a claim names no head; in refs it names only the rows of its own group that it follows",
-    "derived": "none",
+    "note": "a claim names no head; in refs it names only the rows of its own group that it follows or acts on, and the row of the stake it follows",
+    "derived": "by_placement",
     "cc_ref": "CC 2.4.1.1"
    },
    "shape": {
@@ -48425,7 +48620,7 @@
    "fold": {
     "value": [
      {
-      "fold": "key=attesting_key_id,holon,view,consumer,kind; pick=tips; absent=none; by=reader",
+      "fold": "key=attesting_key_id,holon,read,of,reader,kind,cut; pick=tips; absent=none; by=reader",
       "cc_ref": [
        "CC 3.1.11"
       ]
@@ -48462,7 +48657,6 @@
     "note": "erasure_route unread: read as [body.note] until the family's erasure route is ruled; a note is free text, and an unread route is not a known none, so the cell fails closed"
    },
    "departs": [
-    "placement",
     "subject_rule",
     "freshness",
     "lifecycle",
@@ -48472,9 +48666,392 @@
     "governance"
    ],
    "because": {
-    "placement": [
+    "subject_rule": [
      "unbuilt"
     ],
+    "freshness": [
+     "unbuilt"
+    ],
+    "lifecycle": [
+     "unbuilt"
+    ],
+    "replication": [
+     "unbuilt"
+    ],
+    "projection": [
+     "unbuilt"
+    ],
+    "erasure_route": [
+     "unbuilt"
+    ],
+    "governance": [
+     "unbuilt"
+    ]
+   }
+  },
+  {
+   "family": "holon:stake",
+   "kind": {
+    "value": "Facts",
+    "source": "cc-table",
+    "confidence": "M"
+   },
+   "side": {
+    "value": "account",
+    "source": "cc-table"
+   },
+   "verbs": {
+    "value": [
+     "attest",
+     "replace",
+     "withdraw",
+     "recant"
+    ],
+    "source": "cc-table"
+   },
+   "maintains_record": {
+    "value": false,
+    "source": "cc-table"
+   },
+   "reference": {
+    "value": null,
+    "source": "cc-table"
+   },
+   "placement": {
+    "value": [
+     "self_collective",
+     "targeted_family",
+     "targeted_room",
+     "commons"
+    ],
+    "source": "cc-table",
+    "closed": "self_collective | targeted_family | targeted_room | commons",
+    "note": "self_collective | targeted_family | targeted_room | commons",
+    "cc_ref": "CC 3.1.11",
+    "code": {
+     "value": null,
+     "source": "gap"
+    }
+   },
+   "signer_rule": {
+    "value": {
+     "who": "any_registered",
+     "via": "none",
+     "conditions": []
+    },
+    "source": "cc-table",
+    "cc_ref": "CC 3.1.11",
+    "code": {
+     "value": null,
+     "source": "gap"
+    },
+    "qualifier": "any key under its own name, whose claim the reader's trust set weighs"
+   },
+   "subject_rule": {
+    "value": null,
+    "source": "gap",
+    "note": "not in the census"
+   },
+   "cosign_rule": {
+    "value": "none",
+    "source": "cc-table",
+    "cc_ref": "CC 3.1.11",
+    "code": {
+     "value": null,
+     "source": "gap"
+    }
+   },
+   "body": {
+    "value": {
+     "rule": "holon-stake",
+     "members": [
+      {
+       "member": "author",
+       "type": "identity-ref",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 3.1.11"
+      },
+      {
+       "member": "dimension",
+       "type": "tstr",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 3.1.11"
+      },
+      {
+       "member": "cohort_scope",
+       "type": "\"self\" / \"family\" / \"community\" / \"affiliations\" / \"species\" / \"biosphere\" / \"federation\"",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "community_id",
+       "type": "group-ref",
+       "presence": "optional",
+       "when": "iff cohort_scope is community or affiliations",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "family_id",
+       "type": "group-ref",
+       "presence": "optional",
+       "when": "iff cohort_scope is family",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "spec",
+       "type": "tstr .size (1..128)",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 3.1.11"
+      },
+      {
+       "member": "stake",
+       "type": "tstr .size (1..128)",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 3.1.11"
+      },
+      {
+       "member": "evidence_refs",
+       "type": "[2* hash-digest]",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 3.1.11"
+      },
+      {
+       "member": "score",
+       "type": "fixed6-score",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 3.1.11"
+      },
+      {
+       "member": "confidence",
+       "type": "fixed6-unit",
+       "presence": "optional",
+       "when": "where the signer states a confidence",
+       "in_cddl": true,
+       "cc_ref": "CC 2.6.1.5"
+      },
+      {
+       "member": "refs",
+       "type": "refs",
+       "presence": "optional",
+       "when": "where the row follows an earlier row of its signer for the same stake",
+       "in_cddl": true,
+       "cc_ref": "CC 3.1.11"
+      },
+      {
+       "member": "asserted_at",
+       "type": "ms-time",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 2.6.2"
+      }
+     ]
+    },
+    "source": "cc-table",
+    "cc_ref": "CC 2.6.1.4",
+    "note": "the family's payload in this form, member for member from the members table of CC 2.6.1.4"
+   },
+   "freshness": {
+    "value": null,
+    "source": "gap",
+    "note": "not in the census"
+   },
+   "lifecycle": {
+    "value": null,
+    "source": "gap",
+    "note": "not in the census"
+   },
+   "replication": {
+    "value": null,
+    "source": "gap",
+    "note": "not in the census"
+   },
+   "projection": {
+    "value": null,
+    "source": "gap",
+    "note": "not in the census"
+   },
+   "erasure_route": {
+    "value": null,
+    "source": "gap",
+    "note": "not in the census"
+   },
+   "governance": {
+    "value": null,
+    "source": "gap",
+    "note": "not in the census"
+   },
+   "evidence": {
+    "value": null,
+    "source": "gap",
+    "note": "not in the census"
+   },
+   "polarity": {
+    "value": "boolean-via-score",
+    "source": "cc-table",
+    "registry": "boolean-via-score"
+   },
+   "emitter_class": {
+    "value": "person",
+    "source": "derived"
+   },
+   "derived": {
+    "value": null,
+    "source": "gap",
+    "note": "no sentence says whether a row of this family equals a recomputation from other rows"
+   },
+   "read_by": {
+    "value": [
+     "state",
+     "stands"
+    ],
+    "source": "cc-table",
+    "rule": "cells",
+    "by": [
+     {
+      "grammar": "fold",
+      "cell": "formal/derivation/fold_text.tsv#holon:stake (CC 3.1.11)",
+      "answers": [
+       "state"
+      ]
+     }
+    ]
+   },
+   "confers": {
+    "value": "nothing",
+    "source": "cc-table",
+    "cc_ref": "CC 3.4.5.1",
+    "rule": "default"
+   },
+   "binds_segment": {
+    "value": "none",
+    "source": "cc-table",
+    "cc_ref": "CC 3.1.7",
+    "rule": "class"
+   },
+   "names_head": {
+    "value": "none",
+    "source": "ruled",
+    "from": "formal/derivation/names_head_text.tsv",
+    "note": "a stake names no head; in refs it names only the rows of its own group that it follows or acts on",
+    "derived": "by_placement",
+    "cc_ref": "CC 2.4.1.1"
+   },
+   "shape": {
+    "value": "claim",
+    "source": "kernel-table",
+    "from": "formal/derivation/family_shapes.tsv"
+   },
+   "descends_on_withdrawal": {
+    "value": "row",
+    "source": "derived",
+    "from": "shape",
+    "cc_ref": "CC 6.1.5"
+   },
+   "subject_may_withdraw": {
+    "value": false,
+    "source": "quote",
+    "from": "formal/derivation/standing_text.tsv",
+    "cc_ref": "CC 3.1.11",
+    "quote": "A row of another signer is in no group but its own, and it never voids or replaces a claim, whatever it names.",
+    "derived": true
+   },
+   "accountability_record": {
+    "value": false,
+    "source": "derived",
+    "note": "no sentence keeps the family's rows from their signer's owner",
+    "cc_ref": "CC 3.1.5"
+   },
+   "may_carry_under": {
+    "value": false,
+    "source": "derived",
+    "note": "no row of the family is a deputy's edge",
+    "cc_ref": "CC 4.5.5"
+   },
+   "standing_act": {
+    "value": "none",
+    "source": "derived",
+    "from": "names_head",
+    "note": "a row of its signer's own, exercising no conferred standing",
+    "cc_ref": "CC 2.4.1.1"
+   },
+   "room_content": {
+    "value": false,
+    "source": "derived",
+    "note": "the family is not among those CC 3.1.3.2 names as a room's content",
+    "cc_ref": "CC 3.1.3.2"
+   },
+   "names_stands_on": {
+    "value": false,
+    "source": "derived",
+    "note": "no root confers the family's duty, so no row of it stands on an acceptance of a root grant",
+    "cc_ref": "CC 2.4.1.1"
+   },
+   "fold": {
+    "value": [
+     {
+      "fold": "key=attesting_key_id,stake; pick=tips; absent=none; by=reader",
+      "cc_ref": [
+       "CC 3.1.11"
+      ]
+     }
+    ],
+    "source": "cc-table"
+   },
+   "count": {
+    "value": "none",
+    "arms": [
+     {
+      "when": "*",
+      "doors": "none",
+      "cc_ref": "CC 3.1.11"
+     }
+    ],
+    "source": "cc-table"
+   },
+   "authorship": {
+    "value": "authored",
+    "source": "generic",
+    "note": "no counted arm: one party authors the row (CC 2.6.1.3)"
+   },
+   "second_signers": {
+    "value": [],
+    "source": "generic",
+    "note": "no role is named: the author's statement alone, or on a counted row the voices of its count"
+   },
+   "blind": {
+    "value": [
+     "body.note"
+    ],
+    "source": "derived",
+    "note": "erasure_route unread: read as [body.note] until the family's erasure route is ruled; a note is free text, and an unread route is not a known none, so the cell fails closed"
+   },
+   "departs": [
+    "subject_rule",
+    "freshness",
+    "lifecycle",
+    "replication",
+    "projection",
+    "erasure_route",
+    "governance"
+   ],
+   "because": {
     "subject_rule": [
      "unbuilt"
     ],
@@ -49093,6 +49670,38 @@
        "when": "where the occurrence names its build",
        "in_cddl": true,
        "cc_ref": "CC 3.3.6"
+      },
+      {
+       "member": "for_key_id",
+       "type": "identity-ref",
+       "presence": "optional",
+       "when": "where the row is addressed to one contact",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "cohort_scope",
+       "type": "\"self\" / \"family\" / \"community\" / \"affiliations\" / \"species\" / \"biosphere\" / \"federation\"",
+       "presence": "optional",
+       "when": "unless the row is a seat's binding the first bundle of a lineage names",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "community_id",
+       "type": "group-ref",
+       "presence": "optional",
+       "when": "iff cohort_scope is community or affiliations",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "family_id",
+       "type": "group-ref",
+       "presence": "optional",
+       "when": "iff cohort_scope is family",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
       },
       {
        "member": "dial_hints",
@@ -49757,6 +50366,38 @@
        "when": "where the revocation carries a reason",
        "in_cddl": true,
        "cc_ref": "CC 2.6.1.10"
+      },
+      {
+       "member": "for_key_id",
+       "type": "identity-ref",
+       "presence": "optional",
+       "when": "where the row is addressed to one contact",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "cohort_scope",
+       "type": "\"self\" / \"family\" / \"community\" / \"affiliations\" / \"species\" / \"biosphere\" / \"federation\"",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "community_id",
+       "type": "group-ref",
+       "presence": "optional",
+       "when": "iff cohort_scope is community or affiliations",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "family_id",
+       "type": "group-ref",
+       "presence": "optional",
+       "when": "iff cohort_scope is family",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
       },
       {
        "member": "refs",
@@ -52674,11 +53315,12 @@
    "placement": {
     "value": [
      "commons",
+     "targeted_family",
      "targeted_room"
     ],
     "source": "cc-table",
-    "closed": "commons | targeted_room",
-    "note": "commons | targeted_room",
+    "closed": "commons | targeted_family | targeted_room",
+    "note": "commons | targeted_family | targeted_room",
     "cc_ref": "CC 3.1.3",
     "code": {
      "value": "minted by the key plane",
@@ -53191,11 +53833,12 @@
    "placement": {
     "value": [
      "commons",
+     "targeted_family",
      "targeted_room"
     ],
     "source": "cc-table",
-    "closed": "commons | targeted_room",
-    "note": "commons | targeted_room",
+    "closed": "commons | targeted_family | targeted_room",
+    "note": "commons | targeted_family | targeted_room",
     "cc_ref": "CC 3.1.3",
     "code": {
      "value": "minted by the key plane",
@@ -53576,20 +54219,20 @@
    "fold": {
     "value": [
      {
-      "fold": "key=revoked_key_sha256_ed25519_raw; pick=union; bound=lower_only(revoked_after)",
+      "fold": "key=attested_key_id; pick=union; bound=lower_only(revoked_after)",
       "cc_ref": [
        "CC 2.4",
        "CC 3.1.3"
       ]
      },
      {
-      "fold": "key=revoked_key_sha256_ed25519_raw; pick=union",
+      "fold": "key=attested_key_id; pick=union",
       "cc_ref": [
        "CC 2.4.1.1"
       ]
      },
      {
-      "fold": "key=revoked_key_sha256_ed25519_raw; pick=union; bound=lower_only(revoked_after); combine=min(revoked_after)",
+      "fold": "key=attested_key_id; pick=union; bound=lower_only(revoked_after); combine=min(revoked_after)",
       "cc_ref": [
        "CC 2.4.1.1",
        "CC 5.3.2.3"
@@ -60390,8 +61033,13 @@
     "source": "cc-table"
    },
    "placement": {
-    "value": "targeted_room",
+    "value": [
+     "targeted_family",
+     "targeted_room"
+    ],
     "source": "cc-table",
+    "closed": "targeted_family | targeted_room",
+    "note": "targeted_family | targeted_room",
     "cc_ref": "CC 5.1",
     "code": {
      "value": null,
@@ -60451,6 +61099,30 @@
        "type": "bstr",
        "presence": "required",
        "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 5.1"
+      },
+      {
+       "member": "mls",
+       "type": "mls-state",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 5.1"
+      },
+      {
+       "member": "call",
+       "type": "bstr .size 32",
+       "presence": "optional",
+       "when": "iff the Commit is of a call group",
+       "in_cddl": true,
+       "cc_ref": "CC 5.1"
+      },
+      {
+       "member": "evidence_refs",
+       "type": "[hash-digest]",
+       "presence": "optional",
+       "when": "where a second-suite Commit names its tree",
        "in_cddl": true,
        "cc_ref": "CC 5.1"
       },
@@ -60663,11 +61335,12 @@
     "note": "no role is named: the author's statement alone, or on a counted row the voices of its count"
    },
    "blind": {
-    "value": [
-     "body.note"
-    ],
-    "source": "derived",
-    "note": "erasure_route unread: read as [body.note] until the family's erasure route is ruled; a note is free text, and an unread route is not a known none, so the cell fails closed"
+    "value": [],
+    "source": "cc-table",
+    "note": "erasure_route unread: the members minted blind are those the text names",
+    "cc_ref": [
+     "CC 5.1"
+    ]
    },
    "departs": [
     "placement",
@@ -60732,8 +61405,13 @@
     "source": "cc-table"
    },
    "placement": {
-    "value": "targeted_room",
+    "value": [
+     "targeted_family",
+     "targeted_room"
+    ],
     "source": "cc-table",
+    "closed": "targeted_family | targeted_room",
+    "note": "targeted_family | targeted_room",
     "cc_ref": "CC 5.1",
     "code": {
      "value": null,
@@ -60797,6 +61475,30 @@
        "cc_ref": "CC 5.1"
       },
       {
+       "member": "suite",
+       "type": "77 / 61517",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 5.1"
+      },
+      {
+       "member": "last_resort",
+       "type": "true",
+       "presence": "optional",
+       "when": "iff the KeyPackage inside message carries the last_resort extension",
+       "in_cddl": true,
+       "cc_ref": "CC 5.1"
+      },
+      {
+       "member": "kem_xwing_pubkey",
+       "type": "bstr .size 1216",
+       "presence": "optional",
+       "when": "on a joiner's row outside a private room",
+       "in_cddl": true,
+       "cc_ref": "CC 5.1"
+      },
+      {
        "member": "cohort_scope",
        "type": "\"self\" / \"family\" / \"community\" / \"affiliations\" / \"species\" / \"biosphere\" / \"federation\"",
        "presence": "required",
@@ -60824,7 +61526,7 @@
        "member": "refs",
        "type": "refs",
        "presence": "optional",
-       "when": "iff a room key signs",
+       "when": "iff a roster key of a self or a room key signs, or the row names the Commit its signer joined at",
        "in_cddl": true,
        "cc_ref": "CC 2.6.1.11"
       },
@@ -61005,11 +61707,12 @@
     "note": "no role is named: the author's statement alone, or on a counted row the voices of its count"
    },
    "blind": {
-    "value": [
-     "body.note"
-    ],
-    "source": "derived",
-    "note": "erasure_route unread: read as [body.note] until the family's erasure route is ruled; a note is free text, and an unread route is not a known none, so the cell fails closed"
+    "value": [],
+    "source": "cc-table",
+    "note": "erasure_route unread: the members minted blind are those the text names",
+    "cc_ref": [
+     "CC 5.1"
+    ]
    },
    "departs": [
     "placement",
@@ -61077,11 +61780,12 @@
    "placement": {
     "value": [
      "self_collective",
+     "targeted_family",
      "targeted_room"
     ],
     "source": "cc-table",
-    "closed": "self_collective | targeted_room",
-    "note": "self_collective | targeted_room",
+    "closed": "self_collective | targeted_family | targeted_room",
+    "note": "self_collective | targeted_family | targeted_room",
     "cc_ref": "CC 5.1",
     "code": {
      "value": null,
@@ -61138,7 +61842,7 @@
       },
       {
        "member": "suite",
-       "type": "77",
+       "type": "77 / 61517",
        "presence": "required",
        "when": "always",
        "in_cddl": true,
@@ -61151,6 +61855,30 @@
        "when": "always",
        "in_cddl": true,
        "cc_ref": "CC 5.1"
+      },
+      {
+       "member": "cohort_scope",
+       "type": "\"self\" / \"family\" / \"community\" / \"affiliations\" / \"species\" / \"biosphere\" / \"federation\"",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "community_id",
+       "type": "group-ref",
+       "presence": "optional",
+       "when": "iff cohort_scope is community or affiliations",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "family_id",
+       "type": "group-ref",
+       "presence": "optional",
+       "when": "iff cohort_scope is family",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
       },
       {
        "member": "valid_from",
@@ -61172,7 +61900,7 @@
        "member": "refs",
        "type": "refs",
        "presence": "optional",
-       "when": "iff a room key signs",
+       "when": "iff a roster key of a self or a room key signs",
        "in_cddl": true,
        "cc_ref": "CC 2.6.1.11"
       },
@@ -61354,10 +62082,13 @@
    },
    "blind": {
     "value": [
-     "body.note"
+     "leaves"
     ],
-    "source": "derived",
-    "note": "erasure_route unread: read as [body.note] until the family's erasure route is ruled; a note is free text, and an unread route is not a known none, so the cell fails closed"
+    "source": "cc-table",
+    "note": "erasure_route unread: the members minted blind are those the text names",
+    "cc_ref": [
+     "CC 5.1"
+    ]
    },
    "departs": [
     "placement",
@@ -61432,9 +62163,11 @@
    },
    "signer_rule": {
     "value": {
-     "who": "self",
+     "who": "roster_member(at)",
      "via": "none",
-     "conditions": []
+     "conditions": [
+      "not_subject"
+     ]
     },
     "source": "cc-table",
     "cc_ref": "CC 3.1.4",
@@ -61442,7 +62175,7 @@
      "value": null,
      "source": "gap"
     },
-    "qualifier": "the committer of the Commit it follows, under its own key on the device"
+    "qualifier": "the committer of the Commit it follows, under its own key on the device; its sub is the joiner"
    },
    "subject_rule": {
     "value": null,
@@ -61557,7 +62290,7 @@
     "registry": "positive-only"
    },
    "emitter_class": {
-    "value": "self",
+    "value": "roster",
     "source": "derived"
    },
    "derived": {
@@ -61600,7 +62333,7 @@
     "source": "ruled",
     "from": "formal/derivation/names_head_text.tsv",
     "note": "a Welcome names the Commit it follows under the also role cites, and no head",
-    "derived": "none",
+    "derived": "standing",
     "cc_ref": "CC 2.4.1.1"
    },
    "shape": {
@@ -61679,11 +62412,12 @@
     "note": "no role is named: the author's statement alone, or on a counted row the voices of its count"
    },
    "blind": {
-    "value": [
-     "body.note"
-    ],
-    "source": "derived",
-    "note": "erasure_route unread: read as [body.note] until the family's erasure route is ruled; a note is free text, and an unread route is not a known none, so the cell fails closed"
+    "value": [],
+    "source": "cc-table",
+    "note": "erasure_route unread: the members minted blind are those the text names",
+    "cc_ref": [
+     "CC 5.1"
+    ]
    },
    "departs": [
     "placement",
@@ -64829,6 +65563,30 @@
        "cc_ref": "CC 3.1.9.2"
       },
       {
+       "member": "cohort_scope",
+       "type": "\"self\" / \"family\" / \"community\" / \"affiliations\" / \"species\" / \"biosphere\" / \"federation\"",
+       "presence": "required",
+       "when": "always",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "community_id",
+       "type": "group-ref",
+       "presence": "optional",
+       "when": "iff cohort_scope is community or affiliations",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
+       "member": "family_id",
+       "type": "group-ref",
+       "presence": "optional",
+       "when": "iff cohort_scope is family",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
+      },
+      {
        "member": "grounds",
        "type": "tstr",
        "presence": "optional",
@@ -66086,11 +66844,12 @@
      "self_collective",
      "targeted_family",
      "targeted_room",
+     "addressed",
      "commons"
     ],
     "source": "cc-table",
-    "closed": "self_collective | targeted_family | targeted_room | commons",
-    "note": "self_collective | targeted_family | targeted_room | commons",
+    "closed": "self_collective | targeted_family | targeted_room | addressed | commons",
+    "note": "self_collective | targeted_family | targeted_room | addressed | commons",
     "cc_ref": "CC 3.1.1",
     "code": {
      "value": "affiliation named must admit the owner",
@@ -66200,6 +66959,14 @@
        "when": "where the owner holds the key for an organisation",
        "in_cddl": true,
        "cc_ref": "CC 3.2"
+      },
+      {
+       "member": "for_key_id",
+       "type": "identity-ref",
+       "presence": "optional",
+       "when": "where the row is addressed to one contact",
+       "in_cddl": true,
+       "cc_ref": "CC 2.1"
       },
       {
        "member": "refs",
@@ -66638,10 +67405,14 @@
     "sources": "src/federation/namespace/namespace_registry.json:3756; check_single_node_owner_admission@src/federation/admission.rs:12300; check_owner_binding_affiliation_admission@src/federation/admission.rs:12213; check_minor_owner_binding_not_announced@src/federation/admission.rs:17828; check_ownership_reclaim_admission@src/federation/ownership_reclaim.rs:976"
    },
    "departs": [
+    "placement",
     "subject_rule",
     "freshness"
    ],
    "because": {
+    "placement": [
+     "owner_binding_addressed"
+    ],
     "subject_rule": [
      "own_record",
      "minor_not_announced"

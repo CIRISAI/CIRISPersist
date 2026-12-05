@@ -1173,9 +1173,8 @@ fn self_roster_refs(head: &RowId, further_heads: &[RowId], cites: &[RowId]) -> V
     if !further_heads.is_empty() {
         refs.push((SELF_ROSTER_FURTHER_HEADS_ROLE, set(further_heads)));
     }
-    if !cites.is_empty() {
-        refs.push(("also", det_map(vec![("cites", set(cites))])));
-    }
+    // `cites` is never empty here: `occurrence_revocation_payload` refuses it.
+    refs.push(("also", det_map(vec![("cites", set(cites))])));
     det_map(refs)
 }
 
@@ -1201,7 +1200,9 @@ fn refs_naming(role: &str, row: &RowId) -> Value {
 /// (`refs.further_heads`, a set: the union fold, O1).
 ///
 /// # Errors
-/// An instant before 1970.
+/// `InvalidArgument` for no `cites`: the row's `refs.also` is REQUIRED (fp:138;
+/// `evict_device` refuses the same way), so none is never written bare. An
+/// instant before 1970.
 #[allow(clippy::too_many_arguments)]
 pub fn occurrence_revocation_payload(
     revocation: &IdentityOccurrenceRevocation,
@@ -1213,6 +1214,11 @@ pub fn occurrence_revocation_payload(
     asserted_at_ms: u64,
     at: &crate::ask::produce::BindingScope<'_>,
 ) -> Result<Value, Error> {
+    if cites.is_empty() {
+        return Err(Error::InvalidArgument(
+            "occurrence_revocation_payload: no cites (`refs.also` is required by fp:138)".into(),
+        ));
+    }
     let mut m = vec![
         ("asserted_at", Value::Uint(asserted_at_ms)),
         ("identity_key_id", text(&revocation.identity_key_id)),
@@ -1636,5 +1642,49 @@ fn push_placement(m: &mut Vec<(&'static str, Value)>, at: &crate::ask::produce::
     m.push(("cohort_scope", text(cohort)));
     if let Some((member, v)) = id {
         m.push((member, text(v)));
+    }
+}
+
+#[cfg(test)]
+mod occurrence_revocation_cites_tests {
+    use super::*;
+
+    fn revocation() -> IdentityOccurrenceRevocation {
+        IdentityOccurrenceRevocation {
+            identity_key_id: "id".into(),
+            occurrence_key_id: "occ".into(),
+            revoked_at: chrono::DateTime::from_timestamp_millis(2_000).unwrap(),
+            effective_at: chrono::DateTime::from_timestamp_millis(2_000).unwrap(),
+            reason: None,
+            witness_set: Vec::new(),
+            persist_row_hash: String::new(),
+        }
+    }
+
+    /// fp:138 requires `refs.also`: an empty `cites` is refused, as
+    /// `evict_device` refuses it, and one cite writes `also`.
+    #[test]
+    fn an_occurrence_revocation_with_no_cites_is_refused() {
+        let head = RowId([1; 32]);
+        let at = crate::ask::produce::BindingScope::SelfScope;
+        let r =
+            occurrence_revocation_payload(&revocation(), None, None, &head, &[], &[], 3_000, &at);
+        assert!(
+            matches!(&r, Err(Error::InvalidArgument(m)) if m.contains("no cites")),
+            "{r:?}"
+        );
+        let ok = occurrence_revocation_payload(
+            &revocation(),
+            None,
+            None,
+            &head,
+            &[],
+            &[RowId([2; 32])],
+            3_000,
+            &at,
+        )
+        .expect("one cite");
+        let also = ok.get_text("refs").and_then(|r| r.get_text("also"));
+        assert!(also.is_some(), "refs.also is written");
     }
 }

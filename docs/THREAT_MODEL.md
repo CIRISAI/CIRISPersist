@@ -61,18 +61,21 @@ the agent-side persistence service. It protects:
 - **Memory-safe parsing of untrusted bytes**: Rust's static
   guarantees at the wire edge close the recurring CVE class for
   network-facing services (MISSION.md §2 — `server/`).
-- **Cryptographic provenance of deployment handling**:
-  every persisted row carries a four-tuple envelope
-  (`original_content_hash`, `scrub_signature`, `scrub_key_id`,
-  `scrub_timestamp`) that proves *this specific deployment processed
-  this specific payload at this specific time*. Always present —
+- **Provenance of deployment handling** (v62.0.5: recorded, no longer
+  signed — the plain-Ed25519 `scrub_signature`, which nothing verified,
+  is retired): every persisted row carries the scrub facts
+  (`original_content_hash`, `scrub_key_id`, `scrub_timestamp`, the
+  treatment claims) that state *this specific deployment processed this
+  specific payload at this specific time*; the signed object is the
+  trace's own composite edition-2 statement. Always present —
   every component, every trace level, key never null (FSD §3.3 step
   3.5 + §3.4 robustness primitive #7). The federation primitive
   PoB §3.1 — "the lens role is a function any peer can run on data
   the peer already has" — becomes cryptographically attestable.
   Bilateral cryptography: agent's wire-format §8 signature proves
-  authorship, the lens's scrub envelope proves handling.
-- **Single-key federation identity**: the scrub-signing
+  authorship, and the trace's composite statement binds what was
+  stored (v62.0.5: the scrub facts are recorded, not signed).
+- **Single-key federation identity**: the deployment
   key is also the deployment's Reticulum destination
   (`SHA256(public_key)[..16]`, PoB §3.2 — addressing IS identity)
   and the registry-published public key. One key, three roles.
@@ -611,11 +614,11 @@ every trace), so directory enumeration is not a high-impact leak.
 
 ### 3.5 Provenance — adversary wants to forge "deployment handled this" attestation
 
-These vectors follow from the always-on scrub-signing
-contract (FSD §3.3 step 3.5 + §3.4 robustness primitive #7). The
-contract turns the `pii_scrubbed = true` boolean column from a
-*trust* claim into a *verifiable* claim — every persisted row
-carries cryptographic proof of the deployment's handling.
+These vectors follow from the always-on scrub-facts
+contract (FSD §3.3 step 3.5 + §3.4 robustness primitive #7). Since
+v62.0.5 the facts are recorded, not signed: the signed object is the
+trace's composite edition-2 statement (AV-24 below). The scrub facts on
+a row are the deployment's own record of its handling, not a proof.
 
 #### AV-24: Lens-scrub bypass / forgery
 
@@ -626,13 +629,16 @@ matching `scrub_signature` — or with a scrub_signature signed by
 a key the federation doesn't recognize. Downstream peers reading
 these rows treat them as legitimately-handled.
 
-**Mitigation**: every persisted row carries a four-tuple envelope (`original_content_hash`,
-`scrub_signature`, `scrub_key_id`, `scrub_timestamp`).
-Downstream peers verify `ed25519_verify(scrub_signature,
-canonical(payload), known_pubkey_for(scrub_key_id))` before
-trusting the row's provenance. Rows with NULL envelope columns
-or an unrecognized `scrub_key_id` are flagged and not counted
-in the federation primitive's N_eff measurement.
+**Mitigation** (v62.0.5 — revised): the scrub signature is RETIRED. It was
+a plain Ed25519 signature no peer verified, and every classical-only
+signature moves under the composite (ML-DSA-65 + Ed25519; CC P1). A row
+carries the scrub FACTS (`original_content_hash`, `scrub_key_id`,
+`scrub_timestamp`, the treatment claims); the signed object is the
+trace's edition-2 `trace:complete:v1` statement, one composite signature
+the door verifies. The `scrub_signature` column of the shipped schema is
+left unwritten (NULL on every new row). Rows whose `scrub_key_id` is
+unrecognized are flagged and not counted in the federation primitive's
+N_eff measurement. (The paragraph below describes the pre-v62.0.5 design.)
 
 The signing key is the deployment's own — a malicious operator
 who controls the lens process *also* controls the signing key
@@ -2112,8 +2118,9 @@ untrusted* peer can do, and what stops it.
 #### The structural premise — why the put-gates are load-bearing
 
 Canonical servers exist to bootstrap strangers, so admission is
-deliberately cheap: `register_federation_key` requires a **self-signed
-hybrid proof-of-possession and nothing else**. That proves key *custody* —
+deliberately cheap: a **self-signed edition-2 `key:record` statement
+(composite proof-of-possession, through `put_edition2_statement`) and
+nothing else**; the JSON `register_federation_key` door is retired on 62. That proves key *custody* —
 not identity, not authorization. Key material is free, so the model must
 assume **unlimited admitted identities**.
 
@@ -2450,7 +2457,7 @@ misrepresents the posture:
 | AV-21 | No per-agent rate limiting | (deferred) | Shared-queue 429 backpressure | ⚠ Track; PoB §5.6 acceptance policy adjacent | tracked |
 | AV-22 | No clock-skew validation on incoming timestamps | (deferred) | Retention-window absorbs out-of-window data | ⚠ Track | tracked |
 | AV-23 | `consent_timestamp` range unconstrained | (deferred) | Schema-required-or-422 gate (TRACE_WIRE_FORMAT.md §1) | ⚠ Track | tracked |
-| AV-24 | Lens-scrub bypass / forgery | UNCONDITIONAL signed scrub envelope (FSD §3.3 step 3.5; §3.4 robustness primitive #7) — every component, every level, key never null. `original_content_hash + scrub_signature + scrub_key_id + scrub_timestamp` columns proof the deployment's handling. | Single-key principle — agent uses its existing wire-format §8 key; no separate scrub key to compromise | **✓ Mitigated** | — |
+| AV-24 | Lens-scrub bypass / forgery | Scrub FACTS recorded on every component, every level, key never null (`original_content_hash`, `scrub_key_id`, `scrub_timestamp`, the treatment claims; FSD §3.3 step 3.5). v62.0.5: the plain-Ed25519 `scrub_signature` is retired (column left unwritten); the signed object is the trace's composite `trace:complete:v1` statement. | Single-key principle — agent uses its existing wire-format §8 key; no separate scrub key to compromise | **✓ Mitigated** | — |
 | AV-25 | Scrub-key compromise | Hardware-backed `ciris-keyring` (TPM / Secure Enclave / StrongBox / DPAPI) — seed never leaves the keyring; never crosses the FFI boundary | `SoftwareSigner` fallback for hardware-less deployments (named residual) | ✓ Mitigated where hardware available; ⚠ residual on software-fallback | CIRISVerify hardware-attestation tier governs |
 | AV-26 | Multi-worker migration race | Session-scoped `pg_advisory_lock(0x6369_7269_7370_7372)` on dedicated single-use connection in `run_migrations()` — workers serialize on cold-boot, lock auto-releases on session close (incl. panic) | `Error::Migration { sqlstate, detail }` surfaces SQLSTATE for lens-side retry policy | **✓ Mitigated** | — |
 | AV-27 | Identity churn via ephemeral keyring storage | Boot-time check via authoritative `HardwareSigner::storage_descriptor()` (ciris-keyring v1.8.0). Typed dispatch: `SoftwareFile` ⇒ ephemeral-path heuristic; `SoftwareOsKeyring{User}` ⇒ logout-bound warn; `InMemory` ⇒ hard warn. `Engine.keyring_path()` + `Engine.keyring_storage_kind()` expose authoritative path / classifier for `/health` | Suppression via `CIRIS_PERSIST_KEYRING_PATH_OK=1` after operator audit; `INTEGRATION_LENS.md §11.5` deployment template guidance | **✓ Mitigated** | — |

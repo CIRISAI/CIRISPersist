@@ -173,7 +173,7 @@ sub          := [a-z0-9_-]+               -- per-kind meaning for the canonical 
 - Sub-scopes ride IN the token (CC 3.3.1: `retain:90d`,
   `share:cohort:family`). `content_class` stays a separate member.
 - The grammar is outside `CONSENT_GRAMMAR_HASH`: the `scope` member is not
-  in the pinned manifest (`FSD/CONSENT_BY_HUMANS.md`), and it adds no member
+  in the pinned manifest (`FSD/archive/CONSENT_BY_HUMANS.md`), and it adds no member
   name to the `envelope_vocabulary` hash.
 
 ### 4.2 Per-kind sub-scope semantics

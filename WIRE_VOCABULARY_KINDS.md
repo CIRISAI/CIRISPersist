@@ -223,7 +223,7 @@ addition plane, the mirror of `CommunityMembershipRevocation`.
   goes through `effective_roster` / `is_active_community_member`. The DEK
   epoch does NOT rotate on a widening.
 
-`FSD/ROOM_ROSTER_PLANES.md` is the design.
+`FSD/archive/ROOM_ROSTER_PLANES.md` is the design.
 
 ### 18 — `FamilyMembershipWidening` (#910)
 
@@ -260,7 +260,7 @@ One row of `federation_family_membership_widenings`:
   member can be removed again; the since-read's resume id and the wire-index
   record key are the three-part compound.
 
-`FSD/ROOM_ROSTER_AUTHORITY.md` §10 is the design.
+`FSD/archive/ROOM_ROSTER_AUTHORITY.md` §10 is the design.
 
 ### 19 — `CommunityMembershipListing` (#912)
 
@@ -301,4 +301,4 @@ absent) — one member's CC 2 public-listing choice in one room.
   covered by `ENVELOPE_VOCABULARY_SHA256`. `history_on_join` is not adopted
   (see the pin notes in `src/federation/envelope.rs`).
 
-`FSD/ROOM_ROSTER_AUTHORITY.md` §11 is the design.
+`FSD/archive/ROOM_ROSTER_AUTHORITY.md` §11 is the design.

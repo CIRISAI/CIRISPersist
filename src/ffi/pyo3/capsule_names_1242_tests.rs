@@ -8,9 +8,10 @@
 //!   `ciris_persist::<base>@<CARGO_PKG_VERSION>`: `checked_pointer` with its
 //!   constant accepts it; the pre-61.2 unversioned name, the same base at
 //!   another version, and a sibling capsule's constant are all refused.
-//!   `local_signer_capsule` and `trust_scoring_capsule` may instead raise
-//!   their own `*_unavailable` `ValueError` (absent state, not a capsule);
-//!   the other five must build.
+//!   `trust_scoring_capsule` may instead raise its own `*_unavailable`
+//!   `ValueError` (absent state, not a capsule); the other four must build.
+//!   (v62.0.5 — `keyring_signer_capsule` and `local_signer_capsule`, which
+//!   handed out a raw classical signer, are removed.)
 //!
 //! The unit legs (the name shape I1700, the refusal I1701, the exact match
 //! I1702, the build-site scan I1704) are in `ffi::capsule_names`. Runs on
@@ -60,10 +61,8 @@ fn build<'py>(engine: &PyEngine, py: Python<'py>, method: &str) -> PyResult<Boun
     match method {
         "federation_directory_capsule" => engine.federation_directory_capsule_py(py),
         "outbound_queue_capsule" => engine.outbound_queue_capsule_py(py),
-        "keyring_signer_capsule" => engine.keyring_signer_capsule_py(py),
         "runtime_handle_capsule" => engine.runtime_handle_capsule_py(py),
         "blob_storage_capsule" => engine.blob_storage_capsule_py(py),
-        "local_signer_capsule" => engine.local_signer_capsule_py(py),
         "trust_scoring_capsule" => engine.trust_scoring_capsule_py(py),
         other => panic!("I1703: no build arm for `{other}`"),
     }
@@ -77,7 +76,7 @@ fn i1703_every_raw_layout_capsule_carries_its_versioned_name(engine: &PyEngine, 
             let cap = match build(engine, py, method) {
                 Ok(cap) => cap,
                 Err(e)
-                    if matches!(method, "local_signer_capsule" | "trust_scoring_capsule")
+                    if matches!(method, "trust_scoring_capsule")
                         && e.is_instance_of::<pyo3::exceptions::PyValueError>(py)
                         && e.value(py).to_string() == format!("{base}_unavailable") =>
                 {
@@ -109,8 +108,8 @@ fn i1703_every_raw_layout_capsule_carries_its_versioned_name(engine: &PyEngine, 
             );
         }
         assert!(
-            built >= 5,
-            "I1703 {who}: only {built} raw-layout capsules built — the five with no \
+            built >= 4,
+            "I1703 {who}: only {built} raw-layout capsules built — the four with no \
              absent-state arm must always build"
         );
     });

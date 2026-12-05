@@ -1,5 +1,5 @@
 # Mutation scope: v61 slice S4b — the last identical doors onto shared plans
-# (CIRISPersist#934, docs/V61_TASK_PLAN.md §3 S4).
+# (CIRISPersist#934, docs/archive/V61_TASK_PLAN.md §3 S4).
 #
 # - The plans, whole files: `transport_admit` (the unsigned route put, the
 #   signed destination's admission and its held-row verdict, the transport

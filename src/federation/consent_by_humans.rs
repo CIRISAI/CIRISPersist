@@ -1,4 +1,4 @@
-//! CIRISPersist#857 (`FSD/CONSENT_BY_HUMANS.md`) — **consent is by humans,
+//! CIRISPersist#857 (`FSD/archive/CONSENT_BY_HUMANS.md`) — **consent is by humans,
 //! for THIS machine.**
 //!
 //! The consent that governs what a machine may do with a HUMAN's data — ship

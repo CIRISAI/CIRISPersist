@@ -20,7 +20,6 @@
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use ciris_keyring::HardwareSigner;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -331,40 +330,28 @@ impl IngestError {
 
 /// Per-component scrub envelope produced by step 3.5.
 ///
-/// THREAT_MODEL.md AV-24: cryptographic proof that *this deployment*
-/// processed *this payload* at *this time*. Same shape as the four
-/// columns on `trace_events` (FSD §3.7). Carried alongside the
-/// component during decompose so the row writer doesn't need to
-/// re-sign.
+/// The scrub FACTS: what the scrubber saw (`original_content_hash`), what
+/// it did (`ner_ran`, `trace_level`, `scrubber_model_digest`), and the
+/// deployment key and instant they were recorded under. v62.0.5 — they are
+/// no longer SIGNED: the plain-Ed25519 scrub signature (nothing verified it)
+/// is retired, and the trace's own edition-2 composite statement is the
+/// signed object.
 #[derive(Debug, Clone)]
 pub struct ScrubEnvelope {
     /// sha256(canonical(component.data_pre_scrub)) — proves what the
     /// scrubber input was without retaining the original bytes.
     pub original_content_hash: String,
-    /// base64(ed25519_sign([`scrub_preimage`])) — **the whole envelope**, not
-    /// the payload alone (v32.0.0, CIRISPersist#690).
-    ///
-    /// This used to be `sign(canonical(data_post_scrub))`: a signature over the
-    /// CONTENT and nothing else, which left every field beside it — the input
-    /// hash, the key id, the timestamp — unsigned metadata a relay could
-    /// rewrite while the signature still verified. That is #643 on this plane,
-    /// where the attestation signature covered the envelope only and left the
-    /// verb an unsigned column.
-    ///
-    /// The content is still bound, through `post_content_sha256` inside the
-    /// preimage. What changed is that the statements ABOUT the content are now
-    /// bound too.
-    pub scrub_signature: String,
-    /// Identifier for the deployment's signing key.
+    /// Identifier for the deployment's key.
     pub scrub_key_id: String,
-    /// When the scrub+sign happened.
+    /// When the scrub happened (v62.0.5: recorded, not signed).
     pub scrub_timestamp: chrono::DateTime<chrono::Utc>,
     /// **Did a named-entity pass actually run?** (#690)
     ///
     /// `NullScrubber` is a pass-through and produced a perfectly valid envelope,
     /// byte-indistinguishable in shape from a full NER pass — so a receiver
     /// could not tell an NER-scrubbed `full_traces` trace from one that was
-    /// never scrubbed. It can now, and the claim is signed rather than asserted.
+    /// never scrubbed. It can now: the claim is recorded on the row (v62.0.5: no longer
+    /// signed on its own; the trace's composite statement is the signed object).
     pub ner_ran: bool,
     /// The trace level the content was **actually treated at**, after any
     /// downgrade — which may differ from the level the trace is labelled with
@@ -384,81 +371,6 @@ pub struct ScrubEnvelope {
     /// The difference is between *"a scrub ran"*, *"an NER scrub ran"*, and *"an
     /// NER scrub ran with a model I accept"* — and only the last is enforceable.
     pub scrubber_model_digest: Option<String>,
-}
-
-/// **The bytes a scrub signature covers** (v32.0.0, CIRISPersist#690).
-///
-/// One function, used by the signer and by any verifier, so the two cannot
-/// drift — the CIRISVerify `authorization_digest` lesson (#398): a preimage with
-/// two implementations is a preimage with two answers.
-///
-/// Deliberately over a HASH of the post-scrub content rather than the content
-/// itself. The signed input stays a fixed size regardless of trace size, which
-/// is the #398 failure that stopped a hardware token mid-ceremony when a
-/// widened preimage reached 83 KB.
-///
-/// v61 (CC 2.6.2) — the `ciris.scrub_envelope.v2` domain: a `domain`
-/// member names the preimage, and `scrub_timestamp` is written `.sssZ` (the
-/// signer truncates it to the millisecond first; this function truncates
-/// again, so the bytes always name an instant the form can carry). The v1
-/// preimage ([`scrub_preimage_v1`]: no `domain`, `to_rfc3339()`) still
-/// verifies as v1; persist signs only v2.
-#[must_use]
-pub fn scrub_preimage(
-    post_content_sha256: &str,
-    original_content_hash: &str,
-    ner_ran: bool,
-    trace_level: &str,
-    scrubber_model_digest: Option<&str>,
-    scrub_key_id: &str,
-    scrub_timestamp: chrono::DateTime<chrono::Utc>,
-) -> Vec<u8> {
-    // JCS via serde_json's ordered map: keys serialize lexicographically, which
-    // is what both sides canonicalize to.
-    let v = serde_json::json!({
-        "domain": SCRUB_PREIMAGE_DOMAIN_V2,
-        "post_content_sha256": post_content_sha256,
-        "original_content_hash": original_content_hash,
-        "ner_ran": ner_ran,
-        "trace_level": trace_level,
-        "scrubber_model_digest": scrubber_model_digest,
-        "scrub_key_id": scrub_key_id,
-        "scrub_timestamp": crate::federation::admission::render_signed_instant(scrub_timestamp),
-    });
-    // The house canonicalizer, not a second JCS implementation — #398's lesson
-    // is that a preimage with two implementations is a preimage with two
-    // answers. `ceg_produce_canonicalize` is what every other signed shape in
-    // this crate goes through.
-    crate::verify::canonical::ceg_produce_canonicalize(&v).unwrap_or_default()
-}
-
-/// v61 — the `domain` member of the v2 scrub preimage ([`scrub_preimage`]).
-pub const SCRUB_PREIMAGE_DOMAIN_V2: &str = "ciris.scrub_envelope.v2";
-
-/// The v32.0.0 (CIRISPersist#690) scrub preimage: no `domain` member and
-/// `scrub_timestamp` written by `to_rfc3339()` (`+00:00`, chrono's fractional
-/// digits). Persist no longer signs it; a verifier of a pre-v61 envelope
-/// rebuilds it with this.
-#[must_use]
-pub fn scrub_preimage_v1(
-    post_content_sha256: &str,
-    original_content_hash: &str,
-    ner_ran: bool,
-    trace_level: &str,
-    scrubber_model_digest: Option<&str>,
-    scrub_key_id: &str,
-    scrub_timestamp: chrono::DateTime<chrono::Utc>,
-) -> Vec<u8> {
-    let v = serde_json::json!({
-        "post_content_sha256": post_content_sha256,
-        "original_content_hash": original_content_hash,
-        "ner_ran": ner_ran,
-        "trace_level": trace_level,
-        "scrubber_model_digest": scrubber_model_digest,
-        "scrub_key_id": scrub_key_id,
-        "scrub_timestamp": scrub_timestamp.to_rfc3339(),
-    });
-    crate::verify::canonical::ceg_produce_canonicalize(&v).unwrap_or_default()
 }
 
 /// Whether [`IngestPipeline::receive_and_persist`] runs its own
@@ -496,13 +408,17 @@ pub enum VerifyMode {
     /// carry `verification_source = 'persist'`.
     #[default]
     Full,
-    /// Skip per-trace signature verification: the caller attests the
-    /// batch arrived already Edge-verified (it holds the Edge
-    /// `verify_outcome`). Every other pipeline step — schema parse,
-    /// scrub, decompose, store, ordering — is unchanged. Persisted
-    /// rows carry `verification_source = 'edge'`, honestly recording
-    /// that an upstream Edge verifier — not persist — established
-    /// authenticity.
+    /// The caller attests the batch arrived already Edge-verified (it
+    /// holds the Edge `verify_outcome`). Persisted rows carry
+    /// `verification_source = 'edge'`, honestly recording that an upstream
+    /// Edge verifier — not persist — established authenticity.
+    ///
+    /// v62.0.5 — this mode no longer skips anything that guards a row:
+    /// the edition-2 statement door verifies a statement-carrying trace
+    /// in EITHER mode, and a statement-less (earlier-form) trace is
+    /// refused in EITHER mode (it used to be stored with the agent's bare
+    /// Ed25519 signature). What remains is the `verification_source` label
+    /// and the relay's hot-path contract.
     TrustPreVerified,
 }
 
@@ -531,15 +447,12 @@ where
     /// PII-scrubbing pass (NullScrubber for tests; lens-side
     /// scrubber callable in production).
     pub scrubber: &'a S,
-    /// v0.1.3: scrub-signing key. UNCONDITIONAL — always present,
-    /// every row signed (FSD §3.4 robustness primitive #7;
-    /// THREAT_MODEL.md AV-24). Use ciris-keyring's
-    /// `get_platform_signer(alias)` for production (hardware-backed
-    /// where available); `Ed25519SoftwareSigner` for tests.
-    pub signer: &'a dyn HardwareSigner,
-    /// Stable identifier for the signer (matches what the deployment
-    /// publishes to the registry). Carried into the scrub_key_id
-    /// column on every row.
+    /// Stable identifier for the deployment's key (matches what the
+    /// deployment publishes to the registry). Carried into the
+    /// `scrub_key_id` column on every row as the writer's occurrence key.
+    /// v62.0.5 — the scrub envelope is no longer signed (the classical-only
+    /// scrub signature is retired), so the pipeline holds the key id and no
+    /// signer.
     pub signer_key_id: &'a str,
 }
 
@@ -579,12 +492,9 @@ where
     /// with an explicit [`VerifyMode`].
     ///
     /// `VerifyMode::Full` is byte-identical to `receive_and_persist`.
-    /// `VerifyMode::TrustPreVerified` skips **only** step 2 (the
-    /// per-`CompleteTrace` signature verification + its federation-
-    /// directory `lookup_public_key`); every other step — schema
-    /// parse, pre-scrub hashing, scrub, scrub-envelope signing,
-    /// decompose, insert, and the ordering between them — is
-    /// unchanged.
+    /// `VerifyMode::TrustPreVerified` differs only in the
+    /// `verification_source` it records (v62.0.5: it refuses an earlier-form
+    /// trace exactly as `Full` does; the statement door verifies in both).
     ///
     /// # Safety
     ///
@@ -595,15 +505,13 @@ where
     ///
     /// # Honest row state under skip-verify
     ///
-    /// In `TrustPreVerified` mode persist does **not** run
-    /// `verify_trace` itself, so the persisted rows carry
-    /// [`verification_source = Edge`](crate::store::VerificationSource::Edge)
-    /// — honestly recording that an upstream Edge verifier, not
-    /// persist, established authenticity. `signature_verified` stays
-    /// `true`: the trace IS authentic (Edge attested it). A consumer
-    /// that needs persist-attested verification specifically filters
-    /// `verification_source = 'persist'`. `BatchSummary::signatures_verified`
-    /// is `0` — persist itself verified zero signatures.
+    /// In `TrustPreVerified` mode the rows carry
+    /// [`verification_source = Edge`](crate::store::VerificationSource::Edge),
+    /// recording that the relay attests an upstream Edge verify. Since
+    /// v62.0.5 persist still verifies every trace: the edition-2 statement
+    /// door checks each `trace:complete:v1` composite in either mode, and
+    /// `BatchSummary::signatures_verified` counts them. A statement-less
+    /// trace is refused in either mode.
     pub async fn receive_and_persist_with(
         &self,
         bytes: &[u8],
@@ -650,10 +558,9 @@ where
         //
         //    CIRISPersist#91: in `VerifyMode::TrustPreVerified` the
         //    caller (a relay) attests the batch arrived already
-        //    Edge-verified, so persist skips this step entirely —
-        //    no per-trace `lookup_public_key`. `signatures_verified`
-        //    stays 0 because *persist* verified nothing; the
-        //    persisted rows are flagged accordingly (see step 6).
+        //    Edge-verified; the rows are flagged accordingly (see step
+        //    6). v62.0.5: the statement door still verifies each trace's
+        //    composite in either mode, and `signatures_verified` counts it.
         let mut signatures_verified = 0usize;
         // v62.0.0 (wave P7; CC 3.1.5; the rulings "a replicating trace is a
         // forward-form row" and "the manifest form is the only form") — a
@@ -662,9 +569,7 @@ where
         // expanded into the typed envelope above. It is admitted by the
         // edition-2 statement door in EITHER mode (the door verifies whoever
         // relayed it) and counts as a verified signature. A trace without one
-        // is the earlier form: verified (VerifyMode::Full) behind the
-        // earlier-form switch, or, under `TrustPreVerified`, kept LOCAL and
-        // never served (`refuse_unsigned_trace_crossing`).
+        // is the earlier form: refused under every verify mode (v62.0.5).
         //
         // Every pure check (each statement's content binding, each
         // earlier-form verify) runs over the whole batch BEFORE the first
@@ -691,13 +596,14 @@ where
                 }
                 None => {
                     // v62.0.0 (F0-cp5b) — a statement-less trace is the
-                    // earlier form: refused by name under `Full`. Under
-                    // `TrustPreVerified` it is kept LOCAL and never served
-                    // (`refuse_unsigned_trace_crossing`; I3482).
-                    if verify_mode == VerifyMode::Full {
-                        refuse_earlier_form_trace()?;
-                        signatures_verified += 1;
-                    }
+                    // earlier form: refused by name. v62.0.5 (CC P1: every
+                    // classical-only signature moves under the composite) —
+                    // under EVERY verify mode: `TrustPreVerified` no longer
+                    // stores the agent's bare Ed25519 `signature` as a
+                    // verified row. The same refusal `Full` gives, so a host
+                    // sees one.
+                    refuse_earlier_form_trace()?;
+                    signatures_verified += 1;
                 }
             }
         }
@@ -782,12 +688,10 @@ where
             });
         }
 
-        // 5. Step 3.5 — sign per-component scrub envelope. UNCONDITIONAL
+        // 5. Step 3.5 — record the per-component scrub facts. UNCONDITIONAL
         //    (FSD §3.3 step 3.5; §3.4 robustness primitive #7).
-        //    Same key signs every component on every trace level.
-        let envelopes = self
-            .sign_scrub_envelopes(&env, &pre_scrub_hashes, &scrub_outcome)
-            .await?;
+        //    v62.0.5 — recorded, no longer signed (the scrub signature is retired).
+        let envelopes = self.scrub_envelopes(&env, &pre_scrub_hashes, &scrub_outcome);
 
         // 6. Decompose each CompleteTrace into row-shaped writes.
         //    Envelope columns get attached to each row by index.
@@ -832,14 +736,10 @@ where
                     for row in &mut d.events {
                         let env_for_row = &envelopes[env_idx];
                         row.original_content_hash = Some(env_for_row.original_content_hash.clone());
-                        row.scrub_signature = Some(env_for_row.scrub_signature.clone());
                         row.scrub_key_id = Some(env_for_row.scrub_key_id.clone());
                         row.scrub_timestamp = Some(env_for_row.scrub_timestamp);
                         // v32.0.0 (#690) — the treatment claims travel onto the
-                        // row because they are INSIDE `scrub_signature`'s
-                        // preimage. Persisting the signature without them
-                        // yields a signature that verified once, at signing
-                        // time, and can never be checked again.
+                        // row: a receiver enforcing "properly scrubbed" reads them.
                         row.scrub_ner_ran = Some(env_for_row.ner_ran);
                         row.scrub_applied_trace_level = Some(env_for_row.trace_level.clone());
                         row.scrub_model_digest = env_for_row.scrubber_model_digest.clone();
@@ -1383,18 +1283,21 @@ where
         })
     }
 
-    /// Sign post-scrub canonical bytes per component. Returns one
-    /// `ScrubEnvelope` per component, in the same flat order as
-    /// `compute_pre_scrub_hashes`. THREAT_MODEL.md AV-24.
-    async fn sign_scrub_envelopes(
+    /// Record the scrub facts per component. Returns one `ScrubEnvelope` per
+    /// component, in the same flat order as `compute_pre_scrub_hashes`.
+    /// THREAT_MODEL.md AV-24.
+    ///
+    /// v62.0.5 — nothing is SIGNED here any more: the plain-Ed25519 scrub
+    /// signature (which nothing verified) is retired; the trace's edition-2
+    /// composite statement is the signed object.
+    fn scrub_envelopes(
         &self,
         env: &BatchEnvelope,
         pre_hashes: &[String],
         outcome: &crate::scrub::ScrubOutcome,
-    ) -> Result<Vec<ScrubEnvelope>, IngestError> {
-        use sha2::{Digest as _, Sha256};
-        // v61 (CC 2.6.2) — the signed instant is at the millisecond, so
-        // the envelope's `scrub_timestamp` is the instant the bytes name.
+    ) -> Vec<ScrubEnvelope> {
+        // v61 (CC 2.6.2) — the recorded instant is at the millisecond, the
+        // substrate's resolution.
         let now = crate::federation::admission::truncate_to_substrate_resolution(
             crate::host::clock::now(),
         );
@@ -1404,34 +1307,9 @@ where
         for event in &env.events {
             match event {
                 BatchEvent::CompleteTrace { trace, .. } => {
-                    for component in &trace.components {
-                        let value = serde_json::Value::Object(component.data.clone());
-                        let post_bytes = self
-                            .canonicalizer
-                            .canonicalize_value(&value)
-                            .map_err(IngestError::Verify)?;
-                        // v32.0.0 (#690) — the signature covers the ENVELOPE now,
-                        // not the payload alone. The content is still bound, via
-                        // its hash inside the preimage; what is new is that the
-                        // statements ABOUT the content are bound with it.
-                        let post_sha = hex::encode(Sha256::digest(&post_bytes));
-                        let preimage = scrub_preimage(
-                            &post_sha,
-                            &pre_hashes[idx],
-                            outcome.ner_ran,
-                            &outcome.applied_trace_level,
-                            outcome.scrubber_model_digest.as_deref(),
-                            &key_id,
-                            now,
-                        );
-                        let sig_bytes = self
-                            .signer
-                            .sign(&preimage)
-                            .await
-                            .map_err(|e| IngestError::Sign(format!("{e}")))?;
+                    for _component in &trace.components {
                         envelopes.push(ScrubEnvelope {
                             original_content_hash: pre_hashes[idx].clone(),
-                            scrub_signature: BASE64.encode(&sig_bytes),
                             scrub_key_id: key_id.clone(),
                             scrub_timestamp: now,
                             ner_ran: outcome.ner_ran,
@@ -1443,7 +1321,7 @@ where
                 }
             }
         }
-        Ok(envelopes)
+        envelopes
     }
 
     /// v4.0 (CIRISPersist#160 comment 4, FSD §4.6) — resolve (and cache)
@@ -1550,21 +1428,10 @@ where
     if let Some(t) = trace {
         check_trace_row_members(&payload, t)?;
     }
-    // v62.0.0 (P7-fix6) — the signer kind, BEFORE the blob is stored: a row
-    // the door will refuse `trace_signer_not_agent` leaves no blob behind.
-    // Read from the signer's live `key:record` at the row's own instant; a
-    // signer not live there is the door's to name (retryable), so it passes
-    // here.
-    // v62: the key-liveness read this used is deleted; the signer's own
-    // verified key record is read through `ask::admit::identity_types_of`
-    // (none held, or records that disagree: the door's to name).
-    if let Some(types) = crate::ask::admit::identity_types_of(backend, &iss)
-        .await
-        .map_err(trace_refusal)?
-    {
-        check_trace_signer_kind(Some(TRACE_COMPLETE_DIMENSION), &iss, &types.join(","))
-            .map_err(trace_refusal)?;
-    }
+    // v62.0.5 (M3b): the signer kind is Verify's door's: its key directory
+    // (`KeyRecordDirectory::identity_types_at`) answers from the signer's own
+    // key records covering the row's instant, and the door refuses
+    // `trace_signer_not_agent`. No pre-check here.
     let text = |member: &str| payload.get_text(member).and_then(Value::as_text);
     let cohort_scope = text("cohort_scope").unwrap_or("federation").to_owned();
     // The group the blob row names: the family, the room, or for a `self`
@@ -1573,7 +1440,26 @@ where
         .or_else(|| text("community_id"))
         .map(str::to_owned)
         .or_else(|| (cohort_scope == "self").then(|| iss.clone()));
+    // v62.0.5 — a body over the bound a trace body is stored at is refused by
+    // name BEFORE the blob or the row is stored.
+    crate::federation::trace_blob_floor::check_trace_blob_size(
+        blob.len(),
+        crate::federation::trace_blob_floor::TRACE_BLOB_MAX_BYTES,
+    )
+    .map_err(|detail| {
+        trace_statement_refused(
+            crate::federation::trace_blob_floor::TRACE_BLOB_TOO_LARGE,
+            detail,
+        )
+    })?;
     let digest: [u8; 32] = Sha256::digest(blob).into();
+    // v62.0.5: the door judges the row AFTER the bytes are stored, so a row it
+    // refuses must take its bytes with it, unless they were held before this
+    // row arrived (then they are not this row's to remove).
+    let held_before = backend
+        .trace_blob_held(&digest)
+        .await
+        .map_err(IngestError::Store)?;
     backend
         .store_trace_blob(
             &digest,
@@ -1584,21 +1470,30 @@ where
         )
         .await
         .map_err(IngestError::Store)?;
-    let outcome = Box::pin(put_statement(backend, statement, None, INGEST_TIER))
-        .await
-        .map_err(trace_refusal)?;
-    match outcome {
-        StatementOutcome::Row { .. } | StatementOutcome::Voice { .. } => Ok((iss, false)),
-        StatementOutcome::Pending { .. } => Ok((iss, true)),
-        StatementOutcome::Dropped { .. } => Err(trace_statement_refused(
+    let refused = match Box::pin(put_statement(backend, statement, None, INGEST_TIER)).await {
+        Err(e) => trace_refusal(e),
+        Ok(StatementOutcome::Row { .. } | StatementOutcome::Voice { .. }) => {
+            return Ok((iss, false))
+        }
+        Ok(StatementOutcome::Pending { .. }) => return Ok((iss, true)),
+        Ok(StatementOutcome::Dropped { .. }) => trace_statement_refused(
             TRACE_STATEMENT_INVALID,
             "the statement's row was erased: it is not kept (CC 3.1.3.4)".to_owned(),
-        )),
-        StatementOutcome::KeyPlane { .. } => Err(trace_statement_refused(
+        ),
+        Ok(StatementOutcome::KeyPlane { .. }) => trace_statement_refused(
             TRACE_STATEMENT_INVALID,
             "the statement was admitted as a key-plane statement, not a trace row".to_owned(),
-        )),
+        ),
+    };
+    // A store fault is not a refusal of the row: its bytes may be wanted on
+    // the retry. A REFUSAL leaves nothing behind.
+    if !held_before && matches!(refused, IngestError::TraceRefused { .. }) {
+        backend
+            .discard_trace_blob(&digest)
+            .await
+            .map_err(IngestError::Store)?;
     }
+    Err(refused)
 }
 
 /// A federation refusal at the trace door as the ingest error it surfaces
@@ -1660,6 +1555,10 @@ pub const TRACE_COMPLETE_DIMENSION: &str = "trace:complete:v1";
 /// v62.0.0 — the media type a trace blob is stored under.
 pub const TRACE_BLOB_MEDIA_TYPE: &str = "application/json";
 
+pub use crate::federation::trace_blob_floor::{
+    EDGE_MAX_BLOB_LEN, TRACE_BLOB_MAX_BYTES, TRACE_BLOB_TOO_LARGE,
+};
+
 /// v62.0.0 — the earlier form's signature members. A forward trace blob
 /// carries none of them (CC ruling: the row's statement signs the manifest
 /// and `content_hash` binds the blob).
@@ -1710,51 +1609,13 @@ pub const TRACE_AGENT_SIGNER_AMBIGUOUS: &str = "trace_agent_signer_ambiguous";
 
 /// v62.0.0 (P7-fix6; CC ruling (a)) — **the trace family's signer kind**:
 /// the signer's comma-joined `identity_type` names `agent` and no person
-/// (`user`). The ONE predicate the attestation door
-/// ([`check_trace_signer_kind`]), the batch pre-check
-/// ([`admit_trace_statement`]) and the producer's signer selection
-/// (`Engine::seal_trace`) read.
+/// (`user`). The producer's signer selection (`Engine::seal_trace`) reads it;
+/// the DOOR's rule is Verify's (`trace_signer_not_agent`, v62.0.5 M3b).
 #[must_use]
 pub fn trace_signer_is_agent(identity_type: &str) -> bool {
     use crate::federation::types::identity_type::AGENT;
     identity_type.split(',').any(|t| t.trim() == AGENT)
         && !crate::federation::steward_purge::identity_type_is_person(identity_type)
-}
-
-/// v62.0.0 (P7-fix6) — **the attestation door's trace signer rule**: a row
-/// of the trace families (`trace:*`, `trace_summary:*`: CC 3.1.5,
-/// `signer_kind.tsv` attest / withdraw = agent / agent_own), named by
-/// `family` (the row's family token in either form,
-/// [`crate::federation::admission::trace_family_token`]), is admitted only
-/// from a signer [`trace_signer_is_agent`]. Every other row passes.
-/// `identity_type` is the set the door resolved for the signer (its live
-/// edition-2 `key:record` for a statement-carrying row).
-///
-/// # Errors
-/// [`TRACE_SIGNER_NOT_AGENT`] as a named `federation_malformed_row` on plane
-/// [`TRACE_PLANE`].
-pub fn check_trace_signer_kind(
-    family: Option<&str>,
-    signer: &str,
-    identity_type: &str,
-) -> Result<(), crate::federation::Error> {
-    use crate::federation::admission::{TRACE_DIMENSION_PREFIX, TRACE_SUMMARY_DIMENSION_PREFIX};
-    let Some(family) = family.filter(|f| {
-        f.starts_with(TRACE_DIMENSION_PREFIX) || f.starts_with(TRACE_SUMMARY_DIMENSION_PREFIX)
-    }) else {
-        return Ok(());
-    };
-    if trace_signer_is_agent(identity_type) {
-        return Ok(());
-    }
-    Err(crate::federation::Error::malformed_row(
-        TRACE_PLANE,
-        TRACE_SIGNER_NOT_AGENT,
-        format!(
-            "{family} is authored by its agent (CC 3.1.5, key_roles R4): signer {signer} is \
-             identity_type {identity_type:?}, not an agent's key"
-        ),
-    ))
 }
 
 /// v62.0.0 (CC ruling, the lead's relay) — refusal: a `trace:*` row with no
@@ -2064,12 +1925,10 @@ pub fn check_trace_row_shape(
     };
     let m_text = |member: &str| manifest.get_text(member).and_then(Value::as_text);
     let m_uint = |member: &str| manifest.get_text(member).and_then(Value::as_u64);
-    if m_text("schema") != Some("trace_manifest:v1") {
-        return Err(mismatch(
-            "manifest.schema",
-            format!("{:?}", m_text("schema")),
-        ));
-    }
+    // v62.0.5 (M3b): the manifest's `schema` and the SHAPE of its members are
+    // Verify's statement reader's (`family_shapes::check_trace_complete`, token
+    // `trace_field_shape_violation`); what stays here is the row-to-blob
+    // binding: the hash, the length and the count name THIS blob.
     let want_hash = format!("sha256:{}", hex::encode(digest));
     if m_text("content_hash") != Some(want_hash.as_str()) {
         return Err(mismatch(
@@ -2176,17 +2035,23 @@ pub fn check_trace_row_members(
             format!("{component_count:?} vs {}", trace.components.len()),
         ));
     }
-    // v62.0.0 (P7-fix9; the lead's ruling) — pinned against the EFFECTIVE
-    // kind: a row whose manifest does not say `mock` for a trace that signs a
-    // mock anywhere (an older encoder's component-only mock) is refused.
-    if m_text("run_kind") != trace.effective_run_kind() {
+    // v62.0.5 (CC FINAL run_kind ruling) — the row's TOP-LEVEL `run_kind` is
+    // pinned against the one the components derive; a trace that derives none
+    // is refused `trace_field_shape_violation`. The manifest states none.
+    let sealed = trace.sealed_run_kind().map_err(|e| {
+        trace_statement_refused(
+            crate::schema::trace::RunKindRefusal::TOKEN,
+            format!("trace_id={}: {e}", trace.trace_id),
+        )
+    })?;
+    let stated = payload.get_text("run_kind").and_then(Value::as_text);
+    if stated != Some(sealed) {
+        return Err(mismatch("run_kind", format!("{stated:?} vs {sealed:?}")));
+    }
+    if m_text("run_kind").is_some() {
         return Err(mismatch(
             "manifest.run_kind",
-            format!(
-                "{:?} vs {:?}",
-                m_text("run_kind"),
-                trace.effective_run_kind()
-            ),
+            "the manifest states no run_kind (it is a top-level member)".to_owned(),
         ));
     }
     Ok(())
@@ -2276,7 +2141,7 @@ pub fn trace_row_payload(
             )
         })?;
     let t = |s: &str| Value::Text(s.to_owned());
-    let mut manifest = vec![
+    let manifest = vec![
         (t("schema"), t("trace_manifest:v1")),
         (
             t("content_hash"),
@@ -2291,13 +2156,19 @@ pub fn trace_row_payload(
             Value::Uint(u64::try_from(trace.components.len()).unwrap_or(u64::MAX)),
         ),
     ];
-    // v62.0.0 (P7-fix9; the lead's ruling) — the EFFECTIVE kind: `mock` when
-    // any signed place says so, else exactly the signed one (absent stays
-    // absent), so every non-mock row's bytes are unchanged.
-    if let Some(kind) = trace.effective_run_kind() {
-        manifest.push((t("run_kind"), t(kind)));
-    }
+    // v62.0.5 (CC FINAL run_kind ruling, 12-04) — the SEAL states ONE
+    // top-level `run_kind`, derived from the components' signed
+    // `data.run_kind` ([`CompleteTrace::sealed_run_kind`]); the manifest
+    // carries none. A trace that cannot state one is refused here, at the
+    // seal, never given a default.
+    let run_kind = trace.sealed_run_kind().map_err(|e| {
+        trace_statement_refused(
+            crate::schema::trace::RunKindRefusal::TOKEN,
+            format!("trace_id={}: {e}", trace.trace_id),
+        )
+    })?;
     let mut payload = vec![
+        (t("run_kind"), t(run_kind)),
         (t("asserted_at"), Value::Uint(asserted_at)),
         (t("author"), t(iss)),
         (t("dimension"), t(TRACE_COMPLETE_DIMENSION)),
@@ -2450,7 +2321,9 @@ pub const TRACE_LOCAL_SCOPE_UNSUPPORTED: &str = "trace_local_scope_unsupported";
 ///
 /// # Errors
 /// [`IngestError::Schema`] for a trace that does not parse, decompose or meet
-/// its declared format; [`TRACE_LOCAL_SCOPE_UNSUPPORTED`] for a cohort scope
+/// its declared format; `trace_field_shape_violation` where the components' signed
+/// `run_kind` derive none ([`CompleteTrace::sealed_run_kind`]);
+/// [`TRACE_LOCAL_SCOPE_UNSUPPORTED`] for a cohort scope
 /// other than `federation`; [`IngestError::Store`] for the backend's.
 pub async fn keep_trace_local<B: Backend>(
     backend: &B,
@@ -2459,6 +2332,14 @@ pub async fn keep_trace_local<B: Backend>(
     let parsed: CompleteTrace =
         serde_json::from_value(trace.clone()).map_err(|e| IngestError::Schema(e.into()))?;
     crate::schema::trace_format::check_trace_format(&parsed)?;
+    // v62.0.5 (CC FINAL run_kind ruling): a kept trace states the `run_kind`
+    // its components' signed `data.run_kind` derive, or it is not kept.
+    parsed.sealed_run_kind().map_err(|e| {
+        trace_statement_refused(
+            crate::schema::trace::RunKindRefusal::TOKEN,
+            format!("trace_id={}: {e}", parsed.trace_id),
+        )
+    })?;
     if parsed.cohort_scope != crate::federation::types::cohort_scope::FEDERATION {
         return Err(trace_statement_refused(
             TRACE_LOCAL_SCOPE_UNSUPPORTED,
@@ -2506,6 +2387,11 @@ pub async fn keep_trace_local<B: Backend>(
 /// `iss` is the signer key's own identity-ref: an agent signing with a
 /// rotated key (whose `iss` is its genesis key) is not served here.
 ///
+/// `heads` is the agent's live owner bindings ([`with_owner_heads`]; the host
+/// reads them with `Engine::trace_owner_heads`): the row names them in
+/// `refs.head` / `refs.further_heads`, and the people count reads the trace's
+/// owner over the row's own causal past. No head, no owner.
+///
 /// # Errors
 /// [`prepare_trace_row`]'s; [`IngestError::Sign`] when the signer has no
 /// composite (no PQC half) or a half fails.
@@ -2514,11 +2400,13 @@ pub async fn seal_trace_row(
     signer: &crate::signing::LocalSigner,
     trace: &serde_json::Value,
     level: TraceLevel,
+    heads: &crate::ask::seats::OwnerHeads,
 ) -> Result<SealedTrace, IngestError> {
     let (_, iss) = crate::federation::edition2::produce::signer_identity(signer)
         .await
         .map_err(|e| IngestError::Sign(format!("trace row signer: {e}")))?;
     let (trace_blob, payload) = prepare_trace_row(trace, level, &iss)?;
+    let payload = with_owner_heads(payload, heads);
     let statement = crate::federation::edition2::produce::sign_row(
         signer,
         &iss,
@@ -2532,6 +2420,40 @@ pub async fn seal_trace_row(
         statement,
         trace_blob,
     })
+}
+
+/// v62.0.5 (CC ruling T1; CC 3.1.8.1, "a trace counts for the owner bound to
+/// the agent at its completion") -- `payload` with the agent's live owner
+/// bindings named in `refs`: the newest in `refs.head`, the others in
+/// `refs.further_heads` (a row-ref set, sorted by encoding, no repeat). An
+/// agent with no owner (no `head`) names none: no `refs` member is written,
+/// and the trace reads no owner. Pure; the caller finds the heads
+/// ([`crate::ask::seats::owner_heads`], `Engine::trace_owner_heads`).
+#[must_use]
+pub fn with_owner_heads(
+    payload: ciris_verify_core::cde::Value,
+    heads: &crate::ask::seats::OwnerHeads,
+) -> ciris_verify_core::cde::Value {
+    use ciris_verify_core::cde::{encode, Value};
+    let (Value::Map(mut m), Some(head)) = (payload.clone(), heads.head.as_ref()) else {
+        return payload;
+    };
+    let text = |s: &str| Value::Text(s.to_owned());
+    let mut refs = vec![(text("head"), ciris_verify_core::edition2::row_ref(&head.0))];
+    if !heads.further_heads.is_empty() {
+        let mut further: Vec<Value> = heads
+            .further_heads
+            .iter()
+            .map(|r| ciris_verify_core::edition2::row_ref(&r.0))
+            .collect();
+        further.sort_by_key(encode);
+        further.dedup();
+        refs.push((text("further_heads"), Value::Array(further)));
+    }
+    refs.sort_by_key(|(k, _)| encode(k));
+    m.push((text("refs"), Value::Map(refs)));
+    m.sort_by_key(|(k, _)| encode(k));
+    Value::Map(m)
 }
 
 /// v62.0.0 (wave P7) — the inline bytes of the blob `sha256` if this node

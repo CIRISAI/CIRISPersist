@@ -92,5 +92,5 @@ Two witness-shape rules follow from M5 and M6:
 
 - The trace plane, which has its own `cohort_target_id` column and whose gate reads it — it passes `None` for `cohort_target_col` (the three `scope::sql` shape tests pin its SQL).
 - `list_attestations_since`, the ungated replication cursor.
-- `affiliations` placement (CIRISPersist#897): a room scope like `community`, classified once for every gate in `FSD/SCOPE_CLASSIFIER.md`.
+- `affiliations` placement (CIRISPersist#897): a room scope like `community`, classified once for every gate in `FSD/archive/SCOPE_CLASSIFIER.md`.
 - **Not implemented:** a gap-free filtered listing (`admitted_at`-ordered), raised on CIRISEdge PR #657; a third door if a consumer needs it.

@@ -27,4 +27,3 @@ src/federation/transport_routes.rs
 src/federation/self_at_login.rs check_partnership_shape partnership_envelope
 src/retention/mod.rs ts_column_for_sqlite
 src/retention/sqlite.rs table_usage_sqlite quote_ident
-src/ingest.rs scrub_preimage

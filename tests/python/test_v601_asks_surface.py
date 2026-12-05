@@ -1,4 +1,4 @@
-"""v60.1.0 (docs/V61_TASK_PLAN.md §2 slice B) — the consumer asks at the wheel.
+"""v60.1.0 (docs/archive/V61_TASK_PLAN.md §2 slice B) — the consumer asks at the wheel.
 
 - CIRISPersist#1117: ``accord_threshold_for(n)`` is the strict majority, and
   ``Engine.accord_threshold()`` reports ``(m, n)`` over this node's standing

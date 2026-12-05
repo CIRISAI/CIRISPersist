@@ -1,4 +1,4 @@
-//! Presentation: a stored edition-2 row as the views `ciris-kernel` 0.5.0
+//! Presentation: a stored edition-2 row as the views `ciris-kernel`
 //! reads (v62.0.0, the kernel swap).
 //!
 //! THE CONTRACT (Kernel's `ADOPTING.md`, "The wire map, and how to call",
@@ -44,7 +44,7 @@ pub mod window;
 
 pub use row::{PRow, PVoice, PresentError};
 
-/// The crate, at the pinned 0.5.0 candidate.
+/// The crate, at the tag `Cargo.toml` pins.
 pub use ciris_kernel5 as k5;
 
 /// A key as the crate sees it: the identity reference, as written.

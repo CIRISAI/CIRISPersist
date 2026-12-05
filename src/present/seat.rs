@@ -11,9 +11,11 @@
 //! Constitution (2026-11-29) and is not in the registry at bd4337d; the close
 //! is shut at the door until the registry carries it. The mapping below is
 //! built now and stays unreachable until then. The acts table
-//! (`governance_policy_acts.tsv`) has the row `election_open  moderate
-//! community  election_open  fixed`, so the opening's policy word is that
-//! fixed row (a ctx `policy` still wins).
+//! (`governance_policy_acts.tsv`) had the row `election_open  moderate
+//! community  election_open  fixed` until CC pre17 removed it (v62.0.5), so
+//! the opening has no act rule in the vendored tables. The mapping below
+//! still names the word `election_open`; with the close shut at the door it
+//! stays unreachable.
 //!
 //! A row the crate would need as SEVERAL crate rows sharing one id (a `scope[]`
 //! of several duty tokens; an `act:ack` naming several acts) is NOT readable:
@@ -300,6 +302,10 @@ pub struct SeatFacts {
     pub conf: Option<Conf>,
     /// `under`.
     pub under: Option<Id>,
+    /// `refs.trusted_through` (CC R1 / M10.6): on an END of a key's voice (a
+    /// self roster's eviction of it, a revocation of it), the newest rows of
+    /// the key held good, at most 64.
+    pub trusted_through: Vec<Id>,
     /// `cosigners`.
     pub cosigners: Vec<Key>,
     /// `subjects`.
@@ -418,6 +424,7 @@ impl Default for SeatFacts {
             scope: None,
             obj: None,
             conf: None,
+            trusted_through: Vec::new(),
             under: None,
             cosigners: Vec::new(),
             subjects: Vec::new(),
@@ -618,6 +625,7 @@ fn facts_of(row: &PRow, ctx: &SeatCtx<'_>) -> Result<SeatFacts, SeatPresentError
         .chain(ids_of(&row.refs, ROLE_FURTHER_HEADS))
         .collect();
     f.under = one_of(&row.refs, ROLE_UNDER);
+    f.trusted_through = ids_of(&row.refs, "trusted_through");
     f.cites = ids_of(&row.refs, ROLE_CITES);
     f.subjects = texts_of(member(p, "subject_key_ids"));
     f.lifts = bool_of(p, "lifts") == Some(true);
@@ -1330,6 +1338,9 @@ impl CutSpec<PRow> for PersistCut<'_> {
 
 impl super::k5::seat::SeatRow for PRow {
     type Word = Word;
+    fn trusted_through(&self) -> &[Id] {
+        &self.seat.trusted_through
+    }
     fn seat_kind(&self) -> SeatKind {
         self.seat.kind
     }

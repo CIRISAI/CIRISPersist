@@ -9,8 +9,8 @@ the federation-primitive literature the FSD cites.
 **Audit date:** 2026-05-01.
 **Crate state:** v0.1.2 at commit `d9330ee`.
 **Methodology:** §1 below.
-**Companion docs:** [`docs/THREAT_MODEL.md`](THREAT_MODEL.md),
-[`MISSION.md`](../MISSION.md), [`FSD/CIRIS_PERSIST.md`](../FSD/CIRIS_PERSIST.md).
+**Companion docs:** [`docs/THREAT_MODEL.md`](../THREAT_MODEL.md),
+[`MISSION.md`](../../MISSION.md), [`FSD/CIRIS_PERSIST.md`](../../FSD/CIRIS_PERSIST.md).
 
 ---
 

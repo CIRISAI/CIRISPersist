@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """mutants_scopes_check.py — every mutation scope still means something
-(CIRISPersist v60.0.0, docs/V60_TASK_PLAN.md §3, docs/MUTATION_TESTING.md
+(CIRISPersist v60.0.0, docs/archive/V60_TASK_PLAN.md §3, docs/MUTATION_TESTING.md
 "Per-slice scopes").
 
     scripts/mutants_scopes_check.py              check scripts/mutants/ from disk

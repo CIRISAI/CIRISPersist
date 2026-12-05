@@ -1,4 +1,4 @@
-//! v49.0.0 (CIRISPersist#910 item 5, `FSD/ROOM_ROSTER_AUTHORITY.md` §10) — a
+//! v49.0.0 (CIRISPersist#910 item 5, `FSD/archive/ROOM_ROSTER_AUTHORITY.md` §10) — a
 //! group amendment replicates.
 //!
 //! Once membership and roles ride the widening planes, what is left on a

@@ -88,13 +88,19 @@ pub enum RoomVoice<'a> {
     /// A private room, the row signed by a room key: the signer's voice-roster
     /// head.
     Private(&'a Digest32),
+    /// v62.0.5 (CC M10): a DEVICE key of a person's self roster signs (an MLS
+    /// row, in a public room too): the newest head of that self's key roster
+    /// in which the signing key is seated, `refs.also.voice`. The caller
+    /// gets it from [`crate::Engine::mls_signer_voice`]. An agent (a key in
+    /// no roster) signs with [`RoomVoice::Public`], and speaks for no party.
+    Roster(&'a Digest32),
 }
 
 impl RoomVoice<'_> {
     fn value(&self) -> Option<Value> {
         match self {
             RoomVoice::Public => None,
-            RoomVoice::Private(h) => Some(set_of(&[**h])),
+            RoomVoice::Private(h) | RoomVoice::Roster(h) => Some(set_of(&[**h])),
         }
     }
 }
@@ -388,6 +394,16 @@ pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Err
         (t("nonce"), Value::Bytes(nonce.to_vec())),
         (t("consensus_protocol"), t(consensus_protocol)),
         (t("asserted_at"), Value::Uint(founded_at_ms)),
+        // CC 5.1 (pre14): every `group:roster` version states its MLS group,
+        // `{gen, suite}`; a founding room is generation 0 under suite 77. Later
+        // versions restate it from the head ([`carried`]).
+        (
+            t("mls"),
+            sorted_map(vec![
+                (t("gen"), Value::Uint(0)),
+                (t("suite"), Value::Uint(77)),
+            ]),
+        ),
         // CC 2.1 at pre12 (`group:roster` is family or room only): a roster
         // is placed in its own group. Later versions restate it from the head.
         (t("cohort_scope"), t(scope)),
@@ -643,12 +659,15 @@ pub fn counted_removal(
 /// (`refs.also.voice`) AND the same `refs.head`, both required. The caller
 /// says which; nothing is inferred. The stay being ended is not named by the row.
 ///
-/// THE SCHEMA HAS NO TABLE for a resignation: `family_payloads_v2.cddl`
-/// carries `membership-change` (widening, removal) and `membership-reply`
-/// (acceptance, decline) only; the family model's `names_head` cell says a
-/// resignation names "the roster version the leaving member acts from". The
-/// members stated are those of the minted vector `wd/D` of
-/// `seat.duty.r5_resignation_ends_duty_seats`, which is the oracle.
+/// THE MEMBERS stated are those of `membership-resignation`
+/// (`family_payloads_v2.cddl`, pre14: `author`, `member`, `group_kind`,
+/// `group`, an optional numeric `reason` code, the placement, and `refs` with
+/// the roster head the leaving member acts from, and optionally
+/// `trusted_through`) and of the minted vector `wd/D` of
+/// `seat.duty.r5_resignation_ends_duty_seats`. `reason` is a code CC's
+/// vocabulary states; persist writes the number it is given and reads none.
+/// `refs.trusted_through` (M10.6): the leaver's newest rows held good, at
+/// most 64 ([`crate::Engine::trusted_through_of`]).
 ///
 /// # Errors
 /// `edition2_payload_invalid` when the row fails persist's own payload check.
@@ -657,22 +676,41 @@ pub fn resign(
     kind: GroupKind,
     group: &str,
     refs: &ResignRefs<'_>,
+    reason: Option<u64>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
     const DIM: &str = "membership:resignation:v1";
     let mut m = stage_members(kind, group, DIM, asserted_at_ms);
     m.push((t("author"), t(&pen.iss)));
     m.push((t("member"), t(&pen.iss)));
+    if let Some(r) = reason {
+        m.push((t("reason"), Value::Uint(r)));
+    }
     let refs = match refs {
-        ResignRefs::PublicRoom { head } => Refs {
-            head: Some(head),
-            ..Refs::default()
-        },
-        ResignRefs::PrivateRoom { head, voice } => Refs {
-            head: Some(head),
-            voice: Some(set_of(&[**voice])),
-            ..Refs::default()
-        },
+        ResignRefs::PublicRoom {
+            head,
+            trusted_through,
+        } => {
+            check_trusted_through("resign", trusted_through)?;
+            Refs {
+                head: Some(head),
+                trusted_through,
+                ..Refs::default()
+            }
+        }
+        ResignRefs::PrivateRoom {
+            head,
+            voice,
+            trusted_through,
+        } => {
+            check_trusted_through("resign", trusted_through)?;
+            Refs {
+                head: Some(head),
+                voice: Some(set_of(&[**voice])),
+                trusted_through,
+                ..Refs::default()
+            }
+        }
     };
     m.push((t("refs"), refs.value()));
     finish(
@@ -692,6 +730,9 @@ pub enum ResignRefs<'a> {
     PublicRoom {
         /// The roster head (the rule crate's answer).
         head: &'a Digest32,
+        /// `refs.trusted_through`: the leaver's newest rows held good, at
+        /// most 64. Empty names none.
+        trusted_through: &'a [Digest32],
     },
     /// A private room, signed by the leaver's room key: `refs.head` the
     /// roster version the leaver read AND `refs.also.voice` the leaver's
@@ -702,6 +743,9 @@ pub enum ResignRefs<'a> {
         head: &'a Digest32,
         /// The leaver's voice-roster head.
         voice: &'a Digest32,
+        /// `refs.trusted_through`: the leaver's newest rows held good, at
+        /// most 64. Empty names none.
+        trusted_through: &'a [Digest32],
     },
 }
 
@@ -1916,17 +1960,22 @@ pub fn evict_device(pen: &Pen, e: &Eviction<'_>) -> Result<Draft, Error> {
         head,
         further_heads,
         cites,
+        trusted_through,
         asserted_at_ms,
     } = *e;
     if cites.is_empty() {
         return Err(Error::InvalidArgument("evict_device: no cites".into()));
     }
+    check_trusted_through("evict_device", trusted_through)?;
     let mut refs = vec![
         (t("head"), row_ref(head)),
         (t("also"), sorted_map(vec![(t("cites"), set_of(cites))])),
     ];
     if !further_heads.is_empty() {
         refs.push((t("further_heads"), set_of(further_heads)));
+    }
+    if !trusted_through.is_empty() {
+        refs.push((t("trusted_through"), set_of(trusted_through)));
     }
     let mut m = vec![
         (t("asserted_at"), Value::Uint(asserted_at_ms)),
@@ -1974,6 +2023,100 @@ pub fn evict_device(pen: &Pen, e: &Eviction<'_>) -> Result<Draft, Error> {
     finish(pen, occurrence_key_id, attestation_type::SCORES, &family, m)
 }
 
+/// The most tips a `refs.trusted_through` names (Verify's cap).
+pub use crate::federation::edition2::produce::TRUSTED_THROUGH_MAX;
+
+/// Refuse more than [`TRUSTED_THROUGH_MAX`] tips at draft time, as the door
+/// refuses them at admission (`trusted_through_too_many`).
+fn check_trusted_through(what: &str, tips: &[Digest32]) -> Result<(), Error> {
+    if tips.len() > TRUSTED_THROUGH_MAX {
+        return Err(Error::InvalidArgument(format!(
+            "{what}: {}: {} tips, at most {TRUSTED_THROUGH_MAX}",
+            crate::federation::edition2::produce::TRUSTED_THROUGH_TOO_MANY,
+            tips.len()
+        )));
+    }
+    Ok(())
+}
+
+/// The inputs of [`revoke_key`].
+#[derive(Clone, Copy, Debug)]
+pub struct KeyRevocation<'a> {
+    /// The key revoked (the row's `sub`): its identity reference.
+    pub revoked_key: &'a str,
+    /// `revoked_after`, POSIX ms: the revocation ends the key's rows after
+    /// this instant. `None` is revoke-all.
+    pub revoked_after_ms: Option<u64>,
+    /// Where the revocation is placed: `cohort_scope` is REQUIRED (the
+    /// commons or a room), `Federation` for a key revoked mesh-wide.
+    pub placement: GrantPlacement<'a>,
+    /// `refs.trusted_through` (CC R1, M10.6): the revoked key's newest rows
+    /// held good, at most 64 ([`TRUSTED_THROUGH_MAX`]). Empty names none: no
+    /// row of the key reaches past the revocation.
+    pub trusted_through: &'a [Digest32],
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+}
+
+/// **A KEY REVOCATION** (`key:revocation:v1`, CC 2.4.1.1; row type
+/// `scores`, family `key:revocation`): authored by the revoker (`author` and
+/// `iss` are `pen.iss`), `sub` the revoked key. Only a revocation the key
+/// signs itself ends its liveness at the door; any other is a standing claim
+/// the readers weigh. A key revoking another is the caller's act; persist
+/// decides none of it.
+///
+/// `refs.trusted_through` (M10.6): the revoked key's newest rows held good,
+/// from [`crate::Engine::trusted_through_of`] (from the rows held, as
+/// `consent_refs` is). Persist had no producer for this row before 62.0.5.
+///
+/// # Errors
+/// `InvalidArgument` for more than 64 tips (`trusted_through_too_many`), a
+/// `sub` that is no identity reference; `edition2_payload_invalid` where the
+/// row fails the check.
+pub fn revoke_key(pen: &Pen, r: &KeyRevocation<'_>) -> Result<Draft, Error> {
+    check_trusted_through("revoke_key", r.trusted_through)?;
+    let mut m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("dimension"), t("key:revocation:v1")),
+        (t("asserted_at"), Value::Uint(r.asserted_at_ms)),
+    ];
+    if let Some(after) = r.revoked_after_ms {
+        m.push((t("revoked_after"), Value::Uint(after)));
+    }
+    match r.placement {
+        GrantPlacement::SelfScope => m.push((t("cohort_scope"), t("self"))),
+        GrantPlacement::Federation => m.push((t("cohort_scope"), t("federation"))),
+        GrantPlacement::Species => m.push((t("cohort_scope"), t("species"))),
+        GrantPlacement::Biosphere => m.push((t("cohort_scope"), t("biosphere"))),
+        GrantPlacement::Affiliations(id) => {
+            m.push((t("cohort_scope"), t("affiliations")));
+            m.push((t("community_id"), t(id)));
+        }
+        GrantPlacement::Group(kind, id) | GrantPlacement::PrivateRoom(kind, id, _) => {
+            let (_, scope, room_member) = kind.parts();
+            m.push((t("cohort_scope"), t(scope)));
+            m.push((t(room_member), t(id)));
+        }
+    }
+    if !r.trusted_through.is_empty() {
+        m.push((
+            t("refs"),
+            Refs {
+                trusted_through: r.trusted_through,
+                ..Refs::default()
+            }
+            .value(),
+        ));
+    }
+    finish(
+        pen,
+        r.revoked_key,
+        attestation_type::SCORES,
+        "key:revocation",
+        m,
+    )
+}
+
 /// The inputs of [`evict_device`].
 #[derive(Clone, Copy, Debug)]
 pub struct Eviction<'a> {
@@ -2000,6 +2143,14 @@ pub struct Eviction<'a> {
     pub further_heads: &'a [Digest32],
     /// Each voice's key record and, where bound, its occurrence.
     pub cites: &'a [Digest32],
+    /// `refs.trusted_through` (CC R1, M10.6; pre14): the newest rows of the
+    /// evicted key held good, at most 64 ([`TRUSTED_THROUGH_MAX`]; 65 is
+    /// `trusted_through_too_many`). A row of the key this does not reach (and
+    /// that is not in the end's past) speaks for no party for a reader that
+    /// holds the eviction. [`crate::Engine::trusted_through_of`] computes it
+    /// from the rows held; empty states none (the eviction holds no row of
+    /// the key good).
+    pub trusted_through: &'a [Digest32],
     /// `asserted_at`, POSIX ms.
     pub asserted_at_ms: u64,
 }
@@ -2796,6 +2947,44 @@ pub fn deferral_request(
         &pen.iss,
         attestation_type::SCORES,
         &stage_family(DIM)?,
+        m,
+    )
+}
+
+/// The five bands a person may declare about themselves (CC 3.4.11): the
+/// coarse `minor` and the four finer ones. `level` is reserved and refused.
+pub const AGE_SELF_DECLARED_BANDS: &[&str] = &["minor", "under_13", "13_15", "16_17", "adult"];
+
+/// **A SELF-DECLARED AGE BAND**: `age_self_declared:band:{band}:v1` (row type
+/// `scores`), a person's own row about themselves (`sub` = the signer),
+/// placed at `self` ONLY: no placement parameter (CC ruling 2026-12-04).
+/// Admission is the door's own: a row signed by another key is held, never
+/// read. `expires_at_ms` is optional.
+///
+/// # Errors
+/// `edition2_payload_invalid` for a band outside the five (including
+/// `level`) or a row that fails persist's own payload check.
+pub fn age_self_declared(
+    pen: &Pen,
+    band: &str,
+    asserted_at_ms: u64,
+    expires_at_ms: Option<u64>,
+) -> Result<Draft, Error> {
+    if !AGE_SELF_DECLARED_BANDS.contains(&band) {
+        return Err(Error::InvalidArgument(format!(
+            "edition2_payload_invalid: {band:?} is not an age band (minor, under_13, 13_15, 16_17, adult)"
+        )));
+    }
+    let dim = format!("age_self_declared:band:{band}:v1");
+    let mut m = self_members(pen, &dim, None, asserted_at_ms);
+    if let Some(e) = expires_at_ms {
+        m.push((t("expires_at"), Value::Uint(e)));
+    }
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::SCORES,
+        &stage_family(&dim)?,
         m,
     )
 }
@@ -3949,8 +4138,29 @@ pub struct ConsentStatement<'a> {
     /// `valid_until`, POSIX milliseconds.
     pub valid_until_ms: Option<u64>,
     /// The earlier row of this dimension about the subject that this one
-    /// replaces (a `supersedes` naming it).
+    /// replaces: its statement, written as `refs.prev` (CC pre13 R3), never a
+    /// `supersedes`. Where `prev` is also set, both name the one row.
     pub replaces: Option<&'a [u8]>,
+    /// `refs.head`: the owner binding a STEWARD's row stands on (CC 3.4.5,
+    /// 2.4.1.1: a row that exercises a standing names its head, else it
+    /// concludes nothing, `act_names_no_head`). REQUIRED where the key the row
+    /// is about (`for_key`, else `subject`) is not the signer's own, so the
+    /// signer is its owner (CC pre13 R2); `None` on a person's or node's own
+    /// row.
+    pub head: Option<&'a Digest32>,
+    /// `refs.also.voice`, a set of exactly one (CC C2.2): the head of the
+    /// signer's self key roster, the newest the signer holds at signing in
+    /// which the signing key is seated. What makes the person of a roster key
+    /// resolve at the row. `None` for an agent or node signing for itself.
+    pub voice: Option<&'a Digest32>,
+    /// `refs.prev` (CC C2.3): the party's latest earlier concluded consent row
+    /// for this key (a grant, a revoke, or a withdrawal of one). The series is
+    /// the PERSON's, not the key's. `None` on the first row of a series.
+    pub prev: Option<&'a Digest32>,
+    /// `refs.also.cites` (CC C2.4): the party's other standing Revoked rows
+    /// concurrent with `prev`, so every one is in the row's causal past.
+    /// Sorted and de-duplicated as written.
+    pub cites: &'a [Digest32],
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,
 }
@@ -3960,14 +4170,54 @@ pub struct ConsentStatement<'a> {
 /// `consent:partnership_grant`, the person its subject (`sub` = `pen.iss`),
 /// for the machine named in `for_key_id`; or an owner's
 /// `consent:community_trust` about its node (that the signer owns the node is
-/// the crate's reading, not checked here). A renewal is a `supersedes` naming
-/// the row it replaces.
+/// the crate's reading, not checked here). A renewal is a `scores` row naming
+/// the row it replaces under `refs.prev` (CC pre13 R3: no `supersedes`, no
+/// `refs.target` on a consent-leaf family; `consent:replication`, which is
+/// [`consent_grant`]'s, keeps its `supersedes` + `refs.target`).
 ///
 /// # Errors
 /// `InvalidArgument` for a dimension outside the table, a person's row whose subject is not the signer, a `granted`
 /// without `scope`, a body with `note`; `edition2_payload_invalid` for a
 /// dimension of no registered family.
 pub fn consent_row(pen: &Pen, c: &ConsentStatement<'_>) -> Result<Draft, Error> {
+    consent_row_naming(pen, c, &[])
+}
+
+/// **A NODE'S `consent:community_trust` GRANT** (CC 3.3.1): the row about
+/// `node`, signed by the node itself or by a roster key of its owner, whose
+/// `subject_key_ids` names the node, its OWNER and, where the host passes
+/// one, the AGENT key that acts on it, so the owner can always withdraw it
+/// (CC 2.4.1.1 rule 2: the target names its subjects). `st` is the
+/// statement as [`consent_row`] takes it, with `dimension`
+/// `consent:community_trust:v1` and `subject` the node; the owner is the node's
+/// owner at the draft's instant (the caller reads it: this producer reads no
+/// store). An owner's grant names `st.head`, the live owner binding
+/// (`ask::consent::community_trust_refs` gives it); the node's own names none.
+///
+/// # Errors
+/// `InvalidArgument` as [`consent_row`], and for a `st` that is not a
+/// community-trust grant about `node`.
+pub fn community_trust_grant(
+    pen: &Pen,
+    st: &ConsentStatement<'_>,
+    owner: &str,
+    agent: Option<&str>,
+) -> Result<Draft, Error> {
+    if !st.dimension.starts_with(OWNER_CONSENT) {
+        return Err(Error::InvalidArgument(
+            "community_trust_grant: the dimension is consent:community_trust".into(),
+        ));
+    }
+    let mut subjects: Vec<&str> = vec![st.subject, owner];
+    subjects.extend(agent);
+    consent_row_naming(pen, st, &subjects)
+}
+
+fn consent_row_naming(
+    pen: &Pen,
+    c: &ConsentStatement<'_>,
+    subjects: &[&str],
+) -> Result<Draft, Error> {
     let bad = |m: &str| Error::InvalidArgument(format!("consent_row: {m}"));
     let person = PERSON_CONSENT.iter().any(|p| c.dimension.starts_with(p));
     // CC 3.3.1 (corrected): a `consent:scope:{kind}` row is admitted as any
@@ -4002,24 +4252,62 @@ pub fn consent_row(pen: &Pen, c: &ConsentStatement<'_>) -> Result<Draft, Error> 
     if let Some(k) = c.for_key {
         m.push((t("for_key_id"), t(k)));
     }
+    if !subjects.is_empty() {
+        let mut subs: Vec<Value> = subjects.iter().map(|k| t(k)).collect();
+        subs.sort_by_key(cde::encode);
+        subs.dedup();
+        m.push((t("subject_key_ids"), Value::Array(subs)));
+    }
     if let Some(u) = c.valid_until_ms {
         m.push((t("valid_until"), Value::Uint(u)));
     }
-    let row_type = match c.replaces {
-        None => attestation_type::SCORES,
-        Some(st) => {
-            let target = renewal_target(pen, &family, c.subject, c.dimension, st)?;
-            m.push((
-                t("refs"),
-                Refs {
-                    target: Some(&target),
-                    ..Refs::default()
-                }
-                .value(),
-            ));
-            attestation_type::SUPERSEDES
+    // CC 3.3.1 (pre13 ruling R2): a row names its head where its signer is
+    // the OWNER of the key the row is about, whether that key is stated as
+    // `for_key_id` or as the attested key (`sub`). The one decision: the key
+    // the row is about is not the signer's own.
+    let about = c.for_key.unwrap_or(c.subject);
+    let stewards = about != pen.iss;
+    if stewards && c.head.is_none() {
+        return Err(bad(
+            "act_names_no_head: a row for another key exercises a standing and names its head (`head`, the owner binding)",
+        ));
+    }
+    if !stewards && c.head.is_some() {
+        return Err(bad(
+            "`head` rides only a row about another key (its `for_key_id`, else its subject)",
+        ));
+    }
+    // CC pre13 (ruling R3): a consent-leaf renewal or changed grant is a
+    // `scores` row naming the party's latest earlier row under `refs.prev`:
+    // no `supersedes`, no `refs.target`. `replaces` is that earlier row,
+    // read from its statement and checked (same family, sub, dimension and
+    // author); it IS `refs.prev`.
+    let replaced = c
+        .replaces
+        .map(|st| renewal_target(pen, &family, c.subject, c.dimension, st))
+        .transpose()?;
+    if let (Some(r), Some(p)) = (replaced.as_ref(), c.prev) {
+        if r != p {
+            return Err(bad("`replaces` and `prev` name different rows"));
         }
-    };
+    }
+    let prev: Option<Digest32> = replaced.or_else(|| c.prev.copied());
+    let row_type = attestation_type::SCORES;
+    let voice = c.voice.map(|v| set_of(&[*v]));
+    if c.head.is_some() || voice.is_some() || prev.is_some() || !c.cites.is_empty() {
+        m.push((
+            t("refs"),
+            Refs {
+                head: c.head,
+                prev: prev.as_ref(),
+                target: None,
+                voice,
+                cites: c.cites,
+                ..Refs::default()
+            }
+            .value(),
+        ));
+    }
     finish(pen, c.subject, row_type, &family, m)
 }
 

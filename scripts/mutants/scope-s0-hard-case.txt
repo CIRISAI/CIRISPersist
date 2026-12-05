@@ -1,5 +1,5 @@
 # Mutation scope: v60 slice S0 — hard_case rows replicate (CIRISConstitution#170
-# closed; docs/V60_TASK_PLAN.md §4 S0, the S0b brief item 2).
+# closed; docs/archive/V60_TASK_PLAN.md §4 S0, the S0b brief item 2).
 #
 # - The lift deleted the v57 hold (`check_hard_case_replication_held` at the
 #   crossing and the put door) and made `project_hard_case_row`

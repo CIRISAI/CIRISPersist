@@ -87,6 +87,18 @@ pub const MANIFEST_NOT_BOUND: &str = "file_manifest_not_bound_to_head";
 /// token.
 pub const HEAD_NOT_THE_PRODUCERS: &str = "file_head_not_the_producers";
 
+/// The refusal of a head whose signed instant is finer than the substrate
+/// keeps (v62.0.5; sub-microsecond digits). Postgres would serve the head
+/// back with different signing bytes. A LOCAL token.
+pub const INSTANT_FINER_THAN_SUBSTRATE: &str = "stream_sth_instant_finer_than_substrate";
+
+/// The refusal of a head one of whose witness cosignatures does not verify
+/// at store time (v62.0.5): the witness's key is not held, its consistency
+/// proof does not chain to the head, or its composite does not verify under
+/// the witness's PINNED key. A LOCAL token. A cosignature persist stored
+/// unchecked would look like evidence and be none.
+pub const WITNESS_COSIGNATURE_REFUSED: &str = "stream_sth_witness_cosignature_refused";
+
 /// The chunk size [`plan_file`] is usually asked for: 512 KiB of plaintext,
 /// so a sealed chunk stays well inside the default inline cap (1 MiB).
 pub const DEFAULT_CHUNK_BYTES: usize = 512 * 1024;
@@ -723,12 +735,41 @@ where
             )))
         }
     }
+    // v62.0.5 — a head whose signed instant is finer than the substrate keeps
+    // (Postgres: microseconds) would be served back with different signing
+    // bytes, so its signatures could never verify again: refuse it here.
+    {
+        use chrono::Timelike as _;
+        let fine = crate::verify::utc::from_verify(head.timestamp)
+            .map(|t| {
+                t.nanosecond()
+                    % 1_000_000_000
+                    % crate::federation::admission::CONSENT_INSTANT_RESOLUTION_NANOS
+                    != 0
+            })
+            // An instant chrono cannot hold is not one persist can store either.
+            .unwrap_or(true);
+        if fine {
+            return Ok(ManifestOutcome::NotTheHead(format!(
+                "{INSTANT_FINER_THAN_SUBSTRATE}: the head's signed instant carries sub-microsecond digits"
+            )));
+        }
+    }
     if !held.is_empty() && dir.has_blob(&sha).await? {
         return Ok(ManifestOutcome::AlreadyHeld(sha));
     }
     // The head first: a manifest is never held without the head it binds to.
     let tree_size_i64 = i64::try_from(head.tree_size)
         .map_err(|_| ChunkError::Invalid("the head's tree_size exceeds i64".into()))?;
+    // v62.0.5 — every witness cosignature is checked BEFORE it is kept, with
+    // the same composite-under-pinned-key check a reader makes
+    // (`sth_form::count_valid_witnesses`): a head is stored with no
+    // cosignature it did not verify.
+    if let Some(why) = witness_refusal(dir, head).await {
+        return Ok(ManifestOutcome::NotTheHead(format!(
+            "{WITNESS_COSIGNATURE_REFUSED}: {why}"
+        )));
+    }
     let planned = crate::federation::blob_admit::PlannedSth {
         stream_id: &sid,
         tree_size_i64,
@@ -749,6 +790,42 @@ where
     }
     crate::federation::blob_admit::put_file_manifest_planned(dir, &m, &sid).await?;
     Ok(ManifestOutcome::Stored(sha))
+}
+
+/// Why a witness cosignature of `head` cannot be kept, or `None` when every
+/// one verifies. **The READ path's check, exactly**
+/// (`sth_form::count_valid_witnesses`): the witness's PINNED keys are the
+/// halves of the `federation_keys` row held for `witness_id`
+/// ([`PinnedKeys::of`](crate::federation::sth_form::PinnedKeys::of)); its
+/// consistency proof must chain to `(tree_size, root_hash)`; and its composite
+/// must verify over the head's signing bytes under that pinned key
+/// ([`verify_sth_signature`](crate::federation::sth_form::verify_sth_signature)).
+/// Store and read therefore give one verdict on one cosignature. Each
+/// cosignature is checked, a repeat of a witness included (the read ignores a
+/// repeat; a bad one is still refused here, a good one passes). A witness whose
+/// key this node does not hold is a refusal (the read would not count it), not
+/// a wait: a cosignature is never stored unchecked while its key arrives.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn witness_refusal<D>(dir: &D, head: &SignedTreeHead) -> Option<String>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::federation::sth_form::{verify_sth_signature, PinnedKeys};
+    for ws in &head.witness_signatures {
+        let id = ws.witness_id.as_str();
+        let rec = match dir.lookup_public_key(id).await {
+            Ok(Some(rec)) => rec,
+            Ok(None) => return Some(format!("witness {id}: no key held for it")),
+            Err(e) => return Some(format!("witness {id}: key read: {e}")),
+        };
+        if let Err(e) = ws.consistency_proof.verify(head.tree_size, &head.root_hash) {
+            return Some(format!("witness {id}: consistency proof: {e}"));
+        }
+        if let Err(e) = verify_sth_signature(head, &ws.signature, &PinnedKeys::of(&rec)) {
+            return Some(format!("witness {id}: {e}"));
+        }
+    }
+    None
 }
 
 /// The signer of the held row `row`.

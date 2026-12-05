@@ -9,7 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::window::TimeWindow;
+use super::window::{CompletedWindow, TimeWindow};
 use crate::schema::TraceLevel;
 
 /// Filter struct for [`crate::ceg::ReadEngine::list_trace_summaries`]
@@ -44,11 +44,39 @@ pub struct TraceFilter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admitted_window: Option<TimeWindow>,
 
+    /// v62.0.5 (CIRISServer#931) — window on the trace's signed completion
+    /// instant (`from < completed_at <= to`, `completed_at` = the latest
+    /// component timestamp, as the summary reports it). A TRACE-level
+    /// predicate: a trace is in or out whole, never cut to the rows that
+    /// fall inside. The capacity scorer's window (RATCHET crc-v1e §5 rule 7);
+    /// unlike [`Self::admitted_window`] no node clock decides membership.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_window: Option<CompletedWindow>,
+
     /// Filter by `agent_id_hash`. `None` returns all agents.
     /// **AV-9**: trace-scoped reads MUST gate on `agent_id_hash`
     /// at the caller's authorization layer; this filter narrows
     /// the result set but does not itself authenticate.
     pub agent_id_hash: Option<String>,
+
+    /// v62.0.5 (RATCHET crc-v1e §7) — filter by the agent's identity
+    /// reference: the admitted trace row's verified `iss`, as
+    /// [`TraceSummary::agent_identity_ref`](crate::read::TraceSummary)
+    /// reports it (a row's `signing_key_id`). `None` returns all. A trace
+    /// with no identity reference (one kept local, signed by the name its
+    /// agent wrote) never matches. The same trust gate as
+    /// [`Self::agent_id_hash`]: this narrows the result set, it does not
+    /// authenticate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_identity_ref: Option<String>,
+
+    /// The `signing_key_id`s that RESOLVE to [`Self::agent_identity_ref`]
+    /// (`agent_identity::resolve`: the reference itself, and every held named
+    /// key that thumbprints to it). Filled by the backend before it builds
+    /// its SQL; never serialized. `None` means "not yet resolved": the
+    /// reference alone is read.
+    #[serde(skip)]
+    pub agent_key_ids: Option<Vec<String>>,
 
     /// Filter by human-readable agent name. `None` returns all.
     pub agent_name: Option<String>,

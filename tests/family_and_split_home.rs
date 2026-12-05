@@ -22,7 +22,7 @@ use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::ingest::StatementOutcome;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::present::k5::seat::CommunityKind;
-use ciris_persist::signing::{LocalSigner, LocalSignerHardwareAdapter};
+use ciris_persist::signing::LocalSigner;
 use ciris_persist::{Engine, EngineError};
 use ciris_verify_core::edition2::Digest32;
 use ed25519_dalek::SigningKey;
@@ -335,9 +335,13 @@ async fn the_split_home_node_engine_takes_the_node_seat_from_the_agent_on(dsn: &
         Some(agent.pen.iss.as_str()),
         "the agent engine told its backend its own key"
     );
+    // v62.0.5 — `LocalSignerHardwareAdapter` is crate-private (the last public
+    // route to a bare classical sign): a plain keyring signer stands in.
+    let mut classical = ciris_keyring::Ed25519SoftwareSigner::new("split-node");
+    classical.import_key(&[0x52u8; 32]).expect("import_key");
     let refused = Engine::try_from_shared_with_local(
         e.backend().clone(),
-        Arc::new(LocalSignerHardwareAdapter::new(node.clone())),
+        Arc::new(classical),
         Some(node.clone()),
     );
     assert!(

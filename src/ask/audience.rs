@@ -34,6 +34,16 @@
 //! occurrence is placed by its stated scope like any row (CC 2.1, CC 3.1.3;
 //! joint ruling 2026-12-02): nothing is derived from owner bindings.
 //!
+//! AN ADDRESSED ROW (CC 2.1: placed at the signer's own `self` and at its ONE
+//! recipient; CC 5.4.6 and CC 6.1.9: an `identity:occurrence` at `self` that
+//! names one contact in a signed `for_key_id`; Kernel `place`, which reads
+//! `for_key_id` among the keys a row names). Its audience is the signer's self
+//! and that one recipient; no widening applies. The peer is served it when the
+//! peer is a key in that audience, or when the peer node's ONE live owner is
+//! (or is a key of the person of) a key in it: a person-addressed row is
+//! served to the person's nodes, to a third node never. A row that is not
+//! addressed, at `self`, is served only to the signer's own keys the same way.
+//!
 //! Any other signed object has no placement: [`may_receive`] answers
 //! `Undecided { why: "no rule read for a signed object" }`.
 
@@ -403,7 +413,9 @@ pub(crate) const OWNERSHIP_PREFIX: &str = "ownership:{relation}:{target_kind}:{v
 /// The answer of [`may_receive`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MayReceive {
-    /// The crate places the row at commons, for everyone.
+    /// The crate places the row at commons, for everyone, or for an audience
+    /// the peer is in: the peer's own key, or a key of its one live owner
+    /// (an ADDRESSED row's recipient included, CC 2.1, CC 6.1.9).
     Yes,
     /// The crate places the row for an audience the peer node is not in:
     /// neither the node key nor its one live owner's keys.
@@ -421,7 +433,7 @@ pub enum MayReceive {
     },
 }
 
-/// Why a non-commons placement is not answered.
+/// Why a placement the crate does not decide is not answered.
 pub const ONLY_COMMONS: &str = "only commons-placed rows are answered by this read";
 /// Why a signed object is not answered.
 pub const NO_RULE_FOR_OBJECT: &str = "no rule read for a signed object";
@@ -429,9 +441,12 @@ pub const NO_RULE_FOR_OBJECT: &str = "no rule read for a signed object";
 pub const ROOM_NOT_RESOLVED: &str = "the row names a room this read does not resolve";
 
 /// May `peer` be served `row`? `Yes` iff the crate places the row at
-/// `Placement::Commons` with `Audience::Everyone`. `peer` is accepted and
-/// UNUSED in this version: a commons row is for everyone, and nothing else is
-/// answered.
+/// commons for everyone, or for an audience `peer` is in: `peer` itself, or a
+/// key of the one live owner of the node `peer` (`peer_holds_one_of`). An
+/// addressed row (CC 2.1, CC 6.1.9) is placed at its signer's self and its one
+/// `for_key_id` recipient, so it is `Yes` for the recipient and the
+/// recipient's nodes, and `No` for any other peer. A placement the crate
+/// leaves undecided or refuses is `Undecided`.
 ///
 /// # Errors
 /// [`AudienceError::Gather`] only; every other case is a [`MayReceive`].
