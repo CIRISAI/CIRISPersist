@@ -1,9 +1,9 @@
 {
  "_meta": {
-  "cc_commit": "8bf8e0d98156bb157e80cc65fa1bc1e3ecbc95a6",
+  "cc_commit": "844d6eddf4b0655cdc72142da786d6a012c99c7d",
   "generator": "scripts/gen_namespace_match_binds.py",
   "reference": "tools/cc_namespace_match.py",
-  "vectors_sha256": "0be0c77a8857044e8e00517898da47b2ec463fee80d63179274d152920552baf"
+  "vectors_sha256": "dc4fb414be5383cf7aaaeafc3da0ec31e4fc83aa30aad07b0fd6c278085e572f"
  },
  "binds": [
   {
@@ -5069,6 +5069,44 @@
    "binds": {},
    "dimension": "holon:claim",
    "family": "holon:claim",
+   "refusal": "missing_version_segment"
+  },
+  {
+   "binds": {
+    "version": "v1"
+   },
+   "dimension": "holon:stake:v1",
+   "family": "holon:stake",
+   "refusal": null
+  },
+  {
+   "binds": {},
+   "dimension": "holon:stake:V1",
+   "family": "holon:stake",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "holon:stake:v1:v2",
+   "family": "holon:stake",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "holon:stake:v1beta",
+   "family": "holon:stake",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "Holon:stake:v1",
+   "family": "holon:stake",
+   "refusal": "namespace_dimension_case_malformed"
+  },
+  {
+   "binds": {},
+   "dimension": "holon:stake",
+   "family": "holon:stake",
    "refusal": "missing_version_segment"
   },
   {

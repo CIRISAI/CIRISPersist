@@ -386,6 +386,7 @@ async fn self_body(node: &Engine, p: &Person, d: &Person, e: &Person, x: &Person
             head: &e_add.0,
             further_heads: &[],
             cites: &[RowId::of_statement(&p.record).expect("record").0, e_rec.0],
+            trusted_through: &[],
             asserted_at_ms: 4000,
         },
     )

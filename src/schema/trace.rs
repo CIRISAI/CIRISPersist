@@ -562,6 +562,111 @@ impl CompleteTrace {
             self.signed_run_kind()
         }
     }
+
+    /// v62.0.5 (CC FINAL run_kind ruling, 12-04; CC 3.1.5) — **the `run_kind`
+    /// the SEAL states**, the top-level member of a `trace:complete:v1` row,
+    /// derived from the components' SIGNED `data.run_kind`:
+    ///
+    /// - any component `mock` → `mock` (mock-dominant, as ever);
+    /// - otherwise every component states one of the six and they all agree
+    ///   → that value;
+    /// - otherwise the seal REFUSES (`trace_field_shape_violation`): a trace
+    ///   with no components, a component stating none, a value outside
+    ///   [`RUN_KINDS`], or two different non-mock values. Never a default,
+    ///   never truncated.
+    ///
+    /// `deployment_profile.run_kind` is NOT read: the agent does not sign it.
+    /// Neither is the trace's own top-level `run_kind` member.
+    ///
+    /// # Errors
+    /// [`RunKindRefusal`], naming why.
+    pub fn sealed_run_kind(&self) -> Result<&'static str, RunKindRefusal> {
+        let kinds: Vec<Option<&str>> = self
+            .components
+            .iter()
+            .map(|c| c.data.get("run_kind").and_then(serde_json::Value::as_str))
+            .collect();
+        if kinds.is_empty() {
+            return Err(RunKindRefusal::NoComponents);
+        }
+        if kinds.contains(&Some("mock")) {
+            return Ok("mock");
+        }
+        let mut seen: Option<&'static str> = None;
+        for (i, k) in kinds.iter().enumerate() {
+            let Some(k) = k else {
+                return Err(RunKindRefusal::Missing { component: i });
+            };
+            let Some(known) = RUN_KINDS.iter().find(|r| **r == *k) else {
+                return Err(RunKindRefusal::Unknown {
+                    component: i,
+                    value: (*k).to_owned(),
+                });
+            };
+            match seen {
+                Some(prev) if prev != *known => {
+                    return Err(RunKindRefusal::Disagree {
+                        first: prev,
+                        second: known,
+                    })
+                }
+                _ => seen = Some(known),
+            }
+        }
+        // `kinds` is non-empty and every entry set `seen`.
+        seen.ok_or(RunKindRefusal::NoComponents)
+    }
+}
+
+/// Why a trace's `run_kind` cannot be sealed ([`CompleteTrace::sealed_run_kind`]);
+/// every arm is the one token [`RunKindRefusal::TOKEN`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunKindRefusal {
+    /// The trace has no components, so no signed value to derive from.
+    NoComponents,
+    /// A component states no `data.run_kind`.
+    Missing {
+        /// The component's index.
+        component: usize,
+    },
+    /// A component states a value outside [`RUN_KINDS`].
+    Unknown {
+        /// The component's index.
+        component: usize,
+        /// The value stated.
+        value: String,
+    },
+    /// Two components state different non-mock values.
+    Disagree {
+        /// One value.
+        first: &'static str,
+        /// The other.
+        second: &'static str,
+    },
+}
+
+impl RunKindRefusal {
+    /// CC's refusal token (CC 3.1.5: "refused, never truncated").
+    pub const TOKEN: &'static str = "trace_field_shape_violation";
+}
+
+impl std::fmt::Display for RunKindRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoComponents => write!(f, "the trace has no component to state a run_kind"),
+            Self::Missing { component } => {
+                write!(f, "component {component} states no data.run_kind")
+            }
+            Self::Unknown { component, value } => write!(
+                f,
+                "component {component} states data.run_kind {value:?}, not one of {RUN_KINDS:?}"
+            ),
+            Self::Disagree { first, second } => write!(
+                f,
+                "components state different run_kinds ({first:?} and {second:?}), neither mock"
+            ),
+        }
+    }
 }
 
 /// v4.0 (CIRISPersist#160) — default `cohort_scope` for a trace whose

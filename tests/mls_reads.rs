@@ -13,23 +13,22 @@ use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::mls::{LeafVouchAt, MlsError, VouchStatus};
 use ciris_persist::ask::party::Party;
 use ciris_persist::ask::produce::mls::{
-    commit, key_package, leaf_vouch, CommitFacts, KeyPackageFacts, LeafVouchFacts, MlsRoom,
-    VouchPlacement,
+    commit, key_package, leaf_vouch, CommitFacts, CommitMls, KeyPackageFacts, LeafVouchFacts,
+    MlsRoom, VouchPlacement,
 };
 use ciris_persist::ask::produce::{
     claim_withdraw, consent_row, found_room, further_voice, key_record, occurrence, owner_binding,
-    BindingScope, ClaimScope, ConsentStatement, Founder, Founding, GroupKind, KeyRecord,
-    Occurrence, OccurrenceKind, Pen, RoomKeyFacts, RoomVoice,
+    revoke_key, BindingScope, ClaimScope, ConsentStatement, Founder, Founding, GrantPlacement,
+    GroupKind, KeyRecord, KeyRevocation, Occurrence, OccurrenceKind, Pen, RoomKeyFacts, RoomVoice,
 };
 use ciris_persist::ask::seats::{group_id32, AskError};
-use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, Draft};
+use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::ingest::StatementOutcome;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::federation::erasable::with_disclosures;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
-use ciris_verify_core::cde::Value;
 use ed25519_dalek::SigningKey;
 use sha2::Digest as _;
 use std::sync::Arc;
@@ -146,19 +145,26 @@ async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64) -> Row
 /// The device ends its own key (the key lane): the eviction as the fixtures
 /// can state it.
 async fn end_key(store: &Engine, dev: &Person, at: u64) -> RowId {
-    let t = |s: &str| Value::Text(s.to_owned());
-    let payload = Value::Map(vec![
-        (t("asserted_at"), Value::Uint(at)),
-        (t("author"), t(&dev.pen.iss)),
-        (t("cohort_scope"), t("federation")),
-    ]);
-    let rev = draft_row(
-        &dev.pen.kid,
-        &dev.pen.iss,
-        &dev.pen.iss,
-        "scores",
-        "key:revocation",
-        &payload,
+    // v62.0.5 (CC M10.6, Kernel 0.6.20 `author_person_at`): an end names, in
+    // `refs.trusted_through`, the newest rows of the ended key it holds good;
+    // a row it does not reach speaks for no party. The fixture's end used to
+    // name none (a bare revocation); it now names what production names.
+    let tips: Vec<[u8; 32]> = store
+        .trusted_through_of(&dev.pen.iss)
+        .await
+        .expect("the tips")
+        .iter()
+        .map(|r| r.0)
+        .collect();
+    let rev = revoke_key(
+        &dev.pen,
+        &KeyRevocation {
+            revoked_key: &dev.pen.iss,
+            revoked_after_ms: None,
+            placement: GrantPlacement::Federation,
+            trusted_through: &tips,
+            asserted_at_ms: at,
+        },
     )
     .expect("revocation draft");
     let rs = dev.engine.sign_draft(&rev).await.expect("device signs");
@@ -412,7 +418,8 @@ async fn vouch(
     let bd = leaf_vouch(
         &w.p.pen,
         &LeafVouchFacts {
-            rooms: &[(leaf, &w.group)],
+            suite: 77,
+            rooms: &[(&leaf[..], &w.group)],
             valid_from_ms: from,
             valid_until_ms: until,
             placement: VouchPlacement::SelfCollective,
@@ -487,7 +494,10 @@ async fn world(dsn: &str) -> Vw {
             room,
             message: b"key-package-of-a",
             voice: RoomVoice::Public,
+            suite: 77,
+            last_resort: false,
             kem_xwing_pubkey: None,
+            joined_at: None,
             asserted_at_ms: 3_000,
         },
     )
@@ -503,7 +513,10 @@ async fn world(dsn: &str) -> Vw {
             prev: None,
             further_prev: &[],
             spends: &[kp_id.0],
-            group: None,
+            mls: CommitMls { gen: 0, suite: 77 },
+            call: None,
+            tree: None,
+            voice: RoomVoice::Public,
             asserted_at_ms: 5_000,
         },
     )
@@ -634,7 +647,8 @@ async fn vouch_cases(dsn: &str) {
     let bd = leaf_vouch(
         &pen,
         &LeafVouchFacts {
-            rooms: &[(l(0x18), &w.group)],
+            suite: 77,
+            rooms: &[(&l(0x18)[..], &w.group)],
             valid_from_ms: 500,
             valid_until_ms: 500 + 10 * DAY,
             placement: VouchPlacement::SelfCollective,
@@ -664,7 +678,10 @@ async fn vouch_cases(dsn: &str) {
             prev: None,
             further_prev: &[],
             spends: &[add.0],
-            group: None,
+            mls: CommitMls { gen: 0, suite: 77 },
+            call: None,
+            tree: None,
+            voice: RoomVoice::Public,
             asserted_at_ms: 5_600,
         },
     )
@@ -694,7 +711,10 @@ async fn vouch_cases(dsn: &str) {
             prev: None,
             further_prev: &[],
             spends: &[add.0, rev.0],
-            group: None,
+            mls: CommitMls { gen: 0, suite: 77 },
+            call: None,
+            tree: None,
+            voice: RoomVoice::Public,
             asserted_at_ms: 5_700,
         },
     )

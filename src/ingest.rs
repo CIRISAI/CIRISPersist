@@ -2176,17 +2176,23 @@ pub fn check_trace_row_members(
             format!("{component_count:?} vs {}", trace.components.len()),
         ));
     }
-    // v62.0.0 (P7-fix9; the lead's ruling) — pinned against the EFFECTIVE
-    // kind: a row whose manifest does not say `mock` for a trace that signs a
-    // mock anywhere (an older encoder's component-only mock) is refused.
-    if m_text("run_kind") != trace.effective_run_kind() {
+    // v62.0.5 (CC FINAL run_kind ruling) — the row's TOP-LEVEL `run_kind` is
+    // pinned against the one the components derive; a trace that derives none
+    // is refused `trace_field_shape_violation`. The manifest states none.
+    let sealed = trace.sealed_run_kind().map_err(|e| {
+        trace_statement_refused(
+            crate::schema::trace::RunKindRefusal::TOKEN,
+            format!("trace_id={}: {e}", trace.trace_id),
+        )
+    })?;
+    let stated = payload.get_text("run_kind").and_then(Value::as_text);
+    if stated != Some(sealed) {
+        return Err(mismatch("run_kind", format!("{stated:?} vs {sealed:?}")));
+    }
+    if m_text("run_kind").is_some() {
         return Err(mismatch(
             "manifest.run_kind",
-            format!(
-                "{:?} vs {:?}",
-                m_text("run_kind"),
-                trace.effective_run_kind()
-            ),
+            "the manifest states no run_kind (it is a top-level member)".to_owned(),
         ));
     }
     Ok(())
@@ -2276,7 +2282,7 @@ pub fn trace_row_payload(
             )
         })?;
     let t = |s: &str| Value::Text(s.to_owned());
-    let mut manifest = vec![
+    let manifest = vec![
         (t("schema"), t("trace_manifest:v1")),
         (
             t("content_hash"),
@@ -2291,13 +2297,19 @@ pub fn trace_row_payload(
             Value::Uint(u64::try_from(trace.components.len()).unwrap_or(u64::MAX)),
         ),
     ];
-    // v62.0.0 (P7-fix9; the lead's ruling) — the EFFECTIVE kind: `mock` when
-    // any signed place says so, else exactly the signed one (absent stays
-    // absent), so every non-mock row's bytes are unchanged.
-    if let Some(kind) = trace.effective_run_kind() {
-        manifest.push((t("run_kind"), t(kind)));
-    }
+    // v62.0.5 (CC FINAL run_kind ruling, 12-04) — the SEAL states ONE
+    // top-level `run_kind`, derived from the components' signed
+    // `data.run_kind` ([`CompleteTrace::sealed_run_kind`]); the manifest
+    // carries none. A trace that cannot state one is refused here, at the
+    // seal, never given a default.
+    let run_kind = trace.sealed_run_kind().map_err(|e| {
+        trace_statement_refused(
+            crate::schema::trace::RunKindRefusal::TOKEN,
+            format!("trace_id={}: {e}", trace.trace_id),
+        )
+    })?;
     let mut payload = vec![
+        (t("run_kind"), t(run_kind)),
         (t("asserted_at"), Value::Uint(asserted_at)),
         (t("author"), t(iss)),
         (t("dimension"), t(TRACE_COMPLETE_DIMENSION)),

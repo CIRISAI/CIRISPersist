@@ -18,6 +18,9 @@ use super::k5::blind::{BlindRow, Carried};
 /// (SD-CWT `redacted_claim_keys`).
 const SIMPLE_REDACTED_KEYS: u8 = 59;
 
+/// The CBOR tag of a redacted array element (CC 2.6.1.10).
+const TAG_REDACTED_ELEMENT: u64 = 60;
+
 /// One decoded row statement's family and payload, as the door holds them.
 pub struct BlindView<'a> {
     family: String,
@@ -53,8 +56,23 @@ impl BlindRow for BlindView<'_> {
                 _ => return Carried::Absent,
             }
         }
-        if map.get_text(leaf).is_some() {
-            return Carried::Clear;
+        if let Some(v) = map.get_text(leaf) {
+            // CC 2.6.1.10 (Verify 23.14, `blind::carries_clear`): a member that
+            // is a non-empty sequence of redacted elements (tag 60, a 32-byte
+            // digest each: `mls:leaf_vouch`'s `leaves`) is blind element by
+            // element; a sequence holding any clear element is clear.
+            let blinded = |e: &Value| {
+                matches!(e, Value::Tag(TAG_REDACTED_ELEMENT, d)
+                    if d.as_bytes().is_some_and(|b| b.len() == 32))
+            };
+            return if v
+                .as_array()
+                .is_some_and(|a| !a.is_empty() && a.iter().all(blinded))
+            {
+                Carried::Blind
+            } else {
+                Carried::Clear
+            };
         }
         let redacted = map
             .get(&Value::Simple(SIMPLE_REDACTED_KEYS))

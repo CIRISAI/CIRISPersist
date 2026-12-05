@@ -11,8 +11,8 @@ mod fresh_pg;
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::mls::{MlsGroup, MlsState, Trees};
 use ciris_persist::ask::produce::mls::{
-    commit, key_package, leaf_vouch, welcome, CommitFacts, KeyPackageFacts, LeafVouchFacts,
-    MlsRoom, VouchPlacement, WelcomeFacts,
+    commit, key_package, leaf_vouch, welcome, CommitFacts, CommitMls, KeyPackageFacts,
+    LeafVouchFacts, MlsRoom, VouchPlacement, WelcomeFacts,
 };
 use ciris_persist::ask::produce::{
     found_room, further_voice, Founder, Founding, GroupKind, Pen, RoomVoice,
@@ -157,7 +157,8 @@ async fn world(dsn: &str) -> World {
         let bd = leaf_vouch(
             &x.pen,
             &LeafVouchFacts {
-                rooms: &[(leaf, &group)],
+                suite: 77,
+                rooms: &[(&leaf[..], &group)],
                 valid_from_ms: 500,
                 valid_until_ms: 500 + 10 * DAY,
                 placement: VouchPlacement::SelfCollective,
@@ -180,7 +181,10 @@ async fn world(dsn: &str) -> World {
             room: room_of(&group),
             message: b"key-package-of-a",
             voice: RoomVoice::Public,
+            suite: 77,
+            last_resort: false,
             kem_xwing_pubkey: None,
+            joined_at: None,
             asserted_at_ms: 3_000,
         },
     )
@@ -195,7 +199,10 @@ async fn world(dsn: &str) -> World {
             prev: None,
             further_prev: &[],
             spends: &[kp_id.0],
-            group: None,
+            mls: CommitMls { gen: 0, suite: 77 },
+            call: None,
+            tree: None,
+            voice: RoomVoice::Public,
             asserted_at_ms: 5_000,
         },
     )
@@ -233,7 +240,7 @@ async fn spent_and_served(dsn: &str) {
         .await
         .expect("read"));
     assert!(!e
-        .mls_branch_standing(gid, &c1, Trees::Unstated)
+        .mls_branch_standing(gid, &[], &c1, Trees::Unstated)
         .await
         .expect("read"));
     assert!(e
@@ -257,11 +264,11 @@ async fn spent_and_served(dsn: &str) {
     // KeyPackage is spent and withheld.
     let st = state(&[(c1, vec![])], &[]);
     assert!(e
-        .mls_branch_standing(gid, &c1, Trees::Stated(&st))
+        .mls_branch_standing(gid, &[], &c1, Trees::Stated(&st))
         .await
         .expect("read"));
     assert_eq!(
-        e.mls_commit_head(gid, MlsGroup::Chat, Trees::Stated(&st))
+        e.mls_commit_head(gid, &[], MlsGroup::Chat { gen: 0 }, Trees::Stated(&st))
             .await
             .expect("head"),
         CommitHead::One(c1)
@@ -285,7 +292,10 @@ async fn spent_and_served(dsn: &str) {
             room: room_of(&w.group),
             message: b"key-package-2",
             voice: RoomVoice::Public,
+            suite: 77,
+            last_resort: false,
             kem_xwing_pubkey: None,
+            joined_at: None,
             asserted_at_ms: 3_100,
         },
     )
@@ -312,7 +322,10 @@ async fn fork_and_welcome(dsn: &str) {
                 prev: Some(&c1.0),
                 further_prev: &[],
                 spends: &[],
-                group: None,
+                mls: CommitMls { gen: 0, suite: 77 },
+                call: None,
+                tree: None,
+                voice: RoomVoice::Public,
                 asserted_at_ms: 6_000,
             },
         )
@@ -322,7 +335,7 @@ async fn fork_and_welcome(dsn: &str) {
     let all = [c1, next[0], next[1]];
     let mut st = state(&all.map(|i| (i, vec![])), &[]);
     assert_eq!(
-        e.mls_commit_head(gid, MlsGroup::Chat, Trees::Stated(&st))
+        e.mls_commit_head(gid, &[], MlsGroup::Chat { gen: 0 }, Trees::Stated(&st))
             .await
             .expect("head"),
         CommitHead::Fork(next.iter().copied().collect()),
@@ -337,7 +350,10 @@ async fn fork_and_welcome(dsn: &str) {
             prev: Some(&next[0].0),
             further_prev: &[next[1].0],
             spends: &[],
-            group: None,
+            mls: CommitMls { gen: 0, suite: 77 },
+            call: None,
+            tree: None,
+            voice: RoomVoice::Public,
             asserted_at_ms: 7_000,
         },
     )
@@ -345,7 +361,7 @@ async fn fork_and_welcome(dsn: &str) {
     let c3_id = put(e, &w.p, &c3).await;
     st.trees.insert(c3_id, vec![]);
     assert_eq!(
-        e.mls_commit_head(gid, MlsGroup::Chat, Trees::Stated(&st))
+        e.mls_commit_head(gid, &[], MlsGroup::Chat { gen: 0 }, Trees::Stated(&st))
             .await
             .expect("head"),
         CommitHead::One(c3_id),
@@ -359,6 +375,7 @@ async fn fork_and_welcome(dsn: &str) {
             joiner: &w.b.pen.iss,
             message: &welcome_message(),
             commit: &c1.0,
+            voice: RoomVoice::Public,
             asserted_at_ms: 5_500,
         },
     )
@@ -394,11 +411,11 @@ async fn vouched_tree(dsn: &str) {
     let both = vec![w.p.pen.iss.clone(), w.a.pen.iss.clone()];
     let st = state(&[(c1, both.clone())], &w.vouch_rows);
     assert!(e
-        .mls_branch_standing(gid, &c1, Trees::Stated(&st))
+        .mls_branch_standing(gid, &[], &c1, Trees::Stated(&st))
         .await
         .expect("read"));
     let d = e
-        .mls_commit_delta(gid, &c1, Trees::Stated(&st))
+        .mls_commit_delta(gid, &[], &c1, Trees::Stated(&st))
         .await
         .expect("delta");
     assert_eq!(d.adds, both.iter().cloned().collect::<BTreeSet<_>>());
@@ -408,17 +425,22 @@ async fn vouched_tree(dsn: &str) {
         &w.vouch_rows,
     );
     assert!(!e
-        .mls_branch_standing(gid, &c1, Trees::Stated(&stranger))
+        .mls_branch_standing(gid, &[], &c1, Trees::Stated(&stranger))
         .await
         .expect("read"));
 }
 
-/// The two extension members (the open tail of the pre12 tables): a Commit's
-/// `group` (32 bytes) and a KeyPackage's `kem_xwing_pubkey` (1216 bytes) are
-/// drafted only when stated, signed and admitted at the door; a wrong length
-/// is refused at draft time (persist's door states no length for them: it
-/// admits any `ceg-value` on the open tail, so the length is checked here and
-/// by the verifier and Edge).
+/// The optional members of the pre14 tables: a KeyPackage's
+/// `kem_xwing_pubkey` (1216 bytes) and `last_resort`, a Commit's `call` (32
+/// bytes, ONLY a call group's) and its tree digest in `evidence_refs` (ONLY
+/// under suite 61517). Each is drafted only when stated, signed and admitted
+/// at the door; a wrong length, a suite outside {77, 61517} and a tree under
+/// 77 are refused at draft time.
+///
+/// WITNESS CHANGED (named): this was `the_group_and_kem_members_ride_the_open_tail`,
+/// asserting a Commit's 32-byte `group` member. CC M5′.4 removed `group`
+/// everywhere (the Verify 23.14 door refuses it, `group`); its place is the
+/// call group's `call` member, so the Commit half now asserts `call`.
 async fn extension_members(dsn: &str) {
     let w = world(dsn).await;
     let e = &w.p.engine;
@@ -428,19 +450,24 @@ async fn extension_members(dsn: &str) {
             .get_text(key)
             .cloned()
     };
-    let (g, k) = ([0x7Au8; 32], vec![0x5Cu8; 1216]);
+    let (call, k) = ([0x7Au8; 32], vec![0x5Cu8; 1216]);
 
     fn kp<'a>(w: &'a World, kem: Option<&'a [u8]>) -> KeyPackageFacts<'a> {
         KeyPackageFacts {
             room: room_of(&w.group),
             message: b"key-package-ext",
             voice: RoomVoice::Public,
+            suite: 77,
+            last_resort: false,
             kem_xwing_pubkey: kem,
+            joined_at: None,
             asserted_at_ms: 3_200,
         }
     }
     let without = key_package(&w.a.pen, &kp(&w, None)).expect("draft");
     assert_eq!(member(&without, "kem_xwing_pubkey"), None);
+    assert_eq!(member(&without, "last_resort"), None);
+    assert_eq!(member(&without, "suite"), Some(Value::Uint(77)));
     put(e, &w.a, &without).await;
     let with = key_package(&w.a.pen, &kp(&w, Some(&k))).expect("draft");
     assert_eq!(
@@ -455,8 +482,40 @@ async fn extension_members(dsn: &str) {
             "a {bad}-byte kem_xwing_pubkey is refused: {r:?}"
         );
     }
+    // last_resort: the literal true, only where set; a suite outside the two
+    // is refused at draft time
+    let lr = key_package(
+        &w.a.pen,
+        &KeyPackageFacts {
+            last_resort: true,
+            message: b"key-package-last-resort",
+            ..kp(&w, None)
+        },
+    )
+    .expect("draft");
+    assert_eq!(member(&lr, "last_resort"), Some(Value::Bool(true)));
+    put(e, &w.a, &lr).await;
+    for bad in [0u64, 76, 78, 0xF04C] {
+        assert!(
+            key_package(
+                &w.a.pen,
+                &KeyPackageFacts {
+                    suite: bad,
+                    ..kp(&w, None)
+                }
+            )
+            .is_err(),
+            "suite {bad} is refused"
+        );
+    }
 
-    fn cm<'a>(w: &'a World, group: Option<&'a [u8; 32]>, at: u64) -> CommitFacts<'a> {
+    fn cm<'a>(
+        w: &'a World,
+        call: Option<&'a [u8; 32]>,
+        tree: Option<&'a [u8; 32]>,
+        suite: u64,
+        at: u64,
+    ) -> CommitFacts<'a> {
         CommitFacts {
             room: room_of(&w.group),
             message: b"commit-ext",
@@ -464,16 +523,33 @@ async fn extension_members(dsn: &str) {
             prev: Some(&w.c1_id.0),
             further_prev: &[],
             spends: &[],
-            group,
+            mls: CommitMls { gen: 0, suite },
+            call,
+            tree,
+            voice: RoomVoice::Public,
             asserted_at_ms: at,
         }
     }
-    let without = commit(&w.p.pen, &cm(&w, None, 8_000)).expect("draft");
+    let without = commit(&w.p.pen, &cm(&w, None, None, 77, 8_000)).expect("draft");
+    assert_eq!(member(&without, "call"), None);
     assert_eq!(member(&without, "group"), None);
+    assert_eq!(member(&without, "evidence_refs"), None);
     put(e, &w.p, &without).await;
-    let with = commit(&w.p.pen, &cm(&w, Some(&g), 8_100)).expect("draft");
-    assert_eq!(member(&with, "group"), Some(Value::Bytes(g.to_vec())));
-    put(e, &w.p, &with).await;
+    let with = commit(&w.p.pen, &cm(&w, Some(&call), None, 77, 8_100)).expect("draft");
+    assert_eq!(member(&with, "call"), Some(Value::Bytes(call.to_vec())));
+    assert_eq!(member(&with, "group"), None);
+    // a tree digest is allowed only under suite 61517
+    let tree = [0x33u8; 32];
+    assert!(
+        commit(&w.p.pen, &cm(&w, None, Some(&tree), 77, 8_200)).is_err(),
+        "a tree digest under suite 77 is refused at draft time"
+    );
+    let composite = commit(&w.p.pen, &cm(&w, None, Some(&tree), 61517, 8_300)).expect("draft");
+    assert!(member(&composite, "evidence_refs").is_some());
+    assert!(
+        commit(&w.p.pen, &cm(&w, None, None, 76, 8_400)).is_err(),
+        "a suite outside {{77, 61517}} is refused"
+    );
 }
 
 /// A room's Commits are gathered BY GROUP (CC 5.1): a call group's first
@@ -493,7 +569,10 @@ async fn by_group(dsn: &str) {
             prev: None,
             further_prev: &[],
             spends: &[w.kp_id.0],
-            group: Some(&call),
+            mls: CommitMls { gen: 0, suite: 77 },
+            call: Some(&call),
+            tree: None,
+            voice: RoomVoice::Public,
             asserted_at_ms: 8_200,
         },
     )
@@ -501,37 +580,41 @@ async fn by_group(dsn: &str) {
     let cc = put(e, &w.p, &draft).await;
     let st = state(&[(c1, vec![]), (cc, vec![])], &[]);
     let t = Trees::Stated(&st);
+    // A call group's id is derived from the room, the call and the generation
+    // (CC M5'.4: the Commit carries `call`, never a group id).
+    let call_gid = ciris_persist::ask::produce::mls::mls_call_group_id(&w.group, &call, 0)
+        .expect("call group id");
     assert_eq!(
-        e.mls_commit_head(gid, MlsGroup::Chat, t)
+        e.mls_commit_head(gid, &[], MlsGroup::Chat { gen: 0 }, t)
             .await
             .expect("head"),
         CommitHead::One(c1),
         "the chat group's head is not disturbed by a call group's Commit"
     );
     assert_eq!(
-        e.mls_commit_head(gid, MlsGroup::Of(&call), t)
+        e.mls_commit_head(gid, &[], MlsGroup::Of(&call_gid), t)
             .await
             .expect("head"),
         CommitHead::One(cc)
     );
     // The chat group named by its id is the chat group.
-    let chat = ciris_verify_core::edition2::room::mls_group_id(&w.group).expect("chat id");
+    let chat = ciris_verify_core::edition2::room::mls_group_id(&w.group, 0).expect("chat id");
     assert_eq!(
-        e.mls_commit_head(gid, MlsGroup::Of(&chat), t)
+        e.mls_commit_head(gid, &[], MlsGroup::Of(&chat), t)
             .await
             .expect("head"),
         CommitHead::One(c1)
     );
     // A group no held Commit states has no head.
     assert_eq!(
-        e.mls_commit_head(gid, MlsGroup::Of(&[0x11; 32]), t)
+        e.mls_commit_head(gid, &[], MlsGroup::Of(&[0x11; 32]), t)
             .await
             .expect("head"),
         CommitHead::Empty
     );
     // Standing and delta are read in the Commit's own group.
-    assert!(e.mls_branch_standing(gid, &cc, t).await.expect("read"));
-    assert!(e.mls_branch_standing(gid, &c1, t).await.expect("read"));
+    assert!(e.mls_branch_standing(gid, &[], &cc, t).await.expect("read"));
+    assert!(e.mls_branch_standing(gid, &[], &c1, t).await.expect("read"));
     // A KeyPackage is spent by a standing Commit of any group of its room.
     assert_eq!(
         e.mls_key_package_spent_by(gid, &w.kp_id, t)

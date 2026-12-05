@@ -328,6 +328,8 @@ pub const FAMILIES: &[FamilyPayload] = &[
             m("duty_holders", Ty::Map, O, "a duty name to the set of members who hold it at founding (first version of a community only)"),
             m("transparency_services", Ty::IdentityRefs, O, "the transparency services the room names: a set of at least two identity references"),
             m("receipt_quorum", Ty::Uint, O, "how many of the named services must register a head; with transparency_services only"),
+            // CDDL family_payloads_v2.cddl `group-roster` / `mls-state` (pre14): every version states its MLS group.
+            m("mls", Ty::Map, R, "the room's MLS group: a closed map `{gen: uint, suite: 77 | 61517}` on EVERY version (CC 5.1; Verify's `group::check_roster_mls`); a higher gen is the successor group"),
             m("nonce", Ty::Bstr, O, "GID-prod: 32 fresh bytes, on the FIRST version only (the group id's derivation input; group_id::check_group_roster_founding)"),
         ],
         refs: &[
@@ -649,7 +651,8 @@ pub const FAMILIES: &[FamilyPayload] = &[
         members: &[
             m("trace_id", Ty::Tstr, R, "CompleteTrace.trace_id (non-empty)"),
             m("agent_id_hash", Ty::Tstr, R, "CompleteTrace.agent_id_hash (non-empty)"),
-            m("manifest", Ty::Map, R, "trace_manifest:v1: schema, content_hash (sha256: + 64 lowercase hex over the trace blob's bytes as stored), byte_len, component_count, run_kind; the trace itself is a blob named by evidence_refs, never inline"),
+            m("run_kind", Ty::Tstr, R, "CC 3.1.5 (pre14): the run kind, REQUIRED at the top level: production | prod-personal | prod-managed | qa | battery | mock; derived at the seal from the components' signed data.run_kind"),
+            m("manifest", Ty::Map, R, "trace_manifest:v1: schema, content_hash (sha256: + 64 lowercase hex over the trace blob's bytes as stored), byte_len, component_count; the trace itself is a blob named by evidence_refs, never inline"),
         ],
         refs: &[],
         voices: &[
@@ -1830,6 +1833,12 @@ fn check_prose(family_id: &str, payload: &Value, names: &[Name]) -> Result<(), S
                 _ => {}
             }
             check_roster_duties_and_services(payload, version)?;
+            // CC 5.1 (pre14): the closed `{gen, suite}` map is Verify's rule.
+            if let Some(mls) = payload.get_text("mls") {
+                ciris_verify_core::edition2::group::check_roster_mls(mls).map_err(|_| {
+                    "`mls` is not a closed `{gen, suite}` map of a known suite".to_string()
+                })?;
+            }
             // v62.0.0 (wave P1e; CC rc21, CC 3.2) — a geographic version
             // NAMES each new member's `location_proof:v1` row under
             // `refs.also.cites`. A founding version's members are all new,

@@ -396,7 +396,9 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
         &group,
         &ResignRefs::PublicRoom {
             head: &founding_row,
+            trusted_through: &[],
         },
+        None,
         9000,
     )
     .expect("resign");
@@ -854,6 +856,7 @@ async fn evict_device_passes_verify() {
             head: &hash(0xC1),
             further_heads: &[],
             cites: &[hash(0xC2)],
+            trusted_through: &[],
             asserted_at_ms: 2000,
         },
     )
@@ -879,6 +882,7 @@ async fn evict_device_passes_verify() {
             head: &hash(0xC1),
             further_heads: &[],
             cites: &[hash(0xC2)],
+            trusted_through: &[],
             asserted_at_ms: 2000,
         },
     )
@@ -916,6 +920,7 @@ async fn evict_device_counted_path_two_voices_one_row() {
             head: &hash(0xC1),
             further_heads: &[],
             cites: &[hash(0xC2)],
+            trusted_through: &[],
             asserted_at_ms: 2000,
         },
     )
@@ -1233,7 +1238,9 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
         &ResignRefs::PrivateRoom {
             head: &hash(0xF3),
             voice: &voice,
+            trusted_through: &[],
         },
+        None,
         3000,
     )
     .unwrap();
@@ -1423,7 +1430,9 @@ async fn a_private_row_cannot_be_drafted_without_its_head_nor_a_public_row_with_
         &ResignRefs::PrivateRoom {
             head: &head,
             voice: &voice,
+            trusted_through: &[],
         },
+        None,
         4,
     )
     .unwrap();
@@ -1451,6 +1460,7 @@ async fn a_room_key_eviction_is_a_private_room_row_with_its_head_in_refs_head() 
             head: &hash(0xC1),
             further_heads: &[],
             cites: &[hash(0xC2)],
+            trusted_through: &[],
             asserted_at_ms: 2000,
         },
     )

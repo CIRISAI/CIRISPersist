@@ -401,7 +401,7 @@ pub fn objection_raised(
     let (scope, _) = room_parts(act.kind);
     let members = act.members(pen, VoteState::Raised.dimension());
     let voice = match act.voice {
-        RoomVoice::Private(h) => Some(h),
+        RoomVoice::Private(h) | RoomVoice::Roster(h) => Some(h),
         RoomVoice::Public => None,
     };
     vote_row(

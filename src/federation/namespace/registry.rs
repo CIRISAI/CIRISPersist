@@ -101,14 +101,14 @@ impl CcTag {
 /// `scripts/check_vendored_cc.sh` and `scripts/release_ship.sh` read this
 /// line's text (`pub const VENDORED_CC_TAG: CcTag = CcTag::Pending;` or
 /// `... CcTag::Recorded("<tag>");`): keep it on one line.
-pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc23-pre12");
+pub const VENDORED_CC_TAG: CcTag = CcTag::Recorded("v1.0-rc23-pre17");
 /// SHA-256 of the CC `part_3_the_namespace.md` bytes the manifest was generated
 /// from (the manifest's `_meta.source_sha256`). Pins the exact source cut.
 pub const VENDORED_SOURCE_SHA256: &str =
-    "e18fa604e3f2a18729bd6df05c7d290d5faddcefaea6dad8e9646f43d5624c05";
+    "ecae8461fa8239f7538d1f3585eec61ff050d90ec46f2bab6c3a161804a53407";
 /// The number of prefix families in this vendored cut (the enumerated leaf
 /// count; CC 3.1's "83" summary is stale — see CIRISConstitution#30).
-pub const VENDORED_N_FAMILIES: usize = 193;
+pub const VENDORED_N_FAMILIES: usize = 194;
 
 /// v50.0.0 (CIRISPersist#924, CIRISConstitution#112) — the manifest's
 /// `_meta.registry_sha256`: the hash of the GRAMMAR (families + `_meta` minus
@@ -122,7 +122,7 @@ pub const VENDORED_N_FAMILIES: usize = 193;
 /// `namespace_match_vectors.json` from the same commit. JSON carries no
 /// comments, so this doc is the vendored files' header.
 pub const VENDORED_REGISTRY_SHA256: &str =
-    "ed76400b394f657968c9bb12b8d846ee28bfc460ea606960ef1247845dabd9b7";
+    "e4fd00604001771ae71c5e152019500073fe5c0d76b5bce90119f6e6102c64b1";
 
 /// The CIRISConstitution commit every vendored CC manifest was copied from.
 /// v62.0.0 (PIN-pre3): `6c879e32`, the commit the `v1.0-rc22-pre3` tag names.
@@ -159,7 +159,7 @@ pub const VENDORED_REGISTRY_SHA256: &str =
 /// `scripts/check_vendored_cc.sh` byte-compares all of them against the
 /// commit (pending) or the tag (recorded) before a persist release is tagged,
 /// and refuses the release while the tag is pending.
-pub const VENDORED_CC_COMMIT: &str = "8bf8e0d98156bb157e80cc65fa1bc1e3ecbc95a6";
+pub const VENDORED_CC_COMMIT: &str = "844d6eddf4b0655cdc72142da786d6a012c99c7d";
 
 /// SHA-256 of the vendored `namespace_registry.json` FILE bytes (the whole file,
 /// unlike [`VENDORED_REGISTRY_SHA256`], which is CC's hash of the grammar).
