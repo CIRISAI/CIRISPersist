@@ -1203,6 +1203,114 @@ macro_rules! both2 {
     };
 }
 
+/// A Commit with a `prev` nobody holds stalls at every node. A read whose past
+/// does not hold it answers (the same on both nodes); one whose past holds it
+/// waits, naming the unheld row.
+async fn stalled_commit(dsn_x: &str, dsn_y: &str) {
+    let p = person(dsn_x, "user").await;
+    let a = person(dsn_x, "user").await;
+    let y = person(dsn_y, "user").await;
+    let (ex, ey) = (&p.engine, &y.engine);
+    for x in [&p, &a] {
+        for e in [ex, ey] {
+            e.put_edition2_statement(&x.record, None)
+                .await
+                .expect("record");
+        }
+    }
+    let r = found_in(&[ex, ey], &p, &a, "stall").await;
+    let leaf = [0x45u8; 32];
+    let v1 = make_vouch(
+        &p,
+        &p.pen,
+        &[ex, ey],
+        &[],
+        leaf,
+        &[&r.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Public,
+    )
+    .await;
+    // Mallory (a member) places a Commit whose prev is unheld.
+    let missing = RowId([0x55; 32]);
+    let m = commit(
+        &a.pen,
+        &CommitFacts {
+            room: room_of(&r.group),
+            message: b"mallory",
+            head: &r.head,
+            prev: Some(&missing.0),
+            further_prev: &[],
+            spends: &[],
+            group: None,
+            asserted_at_ms: 5_050,
+        },
+    )
+    .expect("commit draft");
+    let ms = a.engine.sign_draft(&m).await.expect("sign");
+    let mid = put_all(&[ex, ey], &ms).await;
+    // an honest Commit on the other line, placed after the stall
+    let honest = commit_in(&[ex, ey], &p, &r.group, &r.head, &[r.kp], 5_100).await;
+    let tree = v1.creds.clone();
+    let parents = [RowId(r.head), r.kp];
+    for at in [&r.at, &honest] {
+        let x = ex
+            .mls_leaf_vouches(&r.gid, &leaf, at, &tree)
+            .await
+            .expect("X reads");
+        let yy = ey
+            .mls_leaf_vouches(&r.gid, &leaf, at, &tree)
+            .await
+            .expect("Y reads");
+        assert_eq!(x, yy, "the same answer on both nodes");
+        assert_eq!(x.len(), 1);
+        assert_eq!(x[0].status, VouchStatus::Live);
+        let xe = ex.mls_vouch_ends(&r.gid, at, &tree).await.expect("X ends");
+        assert_eq!(
+            xe,
+            ey.mls_vouch_ends(&r.gid, at, &tree).await.expect("Y ends")
+        );
+    }
+    let dx = ex
+        .mls_vouch_ends_draft(&r.gid, &parents, 5_200, &tree)
+        .await
+        .expect("X draft");
+    let dy = ey
+        .mls_vouch_ends_draft(&r.gid, &parents, 5_200, &tree)
+        .await
+        .expect("Y draft");
+    assert_eq!(dx, dy, "the draft answers alike on both nodes");
+    // a read whose past holds the stalled Commit waits, naming the row
+    let after = commit_in(&[ex, ey], &p, &r.group, &r.head, &[mid], 5_300).await;
+    for e in [ex, ey] {
+        assert!(
+            matches!(
+                e.mls_leaf_vouches(&r.gid, &leaf, &after, &tree).await,
+                Err(MlsError::Waiting(w)) if w == missing
+            ),
+            "leaf_vouches: a stall in the past waits"
+        );
+        assert!(
+            matches!(
+                e.mls_vouch_ends(&r.gid, &after, &tree).await,
+                Err(MlsError::Waiting(w)) if w == missing
+            ),
+            "ends: a stall in the past waits"
+        );
+        assert!(
+            matches!(
+                e.mls_vouch_ends_draft(&r.gid, &[mid], 5_300, &tree).await,
+                Err(MlsError::Waiting(w)) if w == missing
+            ),
+            "draft: a stall in the parents' past waits"
+        );
+    }
+}
+
+both2!(
+    a_stalled_commit_outside_the_past_touches_no_answer,
+    stalled_commit
+);
 both2!(
     an_opening_held_outside_the_tree_changes_no_reading,
     two_nodes

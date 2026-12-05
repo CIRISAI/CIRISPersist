@@ -28,7 +28,7 @@ Erased content leaves the disk, not only the reads. Found by Server on
   `Lapsed` (not live, its `valid_until` is not after `at`, and the Kernel
   reads it live at `valid_until - 1`: ended by its term alone, which CC 5.1
   accepts on exactly an Update that replaces the leaf) or `NotLive`
-  (withdrawn, device revoked, superseded, not yet valid, member unseated).
+  (withdrawn, device revoked, not yet valid, member unseated; no replacement: CC pre17, no row names a vouch but its withdrawal).
   A leaf key is 32 bytes (suite 77) or 1984 (suite 61517): any other width
   is `MlsError::LeafKeyWidth(width)`; a 1984-byte key matches nothing until
   Verify's entry carries one. No caller clock; liveness is never re-derived
@@ -55,6 +55,14 @@ Erased content leaves the disk, not only the reads. Found by Server on
   from the withdrawal row's own placement); `produce::mls::leaf_vouch_withdraw`
   writes one. Where `at`, or a row `at`'s past names, is not held, BOTH reads
   return `MlsError::Waiting(row)`, naming it, never a partial answer.
+  **A read waits only on rows inside its own causal past.** The room is
+  presented over the anchor (or the draft's parents) and the presented
+  vouches, each with its past, never over every Commit of the room: a Commit
+  whose `prev` nobody holds stalls only the reads whose past holds it (before,
+  one such Commit made every later read of the room wait, a room-wide denial
+  of service). `seats.rs`' general rule is unchanged. A withdrawal counts only
+  from the vouch's author (the Kernel's `withdraws::admits`; a stranger's
+  withdrawal of another's vouch ends nothing).
 - **Consent rows, CC pre13 rulings R2 and R3 (`produce::consent_row`).**
   R2 (CC 3.3.1): a row names `refs.head` where its signer is the OWNER of the
   key the row is about, whether that key is its `for_key_id` or, with none,
