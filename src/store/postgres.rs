@@ -22106,6 +22106,88 @@ impl crate::read::ReadEngine for PostgresBackend {
     }
 
     /// Section A: single-trace summary lookup.
+    async fn distinct_requesters(
+        &self,
+        agent_identity_ref: &str,
+        window: crate::read::CompletedWindow,
+    ) -> Result<u64, crate::read::Error> {
+        let client = self
+            .checkout()
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("pool: {e}")))?;
+        let row = client
+            .query_one(
+                "SELECT COUNT(DISTINCT rid)::bigint FROM ( \
+                   SELECT trace_id, \
+                     MAX(payload->>'requester_id') \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS rid, \
+                     BOOL_OR((payload->>'benefit_exchanged')::bool) \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS benefit, \
+                     MAX(payload->>'run_kind') \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS run_kind, \
+                     MAX(signing_key_id) \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS agent \
+                   FROM cirislens.trace_events GROUP BY trace_id \
+                   HAVING MAX(ts) > $1 AND MAX(ts) <= $2) t \
+                 WHERE agent = $3 AND benefit \
+                   AND run_kind IN ('production', 'prod-personal', 'prod-managed') \
+                   AND rid IS NOT NULL AND rid <> ''",
+                &[&window.from, &window.to, &agent_identity_ref],
+            )
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("distinct_requesters: {e}")))?;
+        let n: i64 = row
+            .try_get(0)
+            .map_err(|e| crate::read::Error::Backend(format!("distinct_requesters: {e}")))?;
+        u64::try_from(n)
+            .map_err(|e| crate::read::Error::Backend(format!("distinct_requesters: {e}")))
+    }
+
+    async fn served_traces(
+        &self,
+        agent_identity_ref: &str,
+        window: crate::read::CompletedWindow,
+    ) -> Result<Vec<crate::read::ServedTrace>, crate::read::Error> {
+        let client = self
+            .checkout()
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("pool: {e}")))?;
+        let rows = client
+            .query(
+                "SELECT trace_id, done FROM ( \
+                   SELECT trace_id, MAX(ts) AS done, \
+                     MAX(payload->>'requester_id') \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS rid, \
+                     BOOL_OR((payload->>'benefit_exchanged')::bool) \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS benefit, \
+                     MAX(payload->>'run_kind') \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS run_kind, \
+                     MAX(signing_key_id) \
+                         FILTER (WHERE event_type = 'ACTION_RESULT') AS agent \
+                   FROM cirislens.trace_events GROUP BY trace_id \
+                   HAVING MAX(ts) > $1 AND MAX(ts) <= $2) t \
+                 WHERE agent = $3 AND benefit \
+                   AND run_kind IN ('production', 'prod-personal', 'prod-managed') \
+                   AND rid IS NOT NULL AND rid <> '' \
+                 ORDER BY done, trace_id",
+                &[&window.from, &window.to, &agent_identity_ref],
+            )
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("served_traces: {e}")))?;
+        rows.iter()
+            .map(|r| {
+                Ok(crate::read::ServedTrace {
+                    trace_id: r
+                        .try_get(0)
+                        .map_err(|e| crate::read::Error::Backend(format!("served_traces: {e}")))?,
+                    completed: r
+                        .try_get(1)
+                        .map_err(|e| crate::read::Error::Backend(format!("served_traces: {e}")))?,
+                })
+            })
+            .collect()
+    }
+
     async fn get_trace_summary(
         &self,
         trace_id: &str,

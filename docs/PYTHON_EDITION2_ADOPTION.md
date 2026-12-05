@@ -7,8 +7,9 @@ The witnesses are `tests/python/test_edition2_surface.py` (I2510–I2515).
 ## What a host stops doing
 
 - **No more JSON rows at the doors.** After the cut, each of these raises `ValueError("federation_malformed_row: <plane>: earlier_form_object …")` before it decodes its argument:
-  - `put_public_key`, `register_federation_key`, `rebind_key_record`, `apply_replicated_key_record`;
+  - `put_public_key`, `rebind_key_record`, `apply_replicated_key_record`;
   - `put_revocation`, `deregister_federation_key`;
+  - `register_federation_key` is retired and raises `RuntimeError("federation_ops_proxy_unsupported")` (`Unsupported`), writing nothing: register a key as its `key:record` statement (`register_self_federation_key`, `put_edition2_statement`);
   - `put_attestation`, `apply_replicated_attestation`, `apply_replicated_key_grant`, `apply_replicated_accord_evidence`;
   - `put_delivery_receipt`, `put_identity_occurrence_json`, `put_wholeness_witness_json`, `put_family_json`, `put_community_json`, `put_lineage_head_cosign_json`;
   - `put_accord_proposal_json`, `put_accord_participation_json`, `put_accord_decision_json`;

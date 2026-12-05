@@ -4788,25 +4788,13 @@ impl PyEngine {
                                         crate::engine::BackendDispatch::Sqlite(b.clone())
                                     }
                                 };
-                                // LF-fix2 (P4) — a best-effort chokepoint:
-                                // a `node_key_conflict` is logged like its
-                                // other failures (every door of the same
-                                // engine refuses on it typed).
-                                let engine = match crate::Engine::try_from_shared_with_local(
+                                // A per-call view of the open engine: no
+                                // seat conflict (v62.0.5, `shared_view`).
+                                let engine = crate::Engine::view_of_opened(
                                     backend,
                                     signer,
                                     Some(local_signer),
-                                ) {
-                                    Ok(engine) => engine,
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            error = %e,
-                                            "receive_and_persist: consent-sweep chokepoint (a) \
-                                             skipped: no engine view"
-                                        );
-                                        return;
-                                    }
-                                };
+                                );
                                 runtime.block_on(async move {
                                     if let Err(e) = engine.promote_consented_backlog().await {
                                         tracing::warn!(
@@ -4874,33 +4862,13 @@ impl PyEngine {
         ))
     }
 
-    /// v8.8.0 (CIRISPersist#234, CEG 1.0-RC28/RC29 §5.6.8.15) — the
-    /// **canonical federation-key registration admission gate** over
-    /// FFI. JSON-over-FFI mirror of
-    /// [`Engine::register_federation_key`](crate::engine::Engine::register_federation_key);
-    /// the primary consumers are Rust, this is the parity surface.
-    ///
-    /// `signed_key_record_json` is the same `SignedKeyRecord` JSON
-    /// shape `put_public_key` takes. Unlike `put_public_key`, this
-    /// runs the §5.6.8.15 gate FIRST:
-    /// hybrid-verify (Ed25519 + ML-DSA-65, `Strict`) the scrub
-    /// signature over `ceg_produce_canonicalize(registration_envelope)`
-    /// against `scrub_key_id`'s pubkeys, then `put_public_key` (which
-    /// keeps its accord_holder + algorithm gates). ANY verification
-    /// failure ⇒ the row is NOT stored (fail-secure). Because the gate
-    /// is `Strict`, a hybrid-pending (Ed25519-only) record is rejected
-    /// — registration requires the full hybrid signature already
-    /// present, so there is no cold-path PQC fill-in here (use
-    /// `put_public_key` for the soft-PQC write window).
-    ///
-    /// This takes a caller-assembled, already-hybrid-signed
-    /// `SignedKeyRecord` and runs the §5.6.8.15 admission gate over it
-    /// — the FFI mirror of the canonical Rust
-    /// `Engine::register_federation_key` (Rust↔FFI symmetric). The
-    /// v1.5.3 convenience helper that builds + signs THIS engine's own
-    /// key from scratch is now `register_self_federation_key` (renamed
-    /// in v8.8.0 so this canonical admission gate can own the canonical
-    /// name).
+    /// **Retired on 62** (v62.0.5). The JSON key-record door: a key is an
+    /// edition-2 `key:record` statement, not a `SignedKeyRecord`. Always
+    /// raises `RuntimeError` (Unsupported, `register_federation_key`) and
+    /// writes nothing — the same refusal as the Rust
+    /// [`Engine::register_federation_key`](crate::engine::Engine::register_federation_key).
+    /// Use `register_self_federation_key` for this engine's own key, or
+    /// `put_edition2_statement` for a statement.
     fn register_federation_key(
         &self,
         _py: Python<'_>,
@@ -26875,18 +26843,20 @@ mod lens_query_error {
 }
 pub use lens_query_error::LensQueryError;
 
-/// v62.0.0 (LF-fix2, P4) — **the one shared Engine view every PyO3 path
-/// builds**, through [`Engine::try_from_shared_with_local`](crate::Engine::try_from_shared_with_local):
-/// a `node_key_conflict` (the shared backend already knows a DIFFERENT
-/// identity-ref as its node key) is a Python `RuntimeError`, the class the
-/// engine-open errors use (`connect: ..`, `migrations: ..`), never a panic.
+/// v62.0.5 — **the one per-call Engine view every PyO3 door builds**, through
+/// [`Engine::view_of_opened`](crate::Engine::view_of_opened): the seat claim
+/// and its `node_key_conflict` belong to OPENING an engine
+/// (`try_from_shared_with_local`, the cell construct path), never to every
+/// call's view — a split home's node takes the seat after the agent engine
+/// opened, and the agent's later calls must not be refused for it. Infallible;
+/// the `PyResult` keeps the call sites' shape.
+#[allow(clippy::unnecessary_wraps)]
 fn shared_view(
     backend: crate::engine::BackendDispatch,
     signer: Arc<dyn ciris_keyring::HardwareSigner>,
     local_signer: Option<Arc<crate::signing::LocalSigner>>,
 ) -> PyResult<crate::Engine> {
-    crate::Engine::try_from_shared_with_local(backend, signer, local_signer)
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    Ok(crate::Engine::view_of_opened(backend, signer, local_signer))
 }
 
 /// v0.5.3 (CIRISPersist#27) — wrap a PyO3 method body with explicit
@@ -27554,6 +27524,8 @@ fn install_panic_logger() -> bool {
 /// and postgres.
 #[cfg(test)]
 mod capsule_names_1242_tests;
+#[cfg(test)]
+mod node_seat_view_tests;
 
 /// v2.0.5 — walk every tenant's audit chain. Independent of any
 /// external registry: persist validates its own chain integrity.

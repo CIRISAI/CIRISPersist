@@ -35,6 +35,7 @@ use ciris_verify_core::namespace_match::family_id;
 
 use super::produce::Pen;
 use super::rows::{self, load_row, past_of, rows_about_in_family, Loaded, Scan};
+use crate::federation::consent_by_humans::ConsentPrincipalPath;
 use crate::federation::edition2::emit::{
     draft_row, family_of_dimension, produce_error, sorted_map, Draft,
 };
@@ -67,8 +68,9 @@ fn invalid(m: impl std::fmt::Display) -> Error {
 // ---- 1. CAPACITY -------------------------------------------------------------
 
 /// The measurement members a capacity row may carry (the registry's body for
-/// the three families, CC 2.1 and CC 8.11.9). Every one is optional; absent
-/// ones are left out of the row.
+/// the three families, CC 2.1 and CC 3.1.8.1). Every one is optional; absent
+/// ones are left out of the row, except where the evidence row requires them
+/// ([`capacity_score`]).
 ///
 /// The `number` members are stated as a plain integer when integral and a
 /// tag-4 decimal fraction otherwise (`payloads::body_number`): CC 2.6.1.5
@@ -93,7 +95,66 @@ pub struct CapacityMeasure {
     pub target_n_eff: Option<f64>,
     /// `n_eff_floor` (number): the rank the band starts from.
     pub n_eff_floor: Option<f64>,
+    /// `projection` (text): the feature row and reductions the scoring matrix
+    /// was built under (CC 3.1.8.1, "one projection per row"). Not on a
+    /// `capacity:relay_delivery` row.
+    pub projection: Option<String>,
+    /// `window_from` (uint, POSIX ms, CC 2.6.2): the window's exclusive lower
+    /// bound. Not on a relay row.
+    pub window_from: Option<u64>,
+    /// `window_to` (uint, POSIX ms): the window's inclusive upper bound; must
+    /// be after `window_from`. Not on a relay row.
+    pub window_to: Option<u64>,
+    /// `rows_excluded` (uint): the window's traces the projection could not
+    /// read. Not on a relay row.
+    pub rows_excluded: Option<u64>,
+    /// `distinct_requesters` (uint): the people count (CC 3.1.8.1). Not on a
+    /// relay row.
+    pub distinct_requesters: Option<u64>,
+    /// `distinct_requesters_floor` (uint): the configured floor on people.
+    /// Not on a relay row.
+    pub distinct_requesters_floor: Option<u64>,
 }
+
+/// One entry of a row's `consent_basis` (CC 2.1: `{principal, paths,
+/// grant}`): the party whose consent a grant states, how it stands behind the
+/// subject, and the grant row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsentBasisEntry {
+    /// The party (an identity reference).
+    pub principal: String,
+    /// How the party stands behind the subject: a set (stated sorted, no
+    /// repeat), never empty.
+    pub paths: Vec<ConsentPrincipalPath>,
+    /// The grant row, stated as a row-ref (bytes), never as hex text.
+    pub grant: RowId,
+}
+
+/// The members `capacity:relay_delivery` does not list in its body (CC 8.11.9).
+const NOT_ON_RELAY: [&str; 6] = [
+    "projection",
+    "window_from",
+    "window_to",
+    "rows_excluded",
+    "distinct_requesters",
+    "distinct_requesters_floor",
+];
+
+/// What an indeterminate `capacity:{factor}` row MUST carry, in the order a
+/// refusal names the first missing one (CC 3.1.8.1, "the evidence row").
+const EVIDENCE_ROW_MEMBERS: [&str; 11] = [
+    "consent_basis",
+    "sample_size",
+    "feature_dim",
+    "n_eff_pr",
+    "n_eff_h",
+    "window",
+    "rows_excluded",
+    "distinct_requesters",
+    "window_from",
+    "window_to",
+    "projection",
+];
 
 /// The members only a `capacity:relay_delivery` row carries (CC 3.1.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,8 +176,19 @@ pub struct CapacityScore<'a> {
     /// The versioned dimension, e.g. `capacity:sustained_coherence:v1`; it
     /// names the family.
     pub dimension: &'a str,
-    /// The score, stated at the fixed scale of 10^6 (CC 2.6.1.5).
-    pub score: f64,
+    /// The score in [-1, 1], stated at the fixed scale of 10^6 (CC 2.6.1.5).
+    /// `None` is an indeterminate result (CC 2.6.1): no `score` and no
+    /// `confidence` are written.
+    pub score: Option<f64>,
+    /// The confidence in [0, 1], stated at the fixed scale of 10^6. Both or
+    /// neither of `score` and `confidence`.
+    pub confidence: Option<f64>,
+    /// The grants the row relied on (CC 2.1 `consent_basis`).
+    pub consent_basis: Vec<ConsentBasisEntry>,
+    /// The grants the row names in `refs.also.cites`: a set (sorted, no
+    /// repeat), never empty (CC 3.4.5), and exactly the grants of
+    /// `consent_basis`.
+    pub cites: Vec<RowId>,
     /// The signed instant, POSIX ms.
     pub asserted_at_ms: u64,
     /// `expires_at`, POSIX ms, where the producer bounds the row.
@@ -142,20 +214,46 @@ fn number(v: f64, member: &str) -> Result<Value, Error> {
     crate::federation::edition2::payloads::body_number(&n)
 }
 
+/// A fixed6 integer of `v` (CC 2.6.1.5), as the unsigned or negative CBOR
+/// integer the registry's `fixed6` states.
+fn fixed6_value(v: f64) -> Value {
+    #[allow(clippy::cast_possible_truncation)]
+    let n = (v * 1_000_000.0).round() as i64;
+    if n >= 0 {
+        Value::Uint(n.unsigned_abs())
+    } else {
+        Value::Nint(n.unsigned_abs() - 1)
+    }
+}
+
 /// **A capacity score**: the row a scorer states about a subject (row type
 /// `scores`, family by the dimension, `sub` = the subject, placed where the
-/// caller says: `at` writes `cohort_scope` and its id member, CC 2.1 at pre12),
-/// for `pen` to sign. 0.5's scorer row, less
-/// the members the registry does not list for the family (`attestation_type`,
-/// `attesting_key_id`, `attested_key_id` are the row's headers;
-/// `valid_until` is `expires_at`; `consent_basis` is not stated, see the
-/// release notes).
+/// caller says: `at` writes `cohort_scope` and its id member, CC 2.1), for
+/// `pen` to sign. 0.5's scorer row, on the
+/// members the registry's body lists for the family (CC 8.11.9; CC 3.1.8.1):
+/// `attestation_type`, `attesting_key_id`, `attested_key_id` are the row's
+/// headers; `valid_until` is `expires_at`.
+///
+/// THE GRANTS (CC 3.4.5). A `capacity:*` row names every grant it relied on
+/// in `refs.also.cites` and in `consent_basis[].grant`; a row naming none is
+/// malformed. The two are one set: a grant in one and not the other is
+/// refused. `evidence_refs` is not stated (no blob is cited).
+///
+/// INDETERMINATE (CC 3.1.8.1, "the evidence row"). No `score` and no
+/// `confidence`. A `capacity:composite` states none ("no composite is emitted
+/// from it"); a `capacity:{factor}` states the eleven members of
+/// [`EVIDENCE_ROW_MEMBERS`]; a `capacity:relay_delivery` row states a score.
 ///
 /// # Errors
 /// `edition2_payload_invalid` for a dimension of no capacity family, a
-/// subject that is the signer (CC 3.4.5, no self-score), a score that is not
-/// finite, relay members on another family or missing on a relay row, and
-/// the payload check's refusals.
+/// subject that is the signer (CC 3.4.5, no self-score), a score or
+/// confidence that is not finite or out of range, one of the two without the
+/// other, relay members on another family or missing on a relay row, a
+/// member the family's body does not list, a window that does not run
+/// forward, no grant named, a basis and a cite list that differ, an
+/// indeterminate composite or relay row, an indeterminate factor row missing
+/// one of its eleven members, and the payload check's refusals.
+#[allow(clippy::too_many_lines)]
 pub fn capacity_score(pen: &Pen, s: &CapacityScore<'_>) -> Result<Draft, Error> {
     let family = family_of_dimension(s.dimension).ok_or_else(|| {
         invalid(format!(
@@ -175,11 +273,32 @@ pub fn capacity_score(pen: &Pen, s: &CapacityScore<'_>) -> Result<Draft, Error> 
             "a capacity score is about another key: the signer may not score itself (CC 3.4.5)",
         ));
     }
-    if !s.score.is_finite() {
-        return Err(invalid("the score is not finite"));
+    // Both or neither (CC 2.6.1): a score without its confidence, or the
+    // reverse, is half an answer.
+    if s.score.is_some() != s.confidence.is_some() {
+        return Err(invalid(
+            "a capacity row states a score and a confidence together, or neither (CC 2.6.1)",
+        ));
+    }
+    if let Some(v) = s.score {
+        if !v.is_finite() {
+            return Err(invalid("the score is not finite"));
+        }
+        if !(-1.0..=1.0).contains(&v) {
+            return Err(invalid("the score is outside [-1, 1]"));
+        }
+    }
+    if let Some(v) = s.confidence {
+        if !v.is_finite() {
+            return Err(invalid("the confidence is not finite"));
+        }
+        if !(0.0..=1.0).contains(&v) {
+            return Err(invalid("the confidence is outside [0, 1]"));
+        }
     }
     let relay_family = family_id(CAPACITY_RELAY_DELIVERY);
-    match (&s.relay, family == relay_family) {
+    let is_relay = family == relay_family;
+    match (&s.relay, is_relay) {
         (Some(_), false) => {
             return Err(invalid(format!(
                 "relay members ride a {CAPACITY_RELAY_DELIVERY} row only"
@@ -192,19 +311,103 @@ pub fn capacity_score(pen: &Pen, s: &CapacityScore<'_>) -> Result<Draft, Error> 
         }
         _ => {}
     }
-    #[allow(clippy::cast_possible_truncation)]
-    let fixed6 = (s.score * 1_000_000.0).round() as i64;
-    let score = if fixed6 >= 0 {
-        Value::Uint(fixed6.unsigned_abs())
-    } else {
-        Value::Nint(fixed6.unsigned_abs() - 1)
-    };
+    let me = &s.measure;
+    if is_relay {
+        // The relay family's body lists none of these (CC 8.11.9).
+        let set = [
+            me.projection.is_some(),
+            me.window_from.is_some(),
+            me.window_to.is_some(),
+            me.rows_excluded.is_some(),
+            me.distinct_requesters.is_some(),
+            me.distinct_requesters_floor.is_some(),
+        ];
+        if let Some(i) = set.iter().position(|x| *x) {
+            return Err(invalid(format!(
+                "`{}` is not a member of a {CAPACITY_RELAY_DELIVERY} row's body",
+                NOT_ON_RELAY[i]
+            )));
+        }
+    }
+    if let (Some(from), Some(to)) = (me.window_from, me.window_to) {
+        if from >= to {
+            return Err(invalid(format!(
+                "`window_from` ({from}) must be before `window_to` ({to})"
+            )));
+        }
+    }
+    // The indeterminate result.
+    if s.score.is_none() {
+        if family == family_id("capacity:composite") {
+            return Err(invalid(
+                "an indeterminate result is stated on a factor, never on `capacity:composite`: \
+                 no composite is emitted from it (CC 3.1.8.1)",
+            ));
+        }
+        if is_relay {
+            return Err(invalid(format!(
+                "a {CAPACITY_RELAY_DELIVERY} row states a score: it has no indeterminate form"
+            )));
+        }
+        let present = [
+            !s.consent_basis.is_empty(),
+            me.sample_size.is_some(),
+            me.feature_dim.is_some(),
+            me.n_eff_pr.is_some(),
+            me.n_eff_h.is_some(),
+            me.window.is_some(),
+            me.rows_excluded.is_some(),
+            me.distinct_requesters.is_some(),
+            me.window_from.is_some(),
+            me.window_to.is_some(),
+            me.projection.is_some(),
+        ];
+        if let Some(i) = present.iter().position(|x| !*x) {
+            return Err(invalid(format!(
+                "an indeterminate capacity row carries `{}` (CC 3.1.8.1, the evidence row)",
+                EVIDENCE_ROW_MEMBERS[i]
+            )));
+        }
+    }
+    // The grants: a set, never empty, and the basis names exactly them.
+    let mut cites = s.cites.clone();
+    cites.sort();
+    cites.dedup();
+    if cites.is_empty() {
+        return Err(invalid(
+            "a capacity row names the grant it relied on in `refs.also.cites`: a row naming none \
+             is malformed (CC 3.4.5)",
+        ));
+    }
+    // The basis, where one is carried (optional on a scored row, required on
+    // an indeterminate factor row, checked above): it names exactly the grants
+    // cited.
+    if !s.consent_basis.is_empty() {
+        let basis_grants: BTreeSet<RowId> = s.consent_basis.iter().map(|e| e.grant).collect();
+        let cited: BTreeSet<RowId> = cites.iter().copied().collect();
+        if basis_grants != cited {
+            return Err(invalid(
+                "every `consent_basis[].grant` is named in `refs.also.cites` and every cited \
+                 grant is in `consent_basis`: the two differ",
+            ));
+        }
+    }
+    for e in &s.consent_basis {
+        if e.paths.is_empty() {
+            return Err(invalid("a `consent_basis` entry names no path"));
+        }
+    }
     let mut m = vec![
         (t("dimension"), t(s.dimension)),
         (t("asserted_at"), Value::Uint(s.asserted_at_ms)),
-        (t("score"), score),
         (t("subject_key_ids"), Value::Array(vec![t(s.subject)])),
     ];
+    if let Some(v) = s.score {
+        m.push((t("score"), fixed6_value(v)));
+    }
+    if let Some(v) = s.confidence {
+        m.push((t("confidence"), fixed6_value(v)));
+    }
     let (cohort, id) = s.at.members();
     m.push((t("cohort_scope"), t(cohort)));
     if let Some((member, v)) = id {
@@ -216,17 +419,24 @@ pub fn capacity_score(pen: &Pen, s: &CapacityScore<'_>) -> Result<Draft, Error> 
     if let Some(e) = s.expires_at_ms {
         m.push((t("expires_at"), Value::Uint(e)));
     }
-    let me = &s.measure;
     for (name, v) in [
         ("sample_size", me.sample_size),
         ("feature_dim", me.feature_dim),
         ("window", me.window),
         ("sample_size_gate", me.sample_size_gate),
         ("min_feature_dim", me.min_feature_dim),
+        ("window_from", me.window_from),
+        ("window_to", me.window_to),
+        ("rows_excluded", me.rows_excluded),
+        ("distinct_requesters", me.distinct_requesters),
+        ("distinct_requesters_floor", me.distinct_requesters_floor),
     ] {
         if let Some(v) = v {
             m.push((t(name), Value::Uint(v)));
         }
+    }
+    if let Some(p) = &me.projection {
+        m.push((t("projection"), t(p)));
     }
     for (name, v) in [
         ("n_eff_pr", me.n_eff_pr),
@@ -243,6 +453,40 @@ pub fn capacity_score(pen: &Pen, s: &CapacityScore<'_>) -> Result<Draft, Error> 
         m.push((t("stream_id"), t(r.stream_id)));
         m.push((t("epoch"), Value::Uint(r.epoch)));
     }
+    // A set is sorted by the bytes of each element's encoding (CC 2.6.1.4),
+    // never lexically: `paths` and the `consent_basis` array alike.
+    let mut basis: Vec<Value> = s
+        .consent_basis
+        .iter()
+        .map(|e| {
+            let mut paths: Vec<Value> = e.paths.iter().map(|p| t(p.as_str())).collect();
+            paths.sort_by_key(ciris_verify_core::cde::encode);
+            paths.dedup();
+            sorted_map(vec![
+                (t("principal"), t(&e.principal)),
+                (t("paths"), Value::Array(paths)),
+                (t("grant"), ciris_verify_core::edition2::row_ref(&e.grant.0)),
+            ])
+        })
+        .collect();
+    basis.sort_by_key(ciris_verify_core::cde::encode);
+    basis.dedup();
+    if !basis.is_empty() {
+        m.push((t("consent_basis"), Value::Array(basis)));
+    }
+    // `refs.also.cites`: the grants, as a set sorted by their encoding.
+    let mut cite_refs: Vec<Value> = cites
+        .iter()
+        .map(|g| ciris_verify_core::edition2::row_ref(&g.0))
+        .collect();
+    cite_refs.sort_by_key(ciris_verify_core::cde::encode);
+    m.push((
+        t("refs"),
+        sorted_map(vec![(
+            t("also"),
+            sorted_map(vec![(t("cites"), Value::Array(cite_refs))]),
+        )]),
+    ));
     draft_row(
         &pen.kid,
         &pen.iss,
@@ -285,8 +529,19 @@ pub struct CapacityRow {
     /// The `dimension`.
     pub dimension: String,
     /// The score (fixed6 read back as a real); `None` where the row states
-    /// none.
+    /// none (an indeterminate result).
     pub score: Option<f64>,
+    /// The confidence (fixed6 read back as a real); `None` where the row
+    /// states none.
+    pub confidence: Option<f64>,
+    /// Every measurement member the row states; one it does not state is
+    /// `None`.
+    pub measure: CapacityMeasure,
+    /// The row's `consent_basis`, as stated; empty where it states none.
+    pub consent_basis: Vec<ConsentBasisEntry>,
+    /// The grants the row names in `refs.also.cites` (a set, ascending);
+    /// empty where it names none.
+    pub cites: Vec<RowId>,
     /// The signed instant, POSIX ms.
     pub asserted_at_ms: i64,
     /// `expires_at`, POSIX ms.
@@ -307,6 +562,73 @@ fn fixed6(p: &Value, k: &str) -> Option<f64> {
 
 fn presenting_iss(p: &PRow) -> String {
     p.voices.first().map(|v| v.iss.clone()).unwrap_or_default()
+}
+
+/// A `number` member read back: a plain integer, or a tag-4 decimal.
+fn number_of(p: &Value, k: &str) -> Option<f64> {
+    let v = p.get_text(k)?;
+    match v {
+        Value::Uint(u) =>
+        {
+            #[allow(clippy::cast_precision_loss)]
+            Some(*u as f64)
+        }
+        Value::Nint(_) =>
+        {
+            #[allow(clippy::cast_precision_loss)]
+            v.as_i64().map(|n| n as f64)
+        }
+        other => crate::federation::edition2::payloads::json_number_of_decimal(other)
+            .and_then(|n| n.as_f64()),
+    }
+}
+
+fn uint_of(p: &Value, k: &str) -> Option<u64> {
+    p.get_text(k).and_then(Value::as_u64)
+}
+
+/// A row-ref `[edition, [-16, digest]]` read back as a row id.
+fn row_id_of_ref(v: &Value) -> Option<RowId> {
+    let [_, d] = v.as_array()? else { return None };
+    let [alg, b] = d.as_array()? else { return None };
+    (alg.as_i64() == Some(-16))
+        .then(|| <[u8; 32]>::try_from(b.as_bytes()?).ok().map(RowId))
+        .flatten()
+}
+
+fn consent_basis_of(p: &Value) -> Vec<ConsentBasisEntry> {
+    let Some(a) = p.get_text("consent_basis").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    // Read in any order; stated as a set (entries by principal then grant,
+    // paths by name), so two rows compare as sets.
+    let mut out: Vec<ConsentBasisEntry> = a
+        .iter()
+        .filter_map(|e| {
+            let principal = e.get_text("principal")?.as_text()?.to_owned();
+            let mut paths: Vec<ConsentPrincipalPath> = e
+                .get_text("paths")?
+                .as_array()?
+                .iter()
+                .filter_map(|x| match x.as_text()? {
+                    "subject" => Some(ConsentPrincipalPath::Subject),
+                    "occurrence_of" => Some(ConsentPrincipalPath::OccurrenceOf),
+                    "delegates_to" => Some(ConsentPrincipalPath::DelegatesTo),
+                    _ => None,
+                })
+                .collect();
+            paths.sort_by_key(|p| p.as_str());
+            paths.dedup();
+            let grant = row_id_of_ref(e.get_text("grant")?)?;
+            Some(ConsentBasisEntry {
+                principal,
+                paths,
+                grant,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| (&a.principal, a.grant).cmp(&(&b.principal, b.grant)));
+    out
 }
 
 async fn named_by<D>(dir: &D, id: &RowId) -> Result<Vec<NamedBy>, rows::Error>
@@ -346,6 +668,36 @@ where
         family: r.family.clone(),
         dimension: text_of(p, "dimension").unwrap_or_default(),
         score: fixed6(p, "score"),
+        confidence: fixed6(p, "confidence"),
+        measure: CapacityMeasure {
+            sample_size: uint_of(p, "sample_size"),
+            feature_dim: uint_of(p, "feature_dim"),
+            window: uint_of(p, "window"),
+            sample_size_gate: uint_of(p, "sample_size_gate"),
+            min_feature_dim: uint_of(p, "min_feature_dim"),
+            n_eff_pr: number_of(p, "n_eff_pr"),
+            n_eff_h: number_of(p, "n_eff_h"),
+            target_n_eff: number_of(p, "target_n_eff"),
+            n_eff_floor: number_of(p, "n_eff_floor"),
+            projection: text_of(p, "projection"),
+            window_from: uint_of(p, "window_from"),
+            window_to: uint_of(p, "window_to"),
+            rows_excluded: uint_of(p, "rows_excluded"),
+            distinct_requesters: uint_of(p, "distinct_requesters"),
+            distinct_requesters_floor: uint_of(p, "distinct_requesters_floor"),
+        },
+        consent_basis: consent_basis_of(p),
+        cites: {
+            let mut c: Vec<RowId> = r
+                .refs
+                .iter()
+                .filter(|n| n.role == "also:cites")
+                .map(|n| n.row)
+                .collect();
+            c.sort();
+            c.dedup();
+            c
+        },
         asserted_at_ms: r.asserted_at_ms,
         expires_at_ms: p.get_text("expires_at").and_then(Value::as_u64),
         named_by: named_by(dir, &r.id).await?,
@@ -444,6 +796,159 @@ where
         set.extend(past.rows);
     }
     Ok((set, waiting))
+}
+
+// ---- 1b. THE PEOPLE COUNT ---------------------------------------------------
+
+/// Why the people count was not stated.
+#[derive(Debug, thiserror::Error)]
+pub enum PeopleCountError {
+    /// Two traces in the window read different owners over their own causal
+    /// pasts (CC 3.1.8.1: "a window MUST NOT span a change of the agent's
+    /// owner"). No number is returned: a count that mixes two owners' service
+    /// is the thing the sentence forbids. `at_ms` is the completion instant of
+    /// the first trace with the new owner, in completion order; the scorer
+    /// starts its window there.
+    #[error("the agent's owner changed at {at_ms} ms, inside the window")]
+    OwnerChangedInWindow {
+        /// The instant of the latest change, POSIX ms.
+        at_ms: u64,
+    },
+    /// A trace the count would read has no owner in its own causal past (it
+    /// names no owner binding, or the binding it names reads no one owner
+    /// there): CC 3.1.8.1, a trace counts for the owner bound to the agent at
+    /// its completion. No number is returned. `at_ms` is the completion instant
+    /// of the first such trace.
+    #[error("a trace completing at {at_ms} ms has no owner in its own causal past")]
+    NoOwnerAtCompletion {
+        /// The completion instant, POSIX ms.
+        at_ms: u64,
+    },
+    /// The ownership rows are not all held, or could not be read.
+    #[error("owner reading: {0}")]
+    Owner(#[from] super::seats::AskError),
+    /// A trace row could not be read.
+    #[error("trace row read: {0}")]
+    Row(#[from] super::rows::Error),
+    /// The trace read failed.
+    #[error("trace read: {0}")]
+    Read(#[from] crate::read::Error),
+}
+
+/// The refusal the traces the count would read give, or `None` where they all
+/// name one owner (or there are none). Each trace's owner is read over ITS
+/// ROW's own causal past (CC 3.1.8.1: "a trace counts for the owner bound to
+/// the agent at the trace's completion"; CC ruling T1: the row names the
+/// binding in `refs.head`): the Kernel's `one_owner` over the rows in
+/// completion order. A trace with no held row reads no owner. A trace with
+/// no owner is named before a split of owners.
+async fn owner_refusal<D, R>(
+    dir: &D,
+    reads: &R,
+    agent: &str,
+    window: crate::read::CompletedWindow,
+) -> Result<Option<PeopleCountError>, PeopleCountError>
+where
+    D: FederationDirectory + ?Sized,
+    R: crate::read::ReadEngine + Sync,
+{
+    use super::seats::OwnerSplitAt;
+    let served = reads.served_traces(agent, window).await?;
+    if served.is_empty() {
+        return Ok(None);
+    }
+    // trace id -> the row that seals it.
+    let mut row_of: BTreeMap<String, RowId> = BTreeMap::new();
+    for id in rows_about_in_family(dir, crate::ingest::TRACE_FAMILY_ID, agent).await? {
+        if let Loaded::Row(r) = load_row(dir, &id).await? {
+            if let Some(t) = r
+                .payload
+                .as_ref()
+                .and_then(|p| p.get_text("trace_id"))
+                .and_then(Value::as_text)
+            {
+                row_of.insert(t.to_owned(), id);
+            }
+        }
+    }
+    let at = |i: usize| u64::try_from(served[i].completed.timestamp_millis()).unwrap_or(0);
+    let no_owner = |i: usize| Ok(Some(PeopleCountError::NoOwnerAtCompletion { at_ms: at(i) }));
+    // `served` is in completion order. The rows held, by their place in it.
+    let held: Vec<(usize, RowId)> = served
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| row_of.get(&t.trace_id).map(|r| (i, *r)))
+        .collect();
+    let first_rowless = (0..served.len()).find(|i| !held.iter().any(|(h, _)| h == i));
+    let ids: Vec<RowId> = held.iter().map(|(_, r)| *r).collect();
+    let read = super::seats::one_owner_of_rows(dir, &agent.to_owned(), &ids).await?;
+    // The earliest trace that reads no owner, a rowless one included.
+    let kernel_none = match read {
+        Err(OwnerSplitAt::NoOwner(p)) => Some(held[p].0),
+        _ => None,
+    };
+    if let Some(i) = [first_rowless, kernel_none].into_iter().flatten().min() {
+        return no_owner(i);
+    }
+    match read {
+        Err(OwnerSplitAt::Two(p)) => Ok(Some(PeopleCountError::OwnerChangedInWindow {
+            at_ms: at(held[p].0),
+        })),
+        _ => Ok(None),
+    }
+}
+
+/// **The instant a change of `agent`'s owner shows in `window`**
+/// (`(from, to]` on each trace's completion instant), POSIX ms, or `None`:
+/// the completion instant of the first trace, in completion order, whose own
+/// causal past reads a different owner from an earlier trace's. A trace that
+/// reads no owner is not a change (the count refuses it as
+/// [`PeopleCountError::NoOwnerAtCompletion`]). `agent` is the agent's IDENTITY
+/// REFERENCE (an admitted trace's `signing_key_id`).
+///
+/// # Errors
+/// [`PeopleCountError::Owner`] where a trace row's past is not all held;
+/// [`PeopleCountError::Read`].
+pub async fn owner_change_in<D, R>(
+    dir: &D,
+    reads: &R,
+    agent: &str,
+    window: crate::read::CompletedWindow,
+) -> Result<Option<u64>, PeopleCountError>
+where
+    D: FederationDirectory + ?Sized,
+    R: crate::read::ReadEngine + Sync,
+{
+    Ok(match owner_refusal(dir, reads, agent, window).await? {
+        Some(PeopleCountError::OwnerChangedInWindow { at_ms }) => Some(at_ms),
+        _ => None,
+    })
+}
+
+/// **The people count** (CC 3.1.8.1): how many distinct people `agent` served in
+/// `window`, [`crate::read::ReadEngine::distinct_requesters`], REFUSED (no
+/// number) where the traces it reads do not all belong to one owner: two
+/// owners ([`PeopleCountError::OwnerChangedInWindow`]) or a trace whose own
+/// causal past reads none ([`PeopleCountError::NoOwnerAtCompletion`], named
+/// first). No trace in the window counts
+/// 0. `agent` is the identity reference, as in [`owner_change_in`].
+///
+/// # Errors
+/// [`PeopleCountError`].
+pub async fn people_count<D, R>(
+    dir: &D,
+    reads: &R,
+    agent: &str,
+    window: crate::read::CompletedWindow,
+) -> Result<u64, PeopleCountError>
+where
+    D: FederationDirectory + ?Sized,
+    R: crate::read::ReadEngine + Sync,
+{
+    if let Some(e) = owner_refusal(dir, reads, agent, window).await? {
+        return Err(e);
+    }
+    Ok(reads.distinct_requesters(agent, window).await?)
 }
 
 // ---- 2. THE RETRACTION LEDGER -----------------------------------------------

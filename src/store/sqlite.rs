@@ -18347,6 +18347,104 @@ impl crate::read::ReadEngine for SqliteBackend {
         Ok(crate::read::TraceListPage { items, next_cursor })
     }
 
+    async fn distinct_requesters(
+        &self,
+        agent_identity_ref: &str,
+        window: crate::read::CompletedWindow,
+    ) -> Result<u64, crate::read::Error> {
+        // Bound in the spelling the ingest writes `ts` in (`to_rfc3339()`):
+        // the column is TEXT and MAX/compare are string orders, as
+        // `completed_window` in `sqlite_filter_where`.
+        let binds = [
+            SqlValue::Text(window.from.to_rfc3339()),
+            SqlValue::Text(window.to.to_rfc3339()),
+            SqlValue::Text(agent_identity_ref.to_owned()),
+        ];
+        let n: i64 = self
+            .read(move |conn| -> Result<i64, crate::read::Error> {
+                conn.query_row(
+                    "SELECT COUNT(DISTINCT rid) FROM ( \
+                       SELECT trace_id, \
+                         MAX(CASE WHEN event_type = 'ACTION_RESULT' \
+                             THEN json_extract(payload, '$.requester_id') END) AS rid, \
+                         MAX(CASE WHEN event_type = 'ACTION_RESULT' \
+                             THEN json_extract(payload, '$.benefit_exchanged') END) AS benefit, \
+                         MAX(CASE WHEN event_type = 'ACTION_RESULT' \
+                             THEN json_extract(payload, '$.run_kind') END) AS run_kind, \
+                         MAX(CASE WHEN event_type = 'ACTION_RESULT' \
+                             THEN signing_key_id END) AS agent \
+                       FROM trace_events GROUP BY trace_id \
+                       HAVING MAX(ts) > ?1 AND MAX(ts) <= ?2) \
+                     WHERE agent = ?3 AND benefit = 1 \
+                       AND run_kind IN ('production', 'prod-personal', 'prod-managed') \
+                       AND rid IS NOT NULL AND rid <> ''",
+                    params_from_iter(binds.iter()),
+                    |r| r.get(0),
+                )
+                .map_err(sqlite_read_err("distinct_requesters"))
+            })
+            .await?;
+        u64::try_from(n)
+            .map_err(|e| crate::read::Error::Backend(format!("distinct_requesters: {e}")))
+    }
+
+    async fn served_traces(
+        &self,
+        agent_identity_ref: &str,
+        window: crate::read::CompletedWindow,
+    ) -> Result<Vec<crate::read::ServedTrace>, crate::read::Error> {
+        let binds = [
+            SqlValue::Text(window.from.to_rfc3339()),
+            SqlValue::Text(window.to.to_rfc3339()),
+            SqlValue::Text(agent_identity_ref.to_owned()),
+        ];
+        let rows: Vec<(String, String)> = self
+            .read(
+                move |conn| -> Result<Vec<(String, String)>, crate::read::Error> {
+                    let mut st = conn
+                        .prepare(
+                            "SELECT trace_id, done FROM ( \
+                               SELECT trace_id, MAX(ts) AS done, \
+                                 MAX(CASE WHEN event_type = 'ACTION_RESULT' \
+                                     THEN json_extract(payload, '$.requester_id') END) AS rid, \
+                                 MAX(CASE WHEN event_type = 'ACTION_RESULT' \
+                                     THEN json_extract(payload, '$.benefit_exchanged') END) AS benefit, \
+                                 MAX(CASE WHEN event_type = 'ACTION_RESULT' \
+                                     THEN json_extract(payload, '$.run_kind') END) AS run_kind, \
+                                 MAX(CASE WHEN event_type = 'ACTION_RESULT' \
+                                     THEN signing_key_id END) AS agent \
+                               FROM trace_events GROUP BY trace_id \
+                               HAVING MAX(ts) > ?1 AND MAX(ts) <= ?2) \
+                             WHERE agent = ?3 AND benefit = 1 \
+                               AND run_kind IN ('production', 'prod-personal', 'prod-managed') \
+                               AND rid IS NOT NULL AND rid <> ''",
+                        )
+                        .map_err(sqlite_read_err("served_traces"))?;
+                    let out = st
+                        .query_map(params_from_iter(binds.iter()), |r| {
+                            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                        })
+                        .map_err(sqlite_read_err("served_traces"))?
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(sqlite_read_err("served_traces"))?;
+                    Ok(out)
+                },
+            )
+            .await?;
+        let mut out = Vec::with_capacity(rows.len());
+        for (trace_id, done) in rows {
+            let completed = chrono::DateTime::parse_from_rfc3339(&done)
+                .map_err(|e| crate::read::Error::Backend(format!("served_traces: {e}")))?
+                .with_timezone(&chrono::Utc);
+            out.push(crate::read::ServedTrace {
+                trace_id,
+                completed,
+            });
+        }
+        out.sort_by(|a, b| (a.completed, &a.trace_id).cmp(&(b.completed, &b.trace_id)));
+        Ok(out)
+    }
+
     async fn get_trace_summary(
         &self,
         trace_id: &str,

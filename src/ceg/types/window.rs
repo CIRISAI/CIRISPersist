@@ -67,3 +67,14 @@ impl CompletedWindow {
         Ok(CompletedWindow { from, to })
     }
 }
+
+/// v62.0.5 -- one trace the people count reads: its id and its completion
+/// instant (the latest component timestamp). See
+/// [`crate::read::ReadEngine::served_traces`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServedTrace {
+    /// The trace's id.
+    pub trace_id: String,
+    /// Its completion instant.
+    pub completed: DateTime<Utc>,
+}

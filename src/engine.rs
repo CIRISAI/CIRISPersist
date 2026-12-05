@@ -1249,6 +1249,41 @@ impl Engine {
         Ok(engine)
     }
 
+    /// v62.0.5 — **a per-call view of an engine that is already open**: the
+    /// same fields as [`Self::try_from_shared_with_local`], with NO
+    /// node-seat conflict. Opening an engine claims (and conflict-checks) the
+    /// seat; a view built on every PyO3 call must not, or the agent engine of
+    /// a split home — whose node took the seat after the agent opened — is
+    /// refused `node_key_conflict` on every later call. It may fill an EMPTY
+    /// seat (the signer answers on the first poll); a held seat is never
+    /// moved or refused. A signer that answers `Pending` leaves the seat to
+    /// the lazy path, as the open constructors.
+    pub(crate) fn view_of_opened(
+        backend: BackendDispatch,
+        signer: Arc<dyn HardwareSigner>,
+        local_signer: Option<Arc<LocalSigner>>,
+    ) -> Engine {
+        let engine = Engine {
+            backend,
+            signer,
+            local_signer,
+            replication_config: None,
+            disk_pressure_config: None,
+            disk_pressure_state: None,
+            trace_signers: Arc::from(Vec::new()),
+            withdrawn_sweep: Arc::default(),
+            file_park: Arc::default(),
+            withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
+        };
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        if engine.backend_node_key_id().is_none() {
+            // An empty seat: the open path's claim, never a conflict (none
+            // is held to conflict with).
+            let _ = engine.tell_shared_backend_its_node_key();
+        }
+        engine
+    }
+
     /// v62.0.3 — **the split home's node engine**: an engine over THIS
     /// engine's backend whose signer is `node`, the node key split off from
     /// this engine's key (CIRISServer's split home: the engine signs as the
@@ -2656,8 +2691,6 @@ impl Engine {
             })?;
         let kid = thumbprint(&key);
         let iref = identity_ref(&kid);
-        // v30.2.0 (CIRISPersist#607) — tell the backend WHO THIS NODE IS.
-        self.set_backend_node_key_id(&iref);
 
         let roles: Vec<&str> = identity_type
             .split(',')
@@ -2696,6 +2729,53 @@ impl Engine {
         let held =
             crate::federation::edition2::ingest::held_keys_for_kid(dir.as_ref(), &kid).await?;
         let _ = held;
+        // v62.0.5 — one key, one identity set. A second own record that states
+        // another set does not replace the first: the two disagree and the
+        // key's type reads undetermined (`ask::admit::identity_types_of` →
+        // None), so every row it authors is Held. CIRISServer's split home
+        // (the folded agent's engine key is "agent"; the node mints its own
+        // key) relies on a mistaken re-type failing loudly, before anything
+        // is signed and before the backend is told this key is the node's.
+        for held_statement in dir.edition2_statements_about("key:record", &iref).await? {
+            if crate::federation::edition2::ingest::statement_kid(&held_statement) != Some(kid) {
+                continue;
+            }
+            let Some((_, p)) =
+                crate::federation::edition2::liveness::statement_parts(&held_statement)
+            else {
+                continue;
+            };
+            let held_type = p.get_text("identity_type");
+            if held_type != payload.get_text("identity_type") {
+                let shown = |v: Option<&ciris_verify_core::cde::Value>| {
+                    v.and_then(ciris_verify_core::cde::Value::as_text)
+                        .unwrap_or("?")
+                        .to_string()
+                };
+                return Err(crate::federation::Error::InvalidArgument(format!(
+                    "key_record_identity_type_change: this key's held key record states \
+                     identity_type \"{}\"; registering it as \"{}\" would leave its type \
+                     undetermined and hold every row it signs. One key, one identity set: \
+                     register the other role on its own key",
+                    shown(held_type),
+                    shown(payload.get_text("identity_type")),
+                )));
+            }
+        }
+        // v30.2.0 (CIRISPersist#607) — tell the backend WHO THIS NODE IS, when
+        // this registration says so. The node seat is the key the backend's
+        // node-keyed readers act for: `ingest`'s run_kind=mock refusal asks
+        // `is_canonical_effective(seat)` (a seat on the agent key would answer
+        // "not canonical" and let a signed mock trace through on a canonical
+        // node), fountain admission's `me`, the rotation-on-removal bump's own
+        // counter. A split home's agent engine registering `agent` must not
+        // move it off the node key; only an identity set that includes `node`
+        // states "this key is the node". Constructors tell the seat for an
+        // engine's own key (`with_signer*`, the shared constructors, and
+        // `ensure_backend_node_key`), so nothing here is the only way in.
+        if roles.contains(&"node") {
+            self.set_backend_node_key_id(&iref);
+        }
         // A restart is not a new registration: a held record of this key with the
         // same members, whose end is the one asked for or still far enough off.
         for held_statement in dir.edition2_statements_about("key:record", &iref).await? {
@@ -5884,6 +5964,84 @@ impl Engine {
         .await
     }
 
+    /// v62.0.5 (CIRISServer#931; CC 3.1.8.1) -- **the instant a change of
+    /// `agent`'s owner shows in `window`** (`(from, to]` on each trace's
+    /// completion instant), POSIX ms, or `None`: the completion instant of the
+    /// first trace, in completion order, whose own causal past reads a
+    /// different owner from an earlier trace's. `agent` is the agent's identity
+    /// reference (the thumbprint URI a row names it by, and an admitted
+    /// trace's `signing_key_id`). See
+    /// [`ask::scoring::owner_change_in`](crate::ask::scoring::owner_change_in).
+    ///
+    /// # Errors
+    /// [`PeopleCountError`](crate::ask::scoring::PeopleCountError).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn owner_change_in(
+        &self,
+        agent: &str,
+        window: crate::read::CompletedWindow,
+    ) -> Result<Option<u64>, crate::ask::scoring::PeopleCountError> {
+        let dir = self.federation_directory();
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::scoring::owner_change_in(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::scoring::owner_change_in(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+        }
+    }
+
+    /// v62.0.5 (CC ruling T1) -- **the owner bindings a trace row of `agent`
+    /// names** (`refs.head`, `refs.further_heads`): the agent's live bindings
+    /// by the existing owner reading, the newest first. Pass the result to
+    /// [`crate::ingest::seal_trace_row`]. An agent with no owner names none.
+    ///
+    /// # Errors
+    /// As [`ask::seats::owner_heads`](crate::ask::seats::owner_heads).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn trace_owner_heads(
+        &self,
+        agent: &str,
+    ) -> Result<crate::ask::seats::OwnerHeads, crate::ask::seats::AskError> {
+        crate::ask::seats::owner_heads(self.federation_directory().as_ref(), &agent.to_owned())
+            .await
+    }
+
+    /// v62.0.5 (CIRISServer#931; CC 3.1.8.1 "the people count") -- **how many
+    /// distinct people `agent` served in `window`** (`(from, to]` on each
+    /// trace's completion instant), the number of distinct non-empty
+    /// `requester_id` among its production traces whose `benefit_exchanged` is
+    /// true. `agent` is the agent's identity reference, as in
+    /// [`Self::owner_change_in`]. Refused with
+    /// [`PeopleCountError::OwnerChangedInWindow`](crate::ask::scoring::PeopleCountError)
+    /// (no number) where the traces it reads do not all belong to one owner,
+    /// and [`PeopleCountError::NoOwnerAtCompletion`](crate::ask::scoring::PeopleCountError)
+    /// where one belongs to none.
+    ///
+    /// # Errors
+    /// [`PeopleCountError`](crate::ask::scoring::PeopleCountError).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn distinct_requesters(
+        &self,
+        agent: &str,
+        window: crate::read::CompletedWindow,
+    ) -> Result<u64, crate::ask::scoring::PeopleCountError> {
+        let dir = self.federation_directory();
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::scoring::people_count(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::scoring::people_count(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+        }
+    }
+
     /// v62.0.5 — **the party `signer` speaks for at the held row `row`**
     /// (CC C1.8; the Kernel's `party_of` over the seat lane's reading): the
     /// person at THAT row, never at the head, so an evicted device's earlier
@@ -6006,19 +6164,27 @@ impl Engine {
     ///
     /// Unknown / unverified ⇒ not registered ⇒ that peer's replicated
     /// rows are not admitted. That is the whole point of §5.6.8.15.
+    ///
+    /// # Retired on 62
+    /// v62.0.5 — **this door is retired**, as `put_public_key` has been since
+    /// 62.0.4 (a key is an edition-2 `key:record` statement, not a JSON
+    /// record). It refuses [`Error::Unsupported`](crate::federation::Error::Unsupported)
+    /// (`method: "register_federation_key"`), the same as the Python
+    /// `register_federation_key`, BEFORE the directory is asked, so nothing
+    /// is written. Use [`Self::register_self_federation_key`] for this
+    /// engine's own key, or [`Self::put_edition2_statement`] for a statement.
+    ///
+    /// # Errors
+    /// Always [`Error::Unsupported`](crate::federation::Error::Unsupported).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn register_federation_key(
         &self,
         record: crate::federation::SignedKeyRecord,
     ) -> Result<(), crate::federation::Error> {
-        let directory = self.federation_directory();
-        // Verify BEFORE store. A reject returns here and never reaches
-        // put_public_key, so a rejected registration leaves no trace.
-        // v59.0.0 (CIRISPersist#1103, CC 2.6.8) — the id names its own key.
-        // Verified — store. put_public_key re-applies the accord_holder
-        // hardware-attestation gate + algorithm check + persist_row_hash
-        // + idempotent insert; we deliberately keep those there.
-        directory.put_public_key(record).await
+        let _ = record;
+        Err(crate::federation::Error::Unsupported {
+            method: "register_federation_key",
+        })
     }
 
     /// v13.0.0 (CIRISPersist#371) — **upgrade-aware replicated Key-plane

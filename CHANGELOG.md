@@ -10,6 +10,60 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 Erased content leaves the disk, not only the reads. Found by Server on
 62.0.4 (its `erasure_floor_v62` witness).
 
+- **The node seat belongs to the node key (Server's split home).**
+  `register_self_federation_key` told the backend "this key is the node" on
+  EVERY call, so after the split the agent engine registering `agent` again
+  silently moved the node seat back to the agent key. The seat is what
+  `ingest`'s run_kind=mock refusal asks (`is_canonical_effective(seat)`: a
+  seat on the agent key let a signed mock trace through on a canonical node),
+  and what fountain admission and the rotation-on-removal bump read. It now
+  tells the seat ONLY when the identity set includes `node`; the constructors
+  and `ensure_backend_node_key` still tell an engine's own key. No new
+  refusal. Witness `tests/node_seat_and_retired_key_door.rs` (sqlite,
+  postgres): the seat is the node's after every step of the split home's
+  sequence, and the shared constructor still gives `node_key_conflict`.
+- **The PyO3 surface no longer refuses every call of the agent Engine in a
+  split home (`node_key_conflict`).** Every PyO3 door built its per-call
+  `Engine` view through `try_from_shared_with_local`, which claims and
+  conflict-checks the node seat; after the node split off and took the seat,
+  every later call through the agent's Python `Engine` (Server's 365-day
+  `register_self_federation_key("agent")` renewal) was a `RuntimeError`. The
+  claim belongs to OPENING an engine. The 24 per-call views (`shared_view`)
+  and the consent-sweep view in `receive_and_persist` now use the crate-private
+  `Engine::view_of_opened`: the same fields, no conflict, an empty seat may be
+  filled, a held seat is never moved or refused. The open paths
+  (`try_from_shared_with_local`, the process-singleton `current_rust_engine`)
+  keep the conflict; the Rust assertion that the agent key after the split is
+  `NodeKeyConflict` stays. Witness `ffi::pyo3::node_seat_view_tests` (sqlite,
+  postgres): the agent Engine re-registers `agent` after the split, gets the
+  same identity ref, one more ordinary call succeeds, the seat stays the node's,
+  and each key has one record with one type.
+- **`Engine::register_federation_key` is retired by name.** The JSON key
+  door's `put_public_key` has been `Unsupported` since 62.0.4, so the door
+  failed with "directory ops proxy: method put_public_key has no DirectoryOp"
+  (not a capsule gap). It now answers `Unsupported { method:
+  "register_federation_key" }` before the directory is asked, as the Python
+  arm does (`RuntimeError`), and writes nothing. Register a key as its
+  edition-2 statement (`register_self_federation_key`,
+  `put_edition2_statement`). The docs that called it live are corrected.
+- **One key, one identity set: `register_self_federation_key` refuses a
+  re-type.** Before, a key whose held own record said `agent`, asked to
+  register as `node`, signed and admitted a SECOND own record; the two
+  disagreed, `ask::admit::identity_types_of` read `None`, and every row the
+  key signed was Held (traces included). CIRISServer's split home (the
+  folded agent's engine key is `agent`; the node mints its own key) hit this
+  when its boot registered `node` first. It now refuses
+  `key_record_identity_type_change` (`Error::InvalidArgument`, `ValueError`
+  in Python) before anything is signed and before the backend is told the
+  key is the node's. A restart with the same set still re-registers nothing
+  and succeeds. Witness `tests/register_self_key_type_change.rs` (sqlite,
+  postgres); dropping the guard turns both red.
+- **The two agent manifests the steward signed are frozen.**
+  `tests/agent_manifest_frozen_vectors.rs` pins
+  `accord_manifest_v2_message` / `identity_template_v1_message` and both
+  domain-preimage hashes for the A1 signatures of 2026-12-04, so a change to
+  the message, the canonicalizer or the preimage fails before it invalidates
+  a signature already made.
 - **Two reads for Edge's MLS door, to compare persons each read at its own
   row.** `Engine::party_at(signer, row)` is the Kernel's `party_of` over the
   seat lane's reading (the one capacity consent uses): `Party::Person(p)`
@@ -151,9 +205,30 @@ Agent 3 uses trace schema version 4 (CIRISAgent 2.25.0, trace format 4.0.0).
 - **The `"4.0.0"` label.** `SUPPORTED_VERSIONS` admits it on the JCS path,
   as 3.1.0–3.3.0 before it.
 - **Trace format 4.0.0 vendored.** `trace_format_v4_0_0.json`, byte-exact
-  from CIRISAgent@d4147c05 (blob ed234a62), pinned by
+  from CIRISAgent@0b546b038 (blob 3b51b40a, the agent's LOCKED 4.0.0;
+  it adds VERB_SECOND_PASS_RESULT `m1_confidence` and CONSCIENCE_RESULT
+  `iris_f.difference_required`, neither a summary row), pinned by
   `TRACE_FORMAT_V4_0_0_PIN`; a trace declaring
   `deployment_profile.trace_format_version` "4.0.0" validates against it.
+  Re-pinned to CIRISAgent@f20bbe087 (blob a678e501, sha256 c6dd24f7…, the
+  file RATCHET locked in crc-v1e §8) for ACTION_RESULT `manifest_digest_alg`
+  and `thought_manifests_digest` (both REQUIRED), `call_manifest_digests`
+  and, on a task-ending thought, `task_thought_ids`,
+  `task_thought_manifests`, `task_policy_digests`, `task_manifests_digest`;
+  CONSCIENCE_RESULT `verdict_read_stages`, `verdict_read_calls`; the
+  manifest segment's `output_of`. A call with no manifest is the string
+  "none" in `call_manifest_digests` (a null item is refused); `output_of`
+  is a 32-hex call id, "engine" or "unknown". None is a summary row. Found
+  by the agent on Server's wheel (pinned at 5aaa2d06, blob 3b51b40a): every
+  real 3.0 trace was refused `schema_trace_format_violation`.
+  `tests/trace_format_400_section8.rs` checks the agent's own 3.0 detailed
+  traces from a 0.6 node (agent 186fdd7f7, mock run, unsigned local
+  copies): each passes; each without `manifest_digest_alg` or
+  `thought_manifests_digest` is refused; a "none" item passes, a null item,
+  an unknown member and a stage outside the four are refused. Against the
+  old blob the positive cases go red. RATCHET's six live traces (CI run
+  47476053126, qa) pass the same gate when stamped 4.0.0; live traces are
+  not committed.
   The agent declares it once its `TRACE_FORMAT_MIN_PERSIST` names this
   release.
 - **Witnesses.** `trace_schema_v4_summary` (sqlite + postgres: each fold,
@@ -201,7 +276,45 @@ The capacity scorer's reads (CIRISServer#931; Eric: all of it rides this cut).
   all four out from held rows, so a host never assembles them. A grant
   that omits them is a valid row that undoes nothing. Callers building a
   `ConsentStatement` literal must add the four fields.
-- Kernel pin: `kernel-v0.6.17`.
+- **`capacity_score`: the capacity evidence row** (CC 2.6.1.4 tables).
+  Grants travel in `refs.also.cites`. `consent_basis` is
+  `[{principal, paths, grant}]`. Sets are sorted by the bytes of each
+  element's encoding. The grant set must equal the cites only where a
+  basis is present. `score` and `confidence` are both present or both
+  absent; both absent is an indeterminate row. An indeterminate factor row
+  requires its eleven members (`consent_basis`, `sample_size`,
+  `feature_dim`, `n_eff_pr`, `n_eff_h`, `window`, `rows_excluded`,
+  `distinct_requesters`, `window_from`, `window_to`, `projection`). An
+  indeterminate composite is refused. `capacity:relay_delivery` has no
+  indeterminate form and always requires `advertiser_key_id`, `stream_id`
+  and `epoch`. The read-back compares sets in any order.
+- **A trace names its owner** (Constitution ruling T1, CC 3.1.5).
+  `seal_trace_row(signer, trace, level, heads)` takes `&seats::OwnerHeads`,
+  from `Engine::trace_owner_heads(agent)`. It writes the newest live
+  owner-binding in `refs.head` and the others in `refs.further_heads`; an
+  agent with no owner gets no `refs`. This is a clean break: the host is
+  the caller and passes the heads.
+- **`Engine::distinct_requesters` and `Engine::owner_change_in`: the
+  people count** (CIRISServer#931). The count is the distinct non-null
+  `requester_id` over the agent's production traces (`run_kind` in
+  production, prod-personal or prod-managed) with `benefit_exchanged`
+  true and completion in `(from, to]`. Both backends run the same filter,
+  `ReadEngine::served_traces`. Each trace's owner is read over its own
+  trace row's causal past, with Kernel `seat::one_owner` /
+  `owner_at_rows`. A window whose traces read two owners is refused
+  `OwnerChangedInWindow { at_ms }`. A trace that reads no owner, including
+  one with no held row, is refused `NoOwnerAtCompletion { at_ms }`;
+  `NoOwner` takes precedence over `Two`. `owner_change_in(agent, window)`
+  returns `Result<Option<u64>, PeopleCountError>`, and `PeopleCountError`
+  gains `Row`. The agent is named by its identity reference.
+- **Interim, removed at Kernel 0.6.19:** persist's presentation gives an
+  owner-binding offer edges to the held `key:record` rows of its keys, so
+  the owner's registration gate is read beside a trace's cut (Kernel
+  12-04: the 0.6.18 fixture wrongly has the binding name the registration;
+  0.6.19 reads it from the concluded set). No signed byte changes. A trace
+  row's `refs.head` and `refs.further_heads` are now edges of its causal
+  past.
+- Kernel pin: `kernel-v0.6.18` (`seat::one_owner`, `owner_at_rows`).
 
 ## [62.0.4] - 2026-12-03
 
