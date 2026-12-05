@@ -1080,7 +1080,14 @@ class Engine:
         self,
         signed_key_record_json: str,
     ) -> None:
-        """v8.8.0 (CIRISPersist#234, CEG 1.0-RC28/RC29 §5.6.8.15) — the
+        """RETIRED on 62 (v62.0.5): raises `RuntimeError`
+        (`Unsupported`, `register_federation_key`) and writes nothing, as
+        does the Rust `Engine.register_federation_key`. A key registers as
+        its edition-2 `key:record` statement: `register_self_federation_key`
+        for this engine's own key, `put_edition2_statement` for a statement.
+
+        The earlier door (v8.8.0, CIRISPersist#234, CEG 1.0-RC28/RC29
+        §5.6.8.15) — the
         **canonical federation-key registration admission gate**. FFI
         mirror of the Rust `Engine.register_federation_key`.
 

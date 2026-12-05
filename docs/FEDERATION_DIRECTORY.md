@@ -75,7 +75,8 @@ Persist does **not** commit to:
   accept an Ed25519-signed row with the ML-DSA-65 half attached on the cold
   path. A consumer that needs synchronous hybrid waits for
   `pqc_completed_at IS NOT NULL`, or registers keys through the Strict
-  `register_federation_key` door (§"Write authority").
+  edition-2 key-record statement (§"Write authority"; the JSON
+  `register_federation_key` door is retired on 62).
 - **Single-trust-policy enforcement.** Consumers compose different policies;
   persist exposes substrate, not verdicts.
 
@@ -384,8 +385,9 @@ pub trait FederationDirectory: Send + Sync {
 }
 ```
 
-`Engine::register_federation_key` is the canonical key-registration door
-(§"Write authority").
+A key registers as its edition-2 `key:record` statement
+(`register_self_federation_key`, `put_edition2_statement`); the JSON
+`Engine::register_federation_key` door is retired on 62 (§"Write authority").
 
 ### Explicit non-goals
 
@@ -490,8 +492,9 @@ the FK chain or is itself out-of-band-anchored. The cryptographic check is
 the auth check. There are no per-primitive API keys and no credential
 issuance.
 
-`Engine::register_federation_key` (`src/federation/register.rs`) is the
-canonical door. It hybrid-verifies (Ed25519 + ML-DSA-65, Strict) the scrub
+`Engine::register_federation_key` (`src/federation/register.rs`) WAS the
+canonical door; on 62 it is retired (`Unsupported`, nothing written) and a key
+registers as a statement. What follows describes the earlier door. It hybrid-verifies (Ed25519 + ML-DSA-65, Strict) the scrub
 signature over the canonical `registration_envelope` against `scrub_key_id`'s
 keys — read off the submitted record when it is self-attested
 (`scrub_key_id == key_id`, proof of possession), resolved from the directory

@@ -2656,8 +2656,6 @@ impl Engine {
             })?;
         let kid = thumbprint(&key);
         let iref = identity_ref(&kid);
-        // v30.2.0 (CIRISPersist#607) — tell the backend WHO THIS NODE IS.
-        self.set_backend_node_key_id(&iref);
 
         let roles: Vec<&str> = identity_type
             .split(',')
@@ -2696,6 +2694,53 @@ impl Engine {
         let held =
             crate::federation::edition2::ingest::held_keys_for_kid(dir.as_ref(), &kid).await?;
         let _ = held;
+        // v62.0.5 — one key, one identity set. A second own record that states
+        // another set does not replace the first: the two disagree and the
+        // key's type reads undetermined (`ask::admit::identity_types_of` →
+        // None), so every row it authors is Held. CIRISServer's split home
+        // (the folded agent's engine key is "agent"; the node mints its own
+        // key) relies on a mistaken re-type failing loudly, before anything
+        // is signed and before the backend is told this key is the node's.
+        for held_statement in dir.edition2_statements_about("key:record", &iref).await? {
+            if crate::federation::edition2::ingest::statement_kid(&held_statement) != Some(kid) {
+                continue;
+            }
+            let Some((_, p)) =
+                crate::federation::edition2::liveness::statement_parts(&held_statement)
+            else {
+                continue;
+            };
+            let held_type = p.get_text("identity_type");
+            if held_type != payload.get_text("identity_type") {
+                let shown = |v: Option<&ciris_verify_core::cde::Value>| {
+                    v.and_then(ciris_verify_core::cde::Value::as_text)
+                        .unwrap_or("?")
+                        .to_string()
+                };
+                return Err(crate::federation::Error::InvalidArgument(format!(
+                    "key_record_identity_type_change: this key's held key record states \
+                     identity_type \"{}\"; registering it as \"{}\" would leave its type \
+                     undetermined and hold every row it signs. One key, one identity set: \
+                     register the other role on its own key",
+                    shown(held_type),
+                    shown(payload.get_text("identity_type")),
+                )));
+            }
+        }
+        // v30.2.0 (CIRISPersist#607) — tell the backend WHO THIS NODE IS, when
+        // this registration says so. The node seat is the key the backend's
+        // node-keyed readers act for: `ingest`'s run_kind=mock refusal asks
+        // `is_canonical_effective(seat)` (a seat on the agent key would answer
+        // "not canonical" and let a signed mock trace through on a canonical
+        // node), fountain admission's `me`, the rotation-on-removal bump's own
+        // counter. A split home's agent engine registering `agent` must not
+        // move it off the node key; only an identity set that includes `node`
+        // states "this key is the node". Constructors tell the seat for an
+        // engine's own key (`with_signer*`, the shared constructors, and
+        // `ensure_backend_node_key`), so nothing here is the only way in.
+        if roles.contains(&"node") {
+            self.set_backend_node_key_id(&iref);
+        }
         // A restart is not a new registration: a held record of this key with the
         // same members, whose end is the one asked for or still far enough off.
         for held_statement in dir.edition2_statements_about("key:record", &iref).await? {
@@ -6084,19 +6129,27 @@ impl Engine {
     ///
     /// Unknown / unverified ⇒ not registered ⇒ that peer's replicated
     /// rows are not admitted. That is the whole point of §5.6.8.15.
+    ///
+    /// # Retired on 62
+    /// v62.0.5 — **this door is retired**, as `put_public_key` has been since
+    /// 62.0.4 (a key is an edition-2 `key:record` statement, not a JSON
+    /// record). It refuses [`Error::Unsupported`](crate::federation::Error::Unsupported)
+    /// (`method: "register_federation_key"`), the same as the Python
+    /// `register_federation_key`, BEFORE the directory is asked, so nothing
+    /// is written. Use [`Self::register_self_federation_key`] for this
+    /// engine's own key, or [`Self::put_edition2_statement`] for a statement.
+    ///
+    /// # Errors
+    /// Always [`Error::Unsupported`](crate::federation::Error::Unsupported).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn register_federation_key(
         &self,
         record: crate::federation::SignedKeyRecord,
     ) -> Result<(), crate::federation::Error> {
-        let directory = self.federation_directory();
-        // Verify BEFORE store. A reject returns here and never reaches
-        // put_public_key, so a rejected registration leaves no trace.
-        // v59.0.0 (CIRISPersist#1103, CC 2.6.8) — the id names its own key.
-        // Verified — store. put_public_key re-applies the accord_holder
-        // hardware-attestation gate + algorithm check + persist_row_hash
-        // + idempotent insert; we deliberately keep those there.
-        directory.put_public_key(record).await
+        let _ = record;
+        Err(crate::federation::Error::Unsupported {
+            method: "register_federation_key",
+        })
     }
 
     /// v13.0.0 (CIRISPersist#371) — **upgrade-aware replicated Key-plane

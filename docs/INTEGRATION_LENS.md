@@ -132,18 +132,17 @@ THREAT_MODEL.md AV-26 is the background.
 
 Trace verification looks the signer up by `signature_key_id` in
 `federation_keys` (`lookup_public_key`; an expired row does not match).
-Register each agent's key there as a `SignedKeyRecord`:
+Register each agent's key there as its edition-2 `key:record` statement
+(CC 2.4.1.1):
 
 ```python
-ENGINE.register_federation_key(signed_key_record_json)  # verify-then-store
-# or, during the hybrid-pending (Ed25519-only) window:
-ENGINE.put_public_key(signed_key_record_json)
+ENGINE.put_edition2_statement(key_record_statement)   # an agent's key record
+ENGINE.register_self_federation_key("agent")          # this engine's own key
 ```
 
-`register_federation_key` hybrid-verifies the record's scrub signature
-(Ed25519 + ML-DSA-65, Strict) before storing; any failure stores nothing.
-`put_public_key` accepts a hybrid-pending record whose PQC half is attached
-later. Both are idempotent on identical content.
+**v62: the JSON doors are retired.** `register_federation_key` and
+`put_public_key` (the `SignedKeyRecord` JSON) refuse `Unsupported`
+(`RuntimeError`) and write nothing; a key arrives as a statement.
 
 `register_public_key(signature_key_id, public_key_b64, agent_id_hash=None)`
 writes the separate **lens audit-chain directory** (`accord_public_keys`). It

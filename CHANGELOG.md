@@ -10,6 +10,44 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 Erased content leaves the disk, not only the reads. Found by Server on
 62.0.4 (its `erasure_floor_v62` witness).
 
+- **The node seat belongs to the node key (Server's split home).**
+  `register_self_federation_key` told the backend "this key is the node" on
+  EVERY call, so after the split the agent engine registering `agent` again
+  silently moved the node seat back to the agent key. The seat is what
+  `ingest`'s run_kind=mock refusal asks (`is_canonical_effective(seat)`: a
+  seat on the agent key let a signed mock trace through on a canonical node),
+  and what fountain admission and the rotation-on-removal bump read. It now
+  tells the seat ONLY when the identity set includes `node`; the constructors
+  and `ensure_backend_node_key` still tell an engine's own key. No new
+  refusal. Witness `tests/node_seat_and_retired_key_door.rs` (sqlite,
+  postgres): the seat is the node's after every step of the split home's
+  sequence, and the shared constructor still gives `node_key_conflict`.
+- **`Engine::register_federation_key` is retired by name.** The JSON key
+  door's `put_public_key` has been `Unsupported` since 62.0.4, so the door
+  failed with "directory ops proxy: method put_public_key has no DirectoryOp"
+  (not a capsule gap). It now answers `Unsupported { method:
+  "register_federation_key" }` before the directory is asked, as the Python
+  arm does (`RuntimeError`), and writes nothing. Register a key as its
+  edition-2 statement (`register_self_federation_key`,
+  `put_edition2_statement`). The docs that called it live are corrected.
+- **One key, one identity set: `register_self_federation_key` refuses a
+  re-type.** Before, a key whose held own record said `agent`, asked to
+  register as `node`, signed and admitted a SECOND own record; the two
+  disagreed, `ask::admit::identity_types_of` read `None`, and every row the
+  key signed was Held (traces included). CIRISServer's split home (the
+  folded agent's engine key is `agent`; the node mints its own key) hit this
+  when its boot registered `node` first. It now refuses
+  `key_record_identity_type_change` (`Error::InvalidArgument`, `ValueError`
+  in Python) before anything is signed and before the backend is told the
+  key is the node's. A restart with the same set still re-registers nothing
+  and succeeds. Witness `tests/register_self_key_type_change.rs` (sqlite,
+  postgres); dropping the guard turns both red.
+- **The two agent manifests the steward signed are frozen.**
+  `tests/agent_manifest_frozen_vectors.rs` pins
+  `accord_manifest_v2_message` / `identity_template_v1_message` and both
+  domain-preimage hashes for the A1 signatures of 2026-12-04, so a change to
+  the message, the canonicalizer or the preimage fails before it invalidates
+  a signature already made.
 - **Two reads for Edge's MLS door, to compare persons each read at its own
   row.** `Engine::party_at(signer, row)` is the Kernel's `party_of` over the
   seat lane's reading (the one capacity consent uses): `Party::Person(p)`
