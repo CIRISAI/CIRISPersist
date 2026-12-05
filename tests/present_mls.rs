@@ -111,3 +111,51 @@ fn a_commits_names_are_read_from_their_roles() {
     assert_eq!(r.commit_cites(), &[rid(5)]);
     assert_eq!(r.commit_leaves(), None, "no tree is derived from the row");
 }
+
+/// CC 5.1 / Kernel 0.6.22 `CommitRow::is_acceptance`: a `membership:acceptance`
+/// row PLACED AS A ROW presents true; a decline, a withdrawal of an
+/// acceptance, and any other row present false.
+#[test]
+fn an_acceptance_row_presents_as_an_acceptance() {
+    let with_dimension = |family: &str, row_type: &str, dim: &str| {
+        let mut r = row(family, row_type, "k", None, vec![]);
+        if let Some(Value::Map(m)) = r.payload.as_mut() {
+            m.push((Value::Text("dimension".into()), Value::Text(dim.into())));
+        }
+        derive(&mut r);
+        r
+    };
+    let acceptance = with_dimension("membership:.stage", "scores", "membership:acceptance:v1");
+    assert!(CommitRow::is_acceptance(&acceptance), "an acceptance row");
+    assert!(
+        !CommitRow::is_acceptance(&with_dimension(
+            "membership:.stage",
+            "scores",
+            "membership:decline:v1"
+        )),
+        "a decline is no acceptance"
+    );
+    assert!(
+        !CommitRow::is_acceptance(&with_dimension(
+            "membership:.stage",
+            "withdraws",
+            "membership:acceptance:v1"
+        )),
+        "a withdrawal of an acceptance is no acceptance"
+    );
+    assert!(
+        !CommitRow::is_acceptance(&with_dimension(
+            "mls:commit",
+            "scores",
+            "membership:acceptance:v1"
+        )),
+        "a row of another family is not read as one"
+    );
+    assert!(!CommitRow::is_acceptance(&row(
+        "mls:leaf_vouch",
+        "scores",
+        "k",
+        None,
+        vec![]
+    )));
+}

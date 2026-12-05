@@ -92,7 +92,20 @@ pub enum MlsError {
     /// The row asked about is not a row of the kind asked, or names no room.
     #[error("mls: {0}")]
     NotRow(&'static str),
+    /// The device already has a withdrawal of a leaf vouch in this room that
+    /// no Commit it reads has cited (CC 5.1: at most one unanswered per
+    /// group). The row id is that withdrawal. Token `mls_withdrawal_unanswered`.
+    #[error(
+        "mls_withdrawal_unanswered: the device's withdrawal {0:?} is not yet cited by a Commit"
+    )]
+    WithdrawalUnanswered(RowId),
+    /// A draft was refused (the producer's `InvalidArgument` text).
+    #[error("mls: draft: {0}")]
+    Draft(String),
 }
+
+/// The token of [`MlsError::WithdrawalUnanswered`].
+pub const WITHDRAWAL_UNANSWERED: &str = "mls_withdrawal_unanswered";
 
 impl From<DisclosureError> for MlsError {
     fn from(e: DisclosureError) -> Self {
@@ -740,4 +753,156 @@ where
     let mut out = out.ok_or(MlsError::Waiting(*at))?;
     out.sort_by_key(|v| v.vouch);
     Ok(out)
+}
+
+// ── the device's withdrawals of its leaf vouches (CC 5.1) ──────────────────
+
+/// A held `withdraws` of an `mls:leaf_vouch`, at the room's scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VouchWithdrawal {
+    /// The withdrawal row.
+    pub id: RowId,
+    /// The vouch row it withdraws.
+    pub vouch: RowId,
+    /// The vouch's member: its `author`, the device whose leaf it is.
+    pub member: Key,
+    /// The key that signed the withdrawal.
+    pub signer: Key,
+    /// Its `asserted_at`, POSIX ms.
+    pub asserted_at_ms: i64,
+}
+
+/// The room's withdrawals of leaf vouches that no held Commit of the room
+/// cites, oldest first (`asserted_at`, then id).
+fn uncited(g: &Gathered) -> Vec<VouchWithdrawal> {
+    let vouches: BTreeMap<RowId, &PRow> = g
+        .rows
+        .iter()
+        .filter(|r| r.mls.is_leaf_vouch)
+        .map(|r| (r.id, r))
+        .collect();
+    let cited: BTreeSet<RowId> = g
+        .rows
+        .iter()
+        .filter(|r| r.mls.is_commit && g.commits.contains_key(&r.id))
+        .flat_map(|r| r.mls.cites.iter().copied())
+        .collect();
+    let mut out: Vec<VouchWithdrawal> = g
+        .rows
+        .iter()
+        .filter(|r| same_group(r, &g.room_text) && !cited.contains(&r.id))
+        .filter_map(|r| {
+            let v = r.mls.withdraws?;
+            let member = vouches.get(&v)?.mls.member.clone()?;
+            // A withdrawal ends a vouch only for the device whose leaf it is:
+            // the door admits another signer's `withdraws` (Verify gives it
+            // no signer rule), and it ends nothing, so it is not owed a cite.
+            if r.signer != member {
+                return None;
+            }
+            Some(VouchWithdrawal {
+                id: r.id,
+                vouch: v,
+                member,
+                signer: r.signer.clone(),
+                asserted_at_ms: r.asserted_at_ms,
+            })
+        })
+        .collect();
+    out.sort_by_key(|a| (a.asserted_at_ms, a.id));
+    out
+}
+
+/// **The withdrawals a committer has yet to cite** (CC 5.1): the room's
+/// held withdrawals of leaf vouches that no Commit this node holds in the
+/// room has cited, where the vouch is of a device in the group's tree (the
+/// stated leaves of the group's tip Commits) or of a
+/// device in `adds` (about to be Added). Oldest first: the order a Commit
+/// names them in, and the one to leave the rest of for the next Commit.
+/// A withdrawal signed by any key but the vouch's own device, or placed at
+/// another room's scope, is not listed: it ends nothing. The tree is read
+/// from the Commit graph's TIPS (their stated trees), never from the Kernel's
+/// standing: a withdrawn vouch is exactly what makes a Commit stop standing,
+/// and the withdrawal is what this read looks for.
+///
+/// # Errors
+/// [`MlsError`].
+pub async fn uncited_withdrawals<D>(
+    dir: &D,
+    room: &GroupId32,
+    adds: &[Key],
+    group: MlsGroup<'_>,
+    trees: Trees<'_>,
+) -> Result<Vec<VouchWithdrawal>, MlsError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
+    let gid = g.id_of(group)?;
+    // The tree a committer is on: the stated trees of the group's TIP
+    // Commits (those no other Commit of the group names as `prev` or
+    // `further_prev`). Read from the Commit graph, never from the Kernel's
+    // standing: a withdrawn vouch is exactly what makes a tree stop standing,
+    // and the withdrawal is what this read is looking for.
+    let in_group: Vec<&PRow> = g
+        .rows
+        .iter()
+        .filter(|r| r.mls.is_commit && g.commits.get(&r.id) == Some(&gid))
+        .collect();
+    let named: BTreeSet<RowId> = in_group
+        .iter()
+        .flat_map(|r| r.mls.prev.iter().chain(r.mls.further_prev.iter()).copied())
+        .collect();
+    let mut leaves: BTreeSet<Key> = adds.iter().cloned().collect();
+    if let Trees::Stated(m) = trees {
+        for r in in_group.iter().filter(|r| !named.contains(&r.id)) {
+            leaves.extend(m.trees.get(&r.id).into_iter().flatten().cloned());
+        }
+    }
+    Ok(uncited(&g)
+        .into_iter()
+        .filter(|w| leaves.contains(&w.member))
+        .collect())
+}
+
+/// The withdrawals `device` signed in the room that no Commit has cited,
+/// oldest first: its UNANSWERED ones (CC 5.1: at most one).
+///
+/// # Errors
+/// [`MlsError`].
+pub async fn unanswered_withdrawals<D>(
+    dir: &D,
+    room: &GroupId32,
+    device: &Key,
+) -> Result<Vec<VouchWithdrawal>, MlsError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let g = gather_with_vouches(dir, room, &BTreeSet::new(), &[]).await?;
+    Ok(uncited(&g)
+        .into_iter()
+        .filter(|w| &w.signer == device)
+        .collect())
+}
+
+/// **The starts of the reader holding `me`** (CC 5.1; the Kernel's
+/// `mls::welcome_starts`): the Commits cited by a held Welcome for one of its
+/// keys that counts, and for which a joiner, asked or acknowledged start
+/// holds. Empty where `me` holds no such Welcome.
+///
+/// # Errors
+/// [`MlsError`].
+pub async fn welcome_starts<D>(
+    dir: &D,
+    room: &GroupId32,
+    me: &[Key],
+    trees: Trees<'_>,
+) -> Result<BTreeSet<RowId>, MlsError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let mut g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
+    Ok(g.ask(None, trees, |c, spec, law, who, obj, _| {
+        mls::welcome_starts(c, law, spec, who, obj, me)
+    }))
 }

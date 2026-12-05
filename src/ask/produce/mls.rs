@@ -35,6 +35,7 @@ use ciris_verify_core::edition2::Digest32;
 use super::{finish, room_placement, t, GroupKind, Pen, Refs, RoomVoice};
 use crate::federation::edition2::emit::family_of_dimension;
 use crate::federation::edition2::emit::Draft;
+use crate::federation::edition2::names::RowId;
 use crate::federation::erasable::{seal_elements, BlindDraft};
 use crate::federation::types::attestation_type;
 use crate::federation::Error;
@@ -228,6 +229,14 @@ pub struct CommitFacts<'a> {
     /// these): the row ids of the `mls:key_package` rows, not the MLS
     /// references. A Commit names no vouch.
     pub spends: &'a [Digest32],
+    /// The `withdraws` rows of `mls:leaf_vouch` rows this Commit follows
+    /// (CC 5.1), named in the same `refs.also.cites` beside the KeyPackages.
+    /// No count bound is stated here (CC: the envelope is the bound). A
+    /// producer with more than fits names the OLDEST first
+    /// ([`crate::ask::mls::uncited_withdrawals`] answers in that order) and
+    /// leaves the rest for the next Commit; nothing a reader checks. Each
+    /// is a graph edge, so it is in the Commit's causal past.
+    pub follows: &'a [Digest32],
     /// The group generation and suite the Commit states, `mls = {gen, suite}`
     /// (CC M5′): ALWAYS written, and a reader checks it equals the `mls` of
     /// the roster version `refs.head` names. `suite` is 77 or 61517. Persist
@@ -250,6 +259,43 @@ pub struct CommitFacts<'a> {
     pub asserted_at_ms: u64,
 }
 
+/// The rows `refs.also.cites` names on a Commit: the KeyPackages it spends,
+/// then the vouch withdrawals it follows (oldest first as given).
+fn commit_cites(f: &CommitFacts<'_>) -> Vec<Digest32> {
+    f.spends.iter().chain(f.follows).copied().collect()
+}
+
+/// The ONE place a Commit's refs are assembled: [`commit`] writes them and
+/// [`commit_parents`] reads them back, so the two cannot drift.
+fn commit_refs<'a>(f: &CommitFacts<'a>, cites: &'a [Digest32]) -> Refs<'a> {
+    Refs {
+        head: Some(f.head),
+        prev: f.prev,
+        further_prev: f.further_prev,
+        cites,
+        voice: f.voice.value(),
+        ..Refs::default()
+    }
+}
+
+/// **Every row the placed Commit will name**, in the order [`commit`] writes
+/// them: `head`, `prev`, `further_prev`, then `refs.also.cites` (the
+/// KeyPackages it spends AND the withdrawals it follows). An author folds a
+/// draft's reads (`Engine::mls_vouch_ends_draft`) over exactly these parents;
+/// naming fewer reads a past the placed row does not have.
+#[must_use]
+pub fn commit_parents(f: &CommitFacts<'_>) -> Vec<RowId> {
+    let cites = commit_cites(f);
+    let r = commit_refs(f, &cites);
+    r.head
+        .into_iter()
+        .chain(r.prev)
+        .chain(r.further_prev)
+        .chain(r.cites)
+        .map(|d| RowId(*d))
+        .collect()
+}
+
 /// **A COMMIT** (`mls:commit:v1`, CC 5.1): authored by one member's device,
 /// never counted. `author` and `sub` are `pen.iss`. Type `scores`.
 ///
@@ -260,6 +306,7 @@ pub struct CommitFacts<'a> {
 pub fn commit(pen: &Pen, f: &CommitFacts<'_>) -> Result<Draft, Error> {
     nonempty("mls:commit", f.message)?;
     check_suite("mls:commit", f.mls.suite)?;
+    let cites = commit_cites(f);
     if f.tree.is_some() && f.mls.suite != LEAF_SUITE_COMPOSITE {
         return Err(Error::InvalidArgument(
             "mls:commit: a tree digest (evidence_refs) is allowed only under suite 61517".into(),
@@ -277,18 +324,7 @@ pub fn commit(pen: &Pen, f: &CommitFacts<'_>) -> Result<Draft, Error> {
             ]),
         ),
         (t("asserted_at"), Value::Uint(f.asserted_at_ms)),
-        (
-            t("refs"),
-            Refs {
-                head: Some(f.head),
-                prev: f.prev,
-                further_prev: f.further_prev,
-                cites: f.spends,
-                voice: f.voice.value(),
-                ..Refs::default()
-            }
-            .value(),
-        ),
+        (t("refs"), commit_refs(f, &cites).value()),
     ];
     m.extend(room_placement(f.room.kind, f.room.group));
     if let Some(c) = f.call {
@@ -490,4 +526,57 @@ pub fn leaf_vouch(pen: &Pen, f: &LeafVouchFacts<'_>) -> Result<BlindDraft, Error
     )
     .map_err(|e| crate::federation::edition2::emit::produce_error("produce", e))?;
     Ok(BlindDraft { draft, disclosures })
+}
+
+/// **A DEVICE'S WITHDRAWAL OF ITS LEAF VOUCH** (CC 5.1): a `withdraws` of an
+/// `mls:leaf_vouch` row, signed by the vouch's author (the device), its
+/// target the vouch row (`refs.target`), placed at the ROOM's scope
+/// (`cohort_scope` and the room's id member): one row per room. The family
+/// and `sub` are the vouch's own; there is no `dimension` (a `withdraws` is a
+/// composer over its target, CC 2.4.1). A Commit follows it by citing it
+/// ([`CommitFacts::follows`]).
+///
+/// This draft does not read the store: whether the signer already has an
+/// UNANSWERED withdrawal in the room is
+/// [`crate::Engine::mls_leaf_vouch_withdrawal`]'s refusal.
+///
+/// # Errors
+/// `InvalidArgument` for a statement that is not an `mls:leaf_vouch` row, a
+/// target that is itself a withdrawal, or a signer that is not the vouch's
+/// author.
+pub fn leaf_vouch_withdrawal(
+    pen: &Pen,
+    vouch_statement: &[u8],
+    room: MlsRoom<'_>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    let bad = |why: &str| Error::InvalidArgument(format!("mls:leaf_vouch withdrawal: {why}"));
+    let target = super::TargetRow::read(vouch_statement)?;
+    if target.family != family(DIM_LEAF_VOUCH)? {
+        return Err(bad("the target is not an mls:leaf_vouch row"));
+    }
+    if matches!(target.row_type.as_str(), "withdraws" | "recants") {
+        return Err(bad("the target is a withdrawal, not a vouch"));
+    }
+    target.require_author(pen)?;
+    let mut m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+    ];
+    m.extend(room_placement(room.kind, room.group));
+    m.push((
+        t("refs"),
+        Refs {
+            target: Some(&target.id),
+            ..Refs::default()
+        }
+        .value(),
+    ));
+    finish(
+        pen,
+        &target.sub,
+        attestation_type::WITHDRAWS,
+        &target.family,
+        m,
+    )
 }

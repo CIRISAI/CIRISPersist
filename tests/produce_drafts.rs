@@ -326,7 +326,7 @@ async fn the_room_ceremony_drafts_have_the_shape_of_the_minted_rows_and_verify_p
         "found_room",
         &founding_a,
         &real("seat.duty.three_founders", "g/A"),
-        &[],
+        &["mls"], // the vector predates `mls` (CC M5′: required on every roster version); named witness change
     );
     let founding_row = verdict("found_room voice A", &founding_a, &kd, None);
     // Two voices of ONE row: a second founder's draft over the same payload.
@@ -591,7 +591,7 @@ async fn private_founding_has_the_shape_of_the_private_vector_row() {
         "private founding",
         &st,
         &real("seat.private.removed_room_key_not_reseated", "g/m1"),
-        &[],
+        &["mls"], // as above: the vector predates the required roster `mls`
     );
     assert_eq!(text_of(&st, "membership").as_deref(), Some("private"));
     assert!(parts(&st).1.get_text("policy").is_none());

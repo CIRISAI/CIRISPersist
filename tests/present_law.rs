@@ -8,6 +8,9 @@
 //! `93c6a81` (tag kernel-v0.5.5; 0.5.4 makes every two-thirds enact fraction
 //! strict), sha256
 //! `09cf97954f46d89202511d1f823f3ae885be89e11bf9159db830025d06149ea0`.
+//! v62.0.5: `seat.json` re-vendored at kernel-v0.6.22 (69bcd6a), sha256
+//! `5a27fece324d051dfde122bcad18418249abffffc8b5900230ee42e873a1667e`
+//! (CC pre17 drops the `election_open` act: 49 acts).
 //! The sibling `key_person.json` (same tag) has sha256
 //! `fffb87cb2883b327e5896832530aa496fae271ee7bd7c2bd48e4cfc2c0f941ee` (93c6a81).
 

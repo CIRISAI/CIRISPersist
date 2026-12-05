@@ -179,4 +179,63 @@ impl Engine {
     ) -> Result<Vec<LeafVouchAt>, MlsError> {
         on_backend!(self, b => mls::leaf_vouches_at(b, room, leaf_key, at).await)
     }
+    /// **The withdrawals a committer has yet to cite** (CC 5.1; see
+    /// [`mls::uncited_withdrawals`]): the held withdrawals of leaf vouches of
+    /// devices in the group's tree or in `adds`, that no Commit this node holds
+    /// has cited, oldest first. The tree is read from the Commit graph's tips (a
+    /// withdrawn vouch stops a Commit standing); a withdrawal signed by any key but the
+    /// vouch's own device ends nothing and is not listed.
+    ///
+    /// # Errors
+    /// [`MlsError`].
+    pub async fn mls_uncited_withdrawals(
+        &self,
+        room: &GroupId32,
+        adds: &[Key],
+        group: mls::MlsGroup<'_>,
+        trees: Trees<'_>,
+    ) -> Result<Vec<mls::VouchWithdrawal>, MlsError> {
+        on_backend!(self, b => mls::uncited_withdrawals(b, room, adds, group, trees).await)
+    }
+
+    /// **A device's withdrawal of its leaf vouch** (CC 5.1;
+    /// [`crate::ask::produce::mls::leaf_vouch_withdrawal`]), refused while the
+    /// device already has one in the room that no Commit has cited.
+    ///
+    /// # Errors
+    /// [`MlsError::WithdrawalUnanswered`] (token `mls_withdrawal_unanswered`)
+    /// with the pending withdrawal; [`MlsError::Draft`] where the draft is
+    /// refused; [`MlsError`].
+    pub async fn mls_leaf_vouch_withdrawal(
+        &self,
+        pen: &crate::ask::produce::Pen,
+        vouch_statement: &[u8],
+        room: crate::ask::produce::mls::MlsRoom<'_>,
+        asserted_at_ms: u64,
+    ) -> Result<crate::federation::edition2::emit::Draft, MlsError> {
+        let gid = crate::ask::seats::group_id32(room.group).ok_or(MlsError::NotRow(
+            "the room's group id is not a group reference",
+        ))?;
+        let device: Key = pen.iss.clone();
+        let pending = on_backend!(self, b => mls::unanswered_withdrawals(b, &gid, &device).await)?;
+        if let Some(first) = pending.first() {
+            return Err(MlsError::WithdrawalUnanswered(first.id));
+        }
+        crate::ask::produce::mls::leaf_vouch_withdrawal(pen, vouch_statement, room, asserted_at_ms)
+            .map_err(|e| MlsError::Draft(e.to_string()))
+    }
+
+    /// **The starts of this node's device keys** (`mls::welcome_starts`): the
+    /// Commits a counting Welcome for one of `me` makes the reader's start.
+    ///
+    /// # Errors
+    /// [`MlsError`].
+    pub async fn mls_welcome_starts(
+        &self,
+        room: &GroupId32,
+        me: &[Key],
+        trees: Trees<'_>,
+    ) -> Result<BTreeSet<RowId>, MlsError> {
+        on_backend!(self, b => mls::welcome_starts(b, room, me, trees).await)
+    }
 }

@@ -175,7 +175,9 @@ pub fn derive(row: &mut PRow) {
             f.welcome_commit = Some(*one);
         }
         f.welcome_joiner = Some(row.sub.clone());
-    } else if is_family(row, "membership:acceptance")
+    } else if row.family.starts_with("membership:")
+        && member(row, "dimension").and_then(ciris_verify_core::cde::Value::as_text)
+            == Some("membership:acceptance:v1")
         && row.row_type != "withdraws"
         && row.row_type != "recants"
     {

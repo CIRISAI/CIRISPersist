@@ -331,7 +331,7 @@ const ACTS: &str = include_str!("../src/federation/namespace/governance_policy_a
 #[test]
 fn the_vendored_tables_give_the_seat_law() {
     let acts = acts_rows(ACTS).expect("acts decode");
-    assert_eq!(acts.len(), 50);
+    assert_eq!(acts.len(), 49);
     let fams = policy_rows(POLICY).expect("policy decodes");
     let protos = protocol_rows(POLICY).expect("protocols decode");
     let law = match law_cells(&acts, &fams, &protos) {
@@ -413,6 +413,6 @@ fn the_close_is_one_millisecond_apart() {
 
 #[test]
 fn the_real_acts_file_decodes_after_its_notes_and_a_headerless_one_is_refused() {
-    assert_eq!(acts_rows(ACTS).unwrap().len(), 50);
+    assert_eq!(acts_rows(ACTS).unwrap().len(), 49);
     assert!(acts_rows("# note\nadmit\tmember\n").is_err());
 }

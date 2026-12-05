@@ -156,6 +156,7 @@ async fn commit_of(
             prev: prev.as_ref(),
             further_prev: &further,
             spends: &spends,
+            follows: &[],
             mls: CommitMls { gen: 0, suite: 77 },
             call: None,
             tree: None,
@@ -509,6 +510,7 @@ async fn last_resort_is_served_through_the_kernel(dsn: &str) {
             prev: Some(&w.feed.id("d").0),
             further_prev: &[],
             spends: &[lr_id.0],
+            follows: &[],
             mls: CommitMls { gen: 0, suite: 77 },
             call: None,
             tree: None,
@@ -735,6 +737,30 @@ async fn a_joiner_reads_from_its_welcome(dsn: &str, dsn2: &str) {
         .mls_branch_standing(&w.gid, std::slice::from_ref(&b), &d, t)
         .await
         .expect("read"));
+    // the starts themselves (Kernel `welcome_starts`, exposed as an Engine read)
+    assert!(e
+        .mls_welcome_starts(&w.gid, &[], t)
+        .await
+        .expect("starts")
+        .is_empty());
+    assert_eq!(
+        e.mls_welcome_starts(&w.gid, std::slice::from_ref(&b), t)
+            .await
+            .expect("starts"),
+        BTreeSet::from([c1])
+    );
+    assert_eq!(
+        e.mls_welcome_starts(&w.gid, std::slice::from_ref(&a), t)
+            .await
+            .expect("starts"),
+        BTreeSet::from([c1b])
+    );
+    assert_eq!(
+        e.mls_welcome_starts(&w.gid, &[a.clone(), b.clone()], t)
+            .await
+            .expect("starts"),
+        BTreeSet::from([c1, c1b])
+    );
     // BOTH device keys in ONE call: d's branches reach two starts and it
     // stands only under the union
     assert!(e
@@ -916,6 +942,7 @@ async fn a_signer_voice_is_computed(dsn: &str) {
             prev: Some(&w.feed.id("d").0),
             further_prev: &[],
             spends: &[],
+            follows: &[],
             mls: CommitMls { gen: 0, suite: 77 },
             call: None,
             tree: None,
@@ -1117,6 +1144,272 @@ both!(
     key_package_cites_the_commit_it_joined_at
 );
 
+// ── a device's withdrawal of its leaf vouch (CC 5.1) ───────────────────────
+
+async fn vouch_withdrawals_and_the_commit_that_follows_them(dsn: &str) {
+    use ciris_persist::ask::mls::{MlsError, WITHDRAWAL_UNANSWERED};
+    use ciris_persist::ask::produce::mls::leaf_vouch_withdrawal;
+    use ciris_persist::present::k5::Row;
+    let w = world(dsn).await;
+    let e = &w.p.engine;
+    let (a, b, pk) = (
+        w.a.pen.iss.clone(),
+        w.b.pen.iss.clone(),
+        w.p.pen.iss.clone(),
+    );
+    let vouch_a = w.feed.bytes("vouch_a")[0].clone();
+    let vouch_b = w.feed.bytes("vouch_b")[0].clone();
+    let d = w.feed.id("d");
+    let st = state(&w);
+    let t = Trees::Stated(&st);
+    let chat = MlsGroup::Chat { gen: 0 };
+
+    // nothing withdrawn, nothing to cite
+    assert!(e
+        .mls_uncited_withdrawals(&w.gid, &[], chat, t)
+        .await
+        .expect("read")
+        .is_empty());
+
+    // b withdraws first (older), then a: both admitted (the guard is per device)
+    let wb_d = e
+        .mls_leaf_vouch_withdrawal(&w.b.pen, &vouch_b, room_of(&w.group), 7_900)
+        .await
+        .expect("b's withdrawal");
+    let wb_st = w.b.engine.sign_draft(&wb_d).await.expect("sign");
+    let wb = admitted(&e.put_edition2_statement(&wb_st, None).await.expect("door"));
+    let wa_d = e
+        .mls_leaf_vouch_withdrawal(&w.a.pen, &vouch_a, room_of(&w.group), 8_000)
+        .await
+        .expect("a's withdrawal");
+    let wa_st = w.a.engine.sign_draft(&wa_d).await.expect("sign");
+    let wa = admitted(&e.put_edition2_statement(&wa_st, None).await.expect("door"));
+
+    // a second withdrawal while one is unanswered is refused with the token
+    match e
+        .mls_leaf_vouch_withdrawal(&w.a.pen, &vouch_a, room_of(&w.group), 8_100)
+        .await
+    {
+        Err(MlsError::WithdrawalUnanswered(x)) => {
+            assert_eq!(x, wa);
+            assert!(MlsError::WithdrawalUnanswered(x)
+                .to_string()
+                .starts_with(WITHDRAWAL_UNANSWERED));
+        }
+        other => panic!("a second unanswered withdrawal is refused: {other:?}"),
+    }
+
+    // the committer's read: both, OLDEST FIRST, of devices in the tree
+    let listed = e
+        .mls_uncited_withdrawals(&w.gid, &[], chat, t)
+        .await
+        .expect("read");
+    assert_eq!(
+        listed
+            .iter()
+            .map(|x| (x.id, x.member.clone()))
+            .collect::<Vec<_>>(),
+        vec![(wb, b.clone()), (wa, a.clone())],
+        "oldest first, member = the vouch's device"
+    );
+    // a device NOT in the tree is listed only where it is about to be Added
+    let mut narrow = state(&w);
+    narrow.trees.insert(d, vec![pk.clone()]);
+    let tn = Trees::Stated(&narrow);
+    assert!(e
+        .mls_uncited_withdrawals(&w.gid, &[], chat, tn)
+        .await
+        .expect("read")
+        .is_empty());
+    let adding = e
+        .mls_uncited_withdrawals(&w.gid, std::slice::from_ref(&a), chat, tn)
+        .await
+        .expect("read");
+    assert_eq!(adding.iter().map(|x| x.id).collect::<Vec<_>>(), vec![wa]);
+
+    // a Commit that follows them cites them: they are in its causal past
+    let follow = commit(
+        &w.p.pen,
+        &CommitFacts {
+            room: room_of(&w.group),
+            message: b"commit-after-withdrawals",
+            head: &w.head,
+            prev: Some(&d.0),
+            further_prev: &[],
+            spends: &[],
+            follows: &[wb.0, wa.0],
+            mls: CommitMls { gen: 0, suite: 77 },
+            call: None,
+            tree: None,
+            voice: RoomVoice::Public,
+            asserted_at_ms: 9_000,
+        },
+    )
+    .expect("draft");
+    let fst = w.p.engine.sign_draft(&follow).await.expect("sign");
+    let fid = admitted(&e.put_edition2_statement(&fst, None).await.expect("door"));
+    let dir = e.federation_directory();
+    let cr =
+        ciris_persist::ask::seats::concluded_room_with(dir.as_ref(), &w.gid, vec![fid, wa, wb])
+            .await
+            .expect("present");
+    let fr = cr
+        .presented()
+        .rows()
+        .iter()
+        .find(|r| r.id == fid)
+        .expect("commit presented");
+    assert!(
+        fr.names().contains(&wa) && fr.names().contains(&wb),
+        "the withdrawals are in the Commit's causal past: {:?}",
+        fr.names()
+    );
+    // ... and the read drops them once cited
+    let mut after = state(&w);
+    after
+        .trees
+        .insert(fid, vec![pk.clone(), a.clone(), b.clone()]);
+    let ta = Trees::Stated(&after);
+    assert!(
+        e.mls_uncited_withdrawals(&w.gid, std::slice::from_ref(&a), chat, ta)
+            .await
+            .expect("read")
+            .is_empty(),
+        "cited withdrawals are no longer listed"
+    );
+    // ... and a device whose withdrawal was answered may withdraw again
+    e.mls_leaf_vouch_withdrawal(&w.a.pen, &vouch_a, room_of(&w.group), 9_500)
+        .await
+        .expect("answered: a may withdraw again");
+
+    // REFUSALS. A signer that is not the vouch's device: the draft refuses.
+    assert!(
+        leaf_vouch_withdrawal(&w.p.pen, &vouch_a, room_of(&w.group), 9_600).is_err(),
+        "p is not the device whose vouch it is"
+    );
+    // the vouch of another family is no target
+    let not_a_vouch = w.feed.bytes("kp_a")[0].clone();
+    assert!(leaf_vouch_withdrawal(&w.a.pen, &not_a_vouch, room_of(&w.group), 9_600).is_err());
+    // the wrong scope at the door: a withdrawal placed at the vouch's own
+    // scope (`self`), not the room's
+    let wrong = ciris_persist::ask::produce::claim_withdraw(&w.a.pen, &vouch_a, None, 9_700)
+        .expect("draft");
+    let wrong_st = w.a.engine.sign_draft(&wrong).await.expect("sign");
+    let wrong_out = e.put_edition2_statement(&wrong_st, None).await;
+    // The door does NOT refuse it (Verify's tables give a `withdraws` no scope
+    // rule; reported to the lead): it parks, and in no case does the
+    // committer's read list a withdrawal that is not at the room's scope.
+    assert!(wrong_out.is_ok(), "{wrong_out:?}");
+    // A key that is not the vouch's device signs a withdrawal AT THE ROOM'S
+    // scope: the door admits it (Verify gives a `withdraws` no signer rule;
+    // ruled: no persist refusal), and it ends nothing: the committer's read
+    // does not list it. The draft is a's valid one with p as author and
+    // signer (a named fixture shape: no producer writes it).
+    let mut at_room = state(&w);
+    at_room
+        .trees
+        .insert(d, vec![pk.clone(), a.clone(), b.clone()]);
+    let tr = Trees::Stated(&at_room);
+    let valid = leaf_vouch_withdrawal(&w.a.pen, &vouch_a, room_of(&w.group), 9_800).expect("a's");
+    let Value::Map(mut members) = cde::decode(&valid.payload).expect("payload") else {
+        panic!("a map")
+    };
+    for (k, v) in &mut members {
+        if matches!(k, Value::Text(x) if x == "author") {
+            *v = Value::Text(pk.clone());
+        }
+    }
+    let by_p = ciris_persist::federation::edition2::emit::draft_row(
+        &w.p.pen.kid,
+        &w.p.pen.iss,
+        &a,
+        "withdraws",
+        &ciris_persist::federation::edition2::emit::family_of_dimension(
+            ciris_persist::ask::produce::mls::DIM_LEAF_VOUCH,
+        )
+        .expect("family"),
+        &Value::Map(members),
+    )
+    .expect("p's draft");
+    let by_p_st = w.p.engine.sign_draft(&by_p).await.expect("sign");
+    let by_p_out = e.put_edition2_statement(&by_p_st, None).await;
+    assert!(
+        by_p_out.is_ok(),
+        "the door admits another signer's withdrawal: {by_p_out:?}"
+    );
+    let listed = e
+        .mls_uncited_withdrawals(&w.gid, std::slice::from_ref(&a), chat, tr)
+        .await
+        .expect("read");
+    assert!(
+        listed.iter().all(|x| x.signer == x.member),
+        "a withdrawal by another key ends nothing and is not listed: {listed:?}"
+    );
+    assert!(
+        listed.is_empty(),
+        "p's withdrawal is the only uncited one held, and it is not listed: {listed:?}"
+    );
+}
+
+/// `commit_parents` is every row the placed Commit names: head, prev,
+/// further_prev, and `refs.also.cites` (spends AND follows).
+#[test]
+fn commit_parents_are_every_row_the_commit_names() {
+    use ciris_persist::ask::produce::mls::commit_parents;
+    let pen = Pen {
+        kid: [3; 32],
+        iss: "urn:ietf:params:oauth:ckt:sha-256:AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE".into(),
+    };
+    let (head, prev, fp, sp, fo1, fo2) = ([1; 32], [2; 32], [4; 32], [5; 32], [6; 32], [7; 32]);
+    let f = CommitFacts {
+        room: room_of("room-parents"),
+        message: b"m",
+        head: &head,
+        prev: Some(&prev),
+        further_prev: std::slice::from_ref(&fp),
+        spends: std::slice::from_ref(&sp),
+        follows: &[fo1, fo2],
+        mls: CommitMls { gen: 0, suite: 77 },
+        call: None,
+        tree: None,
+        voice: RoomVoice::Public,
+        asserted_at_ms: 1,
+    };
+    let want = [head, prev, fp, sp, fo1, fo2].map(RowId).to_vec();
+    assert_eq!(commit_parents(&f), want);
+    // ... and they are exactly the row ids the produced Commit's refs carry
+    let d = commit(&pen, &f).expect("draft");
+    let Value::Map(m) = cde::decode(&d.payload).expect("payload") else {
+        panic!("a map")
+    };
+    fn digests(v: &Value, out: &mut BTreeSet<[u8; 32]>) {
+        match v {
+            Value::Bytes(b) => {
+                if let Ok(d) = <[u8; 32]>::try_from(b.as_slice()) {
+                    out.insert(d);
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| digests(x, out)),
+            Value::Map(m) => m.iter().for_each(|(_, x)| digests(x, out)),
+            Value::Tag(_, x) => digests(x, out),
+            _ => {}
+        }
+    }
+    let refs = m
+        .iter()
+        .find(|(k, _)| matches!(k, Value::Text(x) if x == "refs"))
+        .map(|(_, v)| v)
+        .expect("refs");
+    let mut got = BTreeSet::new();
+    digests(refs, &mut got);
+    let want_set: BTreeSet<[u8; 32]> = want.iter().map(|r| r.0).collect();
+    assert_eq!(got, want_set, "the refs name exactly commit_parents");
+}
+
+both!(
+    a_device_withdraws_its_leaf_vouch_and_a_commit_follows,
+    vouch_withdrawals_and_the_commit_that_follows_them
+);
 both!(the_roster_states_its_mls_group, roster_states_mls);
 both!(
     a_last_resort_package_is_served_through_the_kernel,

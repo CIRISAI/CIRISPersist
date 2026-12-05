@@ -19,13 +19,12 @@ use ciris_persist::ask::produce::{
 };
 use ciris_persist::ask::seats::AskError;
 use ciris_persist::federation::consent_by_humans::ConsentPrincipalPath;
-use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, Draft};
+use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::federation::hard_case::ConsentState;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
-use ciris_verify_core::cde::Value;
 use ed25519_dalek::SigningKey;
 use std::sync::Arc;
 
@@ -226,19 +225,25 @@ async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64, conclu
 /// the fixtures can state it (the self roster's counted eviction needs a
 /// window the producers do not open).
 async fn end_key(store: &Engine, dev: &Person, at: u64) {
-    let t = |s: &str| Value::Text(s.to_owned());
-    let payload = Value::Map(vec![
-        (t("asserted_at"), Value::Uint(at)),
-        (t("author"), t(&dev.pen.iss)),
-        (t("cohort_scope"), t("federation")),
-    ]);
-    let rev = draft_row(
-        &dev.pen.kid,
-        &dev.pen.iss,
-        &dev.pen.iss,
-        "scores",
-        "key:revocation",
-        &payload,
+    // v62.0.5 (CC pre17, M10.6): an end names, in `refs.trusted_through`, the
+    // newest rows of the ended key it holds good (named fixture change: the
+    // bare revocation this wrote before is refused by Verify 23.15).
+    let tips: Vec<[u8; 32]> = store
+        .trusted_through_of(&dev.pen.iss)
+        .await
+        .expect("the tips")
+        .iter()
+        .map(|r| r.0)
+        .collect();
+    let rev = ciris_persist::ask::produce::revoke_key(
+        &dev.pen,
+        &ciris_persist::ask::produce::KeyRevocation {
+            revoked_key: &dev.pen.iss,
+            revoked_after_ms: None,
+            placement: ciris_persist::ask::produce::GrantPlacement::Federation,
+            trusted_through: &tips,
+            asserted_at_ms: at,
+        },
     )
     .expect("revocation draft");
     let rs = dev.engine.sign_draft(&rev).await.expect("device signs");

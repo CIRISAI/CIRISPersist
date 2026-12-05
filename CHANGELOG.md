@@ -29,6 +29,46 @@ Erased content leaves the disk, not only the reads. Found by Server on
   accepts on exactly an Update that replaces the leaf) or `NotLive`
   (withdrawn, device revoked, superseded, not yet valid, member unseated).
   No caller clock; liveness is never re-derived in persist.
+- **The MLS step (CC 5.1, pre17; Kernel 0.6.22, Verify 23.15).** Pins:
+  `kernel-v0.6.22`, the seven Verify deps at rev `0302027f` (v23.15.0), the
+  CC vendored files at pre17 (194 families). Producers: `group:roster`
+  `mls`; Commit `mls`/`call`/tree digest, no `group`; KeyPackage `suite`,
+  `last_resort` and the one joined-at cite (`KeyPackageFacts::joined_at`;
+  two cites are Verify's refusal, an unheld cite waits); Welcome `voice`;
+  leaf vouch `suite` and variable key; `also.voice` on the four.
+  `evict_device` and the resignation take `trusted_through` (at most 64,
+  `trusted_through_too_many`); `revoke_key` writes `key:revocation`;
+  `Engine::trusted_through_of`.
+  **Withdrawals.** `produce::mls::leaf_vouch_withdrawal` writes a vouch
+  withdrawal at a room's scope. The Engine's `mls_leaf_vouch_withdrawal`
+  refuses with `MlsError::WithdrawalUnanswered(row)` while the device has an
+  uncited withdrawal in the room (at most one unanswered). A Commit's
+  `also.cites` carry the withdrawals it answers, oldest first
+  (`CommitFacts::follows`; no count bound). `Engine::mls_uncited_withdrawals`
+  is the committer's read. Persist adds no scope or signer rule of its own:
+  Verify's tables give a `withdraws` none.
+  **Reads.** The `_from` reads take `me: &[Key]` (0.6.22's "reader's
+  start"); the gather includes the room's Welcome rows;
+  `Engine::mls_welcome_starts`; `CommitRow::is_acceptance` (a
+  `membership:` row whose dimension is `membership:acceptance:v1`);
+  `welcome_counts` and the `key_package_served` gate go through the Kernel.
+  A non-empty array of tag-60 redacted elements reads as Blind
+  (Verify 23.14 `carries_clear`).
+  **Trace door (M3, M3b).** A trace row's `run_kind` is derived at seal from
+  its components' signed `data.run_kind`: uniform gives that value, one
+  `mock` gives `mock`; a mix of two non-mock kinds, a component with none, a
+  value outside the six (production, prod-personal, prod-managed, qa,
+  battery, mock) or no components is `trace_field_shape_violation`, in
+  `seal_trace_row` and `keep_trace_local`. Persist's manifest-`schema` check
+  and signer-kind pre-check are gone: Verify's `check_trace_complete` and
+  `identity_types_at` judge them (`trace_field_shape_violation`,
+  `trace_signer_not_agent`), named by Verify's own tokens. Kept: manifest
+  required, the hash/length/count binding, `trace_run_kind_mock`. The blob is
+  written first; a row the door then refuses leaves no blob behind (the
+  blob is discarded unless it was held before; a store fault keeps it).
+  Witnesses: `mls_step`, `mls_rows`, `mls_reads`, `present_mls`,
+  `trace_run_kind`, on sqlite and Postgres.
+
 - **The SQLite erasure floor.** On 62.0.4 a withdrawal answered every read
   clean and still left the withdrawn chat text, the small file's bytes and
   the large file's blob in `-wal`; a checkpoint would have moved them into

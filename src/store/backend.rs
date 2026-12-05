@@ -75,6 +75,28 @@ pub trait Backend: Send + Sync {
         }
     }
 
+    /// v62.0.5 — does the blob plane already hold these trace-blob bytes? A
+    /// refused trace row removes only a blob IT stored: a blob that was held
+    /// before the row arrived stays. A backend with no blob plane holds none.
+    fn trace_blob_held(
+        &self,
+        sha256: &[u8; 32],
+    ) -> impl Future<Output = Result<bool, Error>> + Send {
+        let _ = sha256;
+        async { Ok(false) }
+    }
+
+    /// v62.0.5 — remove the bytes [`Backend::store_trace_blob`] stored for a
+    /// trace row the door then refused: a refused row leaves nothing behind
+    /// (persist never keeps what it is not party to).
+    fn discard_trace_blob(
+        &self,
+        sha256: &[u8; 32],
+    ) -> impl Future<Output = Result<(), Error>> + Send {
+        let _ = sha256;
+        async { Ok(()) }
+    }
+
     /// ## Projection-pinned (v20.1.0, CIRISPersist#477 — recorded decision)
     ///
     /// This surface reads the `trace_events` PROJECTION by design, not the

@@ -165,7 +165,7 @@ pub const VENDORED_CC_COMMIT: &str = "844d6eddf4b0655cdc72142da786d6a012c99c7d";
 /// unlike [`VENDORED_REGISTRY_SHA256`], which is CC's hash of the grammar).
 /// What `scripts/check_vendored_cc.sh` compares against the tag.
 pub const VENDORED_REGISTRY_FILE_SHA256: &str =
-    "c97776b4ed144f361188c39f2d7b4140694c025d9a2520f9187b8344df027285";
+    "0a17f6fa9d890d61c176fb22942c0aa84bf9622ef6776208c9bb66bd3d77acdc";
 
 /// SHA-256 of the vendored `namespace_match_vectors.json` FILE bytes.
 pub const VENDORED_VECTORS_FILE_SHA256: &str =
