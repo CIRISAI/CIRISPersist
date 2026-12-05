@@ -2478,6 +2478,43 @@ where
         .collect())
 }
 
+/// The identities the occurrence rows (an add or its revocation) held in `p`
+/// name for `key`: the persons it is, or was, a device of.
+fn identities_named(p: &Presented, key: &Key) -> BTreeSet<Key> {
+    let mut cands: BTreeSet<Key> = BTreeSet::new();
+    for r in p
+        .rows()
+        .iter()
+        .filter(|r| fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION))
+    {
+        if text_member(r, "occurrence_key_id").as_deref() == Some(key.as_str()) {
+            cands.extend(text_member(r, "identity_key_id"));
+        }
+    }
+    cands
+}
+
+/// v62.0.5 — `rows` (with their past) and the key lane of `key` AND of every
+/// identity the key's occurrence rows name (its self rosters, the evicted
+/// ones too), presented as every seat ask presents them. The set a row's
+/// signer is read for its person in ([`crate::ask::party::party_at`]).
+///
+/// # Errors
+/// As [`presented_over`].
+pub(super) async fn presented_with_identities<D>(
+    dir: &D,
+    rows: Vec<RowId>,
+    key: &Key,
+) -> Result<Presented, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let first = presented_over(dir, rows.clone(), vec![key.clone()]).await?;
+    let mut keys: Vec<Key> = vec![key.clone()];
+    keys.extend(identities_named(&first, key));
+    presented_over(dir, rows, keys).await
+}
+
 /// The identity a device key acts for, or `None`. The crate's `person_at`
 /// needs a row to be asked at; none is chosen here. Instead each identity the
 /// key's occurrence rows name (and the key itself) is asked
@@ -2500,16 +2537,7 @@ where
     // A key that is named as no one's device is its own identity; a key that
     // IS a device (even an evicted one) is never counted as its own identity:
     // `person_keys` of an evicted key reads it as a bare key of its own.
-    let mut cands: BTreeSet<Key> = BTreeSet::new();
-    for r in p
-        .rows()
-        .iter()
-        .filter(|r| fam(r, P_OCCURRENCE) || fam(r, P_OCCURRENCE_REVOCATION))
-    {
-        if text_member(r, "occurrence_key_id").as_deref() == Some(key.as_str()) {
-            cands.extend(text_member(r, "identity_key_id"));
-        }
-    }
+    let mut cands = identities_named(&p, key);
     if cands.is_empty() {
         cands.insert(key.clone());
     }
