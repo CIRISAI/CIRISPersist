@@ -5,7 +5,7 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [62.1.0] - unreleased
+## [62.1.0] - 2026-12-05
 
 The manifest digests of agent 3.0 (RATCHET crc-v1e §10; CIRISPersist#1308).
 
