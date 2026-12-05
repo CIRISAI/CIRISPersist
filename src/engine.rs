@@ -1249,6 +1249,41 @@ impl Engine {
         Ok(engine)
     }
 
+    /// v62.0.5 — **a per-call view of an engine that is already open**: the
+    /// same fields as [`Self::try_from_shared_with_local`], with NO
+    /// node-seat conflict. Opening an engine claims (and conflict-checks) the
+    /// seat; a view built on every PyO3 call must not, or the agent engine of
+    /// a split home — whose node took the seat after the agent opened — is
+    /// refused `node_key_conflict` on every later call. It may fill an EMPTY
+    /// seat (the signer answers on the first poll); a held seat is never
+    /// moved or refused. A signer that answers `Pending` leaves the seat to
+    /// the lazy path, as the open constructors.
+    pub(crate) fn view_of_opened(
+        backend: BackendDispatch,
+        signer: Arc<dyn HardwareSigner>,
+        local_signer: Option<Arc<LocalSigner>>,
+    ) -> Engine {
+        let engine = Engine {
+            backend,
+            signer,
+            local_signer,
+            replication_config: None,
+            disk_pressure_config: None,
+            disk_pressure_state: None,
+            trace_signers: Arc::from(Vec::new()),
+            withdrawn_sweep: Arc::default(),
+            file_park: Arc::default(),
+            withdrawn_keep: crate::federation::withdrawn_content::KeepPolicy::default(),
+        };
+        #[cfg(any(feature = "postgres", feature = "sqlite"))]
+        if engine.backend_node_key_id().is_none() {
+            // An empty seat: the open path's claim, never a conflict (none
+            // is held to conflict with).
+            let _ = engine.tell_shared_backend_its_node_key();
+        }
+        engine
+    }
+
     /// v62.0.3 — **the split home's node engine**: an engine over THIS
     /// engine's backend whose signer is `node`, the node key split off from
     /// this engine's key (CIRISServer's split home: the engine signs as the

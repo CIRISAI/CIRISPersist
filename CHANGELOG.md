@@ -22,6 +22,22 @@ Erased content leaves the disk, not only the reads. Found by Server on
   refusal. Witness `tests/node_seat_and_retired_key_door.rs` (sqlite,
   postgres): the seat is the node's after every step of the split home's
   sequence, and the shared constructor still gives `node_key_conflict`.
+- **The PyO3 surface no longer refuses every call of the agent Engine in a
+  split home (`node_key_conflict`).** Every PyO3 door built its per-call
+  `Engine` view through `try_from_shared_with_local`, which claims and
+  conflict-checks the node seat; after the node split off and took the seat,
+  every later call through the agent's Python `Engine` (Server's 365-day
+  `register_self_federation_key("agent")` renewal) was a `RuntimeError`. The
+  claim belongs to OPENING an engine. The 24 per-call views (`shared_view`)
+  and the consent-sweep view in `receive_and_persist` now use the crate-private
+  `Engine::view_of_opened`: the same fields, no conflict, an empty seat may be
+  filled, a held seat is never moved or refused. The open paths
+  (`try_from_shared_with_local`, the process-singleton `current_rust_engine`)
+  keep the conflict; the Rust assertion that the agent key after the split is
+  `NodeKeyConflict` stays. Witness `ffi::pyo3::node_seat_view_tests` (sqlite,
+  postgres): the agent Engine re-registers `agent` after the split, gets the
+  same identity ref, one more ordinary call succeeds, the seat stays the node's,
+  and each key has one record with one type.
 - **`Engine::register_federation_key` is retired by name.** The JSON key
   door's `put_public_key` has been `Unsupported` since 62.0.4, so the door
   failed with "directory ops proxy: method put_public_key has no DirectoryOp"

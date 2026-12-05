@@ -4788,25 +4788,13 @@ impl PyEngine {
                                         crate::engine::BackendDispatch::Sqlite(b.clone())
                                     }
                                 };
-                                // LF-fix2 (P4) — a best-effort chokepoint:
-                                // a `node_key_conflict` is logged like its
-                                // other failures (every door of the same
-                                // engine refuses on it typed).
-                                let engine = match crate::Engine::try_from_shared_with_local(
+                                // A per-call view of the open engine: no
+                                // seat conflict (v62.0.5, `shared_view`).
+                                let engine = crate::Engine::view_of_opened(
                                     backend,
                                     signer,
                                     Some(local_signer),
-                                ) {
-                                    Ok(engine) => engine,
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            error = %e,
-                                            "receive_and_persist: consent-sweep chokepoint (a) \
-                                             skipped: no engine view"
-                                        );
-                                        return;
-                                    }
-                                };
+                                );
                                 runtime.block_on(async move {
                                     if let Err(e) = engine.promote_consented_backlog().await {
                                         tracing::warn!(
@@ -26855,18 +26843,20 @@ mod lens_query_error {
 }
 pub use lens_query_error::LensQueryError;
 
-/// v62.0.0 (LF-fix2, P4) — **the one shared Engine view every PyO3 path
-/// builds**, through [`Engine::try_from_shared_with_local`](crate::Engine::try_from_shared_with_local):
-/// a `node_key_conflict` (the shared backend already knows a DIFFERENT
-/// identity-ref as its node key) is a Python `RuntimeError`, the class the
-/// engine-open errors use (`connect: ..`, `migrations: ..`), never a panic.
+/// v62.0.5 — **the one per-call Engine view every PyO3 door builds**, through
+/// [`Engine::view_of_opened`](crate::Engine::view_of_opened): the seat claim
+/// and its `node_key_conflict` belong to OPENING an engine
+/// (`try_from_shared_with_local`, the cell construct path), never to every
+/// call's view — a split home's node takes the seat after the agent engine
+/// opened, and the agent's later calls must not be refused for it. Infallible;
+/// the `PyResult` keeps the call sites' shape.
+#[allow(clippy::unnecessary_wraps)]
 fn shared_view(
     backend: crate::engine::BackendDispatch,
     signer: Arc<dyn ciris_keyring::HardwareSigner>,
     local_signer: Option<Arc<crate::signing::LocalSigner>>,
 ) -> PyResult<crate::Engine> {
-    crate::Engine::try_from_shared_with_local(backend, signer, local_signer)
-        .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    Ok(crate::Engine::view_of_opened(backend, signer, local_signer))
 }
 
 /// v0.5.3 (CIRISPersist#27) — wrap a PyO3 method body with explicit
@@ -27534,6 +27524,8 @@ fn install_panic_logger() -> bool {
 /// and postgres.
 #[cfg(test)]
 mod capsule_names_1242_tests;
+#[cfg(test)]
+mod node_seat_view_tests;
 
 /// v2.0.5 — walk every tenant's audit chain. Independent of any
 /// external registry: persist validates its own chain integrity.
