@@ -76,9 +76,9 @@ Agent 3 uses trace schema version 4 (CIRISAgent 2.25.0, trace format 4.0.0).
   (IDMA_RESULT, any); `iris_v_failed`, `iris_g_failed`, `iris_f_failed`
   (CONSCIENCE_RESULT, any). The existing rows stay, so v2.24.x agents still
   read. `TraceSummary` gains one `Option` field per row (a struct literal
-  must name them); `TRACE_SUMMARY_EXTRACTION_SHA256` moves to
-  `33b85a76…`, which Server's `/v1/health` and the agent's emitter test
-  assert.
+  must name them); `TRACE_SUMMARY_EXTRACTION_SHA256` moves (to
+  `91e5fa5b…` with the eleventh row below), which Server's `/v1/health` and
+  the agent's emitter test assert.
 - **Three ACTION_RESULT rows.** `benefit_exchanged` (any),
   `requester_kind` (owner | other | none) and `run_kind` (the signed run
   kind the scorer selects production rows by), each a `TraceSummary`
@@ -94,10 +94,19 @@ Agent 3 uses trace schema version 4 (CIRISAgent 2.25.0, trace format 4.0.0).
   as 3.1.0–3.3.0 before it.
 - **Trace format 4.0.0 vendored.** `trace_format_v4_0_0.json`, byte-exact
   from CIRISAgent@0b546b038 (blob 3b51b40a, the agent's LOCKED 4.0.0;
-  it adds VERB_SECOND_PASS_RESULT `m1_confidence` and CONSCIENCE_RESULT
-  `iris_f.difference_required`, neither a summary row), pinned by
+  it adds VERB_SECOND_PASS_RESULT `m1_confidence`, a summary row
+  (below), and CONSCIENCE_RESULT `iris_f.difference_required`, not one), pinned by
   `TRACE_FORMAT_V4_0_0_PIN`; a trace declaring
   `deployment_profile.trace_format_version` "4.0.0" validates against it.
+  Re-pinned to CIRISAgent@f20bbe087 (blob a678e501, sha256 c6dd24f7…; RATCHET 35e6e4d) for
+  crc-v1e §8: ACTION_RESULT `manifest_digest_alg`, `call_manifest_digests`,
+  `thought_manifests_digest` and, on a task-ending thought,
+  `task_thought_ids`, `task_thought_manifests`, `task_policy_digests`,
+  `task_manifests_digest`; CONSCIENCE_RESULT `verdict_read_stages`,
+  `verdict_read_calls`; the manifest segment's `output_of`. A call with no
+  manifest is the string "none" in `call_manifest_digests` (no null);
+  `output_of` is a 32-hex call id, "engine" or "unknown". None is a
+  summary row, so the extraction manifest does not move for them.
   The agent declares it once its `TRACE_FORMAT_MIN_PERSIST` names this
   release.
 - **Witnesses.** `trace_schema_v4_summary` (sqlite + postgres: each fold,
@@ -109,6 +118,26 @@ Agent 3 uses trace schema version 4 (CIRISAgent 2.25.0, trace format 4.0.0).
   exchange a benefit. Those batches come from a 0.5.255
   seal (stamped 3.0.0, no format declared); a whole trace declaring 4.0.0
   comes only from a 0.6 seal.
+- **An eleventh summary row, `m1_confidence`** (RATCHET crc-v1e §7).
+  VERB_SECOND_PASS_RESULT `m1_confidence` (the agent's confidence in its M1
+  verdict, 0..1, generic), mean over the trace's results, appended to
+  `TRACE_SUMMARY_EXTRACTION` and read as `TraceSummary::m1_confidence`;
+  `TRACE_SUMMARY_EXTRACTION_SHA256` is
+  `91e5fa5b…` (it was `33b85a76…` before this row). `iris_f.difference_required`
+  stays not a row.
+
+**`Engine::accord_roster` / `Engine.accord_roster_json`** (CSD-067 §2
+`accord:holders`, §3 "the holder roster"). One read of who the accord is on
+this node: the bundle(s) in force (object id, version, `asserted_at`, `prev`,
+halt fuse, scope; each tip of a fork, `forked` true), the holders (identity
+reference, `kid`, hardware class, post-quantum custody, recovery commitment,
+key-record row id), the serve seats, and the threshold `(m, n)` as
+`accord_threshold` answers it. A host no longer decodes
+`trust_root_bundle_response_json`. Only what the bundle SIGNS is served: no
+holder names (the ceremony's `A1`/`B1`/`C1` ride no wire) and no key bytes
+(fetch the record). Nothing held answers `held: false`, empty lists and the
+strict majority of no holders, never an error; a directory failure raises.
+`genesis::accord_roster_of` is the pure form.
 
 The capacity scorer's reads (CIRISServer#931; Eric: all of it rides this cut).
 
@@ -117,6 +146,16 @@ The capacity scorer's reads (CIRISServer#931; Eric: all of it rides this cut).
   summary's (the latest component timestamp). Decided per trace, so a
   trace is in or out whole; no node clock decides membership (RATCHET
   crc-v1e §5 rule 7), unlike `admitted_window`.
+- **`TraceFilter::agent_identity_ref` and `ReadEngine::trace_agents`**
+  (`Engine::trace_agents`). The filter keeps the traces whose row `iss` is the
+  given identity reference (the admitted row's `signing_key_id`, as
+  `distinct_requesters` reads it), AND-composed with every other filter; a
+  kept-local trace (signed by a name) and a value that is not a reference
+  match nothing. `trace_agents(window, scope)` returns the distinct
+  identity references of the trace rows admitted in `window` (the
+  `admitted_window` rule), sorted, from one `SELECT DISTINCT` per backend;
+  the scope gate (§4.3) applies as on every trace read. Both read rule 1 only:
+  an earlier-form named key an upgraded node holds is not matched by name.
 - **`TraceSummary::agent_identity_ref`.** The agent's identity reference in
   `iss` form, on every summary read of both backends. An admitted trace's
   `signature_key_id` is already its row's verified `iss`, stable across

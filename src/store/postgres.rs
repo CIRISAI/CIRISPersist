@@ -21812,6 +21812,7 @@ fn pg_row_to_trace_summary(
         iris_v_failed: row.safe_get("iris_v_failed")?,
         iris_g_failed: row.safe_get("iris_g_failed")?,
         iris_f_failed: row.safe_get("iris_f_failed")?,
+        m1_confidence: row.safe_get("m1_confidence")?,
         agent_identity_ref: None,
         benefit_exchanged: row.safe_get("benefit_exchanged")?,
         requester_kind: row.safe_get("requester_kind")?,
@@ -22106,6 +22107,38 @@ impl crate::read::ReadEngine for PostgresBackend {
     }
 
     /// Section A: single-trace summary lookup.
+    async fn trace_agents(
+        &self,
+        window: crate::read::TimeWindow,
+        scope: crate::scope::CallerScope,
+    ) -> Result<Vec<String>, crate::read::Error> {
+        let client = self
+            .checkout()
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("pool: {e}")))?;
+        // The window and the scope gate are the ones every trace read uses.
+        let filter = crate::read::TraceFilter {
+            admitted_window: Some(window),
+            ..Default::default()
+        };
+        let (where_sql, params) = build_scope_filter_where(&filter, &scope)?;
+        let sql = format!(
+            "SELECT DISTINCT signing_key_id FROM cirislens.trace_events {where_sql} \
+             AND signing_key_id IS NOT NULL"
+        );
+        let params_ref: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            params.iter().map(|p| p.as_ref() as _).collect();
+        let rows = client
+            .query(&sql, &params_ref[..])
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("trace_agents: {e}")))?;
+        let keys = rows
+            .iter()
+            .map(|r| r.safe_get::<String, _>(0))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(crate::ceg::list::agent_identity::references_among(keys))
+    }
+
     async fn distinct_requesters(
         &self,
         agent_identity_ref: &str,
@@ -24605,6 +24638,18 @@ fn pg_trace_filter_parts(
     if let Some(h) = &filter.agent_id_hash {
         params.push(Box::new(h.clone()));
         where_parts.push(format!("agent_id_hash = ${}", params.len()));
+    }
+    // v62.0.5 — the agent's identity reference IS the admitted row's
+    // `signing_key_id` (its verified `iss`), as in `distinct_requesters`.
+    if let Some(r) = &filter.agent_identity_ref {
+        if ciris_verify_core::edition2::is_identity_ref(r) {
+            params.push(Box::new(r.clone()));
+            where_parts.push(format!("signing_key_id = ${}", params.len()));
+        } else {
+            // A name is not a reference: never match a kept-local trace
+            // that carries that name.
+            where_parts.push("1 = 0".to_owned());
+        }
     }
     if let Some(n) = &filter.agent_name {
         params.push(Box::new(n.clone()));

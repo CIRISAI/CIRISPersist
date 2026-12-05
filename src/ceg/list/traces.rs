@@ -145,6 +145,10 @@ pub struct TraceSummary {
     pub iris_g_failed: Option<bool>,
     /// True if the IRIS-F shard failed on any conscience result.
     pub iris_f_failed: Option<bool>,
+    /// v62.0.5 (RATCHET crc-v1e §7) — the agent's confidence in its M1
+    /// verdict, 0..1 (VERB_SECOND_PASS_RESULT `m1_confidence`; the mean when
+    /// a trace carries more than one). `None` when no such result.
+    pub m1_confidence: Option<f64>,
     /// v62.0.5 (trace schema 4) — true if the action exchanged a benefit
     /// (ACTION_RESULT). The requester's pseudonym is never listed.
     pub benefit_exchanged: Option<bool>,

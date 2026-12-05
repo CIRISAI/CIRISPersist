@@ -919,8 +919,10 @@ pub fn verify_accord_manifest_v2_with_key(
 }
 
 /// **The bytes a holder signs for an identity template manifest**:
-/// [`domain_preimage`]`(IdentityTemplate, message)`, where `message` is the
-/// template manifest's own bytes as the Agent's tooling fixes them.
+/// [`domain_preimage`]`(IdentityTemplate, message)`, 86 bytes, where
+/// `message` is the 32-byte statement digest
+/// [`identity_template_v1_message`](crate::federation::edition2::signing_domain::identity_template_v1_message)`(manifest_sha256_hex,
+/// manifest_size, signer_identity)`. It is never the manifest's own bytes.
 #[must_use]
 pub fn identity_template_preimage(message: &[u8]) -> Vec<u8> {
     domain_preimage(SigningDomain::IdentityTemplate, message)

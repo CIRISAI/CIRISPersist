@@ -189,7 +189,7 @@ async fn the_requester_members_read_back_and_the_pseudonym_is_never_listed() {
 /// three ACTION_RESULT requester rows (24a8049f) and the seven version and
 /// policy rows (650ad94b). Fixtures sealed before a row's members existed
 /// must read `None` for it.
-const V4: [&str; 20] = [
+const V4: [&str; 21] = [
     "pdma_plausibility_score",
     "pdma_domain_alignment",
     "pdma_ethical_alignment_score",
@@ -200,6 +200,7 @@ const V4: [&str; 20] = [
     "iris_v_failed",
     "iris_g_failed",
     "iris_f_failed",
+    "m1_confidence",
     "benefit_exchanged",
     "requester_kind",
     "run_kind",
@@ -274,6 +275,7 @@ fn every_v4_row_is_a_member_of_the_vendored_format() {
         "CONSCIENCE_RESULT" => "ConscienceResultData",
         "ACTION_RESULT" => "ActionResultData",
         "SNAPSHOT_AND_CONTEXT" => "SnapshotAndContextData",
+        "VERB_SECOND_PASS_RESULT" => "VerbSecondPassResultData",
         other => panic!("no v4 row reads {other}"),
     };
     for f in summary_fields().iter().filter(|f| V4.contains(&f.alias)) {
@@ -290,7 +292,7 @@ fn every_v4_row_is_a_member_of_the_vendored_format() {
             .iter()
             .filter(|f| V4.contains(&f.alias))
             .count(),
-        20
+        21
     );
 }
 
@@ -366,4 +368,101 @@ async fn the_agents_components_reach_the_ten_summary_fields() {
             }
         }
     }
+}
+
+/// A validator for one component's data definition of the vendored 4.0.0
+/// format (the schema is closed per component: `additionalProperties`
+/// false).
+fn component_validator(definition: &str) -> jsonschema::Validator {
+    let mut schema: Value = serde_json::from_str(TRACE_FORMAT_V4_0_0_PIN.schema).unwrap();
+    let target = if definition.starts_with('#') {
+        definition.to_owned()
+    } else {
+        format!("#/definitions/{definition}")
+    };
+    schema["$ref"] = Value::String(target);
+    jsonschema::validator_for(&schema).expect("the vendored schema compiles")
+}
+
+/// crc-v1e §8 (RATCHET 35e6e4d): the call-manifest members validate, in the
+/// shapes the agent seals. A call with no manifest is the word "none"; a
+/// null element is refused; and the format stays closed (an unknown member
+/// is refused).
+#[test]
+fn the_section_8_members_validate_and_the_format_stays_closed() {
+    let digest = "ab".repeat(32);
+    let action = component_validator("ActionResultData");
+    let action_data = |digests: Value| {
+        serde_json::json!({
+            "run_kind": "production",
+            "advisory_rule": false,
+            "amendment_in_force": false,
+            "benefit_exchanged": false,
+            "id_scoped": false,
+            "requester_kind": "none",
+            "signed_guidance_in_force": false,
+            "manifest_digest_alg": "sha-256",
+            "thought_manifests_digest": digest,
+            "call_manifest_digests": digests,
+        })
+    };
+    let ok = action_data(serde_json::json!([digest, "none"]));
+    assert!(
+        action.is_valid(&ok),
+        "ACTION_RESULT with call_manifest_digests [digest, \"none\"]: {:?}",
+        action.iter_errors(&ok).next().map(|e| e.to_string())
+    );
+
+    // (2) a null element is refused.
+    let null_elem = action_data(serde_json::json!([digest, null]));
+    assert!(
+        !action.is_valid(&null_elem),
+        "a null element of call_manifest_digests is refused"
+    );
+
+    // CONSCIENCE_RESULT: the verdict-read members, and output_of's shapes.
+    let conscience = component_validator("ConscienceResultData");
+    let call = "0f".repeat(16);
+    let conscience_ok = serde_json::json!({
+        "run_kind": "production",
+        "verdict_read_stages": ["voice", "fidelity", "govrule", "govrecord"],
+        "verdict_read_calls": [call],
+    });
+    assert!(
+        conscience.is_valid(&conscience_ok),
+        "CONSCIENCE_RESULT verdict_read_stages / verdict_read_calls: {:?}",
+        conscience
+            .iter_errors(&conscience_ok)
+            .next()
+            .map(|e| e.to_string())
+    );
+    let bad_stage = serde_json::json!({
+        "run_kind": "production",
+        "verdict_read_stages": ["nonsense"],
+    });
+    assert!(
+        !conscience.is_valid(&bad_stage),
+        "a verdict_read_stage outside the closed set is refused"
+    );
+
+    // A context-manifest segment's `output_of`: call ids, "engine", "unknown".
+    let output_of = component_validator(
+        "#/definitions/ContextManifest/properties/segments/items/properties/output_of",
+    );
+    assert!(output_of.is_valid(&serde_json::json!(["engine", "unknown", call])));
+    assert!(!output_of.is_valid(&serde_json::json!(["nobody"])));
+
+    // (3) an unknown member is still refused, on both.
+    let mut unknown = ok.clone();
+    unknown["not_a_member"] = Value::Bool(true);
+    assert!(
+        !action.is_valid(&unknown),
+        "an unknown ACTION_RESULT member is refused"
+    );
+    let mut unknown_c = conscience_ok.clone();
+    unknown_c["not_a_member"] = Value::Bool(true);
+    assert!(
+        !conscience.is_valid(&unknown_c),
+        "an unknown CONSCIENCE_RESULT member is refused"
+    );
 }

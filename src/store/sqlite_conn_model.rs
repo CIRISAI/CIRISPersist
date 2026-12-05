@@ -635,6 +635,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("get_calibration_bundle_by_version", ConnClass::Read),
     ("get_current_calibration_bundle", ConnClass::Read),
     ("distinct_requesters", ConnClass::Read),
+    ("trace_agents", ConnClass::Read),
     ("served_traces", ConnClass::Read),
     ("get_detection_events", ConnClass::Read),
     ("get_edge_detection_events", ConnClass::Read),

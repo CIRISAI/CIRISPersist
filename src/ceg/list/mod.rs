@@ -20,6 +20,10 @@ pub mod trace_admission_invariants;
 /// v62.0.5 (CIRISServer#931) — `agent_identity_ref`, both backends.
 #[cfg(test)]
 mod trace_agent_identity;
+/// v62.0.5 (RATCHET crc-v1e §7) — the identity-ref filter and `trace_agents`,
+/// both backends.
+#[cfg(test)]
+mod trace_agent_reads;
 /// v62.0.5 (CIRISServer#931) — the completed-at window, both backends.
 #[cfg(test)]
 mod trace_completed_window;

@@ -17762,6 +17762,7 @@ fn sqlite_row_to_trace_summary(
         iris_v_failed: sqlite_opt_bool(row, "iris_v_failed")?,
         iris_g_failed: sqlite_opt_bool(row, "iris_g_failed")?,
         iris_f_failed: sqlite_opt_bool(row, "iris_f_failed")?,
+        m1_confidence: row.get("m1_confidence")?,
         agent_identity_ref: None,
         benefit_exchanged: sqlite_opt_bool(row, "benefit_exchanged")?,
         requester_kind: row.get("requester_kind")?,
@@ -18007,6 +18008,20 @@ fn sqlite_filter_where(
     if let Some(h) = &filter.agent_id_hash {
         binds.push(SqlValue::Text(h.clone()));
         parts.push(format!("agent_id_hash = ?{}", binds.len()));
+    }
+    // v62.0.5 — the agent's identity reference IS the admitted row's
+    // `signing_key_id` (its verified `iss`); the same equality
+    // `distinct_requesters` reads. A kept-local trace carries a name, never
+    // a reference, so no reference equals it.
+    if let Some(r) = &filter.agent_identity_ref {
+        if ciris_verify_core::edition2::is_identity_ref(r) {
+            binds.push(SqlValue::Text(r.clone()));
+            parts.push(format!("signing_key_id = ?{}", binds.len()));
+        } else {
+            // A name is not a reference: never match a kept-local trace
+            // that carries that name.
+            parts.push("1 = 0".to_owned());
+        }
     }
     if let Some(n) = &filter.agent_name {
         binds.push(SqlValue::Text(n.clone()));
@@ -18345,6 +18360,39 @@ impl crate::read::ReadEngine for SqliteBackend {
             None
         };
         Ok(crate::read::TraceListPage { items, next_cursor })
+    }
+
+    async fn trace_agents(
+        &self,
+        window: crate::read::TimeWindow,
+        scope: crate::scope::CallerScope,
+    ) -> Result<Vec<String>, crate::read::Error> {
+        // The window and the scope gate are the ones every trace read uses,
+        // so a trace is "admitted in the window" exactly as
+        // `TraceFilter::admitted_window` says.
+        let filter = crate::read::TraceFilter {
+            admitted_window: Some(window),
+            ..Default::default()
+        };
+        let (where_sql, binds) = sqlite_scope_filter_where(&filter, &scope)?;
+        let sql = format!(
+            "SELECT DISTINCT signing_key_id FROM trace_events {where_sql} \
+             AND signing_key_id IS NOT NULL"
+        );
+        let keys = self
+            .read(move |conn| -> Result<Vec<String>, crate::read::Error> {
+                let mut stmt = conn
+                    .prepare(&sql)
+                    .map_err(sqlite_read_err("trace_agents prepare"))?;
+                let rows = stmt
+                    .query_map(params_from_iter(binds.iter()), |r| r.get::<_, String>(0))
+                    .map_err(sqlite_read_err("trace_agents query"))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(sqlite_read_err("trace_agents row"))?;
+                Ok(rows)
+            })
+            .await?;
+        Ok(crate::ceg::list::agent_identity::references_among(keys))
     }
 
     async fn distinct_requesters(

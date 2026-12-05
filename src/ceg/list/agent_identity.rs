@@ -58,6 +58,20 @@ where
     Ok(Some(crate::ceremony::identity_ref_of(&composite)))
 }
 
+/// The identity references among the DISTINCT `signing_key_id`s a trace read
+/// returned (distinctness is the query's: nothing here dedups), sorted ascending by byte (one order on both backends, whatever
+/// the database's collation). A key id that is a NAME (a kept-local trace
+/// carries the name its agent wrote) names no agent and drops out: the rule-1
+/// reading the `agent_identity_ref` filter and `distinct_requesters` share.
+pub(crate) fn references_among(keys: Vec<String>) -> Vec<String> {
+    let mut refs: Vec<String> = keys
+        .into_iter()
+        .filter(|k| ciris_verify_core::edition2::is_identity_ref(k))
+        .collect();
+    refs.sort();
+    refs
+}
+
 /// Fill `agent_identity_ref` on every summary, resolving each distinct
 /// `agent_key_id` once.
 ///

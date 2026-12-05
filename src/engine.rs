@@ -5962,6 +5962,33 @@ impl Engine {
         }
     }
 
+    /// v62.0.5 (RATCHET crc-v1e §7) -- **the agents that have traces admitted
+    /// in `window`**: the distinct agent identity references (the admitted
+    /// trace row's `iss`, [`TraceSummary::agent_identity_ref`](crate::read::TraceSummary))
+    /// of the trace rows this node admitted in `window` (`since <= admitted_at
+    /// < until`, the rule of
+    /// [`TraceFilter::admitted_window`](crate::read::TraceFilter)), sorted
+    /// ascending. A trace with no identity reference (kept local) names no
+    /// agent. Gated by `scope` as every trace read is (§4.3), where
+    /// [`Self::distinct_requesters`] (a count) is not: this lists identities.
+    ///
+    /// # Errors
+    /// [`crate::read::Error::Backend`] on a store failure.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn trace_agents(
+        &self,
+        window: crate::read::TimeWindow,
+        scope: crate::scope::CallerScope,
+    ) -> Result<Vec<String>, crate::read::Error> {
+        use crate::ceg::ReadEngine;
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => b.trace_agents(window, scope).await,
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => b.trace_agents(window, scope).await,
+        }
+    }
+
     /// v62.0.5 — **the party `signer` speaks for at the held row `row`**
     /// (CC C1.8; the Kernel's `party_of` over the seat lane's reading): the
     /// person at THAT row, never at the head, so an evicted device's earlier
@@ -7273,6 +7300,45 @@ impl Engine {
             m: crate::federation::admission::accord_threshold(n),
             n,
         })
+    }
+
+    /// v62.0.5 (CSD-067 §2 `accord:holders`, §3 "the holder roster") —
+    /// **who the accord is on this node**, in one read: the bundle(s) in force
+    /// (object id, version, `asserted_at`, `prev`, halt fuse, scope), the
+    /// holders (identity reference, `kid`, hardware class, post-quantum
+    /// custody, recovery commitment, key-record row id), the serve seats, and
+    /// the threshold `(m, n)` exactly as [`Self::accord_threshold`] answers
+    /// it. A host no longer decodes `trust_root_bundle_response_json` itself.
+    ///
+    /// Only what the bundle SIGNS is served: no name for a holder (the
+    /// ceremony's `A1`/`B1`/`C1` ride no wire) and no key bytes (fetch the
+    /// `record`). A node holding no genesis answers `held: false` with empty
+    /// lists, never an error: "no accord" and "could not read" are opposite
+    /// facts.
+    ///
+    /// # Errors
+    /// A directory read failure.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn accord_roster(
+        &self,
+    ) -> Result<crate::federation::edition2::genesis::AccordRoster, crate::federation::Error> {
+        let dir = self.federation_directory();
+        let state = crate::federation::edition2::genesis::genesis_in_force(dir.as_ref()).await?;
+        // The threshold is the one `accord_threshold` answers (the kernel's
+        // holders in force, not this roster's list). With no genesis held
+        // there are no holders in force: n = 0, and the strict majority of 0.
+        let t = if state.is_held() {
+            self.accord_threshold().await?
+        } else {
+            crate::federation::AccordThreshold {
+                m: crate::federation::admission::accord_threshold(0),
+                n: 0,
+            }
+        };
+        Ok(crate::federation::edition2::genesis::accord_roster_of(
+            &state,
+            (t.m, t.n),
+        ))
     }
 
     /// v13.0.0 (CIRISPersist#372) — enumerate the **canonical / founding
