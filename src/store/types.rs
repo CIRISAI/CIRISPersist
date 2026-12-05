@@ -197,37 +197,22 @@ pub struct TraceEventRow {
     /// sha256 of canonical(component.data_pre_scrub) — proves what
     /// the scrubber input was without retaining the original bytes.
     pub original_content_hash: Option<String>,
-    /// base64(ed25519_sign(canonical(component.data_post_scrub))) —
-    /// cryptographic proof that *this deployment* processed *this
-    /// payload* at *this time*, verifiable by any peer with the
-    /// deployment's published public key.
-    pub scrub_signature: Option<String>,
     /// The deployment's signing-key id (lens-scrub-v1, etc.). Same
     /// key as the agent's wire-format §8 key on Phase 2+
     /// deployments — single-key principle.
     pub scrub_key_id: Option<String>,
-    /// When the scrub+sign happened. Bounds the window between the
+    /// When the scrub happened. Bounds the window between the
     /// trace's `completed_at` and lens handling.
     pub scrub_timestamp: Option<chrono::DateTime<chrono::Utc>>,
 
     // ─── v32.0.0 (CIRISPersist#690) scrub TREATMENT columns.
     //
-    // These are not decoration beside the envelope — they are INSIDE its
-    // signature preimage, so a verifier that cannot read them cannot rebuild
-    // the preimage and cannot check `scrub_signature` at all.
-    //
-    // That is not hypothetical. #690 widened the preimage from
-    // `canonical(post_scrub)` to the whole envelope, and shipped without these
-    // columns: the signature was covering three values that were stored
-    // NOWHERE. It verified at signing time and was unverifiable by anyone,
-    // forever after, which is strictly worse than the ambiguity it set out to
-    // fix. Caught by the AV-24 round-trip witness, which is the only test that
-    // rebuilds the preimage from a STORED row rather than from the in-memory
-    // envelope it was just handed.
-    //
-    // Rule this encodes: **every field in a signature preimage must be
-    // recoverable from what is persisted.** The preserve set must equal the
-    // verified set.
+    // These state what the scrub actually did (named-entity pass, level
+    // treated at, model digest), so a receiver enforcing "properly scrubbed"
+    // can read them. v62.0.5 — the plain-Ed25519 scrub signature that once
+    // covered them is retired (nothing verified it; the trace's own composite
+    // edition-2 statement is the signed object); the `scrub_signature` column
+    // stays in the shipped schema, no longer written.
     /// v32.1.0 (CIRISPersist#606) — **when THIS node admitted the row**, on its
     /// own clock. `None` on rows written before V128.
     ///
@@ -287,14 +272,14 @@ pub struct TraceEventRow {
     // signature — the trace-tier hybrid hard cut against HNDL
     // forge-later. Mirrors the federation key split
     // (`scrub_signature_classical` + `scrub_signature_pqc`,
-    // KeyRecord/V004). All NULLABLE: classical pre-#225 rows + the
-    // `2.7.legacy` pre-verified carve-out write `None`; presence for
-    // new Full-mode writes is enforced by the ingest gate, not a column
-    // constraint.
+    // KeyRecord/V004). All NULLABLE: rows stored before v62.0.5
+    // (classical pre-#225 and the pre-verified carve-out) hold `None`; since
+    // v62.0.5 the ingest gate refuses an earlier-form trace under every
+    // verify mode, so a new row carries the composite.
     /// Base64 (standard) ML-DSA-65 producer signature over the SAME
     /// canonical bytes the Ed25519 [`signature`](Self::signature)
     /// covers. `verify_hybrid` binds it to the classical sig (it signs
-    /// `canonical || classical`). `None` = classical-only row (legacy /
+    /// `canonical || classical`). `None` = a row stored before v62.0.5 (a
     /// pre-#225 / pre-verified carve-out).
     pub signature_ml_dsa_65: Option<String>,
     /// Base64 (standard) producer ML-DSA-65 public key (1952 raw

@@ -54,9 +54,10 @@
 //! `HardwareSigner`/`PqcSigner` method **using persist's own compiled
 //! vtable** — the only vtable guaranteed to match the trait object's
 //! layout, because persist built both. Crucially, persist's own code
-//! statically resolves `Sign` → `HardwareSigner::sign` and `PqcSign` →
-//! `PqcSigner::sign`, so the classical-vs-PQC and method-slot selection
-//! can never be skewed by a consumer's stale layout. The result — raw
+//! statically resolves `SignComposite` → `LocalSigner::sign_composite`
+//! (v62.0.5: the ONLY signing op — the classical-only `Sign` and the
+//! ML-DSA-only `PqcSign` ops are removed), so the algorithm and method-slot
+//! selection can never be skewed by a consumer's stale layout. The result — raw
 //! signature / public-key **bytes** — is serialized to a
 //! [`SignerOpResult`] and handed back through a callback.
 //!
@@ -104,7 +105,7 @@
 //! so every signer failure is flattened to [`SignerOpResult::Err`]`(String)`
 //! carrying the error string. Absence of a PQC signer is NOT an error: it
 //! is represented as `Ok(None)` inside the PQC result variants (see
-//! [`SignerOp::PqcSign`] / [`SignerOp::PqcPublicKey`]).
+//! [`SignerOp::PqcPublicKey`]).
 
 use std::ffi::c_void;
 use std::future::Future;
@@ -153,8 +154,10 @@ pub const SIGNER_ABI_VERSION: u32 = 1;
 /// Same discipline as [`crate::ffi::directory_capsule::DirectoryOp`]:
 ///
 /// - **New operations MUST be added at the END.** Never insert in the
-///   middle, reorder, remove, rename, or change an existing variant's
-///   field set/types.
+///   middle, reorder, rename, or change an existing variant's field
+///   set/types. (v62.0.5 is the one removal: the classical-only `Sign` and
+///   the ML-DSA-only `PqcSign` ops are gone — a clean break; an op sent by
+///   name to a wheel that lacks it gets a [`SignerOpResult::Err`].)
 /// - An older consumer never constructs the newer variants; a newer
 ///   consumer talking to an older wheel that lacks a variant gets a clean
 ///   deserialize failure → the wheel builds a [`SignerOpResult::Err`]
@@ -166,17 +169,15 @@ pub const SIGNER_ABI_VERSION: u32 = 1;
 /// the property that makes wrong-algorithm signing impossible.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum SignerOp {
-    /// Classical Ed25519 sign: `signer.sign(data).await`. Result:
-    /// [`SignerOpResult::Signature`] (64-byte Ed25519 signature bytes).
-    Sign {
-        /// The bytes to sign.
-        data: Vec<u8>,
-    },
-    /// PQC ML-DSA-65 sign: `pqc_signer.sign(data).await`. Result:
-    /// [`SignerOpResult::MaybeSignature`] — `Some(sig)` (3309-byte
-    /// ML-DSA-65 signature bytes) when a PQC signer is configured, `None`
-    /// when it is absent.
-    PqcSign {
+    /// **The only signing op** (v62.0.5; CC 2.6.1.7): the composite
+    /// ML-DSA-65-Ed25519 signature over `data`
+    /// (`LocalSigner::sign_composite`), 3373 bytes, ONE atomic signature.
+    /// Result: [`SignerOpResult::Signature`]. A handle with no local signer,
+    /// or one with no ML-DSA-65 half, answers [`SignerOpResult::Err`] — it
+    /// never falls back to a classical-only or ML-DSA-only signature. v62.0.5
+    /// removed the `Sign` (Ed25519 alone) and `PqcSign` (ML-DSA-65 alone) ops
+    /// that stood here.
+    SignComposite {
         /// The bytes to sign.
         data: Vec<u8>,
     },
@@ -201,11 +202,8 @@ pub enum SignerOpResult {
     /// Any signer failure, flattened from the keyring error string. The
     /// structured `ciris_keyring::KeyringError` does not cross the ABI.
     Err(String),
-    /// `Sign` — classical Ed25519 signature bytes.
+    /// `SignComposite` — the composite ML-DSA-65-Ed25519 signature bytes.
     Signature(Vec<u8>),
-    /// `PqcSign` — ML-DSA-65 signature bytes, or `None` if the host has
-    /// no PQC signer configured (NOT an error).
-    MaybeSignature(Option<Vec<u8>>),
     /// `PublicKey` — classical Ed25519 public key bytes.
     PublicKey(Vec<u8>),
     /// `PqcPublicKey` — ML-DSA-65 public key bytes, or `None` if the host
@@ -218,8 +216,8 @@ pub enum SignerOpResult {
 /// Run one [`SignerOp`] against `handle` and wrap the outcome.
 ///
 /// Safe Rust — the body that runs INSIDE persist's `.so`, so every
-/// `handle.signer.sign(...)` / `handle.pqc_signer.…` call resolves
-/// through persist's own compiled `HardwareSigner`/`PqcSigner` vtable
+/// `handle.local_signer.sign_composite(...)` / `handle.pqc_signer.…` call
+/// resolves through persist's own compiled `HardwareSigner`/`PqcSigner` vtable
 /// (the whole point of the #320 audit). Because persist's own code
 /// statically maps each op variant to the exact trait method, the
 /// classical-vs-PQC signer and the method slot can never be confused by a
@@ -227,16 +225,14 @@ pub enum SignerOpResult {
 /// [`SignerOpResult::Err`]; an absent PQC signer flattens to `Ok(None)`.
 pub async fn dispatch_signer_op(handle: &KeyringSignerHandle, op: SignerOp) -> SignerOpResult {
     match op {
-        SignerOp::Sign { data } => match handle.signer.sign(&data).await {
-            Ok(sig) => SignerOpResult::Signature(sig),
-            Err(e) => SignerOpResult::Err(e.to_string()),
-        },
-        SignerOp::PqcSign { data } => match handle.pqc_signer.as_ref() {
-            Some(pqc) => match pqc.sign(&data).await {
-                Ok(sig) => SignerOpResult::MaybeSignature(Some(sig)),
+        SignerOp::SignComposite { data } => match handle.local_signer.as_ref() {
+            Some(local) => match local.sign_composite(&data).await {
+                Ok(sig) => SignerOpResult::Signature(sig),
                 Err(e) => SignerOpResult::Err(e.to_string()),
             },
-            None => SignerOpResult::MaybeSignature(None),
+            None => SignerOpResult::Err(
+                "sign_composite requires a local composite signer; this engine has none".to_owned(),
+            ),
         },
         SignerOp::PublicKey {} => match handle.signer.public_key().await {
             Ok(pk) => SignerOpResult::PublicKey(pk),
@@ -387,10 +383,12 @@ unsafe extern "C" fn persist_signer_build_op(
         let borrowed: &KeyringSignerHandle = &*(data as *const KeyringSignerHandle);
         let signer: Arc<dyn HardwareSigner> = borrowed.signer.clone();
         let pqc_signer: Option<Arc<dyn PqcSigner>> = borrowed.pqc_signer.clone();
+        let local_signer = borrowed.local_signer.clone();
         let key_id: String = borrowed.key_id.clone();
         KeyringSignerHandle {
             signer,
             pqc_signer,
+            local_signer,
             key_id,
         }
     };
@@ -528,8 +526,8 @@ mod tests {
 
     // ── shared helpers ─────────────────────────────────────────────
 
-    /// A software Ed25519-only signer handle (no PQC), plus the raw seed
-    /// so tests can reproduce the direct signature.
+    /// A software Ed25519-only signer handle (no PQC): the composite op
+    /// must REFUSE it, never sign classical-only.
     fn ed25519_handle(seed: [u8; 32]) -> KeyringSignerHandle {
         let local = Arc::new(LocalSigner::from_parts(
             SigningKey::from_bytes(&seed),
@@ -537,12 +535,38 @@ mod tests {
             None,
             None,
         ));
-        let signer: Arc<dyn HardwareSigner> = Arc::new(LocalSignerHardwareAdapter::new(local));
+        let signer: Arc<dyn HardwareSigner> =
+            Arc::new(LocalSignerHardwareAdapter::new(local.clone()));
         KeyringSignerHandle {
             signer,
             pqc_signer: None,
+            local_signer: Some(local),
             key_id: "signer-test".into(),
         }
+    }
+
+    /// A composite-capable handle (Ed25519 + ML-DSA-65 from `seed`).
+    fn composite_handle(seed: u8) -> (KeyringSignerHandle, Arc<LocalSigner>) {
+        let pqc = ciris_keyring::MlDsa65SoftwareSigner::from_seed_bytes(
+            &[seed; 32],
+            String::from("signer-test"),
+        )
+        .expect("ml-dsa seed");
+        let local = Arc::new(LocalSigner::from_parts(
+            SigningKey::from_bytes(&[seed; 32]),
+            "signer-test".into(),
+            Some(Arc::new(pqc)),
+            Some("signer-test".into()),
+        ));
+        let signer: Arc<dyn HardwareSigner> =
+            Arc::new(LocalSignerHardwareAdapter::new(local.clone()));
+        let handle = KeyringSignerHandle {
+            signer,
+            pqc_signer: local.pqc_signer(),
+            local_signer: Some(local.clone()),
+            key_id: "signer-test".into(),
+        };
+        (handle, local)
     }
 
     fn test_runtime() -> Arc<tokio::runtime::Runtime> {
@@ -603,30 +627,89 @@ mod tests {
     }
 
     #[test]
-    fn sign_round_trips_byte_identical_to_direct() {
-        // SECURITY-CRITICAL round-trip: the capsule signature bytes MUST
-        // equal a direct `signer.sign` call — proving the sign ran in
-        // persist's `.so` against persist's own vtable (no algorithm/slot
-        // skew). Ed25519 is deterministic, so bytes are exactly equal.
+    fn sign_composite_round_trips_and_verifies_under_the_composite_key() {
+        // SECURITY-CRITICAL: the capsule's one signing op yields a composite
+        // (ML-DSA-65 + Ed25519) signature that verifies under the signer's
+        // composite public key — ran in persist's `.so`, no algorithm skew.
         let rt = test_runtime();
-        let handle = ed25519_handle([0x11u8; 32]);
-        // Keep a direct clone of the signer Arc for the ground-truth call.
-        let direct_signer: Arc<dyn HardwareSigner> = handle.signer.clone();
+        let (handle, local) = composite_handle(0x11);
         let signer = build_persist_signer(handle);
 
         let msg = b"security-critical-sign".to_vec();
-        let res = run_op(&rt, &signer, &SignerOp::Sign { data: msg.clone() });
-        let via_capsule = match res {
+        let res = run_op(&rt, &signer, &SignerOp::SignComposite { data: msg.clone() });
+        let sig = match res {
             SignerOpResult::Signature(sig) => sig,
             other => panic!("expected Signature, got {other:?}"),
         };
-        let via_direct = rt.block_on(direct_signer.sign(&msg)).expect("direct sign");
-        assert_eq!(
-            via_capsule, via_direct,
-            "capsule signature bytes must equal direct signer.sign bytes"
-        );
-        assert_eq!(via_capsule.len(), 64, "Ed25519 signature is 64 bytes");
+        assert_eq!(sig.len(), 3373, "composite = mldsa 3309 + ed25519 64");
+        let key = rt
+            .block_on(crate::federation::edition2::produce::composite_public_key(
+                &local,
+            ))
+            .expect("composite key");
+        key.verify(&msg, &sig).expect("the composite verifies");
 
+        // SAFETY: single-drop, matched vtable.
+        unsafe { (signer.vtable.drop)(signer.data) };
+    }
+
+    #[test]
+    fn sign_composite_refuses_an_ed25519_only_handle_never_falling_back() {
+        let rt = test_runtime();
+        let signer = build_persist_signer(ed25519_handle([0x12u8; 32]));
+        let res = run_op(
+            &rt,
+            &signer,
+            &SignerOp::SignComposite {
+                data: b"x".to_vec(),
+            },
+        );
+        assert!(
+            matches!(res, SignerOpResult::Err(_)),
+            "an Ed25519-only handle must refuse, not sign classical-only: {res:?}"
+        );
+        // SAFETY: single-drop, matched vtable.
+        unsafe { (signer.vtable.drop)(signer.data) };
+    }
+
+    #[test]
+    fn the_classical_and_pqc_only_sign_ops_are_gone() {
+        // v62.0.5 — a consumer still sending the removed ops by name gets a
+        // parse-failure Err, not a signature.
+        let rt = test_runtime();
+        let (handle, _local) = composite_handle(0x13);
+        let signer = build_persist_signer(handle);
+        for removed in [
+            r#"{"Sign":{"data":[1,2,3]}}"#,
+            r#"{"PqcSign":{"data":[1,2,3]}}"#,
+        ] {
+            let (tx, rx) = mpsc::channel::<Vec<u8>>();
+            let ctx: *mut c_void = Box::into_raw(Box::new(tx)) as *mut c_void;
+            unsafe extern "C" fn cb(ctx: *mut c_void, ptr: *const u8, len: usize) {
+                // SAFETY: single-fire boxed Sender; readable (ptr,len).
+                let tx: Box<mpsc::Sender<Vec<u8>>> =
+                    unsafe { Box::from_raw(ctx as *mut mpsc::Sender<Vec<u8>>) };
+                let bytes = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
+                let _ = tx.send(bytes);
+            }
+            let op = removed.as_bytes();
+            // SAFETY: matched data/vtable; readable bytes; Send valid ctx/cb.
+            let task_ptr =
+                unsafe { (signer.vtable.build_op)(signer.data, op.as_ptr(), op.len(), cb, ctx) };
+            let executor = crate::ffi::executor_capsule::build_persist_executor(rt.clone());
+            // SAFETY: task from build_op; matched executor vtable; single spawn.
+            unsafe { (executor.vtable.spawn)(executor.data, task_ptr) };
+            let bytes = rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .expect("callback must fire");
+            let res: SignerOpResult = serde_json::from_slice(&bytes).expect("deserialize");
+            assert!(
+                matches!(res, SignerOpResult::Err(_)),
+                "{removed} must be refused, got {res:?}"
+            );
+            // SAFETY: single-drop, matched vtable.
+            unsafe { (executor.vtable.drop)(executor.data) };
+        }
         // SAFETY: single-drop, matched vtable.
         unsafe { (signer.vtable.drop)(signer.data) };
     }
@@ -662,24 +745,12 @@ mod tests {
 
     #[test]
     fn absent_pqc_returns_none_not_err() {
-        // The Ed25519-only handle has no PQC signer; PqcSign / PqcPublicKey
-        // MUST return Ok(None) inside the Maybe* variants — NOT a
+        // The Ed25519-only handle has no PQC signer; PqcPublicKey
+        // MUST return Ok(None) inside the Maybe* variant — NOT a
         // top-level Err (absence is a legitimate config, not a failure).
         let rt = test_runtime();
         let handle = ed25519_handle([0x33u8; 32]);
         let signer = build_persist_signer(handle);
-
-        let sign = run_op(
-            &rt,
-            &signer,
-            &SignerOp::PqcSign {
-                data: b"whatever".to_vec(),
-            },
-        );
-        assert!(
-            matches!(sign, SignerOpResult::MaybeSignature(None)),
-            "absent PQC signer ⇒ MaybeSignature(None), got {sign:?}"
-        );
 
         let pk = run_op(&rt, &signer, &SignerOp::PqcPublicKey {});
         assert!(

@@ -28,11 +28,9 @@
 //!     pqc_key_path: Some("/run/secrets/lens-steward.mldsa.seed".into()),
 //! })?;
 //!
-//! // Hot-path Ed25519 sign.
-//! let sig: [u8; 64] = signer.sign_ed25519(canonical_bytes)?;
-//!
 //! // The composite (ML-DSA-65-Ed25519, CC 2.6.1.7): the one signature a
-//! // peer verifies. v62.0.0 (VA-pair-signing): the lone ML-DSA-65 signer and
+//! // peer verifies. v62.0.5: `LocalSigner` has no lone-Ed25519 signing
+//! // method. v62.0.0 (VA-pair-signing): the lone ML-DSA-65 signer and
 //! // the separate-pair `sign_hybrid` are deleted.
 //! let composite: Vec<u8> = signer.sign_composite(canonical_bytes).await?;
 //! ```
@@ -137,10 +135,7 @@ pub enum LocalSignerError {
     /// ([`ClassicalSigner::Hardware`]) the seal is preserved; the
     /// signature is produced by the [`HardwareSigner`] and any error
     /// (key absent, HSM I/O, user-auth) is surfaced here. Also covers
-    /// the structural case where the synchronous
-    /// [`LocalSigner::sign_ed25519`] hot-path is called on a hardware
-    /// classical signer (whose `sign` is async): use
-    /// [`LocalSigner::sign_composite`] instead.
+    /// the composite's Ed25519 half.
     #[error("classical (Ed25519) sign: {0}")]
     ClassicalSign(String),
     /// v19.2.0 (CIRISPersist#493) — self-enc derivation requires the raw
@@ -295,7 +290,7 @@ impl LocalSigner {
     /// keystore-custodied) rather than a plaintext seed this process holds?
     ///
     /// Exists so a synchronous signing verb can tell a PERMANENT refusal from a
-    /// transient one. `sign_ed25519` cannot drive a sealed signer — it is async
+    /// transient one. A synchronous signer cannot drive a sealed signer — it is async
     /// — and the raw error reads like a blip, so callers retried and sealed
     /// nothing. Three CIRISLensCore sites died that way.
     pub fn is_hardware_backed(&self) -> bool {
@@ -430,29 +425,6 @@ impl LocalSigner {
             pqc_key_id,
             identity_ref: std::sync::OnceLock::new(),
         })
-    }
-
-    /// Ed25519 sign canonical bytes. Returns the 64-byte signature.
-    /// Hot-path; no async. Rust-internal (v62.0.0: no host verb exposes a
-    /// lone Ed25519 half).
-    ///
-    /// v7.1.0 (CIRISPersist#224): this synchronous accessor signs only
-    /// for the plaintext classical half. A hardware-custodied classical
-    /// ([`ClassicalSigner::Hardware`]) signs through the async
-    /// [`HardwareSigner`] trait, so it returns
-    /// [`LocalSignerError::ClassicalSign`] here — use
-    /// [`Self::sign_composite`] (the deliverable path for a hardware-hybrid
-    /// signer). The software-identity caller that uses this hot path (the
-    /// secrets client) always holds a plaintext signer.
-    pub fn sign_ed25519(&self, message: &[u8]) -> Result<[u8; 64], LocalSignerError> {
-        match &self.classical {
-            ClassicalSigner::Plaintext(sk) => Ok(sk.sign(message).to_bytes()),
-            ClassicalSigner::Hardware { .. } => Err(LocalSignerError::ClassicalSign(
-                "synchronous sign_ed25519 is unavailable for a hardware-custodied classical key \
-                 (its HardwareSigner::sign is async); use sign_composite"
-                    .to_string(),
-            )),
-        }
     }
 
     /// v62.0.0 (slice D) — the CC 2.6.1.7 composite ML-DSA-65-Ed25519
@@ -640,12 +612,7 @@ impl LocalSigner {
     }
 
     /// v2.0.1 (CIRISPersist#95) — borrow the optional PQC signer `Arc`
-    /// (cloned). `None` when no PQC identity is configured. Promoted
-    /// from `pub(crate) pqc_signer_arc` once the PyO3 Engine refactor
-    /// (#95 — the cohabitation accessor surface) wired its consumer:
-    /// `PyEngine::keyring_signer()` hands this Arc to a co-resident
-    /// Rust extension (CIRISEdge) so the host's PQC identity is reused
-    /// rather than re-bootstrapped (`docs/COHABITATION.md` rule 1).
+    /// (cloned). `None` when no PQC identity is configured.
     pub fn pqc_signer(&self) -> Option<Arc<dyn PqcSigner>> {
         self.pqc_signer.clone()
     }
@@ -698,13 +665,13 @@ impl LocalSigner {
 /// [`KeyringError::NotSupported`] rather than panicking — a
 /// `LocalSigner` is constructed from an already-loaded seed and has
 /// no key-lifecycle surface of its own.
-pub struct LocalSignerHardwareAdapter {
+pub(crate) struct LocalSignerHardwareAdapter {
     inner: Arc<LocalSigner>,
 }
 
 impl LocalSignerHardwareAdapter {
     /// Wrap an `Arc<LocalSigner>` in the `HardwareSigner` adapter.
-    pub fn new(inner: Arc<LocalSigner>) -> Self {
+    pub(crate) fn new(inner: Arc<LocalSigner>) -> Self {
         Self { inner }
     }
 }
@@ -782,28 +749,24 @@ impl ciris_keyring::HardwareSigner for LocalSignerHardwareAdapter {
     }
 }
 
-/// v2.0.1 (CIRISPersist#95) — federation keyring signer parts handed
-/// to a co-resident Rust extension (CIRISEdge#16) from the shared
-/// `PyEngine`. The cohabitation invariant (`docs/COHABITATION.md`
-/// rule 1) is "one keyring identity per host": the consumer reuses
-/// the host's already-loaded signer rather than re-bootstrapping the
-/// keyring. Edge wraps these Arcs in its own `LocalSigner`.
+/// The parts the `signer_ops_capsule` dispatches over (CIRISPersist#320).
 ///
-/// `signer` is always present (the singleton always has a signer);
-/// `pqc_signer` is `Some` only when the host's local identity is
-/// PQC-configured.
+/// v62.0.5 — **no field is public**: the handle is built inside persist and
+/// read only by [`crate::ffi::signer_capsule`], whose only SIGNING op is the
+/// composite. Until v62.0.5 the fields were `pub` and `PyEngine::keyring_signer()`
+/// handed them to a co-resident extension, which could sign classical-only
+/// with `signer`; that door is closed.
 pub struct KeyringSignerHandle {
-    /// Federation Ed25519 (and hybrid-binding) signer — the same Arc
-    /// the host's `PyEngine` dispatches to. Implements
-    /// [`ciris_keyring::HardwareSigner`].
-    pub signer: Arc<dyn HardwareSigner>,
-    /// Optional ML-DSA-65 PQC signer — present when the host loaded a
-    /// PQC local identity. Implements
-    /// [`ciris_keyring::PqcSigner`].
-    pub pqc_signer: Option<Arc<dyn PqcSigner>>,
-    /// Stable identifier for the signer (matches `signer_key_id` on
-    /// the host engine; the `scrub_key_id` that lands on rows).
-    pub key_id: String,
+    /// Federation Ed25519 identity — read for its public key only.
+    pub(crate) signer: Arc<dyn HardwareSigner>,
+    /// Optional ML-DSA-65 identity — read for its public key only.
+    pub(crate) pqc_signer: Option<Arc<dyn PqcSigner>>,
+    /// The local composite signer the `SignComposite` op signs with (`None`
+    /// for an engine built without one: the op then refuses).
+    pub(crate) local_signer: Option<Arc<LocalSigner>>,
+    /// Stable identifier for the signer (matches `signer_key_id` on the
+    /// host engine).
+    pub(crate) key_id: String,
 }
 
 /// v43.0.0 (§11.2 (6)) — **the federation key id of a signer, derived from
@@ -938,13 +901,11 @@ mod tests {
         .expect("load");
         assert_eq!(signer.key_id(), "test-steward");
         assert!(signer.pqc_key_id().is_none());
-        // Round-trip a sign + verify.
-        let sig = signer.sign_ed25519(b"hello").expect("sign");
-        assert_eq!(sig.len(), 64);
+        // The loaded seed is the one named (v62.0.5: there is no lone-Ed25519
+        // sign method to round-trip; the composite is tested where it is
+        // signed).
         let vk = ed25519_dalek::SigningKey::from_bytes(&seed).verifying_key();
-        use ed25519_dalek::Verifier;
-        vk.verify(b"hello", &ed25519_dalek::Signature::from_bytes(&sig))
-            .expect("verify");
+        assert_eq!(signer.classical_public_key_bytes(), vk.to_bytes());
     }
 
     #[test]

@@ -146,24 +146,11 @@ async fn merkle_hook_sqlite(
         .map_err(|e| Error::Merkle(format!("append join: {e}")))?
         .map_err(|e| Error::Merkle(format!("append: {e}")))?;
 
-    // 2. Sign the STH: the composite (v62.0.0, CC 2.6.1.7), the only form
-    //    a v62 node writes.
-    // v62.0.0 (PIN-fix2) — the head's instant crosses into Verify here.
-    let timestamp = crate::verify::utc::to_verify(crate::host::clock::now())
-        .map_err(|e| Error::Merkle(format!("sth timestamp: {e}")))?;
-    let signing_bytes = SignedTreeHead::signing_bytes(&log_id, tree_size, &root_hash, timestamp);
-    let signature = super::sth_form::sign_sth(&signer, &signing_bytes)
+    // 2. Sign the STH through the one shared producer (the composite, the
+    //    instant cut to the substrate's resolution).
+    let sth = super::merkle_store::sign_audit_head(&signer, log_id, tree_size, root_hash)
         .await
-        .map_err(|e| Error::Merkle(format!("sign_sth: {e}")))?;
-
-    let sth = SignedTreeHead {
-        log_id,
-        tree_size,
-        root_hash,
-        timestamp,
-        signature,
-        witness_signatures: Vec::new(),
-    };
+        .map_err(|e| Error::Merkle(format!("sign audit head: {e}")))?;
 
     // 3. Persist the STH (synchronous store → the blocking dispatcher).
     let store_for_store = store;

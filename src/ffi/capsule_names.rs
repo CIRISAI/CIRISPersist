@@ -1,9 +1,8 @@
 //! v61.2.0 (CIRISPersist#1242) — **a raw-layout capsule is named for the
 //! persist build that laid it out.**
 //!
-//! Seven of `PyEngine`'s capsules hand the receiving cdylib a raw Rust value:
-//! a concrete persist type (`engine::BackendDispatch`, `Arc<LocalSigner>`,
-//! `signing::KeyringSignerHandle`), a trait object over a persist trait
+//! Five of `PyEngine`'s capsules hand the receiving cdylib a raw Rust value:
+//! a concrete persist type (`engine::BackendDispatch`), a trait object over a persist trait
 //! (`Arc<dyn FederationDirectory>`, `Arc<dyn TrustScoring>`), or a foreign
 //! runtime type (`tokio::runtime::Handle`). The receiver (CIRISEdge, which
 //! compiles its OWN copy of ciris-persist) dereferences that pointer with ITS
@@ -26,9 +25,8 @@
 //! capsule it expects, or `pointer_checked(Some(<that constant>))`.
 //!
 //! **What the version binds, and what it does not.** Persist pins exactly one
-//! CIRISVerify tag, so a persist version implies one `ciris-keyring` source
-//! (whose `HardwareSigner` / `PqcSigner` trait objects ride inside
-//! `KeyringSignerHandle`). It does NOT imply the consumer's `tokio` (persist
+//! CIRISVerify tag, so a persist version implies one `ciris-keyring` source.
+//! It does NOT imply the consumer's `tokio` (persist
 //! depends on `tokio = "1"`; each binary resolves its own) or its `rustc`, and
 //! Rust guarantees no struct layout across compilers. The versioned name is a
 //! necessary guard, not a sufficient one; the sound surfaces are the
@@ -70,19 +68,12 @@ pub const FEDERATION_DIRECTORY: &CStr = versioned_capsule_name!("federation_dire
 /// (`Arc<SqliteBackend>` / `Arc<PostgresBackend>`).
 pub const OUTBOUND_QUEUE: &CStr = versioned_capsule_name!("outbound_queue");
 
-/// `keyring_signer_capsule`: a concrete `signing::KeyringSignerHandle`
-/// holding `ciris-keyring` trait objects.
-pub const KEYRING_SIGNER: &CStr = versioned_capsule_name!("keyring_signer");
-
 /// `runtime_handle_capsule`: a `tokio::runtime::Handle` (tokio's layout; see
 /// the module note on what the persist version does not bind).
 pub const RUNTIME_HANDLE: &CStr = versioned_capsule_name!("runtime_handle");
 
 /// `blob_storage_capsule`: a concrete `engine::BackendDispatch`.
 pub const BLOB_STORAGE: &CStr = versioned_capsule_name!("blob_storage");
-
-/// `local_signer_capsule`: a concrete `Arc<signing::LocalSigner>`.
-pub const LOCAL_SIGNER: &CStr = versioned_capsule_name!("local_signer");
 
 /// `trust_scoring_capsule`: an `Arc<dyn TrustScoring>` (a trait object over a
 /// persist trait).
@@ -91,13 +82,11 @@ pub const TRUST_SCORING: &CStr = versioned_capsule_name!("trust_scoring");
 /// Every raw-layout capsule, as `(PyEngine method, versioned name)`. A
 /// consumer that looks a capsule up by its method name finds the name it must
 /// ask for here.
-pub const RAW_LAYOUT_CAPSULES: [(&str, &CStr); 7] = [
+pub const RAW_LAYOUT_CAPSULES: [(&str, &CStr); 5] = [
     ("federation_directory_capsule", FEDERATION_DIRECTORY),
     ("outbound_queue_capsule", OUTBOUND_QUEUE),
-    ("keyring_signer_capsule", KEYRING_SIGNER),
     ("runtime_handle_capsule", RUNTIME_HANDLE),
     ("blob_storage_capsule", BLOB_STORAGE),
-    ("local_signer_capsule", LOCAL_SIGNER),
     ("trust_scoring_capsule", TRUST_SCORING),
 ];
 
@@ -163,7 +152,7 @@ mod tests {
     use pyo3::Python;
 
     /// I1700 — every raw-layout capsule name is
-    /// `ciris_persist::<base>@<CARGO_PKG_VERSION>`, the seven are distinct,
+    /// `ciris_persist::<base>@<CARGO_PKG_VERSION>`, the five are distinct,
     /// and `name_for_method` maps each method to its own.
     ///
     /// Red under: dropping the `@`/version from `versioned_capsule_name!`
@@ -190,7 +179,7 @@ mod tests {
                 "I1700: name_for_method(`{method}`)"
             );
         }
-        assert_eq!(seen.len(), 7);
+        assert_eq!(seen.len(), 5);
         assert_eq!(PERSIST_VERSION, env!("CARGO_PKG_VERSION"));
         assert_eq!(name_for_method("directory_ops_capsule"), None);
         assert_eq!(name_for_method("executor_capsule"), None);
@@ -288,7 +277,7 @@ mod tests {
     /// new raw capsule cannot ship an unversioned name. Comment lines are
     /// stripped (the doc examples quote the old names).
     ///
-    /// Red under: reverting any of the seven build sites to its literal.
+    /// Red under: reverting any of the five build sites to its literal.
     #[test]
     fn i1704_no_raw_layout_build_site_spells_an_unversioned_literal() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ffi/pyo3.rs");
@@ -315,7 +304,7 @@ mod tests {
         }
         assert!(
             uses >= RAW_LAYOUT_CAPSULES.len(),
-            "I1704: only {uses} `capsule_names::` uses in pyo3.rs — the seven raw-layout \
+            "I1704: only {uses} `capsule_names::` uses in pyo3.rs — the five raw-layout \
              build sites must each read their constant (or the scan is broken)"
         );
         assert!(

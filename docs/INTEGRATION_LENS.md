@@ -347,10 +347,15 @@ Use plain `postgres:16`, the image CI uses.
 
 ## 11. Scrub-signing pipeline
 
-Every persisted row carries a cryptographic scrub envelope:
-`(original_content_hash, scrub_signature, scrub_key_id, scrub_timestamp)`.
-**Always populated, every component, every trace level.** There is no
-"skip signing" path.
+Every persisted row carries the scrub facts:
+`(original_content_hash, scrub_key_id, scrub_timestamp)` and the treatment
+claims. **Always populated, every component, every trace level.**
+
+> **v62.0.5 — the scrub signature is retired.** The plain-Ed25519
+> `scrub_signature` below is no longer produced or served (the column is
+> left unwritten; `TraceComponentRow` / `TraceEnvelopeRefs` have no such
+> field). The signed object is the trace's composite edition-2 statement.
+> What follows describes the design before v62.0.5.
 
 ### Key custody
 

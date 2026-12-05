@@ -52,7 +52,6 @@ pub(super) fn row(
         deployment_region: None,
         deployment_trust_mode: None,
         original_content_hash: None,
-        scrub_signature: None,
         scrub_key_id: None,
         scrub_timestamp: None,
         admitted_at: None,

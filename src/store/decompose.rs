@@ -163,12 +163,10 @@ pub fn decompose(trace: &CompleteTrace) -> Result<Decomposed, Error> {
             // (tests, sovereign-mode tools) get None and can fill in
             // their own envelopes if needed.
             original_content_hash: None,
-            scrub_signature: None,
             scrub_key_id: None,
             scrub_timestamp: None,
-            // v32.0.0 (#690) — set together with the signature they are part of
-            // the preimage for, by the same ingest step, immediately after this
-            // returns. `None` here for the same reason the four above are:
+            // v32.0.0 (#690) — set by the same ingest step, immediately after
+            // this returns. `None` here for the same reason the four above are:
             // decomposition has not scrubbed anything, so it has no claim to
             // make. A default of `Some(false)` would be a claim.
             // v32.1.0 (#606) — the backend stamps this at insert.
@@ -194,12 +192,9 @@ pub fn decompose(trace: &CompleteTrace) -> Result<Decomposed, Error> {
             // CompleteTrace envelope onto every decomposed row (same
             // per-trace-constant shape as the classical `signature`
             // above). The ingest gate (`verify_complete_trace_hybrid`)
-            // has already rejected a Full-mode classical-only trace
-            // before decompose runs, so by the time these land they are
-            // either a verified hybrid (both halves Some) or a
-            // legitimately-exempt classical-only row (legacy /
-            // pre-verified carve-out, both halves None). decompose does
-            // not verify — it copies the verified-or-exempt envelope.
+            // has already rejected an earlier-form trace (under every
+            // verify mode, v62.0.5) before decompose runs. decompose does not
+            // verify — it copies the envelope.
             signature_ml_dsa_65: trace.signature_ml_dsa_65.clone(),
             pubkey_ml_dsa_65: trace.pubkey_ml_dsa_65.clone(),
             pqc_key_id: trace.pqc_key_id.clone(),

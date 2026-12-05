@@ -10,7 +10,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use ciris_keyring::HardwareSigner;
 use ciris_persist::scrub::NullScrubber;
 use ciris_persist::verify::PythonJsonDumpsCanonicalizer;
 use ciris_persist::{spawn_persister, Journal, DEFAULT_QUEUE_DEPTH};
@@ -65,14 +64,12 @@ fn queue_submit_throughput(c: &mut Criterion) {
                         let journal = Arc::new(Journal::open(dir.path().join("j.redb")).unwrap());
                         let backend = Arc::new(ciris_persist::store::test_backend::test_backend());
                         backend.add_public_key("agent-bench", sk.verifying_key());
-                        let signer = Arc::<dyn HardwareSigner>::from(common::test_signer());
                         let (handle, persister) = spawn_persister(
                             DEFAULT_QUEUE_DEPTH,
                             backend,
                             Arc::new(PythonJsonDumpsCanonicalizer),
                             Arc::new(NullScrubber),
                             journal,
-                            signer,
                             "bench-signer".to_owned(),
                         );
                         (handle, persister, dir)

@@ -18,8 +18,6 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 
-use ciris_keyring::HardwareSigner;
-
 use crate::ingest::{IngestError, IngestPipeline};
 use crate::journal::{Journal, JournalError};
 use crate::scrub::Scrubber;
@@ -223,7 +221,6 @@ pub fn spawn_persister<B, C, S>(
     canonicalizer: Arc<C>,
     scrubber: Arc<S>,
     journal: Arc<Journal>,
-    signer: Arc<dyn HardwareSigner>,
     signer_key_id: String,
 ) -> (IngestHandle, PersisterHandle)
 where
@@ -257,7 +254,6 @@ where
                 backend: &*backend,
                 canonicalizer: &*canonicalizer,
                 scrubber: &*scrubber,
-                signer: &*signer,
                 signer_key_id: &signer_key_id,
             };
             if let Err(e) = pipeline.receive_and_persist(&bytes).await {
@@ -296,7 +292,6 @@ where
                 backend: &*backend,
                 canonicalizer: &*canonicalizer,
                 scrubber: &*scrubber,
-                signer: &*signer,
                 signer_key_id: &signer_key_id,
             };
             match pipeline.receive_and_persist(&job.bytes).await {
@@ -343,14 +338,9 @@ mod tests {
     use crate::scrub::NullScrubber;
     use crate::verify::PythonJsonDumpsCanonicalizer;
 
-    /// Test-only signer factory (Ed25519SoftwareSigner with a fixed
-    /// seed). Returns Arc<dyn HardwareSigner> + key id.
-    fn test_signer_arc() -> (Arc<dyn HardwareSigner>, String) {
-        use ciris_keyring::Ed25519SoftwareSigner;
-        let key_id = "test-scrub-key-v1".to_owned();
-        let mut signer = Ed25519SoftwareSigner::new(&key_id);
-        signer.import_key(&[0xA5u8; 32]).expect("import_key");
-        (Arc::new(signer) as Arc<dyn HardwareSigner>, key_id)
+    /// Test-only deployment key id.
+    fn test_signer_key_id() -> String {
+        "test-scrub-key-v1".to_owned()
     }
 
     fn temp_journal() -> (tempfile::TempDir, Arc<Journal>) {
@@ -366,14 +356,13 @@ mod tests {
     async fn full_queue_returns_429_typed() {
         let backend = Arc::new(crate::store::test_backend::test_backend());
         let (_dir, journal) = temp_journal();
-        let (signer, signer_key_id) = test_signer_arc();
+        let signer_key_id = test_signer_key_id();
         let (handle, _persister) = spawn_persister(
             /* queue_depth */ 1,
             backend.clone(),
             Arc::new(PythonJsonDumpsCanonicalizer),
             Arc::new(NullScrubber),
             journal,
-            signer,
             signer_key_id,
         );
 
@@ -413,14 +402,13 @@ mod tests {
         assert_eq!(journal.pending_count().unwrap(), 1);
 
         let backend = Arc::new(crate::store::test_backend::test_backend());
-        let (signer, signer_key_id) = test_signer_arc();
+        let signer_key_id = test_signer_key_id();
         let (handle, _persister) = spawn_persister(
             DEFAULT_QUEUE_DEPTH,
             backend,
             Arc::new(PythonJsonDumpsCanonicalizer),
             Arc::new(NullScrubber),
             journal.clone(),
-            signer,
             signer_key_id,
         );
 
@@ -455,14 +443,13 @@ mod tests {
         // integration suite once Postgres is wired up.
         let backend = Arc::new(crate::store::test_backend::test_backend());
         let (_dir, journal) = temp_journal();
-        let (signer, signer_key_id) = test_signer_arc();
+        let signer_key_id = test_signer_key_id();
         let (handle, _persister) = spawn_persister(
             DEFAULT_QUEUE_DEPTH,
             backend,
             Arc::new(PythonJsonDumpsCanonicalizer),
             Arc::new(NullScrubber),
             journal,
-            signer,
             signer_key_id,
         );
         assert!(handle.capacity_remaining() > 0);
@@ -478,14 +465,13 @@ mod tests {
     async fn graceful_shutdown_drains_pending() {
         let backend = Arc::new(crate::store::test_backend::test_backend());
         let (_dir, journal) = temp_journal();
-        let (signer, signer_key_id) = test_signer_arc();
+        let signer_key_id = test_signer_key_id();
         let (handle, persister) = spawn_persister(
             DEFAULT_QUEUE_DEPTH,
             backend.clone(),
             Arc::new(PythonJsonDumpsCanonicalizer),
             Arc::new(NullScrubber),
             journal,
-            signer,
             signer_key_id,
         );
 

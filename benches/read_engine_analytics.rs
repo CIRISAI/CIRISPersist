@@ -84,7 +84,6 @@ fn bench_event(
         deployment_region: Some("us-east".to_owned()),
         deployment_trust_mode: None,
         original_content_hash: Some("hash".to_owned()),
-        scrub_signature: Some("scrub-sig".to_owned()),
         scrub_key_id: Some("scrub-key".to_owned()),
         scrub_timestamp: None,
         // v32.0.0 (#690) — no scrub ran here, so no claim is made.

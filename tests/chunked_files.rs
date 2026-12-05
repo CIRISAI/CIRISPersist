@@ -35,7 +35,7 @@ use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::blobs::{self, MayServe, PutOutcome};
 use ciris_persist::ask::chunks::{
     open_chunk, plan_file, ChunkOutcome, ManifestOutcome, StreamKey, HEAD_NOT_THE_PRODUCERS,
-    MANIFEST_NOT_BOUND,
+    INSTANT_FINER_THAN_SUBSTRATE, MANIFEST_NOT_BOUND, WITNESS_COSIGNATURE_REFUSED,
 };
 use ciris_persist::ask::produce::{
     content_withdraw, file_row, found_room, further_voice, ContentFacts, FileAddress, FileBody,
@@ -263,17 +263,141 @@ async fn run(dsn: &str, base: u64) {
         }
         o => panic!("another signer's head: {o:?}"),
     }
+    // v62.0.5 — a head's witness cosignatures are checked at store. x is a
+    // witness whose key this node holds; a cosignature is the composite over
+    // the head's signing bytes, with a consistency proof from genesis.
+    use ciris_verify_core::transparency::{WitnessConsistencyProof, WitnessSignature};
+    let cosign = |who: &str, sig: Vec<u8>| WitnessSignature {
+        witness_id: who.to_owned(),
+        signature: sig,
+        consistency_proof: WitnessConsistencyProof::genesis(),
+    };
+    let good_sig = x
+        .engine
+        .sign_composite(&sth.signing_bytes_of())
+        .await
+        .expect("x cosigns the head");
+    // (1) a cosignature whose composite does not verify.
+    let mut forged = good_sig.clone();
+    forged[100] ^= 0xFF;
+    let mut bad = sth.clone();
+    bad.witness_signatures = vec![cosign(&x.pen.iss, forged)];
+    match e
+        .put_file_manifest(&file, &plan.manifest, &bad)
+        .await
+        .unwrap()
+    {
+        ManifestOutcome::NotTheHead(why) => assert!(
+            why.starts_with(WITNESS_COSIGNATURE_REFUSED),
+            "a forged cosignature: {why}"
+        ),
+        o => panic!("a forged cosignature must be refused at store: {o:?}"),
+    }
+    // (2) a cosignature over ANOTHER head (a valid composite, wrong bytes).
+    let other_sig = x
+        .engine
+        .sign_composite(&short.signing_bytes_of())
+        .await
+        .expect("x cosigns another head");
+    let mut wrong = sth.clone();
+    wrong.witness_signatures = vec![cosign(&x.pen.iss, other_sig)];
+    assert!(matches!(
+        e.put_file_manifest(&file, &plan.manifest, &wrong)
+            .await
+            .unwrap(),
+        ManifestOutcome::NotTheHead(why) if why.starts_with(WITNESS_COSIGNATURE_REFUSED)
+    ));
+    // (3) a witness whose key this node does not hold.
+    let mut stranger = sth.clone();
+    stranger.witness_signatures = vec![cosign("ciris:key:never-held", good_sig.clone())];
+    assert!(matches!(
+        e.put_file_manifest(&file, &plan.manifest, &stranger)
+            .await
+            .unwrap(),
+        ManifestOutcome::NotTheHead(why) if why.starts_with(WITNESS_COSIGNATURE_REFUSED)
+    ));
     assert_eq!(
         e.file_manifest(&file).await.unwrap(),
         None,
         "nothing is held from a refused manifest"
     );
+    // (4) a good cosignature is kept, and served back.
+    let mut cosigned = sth.clone();
+    cosigned.witness_signatures = vec![cosign(&x.pen.iss, good_sig)];
     assert_eq!(
-        e.put_file_manifest(&file, &plan.manifest, &sth)
+        e.put_file_manifest(&file, &plan.manifest, &cosigned)
             .await
             .unwrap(),
         ManifestOutcome::Stored(plan.manifest_sha256)
     );
+    let served = e.file_head(&file).await.unwrap().expect("the head is held");
+    assert_eq!(
+        served.witness_signatures.len(),
+        1,
+        "the verified cosignature is kept with the head"
+    );
+    // The READ path accepts what the store kept: the same pinned-key count.
+    let rec = dir
+        .lookup_public_key(&x.pen.iss)
+        .await
+        .unwrap()
+        .expect("x's key is held");
+    let trusted = [ciris_persist::federation::sth_form::PinnedWitness {
+        witness_id: x.pen.iss.clone(),
+        keys: ciris_persist::federation::sth_form::PinnedKeys::of(&rec),
+    }];
+    assert_eq!(
+        ciris_persist::federation::sth_form::count_valid_witnesses(&cosigned, &trusted),
+        1,
+        "a cosignature the read path accepts is the one stored"
+    );
+    // The served head too, on EVERY backend: the producer truncates the
+    // signed instant to the substrate's resolution, so the served copy has the
+    // same signing bytes and both signatures verify.
+    assert_eq!(
+        served.timestamp, cosigned.timestamp,
+        "the served head's instant is the signed one"
+    );
+    let producer_rec = dir
+        .lookup_public_key(&a.pen.iss)
+        .await
+        .unwrap()
+        .expect("the producer's key is held");
+    ciris_persist::federation::sth_form::verify_sth_signature(
+        &served,
+        &served.signature,
+        &ciris_persist::federation::sth_form::PinnedKeys::of(&producer_rec),
+    )
+    .expect("the served head's producer signature verifies");
+    assert_eq!(
+        ciris_persist::federation::sth_form::count_valid_witnesses(&served, &trusted),
+        1,
+        "the served head's cosignature counts on the read path"
+    );
+    // A head signed at NANOSECOND resolution is refused at store (Postgres
+    // would serve it back at another instant and nothing would verify).
+    {
+        use chrono::Timelike as _;
+        let mut fine = sth.clone();
+        let t = ciris_persist::verify::utc::from_verify(fine.timestamp).unwrap();
+        fine.timestamp =
+            ciris_persist::verify::utc::to_verify(t.with_nanosecond(123_456_789).unwrap()).unwrap();
+        fine.signature = e
+            .sign_composite(&fine.signing_bytes_of())
+            .await
+            .expect("a signs the fine head");
+        match e
+            .put_file_manifest(&file, &plan.manifest, &fine)
+            .await
+            .unwrap()
+        {
+            ManifestOutcome::NotTheHead(why) => assert!(
+                why.starts_with(INSTANT_FINER_THAN_SUBSTRATE),
+                "a nanosecond instant: {why}"
+            ),
+            o => panic!("a nanosecond-instant head must be refused at store: {o:?}"),
+        }
+    }
     assert_eq!(
         e.put_file_manifest(&file, &plan.manifest, &sth)
             .await

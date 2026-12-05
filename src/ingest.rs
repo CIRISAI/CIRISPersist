@@ -20,7 +20,6 @@
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
-use ciris_keyring::HardwareSigner;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -331,31 +330,18 @@ impl IngestError {
 
 /// Per-component scrub envelope produced by step 3.5.
 ///
-/// THREAT_MODEL.md AV-24: cryptographic proof that *this deployment*
-/// processed *this payload* at *this time*. Same shape as the four
-/// columns on `trace_events` (FSD §3.7). Carried alongside the
-/// component during decompose so the row writer doesn't need to
-/// re-sign.
+/// The scrub FACTS: what the scrubber saw (`original_content_hash`), what
+/// it did (`ner_ran`, `trace_level`, `scrubber_model_digest`), and the
+/// deployment key and instant they were recorded under. v62.0.5 — they are
+/// no longer SIGNED: the plain-Ed25519 scrub signature (nothing verified it)
+/// is retired, and the trace's own edition-2 composite statement is the
+/// signed object.
 #[derive(Debug, Clone)]
 pub struct ScrubEnvelope {
     /// sha256(canonical(component.data_pre_scrub)) — proves what the
     /// scrubber input was without retaining the original bytes.
     pub original_content_hash: String,
-    /// base64(ed25519_sign([`scrub_preimage`])) — **the whole envelope**, not
-    /// the payload alone (v32.0.0, CIRISPersist#690).
-    ///
-    /// This used to be `sign(canonical(data_post_scrub))`: a signature over the
-    /// CONTENT and nothing else, which left every field beside it — the input
-    /// hash, the key id, the timestamp — unsigned metadata a relay could
-    /// rewrite while the signature still verified. That is #643 on this plane,
-    /// where the attestation signature covered the envelope only and left the
-    /// verb an unsigned column.
-    ///
-    /// The content is still bound, through `post_content_sha256` inside the
-    /// preimage. What changed is that the statements ABOUT the content are now
-    /// bound too.
-    pub scrub_signature: String,
-    /// Identifier for the deployment's signing key.
+    /// Identifier for the deployment's key.
     pub scrub_key_id: String,
     /// When the scrub+sign happened.
     pub scrub_timestamp: chrono::DateTime<chrono::Utc>,
@@ -384,81 +370,6 @@ pub struct ScrubEnvelope {
     /// The difference is between *"a scrub ran"*, *"an NER scrub ran"*, and *"an
     /// NER scrub ran with a model I accept"* — and only the last is enforceable.
     pub scrubber_model_digest: Option<String>,
-}
-
-/// **The bytes a scrub signature covers** (v32.0.0, CIRISPersist#690).
-///
-/// One function, used by the signer and by any verifier, so the two cannot
-/// drift — the CIRISVerify `authorization_digest` lesson (#398): a preimage with
-/// two implementations is a preimage with two answers.
-///
-/// Deliberately over a HASH of the post-scrub content rather than the content
-/// itself. The signed input stays a fixed size regardless of trace size, which
-/// is the #398 failure that stopped a hardware token mid-ceremony when a
-/// widened preimage reached 83 KB.
-///
-/// v61 (CC 2.6.2) — the `ciris.scrub_envelope.v2` domain: a `domain`
-/// member names the preimage, and `scrub_timestamp` is written `.sssZ` (the
-/// signer truncates it to the millisecond first; this function truncates
-/// again, so the bytes always name an instant the form can carry). The v1
-/// preimage ([`scrub_preimage_v1`]: no `domain`, `to_rfc3339()`) still
-/// verifies as v1; persist signs only v2.
-#[must_use]
-pub fn scrub_preimage(
-    post_content_sha256: &str,
-    original_content_hash: &str,
-    ner_ran: bool,
-    trace_level: &str,
-    scrubber_model_digest: Option<&str>,
-    scrub_key_id: &str,
-    scrub_timestamp: chrono::DateTime<chrono::Utc>,
-) -> Vec<u8> {
-    // JCS via serde_json's ordered map: keys serialize lexicographically, which
-    // is what both sides canonicalize to.
-    let v = serde_json::json!({
-        "domain": SCRUB_PREIMAGE_DOMAIN_V2,
-        "post_content_sha256": post_content_sha256,
-        "original_content_hash": original_content_hash,
-        "ner_ran": ner_ran,
-        "trace_level": trace_level,
-        "scrubber_model_digest": scrubber_model_digest,
-        "scrub_key_id": scrub_key_id,
-        "scrub_timestamp": crate::federation::admission::render_signed_instant(scrub_timestamp),
-    });
-    // The house canonicalizer, not a second JCS implementation — #398's lesson
-    // is that a preimage with two implementations is a preimage with two
-    // answers. `ceg_produce_canonicalize` is what every other signed shape in
-    // this crate goes through.
-    crate::verify::canonical::ceg_produce_canonicalize(&v).unwrap_or_default()
-}
-
-/// v61 — the `domain` member of the v2 scrub preimage ([`scrub_preimage`]).
-pub const SCRUB_PREIMAGE_DOMAIN_V2: &str = "ciris.scrub_envelope.v2";
-
-/// The v32.0.0 (CIRISPersist#690) scrub preimage: no `domain` member and
-/// `scrub_timestamp` written by `to_rfc3339()` (`+00:00`, chrono's fractional
-/// digits). Persist no longer signs it; a verifier of a pre-v61 envelope
-/// rebuilds it with this.
-#[must_use]
-pub fn scrub_preimage_v1(
-    post_content_sha256: &str,
-    original_content_hash: &str,
-    ner_ran: bool,
-    trace_level: &str,
-    scrubber_model_digest: Option<&str>,
-    scrub_key_id: &str,
-    scrub_timestamp: chrono::DateTime<chrono::Utc>,
-) -> Vec<u8> {
-    let v = serde_json::json!({
-        "post_content_sha256": post_content_sha256,
-        "original_content_hash": original_content_hash,
-        "ner_ran": ner_ran,
-        "trace_level": trace_level,
-        "scrubber_model_digest": scrubber_model_digest,
-        "scrub_key_id": scrub_key_id,
-        "scrub_timestamp": scrub_timestamp.to_rfc3339(),
-    });
-    crate::verify::canonical::ceg_produce_canonicalize(&v).unwrap_or_default()
 }
 
 /// Whether [`IngestPipeline::receive_and_persist`] runs its own
@@ -496,13 +407,17 @@ pub enum VerifyMode {
     /// carry `verification_source = 'persist'`.
     #[default]
     Full,
-    /// Skip per-trace signature verification: the caller attests the
-    /// batch arrived already Edge-verified (it holds the Edge
-    /// `verify_outcome`). Every other pipeline step — schema parse,
-    /// scrub, decompose, store, ordering — is unchanged. Persisted
-    /// rows carry `verification_source = 'edge'`, honestly recording
-    /// that an upstream Edge verifier — not persist — established
-    /// authenticity.
+    /// The caller attests the batch arrived already Edge-verified (it
+    /// holds the Edge `verify_outcome`). Persisted rows carry
+    /// `verification_source = 'edge'`, honestly recording that an upstream
+    /// Edge verifier — not persist — established authenticity.
+    ///
+    /// v62.0.5 — this mode no longer skips anything that guards a row:
+    /// the edition-2 statement door verifies a statement-carrying trace
+    /// in EITHER mode, and a statement-less (earlier-form) trace is
+    /// refused in EITHER mode (it used to be stored with the agent's bare
+    /// Ed25519 signature). What remains is the `verification_source` label
+    /// and the relay's hot-path contract.
     TrustPreVerified,
 }
 
@@ -531,15 +446,12 @@ where
     /// PII-scrubbing pass (NullScrubber for tests; lens-side
     /// scrubber callable in production).
     pub scrubber: &'a S,
-    /// v0.1.3: scrub-signing key. UNCONDITIONAL — always present,
-    /// every row signed (FSD §3.4 robustness primitive #7;
-    /// THREAT_MODEL.md AV-24). Use ciris-keyring's
-    /// `get_platform_signer(alias)` for production (hardware-backed
-    /// where available); `Ed25519SoftwareSigner` for tests.
-    pub signer: &'a dyn HardwareSigner,
-    /// Stable identifier for the signer (matches what the deployment
-    /// publishes to the registry). Carried into the scrub_key_id
-    /// column on every row.
+    /// Stable identifier for the deployment's key (matches what the
+    /// deployment publishes to the registry). Carried into the
+    /// `scrub_key_id` column on every row as the writer's occurrence key.
+    /// v62.0.5 — the scrub envelope is no longer signed (the classical-only
+    /// scrub signature is retired), so the pipeline holds the key id and no
+    /// signer.
     pub signer_key_id: &'a str,
 }
 
@@ -579,12 +491,9 @@ where
     /// with an explicit [`VerifyMode`].
     ///
     /// `VerifyMode::Full` is byte-identical to `receive_and_persist`.
-    /// `VerifyMode::TrustPreVerified` skips **only** step 2 (the
-    /// per-`CompleteTrace` signature verification + its federation-
-    /// directory `lookup_public_key`); every other step — schema
-    /// parse, pre-scrub hashing, scrub, scrub-envelope signing,
-    /// decompose, insert, and the ordering between them — is
-    /// unchanged.
+    /// `VerifyMode::TrustPreVerified` differs only in the
+    /// `verification_source` it records (v62.0.5: it refuses an earlier-form
+    /// trace exactly as `Full` does; the statement door verifies in both).
     ///
     /// # Safety
     ///
@@ -662,9 +571,7 @@ where
         // expanded into the typed envelope above. It is admitted by the
         // edition-2 statement door in EITHER mode (the door verifies whoever
         // relayed it) and counts as a verified signature. A trace without one
-        // is the earlier form: verified (VerifyMode::Full) behind the
-        // earlier-form switch, or, under `TrustPreVerified`, kept LOCAL and
-        // never served (`refuse_unsigned_trace_crossing`).
+        // is the earlier form: refused under every verify mode (v62.0.5).
         //
         // Every pure check (each statement's content binding, each
         // earlier-form verify) runs over the whole batch BEFORE the first
@@ -691,13 +598,14 @@ where
                 }
                 None => {
                     // v62.0.0 (F0-cp5b) — a statement-less trace is the
-                    // earlier form: refused by name under `Full`. Under
-                    // `TrustPreVerified` it is kept LOCAL and never served
-                    // (`refuse_unsigned_trace_crossing`; I3482).
-                    if verify_mode == VerifyMode::Full {
-                        refuse_earlier_form_trace()?;
-                        signatures_verified += 1;
-                    }
+                    // earlier form: refused by name. v62.0.5 (CC P1: every
+                    // classical-only signature moves under the composite) —
+                    // under EVERY verify mode: `TrustPreVerified` no longer
+                    // stores the agent's bare Ed25519 `signature` as a
+                    // verified row. The same refusal `Full` gives, so a host
+                    // sees one.
+                    refuse_earlier_form_trace()?;
+                    signatures_verified += 1;
                 }
             }
         }
@@ -782,12 +690,10 @@ where
             });
         }
 
-        // 5. Step 3.5 — sign per-component scrub envelope. UNCONDITIONAL
+        // 5. Step 3.5 — record the per-component scrub facts. UNCONDITIONAL
         //    (FSD §3.3 step 3.5; §3.4 robustness primitive #7).
-        //    Same key signs every component on every trace level.
-        let envelopes = self
-            .sign_scrub_envelopes(&env, &pre_scrub_hashes, &scrub_outcome)
-            .await?;
+        //    v62.0.5 — recorded, no longer signed (the scrub signature is retired).
+        let envelopes = self.scrub_envelopes(&env, &pre_scrub_hashes, &scrub_outcome);
 
         // 6. Decompose each CompleteTrace into row-shaped writes.
         //    Envelope columns get attached to each row by index.
@@ -832,14 +738,10 @@ where
                     for row in &mut d.events {
                         let env_for_row = &envelopes[env_idx];
                         row.original_content_hash = Some(env_for_row.original_content_hash.clone());
-                        row.scrub_signature = Some(env_for_row.scrub_signature.clone());
                         row.scrub_key_id = Some(env_for_row.scrub_key_id.clone());
                         row.scrub_timestamp = Some(env_for_row.scrub_timestamp);
                         // v32.0.0 (#690) — the treatment claims travel onto the
-                        // row because they are INSIDE `scrub_signature`'s
-                        // preimage. Persisting the signature without them
-                        // yields a signature that verified once, at signing
-                        // time, and can never be checked again.
+                        // row: a receiver enforcing "properly scrubbed" reads them.
                         row.scrub_ner_ran = Some(env_for_row.ner_ran);
                         row.scrub_applied_trace_level = Some(env_for_row.trace_level.clone());
                         row.scrub_model_digest = env_for_row.scrubber_model_digest.clone();
@@ -1383,18 +1285,21 @@ where
         })
     }
 
-    /// Sign post-scrub canonical bytes per component. Returns one
-    /// `ScrubEnvelope` per component, in the same flat order as
-    /// `compute_pre_scrub_hashes`. THREAT_MODEL.md AV-24.
-    async fn sign_scrub_envelopes(
+    /// Record the scrub facts per component. Returns one `ScrubEnvelope` per
+    /// component, in the same flat order as `compute_pre_scrub_hashes`.
+    /// THREAT_MODEL.md AV-24.
+    ///
+    /// v62.0.5 — nothing is SIGNED here any more: the plain-Ed25519 scrub
+    /// signature (which nothing verified) is retired; the trace's edition-2
+    /// composite statement is the signed object.
+    fn scrub_envelopes(
         &self,
         env: &BatchEnvelope,
         pre_hashes: &[String],
         outcome: &crate::scrub::ScrubOutcome,
-    ) -> Result<Vec<ScrubEnvelope>, IngestError> {
-        use sha2::{Digest as _, Sha256};
-        // v61 (CC 2.6.2) — the signed instant is at the millisecond, so
-        // the envelope's `scrub_timestamp` is the instant the bytes name.
+    ) -> Vec<ScrubEnvelope> {
+        // v61 (CC 2.6.2) — the recorded instant is at the millisecond, the
+        // substrate's resolution.
         let now = crate::federation::admission::truncate_to_substrate_resolution(
             crate::host::clock::now(),
         );
@@ -1404,34 +1309,9 @@ where
         for event in &env.events {
             match event {
                 BatchEvent::CompleteTrace { trace, .. } => {
-                    for component in &trace.components {
-                        let value = serde_json::Value::Object(component.data.clone());
-                        let post_bytes = self
-                            .canonicalizer
-                            .canonicalize_value(&value)
-                            .map_err(IngestError::Verify)?;
-                        // v32.0.0 (#690) — the signature covers the ENVELOPE now,
-                        // not the payload alone. The content is still bound, via
-                        // its hash inside the preimage; what is new is that the
-                        // statements ABOUT the content are bound with it.
-                        let post_sha = hex::encode(Sha256::digest(&post_bytes));
-                        let preimage = scrub_preimage(
-                            &post_sha,
-                            &pre_hashes[idx],
-                            outcome.ner_ran,
-                            &outcome.applied_trace_level,
-                            outcome.scrubber_model_digest.as_deref(),
-                            &key_id,
-                            now,
-                        );
-                        let sig_bytes = self
-                            .signer
-                            .sign(&preimage)
-                            .await
-                            .map_err(|e| IngestError::Sign(format!("{e}")))?;
+                    for _component in &trace.components {
                         envelopes.push(ScrubEnvelope {
                             original_content_hash: pre_hashes[idx].clone(),
-                            scrub_signature: BASE64.encode(&sig_bytes),
                             scrub_key_id: key_id.clone(),
                             scrub_timestamp: now,
                             ner_ran: outcome.ner_ran,
@@ -1443,7 +1323,7 @@ where
                 }
             }
         }
-        Ok(envelopes)
+        envelopes
     }
 
     /// v4.0 (CIRISPersist#160 comment 4, FSD §4.6) — resolve (and cache)
