@@ -189,7 +189,7 @@ async fn the_requester_members_read_back_and_the_pseudonym_is_never_listed() {
 /// three ACTION_RESULT requester rows (24a8049f) and the seven version and
 /// policy rows (650ad94b). Fixtures sealed before a row's members existed
 /// must read `None` for it.
-const V4: [&str; 21] = [
+const V4: [&str; 26] = [
     "pdma_plausibility_score",
     "pdma_domain_alignment",
     "pdma_ethical_alignment_score",
@@ -211,6 +211,11 @@ const V4: [&str; 21] = [
     "amendment_in_force",
     "id_scoped",
     "advisory_rule",
+    "accord_manifest_sha256",
+    "template_manifest_sha256",
+    "reasoning_manifest_sha256",
+    "profile_in_force_sha256",
+    "profile_in_force_status",
 ];
 
 /// The rows every fixture must carry. The other V4 rows are checked when a
@@ -292,7 +297,7 @@ fn every_v4_row_is_a_member_of_the_vendored_format() {
             .iter()
             .filter(|f| V4.contains(&f.alias))
             .count(),
-        21
+        26
     );
 }
 
@@ -404,6 +409,11 @@ fn the_section_8_members_validate_and_the_format_stays_closed() {
             "manifest_digest_alg": "sha-256",
             "thought_manifests_digest": digest,
             "call_manifest_digests": digests,
+            // crc-v1e §10 (v62.1.0): required since the re-cut.
+            "accord_manifest_sha256": "a1".repeat(32),
+            "template_manifest_sha256": "b2".repeat(32),
+            "reasoning_manifest_sha256": "c3".repeat(32),
+            "profile_in_force_status": "unanchored",
         })
     };
     let ok = action_data(serde_json::json!([digest, "none"]));

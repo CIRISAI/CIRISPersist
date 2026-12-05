@@ -5,7 +5,38 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [62.0.5] - unreleased
+## [62.1.0] - unreleased
+
+The manifest digests of agent 3.0 (RATCHET crc-v1e §10; CIRISPersist#1308).
+
+- **Five summary rows, appended last** to `TRACE_SUMMARY_EXTRACTION`, in
+  this order: `accord_manifest_sha256`, `template_manifest_sha256`,
+  `reasoning_manifest_sha256`, `profile_in_force_sha256`,
+  `profile_in_force_status`. Each is read from `ACTION_RESULT` (the member
+  of the same name), reduction text maximum (a trace has one ACTION_RESULT,
+  so it is the value itself), tier `generic`. The four digests are 64
+  lowercase hex. `profile_in_force_sha256` is the digest of the identity
+  profile in force (the base template plus the amendments counted in
+  force) and is absent when none is; `profile_in_force_status` says why
+  (`verified`, `contested`, `unanchored`, `mismatch`, `not_loaded`), so an
+  absent digest is never read from silence. `TraceSummary` gains the five
+  `Option<String>` fields on both backends (a struct literal must name
+  them). The earlier rows are untouched.
+- **`TRACE_SUMMARY_EXTRACTION_SHA256` moves** from `91e5fa5b…` (v62.0.5) to
+  `fbd406ba169b88cade2dc50e4401ca9c0050ea269d1cc50e8ce3ad358e3481f9`. Server's
+  `/v1/health` and RATCHET's record assert it.
+- **The vendored trace format 4.0.0 is re-pinned** to the agent's re-cut
+  file (CIRISAgent@d2b65ab8, sha256 `7de4dfd5…`; it was `c6dd24f7…`). 4.0.0
+  had not shipped, so the version does not move. On `ActionResultData` the
+  three manifest digests and `profile_in_force_status` are REQUIRED and
+  `profile_in_force_sha256` is optional; a call's context manifest gains
+  `reasoning_manifest_sha256`. **Both directions refuse:** the format is
+  closed, so a v62.0.5 door refuses a 4.0.0 trace that carries the members,
+  and a 62.1.0 door refuses a 4.0.0 trace without the four required ones
+  (`schema_trace_format_violation`). Sealers and receivers move together.
+- The scrubber already leaves any `*_sha256` member untouched.
+
+## [62.0.5] - 2026-12-05
 
 Every classical-only signature persist made or kept moves under the
 composite (ML-DSA-65 + Ed25519), or goes (CC P1, ahead of the roll).

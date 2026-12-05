@@ -886,7 +886,7 @@ dependencies = [
 
 [[package]]
 name = "ciris-persist"
-version = "62.0.5"
+version = "62.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
