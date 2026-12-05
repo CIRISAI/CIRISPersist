@@ -98,6 +98,25 @@ Agent 3 uses trace schema version 4 (CIRISAgent 2.25.0, trace format 4.0.0).
   `iris_f.difference_required`, neither a summary row), pinned by
   `TRACE_FORMAT_V4_0_0_PIN`; a trace declaring
   `deployment_profile.trace_format_version` "4.0.0" validates against it.
+  Re-pinned to CIRISAgent@f20bbe087 (blob a678e501, sha256 c6dd24f7…, the
+  file RATCHET locked in crc-v1e §8) for ACTION_RESULT `manifest_digest_alg`
+  and `thought_manifests_digest` (both REQUIRED), `call_manifest_digests`
+  and, on a task-ending thought, `task_thought_ids`,
+  `task_thought_manifests`, `task_policy_digests`, `task_manifests_digest`;
+  CONSCIENCE_RESULT `verdict_read_stages`, `verdict_read_calls`; the
+  manifest segment's `output_of`. A call with no manifest is the string
+  "none" in `call_manifest_digests` (a null item is refused); `output_of`
+  is a 32-hex call id, "engine" or "unknown". None is a summary row. Found
+  by the agent on Server's wheel (pinned at 5aaa2d06, blob 3b51b40a): every
+  real 3.0 trace was refused `schema_trace_format_violation`.
+  `tests/trace_format_400_section8.rs` checks the agent's own 3.0 detailed
+  traces from a 0.6 node (agent 186fdd7f7, mock run, unsigned local
+  copies): each passes; each without `manifest_digest_alg` or
+  `thought_manifests_digest` is refused; a "none" item passes, a null item,
+  an unknown member and a stage outside the four are refused. Against the
+  old blob the positive cases go red. RATCHET's six live traces (CI run
+  47476053126, qa) pass the same gate when stamped 4.0.0; live traces are
+  not committed.
   The agent declares it once its `TRACE_FORMAT_MIN_PERSIST` names this
   release.
 - **Witnesses.** `trace_schema_v4_summary` (sqlite + postgres: each fold,

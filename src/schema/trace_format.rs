@@ -104,11 +104,18 @@ pub const TRACE_FORMAT_V3_2_0_PIN: VendoredTraceFormat = vendored_trace_format!(
 /// (number 0..1, generic, written on the task_complete review); and
 /// CONSCIENCE_RESULT iris_f.difference_required (bool|null, generic; Eric's
 /// "yes" to RATCHET's nc-04). Neither added member is a summary row.
+///
+/// Re-pinned (crc-v1e §8) to blob a678e501 at the agent's f20bbe087: ACTION_RESULT
+/// manifest_digest_alg and thought_manifests_digest (required), call_manifest_digests
+/// and the four task members; CONSCIENCE_RESULT verdict_read_stages and
+/// verdict_read_calls; the manifest segment's output_of. `call_manifest_digests`
+/// items are strings (a call with no manifest is "none"); `output_of` items are a
+/// 32-hex call id, "engine" or "unknown". None is a summary row.
 pub const TRACE_FORMAT_V4_0_0_PIN: VendoredTraceFormat = vendored_trace_format!(
     TRACE_FORMAT_V4_0_0,
     "trace_format_v4_0_0.json",
-    "545c0963cfe183ab3b5bfc1755962aff94154602a7124b11259ab875b9f5d523",
-    "CIRISAI/CIRISAgent@0b546b03819a57b9ec96aada17f72ab304351280:ciris_adapters/ciris_accord_metrics/schemas/trace_format_v4_0_0.json"
+    "c6dd24f71c59946fdfa3020c0acbe265e8ec45d39e19ccea3fa08b56f6d11b3d",
+    "CIRISAI/CIRISAgent@f20bbe087dec5e001dda94aa0f2f39c221e4a33c:ciris_adapters/ciris_accord_metrics/schemas/trace_format_v4_0_0.json"
 );
 
 /// Compile a vendored schema (its bytes are pinned by a test).
