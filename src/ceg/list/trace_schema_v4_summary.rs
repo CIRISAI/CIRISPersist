@@ -137,7 +137,12 @@ where
                    "requester_id": REQUESTER_ID, "run_kind": "production",
                    "policy_version": 4, "signed_guidance_in_force": true,
                    "amendment_in_force": false, "id_scoped": false,
-                   "advisory_rule": true}),
+                   "advisory_rule": true,
+                   "accord_manifest_sha256": "a1".repeat(32),
+                   "template_manifest_sha256": "b2".repeat(32),
+                   "reasoning_manifest_sha256": "c3".repeat(32),
+                   "profile_in_force_sha256": "d4".repeat(32),
+                   "profile_in_force_status": "verified"}),
         ),
         row(
             &v4,
@@ -237,6 +242,33 @@ where
     assert_eq!(t.amendment_in_force, Some(false), "amendment_in_force");
     assert_eq!(t.id_scoped, Some(false), "id_scoped");
     assert_eq!(t.advisory_rule, Some(true), "advisory_rule");
+    // v62.1.0 — the three manifest digests, each read from its own member
+    // (three distinct values: a swapped column would show).
+    assert_eq!(
+        t.accord_manifest_sha256,
+        Some("a1".repeat(32)),
+        "accord_manifest_sha256"
+    );
+    assert_eq!(
+        t.template_manifest_sha256,
+        Some("b2".repeat(32)),
+        "template_manifest_sha256"
+    );
+    assert_eq!(
+        t.reasoning_manifest_sha256,
+        Some("c3".repeat(32)),
+        "reasoning_manifest_sha256"
+    );
+    assert_eq!(
+        t.profile_in_force_sha256,
+        Some("d4".repeat(32)),
+        "profile_in_force_sha256"
+    );
+    assert_eq!(
+        t.profile_in_force_status.as_deref(),
+        Some("verified"),
+        "profile_in_force_status"
+    );
     // The requester's pseudonym is stored (the count reads it) but never
     // listed: neither the member nor its value reaches the summary.
     let listed = serde_json::to_string(&t).unwrap();
@@ -283,6 +315,17 @@ where
     assert_eq!(o.agent_version, None, "v2.24 trace: agent_version");
     assert_eq!(o.verify_version, None, "v2.24 trace: verify_version");
     assert_eq!(o.policy_version, None, "v2.24 trace: policy_version");
+    assert_eq!(
+        (
+            &o.accord_manifest_sha256,
+            &o.template_manifest_sha256,
+            &o.reasoning_manifest_sha256,
+            &o.profile_in_force_sha256,
+            &o.profile_in_force_status
+        ),
+        (&None, &None, &None, &None, &None),
+        "v2.24 trace: the manifest digests"
+    );
 }
 
 #[cfg(feature = "sqlite")]

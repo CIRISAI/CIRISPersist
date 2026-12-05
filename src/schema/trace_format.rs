@@ -114,11 +114,20 @@ pub const TRACE_FORMAT_V3_2_0_PIN: VendoredTraceFormat = vendored_trace_format!(
 /// (detailed, full_traces). `call_manifest_digests` items are strings (a call
 /// with no manifest is "none"); `output_of` items are a 32-hex call id,
 /// "engine" or "unknown". None is a summary row.
+///
+/// v62.1.0 (crc-v1e §10; CIRISPersist#1308): re-cut before 4.0.0 shipped.
+/// ACTION_RESULT gains `accord_manifest_sha256`, `template_manifest_sha256`
+/// and `reasoning_manifest_sha256` (REQUIRED, generic) and
+/// `profile_in_force_sha256` (optional, generic), each 64 lowercase hex, and
+/// `profile_in_force_status` (REQUIRED, generic; one of verified, contested,
+/// unanchored, mismatch, not_loaded), so an absent profile digest is never
+/// read from silence. Each of the five is a summary row. A call's context
+/// manifest gains `reasoning_manifest_sha256` (detailed).
 pub const TRACE_FORMAT_V4_0_0_PIN: VendoredTraceFormat = vendored_trace_format!(
     TRACE_FORMAT_V4_0_0,
     "trace_format_v4_0_0.json",
-    "c6dd24f71c59946fdfa3020c0acbe265e8ec45d39e19ccea3fa08b56f6d11b3d",
-    "CIRISAI/CIRISAgent@f20bbe087dec5e001dda94aa0f2f39c221e4a33c:ciris_adapters/ciris_accord_metrics/schemas/trace_format_v4_0_0.json"
+    "7de4dfd5b7d8cd1423e1aa78e5bb32cd732cacb2ae99be3661804837daf5327e",
+    "CIRISAI/CIRISAgent@d2b65ab8072a9e1d73055c98c2451db95f02f60b:ciris_adapters/ciris_accord_metrics/schemas/trace_format_v4_0_0.json"
 );
 
 /// Compile a vendored schema (its bytes are pinned by a test).

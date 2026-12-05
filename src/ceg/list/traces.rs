@@ -171,6 +171,22 @@ pub struct TraceSummary {
     pub id_scoped: Option<bool>,
     /// An advisory rule applied on some call (ACTION_RESULT).
     pub advisory_rule: Option<bool>,
+    /// v62.1.0 (RATCHET crc-v1e §10) — SHA-256 of the accord manifest the
+    /// agent ran under (ACTION_RESULT), 64 lowercase hex; `None` for a trace
+    /// that states none.
+    pub accord_manifest_sha256: Option<String>,
+    /// SHA-256 of the template manifest the agent ran under (ACTION_RESULT).
+    pub template_manifest_sha256: Option<String>,
+    /// SHA-256 of the reasoning manifest the agent ran under (ACTION_RESULT).
+    pub reasoning_manifest_sha256: Option<String>,
+    /// SHA-256 of the identity profile in force when the trace acted: the
+    /// base template plus the amendments counted in force (ACTION_RESULT);
+    /// `None` when none is in force.
+    pub profile_in_force_sha256: Option<String>,
+    /// The state of the identity profile in force (ACTION_RESULT): `verified`,
+    /// `contested`, `unanchored`, `mismatch` or `not_loaded`. It says why
+    /// [`Self::profile_in_force_sha256`] is or is not there.
+    pub profile_in_force_status: Option<String>,
 
     // ── Action (extracted from ACTION_RESULT.payload) ──
     /// The action the agent selected (`speak` / `tool` / `defer` /

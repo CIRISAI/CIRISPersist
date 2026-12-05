@@ -412,6 +412,57 @@ pub const TRACE_SUMMARY_EXTRACTION: &[ExtractionField] = &[
         surface: "summary",
         min_tier: "generic",
     },
+    // v62.1.0 (RATCHET crc-v1e §10; CIRISPersist#1308) — the three manifest
+    // digests the agent ran under, flat on ACTION_RESULT at generic: the
+    // accord manifest, the template manifest and the reasoning manifest,
+    // each 64 lowercase hex digits, and after them the digest of the identity
+    // profile in force. A trace has one ACTION_RESULT, so the text maximum
+    // is the value itself. Appended last, in this order.
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "accord_manifest_sha256",
+        alias: "accord_manifest_sha256",
+        agg: Agg::MaxText,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "template_manifest_sha256",
+        alias: "template_manifest_sha256",
+        agg: Agg::MaxText,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "reasoning_manifest_sha256",
+        alias: "reasoning_manifest_sha256",
+        agg: Agg::MaxText,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    // The digest of the whole identity profile in force when the thought
+    // acted (the base template plus the amendments counted in force).
+    // Optional: absent when no profile is in force.
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "profile_in_force_sha256",
+        alias: "profile_in_force_sha256",
+        agg: Agg::MaxText,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    // Why the profile digest is or is not there: a closed token the agent
+    // always states (verified, contested, unanchored, mismatch, not_loaded).
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "profile_in_force_status",
+        alias: "profile_in_force_status",
+        agg: Agg::MaxText,
+        surface: "summary",
+        min_tier: "generic",
+    },
 ];
 
 /// The `summary`-surface fields (the feature-matrix contract).
@@ -522,7 +573,7 @@ pub fn extraction_manifest_sha256() -> String {
 /// `computed == pinned`, so drift anywhere is a LOUD failure on both
 /// sides of the wire.
 pub const TRACE_SUMMARY_EXTRACTION_SHA256: &str =
-    "91e5fa5b89d684df664b9409e83852f77af4ae3f0c607556994d8960d32f2597";
+    "fbd406ba169b88cade2dc50e4401ca9c0050ea269d1cc50e8ce3ad358e3481f9";
 
 #[cfg(test)]
 mod tests {
@@ -732,6 +783,24 @@ pub struct ActionResultPayload {
     /// An advisory rule applied on some call of the thought.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub advisory_rule: Option<bool>,
+    /// v62.1.0 (crc-v1e §10) — SHA-256 of the accord manifest the agent ran
+    /// under, 64 lowercase hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accord_manifest_sha256: Option<String>,
+    /// SHA-256 of the template manifest the agent ran under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template_manifest_sha256: Option<String>,
+    /// SHA-256 of the reasoning manifest the agent ran under.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_manifest_sha256: Option<String>,
+    /// SHA-256 of the identity profile in force (the base template plus the
+    /// amendments counted in force); absent when none is in force.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_in_force_sha256: Option<String>,
+    /// The state of the identity profile in force: `verified`, `contested`,
+    /// `unanchored`, `mismatch` or `not_loaded`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_in_force_status: Option<String>,
     /// Preserved extras.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -832,6 +901,11 @@ mod payload_struct_tests {
                     p.amendment_in_force = Some(false);
                     p.id_scoped = Some(false);
                     p.advisory_rule = Some(false);
+                    p.accord_manifest_sha256 = Some("a1".repeat(32));
+                    p.template_manifest_sha256 = Some("b2".repeat(32));
+                    p.reasoning_manifest_sha256 = Some("c3".repeat(32));
+                    p.profile_in_force_sha256 = Some("d4".repeat(32));
+                    p.profile_in_force_status = Some("verified".into());
                 }),
             ),
         ]
