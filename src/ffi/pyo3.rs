@@ -10357,10 +10357,10 @@ impl PyEngine {
     /// v52.0.0 (CIRISPersist#946; CC 3.3.1) — **the standing
     /// `consent:community_trust` grant for `node_key_id`**, as the attestation
     /// row's JSON, or `null`: lens-core's per-seal capture gate reads this.
-    /// The fold: rows about the node, the latest admitted revocation is a
-    /// boundary (every grant at or before it is out, whichever it named), the
-    /// latest grant after it wins, ties on the smallest id; no grant, no
-    /// consent.
+    /// The read (v62): the held rows about the node, by causal past (never a
+    /// signer-chosen instant); a withdrawn grant is out, a fresh grant stands
+    /// where it names the withdrawal it follows; `null` is "no grant held
+    /// here", never "no grant exists".
     fn community_trust_consent_json(&self, py: Python<'_>, node_key_id: &str) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {

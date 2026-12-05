@@ -243,8 +243,42 @@ pub struct ConsentRefs {
 ///
 /// # Errors
 /// As [`seats::presented_over`]; a read failure.
-#[allow(clippy::too_many_lines)]
 pub async fn consent_refs<D>(dir: &D, signer: &Key, for_key: &Key) -> Result<ConsentRefs, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    refs_of(dir, signer, for_key, false).await
+}
+
+/// **THE REFS A `consent:community_trust` GRANT MUST NAME** for `signer`
+/// (the node, or a roster key of its owner) granting for `node`: the same
+/// reading as [`consent_refs`], over the held rows of the leaf about the
+/// node (grants and the withdrawals of them, of every signer). `prev` is the
+/// latest of them and `also.cites` the other concurrent withdrawals, so a
+/// fresh grant after a withdrawal has it in its causal past and stands
+/// (see [`community_trust_consent`]). `head` is never set: the leaf's row
+/// names no owner binding.
+///
+/// # Errors
+/// As [`seats::presented_over`]; a read failure.
+pub async fn community_trust_refs<D>(
+    dir: &D,
+    signer: &Key,
+    node: &Key,
+) -> Result<ConsentRefs, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    refs_of(dir, signer, node, true).await
+}
+
+#[allow(clippy::too_many_lines)]
+async fn refs_of<D>(
+    dir: &D,
+    signer: &Key,
+    for_key: &Key,
+    community_trust: bool,
+) -> Result<ConsentRefs, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -292,7 +326,7 @@ where
 
     // The owner binding, where the signer's person owns the key: the binding
     // the crate keeps LIVE (never a withdrawn, re-bound or rival one).
-    if signer != for_key {
+    if signer != for_key && !community_trust {
         let own_ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), for_key).await?;
         let o = seats::owner_reading(dir, for_key, &own_ids).await?;
         if o.owner.as_ref() == Some(&person) {
@@ -308,7 +342,17 @@ where
 
     // The party's series for the key: grants, revokes, and their withdrawals.
     let mut cand: BTreeMap<RowId, PRow> = BTreeMap::new();
-    for k in &party_keys {
+    if community_trust {
+        let f = fam(COMMUNITY_TRUST_DIMENSION)?;
+        for id in rows::rows_about_in_family(dir, &f, for_key).await? {
+            if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+                if !ends(&r) {
+                    cand.insert(id, *r);
+                }
+            }
+        }
+    }
+    for k in party_keys.iter().filter(|_| !community_trust) {
         for f in [&granted_f, &revoked_f] {
             for id in rows::rows_about_in_family(dir, f, k).await? {
                 if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
@@ -366,6 +410,69 @@ where
         out.cites = cites;
     }
     Ok(out)
+}
+
+/// The admitted withdrawals of the held consent rows, and which rows are
+/// COUNTED. A withdrawn grant is its party's revocation; a withdrawn REVOKE
+/// still sets its party's boundary (C1.9), and its withdrawal is a Revoked row
+/// too. A row whose past is not all held concludes nothing; neither does a row
+/// naming one that waits (these join `waiting`).
+async fn settle<D>(
+    dir: &D,
+    held: &BTreeMap<RowId, PRow>,
+    waiting: &mut BTreeSet<RowId>,
+) -> Result<(BTreeMap<RowId, PRow>, BTreeSet<RowId>), AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut withdrawing: BTreeMap<RowId, PRow> = BTreeMap::new();
+    let grant_ids: Vec<RowId> = held.keys().copied().collect();
+    for gid in &grant_ids {
+        let target = held[gid].clone();
+        for w in withdrawals::withdrawals_naming(dir, gid).await? {
+            match withdrawals::withdrawn_over(dir, &target, std::slice::from_ref(&w)).await? {
+                Ok(Some(_)) => {
+                    withdrawing.insert(w.id, w);
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    waiting.insert(*gid);
+                    waiting.insert(w.id);
+                }
+            }
+        }
+    }
+    for id in held.keys().chain(withdrawing.keys()) {
+        match rows::past_of(dir, id, PAST_LIMIT).await {
+            Ok(p) => {
+                if !p.lacks.is_empty() || !p.not_presentable.is_empty() {
+                    waiting.insert(*id);
+                }
+            }
+            Err(rows::Error::PastLimit { .. }) => {
+                waiting.insert(*id);
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    loop {
+        let before = waiting.len();
+        for (id, r) in held.iter().chain(withdrawing.iter()) {
+            if r.names.iter().any(|n| waiting.contains(n)) {
+                waiting.insert(*id);
+            }
+        }
+        if waiting.len() == before {
+            break;
+        }
+    }
+    let counted: BTreeSet<RowId> = held
+        .keys()
+        .chain(withdrawing.keys())
+        .filter(|i| !waiting.contains(i))
+        .copied()
+        .collect();
+    Ok((withdrawing, counted))
 }
 
 /// **CAPACITY CONSENT**: does `subject`'s consent cover `analyze:capacity`,
@@ -454,58 +561,7 @@ where
             }
         }
     }
-    // Admitted withdrawals of any held row: a withdrawn grant is the party's
-    // revocation; a withdrawn REVOKE still sets its party's boundary (C1.9),
-    // and its withdrawal is a Revoked row too.
-    let mut withdrawing: BTreeMap<RowId, PRow> = BTreeMap::new();
-    let grant_ids: Vec<RowId> = held.keys().copied().collect();
-    for gid in &grant_ids {
-        let target = held[gid].clone();
-        for w in withdrawals::withdrawals_naming(dir, gid).await? {
-            match withdrawals::withdrawn_over(dir, &target, std::slice::from_ref(&w)).await? {
-                Ok(Some(_)) => {
-                    withdrawing.insert(w.id, w);
-                }
-                Ok(None) => {}
-                Err(_) => {
-                    waiting.insert(*gid);
-                    waiting.insert(w.id);
-                }
-            }
-        }
-    }
-    // A row whose past is not all held concludes nothing; neither does a row
-    // naming one that waits.
-    for id in held.keys().chain(withdrawing.keys()) {
-        match rows::past_of(dir, id, PAST_LIMIT).await {
-            Ok(p) => {
-                if !p.lacks.is_empty() || !p.not_presentable.is_empty() {
-                    waiting.insert(*id);
-                }
-            }
-            Err(rows::Error::PastLimit { .. }) => {
-                waiting.insert(*id);
-            }
-            Err(e) => return Err(e.into()),
-        }
-    }
-    loop {
-        let before = waiting.len();
-        for (id, r) in held.iter().chain(withdrawing.iter()) {
-            if r.names.iter().any(|n| waiting.contains(n)) {
-                waiting.insert(*id);
-            }
-        }
-        if waiting.len() == before {
-            break;
-        }
-    }
-    let counted: BTreeSet<RowId> = held
-        .keys()
-        .chain(withdrawing.keys())
-        .filter(|i| !waiting.contains(i))
-        .copied()
-        .collect();
+    let (withdrawing, counted) = settle(dir, &held, &mut waiting).await?;
 
     // 3. Present them with the subject's ownership rows, every key lane read,
     //    and the cut.
@@ -584,6 +640,170 @@ where
         };
         Ok(CapacityConsent {
             stance,
+            basis,
+            waiting: waiting.iter().copied().collect(),
+        })
+    })
+}
+
+/// The consent scope the capture gate asks for: the one scope word of the
+/// `consent:community_trust` leaf (CC 3.3.1). The row states no scope member;
+/// the leaf IS the scope.
+pub const COMMUNITY_TRUST_SCOPE: &str = "consent:community_trust";
+
+/// The dimension the capture grant is stated under.
+const COMMUNITY_TRUST_DIMENSION: &str = "consent:community_trust:v1";
+
+/// The answer of [`community_trust_consent`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommunityTrustConsent {
+    /// The grant rows that stand (ascending); empty where none does. A grant
+    /// stands when it is the node's own or its owner's, no withdrawal of it
+    /// (and no standing revoke of either party) is in force, and its term has
+    /// not lapsed. A concurrent frontier names every member.
+    pub basis: Vec<RowId>,
+    /// Rows held whose past is not all held: they conclude nothing and were
+    /// not counted.
+    pub waiting: Vec<RowId>,
+}
+
+/// **THE CAPTURE GATE'S READING** (CC 3.3.1 `consent:community_trust`): does a
+/// grant stand that the sealed traces of `node` may be captured for the
+/// community-trust plane?
+///
+/// The parties are the node and its owner as one IDENTITY, read exactly as
+/// [`capacity_consent`] reads them (every roster key of the owner, evicted ones
+/// too, speaks for the one person AT ITS ROW). The grants are the held rows of
+/// the leaf whose subject is the node. A row of any other key is no party's
+/// and is never counted. A `withdraws` / `recants` admitted over a grant is
+/// its party's revocation, and a grant counts only where every revocation of
+/// its party is in its CAUSAL PAST: a fresh grant stands only after it names
+/// (in `refs.prev`) the withdrawal it follows. NO signer-chosen instant orders
+/// anything (`asserted_at` is never read); an expired grant (`valid_until <=
+/// now_ms`) drops.
+///
+/// What this reading does NOT check: the three-party `subject_key_ids` of a
+/// grant (the node, its owner, the agent key). The door that admits the row
+/// gates them; no `ask::*` reading yet answers "is this key the agent of the
+/// node". The answer is "no grant held HERE", never "no grant exists".
+///
+/// # Errors
+/// As [`seats::presented_over`]; a read failure.
+pub async fn community_trust_consent<D>(
+    dir: &D,
+    node: &str,
+    now_ms: Option<i64>,
+) -> Result<CommunityTrustConsent, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let family = fam(COMMUNITY_TRUST_DIMENSION)?;
+    let node_key: Key = node.to_owned();
+
+    // 1. The node's owner, from the ownership rows and the node's key lane.
+    let own_ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), node).await?;
+    let p1 = seats::presented_over(dir, own_ids.clone(), vec![node_key.clone()]).await?;
+    let owner: Option<Key> = p1.read(|sc, spec| {
+        let kv = spec.key_view?;
+        let rd = SeatReading {
+            sc,
+            law: p1.law(),
+            spec,
+            kv,
+        };
+        rd.owner(&node_key, None, true)
+    });
+    let mut keys: BTreeSet<Key> = BTreeSet::new();
+    keys.insert(node_key.clone());
+    if let Some(o) = &owner {
+        keys.insert(o.clone());
+        for d in seats::devices_of(dir, o, true).await? {
+            keys.insert(d.key);
+        }
+    }
+
+    // 2. The held grants about the node, and the withdrawals that count.
+    let mut waiting: BTreeSet<RowId> = BTreeSet::new();
+    let mut held: BTreeMap<RowId, PRow> = BTreeMap::new();
+    for id in rows::rows_about_in_family(dir, &family, node).await? {
+        match rows::load_row(dir, &id).await? {
+            Loaded::Row(r) => {
+                if !ends(&r) {
+                    held.insert(id, *r);
+                }
+            }
+            _ => {
+                waiting.insert(id);
+            }
+        }
+    }
+    let (withdrawing, counted) = settle(dir, &held, &mut waiting).await?;
+
+    // 3. Present them with the node's ownership rows and every key lane read.
+    let mut ids: BTreeSet<RowId> = counted.clone();
+    ids.extend(own_ids.iter().copied());
+    let mut pkeys: BTreeSet<Key> = keys;
+    pkeys.extend(
+        held.values()
+            .chain(withdrawing.values())
+            .filter(|r| counted.contains(&r.id))
+            .map(|r| r.signer.clone()),
+    );
+    let p =
+        seats::presented_over(dir, ids.into_iter().collect(), pkeys.into_iter().collect()).await?;
+
+    p.read(|sc, spec| -> Result<CommunityTrustConsent, AskError> {
+        let kv = spec.key_view.ok_or(AskError::Undecided {
+            what: "the seat lane concluded with no key view",
+        })?;
+        let rd = SeatReading {
+            sc,
+            law: p.law(),
+            spec,
+            kv,
+        };
+        let rows_in: Vec<&PRow> = p
+            .rows()
+            .iter()
+            .filter(|r| counted.contains(&r.id))
+            .collect();
+        let c = layers::conclude(rows_in.iter().copied(), |_| true, None);
+        let all: Vec<usize> = (0..c.g.len()).collect();
+        let mut principals: BTreeSet<Key> = BTreeSet::new();
+        principals.insert(node_key.clone());
+        if let Some(o) = rd.owner(&node_key, None, true) {
+            principals.insert(o);
+        }
+        let word = |r: &PRow| {
+            if ends(r) {
+                Word::Revoked
+            } else {
+                Word::Granted
+            }
+        };
+        let expired = |i: usize| -> bool {
+            valid_until(c.g.row(i)).is_some_and(|u| now_ms.is_some_and(|n| u <= n))
+        };
+        // `at` is `None` on every row: the fold orders by causal past alone.
+        let got = consent_read_why(
+            &c,
+            &all,
+            &principals,
+            &rd,
+            word,
+            |_: &PRow| None::<i64>,
+            |_: &PRow| BTreeSet::from([COMMUNITY_TRUST_SCOPE.to_owned()]),
+            &[],
+            expired,
+            COMMUNITY_TRUST_SCOPE,
+        );
+        let basis = match got {
+            Ok(v) => v.into_iter().map(|i| c.g.row(i).id).collect::<Vec<_>>(),
+            Err(_) => Vec::new(),
+        };
+        let mut basis = basis;
+        basis.sort();
+        Ok(CommunityTrustConsent {
             basis,
             waiting: waiting.iter().copied().collect(),
         })

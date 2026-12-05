@@ -4281,8 +4281,9 @@ impl Engine {
 
     /// v52.0.0 (CIRISPersist#946; CC 3.3.1) — **the standing
     /// `consent:community_trust` grant for `node`**, or `None`: the capture
-    /// gate's answer, folded from the rows about the node (latest grant after
-    /// the latest admitted revocation; ties on the smallest id). See
+    /// gate's answer, read over the held v62 rows about the node by causal
+    /// past (a grant stands where no withdrawal of it, or standing revoke of
+    /// its party, causally follows it; `None` is "no grant held here"). See
     /// [`community_trust_consent`](crate::federation::community_trust_consent).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn community_trust_consent_for(
@@ -6044,6 +6045,28 @@ impl Engine {
             self.federation_directory().as_ref(),
             &signer.to_owned(),
             &for_key.to_owned(),
+        )
+        .await
+    }
+
+    /// v62.0.5 — the `refs` a `consent:community_trust` grant of `signer`
+    /// about `node` must name (`also.voice`, `prev`, `also.cites`): the
+    /// latest held row of the leaf about the node and its concurrent
+    /// withdrawals, so a fresh grant after a withdrawal follows it. See
+    /// [`ask::consent::community_trust_refs`](crate::ask::consent::community_trust_refs).
+    ///
+    /// # Errors
+    /// As [`ask::consent::community_trust_refs`](crate::ask::consent::community_trust_refs).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn community_trust_refs(
+        &self,
+        signer: &str,
+        node: &str,
+    ) -> Result<crate::ask::consent::ConsentRefs, crate::ask::seats::AskError> {
+        crate::ask::consent::community_trust_refs(
+            self.federation_directory().as_ref(),
+            &signer.to_owned(),
+            &node.to_owned(),
         )
         .await
     }

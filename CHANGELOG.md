@@ -10,6 +10,50 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 Erased content leaves the disk, not only the reads. Found by Server on
 62.0.4 (its `erasure_floor_v62` witness).
 
+- **`community_trust_consent_for` is re-sourced on `ask::*` (the capture gate,
+  CC 3.3.1).** It was a v62 stub (`Unsupported`), so Server's trace-sharing
+  loop read no grant. `ask::consent::community_trust_consent` reads the held
+  `consent:community_trust` rows about the node exactly as capacity consent
+  reads its rows: the parties are the node and its owner as one identity
+  (`devices_of` with history, each row's party at that row), the Kernel
+  `consent_state` fold decides, a withdrawn grant is its party's revocation.
+  It reads by CAUSAL PAST: the old `asserted_at` boundary (a signer-chosen
+  instant) is gone, so a fresh grant stands only where it names the
+  withdrawal it follows (`refs.prev`). A row of any other key is never
+  counted. `None` is "no grant held here", never "no grant exists". The
+  three-party `subject_key_ids` check stays with the admitting door. The
+  public signature (`Engine::community_trust_consent_for`, pyo3
+  `community_trust_consent_json`) is unchanged. Witness
+  `tests/community_trust_consent.rs` (sqlite, postgres).
+- **The owner can withdraw the node's capture grant; a fresh grant names the
+  withdrawal it follows (CC 3.3.1, CC 2.4.1.1 rule 2).** Withdrawal authority
+  for a non-author reads the TARGET's `subject_key_ids`, and `consent_row`
+  wrote none for this leaf, so the owner's withdrawal of the node's grant was
+  not admitted. New `produce::community_trust_grant(pen, statement, owner,
+  agent)` states `subject_key_ids` = the node, its owner and the agent key
+  where the host passes one (the producer reads no store: the caller names the
+  owner at the draft's instant). `consent_row` is unchanged. New
+  `ask::consent::community_trust_refs` / `Engine::community_trust_refs`
+  compute `also.voice`, `prev` and `also.cites` over the leaf's held rows
+  about the node, so a fresh grant after a withdrawal has it in its causal
+  past with no row id threaded by the host (a sibling of `consent_refs`, not a
+  flag on it: the two series are told apart only by which leaf is being
+  stated). The Kernel's joint rule still holds: a party's standing withdrawal
+  blocks until THAT party grants again.
+- **An addressed row is served to the peer it addresses (Server#921; CC 2.1,
+  CC 5.4.6, CC 6.1.9).** `ask::audience::may_receive` already answered by the
+  crate's placement (an addressed row is placed at the signer's self and its
+  ONE `for_key_id` recipient) and by the peer's own key or its one live owner's
+  keys; only its docs still said commons-only and `peer` unused. They now say
+  what it does, and `tests/ask_addressed_occurrence.rs` (sqlite, postgres)
+  witnesses it: an occurrence at `self` addressed to A's person is `Yes` for
+  A's node and A, `No` for a third node and a third person; addressed to a node
+  key, `Yes` for that node only; an unaddressed self row is `No` for a
+  stranger; a commons row stays `Yes`; `may_receive_many` agrees. A second
+  occurrence of the SAME device addressed to a contact leaves the device
+  listed once (`seats::devices_of`): its `refs.head` is a held row of the
+  person's roster (the key record or the newest occurrence row), `also.cites`
+  of the device's record is optional, and nothing names the addressed binding.
 - **The node seat belongs to the node key (Server's split home).**
   `register_self_federation_key` told the backend "this key is the node" on
   EVERY call, so after the split the agent engine registering `agent` again
