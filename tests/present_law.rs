@@ -130,7 +130,12 @@ fn cell_policy() {
     let extra: Vec<&String> = want.keys().filter(|k| !got.contains_key(*k)).collect();
     assert_eq!(
         extra,
-        ["majority", "one_voice", "strict_two_thirds_floor_two"],
+        [
+            "election_open",
+            "majority",
+            "one_voice",
+            "strict_two_thirds_floor_two"
+        ],
         "fixture-only policy rows"
     );
 }
@@ -152,6 +157,20 @@ fn cell_acts() {
                 choice: Choice::from_word(r[4].as_str().unwrap()).expect("a choice"),
             }
         })
+        .collect();
+    // The Constitution's acts table at pre17 has no `election_open` row (the
+    // election opening is not in this cut); the Kernel's fixture still
+    // carries it. It is the ONE fixture-only act: every other row is the
+    // fixture's, cell for cell, and a second difference is a surprise.
+    let fixture_only: Vec<&ActRule> = want
+        .iter()
+        .filter(|r| r.policies == ["election_open"])
+        .collect();
+    assert_eq!(fixture_only.len(), 1, "fixture-only act rows");
+    let want: Vec<ActRule> = want
+        .iter()
+        .filter(|r| r.policies != ["election_open"])
+        .cloned()
         .collect();
     assert_eq!(
         format!("{:?}", law().acts),

@@ -11,9 +11,11 @@
 //! Constitution (2026-11-29) and is not in the registry at bd4337d; the close
 //! is shut at the door until the registry carries it. The mapping below is
 //! built now and stays unreachable until then. The acts table
-//! (`governance_policy_acts.tsv`) has the row `election_open  moderate
-//! community  election_open  fixed`, so the opening's policy word is that
-//! fixed row (a ctx `policy` still wins).
+//! (`governance_policy_acts.tsv`) had the row `election_open  moderate
+//! community  election_open  fixed` until CC pre17 removed it (v62.0.5), so
+//! the opening has no act rule in the vendored tables. The mapping below
+//! still names the word `election_open`; with the close shut at the door it
+//! stays unreachable.
 //!
 //! A row the crate would need as SEVERAL crate rows sharing one id (a `scope[]`
 //! of several duty tokens; an `act:ack` naming several acts) is NOT readable:

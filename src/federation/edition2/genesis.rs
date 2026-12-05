@@ -3010,13 +3010,32 @@ pub async fn accord_roster_now<F>(dir: &F) -> Result<AccordRoster, Error>
 where
     F: FederationDirectory + ?Sized,
 {
+    accord_roster_with(dir, || crate::federation::accord_threshold_now(dir)).await
+}
+
+/// [`AccordRoster`] of the genesis in force in `dir`, the threshold of a
+/// HELD accord read by `threshold` (the caller's one reader: the directory's
+/// standing roster, or an Engine's own node reader). The ONE place the roster
+/// reads the bundle in force. With nothing held `threshold` is not asked:
+/// the holders in force are none, and the threshold is the strict majority
+/// of that count.
+///
+/// # Errors
+/// Directory read failures; `threshold`'s own.
+pub async fn accord_roster_with<F, T, Fut>(dir: &F, threshold: T) -> Result<AccordRoster, Error>
+where
+    F: FederationDirectory + ?Sized,
+    T: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<crate::federation::AccordThreshold, Error>>,
+{
     let state = genesis_in_force(dir).await?;
     let t = if state.is_held() {
-        crate::federation::accord_threshold_now(dir).await?
+        threshold().await?
     } else {
+        let n = state.holders().len();
         crate::federation::AccordThreshold {
-            m: crate::federation::admission::accord_threshold(0),
-            n: 0,
+            m: crate::federation::admission::accord_threshold(n),
+            n,
         }
     };
     Ok(accord_roster_of(&state, (t.m, t.n)))

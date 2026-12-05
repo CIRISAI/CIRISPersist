@@ -359,7 +359,8 @@ fn the_vendored_tables_give_the_seat_law() {
         Some(&Policy::NotACount)
     );
     assert_eq!(law.removal_floor, 2);
-    assert_eq!(law.acts.as_ref().map(Vec::len), Some(50));
+    // 49 at CC pre17: the `election_open` row is gone from the acts table.
+    assert_eq!(law.acts.as_ref().map(Vec::len), Some(49));
 }
 
 fn real_row(family: &str) -> ciris_persist::present::k5::window::PolicyRow {

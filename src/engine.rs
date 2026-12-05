@@ -7484,23 +7484,14 @@ impl Engine {
     pub async fn accord_roster(
         &self,
     ) -> Result<crate::federation::edition2::genesis::AccordRoster, crate::federation::Error> {
-        let dir = self.federation_directory();
-        let state = crate::federation::edition2::genesis::genesis_in_force(dir.as_ref()).await?;
         // The threshold is the one `accord_threshold` answers (the kernel's
-        // holders in force, not this roster's list). With no genesis held
-        // there are no holders in force: n = 0, and the strict majority of 0.
-        let t = if state.is_held() {
-            self.accord_threshold().await?
-        } else {
-            crate::federation::AccordThreshold {
-                m: crate::federation::admission::accord_threshold(0),
-                n: 0,
-            }
-        };
-        Ok(crate::federation::edition2::genesis::accord_roster_of(
-            &state,
-            (t.m, t.n),
-        ))
+        // holders in force, not this roster's list); with no genesis held it
+        // is not asked (`accord_roster_with`).
+        let dir = self.federation_directory();
+        crate::federation::edition2::genesis::accord_roster_with(dir.as_ref(), || {
+            self.accord_threshold()
+        })
+        .await
     }
 
     /// v13.0.0 (CIRISPersist#372) — enumerate the **canonical / founding

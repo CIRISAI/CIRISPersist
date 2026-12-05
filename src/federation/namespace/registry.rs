@@ -169,7 +169,7 @@ pub const VENDORED_REGISTRY_FILE_SHA256: &str =
 
 /// SHA-256 of the vendored `namespace_match_vectors.json` FILE bytes.
 pub const VENDORED_VECTORS_FILE_SHA256: &str =
-    "0be0c77a8857044e8e00517898da47b2ec463fee80d63179274d152920552baf";
+    "dc4fb414be5383cf7aaaeafc3da0ec31e4fc83aa30aad07b0fd6c278085e572f";
 
 /// v42.0.0 (CC 3.1.7 R3, CIRISPersist#815) — the case class of one dimension
 /// SEGMENT, read from the manifest rather than inferred from `{...}` in prose.
