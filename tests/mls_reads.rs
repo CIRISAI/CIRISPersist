@@ -10,16 +10,18 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::mls::{LeafVouchAt, MlsError, VouchStatus};
+use ciris_persist::ask::mls::{
+    LeafVouchAt, MlsError, PresentedVouch, VouchEnd, VouchEndHow, VouchStatus,
+};
 use ciris_persist::ask::party::Party;
 use ciris_persist::ask::produce::mls::{
-    commit, key_package, leaf_vouch, CommitFacts, KeyPackageFacts, LeafVouchFacts, MlsRoom,
-    VouchPlacement,
+    commit, key_package, leaf_vouch, leaf_vouch_withdraw, CommitFacts, KeyPackageFacts,
+    LeafVouchFacts, MlsRoom, VouchPlacement,
 };
 use ciris_persist::ask::produce::{
-    claim_withdraw, consent_row, found_room, further_voice, key_record, occurrence, owner_binding,
-    BindingScope, ClaimScope, ConsentStatement, Founder, Founding, GroupKind, KeyRecord,
-    Occurrence, OccurrenceKind, Pen, RoomKeyFacts, RoomVoice,
+    consent_row, found_room, further_voice, key_record, occurrence, owner_binding, BindingScope,
+    ClaimScope, ConsentStatement, Founder, Founding, GroupKind, KeyRecord, Occurrence,
+    OccurrenceKind, Pen, RoomKeyFacts, RoomVoice,
 };
 use ciris_persist::ask::seats::{group_id32, AskError};
 use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, Draft};
@@ -392,64 +394,42 @@ async fn room_key_case(dsn: &str) {
 
 const DAY: u64 = 86_400_000;
 
-struct Vw {
-    p: Person,
-    a: Person,
+/// A founded room with a spent KeyPackage and a Commit at 5_000.
+struct Room {
     group: String,
     gid: [u8; 32],
     head: [u8; 32],
+    kp: RowId,
     at: RowId,
 }
 
-async fn vouch(
-    w: &Vw,
-    leaf: [u8; 32],
-    from: u64,
-    until: u64,
-    asserted: u64,
-    voice: RoomVoice<'_>,
-) -> (Vec<u8>, RowId) {
-    let bd = leaf_vouch(
-        &w.p.pen,
-        &LeafVouchFacts {
-            rooms: &[(leaf, &w.group)],
-            valid_from_ms: from,
-            valid_until_ms: until,
-            placement: VouchPlacement::SelfCollective,
-            voice,
-            asserted_at_ms: asserted,
-        },
-    )
-    .expect("leaf_vouch draft");
-    let signed = w.p.engine.sign_draft(&bd.draft).await.expect("sign vouch");
-    let presented = with_disclosures(&signed, &bd.disclosures.disclosures).expect("present");
-    let id = put(&w.p.engine, &presented).await;
-    (signed, id)
-}
-
-async fn withdraw(w: &Vw, signed: &[u8], at: u64) {
-    let wd = claim_withdraw(&w.p.pen, signed, None, at).expect("withdraw draft");
-    let st = w.p.engine.sign_draft(&wd).await.expect("sign");
-    put(&w.p.engine, &st).await;
-}
-
-async fn world(dsn: &str) -> Vw {
-    let p = person(dsn, "user").await;
-    let a = person(dsn, "user").await;
-    let e = &p.engine;
-    for x in [&p, &a] {
-        e.put_edition2_statement(&x.record, None)
-            .await
-            .expect("record");
+fn room_of(group: &str) -> MlsRoom<'_> {
+    MlsRoom {
+        kind: GroupKind::Community,
+        group,
     }
-    let founders: Vec<Founder> = [&p, &a]
+}
+
+/// `st` into every store; the row id (the same in each).
+async fn put_all(stores: &[&Engine], st: &[u8]) -> RowId {
+    let mut id = None;
+    for e in stores {
+        id = Some(put(e, st).await);
+    }
+    id.expect("a store")
+}
+
+/// Found a room of `p` and `a` (the tag is for the failure text only), with a
+/// KeyPackage of `a` and a Commit of `p` that spends it, into every store.
+async fn found_in(stores: &[&Engine], p: &Person, a: &Person, tag: &str) -> Room {
+    let founders: Vec<Founder> = [p, a]
         .iter()
         .map(|x| Founder {
             key: x.pen.iss.clone(),
             role: None,
         })
         .collect();
-    let nonce: [u8; 32] = sha2::Sha256::digest(fresh()).into();
+    let nonce: [u8; 32] = sha2::Sha256::digest(format!("{tag}{}", uuid::Uuid::new_v4())).into();
     let founded = found_room(
         &p.pen,
         &Founding {
@@ -473,18 +453,16 @@ async fn world(dsn: &str) -> Vw {
         .await
         .expect("a signs");
     let head = RowId::of_statement(&fp).unwrap().0;
-    e.put_edition2_statement(&fp, None).await.expect("fp");
-    e.put_edition2_statement(&fa, None).await.expect("fa");
+    for e in stores {
+        e.put_edition2_statement(&fp, None).await.expect("fp");
+        e.put_edition2_statement(&fa, None).await.expect("fa");
+    }
     let group = founded.group.clone();
     let gid = group_id32(&group).expect("group id");
-    let room = MlsRoom {
-        kind: GroupKind::Community,
-        group: &group,
-    };
     let kp = key_package(
         &a.pen,
         &KeyPackageFacts {
-            room,
+            room: room_of(&group),
             message: b"key-package-of-a",
             voice: RoomVoice::Public,
             kem_xwing_pubkey: None,
@@ -493,38 +471,197 @@ async fn world(dsn: &str) -> Vw {
     )
     .expect("key_package draft");
     let kp_st = a.engine.sign_draft(&kp).await.expect("sign");
-    let kp_id = put(e, &kp_st).await;
-    let c1 = commit(
-        &p.pen,
-        &CommitFacts {
-            room,
-            message: b"commit-1",
-            head: &head,
-            prev: None,
-            further_prev: &[],
-            spends: &[kp_id.0],
-            group: None,
-            asserted_at_ms: 5_000,
-        },
-    )
-    .expect("commit draft");
-    let c1_st = p.engine.sign_draft(&c1).await.expect("sign");
-    let at = put(e, &c1_st).await;
-    Vw {
-        p,
-        a,
+    let kp_id = put_all(stores, &kp_st).await;
+    let at = commit_in(stores, p, &group, &head, &[kp_id], 5_000).await;
+    Room {
         group,
         gid,
         head,
+        kp: kp_id,
         at,
     }
 }
 
-async fn read(w: &Vw, leaf: [u8; 32]) -> Vec<LeafVouchAt> {
+/// A Commit of `p` in the room whose past holds `names` (it cites them),
+/// asserted at `at_ms`: the `at` a reader asks at when an end must be in the
+/// row's past.
+async fn commit_in(
+    stores: &[&Engine],
+    p: &Person,
+    group: &str,
+    head: &[u8; 32],
+    names: &[RowId],
+    at_ms: u64,
+) -> RowId {
+    let cites: Vec<[u8; 32]> = names.iter().map(|n| n.0).collect();
+    let c = commit(
+        &p.pen,
+        &CommitFacts {
+            room: room_of(group),
+            message: &at_ms.to_be_bytes(),
+            head,
+            prev: None,
+            further_prev: &[],
+            spends: &cites,
+            group: None,
+            asserted_at_ms: at_ms,
+        },
+    )
+    .expect("commit draft");
+    let st = p.engine.sign_draft(&c).await.expect("sign");
+    put_all(stores, &st).await
+}
+
+struct Vw {
+    p: Person,
+    a: Person,
+    group: String,
+    gid: [u8; 32],
+    head: [u8; 32],
+    kp: RowId,
+    at: RowId,
+    s: Room,
+    /// The leaf credentials of the tree presented to every read.
+    pres: std::cell::RefCell<Vec<PresentedVouch>>,
+}
+
+struct Made {
+    id: RowId,
+    /// One credential per room, in the order the rooms were given.
+    creds: Vec<PresentedVouch>,
+}
+
+/// A vouch of `leaf` for `rooms`, authored by `pen.iss` and signed by
+/// `signer`; the statement with its openings goes to `with`, without them to
+/// `without`.
+#[allow(clippy::too_many_arguments)]
+async fn make_vouch(
+    signer: &Person,
+    pen: &Pen,
+    with: &[&Engine],
+    without: &[&Engine],
+    leaf: [u8; 32],
+    rooms: &[&str],
+    (from, until, asserted): (u64, u64, u64),
+    voice: RoomVoice<'_>,
+) -> Made {
+    let entries: Vec<([u8; 32], &str)> = rooms.iter().map(|r| (leaf, *r)).collect();
+    let bd = leaf_vouch(
+        pen,
+        &LeafVouchFacts {
+            rooms: &entries,
+            valid_from_ms: from,
+            valid_until_ms: until,
+            placement: VouchPlacement::SelfCollective,
+            voice,
+            asserted_at_ms: asserted,
+        },
+    )
+    .expect("leaf_vouch draft");
+    let signed = signer
+        .engine
+        .sign_draft(&bd.draft)
+        .await
+        .expect("sign vouch");
+    let presented = with_disclosures(&signed, &bd.disclosures.disclosures).expect("present");
+    let mut id = None;
+    for e in with {
+        id = Some(put(e, &presented).await);
+    }
+    for e in without {
+        id = Some(put(e, &signed).await);
+    }
+    // the disclosures come in the order of the rooms (the padding is not here)
+    let creds = bd
+        .disclosures
+        .disclosures
+        .iter()
+        .map(|opening| PresentedVouch {
+            statement: signed.clone(),
+            opening: opening.clone(),
+        })
+        .collect();
+    let id = id.unwrap_or_else(|| RowId::of_statement(&signed).expect("row id"));
+    Made { id, creds }
+}
+
+/// A vouch of the founder, for this world's room, presented in the tree.
+async fn vouch(
+    w: &Vw,
+    leaf: [u8; 32],
+    from: u64,
+    until: u64,
+    asserted: u64,
+    voice: RoomVoice<'_>,
+) -> RowId {
+    let m = make_vouch(
+        &w.p,
+        &w.p.pen,
+        &[&w.p.engine],
+        &[],
+        leaf,
+        &[&w.group],
+        (from, until, asserted),
+        voice,
+    )
+    .await;
+    w.pres.borrow_mut().extend(m.creds);
+    m.id
+}
+
+/// The founder's withdrawal of `vouch`, placed at the room `group`'s scope.
+async fn withdraw_at(w: &Vw, vouch: &RowId, group: &str, at: u64) -> RowId {
+    let wd = leaf_vouch_withdraw(&w.p.pen, &vouch.0, room_of(group), at).expect("withdraw draft");
+    let st = w.p.engine.sign_draft(&wd).await.expect("sign");
+    put(&w.p.engine, &st).await
+}
+
+async fn commit_naming(w: &Vw, names: &[RowId], at_ms: u64) -> RowId {
+    commit_in(&[&w.p.engine], &w.p, &w.group, &w.head, names, at_ms).await
+}
+
+async fn world(dsn: &str) -> Vw {
+    let p = person(dsn, "user").await;
+    let a = person(dsn, "user").await;
+    for x in [&p, &a] {
+        p.engine
+            .put_edition2_statement(&x.record, None)
+            .await
+            .expect("record");
+    }
+    let r = found_in(&[&p.engine], &p, &a, "R").await;
+    let s = found_in(&[&p.engine], &p, &a, "S").await;
+    Vw {
+        group: r.group,
+        gid: r.gid,
+        head: r.head,
+        kp: r.kp,
+        at: r.at,
+        p,
+        a,
+        s,
+        pres: std::cell::RefCell::new(Vec::new()),
+    }
+}
+
+async fn read_at(w: &Vw, leaf: [u8; 32], at: &RowId) -> Vec<LeafVouchAt> {
+    let pres = w.pres.borrow().clone();
     w.p.engine
-        .mls_leaf_vouches(&w.gid, &leaf, &w.at)
+        .mls_leaf_vouches(&w.gid, &leaf, at, &pres)
         .await
         .expect("mls_leaf_vouches")
+}
+
+async fn read(w: &Vw, leaf: [u8; 32]) -> Vec<LeafVouchAt> {
+    read_at(w, leaf, &w.at).await
+}
+
+async fn ends_at(w: &Vw, at: &RowId) -> Vec<VouchEnd> {
+    let pres = w.pres.borrow().clone();
+    w.p.engine
+        .mls_vouch_ends(&w.gid, at, &pres)
+        .await
+        .expect("mls_vouch_ends")
 }
 
 fn only(v: &[LeafVouchAt], id: RowId, signer: &str, status: VouchStatus, case: &str) {
@@ -533,10 +670,15 @@ fn only(v: &[LeafVouchAt], id: RowId, signer: &str, status: VouchStatus, case: &
         &[LeafVouchAt {
             vouch: id,
             signer: signer.to_owned(),
-            status
+            status,
+            suite: 77,
         }],
         "{case}"
     );
+}
+
+fn end_of(v: &[VouchEnd], id: RowId) -> Option<VouchEndHow> {
+    v.iter().find(|e| e.vouch == id).map(|e| e.how)
 }
 
 async fn vouch_cases(dsn: &str) {
@@ -545,7 +687,7 @@ async fn vouch_cases(dsn: &str) {
     let l = |b: u8| [b; 32];
     // a live vouch is found, with its signer; a vouch for another leaf key is
     // not returned.
-    let (_, live) = vouch(&w, l(0x11), 500, 500 + 10 * DAY, 2_000, RoomVoice::Public).await;
+    let live = vouch(&w, l(0x11), 500, 500 + 10 * DAY, 2_000, RoomVoice::Public).await;
     only(
         &read(&w, l(0x11)).await,
         live,
@@ -554,18 +696,26 @@ async fn vouch_cases(dsn: &str) {
         "live",
     );
     assert!(read(&w, l(0x99)).await.is_empty(), "another leaf key: none");
-    // a withdrawn vouch is NotLive (named, not hidden).
-    let (s, wd) = vouch(&w, l(0x12), 500, 500 + 10 * DAY, 2_000, RoomVoice::Public).await;
-    withdraw(&w, &s, 3_000).await;
+    // CC M11'': a withdrawal binds a row only where it is in the row's past.
+    let wd = vouch(&w, l(0x12), 500, 500 + 10 * DAY, 2_000, RoomVoice::Public).await;
+    let wid = withdraw_at(&w, &wd, &w.group, 3_000).await;
     only(
         &read(&w, l(0x12)).await,
         wd,
         &me,
+        VouchStatus::Live,
+        "withdrawal not in at's past",
+    );
+    let at_w = commit_naming(&w, &[wid], 5_100).await;
+    only(
+        &read_at(&w, l(0x12), &at_w).await,
+        wd,
+        &me,
         VouchStatus::NotLive,
-        "withdrawn",
+        "withdrawal in at's past",
     );
     // a vouch whose term ended before `at` is Lapsed.
-    let (_, lap) = vouch(&w, l(0x13), 500, 4_000, 2_000, RoomVoice::Public).await;
+    let lap = vouch(&w, l(0x13), 500, 4_000, 2_000, RoomVoice::Public).await;
     only(
         &read(&w, l(0x13)).await,
         lap,
@@ -573,18 +723,25 @@ async fn vouch_cases(dsn: &str) {
         VouchStatus::Lapsed,
         "lapsed",
     );
-    // withdrawn, then lapsed: NotLive.
-    let (s, wl) = vouch(&w, l(0x14), 500, 4_000, 2_000, RoomVoice::Public).await;
-    withdraw(&w, &s, 3_000).await;
+    let wl = vouch(&w, l(0x14), 500, 4_000, 2_000, RoomVoice::Public).await;
+    let wid14 = withdraw_at(&w, &wl, &w.group, 3_000).await;
     only(
         &read(&w, l(0x14)).await,
+        wl,
+        &me,
+        VouchStatus::Lapsed,
+        "lapsed, withdrawal not in at's past",
+    );
+    let at_wl = commit_naming(&w, &[wid14], 5_110).await;
+    only(
+        &read_at(&w, l(0x14), &at_wl).await,
         wl,
         &me,
         VouchStatus::NotLive,
         "withdrawn then lapsed",
     );
     // a vouch not yet valid at `at` is NotLive.
-    let (_, early) = vouch(&w, l(0x15), 6_000, 6_000 + DAY, 2_000, RoomVoice::Public).await;
+    let early = vouch(&w, l(0x15), 6_000, 6_000 + DAY, 2_000, RoomVoice::Public).await;
     only(
         &read(&w, l(0x15)).await,
         early,
@@ -593,8 +750,8 @@ async fn vouch_cases(dsn: &str) {
         "not yet valid",
     );
     // two concurrent vouches of one device are both returned, none picked.
-    let (_, c1) = vouch(&w, l(0x16), 500, 500 + 10 * DAY, 2_000, RoomVoice::Public).await;
-    let (_, c2) = vouch(&w, l(0x16), 600, 600 + 10 * DAY, 2_100, RoomVoice::Public).await;
+    let c1 = vouch(&w, l(0x16), 500, 500 + 10 * DAY, 2_000, RoomVoice::Public).await;
+    let c2 = vouch(&w, l(0x16), 600, 600 + 10 * DAY, 2_100, RoomVoice::Public).await;
     let mut want = vec![c1, c2];
     want.sort();
     let got = read(&w, l(0x16)).await;
@@ -607,10 +764,9 @@ async fn vouch_cases(dsn: &str) {
         got.iter().all(|v| v.status == VouchStatus::Live),
         "concurrent: both live"
     );
-    // a vouch that names an earlier vouch of the device is its supersession:
-    // the earlier is NotLive, the later Live.
-    let (_, old) = vouch(&w, l(0x17), 500, 500 + 10 * DAY, 2_000, RoomVoice::Public).await;
-    let (_, new) = vouch(
+    // a vouch that names an earlier vouch of the device replaces it (CC M11'').
+    let old = vouch(&w, l(0x17), 500, 500 + 10 * DAY, 2_000, RoomVoice::Public).await;
+    let new = vouch(
         &w,
         l(0x17),
         600,
@@ -620,92 +776,227 @@ async fn vouch_cases(dsn: &str) {
     )
     .await;
     let got = read(&w, l(0x17)).await;
-    let by = |id: RowId| got.iter().find(|v| v.vouch == id).map(|v| v.status);
-    assert_eq!(by(old), Some(VouchStatus::NotLive), "superseded");
-    assert_eq!(by(new), Some(VouchStatus::Live), "the superseding vouch");
-    // a vouch whose DEVICE KEY is revoked is NotLive though vouches are read
-    // as held: Live first (the control), NotLive once the device ends its key.
+    let by = |got: &[LeafVouchAt], id: RowId| got.iter().find(|v| v.vouch == id).map(|v| v.status);
+    assert_eq!(
+        by(&got, old),
+        Some(VouchStatus::Live),
+        "replacer not in at's past"
+    );
+    assert_eq!(
+        by(&got, new),
+        Some(VouchStatus::Live),
+        "the replacing vouch"
+    );
+    let at_n = commit_naming(&w, &[new], 5_120).await;
+    let got = read_at(&w, l(0x17), &at_n).await;
+    assert_eq!(
+        by(&got, old),
+        Some(VouchStatus::NotLive),
+        "replacer in at's past"
+    );
+    assert_eq!(
+        by(&got, new),
+        Some(VouchStatus::Live),
+        "the replacing vouch in past"
+    );
+
+    // ---- mls_vouch_ends: every presented leaf, one pass (CC pre17)
+    let base = ends_at(&w, &w.at).await;
+    assert_eq!(
+        end_of(&base, lap),
+        Some(VouchEndHow::Lapsed),
+        "ends: lapsed"
+    );
+    assert_eq!(
+        end_of(&base, wl),
+        Some(VouchEndHow::Lapsed),
+        "ends: lapsed (withdrawal outside the past)"
+    );
+    assert_eq!(
+        end_of(&base, wd),
+        None,
+        "ends: a withdrawal outside the past ends nothing"
+    );
+    assert_eq!(end_of(&base, live), None, "ends: a live vouch ends nothing");
+    assert_eq!(end_of(&base, early), None, "ends: not yet valid is no end");
+    let lk = base.iter().find(|e| e.vouch == lap).expect("lapsed end");
+    assert_eq!(
+        (lk.leaf_key.as_slice(), lk.signer.as_str()),
+        (&l(0x13)[..], me.as_str())
+    );
+    assert_eq!(
+        end_of(&ends_at(&w, &at_w).await, wd),
+        Some(VouchEndHow::Withdrawn)
+    );
+    assert_eq!(
+        end_of(&ends_at(&w, &at_wl).await, wl),
+        Some(VouchEndHow::Withdrawn)
+    );
+    let ids: Vec<RowId> = base.iter().map(|e| e.vouch).collect();
+    let mut sorted = ids.clone();
+    sorted.sort();
+    assert_eq!(ids, sorted, "ends sorted by vouch id");
+
+    // ---- a withdrawal ends a vouch only for the room whose scope it is
+    // placed at: a vouch presented for R and S, withdrawn at R's scope.
+    let both = make_vouch(
+        &w.p,
+        &w.p.pen,
+        &[&w.p.engine],
+        &[],
+        l(0x20),
+        &[&w.group, &w.s.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Public,
+    )
+    .await;
+    let wr = withdraw_at(&w, &both.id, &w.group, 3_000).await;
+    w.pres.borrow_mut().extend(both.creds.clone());
+    let at_r = commit_naming(&w, &[wr], 5_130).await;
+    let at_s = commit_in(&[&w.p.engine], &w.p, &w.s.group, &w.s.head, &[wr], 5_130).await;
+    let pres = w.pres.borrow().clone();
+    let r_ends =
+        w.p.engine
+            .mls_vouch_ends(&w.gid, &at_r, &pres)
+            .await
+            .expect("R ends");
+    assert_eq!(
+        end_of(&r_ends, both.id),
+        Some(VouchEndHow::Withdrawn),
+        "R: withdrawn at R's scope"
+    );
+    let s_ends =
+        w.p.engine
+            .mls_vouch_ends(&w.s.gid, &at_s, &pres)
+            .await
+            .expect("S ends");
+    assert_eq!(
+        end_of(&s_ends, both.id),
+        None,
+        "S: a withdrawal placed at R's scope ends nothing"
+    );
+    let s_read =
+        w.p.engine
+            .mls_leaf_vouches(&w.s.gid, &l(0x20), &at_s, &pres)
+            .await
+            .expect("S read");
+    only(
+        &s_read,
+        both.id,
+        &me,
+        VouchStatus::Live,
+        "S: the vouch is live",
+    );
+
+    // ---- the draft form: a draft over the parents of a Commit reads as the
+    // Commit placed over them (the roster head is a parent too).
+    let parents = [RowId(w.head), w.kp, wid, wid14];
+    let placed = commit_naming(&w, &[w.kp, wid, wid14], 5_300).await;
+    let draft =
+        w.p.engine
+            .mls_vouch_ends_draft(&w.gid, &parents, 5_300, &pres)
+            .await
+            .expect("draft");
+    assert_eq!(draft, ends_at(&w, &placed).await, "draft == placed");
+    assert!(!draft.is_empty(), "the draft reads some end");
+    assert!(matches!(
+        w.p.engine
+            .mls_vouch_ends_draft(&w.gid, &[RowId([0x66; 32])], 5_300, &[])
+            .await,
+        Err(MlsError::Waiting(r)) if r == RowId([0x66; 32])
+    ));
+
+    // ---- a presented vouch persist cannot read is an error naming it
+    let good = pres[0].clone();
+    let other = pres[1].clone();
+    for (case, bad) in [
+        (
+            "statement does not decode",
+            PresentedVouch {
+                statement: vec![1, 2, 3],
+                opening: good.opening.clone(),
+            },
+        ),
+        (
+            "opening of another vouch",
+            PresentedVouch {
+                statement: good.statement.clone(),
+                opening: other.opening.clone(),
+            },
+        ),
+        (
+            "opening is not an opening",
+            PresentedVouch {
+                statement: good.statement.clone(),
+                opening: vec![0xff; 8],
+            },
+        ),
+    ] {
+        let r =
+            w.p.engine
+                .mls_vouch_ends(&w.gid, &w.at, &[good.clone(), bad])
+                .await;
+        assert!(
+            matches!(r, Err(MlsError::PresentedVouch { index: 1, .. })),
+            "{case}: {r:?}"
+        );
+    }
+    let unheld = make_vouch(
+        &w.p,
+        &w.p.pen,
+        &[],
+        &[],
+        l(0x30),
+        &[&w.group],
+        (500, 500 + DAY, 2_000),
+        RoomVoice::Public,
+    )
+    .await
+    .creds[0]
+        .clone();
+    assert!(matches!(
+        w.p.engine.mls_vouch_ends(&w.gid, &w.at, &[unheld]).await,
+        Err(MlsError::PresentedVouch {
+            index: 0,
+            vouch: Some(_),
+            ..
+        })
+    ));
+
+    // a vouch whose DEVICE KEY is revoked is NotLive: Live first (the
+    // control), NotLive once a row whose past holds the revocation is `at`.
     let dev = person(dsn, "user").await;
     let add = add_device(&w.p.engine, &w.p, &dev, 700).await;
     let pen = Pen {
         kid: dev.pen.kid,
         iss: w.p.pen.iss.clone(),
     };
-    let bd = leaf_vouch(
+    let dvm = make_vouch(
+        &dev,
         &pen,
-        &LeafVouchFacts {
-            rooms: &[(l(0x18), &w.group)],
-            valid_from_ms: 500,
-            valid_until_ms: 500 + 10 * DAY,
-            placement: VouchPlacement::SelfCollective,
-            voice: RoomVoice::Public,
-            asserted_at_ms: 2_000,
-        },
+        &[&w.p.engine],
+        &[],
+        l(0x18),
+        &[&w.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Public,
     )
-    .expect("device vouch draft");
-    let signed = dev
-        .engine
-        .sign_draft(&bd.draft)
-        .await
-        .expect("device signs");
-    let presented = with_disclosures(&signed, &bd.disclosures.disclosures).expect("present");
-    let dv = put(&w.p.engine, &presented).await;
-    // `at` here is a row whose past holds the device's seating (it names the
-    // add as its roster head), as a Commit signed by a device would.
-    let c2 = commit(
-        &w.p.pen,
-        &CommitFacts {
-            room: MlsRoom {
-                kind: GroupKind::Community,
-                group: &w.group,
-            },
-            message: b"commit-2",
-            head: &w.head,
-            prev: None,
-            further_prev: &[],
-            spends: &[add.0],
-            group: None,
-            asserted_at_ms: 5_600,
-        },
-    )
-    .expect("commit draft");
-    let c2_st = w.p.engine.sign_draft(&c2).await.expect("sign");
-    let at2 = put(&w.p.engine, &c2_st).await;
-    let leaf = l(0x18);
-    let read2 = || w.p.engine.mls_leaf_vouches(&w.gid, &leaf, &at2);
+    .await;
+    let dv = dvm.id;
+    w.pres.borrow_mut().extend(dvm.creds);
+    let pres = w.pres.borrow().clone();
+    let at2 = commit_naming(&w, &[add], 5_600).await;
     only(
-        &read2().await.expect("read"),
+        &read_at(&w, l(0x18), &at2).await,
         dv,
         &dev.pen.iss,
         VouchStatus::Live,
         "device vouch, live",
     );
     let rev = end_key(&w.p.engine, &dev, 4_000).await;
-    // (i) a row whose past holds the revocation: NotLive.
-    let c3 = commit(
-        &w.p.pen,
-        &CommitFacts {
-            room: MlsRoom {
-                kind: GroupKind::Community,
-                group: &w.group,
-            },
-            message: b"commit-3",
-            head: &w.head,
-            prev: None,
-            further_prev: &[],
-            spends: &[add.0, rev.0],
-            group: None,
-            asserted_at_ms: 5_700,
-        },
-    )
-    .expect("commit draft");
-    let c3_st = w.p.engine.sign_draft(&c3).await.expect("sign");
-    let at3 = put(&w.p.engine, &c3_st).await;
+    let at3 = commit_naming(&w, &[add, rev], 5_700).await;
     only(
-        &w.p.engine
-            .mls_leaf_vouches(&w.gid, &leaf, &at3)
-            .await
-            .expect("read"),
+        &read_at(&w, l(0x18), &at3).await,
         dv,
         &dev.pen.iss,
         VouchStatus::NotLive,
@@ -713,11 +1004,141 @@ async fn vouch_cases(dsn: &str) {
     );
     assert!(matches!(
         w.p.engine
-            .mls_leaf_vouches(&w.gid, &l(0x11), &RowId([0x9d; 32]))
+            .mls_leaf_vouches(&w.gid, &l(0x11), &RowId([0x9d; 32]), &pres)
             .await,
         Err(MlsError::Waiting(_))
     ));
+    // a leaf key is 32 or 1984 bytes: a 1984-byte key (suite 61517) matches
+    // nothing on the pinned Verify, and is no error; any other width is refused.
+    assert_eq!(
+        w.p.engine
+            .mls_leaf_vouches(&w.gid, &[0x11u8; 1984][..], &w.at, &pres)
+            .await
+            .expect("a 1984-byte key is a valid argument"),
+        Vec::<LeafVouchAt>::new(),
+        "a 1984-byte key matches nothing"
+    );
+    for n in [0usize, 31, 33, 1983, 1985] {
+        assert!(
+            matches!(
+                w.p.engine
+                    .mls_leaf_vouches(&w.gid, &vec![0x11u8; n], &w.at, &pres)
+                    .await,
+                Err(MlsError::LeafKeyWidth(width)) if width == n
+            ),
+            "a {n}-byte leaf key is refused"
+        );
+    }
+    // LAST: a held Commit whose past names an unheld row stalls every later
+    // read of the room (a non-membership stall waits, as the seat law has it).
+    // ---- a Commit citing an unheld withdrawal waits, naming the row, in both
+    // reads (never MlsError::Ask).
+    let missing = RowId([0x77; 32]);
+    let cw = commit(
+        &w.p.pen,
+        &CommitFacts {
+            room: room_of(&w.group),
+            message: b"waiting",
+            head: &w.head,
+            prev: None,
+            further_prev: &[],
+            spends: &[missing.0],
+            group: None,
+            asserted_at_ms: 5_400,
+        },
+    )
+    .expect("commit draft");
+    let cws = w.p.engine.sign_draft(&cw).await.expect("sign");
+    let at_wait = match w
+        .p
+        .engine
+        .put_edition2_statement(&cws, None)
+        .await
+        .expect("door")
+    {
+        StatementOutcome::Row { row_id, .. } | StatementOutcome::Pending { row_id, .. } => row_id,
+        other => panic!("the door: {other:?}"),
+    };
+    assert!(
+        matches!(
+            w.p.engine.mls_vouch_ends(&w.gid, &at_wait, &pres).await,
+            Err(MlsError::Waiting(r)) if r == missing
+        ),
+        "ends: waiting names the unheld row"
+    );
+    assert!(
+        matches!(
+            w.p.engine.mls_leaf_vouches(&w.gid, &l(0x11), &at_wait, &pres).await,
+            Err(MlsError::Waiting(r)) if r == missing
+        ),
+        "leaf_vouches: waiting names the unheld row"
+    );
+
     let _ = &w.a;
+}
+
+/// An opening held outside the tree changes no reading (CC pre17): two nodes
+/// with the SAME rows, only node X holding the opening of v2 (a later vouch of
+/// the same device, in Commit C's past, that names v1); v2 is not in the
+/// tree. Read at C with v1 presented, both nodes answer alike: v1 is Live.
+async fn two_nodes(dsn_x: &str, dsn_y: &str) {
+    let p = person(dsn_x, "user").await;
+    let a = person(dsn_x, "user").await;
+    let y = person(dsn_y, "user").await;
+    let (ex, ey) = (&p.engine, &y.engine);
+    for x in [&p, &a] {
+        for e in [ex, ey] {
+            e.put_edition2_statement(&x.record, None)
+                .await
+                .expect("record");
+        }
+    }
+    let r = found_in(&[ex, ey], &p, &a, "X").await;
+    let leaf = [0x44u8; 32];
+    let v1 = make_vouch(
+        &p,
+        &p.pen,
+        &[ex, ey],
+        &[],
+        leaf,
+        &[&r.group],
+        (500, 500 + 10 * DAY, 2_000),
+        RoomVoice::Public,
+    )
+    .await;
+    // v2 names v1; only X holds its opening
+    let v2 = make_vouch(
+        &p,
+        &p.pen,
+        &[ex],
+        &[ey],
+        leaf,
+        &[&r.group],
+        (600, 600 + 10 * DAY, 2_200),
+        RoomVoice::Private(&v1.id.0),
+    )
+    .await;
+    let c = commit_in(&[ex, ey], &p, &r.group, &r.head, &[v2.id], 5_200).await;
+    let tree = v1.creds.clone();
+    let x = ex
+        .mls_leaf_vouches(&r.gid, &leaf, &c, &tree)
+        .await
+        .expect("X");
+    let yy = ey
+        .mls_leaf_vouches(&r.gid, &leaf, &c, &tree)
+        .await
+        .expect("Y");
+    assert_eq!(x, yy, "the same answer on both nodes");
+    assert_eq!(x.len(), 1);
+    assert_eq!(
+        x[0].status,
+        VouchStatus::Live,
+        "v2 is not in the tree: it replaces nothing"
+    );
+    assert_eq!(
+        ex.mls_vouch_ends(&r.gid, &c, &tree).await.expect("X ends"),
+        ey.mls_vouch_ends(&r.gid, &c, &tree).await.expect("Y ends"),
+    );
 }
 
 macro_rules! both {
@@ -745,3 +1166,32 @@ macro_rules! both {
 both!(party_at_each_row_its_own_person, party_cases);
 both!(a_room_key_speaks_for_its_voice, room_key_case);
 both!(a_leafs_vouches_read_at_a_row, vouch_cases);
+
+macro_rules! both2 {
+    ($name:ident, $f:ident) => {
+        mod $name {
+            use super::*;
+            #[tokio::test(flavor = "multi_thread")]
+            async fn sqlite() {
+                $f("sqlite::memory:", "sqlite::memory:").await;
+            }
+            #[cfg(feature = "postgres")]
+            #[tokio::test(flavor = "multi_thread")]
+            async fn postgres() {
+                let Some((dx, base, nx)) = fresh_pg::fresh_pg().await else {
+                    eprintln!("the postgres leg skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                    return;
+                };
+                let (dy, _, ny) = fresh_pg::fresh_pg().await.expect("second db");
+                $f(&dx, &dy).await;
+                fresh_pg::drop_pg(&base, &nx).await;
+                fresh_pg::drop_pg(&base, &ny).await;
+            }
+        }
+    };
+}
+
+both2!(
+    an_opening_held_outside_the_tree_changes_no_reading,
+    two_nodes
+);

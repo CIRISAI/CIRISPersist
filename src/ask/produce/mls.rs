@@ -397,3 +397,40 @@ pub fn leaf_vouch(pen: &Pen, f: &LeafVouchFacts<'_>) -> Result<BlindDraft, Error
     .map_err(|e| crate::federation::edition2::emit::produce_error("produce", e))?;
     Ok(BlindDraft { draft, disclosures })
 }
+
+/// **A WITHDRAWAL OF A LEAF VOUCH, placed at a room's scope** (CC pre17, CC
+/// 2.4.1.1): a `withdraws` of the vouch `vouch` (its row id), authored by the
+/// vouch's member, whose placement (`cohort_scope` and the room member) names
+/// `room`. A vouch for several rooms is placed at `self`; a withdrawal ends it
+/// only for the room whose scope it is placed at, which a reader reads from
+/// this row alone.
+///
+/// # Errors
+/// `edition2_payload_invalid` where persist's own payload check refuses it.
+pub fn leaf_vouch_withdraw(
+    pen: &Pen,
+    vouch: &Digest32,
+    room: MlsRoom<'_>,
+    asserted_at_ms: u64,
+) -> Result<Draft, Error> {
+    let mut m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("asserted_at"), Value::Uint(asserted_at_ms)),
+        (
+            t("refs"),
+            Refs {
+                target: Some(vouch),
+                ..Refs::default()
+            }
+            .value(),
+        ),
+    ];
+    m.extend(room_placement(room.kind, room.group));
+    finish(
+        pen,
+        &pen.iss,
+        attestation_type::WITHDRAWS,
+        &family(DIM_LEAF_VOUCH)?,
+        m,
+    )
+}

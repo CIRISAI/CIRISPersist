@@ -20,15 +20,41 @@ Erased content leaves the disk, not only the reads. Found by Server on
   gather is the row, its past, the signer's key lane and the lane of each
   identity the signer's occurrence rows name (the evicted rosters
   included). `Party` is the Kernel's, re-exported as `ask::party::Party`.
-  `Engine::mls_leaf_vouches(room, leaf_key, at)` returns every held
-  `mls:leaf_vouch` whose held disclosure names `(leaf_key, room)`, each as a
-  `LeafVouchAt { vouch, signer, status }`, sorted by row id, none picked:
+  `Engine::mls_leaf_vouches(room: &GroupId32, leaf_key: &[u8], at: &RowId, presented: &[PresentedVouch])` returns every PRESENTED
+  `mls:leaf_vouch` whose opening names `(leaf_key, room)`, each as a
+  `LeafVouchAt { vouch, signer, status, suite }` (`suite` is the entry's:
+  77 on the pinned Verify), sorted by row id, none picked:
   `Live` (the Kernel's `leaf_vouch_live` at `at`'s own `asserted_at`),
   `Lapsed` (not live, its `valid_until` is not after `at`, and the Kernel
   reads it live at `valid_until - 1`: ended by its term alone, which CC 5.1
   accepts on exactly an Update that replaces the leaf) or `NotLive`
   (withdrawn, device revoked, superseded, not yet valid, member unseated).
-  No caller clock; liveness is never re-derived in persist.
+  A leaf key is 32 bytes (suite 77) or 1984 (suite 61517): any other width
+  is `MlsError::LeafKeyWidth(width)`; a 1984-byte key matches nothing until
+  Verify's entry carries one. No caller clock; liveness is never re-derived
+  in persist.
+- **Which vouches ended, in one pass (CC pre17, tag 0cfb94b1, commit
+  844d6edd).** `Engine::mls_vouch_ends(room, at, presented)` returns, for
+  every presented vouch of the room (all leaf keys), `VouchEnd { vouch,
+  leaf_key, signer, how }` with `how` `Withdrawn` (a withdrawal in `at`'s past
+  ended it) or `Lapsed` (its term is over); sorted by vouch id; a vouch not
+  live for another reason is not reported; there is no `Replaced`.
+  `Engine::mls_vouch_ends_draft(room, parents, at_ms, presented)` is the same
+  fold over a Commit not yet placed: the union of the parents' pasts plus the
+  parents, at `at_ms`; `parents` must include the roster head row (a placed
+  Commit names `head`; without it the seat side is empty). The draft answer
+  equals the placed answer for the same parents and instant.
+  **A vouch's room comes only from the presented tree.** `PresentedVouch {
+  statement, opening }` is one leaf credential: the vouch statement bytes and
+  the opening of its `[leaf_key, room, 77]` entry; persist checks the opening
+  against the vouch's blinded digest and reads the room from it alone. An
+  opening this node holds elsewhere gives no room, so two nodes with the same
+  rows read alike. A presented vouch persist cannot read is
+  `MlsError::PresentedVouch { index, vouch, why }` naming that leaf. A
+  withdrawal ends a vouch only for the room whose scope it is placed at (read
+  from the withdrawal row's own placement); `produce::mls::leaf_vouch_withdraw`
+  writes one. Where `at`, or a row `at`'s past names, is not held, BOTH reads
+  return `MlsError::Waiting(row)`, naming it, never a partial answer.
 - **The SQLite erasure floor.** On 62.0.4 a withdrawal answered every read
   clean and still left the withdrawn chat text, the small file's bytes and
   the large file's blob in `-wal`; a checkpoint would have moved them into

@@ -1419,6 +1419,16 @@ impl Presented {
         with_concluded(rows, self.law, f)
     }
 
+    /// The rows a held row waits on, where `id` is a gathered row left out of
+    /// the set because its past is not all held (v62.0.5, `ask::mls`).
+    #[must_use]
+    pub(super) fn stalled_lacks(&self, id: &RowId) -> Option<Vec<RowId>> {
+        self.stalled
+            .iter()
+            .find(|s| s.row.id == *id)
+            .map(|s| s.lacks.clone())
+    }
+
     /// The seat law the set is concluded under (the vendored tables).
     #[must_use]
     pub fn law(&self) -> &'static SeatLaw {

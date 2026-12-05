@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use super::{BackendDispatch, Engine};
-use crate::ask::mls::{self, LeafVouchAt, MlsError, Trees};
+use crate::ask::mls::{self, LeafVouchAt, MlsError, PresentedVouch, Trees, VouchEnd};
 use crate::ask::seats::GroupId32;
 use crate::federation::edition2::names::RowId;
 use crate::present::k5::mls::{CommitHead, Delta};
@@ -118,19 +118,54 @@ impl Engine {
             .map(|w| w.is_none())
     }
 
-    /// v62.0.5 — **the vouches of a leaf key in a room, read at the held row
-    /// `at`** (CC 5.1): each with its [`mls::VouchStatus`] (`Live`, `Lapsed`
-    /// by its term alone, or `NotLive`), sorted by row id, none picked. See
-    /// [`mls::leaf_vouches_at`].
+    /// v62.0.5 — **the presented vouches of a leaf key in a room, read at the
+    /// held row `at`** (CC 5.1, pre17): each with its [`mls::VouchStatus`],
+    /// sorted by row id, none picked. A vouch's room is read only from the
+    /// presented leaf credentials. See [`mls::leaf_vouches_at`].
     ///
     /// # Errors
-    /// [`MlsError::Waiting`] where `at` is not held; [`MlsError`].
+    /// [`MlsError::LeafKeyWidth`], [`MlsError::PresentedVouch`],
+    /// [`MlsError::Waiting`] (the row named); [`MlsError`].
     pub async fn mls_leaf_vouches(
         &self,
         room: &GroupId32,
-        leaf_key: &[u8; 32],
+        leaf_key: &[u8],
         at: &RowId,
+        presented: &[PresentedVouch],
     ) -> Result<Vec<LeafVouchAt>, MlsError> {
-        on_backend!(self, b => mls::leaf_vouches_at(b, room, leaf_key, at).await)
+        on_backend!(self, b => mls::leaf_vouches_at(b, room, leaf_key, at, presented).await)
+    }
+
+    /// v62.0.5 — **the ends of the presented vouches of a room at the held row
+    /// `at`**, every leaf in one pass: `Withdrawn` (an admitted withdrawal
+    /// placed at the room's scope, in `at`'s causal past) or `Lapsed` (its term
+    /// is over at `at`'s instant). See [`mls::mls_vouch_ends`].
+    ///
+    /// # Errors
+    /// As [`Engine::mls_leaf_vouches`].
+    pub async fn mls_vouch_ends(
+        &self,
+        room: &GroupId32,
+        at: &RowId,
+        presented: &[PresentedVouch],
+    ) -> Result<Vec<VouchEnd>, MlsError> {
+        on_backend!(self, b => mls::mls_vouch_ends(b, room, at, presented).await)
+    }
+
+    /// v62.0.5 — **the ends a Commit not yet placed would stand over**: as
+    /// [`Engine::mls_vouch_ends`] for a virtual row naming `parents` at
+    /// `at_ms`, through the same fold. See [`mls::mls_vouch_ends_draft`].
+    ///
+    /// # Errors
+    /// As [`Engine::mls_leaf_vouches`]; [`MlsError::Waiting`] where a parent
+    /// is not held.
+    pub async fn mls_vouch_ends_draft(
+        &self,
+        room: &GroupId32,
+        parents: &[RowId],
+        at_ms: i64,
+        presented: &[PresentedVouch],
+    ) -> Result<Vec<VouchEnd>, MlsError> {
+        on_backend!(self, b => mls::mls_vouch_ends_draft(b, room, parents, at_ms, presented).await)
     }
 }
