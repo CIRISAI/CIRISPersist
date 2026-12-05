@@ -1019,6 +1019,39 @@ pub(crate) async fn store_blob_local_planned<D: BlobWriteStore>(
     group_key_id: Option<&str>,
     reversed: super::steward_purge::ReversedTakedowns,
 ) -> Result<(), BlobError> {
+    store_blob_local_planned_capped(
+        dir,
+        sha256,
+        body,
+        media_type,
+        cohort_scope,
+        floor,
+        author_key_id,
+        group_key_id,
+        reversed,
+        dir.inline_bytes_cap(),
+    )
+    .await
+}
+
+/// [`store_blob_local_planned`] with the inline cap GIVEN, not the
+/// deployment's. v62.0.5: the trace blob's door
+/// (`trace_blob_floor`) stores a body up to its own bound as ONE inline row at
+/// its SHA-256; every other door keeps the deployment cap through the wrapper
+/// above.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn store_blob_local_planned_capped<D: BlobWriteStore>(
+    dir: &D,
+    sha256: &[u8; 32],
+    body: super::BlobBody,
+    media_type: Option<&str>,
+    cohort_scope: &str,
+    floor: StorageFloor,
+    author_key_id: Option<&str>,
+    group_key_id: Option<&str>,
+    reversed: super::steward_purge::ReversedTakedowns,
+    cap: usize,
+) -> Result<(), BlobError> {
     floor.check_scope(cohort_scope)?;
     // v62.0.3 (lane-takedown) — the floor carries the plane flag and the
     // takedowns the caller's pre-read found no longer in force (the rule
@@ -1027,7 +1060,7 @@ pub(crate) async fn store_blob_local_planned<D: BlobWriteStore>(
     let tombstones =
         super::steward_purge::TombstoneFloor::new(dir.tombstone_plane_present(), reversed);
     let (storage_kind, bytes_inline, external_ref, size_bytes) =
-        plan_blob_body("store_blob_local", sha256, &body, dir.inline_bytes_cap())?;
+        plan_blob_body("store_blob_local", sha256, &body, cap)?;
     let tier = floor.tier();
     dir.store_planned_blob(PlannedBlob {
         row: PlannedBlobRow {

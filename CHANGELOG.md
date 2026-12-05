@@ -68,6 +68,25 @@ composite (ML-DSA-65 + Ed25519), or goes (CC P1, ahead of the roll).
   and its signature no longer verified. `store_sth` (both backends) now
   refuses a head with sub-microsecond digits, led by
   `audit_sth_instant_finer_than_substrate`, before anything is written.
+- **A trace body over 1 MiB is stored (Eric 12-04, "one blob, local now").**
+  RATCHET measured 7/133 full traces over the 1 MiB inline cap; the door
+  refused them with a generic `store_backend` error. `trace_blob_floor` now
+  stores a trace body up to `TRACE_BLOB_MAX_BYTES` (64 MiB, the whole-read
+  door's bound) as ONE `Inline` row at its SHA-256: the row's `content_hash`,
+  `get_blob`/`has_blob`, the floor, I14 and a sealed envelope are unchanged,
+  and the deployment `inline_bytes_cap` is unchanged for every other blob
+  (`store_blob_local_planned_capped` takes the cap; the old name wraps it).
+  Over the bound the door refuses `trace_blob_too_large`
+  (`IngestError::TraceRefused`) BEFORE the blob or the row is stored.
+  **Held only where ingested:** persist plans and serves no trace body to a
+  peer (`file_row_of` is `None`, `may_serve` is `No` and `may_offer_blob` says
+  `no_file_row` for a trace row), so a body over Edge's `EDGE_MAX_BLOB_LEN`
+  (1 MiB + 4096) never reaches its wire; replication of those bodies is
+  post-roll (#1293). `held_blob_claim_window` (the holding-claim backlog) no longer
+  lists an inline blob over `EDGE_MAX_BLOB_LEN`, so such a body is never
+  advertised as held. A non-file row named to Edge's plan read parks on `file_row_of`
+  returning `None`, a general non-file gap on the post-roll list (a
+  `file_row_of` sibling answering NotHeld / NotAFile / File, #1291).
 
 Erased content leaves the disk, not only the reads. Found by Server on
 62.0.4 (its `erasure_floor_v62` witness).

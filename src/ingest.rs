@@ -1453,6 +1453,18 @@ where
         .or_else(|| text("community_id"))
         .map(str::to_owned)
         .or_else(|| (cohort_scope == "self").then(|| iss.clone()));
+    // v62.0.5 — a body over the bound a trace body is stored at is refused by
+    // name BEFORE the blob or the row is stored.
+    crate::federation::trace_blob_floor::check_trace_blob_size(
+        blob.len(),
+        crate::federation::trace_blob_floor::TRACE_BLOB_MAX_BYTES,
+    )
+    .map_err(|detail| {
+        trace_statement_refused(
+            crate::federation::trace_blob_floor::TRACE_BLOB_TOO_LARGE,
+            detail,
+        )
+    })?;
     let digest: [u8; 32] = Sha256::digest(blob).into();
     backend
         .store_trace_blob(
@@ -1539,6 +1551,10 @@ pub const TRACE_COMPLETE_DIMENSION: &str = "trace:complete:v1";
 
 /// v62.0.0 — the media type a trace blob is stored under.
 pub const TRACE_BLOB_MEDIA_TYPE: &str = "application/json";
+
+pub use crate::federation::trace_blob_floor::{
+    EDGE_MAX_BLOB_LEN, TRACE_BLOB_MAX_BYTES, TRACE_BLOB_TOO_LARGE,
+};
 
 /// v62.0.0 — the earlier form's signature members. A forward trace blob
 /// carries none of them (CC ruling: the row's statement signs the manifest

@@ -15216,13 +15216,20 @@ fn sqlite_attestations_referencing_sql() -> String {
 /// AND dimension=? AND <expr>=?)`. The caller takes the cursor from the
 /// largest sha it read, so the window needs no outer ORDER BY.
 pub(crate) fn sqlite_held_blob_claim_window_sql() -> String {
-    "SELECT b.sha256, EXISTS (SELECT 1 FROM federation_attestations a \
+    // v62.0.5 — an inline blob over Edge's wire limit (a trace body held only
+    // where it was ingested) is never listed: its holding is not advertised.
+    // The filter sits inside the window so `LIMIT` counts only listed blobs.
+    format!(
+        "SELECT b.sha256, EXISTS (SELECT 1 FROM federation_attestations a \
        INDEXED BY federation_attestations_attester_dimension_citation \
        WHERE a.attesting_key_id = ?3 AND a.dimension = ?4 \
          AND json_extract(a.attestation_envelope, '$.evidence_refs[0]') = lower(hex(b.sha256)) \
          AND a.tier = 'federation') \
-     FROM (SELECT sha256 FROM federation_blobs WHERE sha256 > ?1 ORDER BY sha256 LIMIT ?2) b"
-        .to_owned()
+     FROM (SELECT sha256 FROM federation_blobs WHERE sha256 > ?1 \
+            AND NOT (storage_kind = 'inline' AND size_bytes > {}) \
+            ORDER BY sha256 LIMIT ?2) b",
+        crate::federation::trace_blob_floor::EDGE_MAX_BLOB_LEN
+    )
 }
 
 /// v61 — `list_attestations_by_dimension_citing`'s statement (`?1` the

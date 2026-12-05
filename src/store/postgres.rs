@@ -19071,16 +19071,22 @@ const PG_ATTESTATION_COLUMNS: &str = "attestation_id::text, attesting_key_id, at
 /// federation_attestations_dimension_citation` (`dimension` and
 /// `evidence_refs[0]` in the index condition), 256 loops, 1,500 buffers.
 pub(crate) fn pg_held_blob_claim_window_sql() -> String {
-    "SELECT b.sha256, c.one IS NOT NULL AS claimed \
+    // v62.0.5 — an inline blob over Edge's wire limit (a trace body held only
+    // where it was ingested) is never listed: its holding is not advertised.
+    // The filter sits inside the window so `LIMIT` counts only listed blobs.
+    format!(
+        "SELECT b.sha256, c.one IS NOT NULL AS claimed \
        FROM (SELECT sha256 FROM cirislens.federation_blobs WHERE sha256 > $1 \
+              AND NOT (storage_kind = 'inline' AND size_bytes > {}) \
               ORDER BY sha256 LIMIT $2) b \
        LEFT JOIN LATERAL ( \
             SELECT 1 AS one FROM cirislens.federation_attestations a \
              WHERE a.attesting_key_id = $3 AND a.dimension COLLATE \"C\" = $4 \
                AND (a.attestation_envelope::jsonb->'evidence_refs'->>0) = encode(b.sha256, 'hex') \
                AND a.tier = 'federation' \
-             LIMIT 1) c ON true"
-        .to_owned()
+             LIMIT 1) c ON true",
+        crate::federation::trace_blob_floor::EDGE_MAX_BLOB_LEN
+    )
 }
 
 /// v61 — `list_attestations_by_dimension_citing`'s statement (`$1` the

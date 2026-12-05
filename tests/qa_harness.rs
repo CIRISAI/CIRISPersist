@@ -1135,21 +1135,33 @@ async fn local_door_keeps_the_trace_as_emitted_postgres() {
 
 // ─── Scenario F: a trace body over the inline cap ───────────────────
 
-/// v62.0.5 (Step 0 probe) — a row-form trace whose body is ~1.2 MiB (over
-/// the 1 MiB inline cap), through the real ingest path. Reports what the
-/// door does with it; becomes the green witness once the body is stored
-/// chunked.
-async fn a_trace_over_the_inline_cap_on<B: QaBackend>(backend: Arc<B>) {
+/// v62.0.5 — a row-form trace whose body is over the 1 MiB inline cap is
+/// admitted (Eric 12-04: "one blob, local now"): stored as ONE inline blob at
+/// its SHA-256, its `trace_events` projected, the body read back
+/// byte-identical by the row's `content_hash`. Persist plans and serves no
+/// trace body to a peer: for the held trace row `file_row_of` is `None` and
+/// `may_serve` is `No`, and the digest has no custody receipt.
+async fn a_trace_over_the_inline_cap_on<B: QaBackend>(backend: Arc<B>, body_bytes: usize) {
+    use ciris_persist::ask::blobs::{file_row_of, may_serve, MayServe};
+    use ciris_persist::federation::edition2::names::RowId;
     let agent = register_agent(&*backend, 0x6B).await;
-    // 12 components of 100 KiB each: ~1.2 MiB of body.
-    let big = |i: usize| {
+    // ~body_bytes of body: 12 components padded to size.
+    let pad = body_bytes / 12;
+    let big = move |i: usize| {
         let mut data = seq_data(i);
-        data.insert("text".into(), serde_json::json!("x".repeat(100 * 1024)));
+        data.insert("text".into(), serde_json::json!("x".repeat(pad)));
         data
     };
     let trace = trace_value("hash-big", "trace-big", "th-big", 12, agent.trace_at, big);
     let (event, blob) = row_event(&agent, &trace).await;
-    assert!(blob.len() > 1024 * 1024, "the probe body is over the cap");
+    assert!(
+        blob.len() > 1024 * 1024,
+        "the body is over the inline cap: {}",
+        blob.len()
+    );
+    let statement = BASE64
+        .decode(event["statement"].as_str().expect("statement"))
+        .expect("base64");
     let bytes = batch(vec![event]);
     let pipeline = IngestPipeline {
         backend: &*backend,
@@ -1157,29 +1169,72 @@ async fn a_trace_over_the_inline_cap_on<B: QaBackend>(backend: Arc<B>) {
         scrubber: &NullScrubber,
         signer_key_id: "qa",
     };
-    match pipeline.receive_and_persist(&bytes).await {
-        Ok(s) => eprintln!("PROBE big trace ({} B): admitted {s:?}", blob.len()),
-        Err(e) => eprintln!(
-            "PROBE big trace ({} B): refused kind={} text={e}",
-            blob.len(),
-            e.kind()
-        ),
+    let summary = pipeline
+        .receive_and_persist(&bytes)
+        .await
+        .expect("a trace body over 1 MiB is admitted");
+    assert_eq!(summary.signatures_verified, 1, "its row is admitted");
+    assert_eq!(
+        events(&*backend).await.len(),
+        12,
+        "its events are projected"
+    );
+    // The body, by the sha256 the row names, byte-identical.
+    let sha: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&blob).into();
+    assert!(backend.has_blob(&sha).await.unwrap(), "held at its digest");
+    match backend.get_blob(&sha).await.unwrap() {
+        Some(ciris_persist::federation::BlobBody::Inline(got)) => {
+            assert_eq!(got, blob, "the body reads back byte-identical");
+        }
+        other => panic!("one inline blob at the row's hash: {other:?}"),
     }
-    eprintln!("PROBE events stored: {}", events(&*backend).await.len());
+    // Persist serves and plans no trace body to a peer.
+    let row = RowId::of_statement(&statement).expect("the row id");
+    let peer = agent.iss.clone();
+    assert_eq!(
+        file_row_of(&*backend, &row).await.unwrap(),
+        None,
+        "a trace row is not a file row"
+    );
+    assert_eq!(
+        may_serve(&*backend, &peer, &row, &sha).await.unwrap(),
+        MayServe::No,
+        "may_serve is No for a trace row"
+    );
+    // No gate offers it either: a trace digest names no file row.
+    use ciris_persist::present::k5::planes::LinkShaping;
+    let to_peer = ciris_persist::present::k5::copy::LinkFacts {
+        attributed: Some(peer.clone()),
+        key_matches_row: true,
+        announced: false,
+        shaping: LinkShaping::None,
+        wants: ciris_persist::present::k5::copy::Want::Bytes,
+        whole_size: blob.len() as u64,
+    };
+    let verdict = ciris_persist::ask::blobs::may_offer_blob(
+        &*backend, &agent.iss, &peer, &sha, &to_peer, true,
+    )
+    .await
+    .expect("the gate answers");
+    assert_eq!(
+        verdict.word(),
+        "no_file_row",
+        "a trace digest is never offered (no file row names it)"
+    );
+    println!(
+        "scenario F: {} B trace admitted, held, not served",
+        blob.len()
+    );
 }
 
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_trace_over_the_inline_cap() {
-    a_trace_over_the_inline_cap_on(sqlite()).await;
+    a_trace_over_the_inline_cap_on(sqlite(), 1_230_000).await;
 }
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_trace_over_the_inline_cap_postgres() {
-    on_fresh_pg(
-        "f",
-        a_trace_over_the_inline_cap_on::<ciris_persist::store::PostgresBackend>,
-    )
-    .await;
+    on_fresh_pg("f", |b| a_trace_over_the_inline_cap_on(b, 1_230_000)).await;
 }
