@@ -14,18 +14,20 @@
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::consent::{capacity_consent, CapacityConsent};
 use ciris_persist::ask::produce::{
-    claim_withdraw, consent_row, further_voice, key_record, occurrence, owner_binding,
-    BindingScope, ClaimScope, ConsentStatement, KeyRecord, Occurrence, OccurrenceKind, Pen,
+    claim_withdraw, consent_grant, consent_row, further_voice, key_record, occurrence,
+    owner_binding, BindingScope, ClaimScope, ConsentStatement, KeyRecord, Occurrence,
+    OccurrenceKind, Pen, ReplicationGrant,
 };
 use ciris_persist::ask::seats::AskError;
 use ciris_persist::federation::consent_by_humans::ConsentPrincipalPath;
 use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, Draft};
+use ciris_persist::federation::edition2::ingest::StatementOutcome;
 use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::federation::hard_case::ConsentState;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
-use ciris_verify_core::cde::Value;
+use ciris_verify_core::cde::{self, Value};
 use ed25519_dalek::SigningKey;
 use std::sync::Arc;
 
@@ -693,3 +695,214 @@ both!(evicted_revoker, evicted_revoker_then_grant);
 both!(evicted_revoke_still_blocks, evicted_revoke_blocks);
 both!(unresolved_keys, unresolved);
 both!(withdrawn_revokes, withdrawn_revoke);
+
+// ------------------------------------------------ CC pre13 rulings R2 and R3
+
+fn has_text(v: &Value, word: &str) -> bool {
+    match v {
+        Value::Text(t) => t == word,
+        Value::Array(a) => a.iter().any(|x| has_text(x, word)),
+        Value::Map(m) => m
+            .iter()
+            .any(|(k, x)| has_text(k, word) || has_text(x, word)),
+        Value::Tag(_, x) => has_text(x, word),
+        _ => false,
+    }
+}
+
+/// The `refs` map of a draft's payload.
+fn refs_of(d: &Draft) -> Value {
+    cde::decode(&d.payload)
+        .expect("payload cbor")
+        .get_text("refs")
+        .cloned()
+        .unwrap_or(Value::Map(Vec::new()))
+}
+
+/// R2 (CC 3.3.1; pre13): `refs.head` rides a row whose signer OWNS the key the
+/// row is about, `for_key_id` or else the attested key (`sub`). R3: a
+/// consent-leaf renewal is `scores` + `refs.prev`, no `supersedes`, no
+/// `refs.target`; `consent:replication` keeps `supersedes` + `refs.target`.
+#[allow(clippy::result_large_err)] // the closures return the producers' `Result`
+async fn rulings(dsn: &str) {
+    const T: &str = "consent:community_trust:v1";
+    let (w, bind) = world(dsn).await;
+    let e = &w.k.engine;
+    let k = w.k.pen.iss.clone();
+    let owner_row = |head: Option<&[u8; 32]>, by: &Pen, subject: &str| {
+        consent_row(
+            by,
+            &ConsentStatement {
+                dimension: T,
+                subject,
+                consent_scope: None,
+                for_key: None,
+                body: None,
+                scope: ClaimScope::SelfCollective,
+                valid_until_ms: None,
+                replaces: None,
+                head,
+                voice: None,
+                prev: None,
+                cites: &[],
+                asserted_at_ms: 2000,
+            },
+        )
+    };
+    // R2 (a): the owner's community_trust, sub = its node, no for_key_id,
+    // carrying the owner binding as its head: produced, and the door admits it.
+    let ok = owner_row(Some(&bind.0), &w.w.pen, &k).expect("R2a: the owner's row for its node");
+    assert!(
+        matches!(refs_of(&ok), Value::Map(ref m) if !m.is_empty()),
+        "R2a: the head is written"
+    );
+    let st = w.w.engine.sign_draft(&ok).await.expect("sign");
+    let out = e.put_edition2_statement(&st, None).await.expect("door");
+    assert!(
+        matches!(out, StatementOutcome::Row { .. }),
+        "R2a: admitted: {out:?}"
+    );
+    // R2 (b): the same without its head is the owner-without-head refusal.
+    let r = owner_row(None, &w.w.pen, &k);
+    assert!(
+        matches!(&r, Err(err) if err.to_string().contains("act_names_no_head")),
+        "R2b: {r:?}"
+    );
+    // R2 (c): a signer that is not the key's owner: a person's row about
+    // itself carries no head, with or without for_key_id absent.
+    let me = w.w.pen.iss.clone();
+    let r = owner_row(Some(&bind.0), &w.w.pen, &me);
+    assert!(
+        r.is_err(),
+        "R2c: a row about the signer's own key refuses a head"
+    );
+    let person_head = consent_row(
+        &w.w.pen,
+        &ConsentStatement {
+            dimension: G,
+            subject: &me,
+            consent_scope: Some("analyze"),
+            for_key: None,
+            body: None,
+            scope: ClaimScope::SelfCollective,
+            valid_until_ms: None,
+            replaces: None,
+            head: Some(&bind.0),
+            voice: None,
+            prev: None,
+            cites: &[],
+            asserted_at_ms: 2100,
+        },
+    );
+    assert!(
+        person_head.is_err(),
+        "R2c: a person's row with a head and no for_key_id"
+    );
+
+    // R3: a consent:state renewal is scores + refs.prev; the fold reads the
+    // later row.
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    let k = w.k.pen.iss.clone();
+    let g1_st = state(
+        &w,
+        &w.w,
+        &Row {
+            valid_until: Some(5_000),
+            ..grant("analyze:capacity", Some(&k), 1000)
+        },
+    )
+    .await;
+    let g1 = put(e, &g1_st).await;
+    let a = ask(e, &w.scorer, &k, None, Some(9_000)).await;
+    assert_ne!(
+        a.stance,
+        ConsentState::Granted,
+        "R3: g1 has expired by 9000"
+    );
+    let refs = e.consent_refs(&w.w.pen.iss, &k).await.expect("refs");
+    let head = refs.head.map(|h| h.0);
+    let voice = refs.voice.map(|h| h.0);
+    let cites: Vec<[u8; 32]> = refs.cites.iter().map(|c| c.0).collect();
+    let renewal = |dimension: &str, replaces: Option<&[u8]>, prev: Option<[u8; 32]>| {
+        consent_row(
+            &w.w.pen,
+            &ConsentStatement {
+                dimension,
+                subject: &w.w.pen.iss,
+                consent_scope: Some("analyze:capacity"),
+                for_key: Some(&k),
+                body: None,
+                scope: ClaimScope::SelfCollective,
+                valid_until_ms: None,
+                replaces,
+                head: head.as_ref(),
+                voice: voice.as_ref(),
+                prev: prev.as_ref(),
+                cites: &cites,
+                asserted_at_ms: 2000,
+            },
+        )
+    };
+    let d2 = renewal(G, Some(&g1_st), None).expect("R3: the renewal");
+    let protected = cde::decode(&d2.protected).expect("protected");
+    assert!(has_text(&protected, "scores"), "R3: row type scores");
+    assert!(!has_text(&protected, "supersedes"), "R3: not supersedes");
+    let rf = refs_of(&d2);
+    assert_eq!(
+        rf.get_text("prev"),
+        Some(&ciris_verify_core::edition2::row_ref(&g1.0)),
+        "R3: refs.prev names the earlier row"
+    );
+    assert!(rf.get_text("target").is_none(), "R3: no refs.target");
+    // a `prev` that names another row than `replaces` is refused
+    assert!(
+        renewal(G, Some(&g1_st), Some([0x42; 32])).is_err(),
+        "R3: replaces and prev name one row"
+    );
+    // the door admits it, and the fold reads the later one (g1 expired)
+    let st2 = w.w.engine.sign_draft(&d2).await.expect("sign");
+    let out = e.put_edition2_statement(&st2, None).await.expect("door");
+    assert!(
+        matches!(out, StatementOutcome::Row { .. }),
+        "R3: admitted: {out:?}"
+    );
+    let g2 = RowId::of_statement(&st2).expect("row id");
+    let a = ask(e, &w.scorer, &k, None, Some(9_000)).await;
+    assert_eq!(a.stance, ConsentState::Granted, "R3: the later row stands");
+    assert_eq!(ids(&a), vec![g2], "R3: the basis is the renewal");
+
+    // consent:replication keeps supersedes + refs.target.
+    let grant_of = |replaces: Option<&[u8]>, at: u64| {
+        consent_grant(
+            &w.k.pen,
+            &ReplicationGrant {
+                peer: &w.x.pen.iss,
+                classes: &["trace:"],
+                for_key: None,
+                valid_until_ms: None,
+                scope: ClaimScope::SelfCollective,
+                cites: &[],
+                cohorts: None,
+                asserted_at_ms: at,
+                replaces,
+            },
+        )
+    };
+    let r1 = grant_of(None, 1000).expect("replication grant");
+    let r1_st = w.k.engine.sign_draft(&r1).await.expect("sign");
+    let r2 = grant_of(Some(&r1_st), 2000).expect("replication renewal");
+    assert!(
+        has_text(
+            &cde::decode(&r2.protected).expect("protected"),
+            "supersedes"
+        ),
+        "replication renewal stays supersedes"
+    );
+    assert!(
+        refs_of(&r2).get_text("target").is_some(),
+        "replication renewal stays refs.target"
+    );
+}
+
+both!(consent_rulings_r2_r3, rulings);

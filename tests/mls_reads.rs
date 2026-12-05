@@ -414,7 +414,14 @@ fn room_of(group: &str) -> MlsRoom<'_> {
 async fn put_all(stores: &[&Engine], st: &[u8]) -> RowId {
     let mut id = None;
     for e in stores {
-        id = Some(put(e, st).await);
+        id = Some(
+            match e.put_edition2_statement(st, None).await.expect("door") {
+                StatementOutcome::Row { row_id, .. }
+                | StatementOutcome::KeyPlane { row_id, .. }
+                | StatementOutcome::Pending { row_id, .. } => row_id,
+                other => panic!("the door did not hold the row: {other:?}"),
+            },
+        );
     }
     id.expect("a store")
 }
@@ -610,10 +617,15 @@ async fn vouch(
 }
 
 /// The founder's withdrawal of `vouch`, placed at the room `group`'s scope.
-async fn withdraw_at(w: &Vw, vouch: &RowId, group: &str, at: u64) -> RowId {
-    let wd = leaf_vouch_withdraw(&w.p.pen, &vouch.0, room_of(group), at).expect("withdraw draft");
-    let st = w.p.engine.sign_draft(&wd).await.expect("sign");
+async fn withdraw_by(w: &Vw, by: &Person, vouch: &RowId, group: &str, at: u64) -> RowId {
+    let wd = leaf_vouch_withdraw(&by.pen, &vouch.0, room_of(group), at).expect("withdraw draft");
+    let st = by.engine.sign_draft(&wd).await.expect("sign");
     put(&w.p.engine, &st).await
+}
+
+/// The founder's withdrawal.
+async fn withdraw_at(w: &Vw, vouch: &RowId, group: &str, at: u64) -> RowId {
+    withdraw_by(w, &w.p, vouch, group, at).await
 }
 
 async fn commit_naming(w: &Vw, names: &[RowId], at_ms: u64) -> RowId {
@@ -764,41 +776,9 @@ async fn vouch_cases(dsn: &str) {
         got.iter().all(|v| v.status == VouchStatus::Live),
         "concurrent: both live"
     );
-    // a vouch that names an earlier vouch of the device replaces it (CC M11'').
-    let old = vouch(&w, l(0x17), 500, 500 + 10 * DAY, 2_000, RoomVoice::Public).await;
-    let new = vouch(
-        &w,
-        l(0x17),
-        600,
-        600 + 10 * DAY,
-        2_200,
-        RoomVoice::Private(&old.0),
-    )
-    .await;
-    let got = read(&w, l(0x17)).await;
-    let by = |got: &[LeafVouchAt], id: RowId| got.iter().find(|v| v.vouch == id).map(|v| v.status);
-    assert_eq!(
-        by(&got, old),
-        Some(VouchStatus::Live),
-        "replacer not in at's past"
-    );
-    assert_eq!(
-        by(&got, new),
-        Some(VouchStatus::Live),
-        "the replacing vouch"
-    );
-    let at_n = commit_naming(&w, &[new], 5_120).await;
-    let got = read_at(&w, l(0x17), &at_n).await;
-    assert_eq!(
-        by(&got, old),
-        Some(VouchStatus::NotLive),
-        "replacer in at's past"
-    );
-    assert_eq!(
-        by(&got, new),
-        Some(VouchStatus::Live),
-        "the replacing vouch in past"
-    );
+    // No replacement (CC pre17): no row names an `mls:leaf_vouch` in refs but
+    // its withdrawal, so a later vouch of the device ends no earlier one; the
+    // former witnesses of a replacing vouch are gone with the rule.
 
     // ---- mls_vouch_ends: every presented leaf, one pass (CC pre17)
     let base = ends_at(&w, &w.at).await;
@@ -905,6 +885,83 @@ async fn vouch_cases(dsn: &str) {
             .await,
         Err(MlsError::Waiting(r)) if r == RowId([0x66; 32])
     ));
+
+    // A held Commit whose past names an unheld row stalls only the reads whose
+    // past holds it: every read below still answers.
+    // ---- a Commit citing an unheld withdrawal waits, naming the row, in both
+    // reads (never MlsError::Ask).
+    let missing = RowId([0x77; 32]);
+    let cw = commit(
+        &w.p.pen,
+        &CommitFacts {
+            room: room_of(&w.group),
+            message: b"waiting",
+            head: &w.head,
+            prev: None,
+            further_prev: &[],
+            spends: &[missing.0],
+            group: None,
+            asserted_at_ms: 5_400,
+        },
+    )
+    .expect("commit draft");
+    let cws = w.p.engine.sign_draft(&cw).await.expect("sign");
+    let at_wait = match w
+        .p
+        .engine
+        .put_edition2_statement(&cws, None)
+        .await
+        .expect("door")
+    {
+        StatementOutcome::Row { row_id, .. } | StatementOutcome::Pending { row_id, .. } => row_id,
+        other => panic!("the door: {other:?}"),
+    };
+    assert!(
+        matches!(
+            w.p.engine.mls_vouch_ends(&w.gid, &at_wait, &pres).await,
+            Err(MlsError::Waiting(r)) if r == missing
+        ),
+        "ends: waiting names the unheld row"
+    );
+    assert!(
+        matches!(
+            w.p.engine.mls_leaf_vouches(&w.gid, &l(0x11), &at_wait, &pres).await,
+            Err(MlsError::Waiting(r)) if r == missing
+        ),
+        "leaf_vouches: waiting names the unheld row"
+    );
+
+    // ---- a withdrawal counts only from the vouch's author (Kernel `admits`,
+    // CC 2.4.1.1): a member's withdrawal of another's vouch ends nothing.
+    let au = vouch(&w, l(0x21), 500, 500 + 10 * DAY, 2_000, RoomVoice::Public).await;
+    let stranger = withdraw_by(&w, &w.a, &au, &w.group, 3_000).await;
+    let at_str = commit_naming(&w, &[stranger], 5_500).await;
+    only(
+        &read_at(&w, l(0x21), &at_str).await,
+        au,
+        &me,
+        VouchStatus::Live,
+        "a stranger's withdrawal ends nothing",
+    );
+    assert_eq!(
+        end_of(&ends_at(&w, &at_str).await, au),
+        None,
+        "ends: a stranger's withdrawal"
+    );
+    let own = withdraw_by(&w, &w.p, &au, &w.group, 3_100).await;
+    let at_own = commit_naming(&w, &[stranger, own], 5_510).await;
+    only(
+        &read_at(&w, l(0x21), &at_own).await,
+        au,
+        &me,
+        VouchStatus::NotLive,
+        "the author's own withdrawal ends it",
+    );
+    assert_eq!(
+        end_of(&ends_at(&w, &at_own).await, au),
+        Some(VouchEndHow::Withdrawn),
+        "ends: the author's withdrawal"
+    );
 
     // ---- a presented vouch persist cannot read is an error naming it
     let good = pres[0].clone();
@@ -1029,57 +1086,12 @@ async fn vouch_cases(dsn: &str) {
             "a {n}-byte leaf key is refused"
         );
     }
-    // LAST: a held Commit whose past names an unheld row stalls every later
-    // read of the room (a non-membership stall waits, as the seat law has it).
-    // ---- a Commit citing an unheld withdrawal waits, naming the row, in both
-    // reads (never MlsError::Ask).
-    let missing = RowId([0x77; 32]);
-    let cw = commit(
-        &w.p.pen,
-        &CommitFacts {
-            room: room_of(&w.group),
-            message: b"waiting",
-            head: &w.head,
-            prev: None,
-            further_prev: &[],
-            spends: &[missing.0],
-            group: None,
-            asserted_at_ms: 5_400,
-        },
-    )
-    .expect("commit draft");
-    let cws = w.p.engine.sign_draft(&cw).await.expect("sign");
-    let at_wait = match w
-        .p
-        .engine
-        .put_edition2_statement(&cws, None)
-        .await
-        .expect("door")
-    {
-        StatementOutcome::Row { row_id, .. } | StatementOutcome::Pending { row_id, .. } => row_id,
-        other => panic!("the door: {other:?}"),
-    };
-    assert!(
-        matches!(
-            w.p.engine.mls_vouch_ends(&w.gid, &at_wait, &pres).await,
-            Err(MlsError::Waiting(r)) if r == missing
-        ),
-        "ends: waiting names the unheld row"
-    );
-    assert!(
-        matches!(
-            w.p.engine.mls_leaf_vouches(&w.gid, &l(0x11), &at_wait, &pres).await,
-            Err(MlsError::Waiting(r)) if r == missing
-        ),
-        "leaf_vouches: waiting names the unheld row"
-    );
-
     let _ = &w.a;
 }
 
 /// An opening held outside the tree changes no reading (CC pre17): two nodes
 /// with the SAME rows, only node X holding the opening of v2 (a later vouch of
-/// the same device, in Commit C's past, that names v1); v2 is not in the
+/// the same device, in Commit C's past); v2 is not in the
 /// tree. Read at C with v1 presented, both nodes answer alike: v1 is Live.
 async fn two_nodes(dsn_x: &str, dsn_y: &str) {
     let p = person(dsn_x, "user").await;
@@ -1106,7 +1118,7 @@ async fn two_nodes(dsn_x: &str, dsn_y: &str) {
         RoomVoice::Public,
     )
     .await;
-    // v2 names v1; only X holds its opening
+    // v2 is a later vouch of the same device; only X holds its opening
     let v2 = make_vouch(
         &p,
         &p.pen,
@@ -1115,7 +1127,7 @@ async fn two_nodes(dsn_x: &str, dsn_y: &str) {
         leaf,
         &[&r.group],
         (600, 600 + 10 * DAY, 2_200),
-        RoomVoice::Private(&v1.id.0),
+        RoomVoice::Public,
     )
     .await;
     let c = commit_in(&[ex, ey], &p, &r.group, &r.head, &[v2.id], 5_200).await;
@@ -1133,7 +1145,7 @@ async fn two_nodes(dsn_x: &str, dsn_y: &str) {
     assert_eq!(
         x[0].status,
         VouchStatus::Live,
-        "v2 is not in the tree: it replaces nothing"
+        "v2 is not in the tree: it is not read"
     );
     assert_eq!(
         ex.mls_vouch_ends(&r.gid, &c, &tree).await.expect("X ends"),

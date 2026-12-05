@@ -643,12 +643,13 @@ pub fn counted_removal(
 /// (`refs.also.voice`) AND the same `refs.head`, both required. The caller
 /// says which; nothing is inferred. The stay being ended is not named by the row.
 ///
-/// THE SCHEMA HAS NO TABLE for a resignation: `family_payloads_v2.cddl`
-/// carries `membership-change` (widening, removal) and `membership-reply`
-/// (acceptance, decline) only; the family model's `names_head` cell says a
-/// resignation names "the roster version the leaving member acts from". The
-/// members stated are those of the minted vector `wd/D` of
-/// `seat.duty.r5_resignation_ends_duty_seats`, which is the oracle.
+/// THE SCHEMA'S TABLE for a resignation is CC pre13's `membership-resignation`
+/// (fp:86); the family model's `names_head` cell says a resignation names "the
+/// roster version the leaving member acts from". The members stated here are
+/// those of the minted vector `wd/D` of
+/// `seat.duty.r5_resignation_ends_duty_seats`, which is the oracle; the
+/// table's `trusted_through` and `reason` members belong to the MLS step and
+/// are not written here.
 ///
 /// # Errors
 /// `edition2_payload_invalid` when the row fails persist's own payload check.
@@ -3949,13 +3950,15 @@ pub struct ConsentStatement<'a> {
     /// `valid_until`, POSIX milliseconds.
     pub valid_until_ms: Option<u64>,
     /// The earlier row of this dimension about the subject that this one
-    /// replaces (a `supersedes` naming it).
+    /// replaces: its statement, written as `refs.prev` (CC pre13 R3), never a
+    /// `supersedes`. Where `prev` is also set, both name the one row.
     pub replaces: Option<&'a [u8]>,
     /// `refs.head`: the owner binding a STEWARD's row stands on (CC 3.4.5,
     /// 2.4.1.1: a row that exercises a standing names its head, else it
-    /// concludes nothing, `act_names_no_head`). REQUIRED where the row is for
-    /// another key (`for_key` present and not the signer); `None` on a
-    /// person's or node's own row.
+    /// concludes nothing, `act_names_no_head`). REQUIRED where the key the row
+    /// is about (`for_key`, else `subject`) is not the signer's own, so the
+    /// signer is its owner (CC pre13 R2); `None` on a person's or node's own
+    /// row.
     pub head: Option<&'a Digest32>,
     /// `refs.also.voice`, a set of exactly one (CC C2.2): the head of the
     /// signer's self key roster, the newest the signer holds at signing in
@@ -3979,8 +3982,10 @@ pub struct ConsentStatement<'a> {
 /// `consent:partnership_grant`, the person its subject (`sub` = `pen.iss`),
 /// for the machine named in `for_key_id`; or an owner's
 /// `consent:community_trust` about its node (that the signer owns the node is
-/// the crate's reading, not checked here). A renewal is a `supersedes` naming
-/// the row it replaces.
+/// the crate's reading, not checked here). A renewal is a `scores` row naming
+/// the row it replaces under `refs.prev` (CC pre13 R3: no `supersedes`, no
+/// `refs.target` on a consent-leaf family; `consent:replication`, which is
+/// [`consent_grant`]'s, keeps its `supersedes` + `refs.target`).
 ///
 /// # Errors
 /// `InvalidArgument` for a dimension outside the table, a person's row whose subject is not the signer, a `granted`
@@ -4024,36 +4029,46 @@ pub fn consent_row(pen: &Pen, c: &ConsentStatement<'_>) -> Result<Draft, Error> 
     if let Some(u) = c.valid_until_ms {
         m.push((t("valid_until"), Value::Uint(u)));
     }
-    // A steward's row for another key exercises a standing: it names its head.
-    let stewards = c.for_key.is_some_and(|k| k != pen.iss);
+    // CC 3.3.1 (pre13 ruling R2): a row names its head where its signer is
+    // the OWNER of the key the row is about, whether that key is stated as
+    // `for_key_id` or as the attested key (`sub`). The one decision: the key
+    // the row is about is not the signer's own.
+    let about = c.for_key.unwrap_or(c.subject);
+    let stewards = about != pen.iss;
     if stewards && c.head.is_none() {
         return Err(bad(
-            "a row for another key exercises a standing and names its head (`head`, the owner binding)",
+            "act_names_no_head: a row for another key exercises a standing and names its head (`head`, the owner binding)",
         ));
     }
     if !stewards && c.head.is_some() {
-        return Err(bad("`head` rides only a row for another key"));
+        return Err(bad(
+            "`head` rides only a row about another key (its `for_key_id`, else its subject)",
+        ));
     }
-    let (row_type, target) = match c.replaces {
-        None => (attestation_type::SCORES, None),
-        Some(st) => (
-            attestation_type::SUPERSEDES,
-            Some(renewal_target(pen, &family, c.subject, c.dimension, st)?),
-        ),
-    };
+    // CC pre13 (ruling R3): a consent-leaf renewal or changed grant is a
+    // `scores` row naming the party's latest earlier row under `refs.prev`:
+    // no `supersedes`, no `refs.target`. `replaces` is that earlier row,
+    // read from its statement and checked (same family, sub, dimension and
+    // author); it IS `refs.prev`.
+    let replaced = c
+        .replaces
+        .map(|st| renewal_target(pen, &family, c.subject, c.dimension, st))
+        .transpose()?;
+    if let (Some(r), Some(p)) = (replaced.as_ref(), c.prev) {
+        if r != p {
+            return Err(bad("`replaces` and `prev` name different rows"));
+        }
+    }
+    let prev: Option<Digest32> = replaced.or_else(|| c.prev.copied());
+    let row_type = attestation_type::SCORES;
     let voice = c.voice.map(|v| set_of(&[*v]));
-    if c.head.is_some()
-        || target.is_some()
-        || voice.is_some()
-        || c.prev.is_some()
-        || !c.cites.is_empty()
-    {
+    if c.head.is_some() || voice.is_some() || prev.is_some() || !c.cites.is_empty() {
         m.push((
             t("refs"),
             Refs {
                 head: c.head,
-                prev: c.prev,
-                target: target.as_ref(),
+                prev: prev.as_ref(),
+                target: None,
                 voice,
                 cites: c.cites,
                 ..Refs::default()

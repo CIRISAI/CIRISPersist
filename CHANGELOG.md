@@ -55,6 +55,30 @@ Erased content leaves the disk, not only the reads. Found by Server on
   from the withdrawal row's own placement); `produce::mls::leaf_vouch_withdraw`
   writes one. Where `at`, or a row `at`'s past names, is not held, BOTH reads
   return `MlsError::Waiting(row)`, naming it, never a partial answer.
+- **Consent rows, CC pre13 rulings R2 and R3 (`produce::consent_row`).**
+  R2 (CC 3.3.1): a row names `refs.head` where its signer is the OWNER of the
+  key the row is about, whether that key is its `for_key_id` or, with none,
+  its attested key (`sub`): an owner's `consent:community_trust` for its node
+  needs no `for_key_id` and now carries (and REQUIRES) the owner binding; the
+  refusal for no head names `act_names_no_head`. The one decision is "the key
+  the row is about is not the signer's own"; a person's row about itself
+  still takes no head. R3: a consent-leaf renewal or changed grant
+  (`consent:state:*`, `consent:stream:*`, `consent:partnership_grant`,
+  `consent:community_trust`, `consent:scope:*`) is row type `scores` naming
+  its latest earlier row under `refs.prev`: no `supersedes`, no
+  `refs.target`. `ConsentStatement.replaces` is kept: it is the earlier row's
+  statement, checked as before (same family, sub, dimension, author) and now
+  WRITTEN AS `refs.prev` (where `prev` is also set the two must name one
+  row). `consent:replication` (`consent_grant`) is unchanged: `supersedes` +
+  `refs.target`. No reader of a consent-leaf row depends on its `supersedes`
+  (`ask::consent` folds by the Kernel's `consent_read_why`; its `target_of`
+  was never called).
+- **`occurrence_revocation_payload` refuses an empty `cites`** with
+  `InvalidArgument` (it omitted `refs.also`, which fp:138 requires), as
+  `evict_device` does. Doc fixes: `capacity_score` is placed where the caller
+  says (it writes `cohort_scope`), and `resign`'s doc no longer says the
+  schema has no table for a resignation (pre13 `membership-resignation`,
+  fp:86; its `trusted_through` and `reason` are the MLS step).
 - **The SQLite erasure floor.** On 62.0.4 a withdrawal answered every read
   clean and still left the withdrawn chat text, the small file's bytes and
   the large file's blob in `-wal`; a checkpoint would have moved them into

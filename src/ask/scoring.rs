@@ -143,8 +143,9 @@ fn number(v: f64, member: &str) -> Result<Value, Error> {
 }
 
 /// **A capacity score**: the row a scorer states about a subject (row type
-/// `scores`, family by the dimension, `sub` = the subject, placed at the
-/// commons: no `cohort_scope`), for `pen` to sign. 0.5's scorer row, less
+/// `scores`, family by the dimension, `sub` = the subject, placed where the
+/// caller says: `at` writes `cohort_scope` and its id member, CC 2.1 at pre12),
+/// for `pen` to sign. 0.5's scorer row, less
 /// the members the registry does not list for the family (`attestation_type`,
 /// `attesting_key_id`, `attested_key_id` are the row's headers;
 /// `valid_until` is `expires_at`; `consent_basis` is not stated, see the

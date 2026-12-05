@@ -232,6 +232,16 @@ where
         }
     }
     want.extend(extra.iter().copied());
+    gather_rows(dir, room, want).await
+}
+
+/// The room concluded over exactly `want` (and their pasts), as [`gather`]
+/// presents it.
+async fn gather_rows<D>(dir: &D, room: &GroupId32, want: Vec<RowId>) -> Result<Gathered, MlsError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let group = group_text(room);
     let cr = seats::concluded_room_with(dir, room, want).await?;
     let mut rows: Vec<PRow> = cr.presented().rows().to_vec();
     for r in &mut rows {
@@ -681,7 +691,17 @@ where
         .filter(|c| c.room == group)
         .collect();
     let anchors = anchor.rows();
-    let mut g = gather(dir, room, &anchors).await.map_err(uniform_waiting)?;
+    // A read waits only on rows INSIDE its causal past: the room is presented
+    // over the anchor's rows and the presented vouches alone (each with its
+    // past), never over every Commit of the room, so a stalled Commit on
+    // another line (a hostile `prev` nobody holds) touches no answer.
+    let mut want: Vec<RowId> = anchors.clone();
+    want.extend(creds.iter().map(|c| c.vouch));
+    want.sort();
+    want.dedup();
+    let mut g = gather_rows(dir, room, want)
+        .await
+        .map_err(uniform_waiting)?;
     for a in &anchors {
         if !g.rows.iter().any(|r| r.id == *a) {
             let lacks = g.cr.presented().stalled_lacks(a);
