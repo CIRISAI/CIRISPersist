@@ -208,7 +208,7 @@ decisions live in one shared plan that a backend only executes
 
 - **The shared, identical and gateless counts are not asserted.** `door_report`
   (`parity.rs`, `#[ignore]`) prints them. The issue's "91 shared / 310
-  gateless at v61" and the plan's snapshot (`docs/V61_TASK_PLAN.md`) are reports,
+  gateless at v61" and the plan's snapshot (`docs/archive/V61_TASK_PLAN.md`) are reports,
   not gates.
 - **"Every witness runs on both backends" is a convention, not a gate.** No
   from-disk check refuses an `*_invariants.rs` body with one backend runner.

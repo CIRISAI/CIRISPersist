@@ -18,8 +18,9 @@ async fn readme_example() -> Result<(), Box<dyn std::error::Error>> {
     let signer = Arc::new(LocalSigner::from_config(&LocalSignerConfig {
         key_id: "my-node".to_owned(),
         key_path: "/run/keys/ed25519.seed".into(),
-        pqc_key_id: None,
-        pqc_key_path: None,
+        // Both halves are needed: persist signs only the composite.
+        pqc_key_id: Some("my-node-mldsa".to_owned()),
+        pqc_key_path: Some("/run/keys/ml_dsa_65.seed".into()),
     })?);
 
     // Migrations run as part of construction; the Engine is ready to use.

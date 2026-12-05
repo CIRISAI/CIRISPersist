@@ -18,8 +18,8 @@
 //!   `person`: `seat::person_at`) and `person_keys` (`person`, `keys`) match a
 //!   minted persons case by the case's `source.case` text and the question's
 //!   key.
-//! - the voices and persons cases: `kernel_cases/kernel_voices_f5d2c58.json` and
-//!   `kernel_persons_f5d2c58.json` (sha256 pinned in the first test).
+//! - the voices and persons cases: `kernel_cases/kernel_voices_69bcd6a.json` and
+//!   `kernel_persons_69bcd6a.json` (sha256 pinned in the first test).
 //!
 //! Where the crate's file does not hold a question (the persons set's
 //! abstract file is not in the crate's tree), the minted file's `expected`
@@ -365,7 +365,7 @@ fn norm(v: &Value) -> Value {
 /// The crate's own expected answer for a minted question, where its vendored
 /// file holds the question.
 fn crate_expected(c: &Case, q: &Value, seats: &Value, key_person: &Value) -> Option<Value> {
-    for file in ["kernel_voices_f5d2c58.json", "kernel_persons_f5d2c58.json"] {
+    for file in ["kernel_voices_69bcd6a.json", "kernel_persons_69bcd6a.json"] {
         let kc = load_in("kernel_cases", file);
         if let Some(vc) = kc["cases"]
             .as_array()?
@@ -427,12 +427,12 @@ fn the_expected_answer_files_are_the_pinned_ones() {
         "d473eb6c744278ef7e92bc381194a789200ac2819d83b630f2e87dec03a9acc7"
     );
     assert_eq!(
-        sha256_of("kernel_cases", "kernel_voices_f5d2c58.json"),
-        "28ebee65e99d2b3b1d610db64842e5701bea1e2623043bda2864195673d1c161"
+        sha256_of("kernel_cases", "kernel_voices_69bcd6a.json"),
+        "d073d26520599af7c89cb5ec5f1f504b6fe5bce28ab65c444435b1e13ed8a04e"
     );
     assert_eq!(
-        sha256_of("kernel_cases", "kernel_persons_f5d2c58.json"),
-        "dc28b91f848947cd3df77ac51a5fdba485df7713d54d5d939f2cba64dee43960"
+        sha256_of("kernel_cases", "kernel_persons_69bcd6a.json"),
+        "9a4c3498108ec99ddfc3dc87b890eb068cf29399b08a3060b1044ce84be3c8d2"
     );
 }
 

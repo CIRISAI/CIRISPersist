@@ -2255,7 +2255,7 @@ pub mod cohort_scope {
         Scope::parse(s).is_some()
     }
 
-    /// v47.0.0 (CIRISPersist#897, #796, `FSD/SCOPE_CLASSIFIER.md`) — the
+    /// v47.0.0 (CIRISPersist#897, #796, `FSD/archive/SCOPE_CLASSIFIER.md`) — the
     /// closed vocabulary as a TYPE.
     ///
     /// Held only as `&str` constants, every gate re-spelled its own
@@ -3275,7 +3275,7 @@ pub struct RetiredMemberPairSignature {
     pub mldsa65_signature_base64: Option<String>,
 }
 
-/// v49.0.0 (CIRISPersist#910.5, `FSD/ROOM_ROSTER_AUTHORITY.md` §10 item 5) —
+/// v49.0.0 (CIRISPersist#910.5, `FSD/archive/ROOM_ROSTER_AUTHORITY.md` §10 item 5) —
 /// what a peer needs to apply a group amendment it did not witness: the
 /// version it replaces, the membership-change envelope the prior roster
 /// signed, and those signatures.
@@ -4142,7 +4142,7 @@ impl ServedCommunityMembershipRevocation {
     }
 }
 
-/// v48.0.0 (CIRISPersist#860, `FSD/ROOM_ROSTER_PLANES.md` §3.2) — one
+/// v48.0.0 (CIRISPersist#860, `FSD/archive/ROOM_ROSTER_PLANES.md` §3.2) — one
 /// community-membership ADDITION: the append-plane mirror of
 /// [`CommunityMembershipRevocation`]. A room's roster is the fold of its
 /// record plus these two planes, by `effective_at`; the record itself is

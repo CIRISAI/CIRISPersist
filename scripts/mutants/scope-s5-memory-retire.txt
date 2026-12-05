@@ -1,5 +1,5 @@
 # Mutation scope: v60 slice S5 — the memory backend retired (CIRISPersist#1002,
-# docs/V60_TASK_PLAN.md §4 S5). The retirement itself deletes code; the sites
+# docs/archive/V60_TASK_PLAN.md §4 S5). The retirement itself deletes code; the sites
 # here are what S5 ADDED or moved, each with its witness:
 #
 # - `attestation_query::lifecycle_predicate` + `LifecycleView::hiding_composers`

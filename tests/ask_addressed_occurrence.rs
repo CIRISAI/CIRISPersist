@@ -348,6 +348,80 @@ async fn unaddressed_and_commons(dsn: &str) {
     }
 }
 
+/// THE SENDER'S OWN NODE holds the addressed rows it makes (Server#921): B
+/// owns node NB by a binding at `self` (taken through
+/// `submit_owner_binding`, as a claim does). On NB, B's occurrence of its
+/// device addressed to A's person is kept, and so is the node's own voice
+/// over an addressed owner binding.
+async fn the_senders_node_keeps_its_addressed_rows(dsn: &str) {
+    let a = person(dsn, "user").await;
+    let b = person(dsn, "user").await;
+    let nb = person(dsn, "node").await;
+    let d = person(dsn, "user").await;
+    let store = nb.engine.clone();
+    for p in [&a, &b, &nb] {
+        put(&store, &p.record).await;
+    }
+    let rec = key_record(&KeyRecord {
+        key: &d.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&b.pen.iss),
+    })
+    .expect("device record draft");
+    put(
+        &store,
+        &d.engine.sign_draft(&rec).await.expect("device signs"),
+    )
+    .await;
+    let bd = owner_binding(
+        &b.pen,
+        &nb.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::SelfScope,
+        500,
+    )
+    .expect("binding");
+    let o = b.engine.sign_draft(&bd).await.expect("sign");
+    let out = store.submit_owner_binding(&o).await.expect("claimed");
+    assert!(out.is_seated(), "the claim seats: {out:?}");
+    let b_head = RowId::of_statement(&b.record).unwrap();
+    // The addressed occurrence, put on B's own node.
+    occurrence_of(
+        &store,
+        &b,
+        &d,
+        3_000,
+        Some(&a.pen.iss),
+        &Named {
+            head: b_head,
+            cites: vec![],
+        },
+    )
+    .await;
+    // The addressed owner binding and the node's voice over it.
+    let abd = ciris_persist::ask::produce::owner_binding_for(
+        &b.pen,
+        &nb.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::SelfScope,
+        Some(&a.pen.iss),
+        3_500,
+    )
+    .expect("addressed binding");
+    let ao = b.engine.sign_draft(&abd).await.expect("sign");
+    put(&store, &ao).await;
+    let voice = nb
+        .engine
+        .sign_draft(&further_voice(&ao, &nb.pen).expect("voice"))
+        .await
+        .expect("node signs");
+    put(&store, &voice).await;
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -395,3 +469,4 @@ macro_rules! both {
 both!(person_addressee, addressed_to_a_person);
 both!(node_addressee, addressed_to_a_node);
 both!(unaddressed_commons, unaddressed_and_commons);
+both!(senders_node, the_senders_node_keeps_its_addressed_rows);

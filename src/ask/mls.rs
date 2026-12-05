@@ -17,12 +17,22 @@
 //!
 //! # One group per call
 //!
-//! A room has its chat group and one MLS group per call. A Commit states its
-//! group in `group` (32 bytes; CC staged 2026-12-02, named at the next tag);
-//! one stating none is the chat group's. The Kernel's readings take one
-//! group's Commits per call, so the Commits are gathered by group
-//! ([`MlsGroup`]): the head is asked of a named group, a Commit's standing
-//! and delta of its own group, and a KeyPackage's spending of every group.
+//! A room has its chat group and one MLS group per call, each at a
+//! generation (CC M5′). A Commit states `mls = {gen, suite}` and, on a call
+//! group's, `call`; its group id is DERIVED from them (Verify's
+//! `mls_group_id(room, gen)`, `mls_call_group_id(room, call, gen)`; no
+//! `group` member). A Commit stating no `mls` has no group and does not
+//! stand. The Kernel's readings take one group's Commits per call, so the
+//! Commits are gathered by group ([`MlsGroup`]): the head is asked of a named
+//! group, a Commit's standing and delta of its own group, and a KeyPackage's
+//! spending of every group.
+//!
+//! # The reader's own devices
+//!
+//! The standing reads are the Kernel's `_from` forms with `me`: ALL the
+//! reader node's device keys, in ONE call (a deciding Commit whose branches
+//! reach two keys' starts stands only under the union). A node holding no
+//! counting Welcome reads exactly the plain form.
 //!
 //! # The two inputs no single row carries
 //!
@@ -57,7 +67,7 @@ use crate::present::k5::layers::Concluded;
 use crate::present::k5::mls::{self, CommitHead, Delta};
 use crate::present::k5::seat::Obj;
 use crate::present::k5::withdraws::Parties;
-use crate::present::mls::{derive, P_COMMIT, P_KEY_PACKAGE, P_LEAF_VOUCH};
+use crate::present::mls::{derive, P_COMMIT, P_KEY_PACKAGE, P_LEAF_VOUCH, P_WELCOME};
 use crate::present::{Key, PRow};
 
 /// Why an MLS read was not answered.
@@ -71,7 +81,7 @@ pub enum MlsError {
     Gather(#[from] rows::Error),
     /// A disclosure read failed.
     #[error("mls: disclosure: {0}")]
-    Disclosure(#[from] DisclosureError),
+    Disclosure(Box<DisclosureError>),
     /// The audience read failed.
     #[error("mls: audience: {0}")]
     Audience(#[from] AudienceError),
@@ -100,6 +110,25 @@ pub enum MlsError {
         /// What is wrong with it.
         why: &'static str,
     },
+    /// The device already has a withdrawal of a leaf vouch in this room that
+    /// no Commit it reads has cited (CC 5.1: at most one unanswered; read
+    /// here per room, a cite from a Commit of any of its groups answering). The row id is that withdrawal. Token `mls_withdrawal_unanswered`.
+    #[error(
+        "mls_withdrawal_unanswered: the device's withdrawal {0:?} is not yet cited by a Commit"
+    )]
+    WithdrawalUnanswered(RowId),
+    /// A draft was refused (the producer's `InvalidArgument` text).
+    #[error("mls: draft: {0}")]
+    Draft(String),
+}
+
+/// The token of [`MlsError::WithdrawalUnanswered`].
+pub const WITHDRAWAL_UNANSWERED: &str = "mls_withdrawal_unanswered";
+
+impl From<DisclosureError> for MlsError {
+    fn from(e: DisclosureError) -> Self {
+        Self::Disclosure(Box::new(e))
+    }
 }
 
 /// The caller's reading of the MLS group (see the module doc).
@@ -124,28 +153,33 @@ pub enum Trees<'a> {
 }
 
 /// Which MLS group of a room a read is of (CC 5.1): a room has its chat
-/// group and one group per call. A Commit states its group in `group` (32
-/// bytes, the MLS group id); a Commit that states none is the chat group's.
-/// The Kernel's Commit readings take ONE group's Commits per call.
+/// group and one group per call, each at a generation. A Commit's group is
+/// derived from its `mls.gen` and, on a call group's, its `call`. The
+/// Kernel's Commit readings take ONE group's Commits per call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MlsGroup<'a> {
-    /// The room's chat group: the Commits stating no `group`, and those
-    /// stating the room's chat group id (Verify's `mls_group_id`).
-    Chat,
-    /// The group with this MLS group id (a call group, or the chat group
-    /// named by its id).
+    /// The room's chat group at this generation: the Commits stating
+    /// `mls.gen` equal and no `call` (Verify's `mls_group_id(room, gen)`).
+    Chat {
+        /// The group generation.
+        gen: u64,
+    },
+    /// The group with this MLS group id (a call group, or a chat group named
+    /// by its id).
     Of(&'a [u8; 32]),
 }
 
-/// The MLS group id a Commit row states (`group`, 32 bytes), if any. A
-/// lookup: persist reads no MLS byte and does not check the member against
-/// the message (that check is the MLS-parsing node's).
-fn stated_group(row: &PRow) -> Option<[u8; 32]> {
-    row.payload
-        .as_ref()
-        .and_then(|p| p.get_text("group"))
-        .and_then(Value::as_bytes)
-        .and_then(|b| <[u8; 32]>::try_from(b).ok())
+/// The MLS group id a Commit row's `mls` and `call` derive, in `room`
+/// (Verify's `mls_group_id` / `mls_call_group_id`); `None` where it states no
+/// `mls`. A lookup: persist reads no MLS byte and does not check the member
+/// against the message (that check is the MLS-parsing node's).
+fn commit_group(room: &str, row: &PRow) -> Option<[u8; 32]> {
+    let gen = row.mls.commit_mls?.gen;
+    match row.mls.call {
+        Some(call) => ciris_verify_core::edition2::room::mls_call_group_id(room, &call, gen),
+        None => ciris_verify_core::edition2::room::mls_group_id(room, gen),
+    }
+    .ok()
 }
 
 fn presented_of(t: Trees<'_>) -> BTreeSet<RowId> {
@@ -159,11 +193,11 @@ fn presented_of(t: Trees<'_>) -> BTreeSet<RowId> {
 struct Gathered {
     cr: seats::ConcludedRoom,
     rows: Vec<PRow>,
-    /// Every Commit placed at the room, with the MLS group id it is of (the
-    /// one it states, else the room's chat group id).
+    /// Every Commit placed at the room that states an `mls`, with the MLS
+    /// group id its `mls.gen` (and `call`) derive.
     commits: BTreeMap<RowId, [u8; 32]>,
-    /// The room's chat group id (Verify's `mls_group_id`).
-    chat: [u8; 32],
+    /// The room, as text (the derivation's input).
+    room_text: String,
 }
 
 fn same_group(row: &PRow, group: &str) -> bool {
@@ -231,34 +265,58 @@ where
             }
         }
     }
+    // The Welcomes of this room's Commits: a reader's START is read from a
+    // Welcome naming one of its keys (CC 5.1; the Kernel's `welcome_starts`),
+    // so the Welcome rows are in the set the reading is given. The Kernel
+    // decides which of them counts.
+    let fw = family_id(P_WELCOME);
+    let commit_ids: BTreeSet<RowId> = want.iter().copied().collect();
+    for (id, r) in &scan.rows {
+        if r.family == fw {
+            if let Loaded::Row(mut p) = rows::load_row(dir, id).await? {
+                derive(&mut p);
+                if p.mls.is_welcome
+                    && p.mls
+                        .welcome_commit
+                        .is_some_and(|c| commit_ids.contains(&c))
+                {
+                    want.push(*id);
+                }
+            }
+        }
+    }
     want.extend(extra.iter().copied());
     gather_rows(dir, room, want).await
 }
 
 /// The room concluded over exactly `want` (and their pasts), as [`gather`]
 /// presents it.
-async fn gather_rows<D>(dir: &D, room: &GroupId32, want: Vec<RowId>) -> Result<Gathered, MlsError>
+async fn gather_rows<D>(
+    dir: &D,
+    room: &GroupId32,
+    mut want: Vec<RowId>,
+) -> Result<Gathered, MlsError>
 where
     D: FederationDirectory + ?Sized,
 {
     let group = group_text(room);
+    want.sort_unstable();
+    want.dedup();
     let cr = seats::concluded_room_with(dir, room, want).await?;
     let mut rows: Vec<PRow> = cr.presented().rows().to_vec();
     for r in &mut rows {
         derive(r);
     }
-    let chat = ciris_verify_core::edition2::room::mls_group_id(&group)
-        .map_err(|_| MlsError::NotRow("the room's MLS group id is not derivable"))?;
     let commits = rows
         .iter()
         .filter(|r| r.mls.is_commit && same_group(r, &group))
-        .map(|r| (r.id, stated_group(r).unwrap_or(chat)))
+        .filter_map(|r| commit_group(&group, r).map(|g| (r.id, g)))
         .collect();
     Ok(Gathered {
         cr,
         rows,
         commits,
-        chat,
+        room_text: group,
     })
 }
 
@@ -268,11 +326,12 @@ async fn gather_with_vouches<D>(
     dir: &D,
     room: &GroupId32,
     presented: &BTreeSet<RowId>,
+    extra: &[RowId],
 ) -> Result<Gathered, MlsError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather(dir, room, &[]).await?;
+    let mut g = gather(dir, room, extra).await?;
     let group = group_text(room);
     let obj = Obj::Row(g.cr.room());
     for r in &mut g.rows {
@@ -289,10 +348,13 @@ where
 impl Gathered {
     /// Set each Commit's tree, then ask the Kernel.
     /// The MLS group id `group` names in this room.
-    fn id_of(&self, group: MlsGroup<'_>) -> [u8; 32] {
+    fn id_of(&self, group: MlsGroup<'_>) -> Result<[u8; 32], MlsError> {
         match group {
-            MlsGroup::Chat => self.chat,
-            MlsGroup::Of(g) => *g,
+            MlsGroup::Chat { gen } => {
+                ciris_verify_core::edition2::room::mls_group_id(&self.room_text, gen)
+                    .map_err(|_| MlsError::NotRow("the room's MLS group id is not derivable"))
+            }
+            MlsGroup::Of(g) => Ok(*g),
         }
     }
 
@@ -303,7 +365,7 @@ impl Gathered {
 
     fn ask<T>(
         &mut self,
-        group: [u8; 32],
+        group: Option<[u8; 32]>,
         trees: Trees<'_>,
         f: impl FnOnce(
             &crate::present::k5::layers::Concluded<'_, PRow>,
@@ -351,7 +413,7 @@ impl Gathered {
         let commits: BTreeSet<RowId> = self
             .commits
             .iter()
-            .filter(|(_, g)| **g == group)
+            .filter(|(_, g)| group.is_none_or(|w| **g == w))
             .map(|(id, _)| *id)
             .collect();
         self.cr.presented().read_over(&self.rows, |c, spec| {
@@ -370,16 +432,17 @@ impl Gathered {
 pub async fn commit_head<D>(
     dir: &D,
     room: &GroupId32,
+    me: &[Key],
     group: MlsGroup<'_>,
     trees: Trees<'_>,
 ) -> Result<CommitHead<RowId>, MlsError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather_with_vouches(dir, room, &presented_of(trees)).await?;
-    let gid = g.id_of(group);
-    Ok(g.ask(gid, trees, |c, spec, law, who, obj, commits| {
-        mls::commit_head(c, law, spec, who, obj, commits)
+    let mut g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
+    let gid = g.id_of(group)?;
+    Ok(g.ask(Some(gid), trees, |c, spec, law, who, obj, commits| {
+        mls::commit_head_from(c, law, spec, who, obj, me, commits)
     }))
 }
 
@@ -391,17 +454,18 @@ where
 pub async fn branch_standing<D>(
     dir: &D,
     room: &GroupId32,
+    me: &[Key],
     commit: &RowId,
     trees: Trees<'_>,
 ) -> Result<bool, MlsError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather_with_vouches(dir, room, &presented_of(trees)).await?;
-    // the group is the Commit's own (the one it states, else the chat group)
-    let gid = g.group_of(commit).unwrap_or(g.chat);
-    g.ask(gid, trees, |c, spec, law, who, obj, _| {
-        mls::branch_standing(c, law, spec, who, obj, commit)
+    let mut g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
+    // the group is the Commit's own, derived from its `mls` (and `call`)
+    let gid = g.group_of(commit).unwrap_or([0; 32]);
+    g.ask(Some(gid), trees, |c, spec, law, who, obj, _| {
+        mls::branch_standing_from(c, law, spec, who, obj, me, commit)
     })
     .map_err(|w| MlsError::Waiting(w.0))
 }
@@ -415,17 +479,18 @@ where
 pub async fn commit_delta<D>(
     dir: &D,
     room: &GroupId32,
+    me: &[Key],
     commit: &RowId,
     trees: Trees<'_>,
 ) -> Result<Delta<Key>, MlsError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather_with_vouches(dir, room, &presented_of(trees)).await?;
-    // the group is the Commit's own (the one it states, else the chat group)
-    let gid = g.group_of(commit).unwrap_or(g.chat);
-    g.ask(gid, trees, |c, spec, law, who, obj, _| {
-        mls::commit_delta(c, law, spec, who, obj, commit)
+    let mut g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
+    // the group is the Commit's own, derived from its `mls` (and `call`)
+    let gid = g.group_of(commit).unwrap_or([0; 32]);
+    g.ask(Some(gid), trees, |c, spec, law, who, obj, _| {
+        mls::commit_delta_from(c, law, spec, who, obj, me, commit)
     })
     .map_err(|w| MlsError::Waiting(w.0))
 }
@@ -445,14 +510,14 @@ pub async fn key_package_spent_by<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    let mut g = gather_with_vouches(dir, room, &presented_of(trees)).await?;
+    let mut g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
     // The Kernel reads one group's Commits per call; a KeyPackage is spent by
     // a standing Commit of ANY group of its room, so each group held is asked
     // and the answers are joined (no Commit is picked).
     let groups: BTreeSet<[u8; 32]> = g.commits.values().copied().collect();
     let mut by: BTreeSet<RowId> = BTreeSet::new();
     for gid in groups {
-        by.extend(g.ask(gid, trees, |c, spec, law, who, obj, commits| {
+        by.extend(g.ask(Some(gid), trees, |c, spec, law, who, obj, commits| {
             mls::key_package_spent_by(c, law, spec, who, obj, commits, package)
         }));
     }
@@ -477,17 +542,20 @@ where
         .is_empty())
 }
 
-/// **The serve gate for a KeyPackage** (CC 5.1, consume-once): a SPENT
-/// KeyPackage is not served. `Some(No)` where `row` is an `mls:key_package`
-/// row a standing Commit of its room cites; `None` where `row` is no
-/// KeyPackage, is one no standing Commit cites, or `trees` is
-/// [`Trees::Unstated`] (a Commit with no tree does not stand, so nothing is
-/// spent at a node with no MLS state). A KeyPackage whose room is not held,
-/// or whose read waits, is not withheld here.
+/// **The serve gate for a KeyPackage** (CC 5.1, consume-once; CC M12): the
+/// Kernel's `mls::key_package_served`, called, never decided here. `Some(No)`
+/// where `row` is an `mls:key_package` row the Kernel does not serve: a SPENT
+/// one (a standing Commit of its room cites it, under its suite), or a
+/// last-resort one while another KeyPackage the same device signed for the
+/// room is unspent. `None` where `row` is no KeyPackage (nothing here to
+/// withhold), or the Kernel serves it, or its room is not held or its read
+/// waits (not withheld here). Over [`Trees::Unstated`] no Commit stands, so a
+/// plain KeyPackage is served, and a last-resort one is served only while the
+/// device has no other KeyPackage for the room.
 ///
 /// # Errors
 /// [`MlsError`] where a read fails.
-pub async fn spent_package_withheld<D>(
+pub async fn withheld_package<D>(
     dir: &D,
     row: &RowId,
     trees: Trees<'_>,
@@ -495,9 +563,6 @@ pub async fn spent_package_withheld<D>(
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
-    if matches!(trees, Trees::Unstated) {
-        return Ok(None);
-    }
     let Loaded::Row(p) = rows::load_row(dir, row).await? else {
         return Ok(None);
     };
@@ -516,11 +581,88 @@ where
     else {
         return Ok(None);
     };
-    match key_package_spent(dir, &gid, row, trees).await {
-        Ok(true) => Ok(Some(MayReceive::No)),
-        Ok(false) | Err(MlsError::Ask(_) | MlsError::Waiting(_)) => Ok(None),
+    match key_package_served(dir, &gid, row, trees).await {
+        Ok(false) => Ok(Some(MayReceive::No)),
+        Ok(true) | Err(MlsError::Ask(_) | MlsError::Waiting(_)) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+/// **Whether a KeyPackage row is served** (Kernel `mls::key_package_served`):
+/// unspent, or `last_resort` with no other KeyPackage of the same device
+/// unspent among the room's Commits (every group of the room).
+///
+/// # Errors
+/// [`MlsError`].
+pub async fn key_package_served<D>(
+    dir: &D,
+    room: &GroupId32,
+    package: &RowId,
+    trees: Trees<'_>,
+) -> Result<bool, MlsError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let mut g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
+    let commits: Vec<RowId> = g.commits.keys().copied().collect();
+    Ok(g.ask(None, trees, |c, spec, law, who, obj, _| {
+        mls::key_package_served(c, law, spec, who, obj, &commits, package)
+    }))
+}
+
+/// **Whether a Welcome counts** (Kernel `mls::welcome_counts`): the Commit it
+/// cites stands on its own tree, its signer is the Commit's, the Commit cites
+/// a KeyPackage the joiner signed, the joiner is seated at the head the
+/// Commit names and, under suite 61517, the Commit names its tree. Read at
+/// read time: a Welcome that arrives before its Commit WAITS on it
+/// ([`MlsError::Waiting`]), never counts and never fails.
+///
+/// The Commit's own tree must be stated ([`Trees::Stated`]): persist reads no
+/// MLS byte, and a Commit with no tree stands on nothing.
+///
+/// # Errors
+/// [`MlsError::Waiting`] where the Welcome or a row it needs is not held;
+/// [`MlsError::NotRow`] where `welcome` is no Welcome naming a held Commit
+/// of a room.
+pub async fn welcome_counts<D>(dir: &D, welcome: &RowId, trees: Trees<'_>) -> Result<bool, MlsError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let Loaded::Row(mut w) = rows::load_row(dir, welcome).await? else {
+        return Err(MlsError::Waiting(*welcome));
+    };
+    derive(&mut w);
+    if !w.mls.is_welcome {
+        return Err(MlsError::NotRow("not an mls:welcome row"));
+    }
+    let Some(commit) = w.mls.welcome_commit else {
+        return Ok(false);
+    };
+    let Loaded::Row(c) = rows::load_row(dir, &commit).await? else {
+        return Err(MlsError::Waiting(commit));
+    };
+    let Some(room) = c
+        .payload
+        .as_ref()
+        .and_then(|pl| {
+            pl.get_text("community_id")
+                .or_else(|| pl.get_text("family_id"))
+        })
+        .and_then(Value::as_text)
+        .and_then(group_id32)
+    else {
+        return Err(MlsError::NotRow("the cited Commit names no room"));
+    };
+    let mut g = match gather_with_vouches(dir, &room, &presented_of(trees), &[*welcome]).await {
+        Err(MlsError::Ask(AskError::Waiting { lacks, .. })) if lacks.contains(welcome) => {
+            return Err(MlsError::Waiting(*welcome));
+        }
+        other => other?,
+    };
+    g.ask(None, trees, |c, spec, law, who, obj, _| {
+        mls::welcome_counts(c, law, spec, who, obj, welcome)
+    })
+    .map_err(|w| MlsError::Waiting(w.0))
 }
 
 /// How one vouch reads at a row ([`leaf_vouches_at`]): the Kernel's
@@ -534,7 +676,7 @@ pub enum VouchStatus {
     /// its term alone (CC 5.1 accepts a lapsed leaf's signature on exactly an
     /// Update that replaces it).
     Lapsed,
-    /// Every other matching vouch: withdrawn, its device revoked, superseded,
+    /// Every other matching vouch: withdrawn, its device revoked,
     /// not yet valid, its member not seated.
     NotLive,
 }
@@ -776,8 +918,8 @@ fn seat_side(
 /// vouches; the vouches are read as held, the seat side in `at`'s past (the
 /// Kernel's `members_for_commit` reading). CC M11'': the VOUCH is read as
 /// held, its END in `at`'s causal past: a withdrawal (a `withdraws` row
-/// PLACED AT THIS ROOM'S SCOPE, which persist checks itself) or a later vouch
-/// that replaces it; an end binds a Commit only where it is in that Commit's
+/// PLACED AT THIS ROOM'S SCOPE, which persist checks itself; CC pre17 has no
+/// replacement by a later vouch); an end binds a Commit only where it is in that Commit's
 /// past (CC 2.4.1.1). The seat side is "who is seated, the removals
 /// concluded, the device revocations": a device revocation counts only where
 /// it is in `at`'s past (key records are read beside the cut, as
@@ -815,8 +957,7 @@ where
         .filter(|c| c.leaf_key == leaf_key)
         .map(|c| c.vouch)
         .collect();
-    let chat = g.chat;
-    let out = g.ask(chat, Trees::Unstated, |c, spec, law, who, obj, _| {
+    let out = g.ask(None, Trees::Unstated, |c, spec, law, who, obj, _| {
         let (base, t) = seat_side(c, anchor, &group)?;
         let mut found = Vec::new();
         // each vouch is read as held: added to the past alone, so no other
@@ -903,8 +1044,7 @@ where
         .iter()
         .map(|c| (c.vouch, c.leaf_key.clone()))
         .collect();
-    let chat = g.chat;
-    let out = g.ask(chat, Trees::Unstated, |c, spec, law, who, obj, _| {
+    let out = g.ask(None, Trees::Unstated, |c, spec, law, who, obj, _| {
         let (base, t) = seat_side(c, anchor, &group)?;
         let mut found = Vec::new();
         for &v in c
@@ -999,4 +1139,156 @@ where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
     vouch_ends_over(dir, room, Anchor::Draft { parents, at_ms }, presented).await
+}
+
+// ── the device's withdrawals of its leaf vouches (CC 5.1) ──────────────────
+
+/// A held `withdraws` of an `mls:leaf_vouch`, at the room's scope.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VouchWithdrawal {
+    /// The withdrawal row.
+    pub id: RowId,
+    /// The vouch row it withdraws.
+    pub vouch: RowId,
+    /// The vouch's member: its `author`, the device whose leaf it is.
+    pub member: Key,
+    /// The key that signed the withdrawal.
+    pub signer: Key,
+    /// Its `asserted_at`, POSIX ms.
+    pub asserted_at_ms: i64,
+}
+
+/// The room's withdrawals of leaf vouches that no held Commit of the room
+/// cites, oldest first (`asserted_at`, then id).
+fn uncited(g: &Gathered) -> Vec<VouchWithdrawal> {
+    let vouches: BTreeMap<RowId, &PRow> = g
+        .rows
+        .iter()
+        .filter(|r| r.mls.is_leaf_vouch)
+        .map(|r| (r.id, r))
+        .collect();
+    let cited: BTreeSet<RowId> = g
+        .rows
+        .iter()
+        .filter(|r| r.mls.is_commit && g.commits.contains_key(&r.id))
+        .flat_map(|r| r.mls.cites.iter().copied())
+        .collect();
+    let mut out: Vec<VouchWithdrawal> = g
+        .rows
+        .iter()
+        .filter(|r| same_group(r, &g.room_text) && !cited.contains(&r.id))
+        .filter_map(|r| {
+            let v = r.mls.withdraws?;
+            let member = vouches.get(&v)?.mls.member.clone()?;
+            // A withdrawal ends a vouch only for the device whose leaf it is:
+            // the door admits another signer's `withdraws` (Verify gives it
+            // no signer rule), and it ends nothing, so it is not owed a cite.
+            if r.signer != member {
+                return None;
+            }
+            Some(VouchWithdrawal {
+                id: r.id,
+                vouch: v,
+                member,
+                signer: r.signer.clone(),
+                asserted_at_ms: r.asserted_at_ms,
+            })
+        })
+        .collect();
+    out.sort_by_key(|a| (a.asserted_at_ms, a.id));
+    out
+}
+
+/// **The withdrawals a committer has yet to cite** (CC 5.1): the room's
+/// held withdrawals of leaf vouches that no Commit this node holds in the
+/// room has cited, where the vouch is of a device in the group's tree (the
+/// stated leaves of the group's tip Commits) or of a
+/// device in `adds` (about to be Added). Oldest first: the order a Commit
+/// names them in, and the one to leave the rest of for the next Commit.
+/// A withdrawal signed by any key but the vouch's own device, or placed at
+/// another room's scope, is not listed: it ends nothing. The tree is read
+/// from the Commit graph's TIPS (their stated trees), never from the Kernel's
+/// standing: a withdrawn vouch is exactly what makes a Commit stop standing,
+/// and the withdrawal is what this read looks for.
+///
+/// # Errors
+/// [`MlsError`].
+pub async fn uncited_withdrawals<D>(
+    dir: &D,
+    room: &GroupId32,
+    adds: &[Key],
+    group: MlsGroup<'_>,
+    trees: Trees<'_>,
+) -> Result<Vec<VouchWithdrawal>, MlsError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
+    let gid = g.id_of(group)?;
+    // The tree a committer is on: the stated trees of the group's TIP
+    // Commits (those no other Commit of the group names as `prev` or
+    // `further_prev`). Read from the Commit graph, never from the Kernel's
+    // standing: a withdrawn vouch is exactly what makes a tree stop standing,
+    // and the withdrawal is what this read is looking for.
+    let in_group: Vec<&PRow> = g
+        .rows
+        .iter()
+        .filter(|r| r.mls.is_commit && g.commits.get(&r.id) == Some(&gid))
+        .collect();
+    let named: BTreeSet<RowId> = in_group
+        .iter()
+        .flat_map(|r| r.mls.prev.iter().chain(r.mls.further_prev.iter()).copied())
+        .collect();
+    let mut leaves: BTreeSet<Key> = adds.iter().cloned().collect();
+    if let Trees::Stated(m) = trees {
+        for r in in_group.iter().filter(|r| !named.contains(&r.id)) {
+            leaves.extend(m.trees.get(&r.id).into_iter().flatten().cloned());
+        }
+    }
+    Ok(uncited(&g)
+        .into_iter()
+        .filter(|w| leaves.contains(&w.member))
+        .collect())
+}
+
+/// The withdrawals `device` signed in the room that no Commit has cited,
+/// oldest first: its UNANSWERED ones (CC 5.1: at most one).
+///
+/// # Errors
+/// [`MlsError`].
+pub async fn unanswered_withdrawals<D>(
+    dir: &D,
+    room: &GroupId32,
+    device: &Key,
+) -> Result<Vec<VouchWithdrawal>, MlsError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let g = gather_with_vouches(dir, room, &BTreeSet::new(), &[]).await?;
+    Ok(uncited(&g)
+        .into_iter()
+        .filter(|w| &w.signer == device)
+        .collect())
+}
+
+/// **The starts of the reader holding `me`** (CC 5.1; the Kernel's
+/// `mls::welcome_starts`): the Commits cited by a held Welcome for one of its
+/// keys that counts, and for which a joiner, asked or acknowledged start
+/// holds. Empty where `me` holds no such Welcome.
+///
+/// # Errors
+/// [`MlsError`].
+pub async fn welcome_starts<D>(
+    dir: &D,
+    room: &GroupId32,
+    me: &[Key],
+    trees: Trees<'_>,
+) -> Result<BTreeSet<RowId>, MlsError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    let mut g = gather_with_vouches(dir, room, &presented_of(trees), &[]).await?;
+    Ok(g.ask(None, trees, |c, spec, law, who, obj, _| {
+        mls::welcome_starts(c, law, spec, who, obj, me)
+    }))
 }

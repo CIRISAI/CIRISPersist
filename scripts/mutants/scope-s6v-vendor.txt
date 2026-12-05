@@ -1,5 +1,5 @@
 # Mutation scope: v60 slice S6v — vendor CC v1.0-rc9 at the tag
-# (docs/V60_TASK_PLAN.md §4 S6v).
+# (docs/archive/V60_TASK_PLAN.md §4 S6v).
 #
 # - The policy table as runtime data: `src/federation/governance_policy.rs`
 #   (the table reader, the row → `TwoPathPolicy` builder, the corridor as CC

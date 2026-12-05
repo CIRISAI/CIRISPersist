@@ -549,6 +549,8 @@ fn trace_payload(agent: &str, trace_id: &str, hash: &str, at: u64) -> Value {
                 (t("component_count"), Value::Uint(1)),
             ]),
         ),
+        // v62.0.5 (Verify 23.15): a trace row states its run kind.
+        (t("run_kind"), t("production")),
         (t("subject_key_ids"), Value::Array(vec![t(agent)])),
         (t("trace_id"), t(trace_id)),
     ])

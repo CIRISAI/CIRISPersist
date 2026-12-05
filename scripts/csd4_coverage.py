@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """csd4_coverage.py — CC's CSD/4 chain joined to persist's evidence,
-witnesses, mutation scopes and refusal tokens (docs/V60_TASK_PLAN.md §3b).
+witnesses, mutation scopes and refusal tokens (docs/archive/V60_TASK_PLAN.md §3b).
 
     scripts/csd4_coverage.py [--out <report.md>] [--cewpos-dir <dir>]
 

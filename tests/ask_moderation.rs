@@ -1476,6 +1476,7 @@ async fn roster_landing_body(dsn: &str) {
                 further_heads: &[],
                 // a row standing on the landed add names the answer that landed it
                 cites: &[w.head.0, yes_id.0],
+                trusted_through: &[],
                 asserted_at_ms: w.revoke_at,
             },
         )

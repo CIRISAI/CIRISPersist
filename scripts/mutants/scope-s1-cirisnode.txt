@@ -1,5 +1,5 @@
 # Mutation scope: v60 slice S1 — the cirisnode silos onto `scores` rows
-# (CIRISPersist#988 item 1, #803, #854; docs/V60_TASK_PLAN.md §4 S1).
+# (CIRISPersist#988 item 1, #803, #854; docs/archive/V60_TASK_PLAN.md §4 S1).
 #
 # - The rows: `src/cirisnode/rows.rs` plans each class as a `scores` row
 #   (contribution / vote / moderation / slashing / reconsideration / credits /

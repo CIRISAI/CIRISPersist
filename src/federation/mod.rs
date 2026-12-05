@@ -146,7 +146,7 @@ pub mod lineage_witness;
 /// v53.0.0 (CC 3.2 T6, rc7 `36432c6`) — roster rows and the head: a version
 /// must reflect the fold, an uncovered row lags the head.
 pub mod roster_head;
-// CIRISPersist#857 (`FSD/CONSENT_BY_HUMANS.md`) — consent is by humans: the
+// CIRISPersist#857 (`FSD/archive/CONSENT_BY_HUMANS.md`) — consent is by humans: the
 // principal walk in the consent doors, one combine rule.
 pub mod consent_by_humans;
 // v44.8.0 (#866) — the scope token grammar: one parser, one covering rule, the door gate.
@@ -205,7 +205,7 @@ pub mod membership_acceptance;
 #[cfg(test)]
 pub(crate) mod reseal_race_invariants;
 /// v47.0.0 (CIRISPersist#897, #796, #797) — one scope, one question, every
-/// gate: I145 / I147 (`FSD/SCOPE_CLASSIFIER.md` §5).
+/// gate: I145 / I147 (`FSD/archive/SCOPE_CLASSIFIER.md` §5).
 // v62.0.0 (P13) — every item inside is test-gated; so is the module.
 #[cfg(any(test, feature = "test-anchor"))]
 pub mod scope_classifier_invariants;
@@ -954,7 +954,7 @@ pub type InstantInterval = (
 ///   agreement ([`occurrence_agreed_to`]). A binding is a RELATION with a start
 ///   (the signed `asserted_at`) and an end (a revocation's `effective_at`, or
 ///   `valid_until`), the same kind of thing as a `moderate` delegation, so it
-///   is judged AT THE CHANGE'S INSTANT (v49, `FSD/ROOM_ROSTER_AUTHORITY.md`
+///   is judged AT THE CHANGE'S INSTANT (v49, `FSD/archive/ROOM_ROSTER_AUTHORITY.md`
 ///   §2–§3, I175/I175b: live at the act's instant; no ending is retroactive).
 ///   A node-local `admitted_at` is never used: it depends on delivery order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

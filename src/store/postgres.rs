@@ -5407,6 +5407,21 @@ where
 }
 
 impl Backend for PostgresBackend {
+    /// v62.0.5 — see [`Backend::trace_blob_held`].
+    async fn trace_blob_held(&self, sha256: &[u8; 32]) -> Result<bool, Error> {
+        crate::federation::BlobStorage::has_blob(self, sha256)
+            .await
+            .map_err(|e| Error::Backend(format!("trace_blob_held: {e}")))
+    }
+
+    /// v62.0.5 — see [`Backend::discard_trace_blob`].
+    async fn discard_trace_blob(&self, sha256: &[u8; 32]) -> Result<(), Error> {
+        Self::delete_blob(self, sha256)
+            .await
+            .map(|_| ())
+            .map_err(|e| Error::Backend(format!("discard_trace_blob: {e}")))
+    }
+
     /// v62.0.1 — a trace blob on the blob plane
     /// (`crate::federation::trace_blob_floor::store_trace_blob_on`); restored
     /// after v62.0.0 deleted it, which refused every row-form trace.

@@ -32,7 +32,10 @@ composite (ML-DSA-65 + Ed25519), or goes (CC P1, ahead of the roll).
   `verification_source = 'edge'` and nothing else (the statement door
   verifies in either mode). `signature_ml_dsa_65` stays `Option` for rows
   stored before 62.0.5.
-- **Only composite signing is exported.** Removed Rust: `Engine::signer()`,
+- **Only composite signing is exported for the classical key.** No public
+  path signs with Ed25519 alone. (`LocalSigner::pqc_signer()` still returns
+  the ML-DSA-65 signer for public-key reads; a lone ML-DSA-65 signature is
+  not a CIRIS signature.) Removed Rust: `Engine::signer()`,
   `LocalSigner::sign_ed25519`, `PyEngine::keyring_signer()`,
   `signing::LocalSignerHardwareAdapter` (now crate-private: the last public
   route to a bare classical `HardwareSigner::sign`),
@@ -91,6 +94,62 @@ composite (ML-DSA-65 + Ed25519), or goes (CC P1, ahead of the roll).
 Erased content leaves the disk, not only the reads. Found by Server on
 62.0.4 (its `erasure_floor_v62` witness).
 
+- **The scrubber leaves a trace's own ids alone.** The members
+  `trace_format` 4.0.0 types as ids (`trace_id`, `thought_id`, `task_id`,
+  `agent_id_hash`, `follow_up_thought_id`, `parent_thought_id`,
+  `task_thought_ids`, `grant_id`, `call_id`, `subject_id`, `requester_id`,
+  `authorizer_id`, `attestation_ids`, `audit_entry_id`, `discharge_ids`,
+  `veto_id`) pass the scrub untouched, whatever their value. A `grant_id`
+  such as `defer_<uuid>_1796371421.07844` holds a year-shaped window every
+  time, so every trace with a deferral segment failed its share. Witness
+  `trace_id_members_pass_the_detailed_scrub_untouched`.
+- **An owner's `consent:community_trust` grant names its head.** Ruling R2
+  (a row about another key names the owner binding) and the community-trust
+  producer landed on separate branches: together the owner's grant could not
+  be produced (`act_names_no_head`). `community_trust_refs` now gives the
+  live owner binding as `head` where the signer's person owns the node; the
+  node's own grant names none. Hosts pass `refs.head` through.
+- **The scrubber no longer eats hex ids (found by the agent on a real 3.0
+  run).** The regex pass replaced any word holding a year-shaped digit window
+  (1700 to 2023) beside a letter with `[IDENTIFIER]`, skipping only 64-hex
+  digests and UUIDs. A 16-hex `subject_id` or `agent_id_hash` and a 32-hex
+  `call_id` were replaced about one time in six. Two faults followed on the
+  share path: the scrubbed trace failed its own format's `call_id` /
+  `subject_id` patterns (`schema_trace_format_violation`, the trace kept
+  locally only), and a trace whose `agent_id_hash` was replaced stored its
+  shared rows beside the local ones (a different dedup key), so it read back
+  with every component twice. A string that is exactly one hex run of 16 or
+  more characters with at least one hex letter now passes untouched; a bare
+  16-digit number is still read as a card number. Unit witness
+  `hex_ids_pass_untouched`. A store that shared traces on the old rule keeps
+  its `[IDENTIFIER]` rows; nothing repairs them.
+- **A node keeps the addressed rows its owner makes (Server#921).** The
+  addressed copy of an owner binding (`for_key_id`) is an ownership row about
+  the node; held in the owner's voice alone, it makes the node's live-owner
+  read wait, so the node read as unowned and refused its own voice over that
+  binding (`federation_addressed_not_recipient`), which left the read
+  waiting for good. The recipient gate now passes a voice this node itself
+  signed. Until that voice lands, other addressed rows of the owner are
+  still refused there (the transport sends again). Witness `senders_node` in
+  `tests/ask_addressed_occurrence.rs` (sqlite, postgres).
+- **`submit_owner_binding` names the wait for the node's voice.** Submitted
+  through an Engine whose key is not the binding's `sub`, a row held with no
+  reason of its own answers `Waiting { reason: "waits_on_node_voice",
+  detail: <sub> }` (`engine::WAITS_ON_NODE_VOICE`); in a split home the
+  voice is due from the node's Engine. `tests/owner_binding_node_voice.rs`.
+- **The `agent_identity_ref` filter and `trace_agents` use the one resolver
+  the summaries use (rules 1 to 3).** A held named key whose summaries read
+  `thumbprint(x)` is found by filtering on `thumbprint(x)`, on both
+  backends; `trace_agents` is exactly the set of non-null references.
+- **Pins by tag.** The seven Verify deps pin `tag = "v23.15.0"` (commit
+  0302027f) and the Kernel `tag = "kernel-v0.6.22"`; the wheel requires
+  `ciris-verify>=23.15.0,<24`. A consumer pins Verify by the same tag, or
+  its lock holds two copies.
+- **Not in this cut:** the self-declared age band (`produce::age_self_declared`,
+  `Engine::age_band_fine`), `roster_now` / `standing` on the self roster,
+  the first-join witness, and reading an agent's owner through its node.
+  (The library reads in `federation::age` are present; no Engine or Python
+  door calls them.)
 - **A room's content row is served to the node of a member, and to no other
   (CC 5.2, CC 2.1; witness only, no logic change).** `may_receive` already
   answers Yes for a row placed in a room when the asking peer is a node whose
@@ -281,6 +340,56 @@ Erased content leaves the disk, not only the reads. Found by Server on
   says (it writes `cohort_scope`), and `resign`'s doc no longer says the
   schema has no table for a resignation (pre13 `membership-resignation`,
   fp:86; its `trusted_through` and `reason` are the MLS step).
+- **The MLS step (CC 5.1, pre17; Kernel 0.6.22, Verify 23.15).** Pins as
+  under "Pins by tag"; the CC vendored files at pre17 (194 families). Producers: `group:roster`
+  `mls`; Commit `mls`/`call`/tree digest, no `group`; KeyPackage `suite`,
+  `last_resort` and the one joined-at cite (`KeyPackageFacts::joined_at`;
+  two cites are Verify's refusal, an unheld cite waits); Welcome `voice`;
+  leaf vouch `suite` and variable key; `also.voice` on the four.
+  `evict_device` and the resignation take `trusted_through` (at most 64,
+  `trusted_through_too_many`); `revoke_key` writes `key:revocation`;
+  `Engine::trusted_through_of`.
+  **Withdrawals.** `produce::mls::leaf_vouch_withdrawal` writes a vouch
+  withdrawal at a room's scope from the vouch's statement and refuses a
+  signer that is not its author; `leaf_vouch_withdraw` is the row-id form
+  with no author check. The Engine's `mls_leaf_vouch_withdrawal`
+  refuses with `MlsError::WithdrawalUnanswered(row)` while the device has an
+  uncited withdrawal in the room (at most one unanswered). A Commit's
+  `also.cites` carry the withdrawals it answers, oldest first
+  (`CommitFacts::follows`; no count bound). `Engine::mls_uncited_withdrawals`
+  is the committer's read. Admission adds no scope or signer rule (Verify's tables
+  give a `withdraws` none); the reads apply both: a withdrawal ends a vouch
+  only where its author signed it and it is placed at that room's scope. The
+  limit of one unanswered withdrawal is per room, counting a cite from a
+  Commit of any group of the room. Known gap: the withdrawal reads still
+  gather the whole room, so a Commit nobody can complete makes them wait.
+  **Reads.** The `_from` reads take `me: &[Key]` (0.6.22's "reader's
+  start"); the gather includes the room's Welcome rows;
+  `Engine::mls_welcome_starts`; `CommitRow::is_acceptance` (a
+  `membership:` row whose dimension is `membership:acceptance:v1`);
+  `welcome_counts` and the `key_package_served` gate go through the Kernel.
+  A non-empty array of tag-60 redacted elements reads as Blind
+  (Verify 23.14 `carries_clear`).
+  **Trace door (M3, M3b).** A trace row's `run_kind` is derived at seal from
+  its components' signed `data.run_kind`: uniform gives that value; on a
+  trace that declares no format, one `mock` gives `mock` (a declared-format
+  trace whose components disagree, mock included, is refused
+  `schema_run_kind_conflict` by the format gate); a mix of two non-mock kinds, a component with none, a
+  value outside the six (production, prod-personal, prod-managed, qa,
+  battery, mock) or no components is `trace_field_shape_violation`, in
+  `seal_trace_row` and `keep_trace_local`. Persist's manifest-`schema` check
+  and signer-kind pre-check are gone: Verify's `check_trace_complete` and
+  `identity_types_at` judge them (`trace_field_shape_violation`,
+  `trace_signer_not_agent`), named by Verify's own tokens. Kept: manifest
+  required, the hash/length/count binding, `trace_run_kind_mock`. The blob is
+  written first; a row the door then refuses leaves no blob behind (the
+  blob is discarded unless it was held before; a store fault keeps it).
+  **Wire change:** the row states `run_kind` as a top-level member and the
+  manifest states none. A row whose manifest carries `run_kind` (every row
+  sealed by 62.0.4) is refused, and a 62.0.4 door refuses a 62.0.5 row whose
+  trace has a run kind. Upgrade sealers and receivers together.
+  Witnesses: `mls_step`, `mls_rows`, `mls_reads`, `present_mls`,
+  `trace_run_kind`, on sqlite and Postgres.
 - **The SQLite erasure floor.** On 62.0.4 a withdrawal answered every read
   clean and still left the withdrawn chat text, the small file's bytes and
   the large file's blob in `-wal`; a checkpoint would have moved them into
@@ -478,14 +587,15 @@ The capacity scorer's reads (CIRISServer#931; Eric: all of it rides this cut).
   `NoOwner` takes precedence over `Two`. `owner_change_in(agent, window)`
   returns `Result<Option<u64>, PeopleCountError>`, and `PeopleCountError`
   gains `Row`. The agent is named by its identity reference.
-- **Interim, removed at Kernel 0.6.19:** persist's presentation gives an
-  owner-binding offer edges to the held `key:record` rows of its keys, so
-  the owner's registration gate is read beside a trace's cut (Kernel
-  12-04: the 0.6.18 fixture wrongly has the binding name the registration;
-  0.6.19 reads it from the concluded set). No signed byte changes. A trace
-  row's `refs.head` and `refs.further_heads` are now edges of its causal
-  past.
-- Kernel pin: `kernel-v0.6.18` (`seat::one_owner`, `owner_at_rows`).
+- **Interim, still in this cut:** persist's presentation gives an
+  owner-binding offer edges to the held `key:record` rows of its keys
+  (`ask::seats::name_owner_records`), so the owner's registration gate is
+  read beside a trace's cut. No signed byte changes. It goes once persist
+  takes the Kernel's reading of the registration from the concluded set. A
+  trace row's `refs.head` and `refs.further_heads` are now edges of its
+  causal past.
+- The owner reading is the Kernel's `seat::one_owner` / `owner_at_rows`
+  (the Kernel pin is under "Pins by tag").
 
 ## [62.0.4] - 2026-12-03
 

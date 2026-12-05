@@ -2,7 +2,7 @@
 
 v60.0.0 has shipped. This is the plan it was built from, kept because scope files, workflows
 and source comments cite its sections. Two parts of it are standing rules: §3 (the mutation
-discipline, now documented in [MUTATION_TESTING.md](MUTATION_TESTING.md)) and §6 (process
+discipline, now documented in [MUTATION_TESTING.md](../MUTATION_TESTING.md)) and §6 (process
 rules, which the v61 plan extends). The next release's plan is
 [V61_TASK_PLAN.md](V61_TASK_PLAN.md).
 
@@ -127,7 +127,7 @@ vocabulary, `claims.tsv` and `evidence_pins.tsv`. Persist vendors it as
   and `scripts/mutants/scope-*.txt`, plus every `refused` token in `traces.json` ⋈ persist's
   `kind()` / reason tokens. It lists every atom and refusal token with no persist witness, no
   mutation scope or no token behind it. Report-only (`reports (non-gating)`, see
-  [TOOLING.md](TOOLING.md)); it becomes a gate once CC's join data covers it.
+  [TOOLING.md](../TOOLING.md)); it becomes a gate once CC's join data covers it.
 - **S7-trace:** replay the substrate half of each T0–T19 step at persist's doors on sqlite and
   postgres, asserting each atom's `state_predicate` through persist's own reads and each
   step's `refused` tokens exactly. Each topology becomes one witness and one mutation scope

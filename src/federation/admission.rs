@@ -6941,7 +6941,7 @@ pub(crate) type AuthorityInterval = (
     Option<chrono::DateTime<chrono::Utc>>,
 );
 
-/// v49.0.0 (CIRISPersist#908, `FSD/ROOM_ROSTER_AUTHORITY.md` §3 "Walk") — how
+/// v49.0.0 (CIRISPersist#908, `FSD/archive/ROOM_ROSTER_AUTHORITY.md` §3 "Walk") — how
 /// ONE walk is read: at an instant, and/or within one community. The default
 /// lens (`as_of: None`, `community_id: None`) is the walk exactly as it was
 /// before v49.0.0, byte for byte — every pre-existing caller passes it.

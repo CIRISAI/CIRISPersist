@@ -40,3 +40,65 @@ where
         Ok(party_of(&rd, signer, row))
     })
 }
+
+/// v62.0.5 (CC R1, M10.6) — **THE ROWS AN END OF A KEY NAMES in
+/// `refs.trusted_through`**: the newest rows of `key` held good, at most 64.
+///
+/// An eviction of `key` from a self roster, a revocation of it, or a
+/// resignation names them: a row `key` signed counts for its person, for a
+/// reader that HOLDS the end, only where it is among the end's ancestors or
+/// is named (or in the past of a named row). So the ones to name are the
+/// TIPS of `key`'s own held rows: each row `key` signed that no other row
+/// `key` signed has in its past (a consent series' `prev` chain carries the
+/// rest). Computed from the rows held, as
+/// [`super::consent::consent_refs`] is, so no host assembles it. Past 64 tips
+/// the newest 64 by stated instant (then id) are kept; the door admits no more.
+/// Sorted by row id.
+///
+/// A row that ends `key` itself (an eviction, a revocation, a resignation of
+/// it) is not a row held good: it is excluded.
+///
+/// # Errors
+/// As [`super::rows::Scan::of`] and [`super::rows::load_row`].
+pub async fn trusted_through_of<D>(dir: &D, key: &Key) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use super::rows::{self, Loaded};
+    use std::collections::BTreeSet;
+    /// The most tips a `refs.trusted_through` names.
+    const MAX: usize = crate::federation::edition2::produce::TRUSTED_THROUGH_MAX;
+    let scan = rows::Scan::of(dir).await?;
+    let ends = |f: &str| {
+        f.starts_with("identity:occurrence_revocation")
+            || f.starts_with("key:revocation")
+            || f.starts_with("membership:resignation")
+    };
+    let mine: BTreeSet<RowId> = scan
+        .rows
+        .iter()
+        .filter(|(_, r)| r.keys.contains(key) && !ends(&r.family))
+        .map(|(id, _)| *id)
+        .collect();
+    let mut tips: Vec<RowId> = Vec::new();
+    for id in &mine {
+        // a tip: no other row of the key has this one in its past
+        let after = scan.descendants(&BTreeSet::from([*id]));
+        if !after.iter().any(|d| d != id && mine.contains(d)) {
+            tips.push(*id);
+        }
+    }
+    if tips.len() > MAX {
+        let mut dated: Vec<(i64, RowId)> = Vec::new();
+        for id in &tips {
+            if let Loaded::Row(r) = rows::load_row(dir, id).await? {
+                dated.push((r.asserted_at_ms, *id));
+            }
+        }
+        dated.sort_unstable_by(|a, b| b.cmp(a));
+        dated.truncate(MAX);
+        tips = dated.into_iter().map(|(_, id)| id).collect();
+    }
+    tips.sort_unstable();
+    Ok(tips)
+}

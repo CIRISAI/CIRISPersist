@@ -208,7 +208,7 @@ certify, the mutants matrix on the candidate, `--hold` for Edge's re-gate, tag o
 
 ## 5. Process rules
 
-The rules of `docs/V60_TASK_PLAN.md` §6, plus:
+The rules of `docs/archive/V60_TASK_PLAN.md` §6, plus:
 
 - Every cargo / nextest / maturin call and every `git commit` through `scripts/cargo_guard.sh`;
   `CARGO_GUARD_SLOTS=2` for two parallel slices, `=1` for a lone builder; prebuild a cold

@@ -300,6 +300,10 @@ pub struct SeatFacts {
     pub conf: Option<Conf>,
     /// `under`.
     pub under: Option<Id>,
+    /// `refs.trusted_through` (CC R1 / M10.6): on an END of a key's voice (a
+    /// self roster's eviction of it, a revocation of it), the newest rows of
+    /// the key held good, at most 64.
+    pub trusted_through: Vec<Id>,
     /// `cosigners`.
     pub cosigners: Vec<Key>,
     /// `subjects`.
@@ -418,6 +422,7 @@ impl Default for SeatFacts {
             scope: None,
             obj: None,
             conf: None,
+            trusted_through: Vec::new(),
             under: None,
             cosigners: Vec::new(),
             subjects: Vec::new(),
@@ -618,6 +623,7 @@ fn facts_of(row: &PRow, ctx: &SeatCtx<'_>) -> Result<SeatFacts, SeatPresentError
         .chain(ids_of(&row.refs, ROLE_FURTHER_HEADS))
         .collect();
     f.under = one_of(&row.refs, ROLE_UNDER);
+    f.trusted_through = ids_of(&row.refs, "trusted_through");
     f.cites = ids_of(&row.refs, ROLE_CITES);
     f.subjects = texts_of(member(p, "subject_key_ids"));
     f.lifts = bool_of(p, "lifts") == Some(true);
@@ -1330,6 +1336,9 @@ impl CutSpec<PRow> for PersistCut<'_> {
 
 impl super::k5::seat::SeatRow for PRow {
     type Word = Word;
+    fn trusted_through(&self) -> &[Id] {
+        &self.seat.trusted_through
+    }
     fn seat_kind(&self) -> SeatKind {
         self.seat.kind
     }

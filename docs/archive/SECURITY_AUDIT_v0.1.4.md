@@ -1,7 +1,7 @@
 # Security Audit — `ciris-persist` v0.1.4
 
 **Status:** post-Phase-1 SOTA / best-practice gap analysis. Companion
-to [`docs/THREAT_MODEL.md`](THREAT_MODEL.md) (which catalogs the
+to [`docs/THREAT_MODEL.md`](../THREAT_MODEL.md) (which catalogs the
 threats); this document catalogs the **defense-in-depth gaps**
 measured against current Rust + federation-primitive best practice.
 

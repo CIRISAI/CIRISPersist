@@ -1711,7 +1711,7 @@ jobs:
       # nightly job.
       - name: mutation matrix witnesses
         run: python3 scripts/mutants_matrix_test.py
-      # docs/V60_TASK_PLAN.md §3 — every scripts/mutants/scope-*.txt
+      # docs/archive/V60_TASK_PLAN.md §3 — every scripts/mutants/scope-*.txt
       # resolves, names tests that exist, and every allow-list line an issue.
       - name: mutation scopes are well-formed (from disk)
         run: python3 scripts/mutants_scopes_check.py --self-test && python3 scripts/mutants_scopes_check.py

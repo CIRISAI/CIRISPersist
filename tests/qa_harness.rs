@@ -198,6 +198,10 @@ fn seq_data(i: usize) -> serde_json::Map<String, serde_json::Value> {
     let mut data = serde_json::Map::new();
     data.insert("attempt_index".into(), serde_json::json!(i));
     data.insert("seq".into(), serde_json::json!(i));
+    // v62.0.5 (CC FINAL run_kind ruling): the agent signs each component's
+    // `data.run_kind`; the seal derives the row's from them. WITNESS FIXTURE
+    // CHANGE (named): the fixture's components stated none.
+    data.insert("run_kind".into(), serde_json::json!("production"));
     data
 }
 
@@ -845,6 +849,7 @@ async fn av17_attempt_index_out_of_range_on<B: QaBackend>(backend: Arc<B>) {
                 "attempt_index".into(),
                 serde_json::Value::Number(serde_json::Number::from(4_294_967_296i64)),
             );
+            data.insert("run_kind".into(), serde_json::json!("production"));
             data
         },
     );
@@ -1070,7 +1075,7 @@ async fn local_door_keeps_the_trace_as_emitted_on<B: QaBackend>(backend: Arc<B>)
     call["component_type"] = serde_json::json!("llm_call");
     call["event_type"] = serde_json::json!("LLM_CALL");
     call["data"] = serde_json::json!({
-        "attempt_index": 3, "seq": 3,
+        "attempt_index": 3, "seq": 3, "run_kind": "production",
         "handler_name": "EthicalPDMA",
         "service_name": "OpenAICompatibleLLM",
         "duration_ms": 900.0,

@@ -587,7 +587,7 @@ run_bg bitschanged scripts/bits_changed_test.sh
 # v54.1.0 (CIRISPersist#1045 item 4, #1051) — the mutation matrix's reader,
 # verdict and allow-list grammar, against fixture tool outputs (no cargo).
 run_bg mutmatrix  python3 scripts/mutants_matrix_test.py
-# v60.0.0 (docs/V60_TASK_PLAN.md §3) — every mutation scope resolves, its
+# v60.0.0 (docs/archive/V60_TASK_PLAN.md §3) — every mutation scope resolves, its
 # `tests:` filter is a well-formed filterset that names tests on disk, its
 # `features:` exist, and every allow-list line names an issue (from disk, no
 # cargo). The checker's own witnesses run first.

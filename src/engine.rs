@@ -6099,6 +6099,21 @@ impl Engine {
         .await
     }
 
+    /// v62.0.5 (CC R1, M10.6) — **the rows to name in `refs.trusted_through`**
+    /// when ending `key` (an eviction, a revocation, a resignation): the tips of
+    /// the rows `key` signed that this node holds, at most 64. See
+    /// [`ask::party::trusted_through_of`](crate::ask::party::trusted_through_of).
+    ///
+    /// # Errors
+    /// As [`ask::party::trusted_through_of`](crate::ask::party::trusted_through_of).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn trusted_through_of(
+        &self,
+        key: &crate::present::Key,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::ask::seats::AskError> {
+        crate::ask::party::trusted_through_of(self.federation_directory().as_ref(), key).await
+    }
+
     /// v62.0.5 — the `refs` a consent row of `signer` for `for_key` must name
     /// (`head`, `also.voice`, `prev`, `also.cites`; CC C2). See
     /// [`ask::consent::consent_refs`](crate::ask::consent::consent_refs).

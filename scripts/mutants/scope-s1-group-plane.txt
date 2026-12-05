@@ -1,5 +1,5 @@
 # Mutation scope: v61 slice S1 — the group records and the roster planes as
-# rows (CIRISPersist#991 planes 2 and 3; docs/V61_TASK_PLAN.md §3 S1).
+# rows (CIRISPersist#991 planes 2 and 3; docs/archive/V61_TASK_PLAN.md §3 S1).
 #
 # - The plane: `src/federation/group_plane.rs` (the row builder and its
 #   parser, the canonical-row check, the consensus-source dispatch, the

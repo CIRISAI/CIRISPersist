@@ -1,5 +1,5 @@
 # Mutation scope: v60 slice S6 — organisations as affiliations
-# (docs/V60_TASK_PLAN.md §4 S6; CIRISPersist#1036 items 1-5, #1049, #1062,
+# (docs/archive/V60_TASK_PLAN.md §4 S6; CIRISPersist#1036 items 1-5, #1049, #1062,
 # #1048).
 #
 # - Item 1, the authority quorum: `community_quorum_cosigned_at` (the shared

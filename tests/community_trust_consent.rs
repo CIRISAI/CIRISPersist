@@ -74,6 +74,8 @@ struct World {
     k: Person,
     w: Person,
     x: Person,
+    /// The owner binding of K by W.
+    binding: RowId,
 }
 
 async fn world(dsn: &str) -> World {
@@ -100,9 +102,9 @@ async fn world(dsn: &str) -> World {
         .sign_draft(&further_voice(&o, &k.pen).expect("voice"))
         .await
         .expect("sign");
-    put(&k.engine, &o).await;
+    let binding = put(&k.engine, &o).await;
     put(&k.engine, &n).await;
-    World { k, w, x }
+    World { k, w, x, binding }
 }
 
 /// A `consent:community_trust` grant ABOUT the node, signed by `by`, at the
@@ -124,6 +126,9 @@ async fn grant_with(
             .await
             .expect("the refs");
     let voice = refs.voice.map(|h| h.0);
+    // The owner's grant names its live binding (R2). A stranger has none: it
+    // names the owner's, the only binding there is.
+    let head = (by.pen.iss != w.k.pen.iss).then(|| refs.head.unwrap_or(w.binding).0);
     let (prev, cites): (Option<[u8; 32]>, Vec<[u8; 32]>) = if auto {
         (
             refs.prev.map(|h| h.0),
@@ -143,7 +148,7 @@ async fn grant_with(
             scope: ClaimScope::SelfCollective,
             valid_until_ms: None,
             replaces: None,
-            head: None,
+            head: head.as_ref(),
             voice: voice.as_ref(),
             prev: prev.as_ref(),
             cites: &cites,

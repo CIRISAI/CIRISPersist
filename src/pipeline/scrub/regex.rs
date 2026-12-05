@@ -167,8 +167,9 @@ pub(super) fn scrub_string(s: &str, stats: &mut ScrubStats) -> String {
     out
 }
 
-/// A string that is exactly a 64-hex hash digest, or a canonical UUID
-/// (8-4-4-4-12 hex). Either case of hex.
+/// A string that is exactly a 64-hex hash digest, a canonical UUID
+/// (8-4-4-4-12 hex), or a hex id of 16 or more characters holding a hex
+/// letter. Either case of hex.
 fn is_digest_or_uuid(s: &str) -> bool {
     let hex = |c: u8| c.is_ascii_hexdigit();
     let b = s.as_bytes();
@@ -178,6 +179,13 @@ fn is_digest_or_uuid(s: &str) -> bool {
             8 | 13 | 18 | 23 => c == b'-',
             _ => hex(c),
         }),
+        // v62.0.5 — a shorter hex id (a 32-hex call id, a 16-hex subject
+        // id): one hex run of 16 or more with at least one hex LETTER. The
+        // letter keeps a bare 16-digit number (a card number) in the regex
+        // pass. Found by the agent: `6610fb092451993b` became `[IDENTIFIER]`
+        // (the window `1993`) and the shared trace then failed its own
+        // format's `subject_id` pattern.
+        n if n >= 16 => b.iter().all(|&c| hex(c)) && b.iter().any(|c| c.is_ascii_alphabetic()),
         _ => false,
     }
 }
@@ -238,6 +246,36 @@ fn walk_strings<F: FnMut(&str)>(value: &Value, f: &mut F) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// v62.0.5 — a hex id passes untouched whatever digit window it holds;
+    /// a bare 16-digit number and a year inside prose do not.
+    #[test]
+    fn hex_ids_pass_untouched() {
+        for id in [
+            "6610fb092451993b",
+            // an agent_id_hash: scrubbed, the shared rows missed the local
+            // rows' dedup key and the trace read back doubled
+            "f0428d175944e8a7",
+            "8d44c3503d58ba5d94ffb0c313ee747c",
+            "0a1b2c3d4e5f19890a1b2c3d4e5f2001",
+            "ABCDEF1993ABCDEF",
+        ] {
+            let mut st = ScrubStats::default();
+            assert_eq!(scrub_string(id, &mut st), id);
+            assert_eq!(st.regex_redactions, 0, "{id}");
+        }
+        let mut st = ScrubStats::default();
+        assert_eq!(
+            scrub_string("4111111111111111", &mut st),
+            "[CREDIT_CARD]",
+            "a bare 16-digit number is still read"
+        );
+        let mut st = ScrubStats::default();
+        assert!(
+            scrub_string("abc1993def", &mut st).contains("[IDENTIFIER]"),
+            "a short token is still read"
+        );
+    }
 
     #[test]
     fn historical_year_redacts() {

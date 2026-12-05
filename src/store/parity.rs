@@ -150,10 +150,6 @@ pub(crate) const CALL_CLASSES: &[(&str, Class)] = &[
     // It refuses nothing about the caller; it fails only on the substrate's
     // own terms (an UPDATE of `ceg_statements.admitted_us`).
     ("restamp_row", Class::Plumbing),
-    // v62.0.0 (E8-fix4) — P7-fix6's trace signer rule, run by the shared
-    // attestation plan: a `trace:*` / `trace_summary:*` row from a signer
-    // that is not an agent's key is refused `trace_signer_not_agent`.
-    ("check_trace_signer_kind", Class::Gate),
     // v62.0.0 (KR-fix14) — refuses an owner binding signed by a key that is
     // not a person's. A statement about the caller's row and its signer's
     // identity type (already resolved by the plan).

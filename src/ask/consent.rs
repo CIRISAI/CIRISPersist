@@ -256,8 +256,9 @@ where
 /// node (grants and the withdrawals of them, of every signer). `prev` is the
 /// latest of them and `also.cites` the other concurrent withdrawals, so a
 /// fresh grant after a withdrawal has it in its causal past and stands
-/// (see [`community_trust_consent`]). `head` is never set: the leaf's row
-/// names no owner binding.
+/// (see [`community_trust_consent`]). `head` is the live owner binding where
+/// the signer's person owns the node (CC 3.3.1, ruling R2: a row about
+/// another key names it); the node's own grant has none.
 ///
 /// # Errors
 /// As [`seats::presented_over`]; a read failure.
@@ -326,7 +327,7 @@ where
 
     // The owner binding, where the signer's person owns the key: the binding
     // the crate keeps LIVE (never a withdrawn, re-bound or rival one).
-    if signer != for_key && !community_trust {
+    if signer != for_key {
         let own_ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), for_key).await?;
         let o = seats::owner_reading(dir, for_key, &own_ids).await?;
         if o.owner.as_ref() == Some(&person) {

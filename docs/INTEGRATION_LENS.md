@@ -3,11 +3,14 @@
 **Audience:** the CIRISLens team. Lens hands every inbound trace batch to
 `ciris_persist.Engine.receive_and_persist(bytes)` instead of writing rows
 itself ([FSD §3.5](../FSD/CIRIS_PERSIST.md)). Persist parses, verifies,
-scrubs, signs and stores the batch; lens keeps its scrubber and its derived
+scrubs and stores the batch; lens keeps its scrubber and its derived
 analytics.
 
-Every persisted row carries a cryptographic scrub envelope (FSD §3.3 step 3.5;
-THREAT_MODEL.md AV-24), so `Engine` always requires a `signing_key_id`. See §11.
+Every persisted row carries the scrub facts (`original_content_hash`,
+`scrub_key_id`, `scrub_timestamp`, the treatment claims; FSD §3.3 step 3.5).
+Since v62.0.5 they are recorded, not signed: the signed object is the trace's
+composite edition-2 statement (THREAT_MODEL.md AV-24). `Engine` still requires
+a `signing_key_id`. See §11.
 
 ---
 
@@ -23,9 +26,9 @@ ENGINE = Engine(
     scrubber=lambda envelope: (scrub_envelope_dict(envelope), 0),
 )
 
-# One-time, at deploy: publish the lens's public key. The same key signs
-# every row's scrub envelope and is the key the registry stores
-# (PoB §3.2 — addressing IS identity).
+# One-time, at deploy: publish the lens's public key, the key the registry
+# stores (PoB §3.2 — addressing IS identity). Since v62.0.5 it signs no
+# scrub envelope.
 publish_to_registry("lens-scrub-v1", ENGINE.public_key_b64())
 
 # Every request:

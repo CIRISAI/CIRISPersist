@@ -88,13 +88,19 @@ pub enum RoomVoice<'a> {
     /// A private room, the row signed by a room key: the signer's voice-roster
     /// head.
     Private(&'a Digest32),
+    /// v62.0.5 (CC M10): a DEVICE key of a person's self roster signs (an MLS
+    /// row, in a public room too): the newest head of that self's key roster
+    /// in which the signing key is seated, `refs.also.voice`. The caller
+    /// gets it from [`crate::Engine::mls_signer_voice`]. An agent (a key in
+    /// no roster) signs with [`RoomVoice::Public`], and speaks for no party.
+    Roster(&'a Digest32),
 }
 
 impl RoomVoice<'_> {
     fn value(&self) -> Option<Value> {
         match self {
             RoomVoice::Public => None,
-            RoomVoice::Private(h) => Some(set_of(&[**h])),
+            RoomVoice::Private(h) | RoomVoice::Roster(h) => Some(set_of(&[**h])),
         }
     }
 }
@@ -388,6 +394,16 @@ pub fn found_room(pen: &Pen, founding: &Founding<'_>) -> Result<FoundedRoom, Err
         (t("nonce"), Value::Bytes(nonce.to_vec())),
         (t("consensus_protocol"), t(consensus_protocol)),
         (t("asserted_at"), Value::Uint(founded_at_ms)),
+        // CC 5.1 (pre14): every `group:roster` version states its MLS group,
+        // `{gen, suite}`; a founding room is generation 0 under suite 77. Later
+        // versions restate it from the head ([`carried`]).
+        (
+            t("mls"),
+            sorted_map(vec![
+                (t("gen"), Value::Uint(0)),
+                (t("suite"), Value::Uint(77)),
+            ]),
+        ),
         // CC 2.1 at pre12 (`group:roster` is family or room only): a roster
         // is placed in its own group. Later versions restate it from the head.
         (t("cohort_scope"), t(scope)),
@@ -643,13 +659,15 @@ pub fn counted_removal(
 /// (`refs.also.voice`) AND the same `refs.head`, both required. The caller
 /// says which; nothing is inferred. The stay being ended is not named by the row.
 ///
-/// THE SCHEMA'S TABLE for a resignation is CC pre13's `membership-resignation`
-/// (fp:86); the family model's `names_head` cell says a resignation names "the
-/// roster version the leaving member acts from". The members stated here are
-/// those of the minted vector `wd/D` of
-/// `seat.duty.r5_resignation_ends_duty_seats`, which is the oracle; the
-/// table's `trusted_through` and `reason` members belong to the MLS step and
-/// are not written here.
+/// THE MEMBERS stated are those of `membership-resignation`
+/// (`family_payloads_v2.cddl`, pre14: `author`, `member`, `group_kind`,
+/// `group`, an optional numeric `reason` code, the placement, and `refs` with
+/// the roster head the leaving member acts from, and optionally
+/// `trusted_through`) and of the minted vector `wd/D` of
+/// `seat.duty.r5_resignation_ends_duty_seats`. `reason` is a code CC's
+/// vocabulary states; persist writes the number it is given and reads none.
+/// `refs.trusted_through` (M10.6): the leaver's newest rows held good, at
+/// most 64 ([`crate::Engine::trusted_through_of`]).
 ///
 /// # Errors
 /// `edition2_payload_invalid` when the row fails persist's own payload check.
@@ -658,22 +676,41 @@ pub fn resign(
     kind: GroupKind,
     group: &str,
     refs: &ResignRefs<'_>,
+    reason: Option<u64>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
     const DIM: &str = "membership:resignation:v1";
     let mut m = stage_members(kind, group, DIM, asserted_at_ms);
     m.push((t("author"), t(&pen.iss)));
     m.push((t("member"), t(&pen.iss)));
+    if let Some(r) = reason {
+        m.push((t("reason"), Value::Uint(r)));
+    }
     let refs = match refs {
-        ResignRefs::PublicRoom { head } => Refs {
-            head: Some(head),
-            ..Refs::default()
-        },
-        ResignRefs::PrivateRoom { head, voice } => Refs {
-            head: Some(head),
-            voice: Some(set_of(&[**voice])),
-            ..Refs::default()
-        },
+        ResignRefs::PublicRoom {
+            head,
+            trusted_through,
+        } => {
+            check_trusted_through("resign", trusted_through)?;
+            Refs {
+                head: Some(head),
+                trusted_through,
+                ..Refs::default()
+            }
+        }
+        ResignRefs::PrivateRoom {
+            head,
+            voice,
+            trusted_through,
+        } => {
+            check_trusted_through("resign", trusted_through)?;
+            Refs {
+                head: Some(head),
+                voice: Some(set_of(&[**voice])),
+                trusted_through,
+                ..Refs::default()
+            }
+        }
     };
     m.push((t("refs"), refs.value()));
     finish(
@@ -693,6 +730,9 @@ pub enum ResignRefs<'a> {
     PublicRoom {
         /// The roster head (the rule crate's answer).
         head: &'a Digest32,
+        /// `refs.trusted_through`: the leaver's newest rows held good, at
+        /// most 64. Empty names none.
+        trusted_through: &'a [Digest32],
     },
     /// A private room, signed by the leaver's room key: `refs.head` the
     /// roster version the leaver read AND `refs.also.voice` the leaver's
@@ -703,6 +743,9 @@ pub enum ResignRefs<'a> {
         head: &'a Digest32,
         /// The leaver's voice-roster head.
         voice: &'a Digest32,
+        /// `refs.trusted_through`: the leaver's newest rows held good, at
+        /// most 64. Empty names none.
+        trusted_through: &'a [Digest32],
     },
 }
 
@@ -1917,17 +1960,22 @@ pub fn evict_device(pen: &Pen, e: &Eviction<'_>) -> Result<Draft, Error> {
         head,
         further_heads,
         cites,
+        trusted_through,
         asserted_at_ms,
     } = *e;
     if cites.is_empty() {
         return Err(Error::InvalidArgument("evict_device: no cites".into()));
     }
+    check_trusted_through("evict_device", trusted_through)?;
     let mut refs = vec![
         (t("head"), row_ref(head)),
         (t("also"), sorted_map(vec![(t("cites"), set_of(cites))])),
     ];
     if !further_heads.is_empty() {
         refs.push((t("further_heads"), set_of(further_heads)));
+    }
+    if !trusted_through.is_empty() {
+        refs.push((t("trusted_through"), set_of(trusted_through)));
     }
     let mut m = vec![
         (t("asserted_at"), Value::Uint(asserted_at_ms)),
@@ -1975,6 +2023,100 @@ pub fn evict_device(pen: &Pen, e: &Eviction<'_>) -> Result<Draft, Error> {
     finish(pen, occurrence_key_id, attestation_type::SCORES, &family, m)
 }
 
+/// The most tips a `refs.trusted_through` names (Verify's cap).
+pub use crate::federation::edition2::produce::TRUSTED_THROUGH_MAX;
+
+/// Refuse more than [`TRUSTED_THROUGH_MAX`] tips at draft time, as the door
+/// refuses them at admission (`trusted_through_too_many`).
+fn check_trusted_through(what: &str, tips: &[Digest32]) -> Result<(), Error> {
+    if tips.len() > TRUSTED_THROUGH_MAX {
+        return Err(Error::InvalidArgument(format!(
+            "{what}: {}: {} tips, at most {TRUSTED_THROUGH_MAX}",
+            crate::federation::edition2::produce::TRUSTED_THROUGH_TOO_MANY,
+            tips.len()
+        )));
+    }
+    Ok(())
+}
+
+/// The inputs of [`revoke_key`].
+#[derive(Clone, Copy, Debug)]
+pub struct KeyRevocation<'a> {
+    /// The key revoked (the row's `sub`): its identity reference.
+    pub revoked_key: &'a str,
+    /// `revoked_after`, POSIX ms: the revocation ends the key's rows after
+    /// this instant. `None` is revoke-all.
+    pub revoked_after_ms: Option<u64>,
+    /// Where the revocation is placed: `cohort_scope` is REQUIRED (the
+    /// commons or a room), `Federation` for a key revoked mesh-wide.
+    pub placement: GrantPlacement<'a>,
+    /// `refs.trusted_through` (CC R1, M10.6): the revoked key's newest rows
+    /// held good, at most 64 ([`TRUSTED_THROUGH_MAX`]). Empty names none: no
+    /// row of the key reaches past the revocation.
+    pub trusted_through: &'a [Digest32],
+    /// `asserted_at`, POSIX ms.
+    pub asserted_at_ms: u64,
+}
+
+/// **A KEY REVOCATION** (`key:revocation:v1`, CC 2.4.1.1; row type
+/// `scores`, family `key:revocation`): authored by the revoker (`author` and
+/// `iss` are `pen.iss`), `sub` the revoked key. Only a revocation the key
+/// signs itself ends its liveness at the door; any other is a standing claim
+/// the readers weigh. A key revoking another is the caller's act; persist
+/// decides none of it.
+///
+/// `refs.trusted_through` (M10.6): the revoked key's newest rows held good,
+/// from [`crate::Engine::trusted_through_of`] (from the rows held, as
+/// `consent_refs` is). Persist had no producer for this row before 62.0.5.
+///
+/// # Errors
+/// `InvalidArgument` for more than 64 tips (`trusted_through_too_many`), a
+/// `sub` that is no identity reference; `edition2_payload_invalid` where the
+/// row fails the check.
+pub fn revoke_key(pen: &Pen, r: &KeyRevocation<'_>) -> Result<Draft, Error> {
+    check_trusted_through("revoke_key", r.trusted_through)?;
+    let mut m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("dimension"), t("key:revocation:v1")),
+        (t("asserted_at"), Value::Uint(r.asserted_at_ms)),
+    ];
+    if let Some(after) = r.revoked_after_ms {
+        m.push((t("revoked_after"), Value::Uint(after)));
+    }
+    match r.placement {
+        GrantPlacement::SelfScope => m.push((t("cohort_scope"), t("self"))),
+        GrantPlacement::Federation => m.push((t("cohort_scope"), t("federation"))),
+        GrantPlacement::Species => m.push((t("cohort_scope"), t("species"))),
+        GrantPlacement::Biosphere => m.push((t("cohort_scope"), t("biosphere"))),
+        GrantPlacement::Affiliations(id) => {
+            m.push((t("cohort_scope"), t("affiliations")));
+            m.push((t("community_id"), t(id)));
+        }
+        GrantPlacement::Group(kind, id) | GrantPlacement::PrivateRoom(kind, id, _) => {
+            let (_, scope, room_member) = kind.parts();
+            m.push((t("cohort_scope"), t(scope)));
+            m.push((t(room_member), t(id)));
+        }
+    }
+    if !r.trusted_through.is_empty() {
+        m.push((
+            t("refs"),
+            Refs {
+                trusted_through: r.trusted_through,
+                ..Refs::default()
+            }
+            .value(),
+        ));
+    }
+    finish(
+        pen,
+        r.revoked_key,
+        attestation_type::SCORES,
+        "key:revocation",
+        m,
+    )
+}
+
 /// The inputs of [`evict_device`].
 #[derive(Clone, Copy, Debug)]
 pub struct Eviction<'a> {
@@ -2001,6 +2143,14 @@ pub struct Eviction<'a> {
     pub further_heads: &'a [Digest32],
     /// Each voice's key record and, where bound, its occurrence.
     pub cites: &'a [Digest32],
+    /// `refs.trusted_through` (CC R1, M10.6; pre14): the newest rows of the
+    /// evicted key held good, at most 64 ([`TRUSTED_THROUGH_MAX`]; 65 is
+    /// `trusted_through_too_many`). A row of the key this does not reach (and
+    /// that is not in the end's past) speaks for no party for a reader that
+    /// holds the eviction. [`crate::Engine::trusted_through_of`] computes it
+    /// from the rows held; empty states none (the eviction holds no row of
+    /// the key good).
+    pub trusted_through: &'a [Digest32],
     /// `asserted_at`, POSIX ms.
     pub asserted_at_ms: u64,
 }
@@ -4003,7 +4153,8 @@ pub fn consent_row(pen: &Pen, c: &ConsentStatement<'_>) -> Result<Draft, Error> 
 /// statement as [`consent_row`] takes it, with `dimension`
 /// `consent:community_trust:v1` and `subject` the node; the owner is the node's
 /// owner at the draft's instant (the caller reads it: this producer reads no
-/// store).
+/// store). An owner's grant names `st.head`, the live owner binding
+/// (`ask::consent::community_trust_refs` gives it); the node's own names none.
 ///
 /// # Errors
 /// `InvalidArgument` as [`consent_row`], and for a `st` that is not a

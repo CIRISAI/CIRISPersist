@@ -50,7 +50,8 @@
 //! shared by both lens and agent, per the Proof-of-Benefit Federation
 //! FSD §3.1.
 //!
-//! Status: Phase 1 in flight. See `FSD/CIRIS_PERSIST.md` for scope, and
+//! See `README.md` for what persist does since v62 (the Kernel decides the
+//! rules over rows), `FSD/CIRIS_PERSIST.md` for the original scope, and
 //! `FSD/PLATFORM_ARCHITECTURE.md` for the layered shape this module
 //! tree implements.
 

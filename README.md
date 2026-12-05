@@ -1,15 +1,24 @@
 # CIRISPersist
 
 CIRISPersist is the storage layer of the CIRIS federation. It is a Rust crate,
-also shipped as a Python wheel, that decides **which claims about identity,
-authority and consent may become stored state**, and stores them so that anyone
-holding the same rows can re-derive the decision later.
+also shipped as a Python wheel, that stores signed statements, presents the
+rows it holds to [`ciris-kernel`](https://github.com/CIRISAI/CIRISKernel), and
+serves the Kernel's answers over them.
 
-The admission gates are the API. `put_attestation` either stores a row or
-refuses it, and a refusal is a typed error that names what was missing. Persist
-runs on **PostgreSQL** or **SQLite** (a file, or in memory) and behaves the
-same on both, as an enforced invariant: `store::parity` fails the build when one
-backend's write door runs a gate, or an order of gates, the other does not
+Three components share the work, and persist decides the least:
+
+- **[CIRISVerify](https://github.com/CIRISAI/CIRISVerify)** decides whether
+  one statement is valid: its signatures, its payload and its family's form.
+- **`ciris-kernel`** decides every rule that reads more than one row: seats
+  and rosters, audience, consent, withdrawals, MLS standing, the genesis in
+  force. Its rules are the CIRIS Constitution's.
+- **Persist** keeps the bytes, indexes what each row names and what it waits
+  on, gathers the held rows an answer needs, hands them to the Kernel and
+  serves the answer. It also owns the stores themselves (below).
+
+Persist runs on **PostgreSQL** or **SQLite** (a file, or in memory) and behaves
+the same on both, as an enforced invariant: `store::parity` fails the build when
+one backend's write door runs a gate, or an order of gates, the other does not
 and no declared divergence explains why.
 
 The crate version, dependency pins and release history are in `Cargo.toml` and
@@ -20,34 +29,45 @@ goes stale against them.
 
 Everything above a storage layer produces **claims**: an agent's reasoning
 trace, a witness's assurance, a peer's replicated row, an operator's action.
-Most systems store claims and settle authority elsewhere, in a service that may
-or may not be consulted.
+Each arrives as a signed statement (a `COSE_Sign1` over deterministic CBOR).
 
-Persist settles authority at the write. A claim reaches storage only through the
-gate that governs it, and the gate decides by **re-deriving authority from rows
-this node already holds and has verified**. It never relies on a flag, a token
-or a boolean the caller passes in. There is no "trusted caller" path: in a
-federation, no caller's memory is trusted.
+**One statement door.** `Engine::put_edition2_statement` (and
+`apply_replicated_statement` for a peer's row) applies a size cap and persist's
+one-row checks, then asks Verify whether the statement is valid, waiting or
+invalid. An invalid statement is refused with a typed error. A statement that
+names a key record, a row or a voice this node does not yet hold is **kept and
+answered `Pending`**: it counts once what it waits on arrives, with no second
+offer. Waiting is not refusal.
 
-So a question such as *may this key assert an age-assurance rung about someone
-else?* or *may this key file a record about another person?* is answered at
-write time by walking a signed delegation graph to a root that **this node**
-trusts.
+**Authority is answered at the read.** A question such as *may this key assert
+an age-assurance rung about someone else?* or *may this peer be served this
+row?* is not settled when the row is written. Persist gathers the held,
+Verify-checked rows the answer needs and presents them to the Kernel, which
+answers over exactly those rows, or says `Waiting` or `Undecided`. No verdict
+is written back to a table, and nothing relies on a flag, a token or a boolean
+a caller passes in: there is no "trusted caller" path.
+
+In the source, `src/present/` maps a stored row onto the views the Kernel reads
+and decides nothing. `src/ask/` holds the statement door (`ask::admit`), the
+readings that return the Kernel's answer (`ask::seats`, `ask::audience`,
+`ask::consent`, `ask::root`, `ask::mls`), and the row drafts a host signs
+(`ask::produce`).
 
 ## What it provides
 
-Four areas, each usable on its own:
-
 | area | what you get |
 |---|---|
-| **Federation directory and conferral graph** | Hybrid (Ed25519 + ML-DSA-65) key records, `delegates_to` chains, revocation and withdrawal, quorum tallies, and a resolver that answers "does a root I trust confer scope S on key K?" from local verified state. |
-| **Admission gates** | Write doors that refuse on governance grounds. A refusal is typed and names the missing conferral. |
-| **Verifiable attestation store** | One signed envelope shape for every object, canonicalised with RFC 8785 (JCS), content-hashed, append-only with tombstones. |
-| **Consent and erasure** | Consent is a projection over the signed edge graph, not a flag on a row. Erasure cascades. Each community has its own data-encryption keys, rotated with no exposure window when a member is removed. |
+| **Statement store and directory** | Hybrid (Ed25519 + ML-DSA-65) key records and signed statements, indexed by family, subject, signer and named row, append-only, with what each held row is waiting on. |
+| **Readings** | The genesis in force, seats and rosters, audience ("may this peer receive this row?"), consent and MLS standing, each the Kernel's answer over the rows this node holds. |
+| **Consent and erasure** | Consent is the Kernel's reading over signed rows, not a flag on a row. Once an admitted withdrawal is held, the bytes it covers leave the disk, not only the reads. |
+| **Bytes and sealed content** | Inline and replicated blobs, kept only when they hash to the row that names them; content keys wrapped to the recipients the Kernel's seat reading names. |
 
-Built on these: the signed reasoning-trace log, a hash-chained audit log
-(RFC 6962 Merkle), the memory graph, telemetry, secrets at rest, encrypted and
-replicated blob storage, fountain-coded content, and the lens schemas.
+Also in the crate: the signed reasoning-trace log with its scrubber, a
+hash-chained audit log (RFC 6962 Merkle), the memory graph, telemetry, secrets
+at rest, fountain-coded content, and the lens schemas.
+
+Persist signs only with the composite ML-DSA-65 + Ed25519 signature. There is
+no classical-only signing path.
 
 Optional parts are Cargo features (`postgres`, `sqlite`, `pyo3`, `cirisgraph`,
 `cirisaudit`, `telemetry`, `secrets`, `server`, `tls`, and others).
@@ -55,66 +75,61 @@ Optional parts are Cargo features (`postgres`, `sqlite`, `pyo3`, `cirisgraph`,
 each combination. The Python wheel ships the feature set listed under
 `[tool.maturin]` in `pyproject.toml`.
 
+## Pins
+
+Verify and the Kernel are pinned by git **tag** in `Cargo.toml`: the Verify
+crates at one shared tag, `ciris-kernel` at its own `kernel-v*` tag. The Python
+wheel requires the matching `ciris-verify` range. A consumer that also depends
+on Verify pins the same tag, or its lockfile carries two copies of the crypto
+crates.
+
 ## When not to use it
 
-- **You want a general-purpose database.** Use PostgreSQL. Persist refuses
-  writes on governance grounds, and that cannot be configured away.
-- **You want to swap the policy engine.** With OPA or Cedar you can. Here you use
-  these gates or you fork.
-- **You need CBOR/COSE on the wire.** Not supported. For RATS/EAT or a
-  COSE-native profile, look at [Veraison](https://github.com/veraison).
+- **You want a general-purpose database.** Use PostgreSQL.
+- **You want to swap the rules.** With OPA or Cedar you can. Here the rules are
+  the Kernel's, at the pinned tag.
 - **You want a store that trusts what an upstream service admitted.** Persist
-  does not, by design.
+  does not, by design: every statement is checked on this node.
 - **You need horizontal sharding.** Persist is a library, not a service.
+- **You are upgrading a pre-62 store in place.** A v62 node starts a fresh
+  mesh; [FSD/v62_release/ADOPTION_62.md](FSD/v62_release/ADOPTION_62.md) lists
+  each retired call and its replacement.
 
 ## Standards it builds on
 
-- **Canonicalisation:** RFC 8785 (JCS).
-- **Audit log:** RFC 6962 Merkle trees, from
-  [CIRISVerify](https://github.com/CIRISAI/CIRISVerify). Persist implements no
-  Merkle, preimage or signature logic of its own.
-- **Delegation chains:** the idea behind UCAN, Biscuit, ZCAP-LD and macaroons.
-- **Authorisation walk:** the idea behind Zanzibar, SpiceDB and OpenFGA.
+- **Statements:** COSE (`COSE_Sign1`) over deterministic CBOR, as CIRISVerify
+  defines the edition.
+- **Audit log:** RFC 6962 Merkle trees, from CIRISVerify.
 - **Erasure coding:** RFC 6330.
 - **Post-quantum signatures:** FIPS 204 (ML-DSA-65), paired with Ed25519.
+- **Group messaging state:** MLS (RFC 9420) rows, whose standing the Kernel
+  reads.
 - **Verifiable append-only state:** the ground immudb, Trillian, Rekor and IETF
   SCITT stand on.
 
-No single project is a direct peer. Roughly, persist covers the union of
-**immudb** (verifiable append-only state), **SCITT** (a transparency service
-whose registration policy decides what may be logged) and **SpiceDB** (schema,
-relationship graph, checks and store in one system).
-
 ## What is different
 
-1. **The registration policy is a named, versioned, hash-pinned corpus.** The
-   governing vocabulary (consent grammar, replication policy, namespace
-   manifest) is pinned by hash, and a refusal names the rule that refused. A
-   peer can learn *why* a row was refused.
-2. **Each conferral declares where it is enforced, and the build checks it.** An
-   authority-conferring claim declares whether it is enforced at registration
-   or resolved at use. The build fails if a claim declared "resolved at use" is
-   consumed by a plain membership test.
-3. **Consent is a projection over the edge graph**, not a column.
-4. **Commons operations use a reverse quorum:** one of N may protect, m of n are
-   needed to undo, and the protective side is capped, never floored.
+1. **The rules are the Constitution's, run by the Kernel.** Persist decodes the
+   vendored Constitution tables and hands them to the Kernel. It keeps no rule
+   table of its own.
+2. **A row that cannot count yet is held, not lost.** It names the rows it
+   lacks, and counts when they arrive.
+3. **Consent is a reading over signed rows**, not a column.
+4. **Answers are scoped to what this node holds.** "No grant held here" is
+   never reported as "no grant exists".
 5. **Backend parity is enforced.** SQLite and PostgreSQL run the same test
    bodies through the real write path.
 
 ## The trade-offs
 
-Putting vocabulary, logic, enforcement and storage in one process buys
-coherence and costs flexibility:
-
-- **You cannot swap the policy engine.**
-- **The vocabulary version is the crate version.** A governance change is a code
-  release, which is why the major version number is high. The CHANGELOG records
-  what each major changed.
+- **You cannot swap the rules.** A governance change arrives as a new Kernel
+  tag or Constitution table set, adopted in a persist release.
 - **Downstream cannot run a different rule set**, so every tightening is a
-  coordinated adoption across consumers.
-- **A gate is only as good as its witnesses.** Every gate has tests, and the
-  load-bearing ones are mutation-tested, but a gate can still pass over a case
-  nobody thought to test.
+  coordinated adoption across consumers. The CHANGELOG records what each
+  release changed and what each consumer must do.
+- **A check is only as good as its witnesses.** The load-bearing ones are
+  mutation-tested, but a check can still pass over a case nobody thought to
+  test.
 
 ## Validation and review
 
@@ -161,8 +176,9 @@ async fn open_node() -> Result<(), Box<dyn std::error::Error>> {
     let signer = Arc::new(LocalSigner::from_config(&LocalSignerConfig {
         key_id: "my-node".to_owned(),
         key_path: "/run/keys/ed25519.seed".into(),
-        pqc_key_id: None,
-        pqc_key_path: None,
+        // Both halves are needed: persist signs only the composite.
+        pqc_key_id: Some("my-node-mldsa".to_owned()),
+        pqc_key_path: Some("/run/keys/ml_dsa_65.seed".into()),
     })?);
 
     // Migrations run as part of construction; the Engine is ready to use.
@@ -237,7 +253,7 @@ that are merged, clean, unlocked, idle and cold for an hour.
 | document | contents |
 |---|---|
 | [MISSION.md](MISSION.md) | What persist is for, and the rules every change is held to |
-| [FSD/CIRIS_PERSIST.md](FSD/CIRIS_PERSIST.md) | Functional specification; the other files in [FSD/](FSD) specify individual surfaces |
+| [FSD/CIRIS_PERSIST.md](FSD/CIRIS_PERSIST.md) | The original functional specification. It predates v62: where it has persist deciding a rule over rows, the Kernel now decides it |
 | [docs/THREAT_MODEL.md](docs/THREAT_MODEL.md) | Threat model: the `AV-*` attack vectors and their mitigations |
 | [docs/ADVERSARIAL_REVIEW_CHECKLIST.md](docs/ADVERSARIAL_REVIEW_CHECKLIST.md) | Federation trust and admission for an auditor: each question tied to its CC rule, the witnesses that hold it, and the gaps |
 | [docs/PUBLIC_SCHEMA_CONTRACT.md](docs/PUBLIC_SCHEMA_CONTRACT.md) | The stable schema contract for readers of the database |
@@ -245,7 +261,7 @@ that are merged, clean, unlocked, idle and cold for an hour.
 | [docs/COHABITATION.md](docs/COHABITATION.md) | Sharing one `Engine` between components in a process |
 | [docs/INTEGRATION_LENS.md](docs/INTEGRATION_LENS.md) | Integrating CIRISLens with persist |
 | [WIRE_VOCABULARY_KINDS.md](WIRE_VOCABULARY_KINDS.md) | The wire vocabulary's kinds and what each means |
-| [docs/V61_TASK_PLAN.md](docs/V61_TASK_PLAN.md) | The plan for the next release |
+| [FSD/v62_release/README.md](FSD/v62_release/README.md) | The v62 release record: the Kernel swap, the adoption list, the host surface |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 
 For cryptographic primitives, hardware attestation and post-quantum posture,
@@ -255,10 +271,11 @@ uses it and pins it, and does not restate its claims.
 ## Where it sits
 
 CIRIS is the reference deployment, not the definition. In it, Verify owns the
-cryptographic primitives, Edge owns transport, the agent does the reasoning, and
-adjudication belongs to a quorum of human authorities. Persist holds the state
-those decisions are made from and enforces what may enter it. **The substrate
-observes; it does not adjudicate.**
+cryptographic primitives and the validity of one statement, `ciris-kernel` owns
+every rule over a set of rows, Edge owns transport, the agent does the
+reasoning, and adjudication belongs to a quorum of human authorities. Persist
+holds the rows, presents them and serves the answers. **The substrate observes;
+it does not adjudicate.**
 
 ## License
 

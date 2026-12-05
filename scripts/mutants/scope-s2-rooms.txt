@@ -1,5 +1,5 @@
 # Mutation scope: v61 slice S2 — rooms on the new rows and the field
-# blockers (docs/V61_TASK_PLAN.md §3 S2).
+# blockers (docs/archive/V61_TASK_PLAN.md §3 S2).
 #
 # - CIRISPersist#1123 (CC 4.5.13): `founder_only` refused above the family
 #   (`check_founder_only_above_family`), `open:self_admit` (the form, the

@@ -48,7 +48,7 @@ The top-level modules under `src/`:
 | `store/` | The `Backend` trait and its two implementations: `postgres.rs` (tokio-postgres + deadpool) and `sqlite.rs` (rusqlite; `FSD/SQLITE_CONNECTION_MODEL.md`). Migrations run through `refinery`. |
 | `audit/`, `correlations/` | Agent signed events and time series (§4). |
 | `tasks/`, `thoughts/`, `graph/`, `tickets/`, `wa_cert/`, `feedback_mappings/`, … | Agent runtime state, memory graph and governance tables (§5), one module per table group. |
-| `federation/`, `ceg/`, `scope/`, `read/`, `cache/` | The federation directory and attestation planes, the data access surface and its caller scoping (`FSD/V4_0_DATA_ACCESS_SURFACE.md`, `FSD/FEDERATION_TRUST_INTERFACE.md`). |
+| `federation/`, `ceg/`, `scope/`, `read/`, `cache/` | The federation directory and attestation planes, the data access surface and its caller scoping (`FSD/V4_0_DATA_ACCESS_SURFACE.md`, `FSD/archive/FEDERATION_TRUST_INTERFACE.md`). |
 | `cirisnode/` | The CIRISNodeCore federation-consensus substrate (Appendix A). |
 | `secrets/` | The federated SecretsService (`FSD/POST_INGEST_FILTER_PIPELINE.md` §7). |
 | `server/` | The axum HTTP listener (feature `server`). |
@@ -200,7 +200,7 @@ The agent's `audit_log` and `service_correlations` writes go through `ciris-pers
 | Surface | Mechanism |
 |---|---|
 | `audit_log` (feature `cirisaudit`) | `src/audit/` — append, verify and Merkle-store the agent's signed audit chain (`V014__cirislens_audit_log.sql`; archives in `V049`). |
-| Audit Merkle roots | `src/audit/merkle_store.rs` (`FSD/FEDERATION_TRUST_INTERFACE.md` §4.4). |
+| Audit Merkle roots | `src/audit/merkle_store.rs` (`FSD/archive/FEDERATION_TRUST_INTERFACE.md` §4.4). |
 | `service_correlations` (feature `cirislens_correlations`) | `src/correlations/` (`V026__cirislens_service_correlations.sql`). |
 | sqlite backend | `src/store/sqlite.rs` — one writer connection plus a read pool (`FSD/SQLITE_CONNECTION_MODEL.md`). |
 
@@ -214,7 +214,7 @@ The iOS client runs the agent through the Python wheel (BeeWare); persist ships 
 
 ### 4.4 Federation replication hook
 
-Peer replication runs on the federation plane, not on a database notification channel: signed rows travel between peers through the federation directory, the outbound queue and the transport (`FSD/FEDERATION_TRUST_INTERFACE.md`; the audit Merkle store is §4.4 there). PoB §5.1 gossip topology is a consumer of that surface, not a change to the storage layer. The `peer-replicate` Cargo feature is declared but gates no code; see §8.
+Peer replication runs on the federation plane, not on a database notification channel: signed rows travel between peers through the federation directory, the outbound queue and the transport (`FSD/archive/FEDERATION_TRUST_INTERFACE.md`; the audit Merkle store is §4.4 there). PoB §5.1 gossip topology is a consumer of that surface, not a change to the storage layer. The `peer-replicate` Cargo feature is declared but gates no code; see §8.
 
 ### 4.5 Per-event chain extension (open question)
 

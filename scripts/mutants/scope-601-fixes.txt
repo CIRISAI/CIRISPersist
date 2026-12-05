@@ -1,4 +1,4 @@
-# Mutation scope: v60.1 slice A — the bug fixes (docs/V61_TASK_PLAN.md §2
+# Mutation scope: v60.1 slice A — the bug fixes (docs/archive/V61_TASK_PLAN.md §2
 # Slice A; CIRISPersist#1072, #1069, #1070, #1006).
 #
 # - #1072: the plaintext DAG doors' caller-input checks

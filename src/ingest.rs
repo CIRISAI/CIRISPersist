@@ -343,14 +343,15 @@ pub struct ScrubEnvelope {
     pub original_content_hash: String,
     /// Identifier for the deployment's key.
     pub scrub_key_id: String,
-    /// When the scrub+sign happened.
+    /// When the scrub happened (v62.0.5: recorded, not signed).
     pub scrub_timestamp: chrono::DateTime<chrono::Utc>,
     /// **Did a named-entity pass actually run?** (#690)
     ///
     /// `NullScrubber` is a pass-through and produced a perfectly valid envelope,
     /// byte-indistinguishable in shape from a full NER pass — so a receiver
     /// could not tell an NER-scrubbed `full_traces` trace from one that was
-    /// never scrubbed. It can now, and the claim is signed rather than asserted.
+    /// never scrubbed. It can now: the claim is recorded on the row (v62.0.5: no longer
+    /// signed on its own; the trace's composite statement is the signed object).
     pub ner_ran: bool,
     /// The trace level the content was **actually treated at**, after any
     /// downgrade — which may differ from the level the trace is labelled with
@@ -504,15 +505,13 @@ where
     ///
     /// # Honest row state under skip-verify
     ///
-    /// In `TrustPreVerified` mode persist does **not** run
-    /// `verify_trace` itself, so the persisted rows carry
-    /// [`verification_source = Edge`](crate::store::VerificationSource::Edge)
-    /// — honestly recording that an upstream Edge verifier, not
-    /// persist, established authenticity. `signature_verified` stays
-    /// `true`: the trace IS authentic (Edge attested it). A consumer
-    /// that needs persist-attested verification specifically filters
-    /// `verification_source = 'persist'`. `BatchSummary::signatures_verified`
-    /// is `0` — persist itself verified zero signatures.
+    /// In `TrustPreVerified` mode the rows carry
+    /// [`verification_source = Edge`](crate::store::VerificationSource::Edge),
+    /// recording that the relay attests an upstream Edge verify. Since
+    /// v62.0.5 persist still verifies every trace: the edition-2 statement
+    /// door checks each `trace:complete:v1` composite in either mode, and
+    /// `BatchSummary::signatures_verified` counts them. A statement-less
+    /// trace is refused in either mode.
     pub async fn receive_and_persist_with(
         &self,
         bytes: &[u8],
@@ -559,10 +558,9 @@ where
         //
         //    CIRISPersist#91: in `VerifyMode::TrustPreVerified` the
         //    caller (a relay) attests the batch arrived already
-        //    Edge-verified, so persist skips this step entirely —
-        //    no per-trace `lookup_public_key`. `signatures_verified`
-        //    stays 0 because *persist* verified nothing; the
-        //    persisted rows are flagged accordingly (see step 6).
+        //    Edge-verified; the rows are flagged accordingly (see step
+        //    6). v62.0.5: the statement door still verifies each trace's
+        //    composite in either mode, and `signatures_verified` counts it.
         let mut signatures_verified = 0usize;
         // v62.0.0 (wave P7; CC 3.1.5; the rulings "a replicating trace is a
         // forward-form row" and "the manifest form is the only form") — a
@@ -1430,21 +1428,10 @@ where
     if let Some(t) = trace {
         check_trace_row_members(&payload, t)?;
     }
-    // v62.0.0 (P7-fix6) — the signer kind, BEFORE the blob is stored: a row
-    // the door will refuse `trace_signer_not_agent` leaves no blob behind.
-    // Read from the signer's live `key:record` at the row's own instant; a
-    // signer not live there is the door's to name (retryable), so it passes
-    // here.
-    // v62: the key-liveness read this used is deleted; the signer's own
-    // verified key record is read through `ask::admit::identity_types_of`
-    // (none held, or records that disagree: the door's to name).
-    if let Some(types) = crate::ask::admit::identity_types_of(backend, &iss)
-        .await
-        .map_err(trace_refusal)?
-    {
-        check_trace_signer_kind(Some(TRACE_COMPLETE_DIMENSION), &iss, &types.join(","))
-            .map_err(trace_refusal)?;
-    }
+    // v62.0.5 (M3b): the signer kind is Verify's door's: its key directory
+    // (`KeyRecordDirectory::identity_types_at`) answers from the signer's own
+    // key records covering the row's instant, and the door refuses
+    // `trace_signer_not_agent`. No pre-check here.
     let text = |member: &str| payload.get_text(member).and_then(Value::as_text);
     let cohort_scope = text("cohort_scope").unwrap_or("federation").to_owned();
     // The group the blob row names: the family, the room, or for a `self`
@@ -1466,6 +1453,13 @@ where
         )
     })?;
     let digest: [u8; 32] = Sha256::digest(blob).into();
+    // v62.0.5: the door judges the row AFTER the bytes are stored, so a row it
+    // refuses must take its bytes with it, unless they were held before this
+    // row arrived (then they are not this row's to remove).
+    let held_before = backend
+        .trace_blob_held(&digest)
+        .await
+        .map_err(IngestError::Store)?;
     backend
         .store_trace_blob(
             &digest,
@@ -1476,21 +1470,30 @@ where
         )
         .await
         .map_err(IngestError::Store)?;
-    let outcome = Box::pin(put_statement(backend, statement, None, INGEST_TIER))
-        .await
-        .map_err(trace_refusal)?;
-    match outcome {
-        StatementOutcome::Row { .. } | StatementOutcome::Voice { .. } => Ok((iss, false)),
-        StatementOutcome::Pending { .. } => Ok((iss, true)),
-        StatementOutcome::Dropped { .. } => Err(trace_statement_refused(
+    let refused = match Box::pin(put_statement(backend, statement, None, INGEST_TIER)).await {
+        Err(e) => trace_refusal(e),
+        Ok(StatementOutcome::Row { .. } | StatementOutcome::Voice { .. }) => {
+            return Ok((iss, false))
+        }
+        Ok(StatementOutcome::Pending { .. }) => return Ok((iss, true)),
+        Ok(StatementOutcome::Dropped { .. }) => trace_statement_refused(
             TRACE_STATEMENT_INVALID,
             "the statement's row was erased: it is not kept (CC 3.1.3.4)".to_owned(),
-        )),
-        StatementOutcome::KeyPlane { .. } => Err(trace_statement_refused(
+        ),
+        Ok(StatementOutcome::KeyPlane { .. }) => trace_statement_refused(
             TRACE_STATEMENT_INVALID,
             "the statement was admitted as a key-plane statement, not a trace row".to_owned(),
-        )),
+        ),
+    };
+    // A store fault is not a refusal of the row: its bytes may be wanted on
+    // the retry. A REFUSAL leaves nothing behind.
+    if !held_before && matches!(refused, IngestError::TraceRefused { .. }) {
+        backend
+            .discard_trace_blob(&digest)
+            .await
+            .map_err(IngestError::Store)?;
     }
+    Err(refused)
 }
 
 /// A federation refusal at the trace door as the ingest error it surfaces
@@ -1606,51 +1609,13 @@ pub const TRACE_AGENT_SIGNER_AMBIGUOUS: &str = "trace_agent_signer_ambiguous";
 
 /// v62.0.0 (P7-fix6; CC ruling (a)) — **the trace family's signer kind**:
 /// the signer's comma-joined `identity_type` names `agent` and no person
-/// (`user`). The ONE predicate the attestation door
-/// ([`check_trace_signer_kind`]), the batch pre-check
-/// ([`admit_trace_statement`]) and the producer's signer selection
-/// (`Engine::seal_trace`) read.
+/// (`user`). The producer's signer selection (`Engine::seal_trace`) reads it;
+/// the DOOR's rule is Verify's (`trace_signer_not_agent`, v62.0.5 M3b).
 #[must_use]
 pub fn trace_signer_is_agent(identity_type: &str) -> bool {
     use crate::federation::types::identity_type::AGENT;
     identity_type.split(',').any(|t| t.trim() == AGENT)
         && !crate::federation::steward_purge::identity_type_is_person(identity_type)
-}
-
-/// v62.0.0 (P7-fix6) — **the attestation door's trace signer rule**: a row
-/// of the trace families (`trace:*`, `trace_summary:*`: CC 3.1.5,
-/// `signer_kind.tsv` attest / withdraw = agent / agent_own), named by
-/// `family` (the row's family token in either form,
-/// [`crate::federation::admission::trace_family_token`]), is admitted only
-/// from a signer [`trace_signer_is_agent`]. Every other row passes.
-/// `identity_type` is the set the door resolved for the signer (its live
-/// edition-2 `key:record` for a statement-carrying row).
-///
-/// # Errors
-/// [`TRACE_SIGNER_NOT_AGENT`] as a named `federation_malformed_row` on plane
-/// [`TRACE_PLANE`].
-pub fn check_trace_signer_kind(
-    family: Option<&str>,
-    signer: &str,
-    identity_type: &str,
-) -> Result<(), crate::federation::Error> {
-    use crate::federation::admission::{TRACE_DIMENSION_PREFIX, TRACE_SUMMARY_DIMENSION_PREFIX};
-    let Some(family) = family.filter(|f| {
-        f.starts_with(TRACE_DIMENSION_PREFIX) || f.starts_with(TRACE_SUMMARY_DIMENSION_PREFIX)
-    }) else {
-        return Ok(());
-    };
-    if trace_signer_is_agent(identity_type) {
-        return Ok(());
-    }
-    Err(crate::federation::Error::malformed_row(
-        TRACE_PLANE,
-        TRACE_SIGNER_NOT_AGENT,
-        format!(
-            "{family} is authored by its agent (CC 3.1.5, key_roles R4): signer {signer} is \
-             identity_type {identity_type:?}, not an agent's key"
-        ),
-    ))
 }
 
 /// v62.0.0 (CC ruling, the lead's relay) — refusal: a `trace:*` row with no
@@ -1960,12 +1925,10 @@ pub fn check_trace_row_shape(
     };
     let m_text = |member: &str| manifest.get_text(member).and_then(Value::as_text);
     let m_uint = |member: &str| manifest.get_text(member).and_then(Value::as_u64);
-    if m_text("schema") != Some("trace_manifest:v1") {
-        return Err(mismatch(
-            "manifest.schema",
-            format!("{:?}", m_text("schema")),
-        ));
-    }
+    // v62.0.5 (M3b): the manifest's `schema` and the SHAPE of its members are
+    // Verify's statement reader's (`family_shapes::check_trace_complete`, token
+    // `trace_field_shape_violation`); what stays here is the row-to-blob
+    // binding: the hash, the length and the count name THIS blob.
     let want_hash = format!("sha256:{}", hex::encode(digest));
     if m_text("content_hash") != Some(want_hash.as_str()) {
         return Err(mismatch(
@@ -2072,17 +2035,23 @@ pub fn check_trace_row_members(
             format!("{component_count:?} vs {}", trace.components.len()),
         ));
     }
-    // v62.0.0 (P7-fix9; the lead's ruling) — pinned against the EFFECTIVE
-    // kind: a row whose manifest does not say `mock` for a trace that signs a
-    // mock anywhere (an older encoder's component-only mock) is refused.
-    if m_text("run_kind") != trace.effective_run_kind() {
+    // v62.0.5 (CC FINAL run_kind ruling) — the row's TOP-LEVEL `run_kind` is
+    // pinned against the one the components derive; a trace that derives none
+    // is refused `trace_field_shape_violation`. The manifest states none.
+    let sealed = trace.sealed_run_kind().map_err(|e| {
+        trace_statement_refused(
+            crate::schema::trace::RunKindRefusal::TOKEN,
+            format!("trace_id={}: {e}", trace.trace_id),
+        )
+    })?;
+    let stated = payload.get_text("run_kind").and_then(Value::as_text);
+    if stated != Some(sealed) {
+        return Err(mismatch("run_kind", format!("{stated:?} vs {sealed:?}")));
+    }
+    if m_text("run_kind").is_some() {
         return Err(mismatch(
             "manifest.run_kind",
-            format!(
-                "{:?} vs {:?}",
-                m_text("run_kind"),
-                trace.effective_run_kind()
-            ),
+            "the manifest states no run_kind (it is a top-level member)".to_owned(),
         ));
     }
     Ok(())
@@ -2172,7 +2141,7 @@ pub fn trace_row_payload(
             )
         })?;
     let t = |s: &str| Value::Text(s.to_owned());
-    let mut manifest = vec![
+    let manifest = vec![
         (t("schema"), t("trace_manifest:v1")),
         (
             t("content_hash"),
@@ -2187,13 +2156,19 @@ pub fn trace_row_payload(
             Value::Uint(u64::try_from(trace.components.len()).unwrap_or(u64::MAX)),
         ),
     ];
-    // v62.0.0 (P7-fix9; the lead's ruling) — the EFFECTIVE kind: `mock` when
-    // any signed place says so, else exactly the signed one (absent stays
-    // absent), so every non-mock row's bytes are unchanged.
-    if let Some(kind) = trace.effective_run_kind() {
-        manifest.push((t("run_kind"), t(kind)));
-    }
+    // v62.0.5 (CC FINAL run_kind ruling, 12-04) — the SEAL states ONE
+    // top-level `run_kind`, derived from the components' signed
+    // `data.run_kind` ([`CompleteTrace::sealed_run_kind`]); the manifest
+    // carries none. A trace that cannot state one is refused here, at the
+    // seal, never given a default.
+    let run_kind = trace.sealed_run_kind().map_err(|e| {
+        trace_statement_refused(
+            crate::schema::trace::RunKindRefusal::TOKEN,
+            format!("trace_id={}: {e}", trace.trace_id),
+        )
+    })?;
     let mut payload = vec![
+        (t("run_kind"), t(run_kind)),
         (t("asserted_at"), Value::Uint(asserted_at)),
         (t("author"), t(iss)),
         (t("dimension"), t(TRACE_COMPLETE_DIMENSION)),
@@ -2346,7 +2321,9 @@ pub const TRACE_LOCAL_SCOPE_UNSUPPORTED: &str = "trace_local_scope_unsupported";
 ///
 /// # Errors
 /// [`IngestError::Schema`] for a trace that does not parse, decompose or meet
-/// its declared format; [`TRACE_LOCAL_SCOPE_UNSUPPORTED`] for a cohort scope
+/// its declared format; `trace_field_shape_violation` where the components' signed
+/// `run_kind` derive none ([`CompleteTrace::sealed_run_kind`]);
+/// [`TRACE_LOCAL_SCOPE_UNSUPPORTED`] for a cohort scope
 /// other than `federation`; [`IngestError::Store`] for the backend's.
 pub async fn keep_trace_local<B: Backend>(
     backend: &B,
@@ -2355,6 +2332,14 @@ pub async fn keep_trace_local<B: Backend>(
     let parsed: CompleteTrace =
         serde_json::from_value(trace.clone()).map_err(|e| IngestError::Schema(e.into()))?;
     crate::schema::trace_format::check_trace_format(&parsed)?;
+    // v62.0.5 (CC FINAL run_kind ruling): a kept trace states the `run_kind`
+    // its components' signed `data.run_kind` derive, or it is not kept.
+    parsed.sealed_run_kind().map_err(|e| {
+        trace_statement_refused(
+            crate::schema::trace::RunKindRefusal::TOKEN,
+            format!("trace_id={}: {e}", parsed.trace_id),
+        )
+    })?;
     if parsed.cohort_scope != crate::federation::types::cohort_scope::FEDERATION {
         return Err(trace_statement_refused(
             TRACE_LOCAL_SCOPE_UNSUPPORTED,
