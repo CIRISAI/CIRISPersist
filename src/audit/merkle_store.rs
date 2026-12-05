@@ -100,6 +100,74 @@ pub const AUDIT_STH_NOT_HYBRID: &str = "audit_sth_not_hybrid";
 /// pinned signer.
 pub const AUDIT_STH_SIGNATURE_INVALID: &str = "audit_sth_signature_invalid";
 
+/// v62.0.5 — the local token for a head whose signed instant is finer than
+/// the substrate keeps (sub-microsecond digits): Postgres would serve it back
+/// at another instant and its signature could never verify again.
+pub const AUDIT_STH_INSTANT_FINER_THAN_SUBSTRATE: &str = "audit_sth_instant_finer_than_substrate";
+
+/// v62.0.5 — refuse a head whose signed instant has sub-microsecond digits,
+/// before anything is written (the same floor as the stream head's refusal).
+///
+/// # Errors
+///
+/// [`TransparencyError::Storage`] led by
+/// [`AUDIT_STH_INSTANT_FINER_THAN_SUBSTRATE`].
+fn require_substrate_instant(sth: &SignedTreeHead) -> Result<(), TransparencyError> {
+    use chrono::Timelike as _;
+    let fine = crate::verify::utc::from_verify(sth.timestamp)
+        .map(|t| {
+            t.nanosecond()
+                % 1_000_000_000
+                % crate::federation::admission::CONSENT_INSTANT_RESOLUTION_NANOS
+                != 0
+        })
+        .unwrap_or(true);
+    if fine {
+        return Err(TransparencyError::Storage(format!(
+            "{AUDIT_STH_INSTANT_FINER_THAN_SUBSTRATE}: the head's signed instant carries \
+             sub-microsecond digits"
+        )));
+    }
+    Ok(())
+}
+
+/// v62.0.5 — **the one producer of an audit head**, shared by the sqlite and
+/// postgres Merkle hooks: stamp the instant, sign the composite over
+/// [`SignedTreeHead::signing_bytes`], return the head unstored.
+///
+/// # Errors
+///
+/// [`TransparencyError::Signing`] when the instant is out of range or the
+/// signer fails.
+pub(crate) async fn sign_audit_head(
+    signer: &crate::signing::LocalSigner,
+    log_id: String,
+    tree_size: u64,
+    root_hash: [u8; 32],
+) -> Result<SignedTreeHead, TransparencyError> {
+    // v62.0.0 (PIN-fix2) — the head's instant crosses into Verify here.
+    // v62.0.5 — cut to the substrate's resolution BEFORE signing: a head
+    // signed at nanoseconds is served back (both backends keep less) with
+    // other signing bytes, and its signature stops verifying.
+    let timestamp = crate::verify::utc::to_verify(
+        crate::federation::admission::truncate_to_substrate_resolution(crate::host::clock::now()),
+    )
+    .map_err(|e| TransparencyError::Signing(format!("sth timestamp: {e}")))?;
+    let signing_bytes = SignedTreeHead::signing_bytes(&log_id, tree_size, &root_hash, timestamp);
+    // The composite (v62.0.0, CC 2.6.1.7), the only form a v62 node writes.
+    let signature = crate::federation::sth_form::sign_sth(signer, &signing_bytes)
+        .await
+        .map_err(|e| TransparencyError::Signing(format!("sign_sth: {e}")))?;
+    Ok(SignedTreeHead {
+        log_id,
+        tree_size,
+        root_hash,
+        timestamp,
+        signature,
+        witness_signatures: Vec::new(),
+    })
+}
+
 /// v61.1.0 (CIRISPersist#1233, CC 5.3.1 / CC 5.3.2.4.3.1) — **the audit
 /// gate is the hybrid-signed head.**
 ///
@@ -637,6 +705,7 @@ mod pg_impl {
             // v61.1.0 (CIRISPersist#1233) — a head without its ML-DSA-65 half
             // is refused before anything is written.
             require_hybrid_sth(sth)?;
+            super::require_substrate_instant(sth)?;
             let tenant = self.tenant_id.clone();
             let pool = self.pool.clone();
             let wait = self.checkout_wait;
@@ -947,6 +1016,7 @@ mod sqlite_impl {
             // v61.1.0 (CIRISPersist#1233) — a head without its ML-DSA-65 half
             // is refused before anything is written.
             require_hybrid_sth(sth)?;
+            super::require_substrate_instant(sth)?;
             let tenant = self.tenant_id.clone();
             let conn_arc = self.conn.clone();
             let tree_size = i64::try_from(sth.tree_size)
@@ -1104,6 +1174,35 @@ mod tests {
         };
         use std::sync::Arc;
 
+        /// Sign the store's current head the way Verify's
+        /// `TransparencyLog::sign_head` does, but with persist's producer
+        /// rule (v62.0.5): the instant is cut to the substrate's resolution
+        /// BEFORE signing, so `store_sth` accepts it. Stores and returns it.
+        fn sign_head_sync(
+            store: &Arc<dyn TransparencyStore<AuditLeaf>>,
+            log_id: &str,
+            signer: &ciris_crypto::composite::CompositeSigningKey,
+        ) -> SignedTreeHead {
+            let tree_size = store.tree_size().unwrap();
+            let root_hash = store.root().unwrap();
+            let timestamp = crate::verify::utc::to_verify(
+                crate::federation::admission::truncate_to_substrate_resolution(Utc::now()),
+            )
+            .unwrap();
+            let signing_bytes =
+                SignedTreeHead::signing_bytes(log_id, tree_size, &root_hash, timestamp);
+            let sth = SignedTreeHead {
+                log_id: log_id.to_owned(),
+                tree_size,
+                root_hash,
+                timestamp,
+                signature: signer.sign(&signing_bytes).unwrap(),
+                witness_signatures: Vec::new(),
+            };
+            store.store_sth(&sth).unwrap();
+            sth
+        }
+
         /// Build the in-memory backend + store on a runtime, then hand the
         /// store to `f` from plain synchronous code: v62 (P8) — the store is
         /// synchronous and holds no runtime, so no blocking-thread hop.
@@ -1216,11 +1315,10 @@ mod tests {
                         .append(make_test_leaf(&format!("e-{i}"), i, i))
                         .unwrap();
                 }
-                let log = TransparencyLog::<AuditLeaf>::for_log("tenant:t-sth", store.clone());
                 // v62.0.0: Verify's own log signs the composite (CC 2.6.1.7);
                 // the store keeps it as given.
                 let signer = composite_test_signer();
-                let sth = log.sign_head(&signer).unwrap();
+                let sth = sign_head_sync(&store, "tenant:t-sth", &signer);
                 assert_eq!(sth.tree_size, 3);
                 assert!(sth.witness_signatures.is_empty());
 
@@ -1262,12 +1360,11 @@ mod tests {
         fn store_sth_idempotent_per_tree_size() {
             run_with_store("t-idem", |store| {
                 store.append(make_test_leaf("e1", 1, 1)).unwrap();
-                let log = TransparencyLog::<AuditLeaf>::for_log("tenant:t-idem", store.clone());
                 let signer = composite_test_signer();
-                let first = log.sign_head(&signer).unwrap();
+                let first = sign_head_sync(&store, "tenant:t-idem", &signer);
                 // Second sign_head at the same tree_size: ON CONFLICT
                 // DO NOTHING swallows the duplicate.
-                let _second = log.sign_head(&signer).unwrap();
+                let _second = sign_head_sync(&store, "tenant:t-idem", &signer);
                 let stored = store.latest_sth().unwrap().unwrap();
                 assert_eq!(stored.tree_size, first.tree_size);
             });
@@ -1280,9 +1377,8 @@ mod tests {
             // JSON-array encoding round-trips an empty vec.
             run_with_store("t-witness", |store| {
                 store.append(make_test_leaf("e1", 1, 1)).unwrap();
-                let log = TransparencyLog::<AuditLeaf>::for_log("tenant:t-witness", store.clone());
                 let signer = composite_test_signer();
-                let _ = log.sign_head(&signer).unwrap();
+                let _ = sign_head_sync(&store, "tenant:t-witness", &signer);
                 let stored = store.latest_sth().unwrap().unwrap();
                 let empty: Vec<WitnessSignature> = Vec::new();
                 assert_eq!(stored.witness_signatures.len(), empty.len());
@@ -1407,7 +1503,10 @@ mod tests {
         async fn sign_head(store: &PgMerkleStore, log_id: &str) -> SignedTreeHead {
             let tree_size = store.tree_size().await.unwrap();
             let root_hash = store.root().await.unwrap();
-            let timestamp = crate::verify::utc::to_verify(Utc::now()).unwrap();
+            let timestamp = crate::verify::utc::to_verify(
+                crate::federation::admission::truncate_to_substrate_resolution(Utc::now()),
+            )
+            .unwrap();
             let signing_bytes =
                 SignedTreeHead::signing_bytes(log_id, tree_size, &root_hash, timestamp);
             let signer =

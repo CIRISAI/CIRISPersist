@@ -22,8 +22,8 @@
 # CC asked for this file because 53 testimonial rows living only in a gated TSV
 # is itself a testimonial-class state: the class should not exemplify its own wrong.
 #
-# Counts at this revision: empirical=173 deontic=98 procedural=40 structural=39 testimonial=36 ontological=28 epistemic=24 axiotic=20 nomological=18 pragmatic=8 axiomatic=2
-# Counts at this revision: empirical=173 deontic=98 procedural=40 structural=39 testimonial=36 ontological=28 epistemic=24 axiotic=20 nomological=18 pragmatic=8 axiomatic=2
+# Counts at this revision: empirical=173 deontic=98 procedural=40 structural=37 testimonial=36 ontological=28 epistemic=24 axiotic=20 nomological=18 pragmatic=8 axiomatic=2
+# Counts at this revision: empirical=173 deontic=98 procedural=40 structural=37 testimonial=36 ontological=28 epistemic=24 axiotic=20 nomological=18 pragmatic=8 axiomatic=2
 #
 class	binding	class_count	owner	symbol	frame
 axiomatic	binding	2	MODULE	namespace_manifest_version	
@@ -437,45 +437,43 @@ procedural	descriptive	40	Engine	voice_draft
 procedural	descriptive	40	MODULE	dimension_rejection_is_retryable	
 procedural	descriptive	40	MODULE	earlier_form_doors_shut	
 procedural	descriptive	40	MODULE	key_grant_refusal_is_retryable	
-structural	binding	39	Engine	__init__	
-structural	binding	39	Engine	blob_storage_capsule	
-structural	binding	39	Engine	close	
-structural	binding	39	Engine	close_blocking	
-structural	binding	39	Engine	consumer_count	
-structural	binding	39	Engine	deregister_consumer	
-structural	binding	39	Engine	engine_handle	
-structural	binding	39	Engine	executor_capsule	
-structural	binding	39	Engine	federation_directory_capsule	
-structural	binding	39	Engine	is_closed	
-structural	binding	39	Engine	keyring_signer_capsule	
-structural	binding	39	Engine	list_consumers	
-structural	binding	39	Engine	list_subscriptions	
-structural	binding	39	Engine	local_signer_capsule	
-structural	binding	39	Engine	outbound_queue_capsule	
-structural	binding	39	Engine	outbound_queue_ops_capsule	
-structural	binding	39	Engine	publish_change	
-structural	binding	39	Engine	register_consumer	
-structural	binding	39	Engine	runtime_handle_capsule	
-structural	binding	39	Engine	set_perceptual_hash_matcher	
-structural	binding	39	Engine	signer_ops_capsule	
-structural	binding	39	Engine	subscribe	
-structural	binding	39	Engine	subscription_count	
-structural	binding	39	Engine	substrate_owner	
-structural	binding	39	Engine	trust_scoring_capsule	
-structural	binding	39	Engine	unsubscribe	
-structural	binding	39	MODULE	_test_inject_panic	
-structural	binding	39	MODULE	engine_teardown_wait	
-structural	binding	39	MODULE	engine_teardowns_in_flight	
-structural	binding	39	MODULE	install_panic_logger	
-structural	binding	39	MODULE	panic_count	
-structural	binding	39	MODULE	reset_engine	
-structural	binding	39	ReconsiderDosGuard	__init__	
-structural	binding	39	ReconsiderDosGuard	__repr__	
-structural	binding	39	ScoringFactorStream	__aiter__	
-structural	binding	39	ScoringFactorStream	__anext__	
-structural	binding	39	ScoringFactorStream	__iter__	
-structural	binding	39	ScoringFactorStream	__len__	
-structural	binding	39	ScoringFactorStream	__next__	
+structural	binding	37	Engine	__init__	
+structural	binding	37	Engine	blob_storage_capsule	
+structural	binding	37	Engine	close	
+structural	binding	37	Engine	close_blocking	
+structural	binding	37	Engine	consumer_count	
+structural	binding	37	Engine	deregister_consumer	
+structural	binding	37	Engine	engine_handle	
+structural	binding	37	Engine	executor_capsule	
+structural	binding	37	Engine	federation_directory_capsule	
+structural	binding	37	Engine	is_closed	
+structural	binding	37	Engine	list_consumers	
+structural	binding	37	Engine	list_subscriptions	
+structural	binding	37	Engine	outbound_queue_capsule	
+structural	binding	37	Engine	outbound_queue_ops_capsule	
+structural	binding	37	Engine	publish_change	
+structural	binding	37	Engine	register_consumer	
+structural	binding	37	Engine	runtime_handle_capsule	
+structural	binding	37	Engine	set_perceptual_hash_matcher	
+structural	binding	37	Engine	signer_ops_capsule	
+structural	binding	37	Engine	subscribe	
+structural	binding	37	Engine	subscription_count	
+structural	binding	37	Engine	substrate_owner	
+structural	binding	37	Engine	trust_scoring_capsule	
+structural	binding	37	Engine	unsubscribe	
+structural	binding	37	MODULE	_test_inject_panic	
+structural	binding	37	MODULE	engine_teardown_wait	
+structural	binding	37	MODULE	engine_teardowns_in_flight	
+structural	binding	37	MODULE	install_panic_logger	
+structural	binding	37	MODULE	panic_count	
+structural	binding	37	MODULE	reset_engine	
+structural	binding	37	ReconsiderDosGuard	__init__	
+structural	binding	37	ReconsiderDosGuard	__repr__	
+structural	binding	37	ScoringFactorStream	__aiter__	
+structural	binding	37	ScoringFactorStream	__anext__	
+structural	binding	37	ScoringFactorStream	__iter__	
+structural	binding	37	ScoringFactorStream	__len__	
+structural	binding	37	ScoringFactorStream	__next__	
 testimonial	binding	36	Engine	audit_chain_proof	self_audit
 testimonial	binding	36	Engine	audit_list_entries	self_audit
 testimonial	binding	36	Engine	audit_next_chain_position	self_audit

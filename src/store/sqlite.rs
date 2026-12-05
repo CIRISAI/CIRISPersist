@@ -1157,7 +1157,7 @@ impl Backend for SqliteBackend {
                 trace_level, payload, cost_llm_calls, cost_tokens, cost_usd, \
                 signature, signing_key_id, signature_verified, schema_version, \
                 pii_scrubbed, audit_sequence_number, audit_entry_hash, audit_signature, \
-                original_content_hash, scrub_signature, scrub_key_id, scrub_timestamp, \
+                original_content_hash, scrub_key_id, scrub_timestamp, \
                 agent_role, agent_template, deployment_domain, \
                 deployment_type, deployment_region, deployment_trust_mode, \
                 verification_source, cohort_scope, cohort_target_id, \
@@ -1167,9 +1167,9 @@ impl Backend for SqliteBackend {
                 admitted_at\
                 ) VALUES (\
                 ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, \
-                ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, \
-                ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, ?38, \
-                ?39, ?40, ?41, ?42\
+                ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, \
+                ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36, ?37, \
+                ?38, ?39, ?40, ?41\
                 ) ON CONFLICT (shard_key, agent_id_hash, trace_id, thought_id, \
                 event_type, attempt_index, ts) DO NOTHING";
 
@@ -1214,7 +1214,7 @@ impl Backend for SqliteBackend {
                         // shard and still collides on the sharded UNIQUE index.
                         let shard_key = i64::from(super::decompose::trace_dedup_shard_key(row));
 
-                        let params: [SqlValue; 42] = [
+                        let params: [SqlValue; 41] = [
                             SqlValue::Text(row.trace_id.clone()),
                             SqlValue::Text(row.thought_id.clone()),
                             opt_text(row.task_id.as_deref()),
@@ -1239,7 +1239,6 @@ impl Backend for SqliteBackend {
                             opt_text(audit_hash.as_deref()),
                             opt_text(audit_sig.as_deref()),
                             opt_text(row.original_content_hash.as_deref()),
-                            opt_text(row.scrub_signature.as_deref()),
                             opt_text(row.scrub_key_id.as_deref()),
                             opt_text(
                                 row.scrub_timestamp
@@ -1277,10 +1276,9 @@ impl Backend for SqliteBackend {
                             opt_text(row.pqc_key_id.as_deref()),
                             // #226 — shard_key (V094).
                             SqlValue::Integer(shard_key),
-                            // v32.0.0 (#690, V127) — the scrub TREATMENT claims.
-                            // These are INSIDE the `scrub_signature` preimage, so
-                            // failing to persist them makes the signature
-                            // unverifiable rather than merely under-documented.
+                            // v32.0.0 (#690, V127) — the scrub TREATMENT claims
+                            // (v62.0.5: the scrub signature that once covered them
+                            // is retired; the column is no longer written).
                             // SQLite has no BOOLEAN; 0/1 INTEGER is this schema's
                             // convention and `Option<bool>` maps straight onto it.
                             match row.scrub_ner_ran {
@@ -1522,7 +1520,7 @@ impl Backend for SqliteBackend {
                         trace_level, payload, cost_llm_calls, cost_tokens, cost_usd, \
                         signature, signing_key_id, signature_verified, schema_version, \
                         pii_scrubbed, audit_sequence_number, audit_entry_hash, \
-                        audit_signature, original_content_hash, scrub_signature, \
+                        audit_signature, original_content_hash, \
                         scrub_key_id, scrub_timestamp, \
                         scrub_ner_ran, scrub_applied_trace_level, scrub_model_digest, \
                         admitted_at, \
@@ -14473,11 +14471,10 @@ fn sqlite_row_to_event_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, Tr
             schema_version: row.get("schema_version")?,
             pii_scrubbed: pii_scrubbed_i != 0,
             original_content_hash: row.get("original_content_hash")?,
-            scrub_signature: row.get("scrub_signature")?,
             scrub_key_id: row.get("scrub_key_id")?,
             scrub_timestamp,
             // v32.0.0 (#690, V127) — read back so a verifier can rebuild the
-            // `scrub_signature` preimage. `Option<bool>` over SQLite's INTEGER
+            // scrub-treatment claim. `Option<bool>` over SQLite's INTEGER
             // 0/1 preserves the three-way distinction the schema depends on:
             // NULL (pre-v32.0.0, no claim), 0 (claimed: no NER pass), 1
             // (claimed: a pass ran).
@@ -15219,13 +15216,20 @@ fn sqlite_attestations_referencing_sql() -> String {
 /// AND dimension=? AND <expr>=?)`. The caller takes the cursor from the
 /// largest sha it read, so the window needs no outer ORDER BY.
 pub(crate) fn sqlite_held_blob_claim_window_sql() -> String {
-    "SELECT b.sha256, EXISTS (SELECT 1 FROM federation_attestations a \
+    // v62.0.5 — an inline blob over Edge's wire limit (a trace body held only
+    // where it was ingested) is never listed: its holding is not advertised.
+    // The filter sits inside the window so `LIMIT` counts only listed blobs.
+    format!(
+        "SELECT b.sha256, EXISTS (SELECT 1 FROM federation_attestations a \
        INDEXED BY federation_attestations_attester_dimension_citation \
        WHERE a.attesting_key_id = ?3 AND a.dimension = ?4 \
          AND json_extract(a.attestation_envelope, '$.evidence_refs[0]') = lower(hex(b.sha256)) \
          AND a.tier = 'federation') \
-     FROM (SELECT sha256 FROM federation_blobs WHERE sha256 > ?1 ORDER BY sha256 LIMIT ?2) b"
-        .to_owned()
+     FROM (SELECT sha256 FROM federation_blobs WHERE sha256 > ?1 \
+            AND NOT (storage_kind = 'inline' AND size_bytes > {}) \
+            ORDER BY sha256 LIMIT ?2) b",
+        crate::federation::trace_blob_floor::EDGE_MAX_BLOB_LEN
+    )
 }
 
 /// v61 — `list_attestations_by_dimension_citing`'s statement (`?1` the
@@ -18529,7 +18533,7 @@ impl crate::read::ReadEngine for SqliteBackend {
                             cost_tokens, cost_usd, signature, signing_key_id, \
                             signature_verified, schema_version, pii_scrubbed, \
                             audit_sequence_number, audit_entry_hash, audit_signature, \
-                            original_content_hash, scrub_signature, scrub_key_id, \
+                            original_content_hash, scrub_key_id, \
                             scrub_timestamp, \
                             scrub_ner_ran, scrub_applied_trace_level, scrub_model_digest, \
                             admitted_at, \
@@ -18572,7 +18576,6 @@ impl crate::read::ReadEngine for SqliteBackend {
                         signature: first.signature.clone(),
                         signature_key_id: first.signing_key_id.clone(),
                         original_content_hash: first.original_content_hash.clone(),
-                        scrub_signature: first.scrub_signature.clone(),
                         scrub_key_id: first.scrub_key_id.clone(),
                         scrub_timestamp: first.scrub_timestamp,
                         pii_scrubbed: first.pii_scrubbed,

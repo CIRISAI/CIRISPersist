@@ -5526,7 +5526,7 @@ impl Backend for PostgresBackend {
                             trace_level, payload, cost_llm_calls, cost_tokens, cost_usd, \
                             signature, signing_key_id, signature_verified, schema_version, \
                             pii_scrubbed, audit_sequence_number, audit_entry_hash, audit_signature, \
-                            original_content_hash, scrub_signature, scrub_key_id, scrub_timestamp, \
+                            original_content_hash, scrub_key_id, scrub_timestamp, \
                             agent_role, agent_template, deployment_domain, \
                             deployment_type, deployment_region, deployment_trust_mode, \
                             verification_source, cohort_scope, cohort_target_id, \
@@ -5635,7 +5635,6 @@ impl Backend for PostgresBackend {
             params.push(Box::new(audit_sig));
             // v0.1.3 scrub envelope columns (V003).
             params.push(Box::new(row.original_content_hash.clone()));
-            params.push(Box::new(row.scrub_signature.clone()));
             params.push(Box::new(row.scrub_key_id.clone()));
             params.push(Box::new(row.scrub_timestamp));
             // v0.3.4 deployment_profile columns (V006).
@@ -5665,9 +5664,9 @@ impl Backend for PostgresBackend {
             // a subset of the dedup key; a true duplicate computes the same
             // shard and still collides on the sharded UNIQUE index below.
             params.push(Box::new(super::decompose::trace_dedup_shard_key(row)));
-            // v32.0.0 (#690, V127) — the scrub TREATMENT claims. These sit
-            // INSIDE the `scrub_signature` preimage, so a row written without
-            // them carries a signature nobody can ever check.
+            // v32.0.0 (#690, V127) — the scrub TREATMENT claims (v62.0.5: the
+            // scrub signature that once covered them is retired; its column
+            // is no longer written).
             params.push(Box::new(row.scrub_ner_ran));
             params.push(Box::new(row.scrub_applied_trace_level.clone()));
             params.push(Box::new(row.scrub_model_digest.clone()));
@@ -6137,7 +6136,7 @@ impl Backend for PostgresBackend {
                             trace_level, payload, cost_llm_calls, cost_tokens, cost_usd, \
                             signature, signing_key_id, signature_verified, schema_version, \
                             pii_scrubbed, audit_sequence_number, audit_entry_hash, \
-                            audit_signature, original_content_hash, scrub_signature, \
+                            audit_signature, original_content_hash, \
                             scrub_key_id, scrub_timestamp, \
                             scrub_ner_ran, scrub_applied_trace_level, scrub_model_digest, \
                             admitted_at, \
@@ -6169,7 +6168,7 @@ impl Backend for PostgresBackend {
                             trace_level, payload, cost_llm_calls, cost_tokens, cost_usd, \
                             signature, signing_key_id, signature_verified, schema_version, \
                             pii_scrubbed, audit_sequence_number, audit_entry_hash, \
-                            audit_signature, original_content_hash, scrub_signature, \
+                            audit_signature, original_content_hash, \
                             scrub_key_id, scrub_timestamp, \
                             scrub_ner_ran, scrub_applied_trace_level, scrub_model_digest, \
                             admitted_at, \
@@ -19072,16 +19071,22 @@ const PG_ATTESTATION_COLUMNS: &str = "attestation_id::text, attesting_key_id, at
 /// federation_attestations_dimension_citation` (`dimension` and
 /// `evidence_refs[0]` in the index condition), 256 loops, 1,500 buffers.
 pub(crate) fn pg_held_blob_claim_window_sql() -> String {
-    "SELECT b.sha256, c.one IS NOT NULL AS claimed \
+    // v62.0.5 — an inline blob over Edge's wire limit (a trace body held only
+    // where it was ingested) is never listed: its holding is not advertised.
+    // The filter sits inside the window so `LIMIT` counts only listed blobs.
+    format!(
+        "SELECT b.sha256, c.one IS NOT NULL AS claimed \
        FROM (SELECT sha256 FROM cirislens.federation_blobs WHERE sha256 > $1 \
+              AND NOT (storage_kind = 'inline' AND size_bytes > {}) \
               ORDER BY sha256 LIMIT $2) b \
        LEFT JOIN LATERAL ( \
             SELECT 1 AS one FROM cirislens.federation_attestations a \
              WHERE a.attesting_key_id = $3 AND a.dimension COLLATE \"C\" = $4 \
                AND (a.attestation_envelope::jsonb->'evidence_refs'->>0) = encode(b.sha256, 'hex') \
                AND a.tier = 'federation' \
-             LIMIT 1) c ON true"
-        .to_owned()
+             LIMIT 1) c ON true",
+        crate::federation::trace_blob_floor::EDGE_MAX_BLOB_LEN
+    )
 }
 
 /// v61 — `list_attestations_by_dimension_citing`'s statement (`$1` the
@@ -21490,11 +21495,10 @@ fn pg_row_to_event_row(row: tokio_postgres::Row) -> Result<(i64, TraceEventRow),
             schema_version: row.safe_get_with("schema_version", Error::Backend)?,
             pii_scrubbed: row.safe_get_with("pii_scrubbed", Error::Backend)?,
             original_content_hash: row.safe_get_with("original_content_hash", Error::Backend)?,
-            scrub_signature: row.safe_get_with("scrub_signature", Error::Backend)?,
             scrub_key_id: row.safe_get_with("scrub_key_id", Error::Backend)?,
             scrub_timestamp: row.safe_get_with("scrub_timestamp", Error::Backend)?,
             // v32.0.0 (#690, V127) — read back so a verifier can rebuild the
-            // `scrub_signature` preimage. NULL stays NULL: a pre-v32.0.0 row
+            // scrub-treatment claim. NULL stays NULL: a pre-v32.0.0 row
             // made no treatment claim, and coercing that to `false` would
             // assert it was checked and found unscrubbed.
             // v32.1.0 (#606) — read back so callers can see this node's own
@@ -22275,7 +22279,7 @@ impl crate::read::ReadEngine for PostgresBackend {
                         trace_level, payload, cost_llm_calls, cost_tokens, cost_usd, \
                         signature, signing_key_id, signature_verified, schema_version, \
                         pii_scrubbed, audit_sequence_number, audit_entry_hash, \
-                        audit_signature, original_content_hash, scrub_signature, \
+                        audit_signature, original_content_hash, \
                         scrub_key_id, scrub_timestamp, \
                         scrub_ner_ran, scrub_applied_trace_level, scrub_model_digest, \
                         admitted_at, \
@@ -22316,7 +22320,6 @@ impl crate::read::ReadEngine for PostgresBackend {
             signature: first.safe_get("signature")?,
             signature_key_id: first.safe_get("signing_key_id")?,
             original_content_hash: first.safe_get("original_content_hash")?,
-            scrub_signature: first.safe_get("scrub_signature")?,
             scrub_key_id: first.safe_get("scrub_key_id")?,
             scrub_timestamp: first.safe_get("scrub_timestamp")?,
             pii_scrubbed: first

@@ -7,9 +7,134 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 ## [62.0.5] - unreleased
 
+Every classical-only signature persist made or kept moves under the
+composite (ML-DSA-65 + Ed25519), or goes (CC P1, ahead of the roll).
+
+- **The trace scrub signature is retired.** `ingest::sign_scrub_envelopes`
+  signed a preimage with the plain Ed25519 signer, and nothing verified it.
+  The step is gone; the scrub FACTS stay (`original_content_hash`,
+  `scrub_key_id`, `scrub_timestamp`, `scrub_ner_ran`,
+  `scrub_applied_trace_level`, `scrub_model_digest`: all read by something).
+  Removed: `ingest::ScrubEnvelope::scrub_signature`,
+  `ingest::scrub_preimage`, `ingest::scrub_preimage_v1`,
+  `ingest::SCRUB_PREIMAGE_DOMAIN_V2`, `TraceEventRow::scrub_signature`,
+  `TraceEnvelopeRefs::scrub_signature`, and the `IngestPipeline::signer`
+  field (the pipeline holds `signer_key_id` and no signer); `spawn_persister`
+  loses its `signer` parameter. The `trace_events.scrub_signature` column is
+  LEFT in the shipped schema, no longer written (a shipped migration is
+  immutable); its partial index `trace_events_scrub_key` (`WHERE
+  scrub_signature IS NOT NULL`) therefore indexes no new row.
+- **An earlier-form trace is refused under every verify mode.** A trace with
+  no `trace:complete:v1` statement was refused `earlier_form_object` under
+  `VerifyMode::Full` but stored under `TrustPreVerified` with the agent's
+  bare Ed25519 `signature` and `signature_verified: true`. It is now refused
+  under both, by the same refusal. `TrustPreVerified` stays: it records
+  `verification_source = 'edge'` and nothing else (the statement door
+  verifies in either mode). `signature_ml_dsa_65` stays `Option` for rows
+  stored before 62.0.5.
+- **Only composite signing is exported.** Removed Rust: `Engine::signer()`,
+  `LocalSigner::sign_ed25519`, `PyEngine::keyring_signer()`,
+  `signing::LocalSignerHardwareAdapter` (now crate-private: the last public
+  route to a bare classical `HardwareSigner::sign`),
+  `ffi::signer_capsule::SignerOp::{Sign, PqcSign}` and
+  `SignerOpResult::MaybeSignature`; the fields of `KeyringSignerHandle` are
+  crate-private. Added: `SignerOp::SignComposite { data }` (answers
+  `SignerOpResult::Signature`, 3373 bytes; an engine with no local signer or
+  no ML-DSA-65 half answers `Err`, never a classical-only signature).
+  Removed Python (`PyEngine`): `keyring_signer_capsule`,
+  `local_signer_capsule`; a consumer that read `signer_ops_capsule`'s `Sign`
+  or `PqcSign` op by name gets an `Err` result. `RAW_LAYOUT_CAPSULES` is
+  five rows, not seven.
+- **A stream head's witness cosignatures are checked at store.**
+  `ask::chunks::put_manifest` kept a head's `witness_signatures` unchecked
+  (its doc named `blobs::verify_stream_sth_witnesses`, which never existed).
+  Each is now verified before the head is kept: the witness's key is held,
+  its consistency proof chains to the head, and its composite verifies under
+  that PINNED key (the read-side `sth_form` check). A bad one refuses the
+  head `NotTheHead` led by `stream_sth_witness_cosignature_refused`.
+- **A stream head's signed instant is cut to the substrate's resolution.**
+  `produce_stream_sth` (so `Engine::sign_stream_sth`) truncates its instant
+  (`truncate_to_substrate_resolution`, milliseconds) BEFORE signing. A head
+  signed at nanoseconds was served back by Postgres (microseconds) with
+  different signing bytes, so its producer signature and every cosignature
+  stopped verifying on the served copy. `put_manifest` now refuses a head
+  whose instant has sub-microsecond digits, `NotTheHead` led by
+  `stream_sth_instant_finer_than_substrate`.
+- **The audit STH gets the same fix.** Both Merkle hooks now sign through one
+  producer, `audit::merkle_store::sign_audit_head`, which cuts the instant to
+  the substrate's resolution before signing. Reproduced first (I1568): a
+  head signed at nanoseconds and stored through the real store was served by
+  `latest_sth` at another instant (microseconds) on BOTH sqlite and Postgres,
+  and its signature no longer verified. `store_sth` (both backends) now
+  refuses a head with sub-microsecond digits, led by
+  `audit_sth_instant_finer_than_substrate`, before anything is written.
+- **A trace body over 1 MiB is stored (Eric 12-04, "one blob, local now").**
+  RATCHET measured 7/133 full traces over the 1 MiB inline cap; the door
+  refused them with a generic `store_backend` error. `trace_blob_floor` now
+  stores a trace body up to `TRACE_BLOB_MAX_BYTES` (64 MiB, the whole-read
+  door's bound) as ONE `Inline` row at its SHA-256: the row's `content_hash`,
+  `get_blob`/`has_blob`, the floor, I14 and a sealed envelope are unchanged,
+  and the deployment `inline_bytes_cap` is unchanged for every other blob
+  (`store_blob_local_planned_capped` takes the cap; the old name wraps it).
+  Over the bound the door refuses `trace_blob_too_large`
+  (`IngestError::TraceRefused`) BEFORE the blob or the row is stored.
+  **Held only where ingested:** persist plans and serves no trace body to a
+  peer (`file_row_of` is `None`, `may_serve` is `No` and `may_offer_blob` says
+  `no_file_row` for a trace row), so a body over Edge's `EDGE_MAX_BLOB_LEN`
+  (1 MiB + 4096) never reaches its wire; replication of those bodies is
+  post-roll (#1293). `held_blob_claim_window` (the holding-claim backlog) no longer
+  lists an inline blob over `EDGE_MAX_BLOB_LEN`, so such a body is never
+  advertised as held. A non-file row named to Edge's plan read parks on `file_row_of`
+  returning `None`, a general non-file gap on the post-roll list (a
+  `file_row_of` sibling answering NotHeld / NotAFile / File, #1291).
+
 Erased content leaves the disk, not only the reads. Found by Server on
 62.0.4 (its `erasure_floor_v62` witness).
 
+- **`community_trust_consent_for` is re-sourced on `ask::*` (the capture gate,
+  CC 3.3.1).** It was a v62 stub (`Unsupported`), so Server's trace-sharing
+  loop read no grant. `ask::consent::community_trust_consent` reads the held
+  `consent:community_trust` rows about the node exactly as capacity consent
+  reads its rows: the parties are the node and its owner as one identity
+  (`devices_of` with history, each row's party at that row), the Kernel
+  `consent_state` fold decides, a withdrawn grant is its party's revocation.
+  It reads by CAUSAL PAST: the old `asserted_at` boundary (a signer-chosen
+  instant) is gone, so a fresh grant stands only where it names the
+  withdrawal it follows (`refs.prev`). A row of any other key is never
+  counted. `None` is "no grant held here", never "no grant exists". The
+  three-party `subject_key_ids` check stays with the admitting door. The
+  public signature (`Engine::community_trust_consent_for`, pyo3
+  `community_trust_consent_json`) is unchanged. Witness
+  `tests/community_trust_consent.rs` (sqlite, postgres).
+- **The owner can withdraw the node's capture grant; a fresh grant names the
+  withdrawal it follows (CC 3.3.1, CC 2.4.1.1 rule 2).** Withdrawal authority
+  for a non-author reads the TARGET's `subject_key_ids`, and `consent_row`
+  wrote none for this leaf, so the owner's withdrawal of the node's grant was
+  not admitted. New `produce::community_trust_grant(pen, statement, owner,
+  agent)` states `subject_key_ids` = the node, its owner and the agent key
+  where the host passes one (the producer reads no store: the caller names the
+  owner at the draft's instant). `consent_row` is unchanged. New
+  `ask::consent::community_trust_refs` / `Engine::community_trust_refs`
+  compute `also.voice`, `prev` and `also.cites` over the leaf's held rows
+  about the node, so a fresh grant after a withdrawal has it in its causal
+  past with no row id threaded by the host (a sibling of `consent_refs`, not a
+  flag on it: the two series are told apart only by which leaf is being
+  stated). The Kernel's joint rule still holds: a party's standing withdrawal
+  blocks until THAT party grants again.
+- **An addressed row is served to the peer it addresses (Server#921; CC 2.1,
+  CC 5.4.6, CC 6.1.9).** `ask::audience::may_receive` already answered by the
+  crate's placement (an addressed row is placed at the signer's self and its
+  ONE `for_key_id` recipient) and by the peer's own key or its one live owner's
+  keys; only its docs still said commons-only and `peer` unused. They now say
+  what it does, and `tests/ask_addressed_occurrence.rs` (sqlite, postgres)
+  witnesses it: an occurrence at `self` addressed to A's person is `Yes` for
+  A's node and A, `No` for a third node and a third person; addressed to a node
+  key, `Yes` for that node only; an unaddressed self row is `No` for a
+  stranger; a commons row stays `Yes`; `may_receive_many` agrees. A second
+  occurrence of the SAME device addressed to a contact leaves the device
+  listed once (`seats::devices_of`): its `refs.head` is a held row of the
+  person's roster (the key record or the newest occurrence row), `also.cites`
+  of the device's record is optional, and nothing names the addressed binding.
 - **The node seat belongs to the node key (Server's split home).**
   `register_self_federation_key` told the backend "this key is the node" on
   EVERY call, so after the split the agent engine registering `agent` again

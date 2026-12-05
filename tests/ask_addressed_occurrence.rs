@@ -1,0 +1,397 @@
+//! v62.0.5 (Server#921; CC 2.1, CC 5.4.6, CC 6.1.9) -- an ADDRESSED
+//! occurrence (`identity:occurrence` at `self` with `for_key_id`) is served to
+//! the one peer it addresses and to nobody else: `ask::audience::may_receive`
+//! over a real store, both backends. Postgres runs on a database of its own
+//! when `CIRIS_PERSIST_TEST_PG_URL` is set.
+
+#![cfg(feature = "sqlite")]
+
+#[cfg(feature = "postgres")]
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::audience::{may_receive, may_receive_many, MayReceive};
+use ciris_persist::ask::produce::{
+    further_voice, key_record, occurrence, owner_binding, BindingScope, KeyRecord, Occurrence,
+    OccurrenceKind, Pen,
+};
+use ciris_persist::ask::seats::devices_of;
+use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ed25519_dalek::SigningKey;
+use std::sync::Arc;
+
+fn fresh() -> [u8; 32] {
+    let mut b = [0u8; 32];
+    b[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b
+}
+
+struct Person {
+    engine: Engine,
+    pen: Pen,
+    record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
+}
+
+async fn person(dsn: &str, ty: &str) -> Person {
+    let seed: [u8; 32] = fresh();
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "addr-occ").unwrap();
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&seed),
+        format!("addr-occ-{}", hex::encode(&seed[..4])),
+        Some(Arc::new(mldsa)),
+        Some("addr-occ".into()),
+    ));
+    let engine = Engine::with_signer_pre_genesis(signer.clone(), dsn)
+        .await
+        .expect("engine");
+    let (kid, iss) = signer_identity(&signer).await.expect("identity");
+    let key = composite_public_key(&signer).await.expect("key");
+    let rec: Draft = key_record_draft(&key, &[ty], 0, None, None).expect("record draft");
+    let record = engine.sign_draft(&rec).await.expect("sign record");
+    Person {
+        engine,
+        pen: Pen { kid, iss },
+        record,
+        key,
+    }
+}
+
+async fn put(e: &Engine, st: &[u8]) -> RowId {
+    e.put_edition2_statement(st, None).await.expect("kept");
+    RowId::of_statement(st).expect("row id")
+}
+
+/// `owner` binds `node` (the node voices it too).
+async fn bind_node(store: &Engine, owner: &Person, node: &Person) -> RowId {
+    let bd = owner_binding(
+        &owner.pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Federation,
+        500,
+    )
+    .expect("binding");
+    let o = owner.engine.sign_draft(&bd).await.expect("sign");
+    let n = node
+        .engine
+        .sign_draft(&further_voice(&o, &node.pen).expect("voice"))
+        .await
+        .expect("sign");
+    let id = put(store, &o).await;
+    put(store, &n).await;
+    id
+}
+
+/// What the addressed occurrence names.
+struct Named {
+    head: RowId,
+    cites: Vec<RowId>,
+}
+
+/// `p` adds `dev` as a device at `self`, addressed to `to` where given; the
+/// row's id.
+async fn occurrence_of(
+    store: &Engine,
+    p: &Person,
+    dev: &Person,
+    at_ms: u64,
+    to: Option<&str>,
+    named: &Named,
+) -> RowId {
+    let cites: Vec<[u8; 32]> = named.cites.iter().map(|c| c.0).collect();
+    let occ = occurrence(
+        &p.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: at_ms,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &named.head.0,
+            further_heads: &[],
+            cites: &cites,
+            room_binding_xwing_pubkey: None,
+            for_key_id: to,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("occurrence draft");
+    let by_p = p.engine.sign_draft(&occ).await.expect("person signs");
+    let by_d = dev
+        .engine
+        .sign_draft(&further_voice(&by_p, &dev.pen).expect("voice"))
+        .await
+        .expect("device signs");
+    let id = put(store, &by_p).await;
+    put(store, &by_d).await;
+    id
+}
+
+struct World {
+    store: Engine,
+    a: Person,
+    b: Person,
+    c: Person,
+    na: Person,
+    nc: Person,
+    d: Person,
+    /// B's device `d`: its first (self, unaddressed) occurrence.
+    first: RowId,
+    /// The owner binding of `nc` (at `federation`).
+    federation_binding: RowId,
+    b_head: RowId,
+    dev_record: RowId,
+}
+
+/// A owns node NA; C owns node NC; B has a device D (a self occurrence).
+async fn world(dsn: &str) -> World {
+    let a = person(dsn, "user").await;
+    let b = person(dsn, "user").await;
+    let c = person(dsn, "user").await;
+    let na = person(dsn, "node").await;
+    let nc = person(dsn, "node").await;
+    let d = person(dsn, "user").await;
+    let store = na.engine.clone();
+    for p in [&a, &b, &c, &na, &nc] {
+        put(&store, &p.record).await;
+    }
+    // The device's own record is issued by B.
+    let rec = key_record(&KeyRecord {
+        key: &d.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&b.pen.iss),
+    })
+    .expect("device record draft");
+    let dev_record = put(
+        &store,
+        &d.engine.sign_draft(&rec).await.expect("device signs"),
+    )
+    .await;
+    bind_node(&store, &a, &na).await;
+    let federation_binding = bind_node(&store, &c, &nc).await;
+    let b_head = RowId::of_statement(&b.record).unwrap();
+    let first = occurrence_of(
+        &store,
+        &b,
+        &d,
+        2_000,
+        None,
+        &Named {
+            head: b_head,
+            cites: vec![dev_record],
+        },
+    )
+    .await;
+    World {
+        store,
+        a,
+        b,
+        c,
+        na,
+        nc,
+        d,
+        first,
+        federation_binding,
+        b_head,
+        dev_record,
+    }
+}
+
+async fn ask(w: &World, row: &RowId, peer: &Person) -> MayReceive {
+    let dir = w.store.federation_directory();
+    may_receive(dir.as_ref(), row, &peer.pen.iss)
+        .await
+        .expect("read")
+}
+
+/// B's device `d` listed once and live.
+async fn d_listed_once(w: &World) -> usize {
+    let dir = w.store.federation_directory();
+    devices_of(dir.as_ref(), &w.b.pen.iss, false)
+        .await
+        .expect("devices")
+        .iter()
+        .filter(|x| x.key == w.d.pen.iss)
+        .count()
+}
+
+/// B adds an occurrence of the SAME device addressed to A's PERSON (the
+/// path Server#921 takes): A's node (A owns it) may be served it, a third
+/// node may not, A's own key may, a third person may not. The device is still
+/// listed once.
+async fn addressed_to_a_person(dsn: &str) {
+    let w = world(dsn).await;
+    assert_eq!(d_listed_once(&w).await, 1);
+    // The refs the door wants: `head` a held row of B's roster (B's key
+    // record, or its newest occurrence row); `cites` the device's record is
+    // optional, and nothing names the addressed owner binding.
+    let addressed = occurrence_of(
+        &w.store,
+        &w.b,
+        &w.d,
+        3_000,
+        Some(&w.a.pen.iss),
+        &Named {
+            head: w.b_head,
+            cites: vec![],
+        },
+    )
+    .await;
+    assert_eq!(
+        ask(&w, &addressed, &w.na).await,
+        MayReceive::Yes,
+        "A's node"
+    );
+    assert_eq!(
+        ask(&w, &addressed, &w.nc).await,
+        MayReceive::No,
+        "a third node"
+    );
+    assert_eq!(ask(&w, &addressed, &w.a).await, MayReceive::Yes, "A itself");
+    assert_eq!(
+        ask(&w, &addressed, &w.c).await,
+        MayReceive::No,
+        "a third person"
+    );
+    assert_eq!(d_listed_once(&w).await, 1, "the roster is not edited");
+    // The same, naming the newest occurrence row as `head` and citing the
+    // device record: also admitted, also addressed.
+    let again = occurrence_of(
+        &w.store,
+        &w.b,
+        &w.d,
+        4_000,
+        Some(&w.a.pen.iss),
+        &Named {
+            head: w.first,
+            cites: vec![w.dev_record],
+        },
+    )
+    .await;
+    assert_eq!(ask(&w, &again, &w.na).await, MayReceive::Yes);
+    assert_eq!(ask(&w, &again, &w.nc).await, MayReceive::No);
+    assert_eq!(d_listed_once(&w).await, 1);
+}
+
+/// Addressed to a NODE key: Yes for that node, No for another.
+async fn addressed_to_a_node(dsn: &str) {
+    let w = world(dsn).await;
+    let row = occurrence_of(
+        &w.store,
+        &w.b,
+        &w.d,
+        3_000,
+        Some(&w.na.pen.iss),
+        &Named {
+            head: w.b_head,
+            cites: vec![],
+        },
+    )
+    .await;
+    assert_eq!(ask(&w, &row, &w.na).await, MayReceive::Yes, "the addressee");
+    assert_eq!(ask(&w, &row, &w.nc).await, MayReceive::No, "another node");
+}
+
+/// What the read does NOT change: the unaddressed self occurrence is not
+/// served to a node outside B's self, and a commons row is still Yes.
+async fn unaddressed_and_commons(dsn: &str) {
+    let w = world(dsn).await;
+    let r = ask(&w, &w.first, &w.nc).await;
+    assert_eq!(
+        r,
+        MayReceive::No,
+        "an unaddressed self row is not for a stranger: {r:?}"
+    );
+    let r = ask(&w, &w.first, &w.na).await;
+    assert_eq!(r, MayReceive::No, "nor for a node of A: {r:?}");
+    // C's node binding at `federation` is commons: Yes for everyone.
+    assert_eq!(ask(&w, &w.federation_binding, &w.na).await, MayReceive::Yes);
+    assert_eq!(ask(&w, &w.federation_binding, &w.nc).await, MayReceive::Yes);
+    // `may_receive_many` agrees with the per-row answers.
+    let addressed = occurrence_of(
+        &w.store,
+        &w.b,
+        &w.d,
+        3_000,
+        Some(&w.a.pen.iss),
+        &Named {
+            head: w.b_head,
+            cites: vec![],
+        },
+    )
+    .await;
+    let rows = [w.first, w.federation_binding, addressed];
+    let dir = w.store.federation_directory();
+    let many = may_receive_many(dir.as_ref(), &rows, &w.na.pen.iss)
+        .await
+        .expect("many");
+    for (id, got) in many {
+        assert_eq!(got, ask(&w, &id, &w.na).await);
+    }
+}
+
+fn big<F, Fut>(f: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(64 << 20)
+                .build()
+                .expect("runtime")
+                .block_on(f());
+        })
+        .expect("thread")
+        .join()
+        .expect("the test body");
+}
+
+macro_rules! both {
+    ($name:ident, $body:ident) => {
+        mod $name {
+            use super::*;
+            #[test]
+            fn sqlite() {
+                big(|| $body("sqlite::memory:"));
+            }
+            #[cfg(feature = "postgres")]
+            #[test]
+            fn postgres() {
+                big(|| async {
+                    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+                        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                        return;
+                    };
+                    $body(&dsn).await;
+                    fresh_pg::drop_pg(&base, &name).await;
+                });
+            }
+        }
+    };
+}
+
+both!(person_addressee, addressed_to_a_person);
+both!(node_addressee, addressed_to_a_node);
+both!(unaddressed_commons, unaddressed_and_commons);

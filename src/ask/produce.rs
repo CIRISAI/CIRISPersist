@@ -3992,6 +3992,43 @@ pub struct ConsentStatement<'a> {
 /// without `scope`, a body with `note`; `edition2_payload_invalid` for a
 /// dimension of no registered family.
 pub fn consent_row(pen: &Pen, c: &ConsentStatement<'_>) -> Result<Draft, Error> {
+    consent_row_naming(pen, c, &[])
+}
+
+/// **A NODE'S `consent:community_trust` GRANT** (CC 3.3.1): the row about
+/// `node`, signed by the node itself or by a roster key of its owner, whose
+/// `subject_key_ids` names the node, its OWNER and, where the host passes
+/// one, the AGENT key that acts on it, so the owner can always withdraw it
+/// (CC 2.4.1.1 rule 2: the target names its subjects). `st` is the
+/// statement as [`consent_row`] takes it, with `dimension`
+/// `consent:community_trust:v1` and `subject` the node; the owner is the node's
+/// owner at the draft's instant (the caller reads it: this producer reads no
+/// store).
+///
+/// # Errors
+/// `InvalidArgument` as [`consent_row`], and for a `st` that is not a
+/// community-trust grant about `node`.
+pub fn community_trust_grant(
+    pen: &Pen,
+    st: &ConsentStatement<'_>,
+    owner: &str,
+    agent: Option<&str>,
+) -> Result<Draft, Error> {
+    if !st.dimension.starts_with(OWNER_CONSENT) {
+        return Err(Error::InvalidArgument(
+            "community_trust_grant: the dimension is consent:community_trust".into(),
+        ));
+    }
+    let mut subjects: Vec<&str> = vec![st.subject, owner];
+    subjects.extend(agent);
+    consent_row_naming(pen, st, &subjects)
+}
+
+fn consent_row_naming(
+    pen: &Pen,
+    c: &ConsentStatement<'_>,
+    subjects: &[&str],
+) -> Result<Draft, Error> {
     let bad = |m: &str| Error::InvalidArgument(format!("consent_row: {m}"));
     let person = PERSON_CONSENT.iter().any(|p| c.dimension.starts_with(p));
     // CC 3.3.1 (corrected): a `consent:scope:{kind}` row is admitted as any
@@ -4025,6 +4062,12 @@ pub fn consent_row(pen: &Pen, c: &ConsentStatement<'_>) -> Result<Draft, Error> 
     }
     if let Some(k) = c.for_key {
         m.push((t("for_key_id"), t(k)));
+    }
+    if !subjects.is_empty() {
+        let mut subs: Vec<Value> = subjects.iter().map(|k| t(k)).collect();
+        subs.sort_by_key(cde::encode);
+        subs.dedup();
+        m.push((t("subject_key_ids"), Value::Array(subs)));
     }
     if let Some(u) = c.valid_until_ms {
         m.push((t("valid_until"), Value::Uint(u)));

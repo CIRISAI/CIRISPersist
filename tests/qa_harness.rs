@@ -44,7 +44,6 @@ use std::time::Instant;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use ciris_keyring::{Ed25519SoftwareSigner, HardwareSigner};
 use ed25519_dalek::SigningKey;
 
 use ciris_persist::federation::edition2::{emit, ingest as e2ingest, produce};
@@ -57,7 +56,6 @@ use ciris_persist::scrub::NullScrubber;
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::store::types::TraceEventRow;
 use ciris_persist::store::Backend;
-use ciris_persist::verify::canonical::Canonicalizer;
 use ciris_persist::verify::PythonJsonDumpsCanonicalizer;
 
 // ─── shared fixtures ───────────────────────────────────────────────
@@ -66,12 +64,6 @@ use ciris_persist::verify::PythonJsonDumpsCanonicalizer;
 /// plane the statement door reads, and the blob plane the trace lands on.
 trait QaBackend: Backend + FederationDirectory + BlobStorage + Send + Sync + 'static {}
 impl<T: Backend + FederationDirectory + BlobStorage + Send + Sync + 'static> QaBackend for T {}
-
-fn test_signer() -> Box<dyn HardwareSigner> {
-    let mut s = Ed25519SoftwareSigner::new("qa-harness-signer");
-    s.import_key(&[0x42u8; 32]).expect("import_key");
-    Box::new(s) as Box<dyn HardwareSigner>
-}
 
 const DAY_MS: u64 = 86_400_000;
 
@@ -339,7 +331,6 @@ async fn high_volume_concurrent_agents_on<B: QaBackend>(backend: Arc<B>) {
     const N_BATCHES_PER_AGENT: usize = 16;
     const COMPONENTS_PER_BATCH: usize = 6;
 
-    let signer = Arc::<dyn HardwareSigner>::from(test_signer());
     let signer_key_id = "qa-harness-signer".to_owned();
 
     let mut agents = Vec::new();
@@ -362,7 +353,6 @@ async fn high_volume_concurrent_agents_on<B: QaBackend>(backend: Arc<B>) {
             )
             .await;
             let backend = backend.clone();
-            let signer = signer.clone();
             let signer_key_id = signer_key_id.clone();
             let verified = verified.clone();
             tasks.push(tokio::spawn(async move {
@@ -370,7 +360,6 @@ async fn high_volume_concurrent_agents_on<B: QaBackend>(backend: Arc<B>) {
                     backend: &*backend,
                     canonicalizer: &PythonJsonDumpsCanonicalizer,
                     scrubber: &NullScrubber,
-                    signer: &*signer,
                     signer_key_id: &signer_key_id,
                 };
                 let s = pipeline
@@ -436,13 +425,11 @@ async fn high_volume_concurrent_agents_postgres() {
 /// `Cow<'static, str>` fix should hold), and nothing is stored.
 async fn av5_schema_version_flood_on<B: QaBackend>(backend: Arc<B>) {
     const N: usize = 10_000;
-    let signer = test_signer();
 
     let pipeline = IngestPipeline {
         backend: &*backend,
         canonicalizer: &PythonJsonDumpsCanonicalizer,
         scrubber: &NullScrubber,
-        signer: &*signer,
         signer_key_id: "qa-harness-signer",
     };
 
@@ -515,12 +502,10 @@ async fn av6_json_bomb_depth() {
         "trace_level": "generic", "trace_schema_version": "2.7.0",
     });
     let backend = ciris_persist::store::test_backend::test_backend();
-    let signer = test_signer();
     let pipeline = IngestPipeline {
         backend: &backend,
         canonicalizer: &PythonJsonDumpsCanonicalizer,
         scrubber: &NullScrubber,
-        signer: &*signer,
         signer_key_id: "qa",
     };
     let err = pipeline
@@ -541,7 +526,6 @@ async fn av6_json_bomb_depth() {
 /// Pre-v0.1.2 this would have collided; v0.1.2 added agent_id_hash
 /// as the dedup-key prefix. Both rows must persist, each its own agent's.
 async fn av9_cross_agent_dedup_on<B: QaBackend>(backend: Arc<B>) {
-    let signer = test_signer();
     let a = register_agent(&*backend, 0xAA).await;
     let b = register_agent(&*backend, 0xBB).await;
 
@@ -569,7 +553,6 @@ async fn av9_cross_agent_dedup_on<B: QaBackend>(backend: Arc<B>) {
         backend: &*backend,
         canonicalizer: &PythonJsonDumpsCanonicalizer,
         scrubber: &NullScrubber,
-        signer: &*signer,
         signer_key_id: "qa",
     };
     let s_a = pipeline.receive_and_persist(&bytes_a).await.unwrap();
@@ -608,135 +591,163 @@ async fn av9_cross_agent_dedup_postgres() {
     .await;
 }
 
-// ─── Scenario E: AV-24 sign-verify round-trip on every row ─────────
+// ─── Scenario E: AV-24 scrub facts on every row, signed by none ────
 
-/// Every persisted row's scrub_signature ed25519_verifies against the
-/// signer's public key + a preimage rebuilt from persisted columns. Tests at
-/// scale.
-///
-/// v62.0.0 (P7-fix8) — the node's scrub signature is the provenance of a
-/// trace this node scrubbed and stored LOCALLY: an unsigned trace a relay
-/// hands over under `VerifyMode::TrustPreVerified` (local-only, never
-/// served). A row-form trace's rows are its agent's statement's (scenario A
-/// asserts their attribution); the node signs no scrub over them. So this
-/// scenario runs the relay path, where the property lives.
-async fn av24_sign_verify_round_trip_all_rows_on<B: QaBackend>(backend: Arc<B>) {
+/// Every persisted row carries the scrub FACTS (what the scrubber saw and
+/// did, under which deployment key and instant), rebuilt from the stored
+/// columns, and NO scrub signature: v62.0.5 retired the plain-Ed25519 scrub
+/// signature (nothing verified it), and `TraceEventRow` /
+/// `TraceEnvelopeRefs` no longer have the field (compile-level: this file
+/// does not name it). The signed object is the agent's own composite
+/// statement, scenario A's attribution.
+async fn av24_scrub_facts_on_every_row_on<B: QaBackend>(backend: Arc<B>) {
     const N_BATCHES: usize = 32;
     const COMPONENTS: usize = 8;
 
-    let signer = Arc::<dyn HardwareSigner>::from(test_signer());
     let signer_key_id = "qa-harness-signer".to_owned();
-    // The relay's attribution names a key this node holds (as I3482 does).
     let agent = register_agent(&*backend, 0x42).await;
-    let start = agent.trace_at;
 
     let mut tasks = Vec::new();
     for b in 0..N_BATCHES {
-        let mut trace = trace_value(
+        let bytes = row_batch(
+            &agent,
             "hash-qa",
             &format!("trace-{b:04}"),
             &format!("th-{b:04}"),
             COMPONENTS,
-            start,
-            seq_data,
-        );
-        trace["signature_key_id"] = serde_json::json!(agent.iss);
-        let bytes = batch(vec![serde_json::json!({
-            "event_type": "complete_trace", "trace_level": "generic", "trace": trace,
-        })]);
+        )
+        .await;
         let backend = backend.clone();
-        let signer = signer.clone();
         let signer_key_id = signer_key_id.clone();
         tasks.push(tokio::spawn(async move {
             let pipeline = IngestPipeline {
                 backend: &*backend,
                 canonicalizer: &PythonJsonDumpsCanonicalizer,
                 scrubber: &NullScrubber,
-                signer: &*signer,
                 signer_key_id: &signer_key_id,
             };
-            pipeline
-                .receive_and_persist_with(&bytes, VerifyMode::TrustPreVerified)
-                .await
-                .unwrap();
+            pipeline.receive_and_persist(&bytes).await.unwrap();
         }));
     }
     for t in tasks {
         t.await.unwrap();
     }
 
-    // Verify each row's scrub_signature against the signer's pubkey.
-    let pubkey_bytes = signer.public_key().await.unwrap();
-    let pubkey_arr: [u8; 32] = pubkey_bytes.as_slice().try_into().unwrap();
-    let pubkey = ed25519_dalek::VerifyingKey::from_bytes(&pubkey_arr).unwrap();
-
     let snap = events(&*backend).await;
     assert_eq!(snap.len(), N_BATCHES * COMPONENTS);
-    // v32.0.0 (CIRISPersist#690) — the preimage is the whole envelope, and it
-    // is rebuilt here ENTIRELY from persisted columns. Verifying against
-    // `canonical(payload)` alone stopped being correct when the signature
-    // widened to cover the treatment claims; verifying against a preimage
-    // assembled from the in-memory envelope would be a restatement rather than
-    // a check, because the envelope holds fields the row may not.
-    //
-    // Every row, not a sample: `scenario E` exists to prove the property holds
-    // across the whole batch set, and a per-row `expect` here is what would
-    // localise a partial write path (one door stamping the columns, another
-    // not) rather than reporting "some row failed".
+    // Every row, not a sample: a per-row message localises a partial write
+    // path (one door stamping the facts, another not).
     for (i, row) in snap.iter().enumerate() {
         assert_eq!(row.scrub_key_id.as_deref(), Some("qa-harness-signer"));
-        let payload = serde_json::Value::Object(row.payload.clone());
-        let canon = PythonJsonDumpsCanonicalizer
-            .canonicalize_value(&payload)
-            .unwrap();
-        let post_sha = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(&canon));
-        let preimage = ciris_persist::ingest::scrub_preimage(
-            &post_sha,
+        assert!(
             row.original_content_hash
                 .as_deref()
-                .unwrap_or_else(|| panic!("row {i}: original_content_hash not persisted")),
-            row.scrub_ner_ran
-                .unwrap_or_else(|| panic!("row {i}: scrub_ner_ran not persisted")),
-            row.scrub_applied_trace_level
-                .as_deref()
-                .unwrap_or_else(|| panic!("row {i}: scrub_applied_trace_level not persisted")),
-            row.scrub_model_digest.as_deref(),
-            row.scrub_key_id
-                .as_deref()
-                .unwrap_or_else(|| panic!("row {i}: scrub_key_id not persisted")),
-            row.scrub_timestamp
-                .unwrap_or_else(|| panic!("row {i}: scrub_timestamp not persisted")),
+                .is_some_and(|h| h.strip_prefix("sha256:").is_some_and(|x| x.len() == 64)),
+            "row {i}: original_content_hash not persisted"
         );
-        let sig_bytes = BASE64
-            .decode(row.scrub_signature.as_ref().unwrap())
-            .unwrap();
-        let sig_arr: [u8; 64] = sig_bytes.as_slice().try_into().unwrap();
-        let sig = ed25519_dalek::Signature::from_bytes(&sig_arr);
-        pubkey.verify_strict(&preimage, &sig).unwrap_or_else(|_| {
-            panic!(
-                "row {i}: scrub_signature must verify against a preimage rebuilt \
-                 from persisted columns — a peer has nothing else to work from"
-            )
-        });
+        assert_eq!(
+            row.scrub_ner_ran,
+            Some(false),
+            "row {i}: scrub_ner_ran not persisted (the NullScrubber ran no NER pass)"
+        );
+        assert_eq!(
+            row.scrub_applied_trace_level.as_deref(),
+            Some("generic"),
+            "row {i}: scrub_applied_trace_level not persisted"
+        );
+        assert!(
+            row.scrub_timestamp.is_some(),
+            "row {i}: scrub_timestamp not persisted"
+        );
     }
     println!(
-        "scenario E: {} rows, all scrub_signatures ed25519_verified",
+        "scenario E: {} rows, every one carrying its scrub facts",
         snap.len()
     );
 }
 
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn av24_sign_verify_round_trip_all_rows() {
-    av24_sign_verify_round_trip_all_rows_on(sqlite()).await;
+async fn av24_scrub_facts_on_every_row() {
+    av24_scrub_facts_on_every_row_on(sqlite()).await;
 }
 
 #[cfg(feature = "postgres")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn av24_sign_verify_round_trip_all_rows_postgres() {
+async fn av24_scrub_facts_on_every_row_postgres() {
     on_fresh_pg(
         "e",
-        av24_sign_verify_round_trip_all_rows_on::<ciris_persist::store::PostgresBackend>,
+        av24_scrub_facts_on_every_row_on::<ciris_persist::store::PostgresBackend>,
+    )
+    .await;
+}
+
+// ─── Scenario E2: an earlier-form trace is refused under EVERY mode ──
+
+/// v62.0.5 (CC P1: every classical-only signature moves under the composite)
+/// — a trace with no edition-2 statement, carrying the agent's bare Ed25519
+/// `signature` (and an ML-DSA half), is refused `earlier_form_object` under
+/// `VerifyMode::Full` AND under `VerifyMode::TrustPreVerified`, with ONE
+/// refusal (same kind), and nothing is stored. It used to be stored under
+/// `TrustPreVerified` as a row with `signature_verified = true`.
+async fn earlier_form_trace_is_refused_under_every_verify_mode_on<B: QaBackend>(backend: Arc<B>) {
+    let agent = register_agent(&*backend, 0x5E).await;
+    let mut trace = trace_value("hash-e2", "trace-e2", "th-e2", 2, agent.trace_at, seq_data);
+    trace["signature"] = serde_json::json!(BASE64.encode([7u8; 64]));
+    trace["signature_key_id"] = serde_json::json!(agent.iss);
+    trace["signature_ml_dsa_65"] = serde_json::json!(BASE64.encode([9u8; 3309]));
+    let bytes = batch(vec![serde_json::json!({
+        "event_type": "complete_trace", "trace_level": "generic", "trace": trace,
+    })]);
+    let pipeline = IngestPipeline {
+        backend: &*backend,
+        canonicalizer: &PythonJsonDumpsCanonicalizer,
+        scrubber: &NullScrubber,
+        signer_key_id: "qa",
+    };
+    let mut refusals = Vec::new();
+    for mode in [VerifyMode::Full, VerifyMode::TrustPreVerified] {
+        let err = pipeline
+            .receive_and_persist_with(&bytes, mode)
+            .await
+            .expect_err("an earlier-form trace is refused in every mode");
+        refusals.push((mode, err.kind(), format!("{err}")));
+    }
+    for (mode, kind, _) in &refusals {
+        assert_eq!(
+            *kind, "earlier_form_object",
+            "{mode:?}: the earlier-form refusal, by name"
+        );
+    }
+    assert_eq!(
+        refusals[0].1, refusals[1].1,
+        "one refusal for a host, whichever mode"
+    );
+    assert_eq!(
+        refusals[0].2, refusals[1].2,
+        "the same refusal text under both modes"
+    );
+    assert!(
+        events(&*backend).await.is_empty(),
+        "an earlier-form trace stores no row under any mode"
+    );
+    println!("scenario E2: earlier-form refused under Full and TrustPreVerified, nothing stored");
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn earlier_form_trace_is_refused_under_every_verify_mode() {
+    earlier_form_trace_is_refused_under_every_verify_mode_on(sqlite()).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test]
+async fn earlier_form_trace_is_refused_under_every_verify_mode_postgres() {
+    on_fresh_pg(
+        "e2",
+        earlier_form_trace_is_refused_under_every_verify_mode_on::<
+            ciris_persist::store::PostgresBackend,
+        >,
     )
     .await;
 }
@@ -752,7 +763,6 @@ async fn av19_graceful_shutdown_under_load_on<B: QaBackend>(backend: Arc<B>) {
     let dir = tempfile::tempdir().unwrap();
     let journal = Arc::new(Journal::open(dir.path().join("j.redb")).unwrap());
     let agent = register_agent(&*backend, 0xC0).await;
-    let signer = Arc::<dyn HardwareSigner>::from(test_signer());
 
     let (handle, persister) = spawn_persister(
         DEFAULT_QUEUE_DEPTH,
@@ -760,7 +770,6 @@ async fn av19_graceful_shutdown_under_load_on<B: QaBackend>(backend: Arc<B>) {
         Arc::new(PythonJsonDumpsCanonicalizer),
         Arc::new(NullScrubber),
         journal,
-        signer,
         "qa-harness-signer".to_owned(),
     );
 
@@ -820,7 +829,6 @@ async fn av19_graceful_shutdown_under_load_postgres() {
 /// MAX_ATTEMPT_INDEX bound holds; values above the cap reject typed, and
 /// nothing of the trace is kept: no row, no `trace_events`, no blob.
 async fn av17_attempt_index_out_of_range_on<B: QaBackend>(backend: Arc<B>) {
-    let signer = test_signer();
     let agent = register_agent(&*backend, 0x17).await;
 
     // A trace with attempt_index = 4_294_967_296 (u32::MAX + 1).
@@ -849,7 +857,6 @@ async fn av17_attempt_index_out_of_range_on<B: QaBackend>(backend: Arc<B>) {
         backend: &*backend,
         canonicalizer: &PythonJsonDumpsCanonicalizer,
         scrubber: &NullScrubber,
-        signer: &*signer,
         signer_key_id: "qa",
     };
     let err = pipeline.receive_and_persist(&bytes).await.unwrap_err();
@@ -1124,4 +1131,110 @@ async fn local_door_keeps_the_trace_as_emitted_postgres() {
         local_door_keeps_the_trace_as_emitted_on::<ciris_persist::store::PostgresBackend>,
     )
     .await;
+}
+
+// ─── Scenario F: a trace body over the inline cap ───────────────────
+
+/// v62.0.5 — a row-form trace whose body is over the 1 MiB inline cap is
+/// admitted (Eric 12-04: "one blob, local now"): stored as ONE inline blob at
+/// its SHA-256, its `trace_events` projected, the body read back
+/// byte-identical by the row's `content_hash`. Persist plans and serves no
+/// trace body to a peer: for the held trace row `file_row_of` is `None` and
+/// `may_serve` is `No`, and the digest has no custody receipt.
+async fn a_trace_over_the_inline_cap_on<B: QaBackend>(backend: Arc<B>, body_bytes: usize) {
+    use ciris_persist::ask::blobs::{file_row_of, may_serve, MayServe};
+    use ciris_persist::federation::edition2::names::RowId;
+    let agent = register_agent(&*backend, 0x6B).await;
+    // ~body_bytes of body: 12 components padded to size.
+    let pad = body_bytes / 12;
+    let big = move |i: usize| {
+        let mut data = seq_data(i);
+        data.insert("text".into(), serde_json::json!("x".repeat(pad)));
+        data
+    };
+    let trace = trace_value("hash-big", "trace-big", "th-big", 12, agent.trace_at, big);
+    let (event, blob) = row_event(&agent, &trace).await;
+    assert!(
+        blob.len() > 1024 * 1024,
+        "the body is over the inline cap: {}",
+        blob.len()
+    );
+    let statement = BASE64
+        .decode(event["statement"].as_str().expect("statement"))
+        .expect("base64");
+    let bytes = batch(vec![event]);
+    let pipeline = IngestPipeline {
+        backend: &*backend,
+        canonicalizer: &PythonJsonDumpsCanonicalizer,
+        scrubber: &NullScrubber,
+        signer_key_id: "qa",
+    };
+    let summary = pipeline
+        .receive_and_persist(&bytes)
+        .await
+        .expect("a trace body over 1 MiB is admitted");
+    assert_eq!(summary.signatures_verified, 1, "its row is admitted");
+    assert_eq!(
+        events(&*backend).await.len(),
+        12,
+        "its events are projected"
+    );
+    // The body, by the sha256 the row names, byte-identical.
+    let sha: [u8; 32] = <sha2::Sha256 as sha2::Digest>::digest(&blob).into();
+    assert!(backend.has_blob(&sha).await.unwrap(), "held at its digest");
+    match backend.get_blob(&sha).await.unwrap() {
+        Some(ciris_persist::federation::BlobBody::Inline(got)) => {
+            assert_eq!(got, blob, "the body reads back byte-identical");
+        }
+        other => panic!("one inline blob at the row's hash: {other:?}"),
+    }
+    // Persist serves and plans no trace body to a peer.
+    let row = RowId::of_statement(&statement).expect("the row id");
+    let peer = agent.iss.clone();
+    assert_eq!(
+        file_row_of(&*backend, &row).await.unwrap(),
+        None,
+        "a trace row is not a file row"
+    );
+    assert_eq!(
+        may_serve(&*backend, &peer, &row, &sha).await.unwrap(),
+        MayServe::No,
+        "may_serve is No for a trace row"
+    );
+    // No gate offers it either: a trace digest names no file row.
+    use ciris_persist::present::k5::planes::LinkShaping;
+    let to_peer = ciris_persist::present::k5::copy::LinkFacts {
+        attributed: Some(peer.clone()),
+        key_matches_row: true,
+        announced: false,
+        shaping: LinkShaping::None,
+        wants: ciris_persist::present::k5::copy::Want::Bytes,
+        whole_size: blob.len() as u64,
+    };
+    let verdict = ciris_persist::ask::blobs::may_offer_blob(
+        &*backend, &agent.iss, &peer, &sha, &to_peer, true,
+    )
+    .await
+    .expect("the gate answers");
+    assert_eq!(
+        verdict.word(),
+        "no_file_row",
+        "a trace digest is never offered (no file row names it)"
+    );
+    println!(
+        "scenario F: {} B trace admitted, held, not served",
+        blob.len()
+    );
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_trace_over_the_inline_cap() {
+    a_trace_over_the_inline_cap_on(sqlite(), 1_230_000).await;
+}
+
+#[cfg(feature = "postgres")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_trace_over_the_inline_cap_postgres() {
+    on_fresh_pg("f", |b| a_trace_over_the_inline_cap_on(b, 1_230_000)).await;
 }

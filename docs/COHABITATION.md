@@ -300,19 +300,17 @@ by the compiler — CIRISPersist#320). Prefer them:
 |---|---|---|
 | `directory_ops_capsule` | the federation directory, ABI-stable | #320 |
 | `outbound_queue_ops_capsule` | the outbound queue, ABI-stable | #320 |
-| `signer_ops_capsule` | the node's signer, ABI-stable — **security-critical**: it lets the holder sign as this node | #320 |
+| `signer_ops_capsule` | the node's signer, ABI-stable — **security-critical**: it lets the holder sign as this node, with the composite (ML-DSA-65 + Ed25519) signature only (v62.0.5) | #320 |
 | `executor_capsule` | the async executor, ABI-stable | #157 |
 | `runtime_handle_capsule` | a clone of the engine's own `tokio::runtime::Handle`, sourced from `self` rather than the static | #111 |
-| `local_signer_capsule` | the transport-identity `LocalSigner` | #119 |
 | `trust_scoring_capsule` | `Arc<dyn TrustScoring>` from the installed admission gate | #129 |
 | `blob_storage_capsule` | the blob-storage substrate | #115 |
 | `federation_directory_capsule` | `Arc<dyn FederationDirectory>` (raw vtable; use `directory_ops_capsule`) | #109 |
 | `outbound_queue_capsule` | outbound-queue substrate (raw; use `outbound_queue_ops_capsule`) | #109 |
-| `keyring_signer_capsule` | `KeyringSignerHandle`, reusing the host's signer per rule 1 (raw; use `signer_ops_capsule`) | #109 |
 
-The seven capsules that are not ABI-stable (`runtime_handle`, `local_signer`,
-`trust_scoring`, `blob_storage`, `federation_directory`, `outbound_queue`,
-`keyring_signer`) hand over a raw Rust value that the consumer reads with its
+The five capsules that are not ABI-stable (`runtime_handle`,
+`trust_scoring`, `blob_storage`, `federation_directory`, `outbound_queue`)
+hand over a raw Rust value that the consumer reads with its
 own compiled copy of persist's layout. Since 61.2.0 (CIRISPersist#1242) each
 is named `ciris_persist::<capsule>@<CARGO_PKG_VERSION>`
 (`ffi::capsule_names`), and a consumer unwraps one with

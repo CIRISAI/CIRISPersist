@@ -358,7 +358,6 @@ Engine	is_canonical	nomological
 Engine	is_closed	structural	
 Engine	is_load_bearing_json	deontic	
 Engine	keyring_path	ontological	
-Engine	keyring_signer_capsule	structural	
 Engine	keyring_storage_kind	ontological	
 Engine	latest_stream_sth	testimonial	log_commitment
 Engine	ledger_advance_head	deontic	
@@ -437,7 +436,6 @@ Engine	local_pqc_key_id	ontological
 Engine	local_pqc_public_key_b64	ontological	
 Engine	local_public_key_b64	ontological	
 Engine	seal_trace_statement	ontological	
-Engine	local_signer_capsule	structural	
 Engine	locale_leaf_hash_hex	pragmatic	
 Engine	locale_merkle_root_hex	pragmatic	
 Engine	lock_get	procedural	

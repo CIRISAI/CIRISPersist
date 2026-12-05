@@ -1,28 +1,25 @@
 //! v52.0.0 (CIRISPersist#946; CC 3.3.1 `consent:community_trust`, the capture
 //! gate of the three-artifact trace-sharing chain) — **a node owner's
 //! standing grant that the node's sealed reasoning traces may be captured**
-//! for the community-trust plane, and the ONE fold that decides whether it
+//! for the community-trust plane, and the ONE read that decides whether it
 //! stands.
 //!
-//! The row is about the node (`attested_key_id == node`) and is the node's own
-//! (`attesting_key_id == node`) or — v59.0.0 (CIRISPersist#1096, CC 3.3.1 rc9
-//! `1a46e03`) — its owner's: a live roster key of the owner's fedID at the
-//! grant's `asserted_at`. In both forms `subject_key_ids` names the node, the
-//! agent key that acts on it and the key that was the node's owner
-//! **at the grant's own `asserted_at`** — `owner_of(node)` resolved at that
-//! instant over the replicated owner-binding rows, never the receiver's
-//! current view — so the owner can always revoke it (their `withdraws` admits
-//! on the CC 2.4.1.1 third-party path, rule 2) whatever ownership later
-//! becomes, and every peer reaches the same verdict.
+//! The row is about the node (`sub` = the node) and is the node's own or its
+//! owner's. **The v62 read** is [`crate::ask::consent::community_trust_consent`],
+//! the same plumbing as capacity consent: the parties are the node and its
+//! owner as ONE identity (every roster key of the owner, evicted ones too,
+//! each row attributed to the person its signer speaks for AT THAT ROW), and
+//! the Kernel's `consent_state` fold decides. It reads by CAUSAL PAST, never
+//! by a signer-chosen instant: a withdrawal of a grant ends it whatever
+//! `asserted_at` either row states, and a fresh grant stands only where it
+//! names (in `refs.prev`) the withdrawal it follows. A row of any other key is
+//! no party's and is never counted. An expired grant (`valid_until` past)
+//! drops.
 //!
-//! **The fold (normative):** rows are grouped by `attested_key_id`. A
-//! `withdraws` / `recants` is a BOUNDARY, not a deletion: the latest admitted
-//! revocation's `asserted_at` is `R`, and every grant with `asserted_at ≤ R`
-//! is out, whichever row the revocation named — so revoking the newest grant
-//! never resurrects an older one. Among the grants after `R` (all of them, if
-//! there is no revocation) the latest `asserted_at` wins, ties on the
-//! smallest attestation id; no grant means no consent. Capture resumes only
-//! on a FRESH grant asserted after `R`.
+//! **Honesty.** `None` is "no grant held HERE", never "no grant exists": a
+//! grant whose past is not all held is not counted. The three-party
+//! `subject_key_ids` of a grant (node, owner, agent key) is a gate of the door
+//! that admits the row, not of this read.
 
 use super::{Attestation, Error, FederationDirectory};
 
@@ -30,11 +27,6 @@ use super::{Attestation, Error, FederationDirectory};
 pub const COMMUNITY_TRUST_DIMENSION: &str = "consent:community_trust:v1";
 /// The family stem every version of the leaf shares.
 pub const COMMUNITY_TRUST_PREFIX: &str = "consent:community_trust";
-
-fn is_community_trust(row: &Attestation) -> bool {
-    super::admission::envelope_dimension(&row.attestation_envelope)
-        .is_some_and(|d| d == COMMUNITY_TRUST_PREFIX || d.starts_with("consent:community_trust:"))
-}
 
 /// v59.0.0 (CIRISPersist#1096) — the refusal token for a grant authored by a
 /// key that is neither the node nor a live roster key of the node's owner at
@@ -46,73 +38,43 @@ pub const ATTESTER_NOT_OWNER: &str = "community_trust_attester_not_owner";
 /// the grant's `asserted_at`, and the agent key that acts on the node.
 pub const SUBJECTS_INCOMPLETE: &str = "community_trust_subjects_incomplete";
 
-/// Does `subjects` name all three parties (CC 3.3.1 rc9 `1a46e03`): `node`,
-/// one of `owners` (the owner at the grant's instant), and an agent key — a
-/// held key of the `agent` role that is neither?
-async fn names_three_parties(
-    directory: &dyn FederationDirectory,
-    subjects: &[String],
-    node: &str,
-    owners: &std::collections::BTreeSet<String>,
-) -> Result<bool, Error> {
-    if !subjects.iter().any(|s| s == node) {
-        return Ok(false);
-    }
-    for s in subjects {
-        if s == node || owners.contains(s) {
-            continue;
-        }
-        if directory.lookup_public_key(s).await?.is_some_and(|k| {
-            super::types::identity_type::set_contains(
-                &k.identity_type,
-                super::types::identity_type::AGENT,
-            )
-        }) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-/// The owners in force over `node` at `at`, as granters and as the selves
-/// they signed as ([`self_of_at`](super::self_roster::self_of_at)): a second
-/// device restating its self's binding names the same owner.
-async fn owners_at(
-    directory: &dyn FederationDirectory,
-    node: &str,
-    at: chrono::DateTime<chrono::Utc>,
-) -> Result<std::collections::BTreeSet<String>, Error> {
-    let granters = super::admission::owner_granters_in_force_at(directory, node, at).await?;
-    let mut owners = granters.clone();
-    for g in &granters {
-        owners.insert(super::self_roster::self_of_at(directory, g, at).await?);
-    }
-    Ok(owners)
-}
-
 /// **The read door** — `Engine::community_trust_consent_for`, pyo3
 /// `community_trust_consent_json`: the standing capture grant for `node`, if
-/// any. Reads the rows about the node and folds them; never a stored verdict.
+/// any (of a concurrent frontier, the row of the smallest id). Reads the rows
+/// about the node and folds them; never a stored verdict.
+///
+/// # Errors
+/// A directory read failure, or a held row that cannot be presented.
 pub async fn community_trust_consent_for(
-    _directory: &dyn FederationDirectory,
-    _node: &str,
+    directory: &dyn FederationDirectory,
+    node: &str,
 ) -> Result<Option<Attestation>, Error> {
-    // v62: re-sourced on ask::* (was deleted code)
-    Err(crate::federation::Error::Unsupported {
-        method: "community_trust_consent_for",
-    })
-}
-
-/// Test seam: the v52 gate (the owner alone in `subject_key_ids`) for the
-/// grants about one node, to store the grandfathered shape a v58 node held.
-/// Keyed by node, so no other test's grants see it.
-#[cfg(test)]
-pub(crate) mod test_support {
-    static V52_NODES: std::sync::Mutex<std::collections::BTreeSet<String>> =
-        std::sync::Mutex::new(std::collections::BTreeSet::new());
-
-    /// Is the v52 shape admitted for grants about `node`?
-    pub(crate) fn v52_shape(node: &str) -> bool {
-        V52_NODES.lock().expect("v52 seam").contains(node)
-    }
+    let now_ms = crate::host::clock::now().timestamp_millis();
+    let read = crate::ask::consent::community_trust_consent(directory, node, Some(now_ms))
+        .await
+        .map_err(|e| match e {
+            crate::ask::seats::AskError::Directory(d) => *d,
+            other => Error::Backend(format!("community_trust_consent: {other}")),
+        })?;
+    let Some(id) = read.basis.first() else {
+        return Ok(None);
+    };
+    let row = match crate::ask::rows::load_row(directory, id).await {
+        Ok(crate::ask::rows::Loaded::Row(r)) => r,
+        Ok(_) => return Ok(None),
+        Err(e) => return Err(Error::Backend(format!("community_trust_consent: {e}"))),
+    };
+    let Some(voice) = row.voices.first() else {
+        return Ok(None);
+    };
+    let Some(bytes) = directory.edition2_statement(&voice.statement_id).await? else {
+        return Ok(None);
+    };
+    let admitted = crate::ask::rows::decode_statement(&bytes).map_err(|why| {
+        Error::Backend(format!(
+            "community_trust_consent: a held grant does not decode: {why}"
+        ))
+    })?;
+    super::edition2::ingest::attestation_of(&admitted, super::types::attestation_tier::FEDERATION)
+        .map(Some)
 }

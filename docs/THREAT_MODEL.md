@@ -61,11 +61,13 @@ the agent-side persistence service. It protects:
 - **Memory-safe parsing of untrusted bytes**: Rust's static
   guarantees at the wire edge close the recurring CVE class for
   network-facing services (MISSION.md §2 — `server/`).
-- **Cryptographic provenance of deployment handling**:
-  every persisted row carries a four-tuple envelope
-  (`original_content_hash`, `scrub_signature`, `scrub_key_id`,
-  `scrub_timestamp`) that proves *this specific deployment processed
-  this specific payload at this specific time*. Always present —
+- **Provenance of deployment handling** (v62.0.5: recorded, no longer
+  signed — the plain-Ed25519 `scrub_signature`, which nothing verified,
+  is retired): every persisted row carries the scrub facts
+  (`original_content_hash`, `scrub_key_id`, `scrub_timestamp`, the
+  treatment claims) that state *this specific deployment processed this
+  specific payload at this specific time*; the signed object is the
+  trace's own composite edition-2 statement. Always present —
   every component, every trace level, key never null (FSD §3.3 step
   3.5 + §3.4 robustness primitive #7). The federation primitive
   PoB §3.1 — "the lens role is a function any peer can run on data
@@ -626,13 +628,16 @@ matching `scrub_signature` — or with a scrub_signature signed by
 a key the federation doesn't recognize. Downstream peers reading
 these rows treat them as legitimately-handled.
 
-**Mitigation**: every persisted row carries a four-tuple envelope (`original_content_hash`,
-`scrub_signature`, `scrub_key_id`, `scrub_timestamp`).
-Downstream peers verify `ed25519_verify(scrub_signature,
-canonical(payload), known_pubkey_for(scrub_key_id))` before
-trusting the row's provenance. Rows with NULL envelope columns
-or an unrecognized `scrub_key_id` are flagged and not counted
-in the federation primitive's N_eff measurement.
+**Mitigation** (v62.0.5 — revised): the scrub signature is RETIRED. It was
+a plain Ed25519 signature no peer verified, and every classical-only
+signature moves under the composite (ML-DSA-65 + Ed25519; CC P1). A row
+carries the scrub FACTS (`original_content_hash`, `scrub_key_id`,
+`scrub_timestamp`, the treatment claims); the signed object is the
+trace's edition-2 `trace:complete:v1` statement, one composite signature
+the door verifies. The `scrub_signature` column of the shipped schema is
+left unwritten (NULL on every new row). Rows whose `scrub_key_id` is
+unrecognized are flagged and not counted in the federation primitive's
+N_eff measurement. (The paragraph below describes the pre-v62.0.5 design.)
 
 The signing key is the deployment's own — a malicious operator
 who controls the lens process *also* controls the signing key

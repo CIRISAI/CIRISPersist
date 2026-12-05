@@ -244,11 +244,9 @@ pub struct TraceEnvelopeRefs {
     pub signature_key_id: String,
     /// sha256(canonical(component.data_pre_scrub)).
     pub original_content_hash: Option<String>,
-    /// base64(ed25519_sign(canonical(component.data_post_scrub))).
-    pub scrub_signature: Option<String>,
     /// Deployment's signing-key id (lens-scrub-v1, etc.).
     pub scrub_key_id: Option<String>,
-    /// When the scrub+sign happened.
+    /// When the scrub happened.
     pub scrub_timestamp: Option<DateTime<Utc>>,
     /// True after the scrubber pass ran.
     pub pii_scrubbed: bool,

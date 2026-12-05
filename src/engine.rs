@@ -46,10 +46,10 @@
 //! let signer = Arc::new(LocalSigner::from_config(/* … */)?);
 //! let engine = Engine::with_signer(signer.clone(), "sqlite:///agent.db").await?;
 //!
-//! // Sign a canonical envelope with the composed federation signer.
-//! // `Engine::signer()` returns `&Arc<dyn HardwareSigner>` (v1.13.0):
-//! use ciris_keyring::HardwareSigner;
-//! let sig = engine.signer().sign(canonical_bytes).await?;
+//! // Sign a canonical envelope with the engine's composite signer (ML-DSA-65
+//! // + Ed25519, one atomic signature; v62.0.5 — there is no classical-only
+//! // signing door on the Engine):
+//! let sig = engine.sign_composite(canonical_bytes).await?;
 //!
 //! // Dispatch on the backend to use the federation directory.
 //! match engine.backend() {
@@ -250,13 +250,10 @@ pub enum SignError {
     /// consumer but does not carry the LocalSigner through. Construct
     /// the Engine via [`Engine::with_signer`] /
     /// [`Engine::with_signer_arcs`] (or rebuild a LocalSigner from
-    /// `PyEngine::keyring_signer()`'s
-    /// [`KeyringSignerHandle`](crate::signing::KeyringSignerHandle))
-    /// for `sign_composite` to be available.
+    /// a `LocalSigner`) for `sign_composite` to be available.
     #[error(
         "Engine has no LocalSigner — sign_composite requires construction via with_signer / \
-         with_signer_arcs, not from_shared. Cohabitation consumers can rebuild a LocalSigner \
-         from PyEngine::keyring_signer()."
+         with_signer_arcs, not from_shared."
     )]
     LocalSignerUnavailable,
 
@@ -1148,20 +1145,6 @@ impl Engine {
     #[must_use]
     pub fn admission_cache_stats(&self) -> Option<crate::cache::AdmissionStats> {
         None
-    }
-
-    /// Accessor for the composed federation signer `Arc`.
-    ///
-    /// v1.13.0 (CIRISPersist#92): returns `&Arc<dyn HardwareSigner>`
-    /// (previously `&Arc<LocalSigner>`). The federation signer
-    /// abstraction is the right type — a hardware-attested deployment
-    /// composes a real [`HardwareSigner`]; a software deployment
-    /// composes a [`LocalSigner`](crate::signing::LocalSigner) wrapped
-    /// in [`LocalSignerHardwareAdapter`](crate::signing::LocalSignerHardwareAdapter).
-    /// The signing-identity alias is reachable via
-    /// [`HardwareSigner::current_alias`].
-    pub fn signer(&self) -> &Arc<dyn HardwareSigner> {
-        &self.signer
     }
 
     /// v1.13.0 (CIRISPersist#92) — construct an `Engine` from
@@ -4135,15 +4118,14 @@ impl Engine {
     /// - **Canonicalizer**: persist's default
     ///   [`PythonJsonDumpsCanonicalizer`](crate::verify::PythonJsonDumpsCanonicalizer)
     ///   — a stateless unit struct; no `Engine` state.
-    /// - **Signer**: the `Engine`'s composed `Arc<dyn HardwareSigner>`
-    ///   — the federation signer abstraction `IngestPipeline`'s
-    ///   `&dyn HardwareSigner` bound wants directly (v1.13.0 / #92: no
-    ///   `LocalSignerHardwareAdapter` wrap is built here any more — the
-    ///   field is already the right type). The scrub-envelope
-    ///   `scrub_key_id` is the signer's [`current_alias`](ciris_keyring::HardwareSigner::current_alias).
+    /// - **Key id**: the scrub-envelope `scrub_key_id` is the Engine's derived
+    ///   federation key id (the signer's
+    ///   [`current_alias`](ciris_keyring::HardwareSigner::current_alias) when it
+    ///   cannot resolve). v62.0.5 — the pipeline signs nothing (the scrub
+    ///   signature is retired); it takes the key id and no signer.
     ///
     /// Adds zero new `Engine` fields — every dependency is either
-    /// already composed (`signer`) or facade-internal.
+    /// already composed or facade-internal.
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn receive_and_persist(
         &self,
@@ -4191,7 +4173,6 @@ impl Engine {
                     backend: &**arc,
                     canonicalizer: &crate::verify::PythonJsonDumpsCanonicalizer,
                     scrubber,
-                    signer: &*self.signer,
                     signer_key_id: &key_id,
                 };
                 pipeline.receive_and_persist_with(bytes, verify_mode).await
@@ -4202,7 +4183,6 @@ impl Engine {
                     backend: &**arc,
                     canonicalizer: &crate::verify::PythonJsonDumpsCanonicalizer,
                     scrubber,
-                    signer: &*self.signer,
                     signer_key_id: &key_id,
                 };
                 pipeline.receive_and_persist_with(bytes, verify_mode).await
@@ -4316,8 +4296,9 @@ impl Engine {
 
     /// v52.0.0 (CIRISPersist#946; CC 3.3.1) — **the standing
     /// `consent:community_trust` grant for `node`**, or `None`: the capture
-    /// gate's answer, folded from the rows about the node (latest grant after
-    /// the latest admitted revocation; ties on the smallest id). See
+    /// gate's answer, read over the held v62 rows about the node by causal
+    /// past (a grant stands where no withdrawal of it, or standing revoke of
+    /// its party, causally follows it; `None` is "no grant held here"). See
     /// [`community_trust_consent`](crate::federation::community_trust_consent).
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     pub async fn community_trust_consent_for(
@@ -5319,7 +5300,7 @@ impl Engine {
 
     /// v3.5.0 (CIRISPersist#125) — Engine-facade for
     /// [`BlobStorage::evict_actor`](crate::federation::BlobStorage::evict_actor).
-    /// Sources the signer from `self.signer()` and delegates to the
+    /// Sources the signer from the engine's local signer and delegates to the
     /// backend's trait impl.
     ///
     /// See the trait method's doc-comment for the fail-honest contract
@@ -6079,6 +6060,28 @@ impl Engine {
             self.federation_directory().as_ref(),
             &signer.to_owned(),
             &for_key.to_owned(),
+        )
+        .await
+    }
+
+    /// v62.0.5 — the `refs` a `consent:community_trust` grant of `signer`
+    /// about `node` must name (`also.voice`, `prev`, `also.cites`): the
+    /// latest held row of the leaf about the node and its concurrent
+    /// withdrawals, so a fresh grant after a withdrawal follows it. See
+    /// [`ask::consent::community_trust_refs`](crate::ask::consent::community_trust_refs).
+    ///
+    /// # Errors
+    /// As [`ask::consent::community_trust_refs`](crate::ask::consent::community_trust_refs).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn community_trust_refs(
+        &self,
+        signer: &str,
+        node: &str,
+    ) -> Result<crate::ask::consent::ConsentRefs, crate::ask::seats::AskError> {
+        crate::ask::consent::community_trust_refs(
+            self.federation_directory().as_ref(),
+            &signer.to_owned(),
+            &node.to_owned(),
         )
         .await
     }

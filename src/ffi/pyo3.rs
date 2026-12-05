@@ -1190,20 +1190,6 @@ impl PyEngine {
         }
     }
 
-    /// v2.0.1 (CIRISPersist#95) — Rust-level accessor for the
-    /// federation keyring signer. Returns the shared signer parts the
-    /// singleton holds — Edge wraps these in its own `LocalSigner`
-    /// without re-bootstrapping the keyring (the cohabitation
-    /// invariant: one keyring identity per host;
-    /// `docs/COHABITATION.md` rule 1).
-    pub fn keyring_signer(&self) -> crate::signing::KeyringSignerHandle {
-        crate::signing::KeyringSignerHandle {
-            signer: self.signer.clone(),
-            pqc_signer: self.local_signer.as_ref().and_then(|ls| ls.pqc_signer()),
-            key_id: self.signer_key_id.clone(),
-        }
-    }
-
     /// v1.6.8 — guard run at the top of every method that touches
     /// the runtime / pool. `EngineClosed` after `close()`;
     /// `EngineUsedAcrossFork` when the process forked since
@@ -1339,38 +1325,6 @@ impl PyEngine {
                     .map_err(|e| PyRuntimeError::new_err(format!("serialize attestation ids: {e}")))
             })
         })
-    }
-
-    /// v3.6.8 (CIRISPersist#138, #140) — select the signer for a
-    /// PyO3 sign-emitting method based on the caller-supplied
-    /// `attesting_key_id`.
-    ///
-    /// When the alias matches the engine's in-memory local signer
-    /// (loaded from `local_key_path` at Engine construction), return
-    /// a `LocalSignerHardwareAdapter` over it — Ed25519 signs in
-    /// ~14µs, no IPC. Otherwise return `self.signer` — the platform
-    /// keyring `HardwareSigner` (dbus / Keychain / TPM / etc.).
-    ///
-    /// Closes two real problems:
-    /// 1. The 80ms-per-call dbus overhead on Linux desktops that
-    ///    CIRISConformance surfaced in #137 (originally fixed for
-    ///    `put_blob_signing` only).
-    /// 2. The headless-darwin `Keychain not unlocked` failure mode
-    ///    that CIRISConformance #140 surfaced for `evict_actor_json`
-    ///    — when the platform signer can't reach the keychain, every
-    ///    holding-claim withdraws emission fails; the local-signer
-    ///    fast-path bypasses that entirely when applicable.
-    fn select_signer(&self, attesting_key_id: &str) -> Arc<dyn ciris_keyring::HardwareSigner> {
-        match self
-            .local_signer
-            .as_ref()
-            .filter(|ls| ls.key_id() == attesting_key_id)
-        {
-            Some(local) => Arc::new(crate::signing::LocalSignerHardwareAdapter::new(
-                local.clone(),
-            )),
-            None => self.signer.clone(),
-        }
     }
 
     /// CIRISPersist#851 §20.5 (operator ruling) — **the announcing signer:
@@ -4699,12 +4653,6 @@ impl PyEngine {
             let bytes = body.as_bytes().to_vec();
             let scrubber = self.scrubber.clone();
             let signer_key_id = self.signer_key_id.clone();
-            // v3.6.8 (CIRISPersist#138) — local-signer fast-path. The
-            // ingest pipeline signs every received envelope with the
-            // engine's identity (`self.signer_key_id`); when that
-            // matches the local alias, the in-memory adapter cuts
-            // sign overhead from ~80ms (dbus) to ~14µs.
-            let signer = self.select_signer(&signer_key_id);
             let runtime = self.runtime.clone();
             let verify_mode = if pre_verified {
                 crate::ingest::VerifyMode::TrustPreVerified
@@ -4721,7 +4669,6 @@ impl PyEngine {
                             backend: &*backend,
                             canonicalizer: &PythonJsonDumpsCanonicalizer,
                             scrubber: &*scrubber,
-                            signer: &*signer,
                             signer_key_id: &signer_key_id,
                         };
                         pipeline.receive_and_persist_with(&bytes, verify_mode).await
@@ -4735,7 +4682,6 @@ impl PyEngine {
                             backend: &*backend,
                             canonicalizer: &PythonJsonDumpsCanonicalizer,
                             scrubber: &*scrubber,
-                            signer: &*signer,
                             signer_key_id: &signer_key_id,
                         };
                         pipeline.receive_and_persist_with(&bytes, verify_mode).await
@@ -10345,10 +10291,10 @@ impl PyEngine {
     /// v52.0.0 (CIRISPersist#946; CC 3.3.1) — **the standing
     /// `consent:community_trust` grant for `node_key_id`**, as the attestation
     /// row's JSON, or `null`: lens-core's per-seal capture gate reads this.
-    /// The fold: rows about the node, the latest admitted revocation is a
-    /// boundary (every grant at or before it is out, whichever it named), the
-    /// latest grant after it wins, ties on the smallest id; no grant, no
-    /// consent.
+    /// The read (v62): the held rows about the node, by causal past (never a
+    /// signer-chosen instant); a withdrawn grant is out, a fresh grant stands
+    /// where it names the withdrawal it follows; `null` is "no grant held
+    /// here", never "no grant exists".
     fn community_trust_consent_json(&self, py: Python<'_>, node_key_id: &str) -> PyResult<String> {
         self.ensure_usable()?;
         catch_panic(|| {
@@ -23282,60 +23228,14 @@ impl PyEngine {
         })
     }
 
-    /// v2.7.0 (CIRISPersist#109) — cross-module accessor for the
-    /// federation keyring signer parts. Returns a `PyCapsule` wrapping
-    /// the same `KeyringSignerHandle` the Option-B pub-fn (#95)
-    /// returns: `Arc<dyn HardwareSigner>` + optional
-    /// `Arc<dyn PqcSigner>` + `key_id`. Consumer reuses the host's
-    /// already-loaded signer rather than re-bootstrapping the keyring
-    /// (docs/COHABITATION.md rule 1).
-    ///
-    /// Name tag: `ciris_persist::keyring_signer@<CARGO_PKG_VERSION>`
-    /// ([`crate::ffi::capsule_names::KEYRING_SIGNER`], CIRISPersist#1242).
-    ///
-    /// # Deprecation (v11.7.0, CIRISPersist#320 audit) — SECURITY-CRITICAL
-    ///
-    /// Structurally unsound under cdylib cohabitation, with the highest
-    /// stakes of any capsule: this hands the consumer raw
-    /// `Arc<dyn HardwareSigner>` / `Arc<dyn PqcSigner>` trait objects. A
-    /// `dyn` vtable's method-slot order is NOT ABI-stable across persist
-    /// versions, so a consumer built against an older persist can call
-    /// `.sign()` through a slot index that, in the wheel's vtable, points
-    /// at a DIFFERENT method — or, across the classical-vs-PQC trait
-    /// boundary, at the wrong signer/algorithm entirely. The result is a
-    /// signature computed with the wrong key or algorithm that still
-    /// verifies as a valid CIRIS signature: a silent forged-signature /
-    /// key-confusion bug. New consumers MUST migrate to
-    /// [`Self::signer_ops_capsule_py`] (`signer_ops_capsule`), the
-    /// ABI-stable C-vtable serialized-op surface that dispatches the
-    /// exact signer + method INSIDE persist's `.so` (persist's own
-    /// vtable), where the classical-vs-PQC and method-slot selection can
-    /// never be skewed. Retained for the migration window (CIRISEdge#245
-    /// extends).
-    #[pyo3(name = "keyring_signer_capsule")]
-    fn keyring_signer_capsule_py<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> PyResult<Bound<'py, pyo3::types::PyCapsule>> {
-        let handle = crate::signing::KeyringSignerHandle {
-            signer: self.signer.clone(),
-            pqc_signer: self.local_signer.as_ref().and_then(|ls| ls.pqc_signer()),
-            key_id: self.signer_key_id.clone(),
-        };
-        pyo3::types::PyCapsule::new_with_value(
-            py,
-            handle,
-            crate::ffi::capsule_names::KEYRING_SIGNER,
-        )
-        .map_err(|e| PyErr::new::<LensQueryError, _>(format!("keyring_signer_capsule: {e}")))
-    }
-
     /// v11.7.0 (CIRISPersist#320 audit) — the **SECURITY-CRITICAL**
-    /// ABI-stable replacement for [`Self::keyring_signer_capsule_py`].
-    /// Returns a `PyCapsule` wrapping a
+    /// ABI-stable signer surface. Returns a `PyCapsule` wrapping a
     /// [`Signer`](crate::ffi::signer_capsule::Signer) — a C-ABI vtable +
-    /// opaque data — instead of raw `Arc<dyn HardwareSigner>` /
-    /// `Arc<dyn PqcSigner>` trait objects.
+    /// opaque data — never raw `Arc<dyn HardwareSigner>` /
+    /// `Arc<dyn PqcSigner>` trait objects. v62.0.5 — the only SIGNING op is
+    /// the composite (ML-DSA-65 + Ed25519, one atomic signature); the
+    /// classical-only and ML-DSA-only sign ops, and the raw
+    /// `keyring_signer_capsule` / `local_signer_capsule`, are removed.
     ///
     /// The consumer never calls `.sign()` / `.public_key()` through its
     /// own (possibly skewed) `dyn` vtable. Instead it serializes a
@@ -23363,6 +23263,7 @@ impl PyEngine {
             let handle = crate::signing::KeyringSignerHandle {
                 signer: self.signer.clone(),
                 pqc_signer: self.local_signer.as_ref().and_then(|ls| ls.pqc_signer()),
+                local_signer: self.local_signer.clone(),
                 key_id: self.signer_key_id.clone(),
             };
             crate::ffi::signer_capsule::build_capsule_with_destructor(py, handle)
@@ -23590,41 +23491,6 @@ impl PyEngine {
             crate::ffi::capsule_names::BLOB_STORAGE,
         )
         .map_err(|e| PyErr::new::<LensQueryError, _>(format!("blob_storage_capsule: {e}")))
-    }
-
-    /// v3.1.1 (CIRISPersist#119) — cross-cdylib accessor for the
-    /// agent's transport-identity `LocalSigner`. Returns a `PyCapsule`
-    /// wrapping a clone of `Arc<LocalSigner>`; consumer downcasts via
-    /// the name tag and uses it to drive Ed25519-backed transport
-    /// identity (CIRISEdge v0.13.1 `ReticulumTransport` link establish
-    /// + Curve25519-derived DH).
-    ///
-    /// Parallel to [`keyring_signer_capsule_py`] (the hardware-rooted
-    /// hybrid 65-byte signer for scrub envelopes). Each capsule one
-    /// job: keyring_signer drives hot-path scrub envelopes;
-    /// local_signer drives transport-link identity.
-    ///
-    /// Raises `ValueError` (`local_signer_unavailable`) when the
-    /// engine was constructed without `from_shared_with_local` —
-    /// older cohabitation init paths predating 2.12.0 (#112) don't
-    /// propagate `LocalSigner` across the cross-cdylib boundary.
-    ///
-    /// Name tag: `ciris_persist::local_signer@<CARGO_PKG_VERSION>`
-    /// ([`crate::ffi::capsule_names::LOCAL_SIGNER`], CIRISPersist#1242).
-    #[pyo3(name = "local_signer_capsule")]
-    fn local_signer_capsule_py<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> PyResult<Bound<'py, pyo3::types::PyCapsule>> {
-        let Some(local_signer) = self.local_signer.clone() else {
-            return Err(PyValueError::new_err("local_signer_unavailable"));
-        };
-        pyo3::types::PyCapsule::new_with_value(
-            py,
-            local_signer,
-            crate::ffi::capsule_names::LOCAL_SIGNER,
-        )
-        .map_err(|e| PyErr::new::<LensQueryError, _>(format!("local_signer_capsule: {e}")))
     }
 
     /// v3.5.1 (CIRISPersist#129) — cross-cdylib accessor for the

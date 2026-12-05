@@ -24,7 +24,7 @@ mod fresh_pg;
 
 use ciris_keyring::{MlDsa65SoftwareSigner, PqcSigner};
 use ciris_persist::federation::{Error, SignedKeyRecord};
-use ciris_persist::signing::{LocalSigner, LocalSignerHardwareAdapter};
+use ciris_persist::signing::LocalSigner;
 use ciris_persist::{Engine, EngineError};
 use ed25519_dalek::SigningKey;
 use std::sync::Arc;
@@ -103,9 +103,13 @@ async fn seat_after_every_step(dsn: &str) {
     assert_eq!(seat(&agent).as_deref(), Some(node_ref.as_str()), "6");
 
     // 7: a shared constructor for the agent key still refuses.
+    // `LocalSignerHardwareAdapter` is crate-private (v62.0.5): a plain
+    // keyring signer stands in; the seat is decided by the local signer.
+    let mut classical = ciris_keyring::Ed25519SoftwareSigner::new("node-seat-shared");
+    classical.import_key(&[0x53u8; 32]).expect("import_key");
     let refused = Engine::try_from_shared_with_local(
         agent.backend().clone(),
-        Arc::new(LocalSignerHardwareAdapter::new(agent_sig.clone())),
+        Arc::new(classical),
         Some(agent_sig.clone()),
     );
     assert!(

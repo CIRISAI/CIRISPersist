@@ -60,7 +60,8 @@ pub mod directory_capsule;
 //   against persist's own compiled backend instead.
 //
 // - `signer_capsule` (SECURITY-CRITICAL): the pre-audit
-//   `keyring_signer_capsule` handed over raw `Arc<dyn HardwareSigner>` /
+//   `keyring_signer_capsule` (removed v62.0.5, with `local_signer_capsule`:
+//   the only signing op the capsule now has is the composite) handed over raw `Arc<dyn HardwareSigner>` /
 //   `Arc<dyn PqcSigner>` trait objects; a consumer-side `dyn` vtable-order
 //   skew could dispatch `.sign()` to the wrong method/algorithm → a
 //   silent forged-signature / key-confusion bug. Dispatching inside
@@ -82,8 +83,8 @@ pub mod outbound_queue_capsule;
 pub mod signer_capsule;
 
 // v61.2.0 (CIRISPersist#1242) — the versioned names of the raw-layout
-// capsules (`outbound_queue`, `federation_directory`, `keyring_signer`,
-// `runtime_handle`, `blob_storage`, `local_signer`, `trust_scoring`) and
+// capsules (`outbound_queue`, `federation_directory`,
+// `runtime_handle`, `blob_storage`, `trust_scoring`) and
 // `checked_pointer`, the consumer's unwrap that refuses a capsule laid out by
 // another persist build before any dereference.
 #[cfg(feature = "_pyffi")]
