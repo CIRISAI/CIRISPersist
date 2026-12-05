@@ -358,6 +358,56 @@ where
         .expect("the test body");
 }
 
+/// SUBJECTS (CC 3.3.1): a grant counts only where `subject_key_ids` names
+/// the node AND its owner; `consent_row` states none, so its grant is not
+/// counted, however it was admitted. The agent key is optional.
+async fn subjects_must_name_node_and_owner(dsn: &str) {
+    let w = world(dsn).await;
+    let st = ConsentStatement {
+        dimension: DIM,
+        subject: &w.k.pen.iss,
+        consent_scope: None,
+        for_key: None,
+        body: None,
+        scope: ClaimScope::SelfCollective,
+        valid_until_ms: None,
+        replaces: None,
+        head: None,
+        voice: None,
+        prev: None,
+        cites: &[],
+        asserted_at_ms: 1000,
+    };
+    let plain = ciris_persist::ask::produce::consent_row(&w.k.pen, &st).expect("plain row");
+    let plain = w.k.engine.sign_draft(&plain).await.expect("sign");
+    put(&w.k.engine, &plain).await;
+    assert_eq!(standing(&w).await, None, "no subject_key_ids: not counted");
+    // The node alone is not enough either: the owner must be named.
+    let only_node =
+        ciris_persist::ask::produce::community_trust_grant(&w.k.pen, &st, &w.x.pen.iss, None)
+            .expect("row naming a stranger as the owner");
+    let only_node = w.k.engine.sign_draft(&only_node).await.expect("sign");
+    put(&w.k.engine, &only_node).await;
+    assert_eq!(
+        standing(&w).await,
+        None,
+        "a row that does not name this node's owner is not counted"
+    );
+    let good = put(&w.k.engine, &grant(&w, &w.k, 3000, None).await).await;
+    assert_eq!(standing(&w).await, Some(good.hex()), "node and owner named");
+    let w2 = world(dsn).await;
+    let with_agent = put(
+        &w2.k.engine,
+        &grant_with(&w2, &w2.k, 1000, None, false, Some(&w2.x.pen.iss)).await,
+    )
+    .await;
+    assert_eq!(
+        standing(&w2).await,
+        Some(with_agent.hex()),
+        "the agent key is optional, and welcome"
+    );
+}
+
 macro_rules! both {
     ($name:ident, $body:ident) => {
         mod $name {
@@ -390,3 +440,4 @@ both!(stranger, stranger_grant_is_not_counted);
 both!(causal_past, causal_past_not_signed_instant);
 both!(owner_withdraws, owner_withdraws_node_grant);
 both!(fresh_by_refs, fresh_grant_by_refs);
+both!(subjects, subjects_must_name_node_and_owner);

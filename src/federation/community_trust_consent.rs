@@ -17,9 +17,10 @@
 //! drops.
 //!
 //! **Honesty.** `None` is "no grant held HERE", never "no grant exists": a
-//! grant whose past is not all held is not counted. The three-party
-//! `subject_key_ids` of a grant (node, owner, agent key) is a gate of the door
-//! that admits the row, not of this read.
+//! grant whose past is not all held is not counted. A grant
+//! counts only where its `subject_key_ids` names the node AND its owner (the
+//! agent key is optional): this READ fails closed on it, whatever door
+//! admitted the row.
 
 use super::{Attestation, Error, FederationDirectory};
 

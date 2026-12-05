@@ -682,10 +682,12 @@ pub struct CommunityTrustConsent {
 /// anything (`asserted_at` is never read); an expired grant (`valid_until <=
 /// now_ms`) drops.
 ///
-/// What this reading does NOT check: the three-party `subject_key_ids` of a
-/// grant (the node, its owner, the agent key). The door that admits the row
-/// gates them; no `ask::*` reading yet answers "is this key the agent of the
-/// node". The answer is "no grant held HERE", never "no grant exists".
+/// SUBJECTS (CC 3.3.1): a grant counts only where its `subject_key_ids` names
+/// BOTH the node and the node's owner (the owner this reading resolves); the
+/// agent key stays optional, since no `ask::*` reading answers "is this key
+/// the agent of the node". A grant stating fewer (or a node with no resolved
+/// owner) is not counted: the read fails closed, whatever door admitted the
+/// row. The answer is "no grant held HERE", never "no grant exists".
 ///
 /// # Errors
 /// As [`seats::presented_over`]; a read failure.
@@ -762,16 +764,33 @@ where
             spec,
             kv,
         };
+        let owner_now = rd.owner(&node_key, None, true);
+        // A grant counts only where its `subject_key_ids` names BOTH the node
+        // and its owner (the agent stays optional); no owner resolved, or a
+        // row stating fewer, fails closed (a withdrawal is not a grant).
+        let names_both = |r: &PRow| -> bool {
+            let Some(o) = owner_now.as_ref() else {
+                return false;
+            };
+            let named: BTreeSet<&str> = r
+                .payload
+                .as_ref()
+                .and_then(|pl| pl.get_text("subject_key_ids"))
+                .and_then(Value::as_array)
+                .map(|a| a.iter().filter_map(Value::as_text).collect())
+                .unwrap_or_default();
+            named.contains(node_key.as_str()) && named.contains(o.as_str())
+        };
         let rows_in: Vec<&PRow> = p
             .rows()
             .iter()
-            .filter(|r| counted.contains(&r.id))
+            .filter(|r| counted.contains(&r.id) && (ends(r) || names_both(r)))
             .collect();
         let c = layers::conclude(rows_in.iter().copied(), |_| true, None);
         let all: Vec<usize> = (0..c.g.len()).collect();
         let mut principals: BTreeSet<Key> = BTreeSet::new();
         principals.insert(node_key.clone());
-        if let Some(o) = rd.owner(&node_key, None, true) {
+        if let Some(o) = owner_now.clone() {
             principals.insert(o);
         }
         let word = |r: &PRow| {

@@ -215,6 +215,20 @@ pub trait ReadEngine: Send + Sync {
         window: CompletedWindow,
     ) -> impl Future<Output = Result<u64, Error>> + Send;
 
+    /// v62.0.5 (RATCHET crc-v1e §7) -- **the agents that have traces
+    /// admitted in `window`**: the DISTINCT agent identity references
+    /// ([`TraceSummary::agent_identity_ref`]) of the trace rows this node
+    /// admitted in `window` (the membership rule of
+    /// [`TraceFilter::admitted_window`]: `since <= admitted_at < until`),
+    /// sorted ascending. A trace with no identity reference (kept local) names
+    /// no agent. Gated by `scope` as every trace read is (§4.3): a trace the
+    /// caller may not see names no agent here either.
+    fn trace_agents(
+        &self,
+        window: TimeWindow,
+        scope: CallerScope,
+    ) -> impl Future<Output = Result<Vec<String>, Error>> + Send;
+
     /// v62.0.5 (CC 3.1.8.1, "a trace counts for the owner bound to the agent
     /// at the trace's completion") -- **the traces [`Self::distinct_requesters`]
     /// reads**, one per trace, in completion order (the instant, then the

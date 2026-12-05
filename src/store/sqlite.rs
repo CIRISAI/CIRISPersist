@@ -17766,6 +17766,7 @@ fn sqlite_row_to_trace_summary(
         iris_v_failed: sqlite_opt_bool(row, "iris_v_failed")?,
         iris_g_failed: sqlite_opt_bool(row, "iris_g_failed")?,
         iris_f_failed: sqlite_opt_bool(row, "iris_f_failed")?,
+        m1_confidence: row.get("m1_confidence")?,
         agent_identity_ref: None,
         benefit_exchanged: sqlite_opt_bool(row, "benefit_exchanged")?,
         requester_kind: row.get("requester_kind")?,
@@ -18011,6 +18012,27 @@ fn sqlite_filter_where(
     if let Some(h) = &filter.agent_id_hash {
         binds.push(SqlValue::Text(h.clone()));
         parts.push(format!("agent_id_hash = ?{}", binds.len()));
+    }
+    // v62.0.5 — the agent's identity reference: the `signing_key_id`s that
+    // RESOLVE to it (`agent_identity::keys_of`, filled by the backend before
+    // the SQL is built); unresolved, the reference alone (rule 1).
+    if let Some(r) = &filter.agent_identity_ref {
+        if ciris_verify_core::edition2::is_identity_ref(r) {
+            let ids = filter
+                .agent_key_ids
+                .clone()
+                .unwrap_or_else(|| vec![r.clone()]);
+            let mut marks = Vec::new();
+            for k in &ids {
+                binds.push(SqlValue::Text(k.clone()));
+                marks.push(format!("?{}", binds.len()));
+            }
+            parts.push(format!("signing_key_id IN ({})", marks.join(", ")));
+        } else {
+            // A name is not a reference: never match a kept-local trace
+            // that carries that name.
+            parts.push("1 = 0".to_owned());
+        }
     }
     if let Some(n) = &filter.agent_name {
         binds.push(SqlValue::Text(n.clone()));
@@ -18271,6 +18293,42 @@ fn sqlite_trace_summary_plan(
     })
 }
 
+/// Fill `agent_key_ids` on a filter that names an `agent_identity_ref`: the
+/// store's distinct non-reference keys, resolved by the one resolver.
+async fn sqlite_expand_agent_ref(
+    b: &SqliteBackend,
+    mut filter: crate::read::TraceFilter,
+) -> Result<crate::read::TraceFilter, crate::read::Error> {
+    let Some(r) = filter.agent_identity_ref.clone() else {
+        return Ok(filter);
+    };
+    if !ciris_verify_core::edition2::is_identity_ref(&r) {
+        return Ok(filter);
+    }
+    let named = b
+        .read(|conn| -> Result<Vec<String>, crate::read::Error> {
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT signing_key_id FROM trace_events WHERE signing_key_id IS NOT NULL")
+                .map_err(sqlite_read_err("agent_ref prepare"))?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(sqlite_read_err("agent_ref query"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(sqlite_read_err("agent_ref row"))?;
+            Ok(rows)
+        })
+        .await?
+        .into_iter()
+        .filter(|k| !ciris_verify_core::edition2::is_identity_ref(k))
+        .collect();
+    filter.agent_key_ids = Some(
+        crate::ceg::list::agent_identity::keys_of(b, &r, named)
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("agent_ref resolve: {e}")))?,
+    );
+    Ok(filter)
+}
+
 impl crate::read::ReadEngine for SqliteBackend {
     async fn list_trace_summaries(
         &self,
@@ -18279,6 +18337,7 @@ impl crate::read::ReadEngine for SqliteBackend {
         limit: i64,
         scope: crate::scope::CallerScope,
     ) -> Result<crate::read::TraceListPage, crate::read::Error> {
+        let filter = sqlite_expand_agent_ref(self, filter).await?;
         if !(1..=10_000).contains(&limit) {
             return Err(crate::read::Error::InvalidArgument(format!(
                 "limit must be in 1..=10000, got {limit}"
@@ -18349,6 +18408,39 @@ impl crate::read::ReadEngine for SqliteBackend {
             None
         };
         Ok(crate::read::TraceListPage { items, next_cursor })
+    }
+
+    async fn trace_agents(
+        &self,
+        window: crate::read::TimeWindow,
+        scope: crate::scope::CallerScope,
+    ) -> Result<Vec<String>, crate::read::Error> {
+        // The window and the scope gate are the ones every trace read uses,
+        // so a trace is "admitted in the window" exactly as
+        // `TraceFilter::admitted_window` says.
+        let filter = crate::read::TraceFilter {
+            admitted_window: Some(window),
+            ..Default::default()
+        };
+        let (where_sql, binds) = sqlite_scope_filter_where(&filter, &scope)?;
+        let sql = format!(
+            "SELECT DISTINCT signing_key_id FROM trace_events {where_sql} \
+             AND signing_key_id IS NOT NULL"
+        );
+        let keys = self
+            .read(move |conn| -> Result<Vec<String>, crate::read::Error> {
+                let mut stmt = conn
+                    .prepare(&sql)
+                    .map_err(sqlite_read_err("trace_agents prepare"))?;
+                let rows = stmt
+                    .query_map(params_from_iter(binds.iter()), |r| r.get::<_, String>(0))
+                    .map_err(sqlite_read_err("trace_agents query"))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(sqlite_read_err("trace_agents row"))?;
+                Ok(rows)
+            })
+            .await?;
+        crate::ceg::list::agent_identity::references_among(self, keys).await
     }
 
     async fn distinct_requesters(
@@ -20555,6 +20647,7 @@ impl crate::read::ReadEngine for SqliteBackend {
         filter: crate::read::TraceFilter,
         scope: crate::scope::CallerScope,
     ) -> Result<i64, crate::read::Error> {
+        let filter = sqlite_expand_agent_ref(self, filter).await?;
         let (where_sql, binds) = sqlite_scope_filter_where(&filter, &scope)?;
         let sql = format!("SELECT COUNT(DISTINCT trace_id) AS n FROM trace_events {where_sql}");
         self.read(move |conn| -> Result<i64, crate::read::Error> {
@@ -20572,6 +20665,7 @@ impl crate::read::ReadEngine for SqliteBackend {
         filter: crate::read::TraceFilter,
         scope: crate::scope::CallerScope,
     ) -> Result<i64, crate::read::Error> {
+        let filter = sqlite_expand_agent_ref(self, filter).await?;
         let (where_sql, binds) = sqlite_scope_filter_where(&filter, &scope)?;
         let sql = format!(
             "SELECT COUNT(*) AS n FROM ( \
@@ -20596,6 +20690,7 @@ impl crate::read::ReadEngine for SqliteBackend {
         filter: crate::read::TraceFilter,
         scope: crate::scope::CallerScope,
     ) -> Result<i64, crate::read::Error> {
+        let filter = sqlite_expand_agent_ref(self, filter).await?;
         let (where_sql, binds) = sqlite_scope_filter_where(&filter, &scope)?;
         let sql = format!(
             "SELECT MAX(COUNT(DISTINCT agent_name) - 1, 0) AS n \
@@ -20616,6 +20711,7 @@ impl crate::read::ReadEngine for SqliteBackend {
         filter: crate::read::TraceFilter,
         scope: crate::scope::CallerScope,
     ) -> Result<crate::read::AuditChainAggregate, crate::read::Error> {
+        let filter = sqlite_expand_agent_ref(self, filter).await?;
         let (where_sql, binds) = sqlite_scope_filter_where(&filter, &scope)?;
         let has_agent = filter.agent_id_hash.is_some();
         let totals_sql = format!(

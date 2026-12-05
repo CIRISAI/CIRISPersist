@@ -21816,6 +21816,7 @@ fn pg_row_to_trace_summary(
         iris_v_failed: row.safe_get("iris_v_failed")?,
         iris_g_failed: row.safe_get("iris_g_failed")?,
         iris_f_failed: row.safe_get("iris_f_failed")?,
+        m1_confidence: row.safe_get("m1_confidence")?,
         agent_identity_ref: None,
         benefit_exchanged: row.safe_get("benefit_exchanged")?,
         requester_kind: row.safe_get("requester_kind")?,
@@ -21938,6 +21939,46 @@ fn pg_task_class_having(classes: &[crate::ceg::TaskClass]) -> String {
     format!("({})", ors.join(" OR "))
 }
 
+/// Fill `agent_key_ids` on a filter that names an `agent_identity_ref`: the
+/// store's distinct non-reference keys, resolved by the one resolver.
+async fn pg_expand_agent_ref(
+    b: &PostgresBackend,
+    mut filter: crate::read::TraceFilter,
+) -> Result<crate::read::TraceFilter, crate::read::Error> {
+    let Some(r) = filter.agent_identity_ref.clone() else {
+        return Ok(filter);
+    };
+    if !ciris_verify_core::edition2::is_identity_ref(&r) {
+        return Ok(filter);
+    }
+    let client = b
+        .checkout()
+        .await
+        .map_err(|e| crate::read::Error::Backend(format!("pool: {e}")))?;
+    let rows = client
+        .query(
+            "SELECT DISTINCT signing_key_id FROM cirislens.trace_events \
+             WHERE signing_key_id IS NOT NULL",
+            &[],
+        )
+        .await
+        .map_err(|e| crate::read::Error::Backend(format!("agent_ref: {e}")))?;
+    let named = rows
+        .iter()
+        .map(|r| r.safe_get::<String, _>(0))
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .filter(|k| !ciris_verify_core::edition2::is_identity_ref(k))
+        .collect();
+    drop(client);
+    filter.agent_key_ids = Some(
+        crate::ceg::list::agent_identity::keys_of(b, &r, named)
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("agent_ref resolve: {e}")))?,
+    );
+    Ok(filter)
+}
+
 impl crate::read::ReadEngine for PostgresBackend {
     /// Section A: paged trace summary listing.
     ///
@@ -21961,6 +22002,7 @@ impl crate::read::ReadEngine for PostgresBackend {
         limit: i64,
         scope: crate::scope::CallerScope,
     ) -> Result<crate::read::TraceListPage, crate::read::Error> {
+        let filter = pg_expand_agent_ref(self, filter).await?;
         if !(1..=10_000).contains(&limit) {
             return Err(crate::read::Error::InvalidArgument(format!(
                 "limit must be in 1..=10000, got {limit}"
@@ -22110,6 +22152,38 @@ impl crate::read::ReadEngine for PostgresBackend {
     }
 
     /// Section A: single-trace summary lookup.
+    async fn trace_agents(
+        &self,
+        window: crate::read::TimeWindow,
+        scope: crate::scope::CallerScope,
+    ) -> Result<Vec<String>, crate::read::Error> {
+        let client = self
+            .checkout()
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("pool: {e}")))?;
+        // The window and the scope gate are the ones every trace read uses.
+        let filter = crate::read::TraceFilter {
+            admitted_window: Some(window),
+            ..Default::default()
+        };
+        let (where_sql, params) = build_scope_filter_where(&filter, &scope)?;
+        let sql = format!(
+            "SELECT DISTINCT signing_key_id FROM cirislens.trace_events {where_sql} \
+             AND signing_key_id IS NOT NULL"
+        );
+        let params_ref: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            params.iter().map(|p| p.as_ref() as _).collect();
+        let rows = client
+            .query(&sql, &params_ref[..])
+            .await
+            .map_err(|e| crate::read::Error::Backend(format!("trace_agents: {e}")))?;
+        let keys = rows
+            .iter()
+            .map(|r| r.safe_get::<String, _>(0))
+            .collect::<Result<Vec<_>, _>>()?;
+        crate::ceg::list::agent_identity::references_among(self, keys).await
+    }
+
     async fn distinct_requesters(
         &self,
         agent_identity_ref: &str,
@@ -24320,6 +24394,7 @@ impl crate::read::ReadEngine for PostgresBackend {
         filter: crate::read::TraceFilter,
         scope: crate::scope::CallerScope,
     ) -> Result<i64, crate::read::Error> {
+        let filter = pg_expand_agent_ref(self, filter).await?;
         let client = self
             .checkout()
             .await
@@ -24346,6 +24421,7 @@ impl crate::read::ReadEngine for PostgresBackend {
         filter: crate::read::TraceFilter,
         scope: crate::scope::CallerScope,
     ) -> Result<i64, crate::read::Error> {
+        let filter = pg_expand_agent_ref(self, filter).await?;
         let client = self
             .checkout()
             .await
@@ -24381,6 +24457,7 @@ impl crate::read::ReadEngine for PostgresBackend {
         filter: crate::read::TraceFilter,
         scope: crate::scope::CallerScope,
     ) -> Result<i64, crate::read::Error> {
+        let filter = pg_expand_agent_ref(self, filter).await?;
         let client = self
             .checkout()
             .await
@@ -24409,6 +24486,7 @@ impl crate::read::ReadEngine for PostgresBackend {
         filter: crate::read::TraceFilter,
         scope: crate::scope::CallerScope,
     ) -> Result<crate::read::AuditChainAggregate, crate::read::Error> {
+        let filter = pg_expand_agent_ref(self, filter).await?;
         let client = self
             .checkout()
             .await
@@ -24608,6 +24686,27 @@ fn pg_trace_filter_parts(
     if let Some(h) = &filter.agent_id_hash {
         params.push(Box::new(h.clone()));
         where_parts.push(format!("agent_id_hash = ${}", params.len()));
+    }
+    // v62.0.5 — the agent's identity reference: the `signing_key_id`s that
+    // RESOLVE to it (`agent_identity::keys_of`, filled by the backend before
+    // the SQL is built); unresolved, the reference alone (rule 1).
+    if let Some(r) = &filter.agent_identity_ref {
+        if ciris_verify_core::edition2::is_identity_ref(r) {
+            let ids = filter
+                .agent_key_ids
+                .clone()
+                .unwrap_or_else(|| vec![r.clone()]);
+            let mut marks = Vec::new();
+            for k in &ids {
+                params.push(Box::new(k.clone()));
+                marks.push(format!("${}", params.len()));
+            }
+            where_parts.push(format!("signing_key_id IN ({})", marks.join(", ")));
+        } else {
+            // A name is not a reference: never match a kept-local trace
+            // that carries that name.
+            where_parts.push("1 = 0".to_owned());
+        }
     }
     if let Some(n) = &filter.agent_name {
         params.push(Box::new(n.clone()));

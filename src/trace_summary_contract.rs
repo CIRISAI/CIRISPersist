@@ -400,6 +400,18 @@ pub const TRACE_SUMMARY_EXTRACTION: &[ExtractionField] = &[
         surface: "summary",
         min_tier: "generic",
     },
+    // v62.0.5 (RATCHET crc-v1e §7) — the agent's confidence in its own M1
+    // verdict on the task_complete review (VERB_SECOND_PASS_RESULT
+    // `m1_confidence`, number 0..1, generic). A trace carries one such
+    // result per review, so the mean is the review's value.
+    ExtractionField {
+        event_type: "VERB_SECOND_PASS_RESULT",
+        flat_path: "m1_confidence",
+        alias: "m1_confidence",
+        agg: Agg::AvgF64,
+        surface: "summary",
+        min_tier: "generic",
+    },
 ];
 
 /// The `summary`-surface fields (the feature-matrix contract).
@@ -510,7 +522,7 @@ pub fn extraction_manifest_sha256() -> String {
 /// `computed == pinned`, so drift anywhere is a LOUD failure on both
 /// sides of the wire.
 pub const TRACE_SUMMARY_EXTRACTION_SHA256: &str =
-    "33b85a7660c2d16799e4705c096af922a998f986af310aa6a22517da8f4b689d";
+    "91e5fa5b89d684df664b9409e83852f77af4ae3f0c607556994d8960d32f2597";
 
 #[cfg(test)]
 mod tests {
@@ -661,6 +673,17 @@ pub struct ConscienceResultPayload {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+/// `VERB_SECOND_PASS_RESULT` payload (v62.0.5, trace schema 4).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, Default)]
+pub struct VerbSecondPassResultPayload {
+    /// The agent's confidence in its M1 verdict, 0..1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub m1_confidence: Option<f64>,
+    /// Preserved extras.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
 /// `SNAPSHOT_AND_CONTEXT` payload (v62.0.5, trace schema 4).
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, Default)]
 pub struct SnapshotAndContextPayload {
@@ -784,6 +807,12 @@ mod payload_struct_tests {
                 }),
             ),
             (
+                "VERB_SECOND_PASS_RESULT",
+                full::<VerbSecondPassResultPayload>(|p| {
+                    p.m1_confidence = Some(0.5);
+                }),
+            ),
+            (
                 "SNAPSHOT_AND_CONTEXT",
                 full::<SnapshotAndContextPayload>(|p| {
                     p.agent_version = Some("2.25.0".into());
@@ -836,6 +865,7 @@ mod payload_struct_tests {
             E::AspdmaResult,
             E::ConscienceResult,
             E::ActionResult,
+            E::VerbSecondPassResult,
         ]
         .iter()
         .map(|e| e.as_str())

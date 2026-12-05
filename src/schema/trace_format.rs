@@ -103,14 +103,17 @@ pub const TRACE_FORMAT_V3_2_0_PIN: VendoredTraceFormat = vendored_trace_format!(
 /// evaluation_time_ms at generic; VERB_SECOND_PASS_RESULT m1_confidence
 /// (number 0..1, generic, written on the task_complete review); and
 /// CONSCIENCE_RESULT iris_f.difference_required (bool|null, generic; Eric's
-/// "yes" to RATCHET's nc-04). Neither added member is a summary row.
+/// "yes" to RATCHET's nc-04). `m1_confidence` is a summary row
+/// (crc-v1e §7); `iris_f.difference_required` is not.
 ///
-/// Re-pinned (crc-v1e §8) to blob a678e501 at the agent's f20bbe087: ACTION_RESULT
-/// manifest_digest_alg and thought_manifests_digest (required), call_manifest_digests
-/// and the four task members; CONSCIENCE_RESULT verdict_read_stages and
-/// verdict_read_calls; the manifest segment's output_of. `call_manifest_digests`
-/// items are strings (a call with no manifest is "none"); `output_of` items are a
-/// 32-hex call id, "engine" or "unknown". None is a summary row.
+/// Re-pinned (crc-v1e §8, RATCHET 35e6e4d settled) to blob a678e501 at the agent's f20bbe087: ACTION_RESULT
+/// manifest_digest_alg, call_manifest_digests, thought_manifests_digest, and on
+/// a task-ending thought task_thought_ids, task_thought_manifests,
+/// task_policy_digests, task_manifests_digest; CONSCIENCE_RESULT
+/// verdict_read_stages, verdict_read_calls; the manifest segment's output_of
+/// (detailed, full_traces). `call_manifest_digests` items are strings (a call
+/// with no manifest is "none"); `output_of` items are a 32-hex call id,
+/// "engine" or "unknown". None is a summary row.
 pub const TRACE_FORMAT_V4_0_0_PIN: VendoredTraceFormat = vendored_trace_format!(
     TRACE_FORMAT_V4_0_0,
     "trace_format_v4_0_0.json",

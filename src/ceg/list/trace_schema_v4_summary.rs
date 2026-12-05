@@ -142,6 +142,13 @@ where
         row(
             &v4,
             &agent,
+            E::VerbSecondPassResult,
+            0,
+            json!({"m1_confidence": 0.25}),
+        ),
+        row(
+            &v4,
+            &agent,
             E::SnapshotAndContext,
             0,
             json!({"agent_version": "2.25.0-stable", "verify_version": "10.3.0"}),
@@ -206,6 +213,7 @@ where
     assert_eq!(t.iris_v_failed, Some(true), "iris_v_failed: one row failed");
     assert_eq!(t.iris_g_failed, Some(false), "iris_g_failed: no row failed");
     assert_eq!(t.iris_f_failed, None, "iris_f_failed: no row carries it");
+    close(t.m1_confidence, 0.25, "m1_confidence");
     assert_eq!(t.csdma_plausibility_score, None, "a v4 trace has no CSDMA");
     assert_eq!(t.benefit_exchanged, Some(true), "benefit_exchanged");
     assert_eq!(t.requester_kind.as_deref(), Some("other"), "requester_kind");
@@ -269,6 +277,7 @@ where
     ] {
         assert_eq!(v, None, "v2.24 trace: {what}");
     }
+    assert_eq!(o.m1_confidence, None, "v2.24 trace: m1_confidence");
     assert_eq!(o.requester_kind, None, "v2.24 trace: requester_kind");
     assert_eq!(o.run_kind, None, "v2.24 trace: run_kind");
     assert_eq!(o.agent_version, None, "v2.24 trace: agent_version");

@@ -58,6 +58,50 @@ where
     Ok(Some(crate::ceremony::identity_ref_of(&composite)))
 }
 
+/// The identity references the DISTINCT `signing_key_id`s of a trace read
+/// resolve to, by the one resolver `fill` uses (rules 1-3), sorted ascending
+/// by byte and deduplicated (two names can thumbprint to one reference). A
+/// key that resolves to nothing names no agent and drops out.
+///
+/// # Errors
+/// As [`resolve`].
+pub(crate) async fn references_among<D>(dir: &D, keys: Vec<String>) -> Result<Vec<String>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut refs = std::collections::BTreeSet::new();
+    for k in keys {
+        if let Some(r) = resolve(dir, &k).await? {
+            refs.insert(r);
+        }
+    }
+    Ok(refs.into_iter().collect())
+}
+
+/// The `signing_key_id`s that resolve to `reference`: the reference itself
+/// (rule 1) and every one of `named` (the distinct keys the store holds that
+/// are not references) that [`resolve`] maps to it (rule 2). The filter's
+/// reading of `agent_identity_ref`, through the one resolver.
+///
+/// # Errors
+/// As [`resolve`].
+pub(crate) async fn keys_of<D>(
+    dir: &D,
+    reference: &str,
+    named: Vec<String>,
+) -> Result<Vec<String>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = vec![reference.to_owned()];
+    for k in named {
+        if k != reference && resolve(dir, &k).await?.as_deref() == Some(reference) {
+            out.push(k);
+        }
+    }
+    Ok(out)
+}
+
 /// Fill `agent_identity_ref` on every summary, resolving each distinct
 /// `agent_key_id` once.
 ///

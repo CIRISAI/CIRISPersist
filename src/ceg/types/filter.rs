@@ -59,6 +59,25 @@ pub struct TraceFilter {
     /// the result set but does not itself authenticate.
     pub agent_id_hash: Option<String>,
 
+    /// v62.0.5 (RATCHET crc-v1e §7) — filter by the agent's identity
+    /// reference: the admitted trace row's verified `iss`, as
+    /// [`TraceSummary::agent_identity_ref`](crate::read::TraceSummary)
+    /// reports it (a row's `signing_key_id`). `None` returns all. A trace
+    /// with no identity reference (one kept local, signed by the name its
+    /// agent wrote) never matches. The same trust gate as
+    /// [`Self::agent_id_hash`]: this narrows the result set, it does not
+    /// authenticate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_identity_ref: Option<String>,
+
+    /// The `signing_key_id`s that RESOLVE to [`Self::agent_identity_ref`]
+    /// (`agent_identity::resolve`: the reference itself, and every held named
+    /// key that thumbprints to it). Filled by the backend before it builds
+    /// its SQL; never serialized. `None` means "not yet resolved": the
+    /// reference alone is read.
+    #[serde(skip)]
+    pub agent_key_ids: Option<Vec<String>>,
+
     /// Filter by human-readable agent name. `None` returns all.
     pub agent_name: Option<String>,
 
