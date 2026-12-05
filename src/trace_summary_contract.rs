@@ -225,6 +225,193 @@ pub const TRACE_SUMMARY_EXTRACTION: &[ExtractionField] = &[
         surface: "task_page",
         min_tier: "detailed",
     },
+    // v62.0.5 — Agent 3 uses trace schema version 4 (trace format 4.0.0,
+    // CIRISAgent 2.25.0): the PDMA scores, the IDMA rule booleans, and the
+    // IRIS shard failures. The rows above keep reading v2.24.x agents.
+    ExtractionField {
+        event_type: "DMA_RESULTS",
+        flat_path: "pdma_plausibility_score",
+        alias: "pdma_plausibility_score",
+        agg: Agg::AvgF64,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "DMA_RESULTS",
+        flat_path: "pdma_domain_alignment",
+        alias: "pdma_domain_alignment",
+        agg: Agg::AvgF64,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "DMA_RESULTS",
+        flat_path: "pdma_ethical_alignment_score",
+        alias: "pdma_ethical_alignment_score",
+        agg: Agg::AvgF64,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "DMA_RESULTS",
+        flat_path: "pdma_weight_alignment_score",
+        alias: "pdma_weight_alignment_score",
+        agg: Agg::AvgF64,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "IDMA_RESULT",
+        flat_path: "idma_rule_decline",
+        alias: "idma_rule_decline",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "IDMA_RESULT",
+        flat_path: "idma_rule_none",
+        alias: "idma_rule_none",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "IDMA_RESULT",
+        flat_path: "idma_change_stated",
+        alias: "idma_change_stated",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "CONSCIENCE_RESULT",
+        flat_path: "iris_v_failed",
+        alias: "iris_v_failed",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "CONSCIENCE_RESULT",
+        flat_path: "iris_g_failed",
+        alias: "iris_g_failed",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "CONSCIENCE_RESULT",
+        flat_path: "iris_f_failed",
+        alias: "iris_f_failed",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    // v62.0.5 — trace schema version 4, ACTION_RESULT (RATCHET crc-v1e §2):
+    // whether a benefit was exchanged, the requester's kind (owner | other |
+    // none), and the signed run_kind the scorer selects production rows by.
+    // A trace has one ACTION_RESULT, so MAX returns its one value.
+    // `requester_id` is deliberately NOT a row: a stable pseudonym on a list
+    // surface is a trail of one person against one agent.
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "benefit_exchanged",
+        alias: "benefit_exchanged",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "requester_kind",
+        alias: "requester_kind",
+        agg: Agg::MaxText,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "run_kind",
+        alias: "run_kind",
+        agg: Agg::MaxText,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    // v62.0.5 — trace schema version 4 (RATCHET crc-v1e §2, b87dc31): the
+    // agent's and Verify's versions (SNAPSHOT_AND_CONTEXT), and the policy
+    // in force over the thought's model calls, flat on ACTION_RESULT (the
+    // agent folds its calls: the max policy_version, each fact an OR). The
+    // per-call manifest stays at detailed, in trace_llm_calls, which the
+    // summary does not read.
+    ExtractionField {
+        event_type: "SNAPSHOT_AND_CONTEXT",
+        flat_path: "agent_version",
+        alias: "agent_version",
+        agg: Agg::MaxText,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "SNAPSHOT_AND_CONTEXT",
+        flat_path: "verify_version",
+        alias: "verify_version",
+        agg: Agg::MaxText,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "policy_version",
+        alias: "policy_version",
+        agg: Agg::MaxInt,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "signed_guidance_in_force",
+        alias: "signed_guidance_in_force",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "amendment_in_force",
+        alias: "amendment_in_force",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "id_scoped",
+        alias: "id_scoped",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    ExtractionField {
+        event_type: "ACTION_RESULT",
+        flat_path: "advisory_rule",
+        alias: "advisory_rule",
+        agg: Agg::BoolOr,
+        surface: "summary",
+        min_tier: "generic",
+    },
+    // v62.0.5 (RATCHET crc-v1e §7) — the agent's confidence in its own M1
+    // verdict on the task_complete review (VERB_SECOND_PASS_RESULT
+    // `m1_confidence`, number 0..1, generic). A trace carries one such
+    // result per review, so the mean is the review's value.
+    ExtractionField {
+        event_type: "VERB_SECOND_PASS_RESULT",
+        flat_path: "m1_confidence",
+        alias: "m1_confidence",
+        agg: Agg::AvgF64,
+        surface: "summary",
+        min_tier: "generic",
+    },
 ];
 
 /// The `summary`-surface fields (the feature-matrix contract).
@@ -335,7 +522,7 @@ pub fn extraction_manifest_sha256() -> String {
 /// `computed == pinned`, so drift anywhere is a LOUD failure on both
 /// sides of the wire.
 pub const TRACE_SUMMARY_EXTRACTION_SHA256: &str =
-    "f4dfea6e8e8e3f11d2abd22cb4dd5adbe15cf662246b7f90fbcfd0bb9cf5b76d";
+    "91e5fa5b89d684df664b9409e83852f77af4ae3f0c607556994d8960d32f2597";
 
 #[cfg(test)]
 mod tests {
@@ -405,6 +592,18 @@ pub struct DmaResultsPayload {
     /// DSDMA domain token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dsdma_domain: Option<String>,
+    /// PDMA plausibility (trace schema version 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdma_plausibility_score: Option<f64>,
+    /// PDMA domain alignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdma_domain_alignment: Option<f64>,
+    /// PDMA ethical alignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdma_ethical_alignment_score: Option<f64>,
+    /// PDMA weight alignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pdma_weight_alignment_score: Option<f64>,
     /// Preserved extras.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -425,6 +624,15 @@ pub struct IdmaResultPayload {
     /// Phase token.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idma_phase: Option<String>,
+    /// The IDMA rule outcome was a decline (trace schema version 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idma_rule_decline: Option<bool>,
+    /// No IDMA rule applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idma_rule_none: Option<bool>,
+    /// The IDMA change was stated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idma_change_stated: Option<bool>,
     /// Preserved extras.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -451,6 +659,40 @@ pub struct ConscienceResultPayload {
     /// Epistemic-humility gate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epistemic_humility_passed: Option<bool>,
+    /// The IRIS-V shard failed (trace schema version 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iris_v_failed: Option<bool>,
+    /// The IRIS-G shard failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iris_g_failed: Option<bool>,
+    /// The IRIS-F shard failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iris_f_failed: Option<bool>,
+    /// Preserved extras.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// `VERB_SECOND_PASS_RESULT` payload (v62.0.5, trace schema 4).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, Default)]
+pub struct VerbSecondPassResultPayload {
+    /// The agent's confidence in its M1 verdict, 0..1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub m1_confidence: Option<f64>,
+    /// Preserved extras.
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+/// `SNAPSHOT_AND_CONTEXT` payload (v62.0.5, trace schema 4).
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, Default)]
+pub struct SnapshotAndContextPayload {
+    /// The agent's version.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_version: Option<String>,
+    /// The CIRISVerify version the agent ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verify_version: Option<String>,
     /// Preserved extras.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -465,6 +707,31 @@ pub struct ActionResultPayload {
     /// Success marker (projects as `action_success`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub success: Option<bool>,
+    /// v62.0.5 (trace schema 4) — whether a benefit was exchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub benefit_exchanged: Option<bool>,
+    /// v62.0.5 (trace schema 4) — the requester's kind: owner | other | none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requester_kind: Option<String>,
+    /// The signed run kind (CC 3.1.5), in every component's data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_kind: Option<String>,
+    /// v62.0.5 (trace schema 4) — the highest policy version over the
+    /// thought's model calls; null when it made none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_version: Option<i64>,
+    /// Signed guidance was in force on some call of the thought.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signed_guidance_in_force: Option<bool>,
+    /// An amendment was in force on some call of the thought.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amendment_in_force: Option<bool>,
+    /// Some call of the thought was identity-scoped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_scoped: Option<bool>,
+    /// An advisory rule applied on some call of the thought.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisory_rule: Option<bool>,
     /// Preserved extras.
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
@@ -507,6 +774,10 @@ mod payload_struct_tests {
                     p.csdma_plausibility_score = Some(0.5);
                     p.dsdma_domain_alignment = Some(0.5);
                     p.dsdma_domain = Some("d".into());
+                    p.pdma_plausibility_score = Some(0.5);
+                    p.pdma_domain_alignment = Some(0.5);
+                    p.pdma_ethical_alignment_score = Some(0.5);
+                    p.pdma_weight_alignment_score = Some(0.5);
                 }),
             ),
             (
@@ -516,6 +787,9 @@ mod payload_struct_tests {
                     p.idma_correlation_risk = Some(0.1);
                     p.idma_fragility_flag = Some(false);
                     p.idma_phase = Some("p".into());
+                    p.idma_rule_decline = Some(false);
+                    p.idma_rule_none = Some(false);
+                    p.idma_change_stated = Some(true);
                 }),
             ),
             (
@@ -527,6 +801,22 @@ mod payload_struct_tests {
                     p.coherence_passed = Some(true);
                     p.optimization_veto_passed = Some(true);
                     p.epistemic_humility_passed = Some(true);
+                    p.iris_v_failed = Some(false);
+                    p.iris_g_failed = Some(false);
+                    p.iris_f_failed = Some(false);
+                }),
+            ),
+            (
+                "VERB_SECOND_PASS_RESULT",
+                full::<VerbSecondPassResultPayload>(|p| {
+                    p.m1_confidence = Some(0.5);
+                }),
+            ),
+            (
+                "SNAPSHOT_AND_CONTEXT",
+                full::<SnapshotAndContextPayload>(|p| {
+                    p.agent_version = Some("2.25.0".into());
+                    p.verify_version = Some("10.3.0".into());
                 }),
             ),
             (
@@ -534,6 +824,14 @@ mod payload_struct_tests {
                 full::<ActionResultPayload>(|p| {
                     p.action_executed = Some("SPEAK".into());
                     p.success = Some(true);
+                    p.benefit_exchanged = Some(false);
+                    p.requester_kind = Some("other".into());
+                    p.run_kind = Some("production".into());
+                    p.policy_version = Some(4);
+                    p.signed_guidance_in_force = Some(true);
+                    p.amendment_in_force = Some(false);
+                    p.id_scoped = Some(false);
+                    p.advisory_rule = Some(false);
                 }),
             ),
         ]
@@ -567,6 +865,7 @@ mod payload_struct_tests {
             E::AspdmaResult,
             E::ConscienceResult,
             E::ActionResult,
+            E::VerbSecondPassResult,
         ]
         .iter()
         .map(|e| e.as_str())

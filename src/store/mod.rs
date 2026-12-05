@@ -98,6 +98,10 @@ pub mod sqlite;
 /// `FSD/SQLITE_CONNECTION_MODEL.md`.
 #[cfg(feature = "sqlite")]
 pub mod sqlite_conn_model;
+/// v62.0.5 — the SQLite erasure floor's WAL truncation, run by the write
+/// door after an erasure write (`SqliteBackend::write_erasing`).
+#[cfg(feature = "sqlite")]
+pub(crate) mod sqlite_erasure_floor;
 // v62.0.0 (v62 P8-fix16) — I3523b: every production writer of
 // `federation_attestations` stores the row's restatement key.
 #[cfg(test)]

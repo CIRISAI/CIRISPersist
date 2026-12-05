@@ -381,35 +381,52 @@ pub(crate) async fn may_cut_at<D>(dir: &D, row: &RowId, node: &str) -> Result<bo
 where
     D: FederationDirectory + ?Sized,
 {
-    use crate::ask::disclosures::DisclosureError as De;
+    Ok(cutting_withdrawal(dir, row, node).await?.is_some())
+}
+
+/// The withdrawal [`may_cut_at`] cuts by, and its signer: `Some` exactly
+/// where the Kernel's erasure reading answers `Erase` for `node`.
+async fn cutting_withdrawal<D>(
+    dir: &D,
+    row: &RowId,
+    node: &str,
+) -> Result<Option<(RowId, Key)>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let node = node.to_owned();
     let read = crate::ask::disclosures::withdrawal_reading(dir, row, Some(&node))
         .await
-        .map_err(|e| match e {
-            De::Rows(e) => BlobPlaneError::Rows(e),
-            De::Audience(e) => BlobPlaneError::Audience(e),
-            De::Store(e) => BlobPlaneError::Store(e),
-            De::Directory(e) => BlobPlaneError::Directory(e),
-            De::AtRest(s) => {
-                BlobPlaneError::Directory(crate::federation::Error::InvalidArgument(s))
-            }
-        })?;
-    Ok(matches!(
-        read,
-        Some((_, _, Some(crate::present::k5::erasure::Erase::Erase(_))))
-    ))
+        .map_err(from_disclosure_error)?;
+    Ok(match read {
+        Some((w, signer, Some(crate::present::k5::erasure::Erase::Erase(_)))) => Some((w, signer)),
+        _ => None,
+    })
+}
+
+fn from_disclosure_error(e: crate::ask::disclosures::DisclosureError) -> BlobPlaneError {
+    use crate::ask::disclosures::DisclosureError as De;
+    match e {
+        De::Rows(e) => BlobPlaneError::Rows(e),
+        De::Audience(e) => BlobPlaneError::Audience(e),
+        De::Store(e) => BlobPlaneError::Store(e),
+        De::Directory(e) => BlobPlaneError::Directory(e),
+        De::AtRest(s) => BlobPlaneError::Directory(crate::federation::Error::InvalidArgument(s)),
+    }
 }
 
 /// v62.0.3 (Constitution ruling: a small file is erased by dropping its whole
 /// row) — cut what a withdrawn or recanted file row left behind, once the
 /// Kernel reads a held withdrawal as retracting it:
 ///
-/// - a file whose bytes ride in its row (`file:v1` `bytes`): the WHOLE stored
-///   row is dropped ([`FederationDirectory::drop_erased_row`]: its
+/// - a file whose bytes ride in its row (`file:v1` `bytes`): its disclosures
+///   are cut while the row is held (its `name`), the WHOLE stored row is
+///   dropped ([`FederationDirectory::drop_erased_row`]: its
 ///   statements, names and fold record), so its bytes go with it; the
 ///   withdrawal row stays as the record, and the door does not keep the row
 ///   offered again ([`crate::ask::admit::Admitted::Dropped`], CC 3.1.3.4: a
-///   deletion duty, not a refusal);
+///   deletion duty, not a refusal), and a copy of the bytes held at their
+///   digest is deleted;
 /// - a file whose bytes are a blob: the blob at its address is deleted.
 ///
 /// `false` when the row is not withdrawn or nothing was held to cut.
@@ -426,11 +443,30 @@ where
     let FileAddress::Digest(sha) = f.address else {
         return Ok(false);
     };
-    if !withdrawn(dir, row).await? || !may_cut_at(dir, row, node).await? {
+    if !withdrawn(dir, row).await? {
         return Ok(false);
     }
+    let Some((w, signer)) = cutting_withdrawal(dir, row, node).await? else {
+        return Ok(false);
+    };
     if f.bytes.is_some() {
-        return Ok(dir.drop_erased_row(row).await? > 0);
+        // v62.0.5 (Server's erasure witness) — the row's blind members (the
+        // file's `name` disclosure) are cut FIRST, while the row is still
+        // held to name them: the disclosure cut that runs after admission
+        // finds no row once it is dropped, and would cut nothing. Then the
+        // row, then any copy of the bytes kept at their digest.
+        crate::ask::disclosures::cut_disclosures_for(
+            dir,
+            row,
+            &crate::ask::disclosures::CutAct::Withdrawal { row: w, signer },
+            node,
+            crate::host::clock::now(),
+        )
+        .await
+        .map_err(from_disclosure_error)?;
+        let dropped = dir.drop_erased_row(row).await? > 0;
+        let bytes = dir.has_blob(&sha).await? && dir.delete_blob(&sha).await?;
+        return Ok(dropped || bytes);
     }
     // `true` only when bytes were held and are now gone.
     Ok(dir.has_blob(&sha).await? && dir.delete_blob(&sha).await?)

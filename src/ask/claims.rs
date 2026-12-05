@@ -40,7 +40,7 @@ use crate::present::k5::seat::{Persons, SeatLaw, Seats};
 use crate::present::seat::PersistCut;
 use crate::present::{Id, Key, PRow};
 
-const OWNERSHIP: &str = "ownership:{relation}:{target_kind}:{version}";
+pub(super) const OWNERSHIP: &str = "ownership:{relation}:{target_kind}:{version}";
 
 fn text(r: &PRow, member: &str) -> Option<String> {
     r.payload
@@ -54,11 +54,11 @@ fn named(r: &PRow, role: &str) -> Option<RowId> {
     r.refs.iter().find(|n| n.role == role).map(|n| n.row)
 }
 
-fn ends(r: &PRow) -> bool {
+pub(super) fn ends(r: &PRow) -> bool {
     r.row_type == attestation_type::WITHDRAWS || r.row_type == attestation_type::RECANTS
 }
 
-fn fam(dimension: &str) -> Result<String, AskError> {
+pub(super) fn fam(dimension: &str) -> Result<String, AskError> {
     family_of_dimension(dimension).ok_or(AskError::Undecided {
         what: "the dimension resolves to no registered family at this pin",
     })
@@ -680,11 +680,11 @@ impl ConsentRow for CRow<'_> {
 /// The readings consent asks of the rest of the crate, over the seat lane's
 /// ONE conclusion (`Presented::read`): the key view, `Persons::voice`, and
 /// `Seats::owner`, each over the concluded rows in a row's past.
-struct SeatReading<'c, 'a, 's> {
-    sc: &'c Concluded<'a, PRow>,
-    law: &'c SeatLaw,
-    spec: &'c PersistCut<'s>,
-    kv: &'c dyn KeyView<Id, Key>,
+pub(super) struct SeatReading<'c, 'a, 's> {
+    pub(super) sc: &'c Concluded<'a, PRow>,
+    pub(super) law: &'c SeatLaw,
+    pub(super) spec: &'c PersistCut<'s>,
+    pub(super) kv: &'c dyn KeyView<Id, Key>,
 }
 
 impl<'a> SeatReading<'_, 'a, '_> {

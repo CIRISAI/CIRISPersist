@@ -135,7 +135,10 @@ pub use list::tasks::{TaskClass, TaskCursor, TaskFilter, TaskGroup, TaskListPage
 pub use list::traces::{
     TraceComponentRow, TraceDetail, TraceEnvelopeRefs, TraceListPage, TraceSummary,
 };
-pub use types::{Aggregate, DeviationMetric, Filter, TimeWindow, TraceCursor, TraceFilter};
+pub use types::{
+    Aggregate, CompletedWindow, DeviationMetric, Filter, ServedTrace, TimeWindow, TraceCursor,
+    TraceFilter,
+};
 
 /// Federation read primitives — typed read surface lens / lens-core /
 /// sovereign agents consume.
@@ -194,6 +197,49 @@ pub trait ReadEngine: Send + Sync {
         trace_id: &str,
         scope: CallerScope,
     ) -> impl Future<Output = Result<Option<TraceSummary>, Error>> + Send;
+
+    /// v62.0.5 (CIRISServer#931, CC 3.1.8.1 "the people count") — **how many
+    /// distinct people one agent served in a window**: the number of distinct
+    /// non-empty `requester_id` values among the traces of the agent whose
+    /// `signing_key_id` is `agent_identity_ref` (the admitted trace's verified
+    /// `iss`: [`TraceSummary::agent_identity_ref`]), whose ACTION_RESULT
+    /// `run_kind` is `production`, `prod-personal` or `prod-managed`, whose
+    /// ACTION_RESULT `benefit_exchanged` is true, and whose completion instant
+    /// (the latest component `ts`) lies in `(window.from, window.to]`, the
+    /// rule of [`TraceFilter::completed_window`]. A trace counts once however
+    /// many components it has; `requester_id` is never listed. Not scope
+    /// gated: a count names no one.
+    fn distinct_requesters(
+        &self,
+        agent_identity_ref: &str,
+        window: CompletedWindow,
+    ) -> impl Future<Output = Result<u64, Error>> + Send;
+
+    /// v62.0.5 (RATCHET crc-v1e §7) -- **the agents that have traces
+    /// admitted in `window`**: the DISTINCT agent identity references
+    /// ([`TraceSummary::agent_identity_ref`]) of the trace rows this node
+    /// admitted in `window` (the membership rule of
+    /// [`TraceFilter::admitted_window`]: `since <= admitted_at < until`),
+    /// sorted ascending. A trace with no identity reference (kept local) names
+    /// no agent. Gated by `scope` as every trace read is (§4.3): a trace the
+    /// caller may not see names no agent here either.
+    fn trace_agents(
+        &self,
+        window: TimeWindow,
+        scope: CallerScope,
+    ) -> impl Future<Output = Result<Vec<String>, Error>> + Send;
+
+    /// v62.0.5 (CC 3.1.8.1, "a trace counts for the owner bound to the agent
+    /// at the trace's completion") -- **the traces [`Self::distinct_requesters`]
+    /// reads**, one per trace, in completion order (the instant, then the
+    /// trace id): the same agent, run-kind, benefit, window and non-empty
+    /// requester filter, so a trace here is a trace the count counts. The
+    /// requester is not listed.
+    fn served_traces(
+        &self,
+        agent_identity_ref: &str,
+        window: CompletedWindow,
+    ) -> impl Future<Output = Result<Vec<ServedTrace>, Error>> + Send;
 
     // ── Section B — Trace detail (CIRISPersist#23 §B) ──────────────
 

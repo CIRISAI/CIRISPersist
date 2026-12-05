@@ -5,6 +5,225 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.0.5] - unreleased
+
+Erased content leaves the disk, not only the reads. Found by Server on
+62.0.4 (its `erasure_floor_v62` witness).
+
+- **Two reads for Edge's MLS door, to compare persons each read at its own
+  row.** `Engine::party_at(signer, row)` is the Kernel's `party_of` over the
+  seat lane's reading (the one capacity consent uses): `Party::Person(p)`
+  where the person the signer speaks for AT THAT ROW (never at the head, so
+  an evicted device's earlier rows still name its person) is `p`, else
+  `Party::Unresolved(signer)`; an agent key is itself, a voice's first room
+  key is the voice; `AskError::Waiting` where the row is not held. The
+  gather is the row, its past, the signer's key lane and the lane of each
+  identity the signer's occurrence rows name (the evicted rosters
+  included). `Party` is the Kernel's, re-exported as `ask::party::Party`.
+  `Engine::mls_leaf_vouches(room, leaf_key, at)` returns every held
+  `mls:leaf_vouch` whose held disclosure names `(leaf_key, room)`, each as a
+  `LeafVouchAt { vouch, signer, status }`, sorted by row id, none picked:
+  `Live` (the Kernel's `leaf_vouch_live` at `at`'s own `asserted_at`),
+  `Lapsed` (not live, its `valid_until` is not after `at`, and the Kernel
+  reads it live at `valid_until - 1`: ended by its term alone, which CC 5.1
+  accepts on exactly an Update that replaces the leaf) or `NotLive`
+  (withdrawn, device revoked, superseded, not yet valid, member unseated).
+  No caller clock; liveness is never re-derived in persist.
+- **The SQLite erasure floor.** On 62.0.4 a withdrawal answered every read
+  clean and still left the withdrawn chat text, the small file's bytes and
+  the large file's blob in `-wal`; a checkpoint would have moved them into
+  the main file's freed pages. Now the writer runs with
+  `PRAGMA secure_delete = ON` (a deleted cell and a freed page are zeroed),
+  and every SQLite write that erases withdrawn, taken-down or purged content
+  runs `PRAGMA wal_checkpoint(TRUNCATE)` once it commits
+  (`SqliteBackend::write_erasing`). Those writes: blob deletion (disclosures,
+  file blobs, chunks), the erased-row drop, the purge's row drop, trace
+  erasure (purge and per-agent), the tombstoned attestation and statement
+  deletes, fountain hard eviction, an abandoned stream, and a community DEK's
+  destruction (CC 2.6.1.10, CC 6.1.5).
+- **A truncation a reader blocks is owed, not passed.** The checkpoint waits
+  500 ms for readers rather than the writer's 30 s busy timeout; what a
+  reader's snapshot still holds is marked and truncated after the next write
+  on the store. `SqliteBackend::erasure_floor_pending()` reads the mark.
+- **Not covered: age-based retention** (`retention::sqlite`,
+  `maintenance::sqlite`). It deletes on its own connection, outside the
+  erasure door, and is not a withdrawal.
+- **Postgres: a deployment matter.** `VACUUM` marks dead tuples reusable but
+  does not zero them, and the WAL and any archives keep old images for their
+  retention. Physical erasure on Postgres needs per-row keys destroyed on
+  erasure (crypto-shredding), which is not in this release; size WAL archive
+  retention to the erasure SLA.
+- **Witness.** `tests/erasure_floor_v62.rs` puts a chat row, a small file
+  and a large file at a node that did not sign them, withdraws each, and
+  scans every file under the store's directory for each payload's marker
+  (found before, none after). Red on 62.0.4.
+- **A withdrawn small file leaves no live rows** (found by Server's erasure
+  witness). The small-file cut dropped the row BEFORE the disclosure cut
+  ran, so that cut found no row and the file's `name` disclosure stayed in
+  `federation_blobs`. A copy of the bytes held at the file's digest (a host
+  that also offers them through `put_file_bytes`) was never deleted either.
+  `blobs::cut_if_withdrawn` now cuts the row's disclosures (tombstoned) while
+  the row is held, then drops the row, then deletes the blob at its digest.
+  The witness now signs both files blind with marked names and offers the
+  small file's bytes too; removing either half of the fix turns it red.
+
+Agent 3 uses trace schema version 4 (CIRISAgent 2.25.0, trace format 4.0.0).
+
+- **Ten summary rows.** `TRACE_SUMMARY_EXTRACTION` appends
+  `pdma_plausibility_score`, `pdma_domain_alignment`,
+  `pdma_ethical_alignment_score`, `pdma_weight_alignment_score` (DMA_RESULTS,
+  mean); `idma_rule_decline`, `idma_rule_none`, `idma_change_stated`
+  (IDMA_RESULT, any); `iris_v_failed`, `iris_g_failed`, `iris_f_failed`
+  (CONSCIENCE_RESULT, any). The existing rows stay, so v2.24.x agents still
+  read. `TraceSummary` gains one `Option` field per row (a struct literal
+  must name them); `TRACE_SUMMARY_EXTRACTION_SHA256` moves (to
+  `91e5fa5b…` with the eleventh row below), which Server's `/v1/health` and
+  the agent's emitter test assert.
+- **Three ACTION_RESULT rows.** `benefit_exchanged` (any),
+  `requester_kind` (owner | other | none) and `run_kind` (the signed run
+  kind the scorer selects production rows by), each a `TraceSummary`
+  field. The requester's pseudonym, `requester_id`, is stored with the row
+  but is not a summary row and is never listed.
+- **Seven version and policy rows.** `agent_version`, `verify_version`
+  (SNAPSHOT_AND_CONTEXT); `policy_version` (the max over the thought's
+  model calls) and `signed_guidance_in_force`, `amendment_in_force`,
+  `id_scoped`, `advisory_rule` (any), flat on ACTION_RESULT: the per-call
+  context manifest lives in `trace_llm_calls`, which the summary does not
+  read, so the agent folds its calls into ACTION_RESULT.
+- **The `"4.0.0"` label.** `SUPPORTED_VERSIONS` admits it on the JCS path,
+  as 3.1.0–3.3.0 before it.
+- **Trace format 4.0.0 vendored.** `trace_format_v4_0_0.json`, byte-exact
+  from CIRISAgent@0b546b038 (blob 3b51b40a, the agent's LOCKED 4.0.0;
+  it adds VERB_SECOND_PASS_RESULT `m1_confidence`, a summary row
+  (below), and CONSCIENCE_RESULT `iris_f.difference_required`, not one), pinned by
+  `TRACE_FORMAT_V4_0_0_PIN`; a trace declaring
+  `deployment_profile.trace_format_version` "4.0.0" validates against it.
+  Re-pinned to CIRISAgent@f20bbe087 (blob a678e501, sha256 c6dd24f7…; RATCHET 35e6e4d) for
+  crc-v1e §8: ACTION_RESULT `manifest_digest_alg`, `call_manifest_digests`,
+  `thought_manifests_digest` and, on a task-ending thought,
+  `task_thought_ids`, `task_thought_manifests`, `task_policy_digests`,
+  `task_manifests_digest`; CONSCIENCE_RESULT `verdict_read_stages`,
+  `verdict_read_calls`; the manifest segment's `output_of`. A call with no
+  manifest is the string "none" in `call_manifest_digests` (no null);
+  `output_of` is a 32-hex call id, "engine" or "unknown". None is a
+  summary row, so the extraction manifest does not move for them.
+  The agent declares it once its `TRACE_FORMAT_MIN_PERSIST` names this
+  release.
+- **Witnesses.** `trace_schema_v4_summary` (sqlite + postgres: each fold,
+  and a v2.24 trace reads `None` for every new field); `tests/trace_format_400.rs`
+  (the agent's own sealed batches: each field reads back what its
+  component carried, and the requester's pseudonym never reaches a listing).
+  `benefit_exchanged` true is witnessed by the fold test on constructed
+  rows: every sealed harness run is mock, qa or battery, which cannot
+  exchange a benefit. Those batches come from a 0.5.255
+  seal (stamped 3.0.0, no format declared); a whole trace declaring 4.0.0
+  comes only from a 0.6 seal.
+- **An eleventh summary row, `m1_confidence`** (RATCHET crc-v1e §7).
+  VERB_SECOND_PASS_RESULT `m1_confidence` (the agent's confidence in its M1
+  verdict, 0..1, generic), mean over the trace's results, appended to
+  `TRACE_SUMMARY_EXTRACTION` and read as `TraceSummary::m1_confidence`;
+  `TRACE_SUMMARY_EXTRACTION_SHA256` is
+  `91e5fa5b…` (it was `33b85a76…` before this row). `iris_f.difference_required`
+  stays not a row.
+
+**`Engine::accord_roster` / `Engine.accord_roster_json`** (CSD-067 §2
+`accord:holders`, §3 "the holder roster"). One read of who the accord is on
+this node: the bundle(s) in force (object id, version, `asserted_at`, `prev`,
+halt fuse, scope; each tip of a fork, `forked` true), the holders (identity
+reference, `kid`, hardware class, post-quantum custody, recovery commitment,
+key-record row id), the serve seats, and the threshold `(m, n)` as
+`accord_threshold` answers it. A host no longer decodes
+`trust_root_bundle_response_json`. Only what the bundle SIGNS is served: no
+holder names (the ceremony's `A1`/`B1`/`C1` ride no wire) and no key bytes
+(fetch the record). Nothing held answers `held: false`, empty lists and the
+strict majority of no holders, never an error; a directory failure raises.
+`genesis::accord_roster_of` is the pure form.
+
+The capacity scorer's reads (CIRISServer#931; Eric: all of it rides this cut).
+
+- **`TraceFilter::completed_window`.** `CompletedWindow { from, to }` keeps
+  a trace when `from < completed_at <= to`, `completed_at` being the
+  summary's (the latest component timestamp). Decided per trace, so a
+  trace is in or out whole; no node clock decides membership (RATCHET
+  crc-v1e §5 rule 7), unlike `admitted_window`.
+- **`TraceFilter::agent_identity_ref` and `ReadEngine::trace_agents`**
+  (`Engine::trace_agents`). The filter keeps the traces whose row `iss` is the
+  given identity reference (the admitted row's `signing_key_id`, as
+  `distinct_requesters` reads it), AND-composed with every other filter; a
+  kept-local trace (signed by a name) and a value that is not a reference
+  match nothing. `trace_agents(window, scope)` returns the distinct
+  identity references of the trace rows admitted in `window` (the
+  `admitted_window` rule), sorted, from one `SELECT DISTINCT` per backend;
+  the scope gate (§4.3) applies as on every trace read. Both read rule 1 only:
+  an earlier-form named key an upgraded node holds is not matched by name.
+- **`TraceSummary::agent_identity_ref`.** The agent's identity reference in
+  `iss` form, on every summary read of both backends. An admitted trace's
+  `signature_key_id` is already its row's verified `iss`, stable across
+  rotation, and is used as is. An earlier-form named key an upgraded node
+  holds resolves to its composite key's thumbprint URI. Otherwise `None`
+  (a locally kept trace, a key not held, a hybrid-pending key). A scorer
+  names the agent by this, never by `agent_key_id`.
+- **`Engine::capacity_consent(scorer, subject, at, now_ms)`.** Does
+  subject K's consent cover `analyze:capacity`? It returns a stance
+  (`Granted`, `Revoked`, `Expired` or `Unspecified`), the rows behind it
+  (`principal`, `path`, `row_id`; the grants a capacity row names), and the
+  rows still waiting on their past. No consent row names a scorer: the
+  scorer argument only refuses a key scoring itself (`SelfScoring`). The
+  parties are K and its owner's identity, the latter one party across
+  every key its roster ever held. Each row belongs to the person its signer
+  spoke for at that row. Any party's standing revoke wins, a withdrawn
+  revoke still blocks, and an expired grant neither grants nor blocks. A
+  bare `analyze` grant covers the ask. The rule is the Kernel's (0.6.17
+  `consent_read_why`; Constitution rulings C1, C1.9). A person subject is
+  refused as not yet supported.
+- **Consent rows name their context** (Constitution ruling C2).
+  `ConsentStatement` gains `head` (the owner-binding, required on an
+  owner's row for another key), `voice` (the signer's roster head), `prev`
+  (the party's previous consent row for that key) and `cites` (its
+  concurrent revocations). `Engine::consent_refs(signer, for_key)` works
+  all four out from held rows, so a host never assembles them. A grant
+  that omits them is a valid row that undoes nothing. Callers building a
+  `ConsentStatement` literal must add the four fields.
+- **`capacity_score`: the capacity evidence row** (CC 2.6.1.4 tables).
+  Grants travel in `refs.also.cites`. `consent_basis` is
+  `[{principal, paths, grant}]`. Sets are sorted by the bytes of each
+  element's encoding. The grant set must equal the cites only where a
+  basis is present. `score` and `confidence` are both present or both
+  absent; both absent is an indeterminate row. An indeterminate factor row
+  requires its eleven members (`consent_basis`, `sample_size`,
+  `feature_dim`, `n_eff_pr`, `n_eff_h`, `window`, `rows_excluded`,
+  `distinct_requesters`, `window_from`, `window_to`, `projection`). An
+  indeterminate composite is refused. `capacity:relay_delivery` has no
+  indeterminate form and always requires `advertiser_key_id`, `stream_id`
+  and `epoch`. The read-back compares sets in any order.
+- **A trace names its owner** (Constitution ruling T1, CC 3.1.5).
+  `seal_trace_row(signer, trace, level, heads)` takes `&seats::OwnerHeads`,
+  from `Engine::trace_owner_heads(agent)`. It writes the newest live
+  owner-binding in `refs.head` and the others in `refs.further_heads`; an
+  agent with no owner gets no `refs`. This is a clean break: the host is
+  the caller and passes the heads.
+- **`Engine::distinct_requesters` and `Engine::owner_change_in`: the
+  people count** (CIRISServer#931). The count is the distinct non-null
+  `requester_id` over the agent's production traces (`run_kind` in
+  production, prod-personal or prod-managed) with `benefit_exchanged`
+  true and completion in `(from, to]`. Both backends run the same filter,
+  `ReadEngine::served_traces`. Each trace's owner is read over its own
+  trace row's causal past, with Kernel `seat::one_owner` /
+  `owner_at_rows`. A window whose traces read two owners is refused
+  `OwnerChangedInWindow { at_ms }`. A trace that reads no owner, including
+  one with no held row, is refused `NoOwnerAtCompletion { at_ms }`;
+  `NoOwner` takes precedence over `Two`. `owner_change_in(agent, window)`
+  returns `Result<Option<u64>, PeopleCountError>`, and `PeopleCountError`
+  gains `Row`. The agent is named by its identity reference.
+- **Interim, removed at Kernel 0.6.19:** persist's presentation gives an
+  owner-binding offer edges to the held `key:record` rows of its keys, so
+  the owner's registration gate is read beside a trace's cut (Kernel
+  12-04: the 0.6.18 fixture wrongly has the binding name the registration;
+  0.6.19 reads it from the concluded set). No signed byte changes. A trace
+  row's `refs.head` and `refs.further_heads` are now edges of its causal
+  past.
+- Kernel pin: `kernel-v0.6.18` (`seat::one_owner`, `owner_at_rows`).
+
 ## [62.0.4] - 2026-12-03
 
 A host reads its own rows with their blind members, and a blind draft can no

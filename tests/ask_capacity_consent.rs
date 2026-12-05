@@ -1,0 +1,695 @@
+//! v62.0.5 (CIRISServer#931) -- `ask::consent::capacity_consent` over a real
+//! store, both backends: does subject K's consent cover `analyze:capacity`,
+//! and which rows decide it. Every consent row is made by the PRODUCER
+//! (`produce::consent_row`), signed by its person's own key and put through
+//! the statement door. A person's consent row has `sub` = its signer;
+//! `for_key_id` names the machine it is for; no row names a scorer.
+//!
+//! The parties of an agent K: K, and its owner's whole identity (all of its
+//! roster keys are ONE party). Postgres runs when `CIRIS_PERSIST_TEST_PG_URL`
+//! is set; the people are fresh random keys each run.
+
+#![cfg(feature = "sqlite")]
+
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::consent::{capacity_consent, CapacityConsent};
+use ciris_persist::ask::produce::{
+    claim_withdraw, consent_row, further_voice, key_record, occurrence, owner_binding,
+    BindingScope, ClaimScope, ConsentStatement, KeyRecord, Occurrence, OccurrenceKind, Pen,
+};
+use ciris_persist::ask::seats::AskError;
+use ciris_persist::federation::consent_by_humans::ConsentPrincipalPath;
+use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, Draft};
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::federation::hard_case::ConsentState;
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ciris_verify_core::cde::Value;
+use ed25519_dalek::SigningKey;
+use std::sync::Arc;
+
+fn fresh() -> [u8; 32] {
+    let mut b = [0u8; 32];
+    b[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b
+}
+
+struct Person {
+    engine: Engine,
+    pen: Pen,
+    record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
+}
+
+/// A key of identity type `ty`.
+async fn person(dsn: &str, ty: &str) -> Person {
+    let seed: [u8; 32] = fresh();
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "capacity-consent").unwrap();
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&seed),
+        format!("capacity-consent-{}", hex::encode(&seed[..4])),
+        Some(Arc::new(mldsa)),
+        Some("capacity-consent".into()),
+    ));
+    let engine = Engine::with_signer_pre_genesis(signer.clone(), dsn)
+        .await
+        .expect("engine");
+    let (kid, iss) = signer_identity(&signer).await.expect("identity");
+    let key = composite_public_key(&signer).await.expect("key");
+    let rec: Draft = key_record_draft(&key, &[ty], 0, None, None).expect("record draft");
+    let record = engine.sign_draft(&rec).await.expect("sign record");
+    Person {
+        engine,
+        pen: Pen { kid, iss },
+        record,
+        key,
+    }
+}
+
+async fn put(e: &Engine, st: &[u8]) -> RowId {
+    e.put_edition2_statement(st, None).await.expect("kept");
+    RowId::of_statement(st).expect("row id")
+}
+
+const G: &str = "consent:state:granted:v1";
+const R: &str = "consent:state:revoked:v1";
+
+/// What a consent row states.
+struct Row<'a> {
+    dimension: &'a str,
+    scope: Option<&'a str>,
+    for_key: Option<&'a str>,
+    valid_until: Option<u64>,
+    at: u64,
+    /// Name this `refs.prev` and no cites, instead of the substrate's.
+    prev: Option<RowId>,
+}
+
+fn grant<'a>(scope: &'a str, for_key: Option<&'a str>, at: u64) -> Row<'a> {
+    Row {
+        dimension: G,
+        scope: Some(scope),
+        for_key,
+        valid_until: None,
+        at,
+        prev: None,
+    }
+}
+
+fn revoke(for_key: Option<&str>, at: u64) -> Row<'_> {
+    Row {
+        dimension: R,
+        scope: None,
+        for_key,
+        valid_until: None,
+        at,
+        prev: None,
+    }
+}
+
+/// The statement of a consent row, made by the producer and signed by `by`.
+/// The refs it must name (`head`, `also.voice`, `prev`, `also.cites`, CC C2)
+/// are the substrate's `Engine::consent_refs` over the store, unless `prev` is
+/// forced.
+async fn state(w: &World, by: &Person, r: &Row<'_>) -> Vec<u8> {
+    let series = r.for_key.map_or_else(|| by.pen.iss.clone(), str::to_owned);
+    let refs =
+        w.k.engine
+            .consent_refs(&by.pen.iss, &series)
+            .await
+            .expect("the refs");
+    let head = refs.head.map(|h| h.0);
+    let voice = refs.voice.map(|h| h.0);
+    let (prev, cites): (Option<[u8; 32]>, Vec<[u8; 32]>) = match r.prev {
+        Some(p) => (Some(p.0), Vec::new()),
+        None => (
+            refs.prev.map(|h| h.0),
+            refs.cites.iter().map(|c| c.0).collect(),
+        ),
+    };
+    let d = consent_row(
+        &by.pen,
+        &ConsentStatement {
+            dimension: r.dimension,
+            subject: &by.pen.iss,
+            consent_scope: r.scope,
+            for_key: r.for_key,
+            body: None,
+            scope: ClaimScope::SelfCollective,
+            valid_until_ms: r.valid_until,
+            replaces: None,
+            head: head.as_ref(),
+            voice: voice.as_ref(),
+            prev: prev.as_ref(),
+            cites: &cites,
+            asserted_at_ms: r.at,
+        },
+    )
+    .expect("the producer makes the row");
+    by.engine.sign_draft(&d).await.expect("sign")
+}
+
+/// K, a node; W, its owner (a person); D, a second live roster key of W's
+/// identity; X, another machine. Every row is held in K's store.
+struct World {
+    k: Person,
+    w: Person,
+    d: Person,
+    x: Person,
+    scorer: String,
+}
+
+/// Add `dev` under `p` (the person issues the device's record; the person and
+/// the device voice the occurrence), into `store`. With `concluded` false the
+/// device's key record is not held, so the add does not conclude and the key
+/// speaks for no person.
+async fn add_device(store: &Engine, p: &Person, dev: &Person, at_ms: u64, concluded: bool) {
+    let rec = key_record(&KeyRecord {
+        key: &dev.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&p.pen.iss),
+    })
+    .expect("device record draft");
+    let dev_record = dev.engine.sign_draft(&rec).await.expect("device signs");
+    if concluded {
+        store
+            .put_edition2_statement(&dev_record, None)
+            .await
+            .expect("device record");
+    }
+    let head = RowId::of_statement(&p.record).unwrap();
+    let occ = occurrence(
+        &p.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: at_ms,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("device add");
+    let by_p = p.engine.sign_draft(&occ).await.expect("person signs");
+    let by_d = dev
+        .engine
+        .sign_draft(&further_voice(&by_p, &dev.pen).expect("voice"))
+        .await
+        .expect("device signs");
+    for st in [&by_p, &by_d] {
+        store
+            .put_edition2_statement(st, None)
+            .await
+            .expect("device add held");
+    }
+}
+
+/// The device ends its own key (the key lane): its EVICTION from the roster as
+/// the fixtures can state it (the self roster's counted eviction needs a
+/// window the producers do not open).
+async fn end_key(store: &Engine, dev: &Person, at: u64) {
+    let t = |s: &str| Value::Text(s.to_owned());
+    let payload = Value::Map(vec![
+        (t("asserted_at"), Value::Uint(at)),
+        (t("author"), t(&dev.pen.iss)),
+        (t("cohort_scope"), t("federation")),
+    ]);
+    let rev = draft_row(
+        &dev.pen.kid,
+        &dev.pen.iss,
+        &dev.pen.iss,
+        "scores",
+        "key:revocation",
+        &payload,
+    )
+    .expect("revocation draft");
+    let rs = dev.engine.sign_draft(&rev).await.expect("device signs");
+    store.put_edition2_statement(&rs, None).await.expect("held");
+}
+
+/// `owner` binds `node` (the node voices it too); the binding's row id.
+async fn bind_node(store: &Engine, owner: &Person, node: &Person) -> RowId {
+    let bd = owner_binding(
+        &owner.pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Federation,
+        500,
+    )
+    .expect("binding");
+    let o = owner.engine.sign_draft(&bd).await.expect("sign");
+    let n = node
+        .engine
+        .sign_draft(&further_voice(&o, &node.pen).expect("voice"))
+        .await
+        .expect("sign");
+    let id = put(store, &o).await;
+    put(store, &n).await;
+    id
+}
+
+/// Returns the world and the row id of the owner binding.
+async fn world(dsn: &str) -> (World, RowId) {
+    let k = person(dsn, "node").await;
+    let w = person(dsn, "user").await;
+    let d = person(dsn, "user").await;
+    let x = person(dsn, "node").await;
+    let y = person(dsn, "user").await;
+    // A device's own record is issued by its person (`add_device`), not self-issued.
+    for (n, p) in [("k", &k), ("w", &w), ("x", &x), ("y", &y)] {
+        k.engine
+            .put_edition2_statement(&p.record, None)
+            .await
+            .unwrap_or_else(|e| panic!("record {n}: {e:?}"));
+    }
+    let bind = bind_node(&k.engine, &w, &k).await;
+    (
+        World {
+            k,
+            w,
+            d,
+            x,
+            scorer: y.pen.iss.clone(),
+        },
+        bind,
+    )
+}
+
+async fn ask(
+    e: &Engine,
+    scorer: &str,
+    subject: &str,
+    at: Option<RowId>,
+    now: Option<i64>,
+) -> ciris_persist::ask::consent::CapacityConsent {
+    capacity_consent(
+        e.federation_directory().as_ref(),
+        scorer,
+        subject,
+        at.as_ref(),
+        now,
+    )
+    .await
+    .expect("read")
+}
+
+fn ids(a: &ciris_persist::ask::consent::CapacityConsent) -> Vec<RowId> {
+    a.basis.iter().map(|b| b.row_id).collect()
+}
+
+/// A non-grant names its reason (the Kernel's `consent_read_why`): the rows
+/// that block are the basis. `Unspecified` names none.
+fn not_granted(a: &CapacityConsent, case: &str, want: ConsentState) {
+    assert_ne!(a.stance, ConsentState::Granted, "{case}: not granted");
+    assert_eq!(a.stance, want, "{case}");
+    assert_eq!(
+        a.basis.is_empty(),
+        want == ConsentState::Unspecified,
+        "{case}: basis"
+    );
+}
+
+async fn core(dsn: &str) {
+    // a. K's own grant of `analyze`: Granted, the basis is that row.
+    {
+        let (w, _) = world(dsn).await;
+        let e = &w.k.engine;
+        let k = &w.k.pen.iss;
+        let none = ask(e, &w.scorer, k, None, Some(10_000)).await;
+        assert_eq!(none.stance, ConsentState::Unspecified, "no row, no consent");
+        assert!(none.basis.is_empty() && none.waiting.is_empty());
+        let g = put(e, &state(&w, &w.k, &grant("analyze", None, 1000)).await).await;
+        let a = ask(e, &w.scorer, k, None, Some(10_000)).await;
+        assert_eq!(a.stance, ConsentState::Granted, "a");
+        assert_eq!(ids(&a), vec![g]);
+        assert_eq!(a.basis[0].principal, *k);
+        assert_eq!(a.basis[0].path, ConsentPrincipalPath::Subject);
+        // The scorer names no row: any other scorer reads the same.
+        let b = ask(e, &w.x.pen.iss, k, None, Some(10_000)).await;
+        assert_eq!(b, a, "no row names a scorer");
+        // k. A key cannot score itself.
+        let err = capacity_consent(e.federation_directory().as_ref(), k, k, None, None)
+            .await
+            .expect_err("anti-self");
+        assert!(matches!(err, AskError::SelfScoring), "{err:?}");
+        assert!(err.to_string().contains("cannot score itself"));
+    }
+    // b. `analyze:capacity` grants; c. `analyze:other` does not.
+    {
+        let (w, _) = world(dsn).await;
+        let e = &w.k.engine;
+        let k = &w.k.pen.iss;
+        let g = put(
+            e,
+            &state(&w, &w.k, &grant("analyze:capacity", None, 1000)).await,
+        )
+        .await;
+        let a = ask(e, &w.scorer, k, None, None).await;
+        assert_eq!(a.stance, ConsentState::Granted, "b");
+        assert_eq!(ids(&a), vec![g]);
+    }
+    {
+        let (w, _) = world(dsn).await;
+        let e = &w.k.engine;
+        let k = &w.k.pen.iss;
+        put(
+            e,
+            &state(&w, &w.k, &grant("analyze:other", None, 1000)).await,
+        )
+        .await;
+        let a = ask(e, &w.scorer, k, None, None).await;
+        assert_eq!(a.stance, ConsentState::Unspecified, "c");
+        assert!(a.basis.is_empty());
+    }
+    // d. The owner's grant naming K; e. the owner's grant naming another key.
+    {
+        let (w, _) = world(dsn).await;
+        let e = &w.k.engine;
+        let k = &w.k.pen.iss;
+        let og = put(e, &state(&w, &w.w, &grant("analyze", Some(k), 1000)).await).await;
+        let a = ask(e, &w.scorer, k, None, None).await;
+        assert_eq!(a.stance, ConsentState::Granted, "d");
+        assert_eq!(ids(&a), vec![og]);
+        assert_eq!(a.basis[0].principal, w.w.pen.iss);
+        assert_eq!(a.basis[0].path, ConsentPrincipalPath::DelegatesTo);
+        // The producer refuses an owner's row for K that names no head.
+        let headless = consent_row(
+            &w.w.pen,
+            &ConsentStatement {
+                dimension: G,
+                subject: &w.w.pen.iss,
+                consent_scope: Some("analyze"),
+                for_key: Some(k),
+                body: None,
+                scope: ClaimScope::SelfCollective,
+                valid_until_ms: None,
+                replaces: None,
+                head: None,
+                voice: None,
+                prev: None,
+                cites: &[],
+                asserted_at_ms: 1500,
+            },
+        );
+        assert!(headless.is_err(), "d: no head, no row");
+    }
+    {
+        let (w, _) = world(dsn).await;
+        let e = &w.k.engine;
+        let k = &w.k.pen.iss;
+        bind_node(e, &w.w, &w.x).await;
+        put(
+            e,
+            &state(&w, &w.w, &grant("analyze", Some(&w.x.pen.iss), 1000)).await,
+        )
+        .await;
+        put(e, &state(&w, &w.w, &grant("analyze", None, 1100)).await).await;
+        let a = ask(e, &w.scorer, k, None, None).await;
+        assert_eq!(a.stance, ConsentState::Unspecified, "e");
+        assert!(a.basis.is_empty());
+    }
+    // f. The owner revokes, then K grants later: not granted (per party).
+    {
+        let (w, _) = world(dsn).await;
+        let e = &w.k.engine;
+        let k = &w.k.pen.iss;
+        put(e, &state(&w, &w.w, &revoke(Some(k), 1000)).await).await;
+        put(e, &state(&w, &w.k, &grant("analyze", None, 2000)).await).await;
+        not_granted(
+            &ask(e, &w.scorer, k, None, None).await,
+            "f",
+            ConsentState::Revoked,
+        );
+        // ... and an owner's revoke naming another key is not K's.
+        let (w2, _) = world(dsn).await;
+        let k2 = &w2.k.pen.iss;
+        bind_node(&w2.k.engine, &w2.w, &w2.x).await;
+        put(
+            &w2.k.engine,
+            &state(&w2, &w2.k, &grant("analyze", None, 1000)).await,
+        )
+        .await;
+        put(
+            &w2.k.engine,
+            &state(&w2, &w2.w, &revoke(Some(&w2.x.pen.iss), 1500)).await,
+        )
+        .await;
+        let a = ask(&w2.k.engine, &w2.scorer, k2, None, None).await;
+        assert_eq!(a.stance, ConsentState::Granted, "another key's revoke");
+    }
+    // g. K's expired grant plus the owner's live grant: the owner's row alone.
+    {
+        let (w, _) = world(dsn).await;
+        let e = &w.k.engine;
+        let k = &w.k.pen.iss;
+        let mut kg = grant("analyze", None, 1000);
+        kg.valid_until = Some(5000);
+        put(e, &state(&w, &w.k, &kg).await).await;
+        let og = put(e, &state(&w, &w.w, &grant("analyze", Some(k), 1000)).await).await;
+        let a = ask(e, &w.scorer, k, None, Some(5000)).await;
+        assert_eq!(a.stance, ConsentState::Granted, "g");
+        assert_eq!(ids(&a), vec![og]);
+    }
+    // h. Only an expired grant: not granted once its term is reached.
+    {
+        let (w, _) = world(dsn).await;
+        let e = &w.k.engine;
+        let k = &w.k.pen.iss;
+        let mut kg = grant("analyze", None, 1000);
+        kg.valid_until = Some(5000);
+        put(e, &state(&w, &w.k, &kg).await).await;
+        assert_eq!(
+            ask(e, &w.scorer, k, None, Some(4000)).await.stance,
+            ConsentState::Granted
+        );
+        for now in [5000, 6000] {
+            not_granted(
+                &ask(e, &w.scorer, k, None, Some(now)).await,
+                "h",
+                ConsentState::Expired,
+            );
+        }
+    }
+    // i. K withdraws its own grant. j. A cut before the grant.
+    {
+        let (w, bind) = world(dsn).await;
+        let e = &w.k.engine;
+        let k = &w.k.pen.iss;
+        let gst = state(&w, &w.k, &grant("analyze", None, 1000)).await;
+        let g = put(e, &gst).await;
+        assert_eq!(
+            ask(e, &w.scorer, k, Some(bind), None).await.stance,
+            ConsentState::Unspecified,
+            "j: the grant is not in the past of the cut"
+        );
+        assert_eq!(
+            ask(e, &w.scorer, k, Some(g), None).await.stance,
+            ConsentState::Granted,
+            "j: at the grant"
+        );
+        let wd = claim_withdraw(&w.k.pen, &gst, None, 2000).expect("withdraw");
+        put(e, &e.sign_draft(&wd).await.expect("sign")).await;
+        not_granted(
+            &ask(e, &w.scorer, k, None, None).await,
+            "i",
+            ConsentState::Revoked,
+        );
+    }
+}
+
+/// l'. The owner's identity is ONE party across its roster keys.
+async fn one_party(dsn: &str) {
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    let k = &w.k.pen.iss;
+    add_device(e, &w.w, &w.d, 600, true).await;
+    // The second roster key's grant (for K) is the owner's grant.
+    let dg = put(e, &state(&w, &w.d, &grant("analyze", Some(k), 1000)).await).await;
+    let a = ask(e, &w.scorer, k, None, None).await;
+    assert_eq!(a.stance, ConsentState::Granted, "l'");
+    assert_eq!(ids(&a), vec![dg]);
+    assert_eq!(a.basis[0].path, ConsentPrincipalPath::DelegatesTo);
+    // The first key revokes later: the same party, so a revoke.
+    let rv = put(e, &state(&w, &w.w, &revoke(Some(k), 2000)).await).await;
+    not_granted(
+        &ask(e, &w.scorer, k, None, None).await,
+        "one party",
+        ConsentState::Revoked,
+    );
+    // l'1. B's grant that names A's revoke (the substrate's `prev`) undoes it.
+    let g2 = put(e, &state(&w, &w.d, &grant("analyze", Some(k), 3000)).await).await;
+    let a = ask(e, &w.scorer, k, None, None).await;
+    assert_eq!(a.stance, ConsentState::Granted, "l'1");
+    assert_eq!(ids(&a), vec![g2]);
+    let _ = rv;
+}
+
+/// l'1 with the eviction: A (a roster key) revokes, A is evicted, B (the same
+/// identity) grants naming A's revoke: Granted.
+async fn evicted_revoker_then_grant(dsn: &str) {
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    let k = &w.k.pen.iss;
+    add_device(e, &w.w, &w.d, 600, true).await;
+    put(e, &state(&w, &w.d, &revoke(Some(k), 1000)).await).await;
+    end_key(e, &w.d, 5000).await;
+    let g = put(e, &state(&w, &w.w, &grant("analyze", Some(k), 6000)).await).await;
+    let a = ask(e, &w.scorer, k, None, None).await;
+    assert_eq!(a.stance, ConsentState::Granted, "l'1 with eviction");
+    assert_eq!(ids(&a), vec![g]);
+}
+
+/// l'3. A revoke by a roster key that is LATER evicted still blocks, with no
+/// later grant. (Per-row versus head attribution: see the report.)
+async fn evicted_revoke_blocks(dsn: &str) {
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    let k = &w.k.pen.iss;
+    add_device(e, &w.w, &w.d, 600, true).await;
+    put(e, &state(&w, &w.k, &grant("analyze", None, 500)).await).await;
+    put(e, &state(&w, &w.d, &revoke(Some(k), 1000)).await).await;
+    assert_ne!(
+        ask(e, &w.scorer, k, None, None).await.stance,
+        ConsentState::Granted
+    );
+    end_key(e, &w.d, 5000).await;
+    not_granted(
+        &ask(e, &w.scorer, k, None, None).await,
+        "l'3",
+        ConsentState::Revoked,
+    );
+}
+
+/// l'2. A key whose add never concluded counts for no one as a grantor.
+async fn unresolved(dsn: &str) {
+    {
+        let (w, _) = world(dsn).await;
+        let e = &w.k.engine;
+        let k = &w.k.pen.iss;
+        add_device(e, &w.w, &w.d, 600, false).await;
+        put(e, &state(&w, &w.d, &grant("analyze", Some(k), 1000)).await).await;
+        let a = ask(e, &w.scorer, k, None, None).await;
+        assert_ne!(a.stance, ConsentState::Granted, "l'2: an unresolved grant");
+        assert_eq!(a.stance, ConsentState::Unspecified);
+    }
+    // C1.8c (an unresolved key's revoke blocks) and r (its withdrawn revoke
+    // still blocks) are NOT reachable through persist's gathering: a row whose
+    // signer has no covering key record is never presented (it waits), and a
+    // signer with its own record is its own person, no party of K's. See the
+    // report.
+}
+
+/// p, q1, q2. A withdrawn revoke still sets its party's boundary (C1.9).
+async fn withdrawn_revoke(dsn: &str) {
+    // p. Revoke, withdraw it, no grant of the owner: not granted.
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    let k = &w.k.pen.iss;
+    let rst = state(&w, &w.w, &revoke(Some(k), 1000)).await;
+    put(e, &rst).await;
+    let wd = claim_withdraw(&w.w.pen, &rst, None, 2000).expect("withdraw");
+    let wid = put(e, &w.w.engine.sign_draft(&wd).await.expect("sign")).await;
+    put(e, &state(&w, &w.k, &grant("analyze", None, 500)).await).await;
+    not_granted(
+        &ask(e, &w.scorer, k, None, None).await,
+        "p",
+        ConsentState::Revoked,
+    );
+    // q1. The owner's grant whose past holds the withdrawal (the substrate
+    //     names it in `prev`): Granted.
+    let g = put(e, &state(&w, &w.w, &grant("analyze", Some(k), 3000)).await).await;
+    let a = ask(e, &w.scorer, k, None, None).await;
+    assert_eq!(a.stance, ConsentState::Granted, "q1");
+    assert!(ids(&a).contains(&g));
+    // q2. A grant that names only the revocation, not the withdrawal.
+    let (w, _) = world(dsn).await;
+    let e = &w.k.engine;
+    let k = &w.k.pen.iss;
+    let rst = state(&w, &w.w, &revoke(Some(k), 1000)).await;
+    let rid = put(e, &rst).await;
+    let wd = claim_withdraw(&w.w.pen, &rst, None, 2000).expect("withdraw");
+    put(e, &w.w.engine.sign_draft(&wd).await.expect("sign")).await;
+    let mut only_rev = grant("analyze", Some(k), 3000);
+    only_rev.prev = Some(rid);
+    put(e, &state(&w, &w.w, &only_rev).await).await;
+    not_granted(
+        &ask(e, &w.scorer, k, None, None).await,
+        "q2",
+        ConsentState::Revoked,
+    );
+    let _ = wid;
+}
+
+/// Run a test body on a big stack (ML-DSA overflows 2 MiB test threads).
+fn big<F, Fut>(f: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(64 << 20)
+                .build()
+                .expect("runtime")
+                .block_on(f());
+        })
+        .expect("thread")
+        .join()
+        .expect("the test body");
+}
+
+#[cfg(feature = "postgres")]
+fn pg() -> Option<String> {
+    let d = std::env::var("CIRIS_PERSIST_TEST_PG_URL").ok();
+    if d.is_none() {
+        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+    }
+    d
+}
+
+macro_rules! both {
+    ($name:ident, $body:ident) => {
+        mod $name {
+            use super::*;
+            #[test]
+            fn sqlite() {
+                big(|| $body("sqlite::memory:"));
+            }
+            #[cfg(feature = "postgres")]
+            #[test]
+            fn postgres() {
+                if let Some(dsn) = pg() {
+                    big(move || async move { $body(&dsn).await });
+                }
+            }
+        }
+    };
+}
+
+both!(core_cases, core);
+both!(one_owner_party, one_party);
+both!(evicted_revoker, evicted_revoker_then_grant);
+both!(evicted_revoke_still_blocks, evicted_revoke_blocks);
+both!(unresolved_keys, unresolved);
+both!(withdrawn_revokes, withdrawn_revoke);

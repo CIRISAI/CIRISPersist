@@ -6141,6 +6141,53 @@ impl PyEngine {
         })
     }
 
+    /// v62.0.5 (CSD-067 §2 `accord:holders`) — who the accord is on this
+    /// node, as JSON: `{"held", "family_key_id", "tips": [{object_id,
+    /// version, asserted_at_ms, prev, halt_fuse_secs, scope}], "forked",
+    /// "holders": [{identity_ref, kid, hardware_class, pq_custody,
+    /// recovery_commitment, record}], "seats": [{identity_ref, kid,
+    /// valid_until_ms, record, binding}], "threshold": {"m", "n"}}`, digests
+    /// lowercase hex. Only what the bundle in force SIGNS is served: no name
+    /// for a holder (a ceremony's `A1`/`B1`/`C1` ride no wire) and no key
+    /// bytes (fetch the `record`). A node holding no genesis answers
+    /// `held: false` with empty lists, never an error; a directory read
+    /// failure raises.
+    fn accord_roster_json(&self, py: Python<'_>) -> PyResult<String> {
+        self.ensure_usable()?;
+        catch_panic(|| {
+            let runtime = self.runtime.clone();
+            let roster = py
+                .detach(move || match &self.backend {
+                    #[cfg(feature = "postgres")]
+                    BackendDispatch::Postgres(pg) => {
+                        let backend = pg.clone();
+                        runtime.block_on(async move {
+                            crate::federation::edition2::genesis::accord_roster_now(
+                                backend.as_ref(),
+                            )
+                            .await
+                        })
+                    }
+                    #[cfg(feature = "sqlite")]
+                    BackendDispatch::Sqlite(sq) => {
+                        let backend = sq.clone();
+                        runtime.block_on(async move {
+                            crate::federation::edition2::genesis::accord_roster_now(
+                                backend.as_ref(),
+                            )
+                            .await
+                        })
+                    }
+                })
+                .map_err(federation_err_to_py)?;
+            let mut v = serde_json::to_value(&roster)
+                .map_err(|e| PyValueError::new_err(format!("accord roster serialize: {e}")))?;
+            v["threshold"] = serde_json::json!({"m": roster.threshold.0, "n": roster.threshold.1});
+            serde_json::to_string(&v)
+                .map_err(|e| PyValueError::new_err(format!("accord roster serialize: {e}")))
+        })
+    }
+
     /// v13.0.0 (CIRISPersist#372, CC 3.4.7.1) — enumerate the **canonical /
     /// founding bootstrap servers** as a JSON array of `KeyRecord`s
     /// (`federation_keys` rows whose `identity_type` set contains `canonical`,

@@ -3951,6 +3951,25 @@ pub struct ConsentStatement<'a> {
     /// The earlier row of this dimension about the subject that this one
     /// replaces (a `supersedes` naming it).
     pub replaces: Option<&'a [u8]>,
+    /// `refs.head`: the owner binding a STEWARD's row stands on (CC 3.4.5,
+    /// 2.4.1.1: a row that exercises a standing names its head, else it
+    /// concludes nothing, `act_names_no_head`). REQUIRED where the row is for
+    /// another key (`for_key` present and not the signer); `None` on a
+    /// person's or node's own row.
+    pub head: Option<&'a Digest32>,
+    /// `refs.also.voice`, a set of exactly one (CC C2.2): the head of the
+    /// signer's self key roster, the newest the signer holds at signing in
+    /// which the signing key is seated. What makes the person of a roster key
+    /// resolve at the row. `None` for an agent or node signing for itself.
+    pub voice: Option<&'a Digest32>,
+    /// `refs.prev` (CC C2.3): the party's latest earlier concluded consent row
+    /// for this key (a grant, a revoke, or a withdrawal of one). The series is
+    /// the PERSON's, not the key's. `None` on the first row of a series.
+    pub prev: Option<&'a Digest32>,
+    /// `refs.also.cites` (CC C2.4): the party's other standing Revoked rows
+    /// concurrent with `prev`, so every one is in the row's causal past.
+    /// Sorted and de-duplicated as written.
+    pub cites: &'a [Digest32],
     /// `asserted_at`, POSIX milliseconds.
     pub asserted_at_ms: u64,
 }
@@ -4005,21 +4024,43 @@ pub fn consent_row(pen: &Pen, c: &ConsentStatement<'_>) -> Result<Draft, Error> 
     if let Some(u) = c.valid_until_ms {
         m.push((t("valid_until"), Value::Uint(u)));
     }
-    let row_type = match c.replaces {
-        None => attestation_type::SCORES,
-        Some(st) => {
-            let target = renewal_target(pen, &family, c.subject, c.dimension, st)?;
-            m.push((
-                t("refs"),
-                Refs {
-                    target: Some(&target),
-                    ..Refs::default()
-                }
-                .value(),
-            ));
-            attestation_type::SUPERSEDES
-        }
+    // A steward's row for another key exercises a standing: it names its head.
+    let stewards = c.for_key.is_some_and(|k| k != pen.iss);
+    if stewards && c.head.is_none() {
+        return Err(bad(
+            "a row for another key exercises a standing and names its head (`head`, the owner binding)",
+        ));
+    }
+    if !stewards && c.head.is_some() {
+        return Err(bad("`head` rides only a row for another key"));
+    }
+    let (row_type, target) = match c.replaces {
+        None => (attestation_type::SCORES, None),
+        Some(st) => (
+            attestation_type::SUPERSEDES,
+            Some(renewal_target(pen, &family, c.subject, c.dimension, st)?),
+        ),
     };
+    let voice = c.voice.map(|v| set_of(&[*v]));
+    if c.head.is_some()
+        || target.is_some()
+        || voice.is_some()
+        || c.prev.is_some()
+        || !c.cites.is_empty()
+    {
+        m.push((
+            t("refs"),
+            Refs {
+                head: c.head,
+                prev: c.prev,
+                target: target.as_ref(),
+                voice,
+                cites: c.cites,
+                ..Refs::default()
+            }
+            .value(),
+        ));
+    }
     finish(pen, c.subject, row_type, &family, m)
 }
 

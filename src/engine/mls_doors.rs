@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 
 use super::{BackendDispatch, Engine};
-use crate::ask::mls::{self, MlsError, Trees};
+use crate::ask::mls::{self, LeafVouchAt, MlsError, Trees};
 use crate::ask::seats::GroupId32;
 use crate::federation::edition2::names::RowId;
 use crate::present::k5::mls::{CommitHead, Delta};
@@ -116,5 +116,21 @@ impl Engine {
     ) -> Result<bool, MlsError> {
         on_backend!(self, b => mls::spent_package_withheld(b, package, trees).await)
             .map(|w| w.is_none())
+    }
+
+    /// v62.0.5 — **the vouches of a leaf key in a room, read at the held row
+    /// `at`** (CC 5.1): each with its [`mls::VouchStatus`] (`Live`, `Lapsed`
+    /// by its term alone, or `NotLive`), sorted by row id, none picked. See
+    /// [`mls::leaf_vouches_at`].
+    ///
+    /// # Errors
+    /// [`MlsError::Waiting`] where `at` is not held; [`MlsError`].
+    pub async fn mls_leaf_vouches(
+        &self,
+        room: &GroupId32,
+        leaf_key: &[u8; 32],
+        at: &RowId,
+    ) -> Result<Vec<LeafVouchAt>, MlsError> {
+        on_backend!(self, b => mls::leaf_vouches_at(b, room, leaf_key, at).await)
     }
 }

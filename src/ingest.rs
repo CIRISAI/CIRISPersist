@@ -2506,6 +2506,11 @@ pub async fn keep_trace_local<B: Backend>(
 /// `iss` is the signer key's own identity-ref: an agent signing with a
 /// rotated key (whose `iss` is its genesis key) is not served here.
 ///
+/// `heads` is the agent's live owner bindings ([`with_owner_heads`]; the host
+/// reads them with `Engine::trace_owner_heads`): the row names them in
+/// `refs.head` / `refs.further_heads`, and the people count reads the trace's
+/// owner over the row's own causal past. No head, no owner.
+///
 /// # Errors
 /// [`prepare_trace_row`]'s; [`IngestError::Sign`] when the signer has no
 /// composite (no PQC half) or a half fails.
@@ -2514,11 +2519,13 @@ pub async fn seal_trace_row(
     signer: &crate::signing::LocalSigner,
     trace: &serde_json::Value,
     level: TraceLevel,
+    heads: &crate::ask::seats::OwnerHeads,
 ) -> Result<SealedTrace, IngestError> {
     let (_, iss) = crate::federation::edition2::produce::signer_identity(signer)
         .await
         .map_err(|e| IngestError::Sign(format!("trace row signer: {e}")))?;
     let (trace_blob, payload) = prepare_trace_row(trace, level, &iss)?;
+    let payload = with_owner_heads(payload, heads);
     let statement = crate::federation::edition2::produce::sign_row(
         signer,
         &iss,
@@ -2532,6 +2539,40 @@ pub async fn seal_trace_row(
         statement,
         trace_blob,
     })
+}
+
+/// v62.0.5 (CC ruling T1; CC 3.1.8.1, "a trace counts for the owner bound to
+/// the agent at its completion") -- `payload` with the agent's live owner
+/// bindings named in `refs`: the newest in `refs.head`, the others in
+/// `refs.further_heads` (a row-ref set, sorted by encoding, no repeat). An
+/// agent with no owner (no `head`) names none: no `refs` member is written,
+/// and the trace reads no owner. Pure; the caller finds the heads
+/// ([`crate::ask::seats::owner_heads`], `Engine::trace_owner_heads`).
+#[must_use]
+pub fn with_owner_heads(
+    payload: ciris_verify_core::cde::Value,
+    heads: &crate::ask::seats::OwnerHeads,
+) -> ciris_verify_core::cde::Value {
+    use ciris_verify_core::cde::{encode, Value};
+    let (Value::Map(mut m), Some(head)) = (payload.clone(), heads.head.as_ref()) else {
+        return payload;
+    };
+    let text = |s: &str| Value::Text(s.to_owned());
+    let mut refs = vec![(text("head"), ciris_verify_core::edition2::row_ref(&head.0))];
+    if !heads.further_heads.is_empty() {
+        let mut further: Vec<Value> = heads
+            .further_heads
+            .iter()
+            .map(|r| ciris_verify_core::edition2::row_ref(&r.0))
+            .collect();
+        further.sort_by_key(encode);
+        further.dedup();
+        refs.push((text("further_heads"), Value::Array(further)));
+    }
+    refs.sort_by_key(|(k, _)| encode(k));
+    m.push((text("refs"), Value::Map(refs)));
+    m.sort_by_key(|(k, _)| encode(k));
+    Value::Map(m)
 }
 
 /// v62.0.0 (wave P7) — the inline bytes of the blob `sha256` if this node

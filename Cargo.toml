@@ -1,6 +1,6 @@
 [package]
 name = "ciris-persist"
-version = "62.0.4"
+version = "62.0.5"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 description = "Unified Rust persistence for the CIRIS federation — signed events, time-series, runtime state."
@@ -709,7 +709,7 @@ ciris-host-abi    = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v23
 # bindings and the strict two-thirds count; 0.5.5: an agent's voice is out of
 # every count in a private room. `src/present/` and `src/ask/` are
 # its only consumers.
-ciris-kernel5 = { package = "ciris-kernel", git = "https://github.com/CIRISAI/CIRISKernel", tag = "kernel-v0.6.13", version = "0.6" }
+ciris-kernel5 = { package = "ciris-kernel", git = "https://github.com/CIRISAI/CIRISKernel", tag = "kernel-v0.6.18", version = "0.6" }
 # v0.3.6 (CIRISPersist#14) — direct ciris-crypto dep for HybridVerifier
 # in `Engine.verify_hybrid`. Same git source / tag as ciris-keyring +
 # ciris-verify-core so versions are workspace-coherent. Features

@@ -5858,6 +5858,178 @@ impl Engine {
         .await
     }
 
+    /// v62.0.5 (CIRISServer#931) — does `subject`'s consent cover
+    /// `analyze:capacity`, and which rows decide it. The parties are the
+    /// subject and its owner's whole identity; `scorer` is read only for
+    /// anti-self (a key cannot score itself, CC 3.4.5). See
+    /// [`ask::consent::capacity_consent`](crate::ask::consent::capacity_consent).
+    ///
+    /// # Errors
+    /// As [`ask::consent::capacity_consent`](crate::ask::consent::capacity_consent).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn capacity_consent(
+        &self,
+        scorer: &str,
+        subject: &str,
+        at: Option<&crate::federation::edition2::names::RowId>,
+        now_ms: Option<i64>,
+    ) -> Result<crate::ask::consent::CapacityConsent, crate::ask::seats::AskError> {
+        crate::ask::consent::capacity_consent(
+            self.federation_directory().as_ref(),
+            scorer,
+            subject,
+            at,
+            now_ms,
+        )
+        .await
+    }
+
+    /// v62.0.5 (CIRISServer#931; CC 3.1.8.1) -- **the instant a change of
+    /// `agent`'s owner shows in `window`** (`(from, to]` on each trace's
+    /// completion instant), POSIX ms, or `None`: the completion instant of the
+    /// first trace, in completion order, whose own causal past reads a
+    /// different owner from an earlier trace's. `agent` is the agent's identity
+    /// reference (the thumbprint URI a row names it by, and an admitted
+    /// trace's `signing_key_id`). See
+    /// [`ask::scoring::owner_change_in`](crate::ask::scoring::owner_change_in).
+    ///
+    /// # Errors
+    /// [`PeopleCountError`](crate::ask::scoring::PeopleCountError).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn owner_change_in(
+        &self,
+        agent: &str,
+        window: crate::read::CompletedWindow,
+    ) -> Result<Option<u64>, crate::ask::scoring::PeopleCountError> {
+        let dir = self.federation_directory();
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::scoring::owner_change_in(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::scoring::owner_change_in(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+        }
+    }
+
+    /// v62.0.5 (CC ruling T1) -- **the owner bindings a trace row of `agent`
+    /// names** (`refs.head`, `refs.further_heads`): the agent's live bindings
+    /// by the existing owner reading, the newest first. Pass the result to
+    /// [`crate::ingest::seal_trace_row`]. An agent with no owner names none.
+    ///
+    /// # Errors
+    /// As [`ask::seats::owner_heads`](crate::ask::seats::owner_heads).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn trace_owner_heads(
+        &self,
+        agent: &str,
+    ) -> Result<crate::ask::seats::OwnerHeads, crate::ask::seats::AskError> {
+        crate::ask::seats::owner_heads(self.federation_directory().as_ref(), &agent.to_owned())
+            .await
+    }
+
+    /// v62.0.5 (CIRISServer#931; CC 3.1.8.1 "the people count") -- **how many
+    /// distinct people `agent` served in `window`** (`(from, to]` on each
+    /// trace's completion instant), the number of distinct non-empty
+    /// `requester_id` among its production traces whose `benefit_exchanged` is
+    /// true. `agent` is the agent's identity reference, as in
+    /// [`Self::owner_change_in`]. Refused with
+    /// [`PeopleCountError::OwnerChangedInWindow`](crate::ask::scoring::PeopleCountError)
+    /// (no number) where the traces it reads do not all belong to one owner,
+    /// and [`PeopleCountError::NoOwnerAtCompletion`](crate::ask::scoring::PeopleCountError)
+    /// where one belongs to none.
+    ///
+    /// # Errors
+    /// [`PeopleCountError`](crate::ask::scoring::PeopleCountError).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn distinct_requesters(
+        &self,
+        agent: &str,
+        window: crate::read::CompletedWindow,
+    ) -> Result<u64, crate::ask::scoring::PeopleCountError> {
+        let dir = self.federation_directory();
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::scoring::people_count(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::scoring::people_count(dir.as_ref(), b.as_ref(), agent, window).await
+            }
+        }
+    }
+
+    /// v62.0.5 (RATCHET crc-v1e §7) -- **the agents that have traces admitted
+    /// in `window`**: the distinct agent identity references (the admitted
+    /// trace row's `iss`, [`TraceSummary::agent_identity_ref`](crate::read::TraceSummary))
+    /// of the trace rows this node admitted in `window` (`since <= admitted_at
+    /// < until`, the rule of
+    /// [`TraceFilter::admitted_window`](crate::read::TraceFilter)), sorted
+    /// ascending. A trace with no identity reference (kept local) names no
+    /// agent. Gated by `scope` as every trace read is (§4.3), where
+    /// [`Self::distinct_requesters`] (a count) is not: this lists identities.
+    ///
+    /// # Errors
+    /// [`crate::read::Error::Backend`] on a store failure.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn trace_agents(
+        &self,
+        window: crate::read::TimeWindow,
+        scope: crate::scope::CallerScope,
+    ) -> Result<Vec<String>, crate::read::Error> {
+        use crate::ceg::ReadEngine;
+        match &self.backend {
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => b.trace_agents(window, scope).await,
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => b.trace_agents(window, scope).await,
+        }
+    }
+
+    /// v62.0.5 — **the party `signer` speaks for at the held row `row`**
+    /// (CC C1.8; the Kernel's `party_of` over the seat lane's reading): the
+    /// person at THAT row, never at the head, so an evicted device's earlier
+    /// rows still name its person. See [`ask::party::party_at`](crate::ask::party::party_at).
+    ///
+    /// # Errors
+    /// [`crate::ask::seats::AskError::Waiting`] where `row` is not held.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn party_at(
+        &self,
+        signer: &crate::present::Key,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::party::Party<crate::present::Key>, crate::ask::seats::AskError> {
+        crate::ask::party::party_at(
+            self.federation_directory().as_ref(),
+            &signer.to_owned(),
+            row,
+        )
+        .await
+    }
+
+    /// v62.0.5 — the `refs` a consent row of `signer` for `for_key` must name
+    /// (`head`, `also.voice`, `prev`, `also.cites`; CC C2). See
+    /// [`ask::consent::consent_refs`](crate::ask::consent::consent_refs).
+    ///
+    /// # Errors
+    /// As [`ask::consent::consent_refs`](crate::ask::consent::consent_refs).
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn consent_refs(
+        &self,
+        signer: &str,
+        for_key: &str,
+    ) -> Result<crate::ask::consent::ConsentRefs, crate::ask::seats::AskError> {
+        crate::ask::consent::consent_refs(
+            self.federation_directory().as_ref(),
+            &signer.to_owned(),
+            &for_key.to_owned(),
+        )
+        .await
+    }
+
     /// #249 Cut B — inbound `delegates_to` edges naming `key_id` as
     /// recipient. See
     /// [`FederationDirectory::delegations_to`](crate::federation::FederationDirectory::delegations_to).
@@ -7128,6 +7300,45 @@ impl Engine {
             m: crate::federation::admission::accord_threshold(n),
             n,
         })
+    }
+
+    /// v62.0.5 (CSD-067 §2 `accord:holders`, §3 "the holder roster") —
+    /// **who the accord is on this node**, in one read: the bundle(s) in force
+    /// (object id, version, `asserted_at`, `prev`, halt fuse, scope), the
+    /// holders (identity reference, `kid`, hardware class, post-quantum
+    /// custody, recovery commitment, key-record row id), the serve seats, and
+    /// the threshold `(m, n)` exactly as [`Self::accord_threshold`] answers
+    /// it. A host no longer decodes `trust_root_bundle_response_json` itself.
+    ///
+    /// Only what the bundle SIGNS is served: no name for a holder (the
+    /// ceremony's `A1`/`B1`/`C1` ride no wire) and no key bytes (fetch the
+    /// `record`). A node holding no genesis answers `held: false` with empty
+    /// lists, never an error: "no accord" and "could not read" are opposite
+    /// facts.
+    ///
+    /// # Errors
+    /// A directory read failure.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn accord_roster(
+        &self,
+    ) -> Result<crate::federation::edition2::genesis::AccordRoster, crate::federation::Error> {
+        let dir = self.federation_directory();
+        let state = crate::federation::edition2::genesis::genesis_in_force(dir.as_ref()).await?;
+        // The threshold is the one `accord_threshold` answers (the kernel's
+        // holders in force, not this roster's list). With no genesis held
+        // there are no holders in force: n = 0, and the strict majority of 0.
+        let t = if state.is_held() {
+            self.accord_threshold().await?
+        } else {
+            crate::federation::AccordThreshold {
+                m: crate::federation::admission::accord_threshold(0),
+                n: 0,
+            }
+        };
+        Ok(crate::federation::edition2::genesis::accord_roster_of(
+            &state,
+            (t.m, t.n),
+        ))
     }
 
     /// v13.0.0 (CIRISPersist#372) — enumerate the **canonical / founding

@@ -1,0 +1,591 @@
+//! v62.0.5 (CIRISServer#931) -- **does subject K's consent cover
+//! `analyze:capacity`?** The read answers it and returns the rows that decide
+//! it, so a capacity row can name them in `refs.also.cites` and its
+//! `consent_basis` (CC 3.4.5, as corrected by CC ruling A, 2026-12-04).
+//!
+//! NO ROW NAMES A SCORER. A consent row is its signer's own (`sub` = signer);
+//! `for_key_id` names the machine it is for and `valid_until` is its term. The
+//! `scorer` argument is used for ONE thing: anti-self. A key cannot score
+//! itself (CC 3.4.5), so `scorer == subject` is refused.
+//!
+//! THE PARTIES (Kernel `consent::principals`; Constitution C1.1 to C1.8). For
+//! an agent or node K there are exactly two:
+//!
+//! - K itself: the consent rows whose `sub` is K (path `subject`);
+//! - K's OWNER, as one IDENTITY (path `delegates_to`: the owner reaches K by
+//!   the owner-binding, CC 3.4.7.3): every key that was a roster key of the
+//!   owner's identity at any time (`seats::devices_of(owner, history)`, the
+//!   evicted ones too) is gathered, and each row is attributed to the person
+//!   its signer speaks for AT THAT ROW (Kernel `party_of`, never at the head,
+//!   never at the cut). All of a person's keys are ONE party. A row of the
+//!   owner side counts toward K only where its `for_key_id` is K.
+//!
+//! A person subject (a `user` key) is refused as unsupported: its parties
+//! (the person and its proxies) have no reading yet.
+//!
+//! THE SPLIT. Persist gathers and presents; the crate decides, in ONE call
+//! (Kernel 0.6.17 `consent_state::consent_read_why`): the party of each row at
+//! that row, one fold per party, an unresolved revoke blocks, an expired basis
+//! row (`valid_until <= now_ms`) drops, and the parties combine (any standing
+//! revoke wins); the scope is segment narrowing (`scope_covers`). A withdrawn
+//! grant is its party's revocation; a withdrawn REVOKE and its withdrawal are
+//! both presented as Revoked (C1.9). A row's stance is its `dimension` member,
+//! as the producer writes it.
+//!
+//! WHAT A CONSENT ROW NAMES (CC ruling C2; [`consent_refs`] computes it):
+//! `refs.head` the owner-binding on an owner's row for K; `refs.also.voice`
+//! the signer's roster head; `refs.prev` the party's previous consent row for
+//! K; `refs.also.cites` its concurrent standing revocations.
+//!
+//! The cut is a held row (`at`): only rows in its causal past (and itself) are
+//! read. A row whose causal past is not all held (or whose withdrawal cannot
+//! yet be judged) is never counted and is reported in `waiting`.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use ciris_verify_core::cde::Value;
+use ciris_verify_core::namespace_match::family_id;
+
+use super::claims::{ends, fam, SeatReading, OWNERSHIP};
+use super::rows::{self, Loaded};
+use super::seats::{self, AskError};
+use super::withdrawals;
+use crate::federation::consent_by_humans::ConsentPrincipalPath;
+use crate::federation::edition2::names::RowId;
+use crate::federation::hard_case::ConsentState;
+use crate::federation::FederationDirectory;
+use crate::present::k5::consent::Reading;
+use crate::present::k5::consent_state::{consent_read_why, party_of, NotGranted, Party, Word};
+use crate::present::k5::layers::{self, Concluded};
+use crate::present::{Key, PRow};
+
+/// The scope a capacity score asks for.
+pub const CAPACITY_SCOPE: &str = "analyze:capacity";
+
+const PAST_LIMIT: usize = 4096;
+
+/// One row the answer rests on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConsentBasisRow {
+    /// The party (identity ref) whose consent the row states.
+    pub principal: String,
+    /// How the party stands behind the subject.
+    pub path: ConsentPrincipalPath,
+    /// The row (a covering grant, a revocation).
+    pub row_id: RowId,
+}
+
+/// The answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapacityConsent {
+    /// `Granted`: a covering, unexpired grant stands and no party revoked.
+    /// `Revoked`: a party's revocation stands (or the subject ended).
+    /// `Expired`: the covering grants that stand have all lapsed.
+    /// `Unspecified`: otherwise.
+    pub stance: ConsentState,
+    /// `Granted`: the surviving covering grants (the capacity row's
+    /// `refs.also.cites` and `consent_basis`). `Revoked`: the revocations. `Expired`: the lapsed
+    /// covering grants. `Unspecified`: empty.
+    pub basis: Vec<ConsentBasisRow>,
+    /// Consent rows held whose past is not all held: they conclude nothing
+    /// and were not counted.
+    pub waiting: Vec<RowId>,
+}
+
+fn scope_members(r: &PRow) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    if let Some(v) = r.payload.as_ref().and_then(|p| p.get_text("scope")) {
+        if let Some(t) = v.as_text() {
+            out.insert(t.to_owned());
+        } else if let Some(a) = v.as_array() {
+            out.extend(a.iter().filter_map(Value::as_text).map(str::to_owned));
+        }
+    }
+    out
+}
+
+/// The stance a state row states: its `dimension` member (what the producer
+/// writes: `consent:state:granted:v1` or `consent:state:revoked:v1`).
+fn stance_of(r: &PRow) -> Word {
+    let d = r
+        .payload
+        .as_ref()
+        .and_then(|p| p.get_text("dimension"))
+        .and_then(Value::as_text)
+        .unwrap_or("");
+    if d.starts_with("consent:state:granted") {
+        Word::Granted
+    } else if d.starts_with("consent:state:revoked") {
+        Word::Revoked
+    } else {
+        Word::Other
+    }
+}
+
+fn valid_until(r: &PRow) -> Option<i64> {
+    r.payload
+        .as_ref()
+        .and_then(|p| p.get_text("valid_until"))
+        .and_then(Value::as_u64)
+        .and_then(|u| i64::try_from(u).ok())
+}
+
+fn for_key_of(r: &PRow) -> Option<String> {
+    r.payload
+        .as_ref()?
+        .get_text("for_key_id")?
+        .as_text()
+        .map(str::to_owned)
+}
+
+fn target_of(r: &PRow) -> Option<RowId> {
+    r.refs.iter().find(|n| n.role == "target").map(|n| n.row)
+}
+
+/// A key record that states a `user` identity: a person, not an agent or node.
+fn is_person_record(r: &PRow, subject: &str) -> bool {
+    r.sub == subject
+        && r.key.record.is_some()
+        && r.payload
+            .as_ref()
+            .and_then(|p| p.get_text("identity_type"))
+            .is_some_and(|v| {
+                v.as_text() == Some("user")
+                    || v.as_array()
+                        .is_some_and(|a| a.iter().any(|x| x.as_text() == Some("user")))
+            })
+}
+
+/// A basis row with the party it belongs to.
+type Tagged = (usize, Key, ConsentPrincipalPath);
+
+/// Why a read is not granted (the Kernel's `NotGranted`, rows labelled by party).
+enum Why {
+    Ended,
+    Revoked(Vec<Tagged>),
+    Expired(Vec<Tagged>),
+    Unspecified,
+}
+
+/// THE READING: the Kernel's `consent_read_why`. `principals` are the person
+/// ids that are parties. Persist labels each returned row with its party and
+/// path only; a row of an unresolved signer is labelled `delegates_to`.
+#[allow(clippy::too_many_arguments)]
+fn joint_read(
+    c: &Concluded<'_, PRow>,
+    rows: &[usize],
+    principals: &[(Key, ConsentPrincipalPath)],
+    rd: &SeatReading<'_, '_, '_>,
+    expired: impl Fn(usize) -> bool,
+    want: &str,
+) -> Result<Vec<Tagged>, Why> {
+    let who: BTreeSet<Key> = principals.iter().map(|(k, _)| k.clone()).collect();
+    let word = |r: &PRow| {
+        if ends(r) {
+            Word::Revoked
+        } else {
+            stance_of(r)
+        }
+    };
+    let got = consent_read_why(
+        c,
+        rows,
+        &who,
+        rd,
+        word,
+        |r: &PRow| Some(r.asserted_at_ms),
+        scope_members,
+        &[],
+        expired,
+        want,
+    );
+    let tag = |i: usize| -> Tagged {
+        let r = c.g.row(i);
+        let p = match party_of(rd, &r.signer, &r.id) {
+            Party::Person(p) | Party::Unresolved(p) => p,
+        };
+        let path = principals
+            .iter()
+            .find(|(k, _)| *k == p)
+            .map_or(ConsentPrincipalPath::DelegatesTo, |(_, path)| *path);
+        (i, p, path)
+    };
+    got.map(|v| v.into_iter().map(tag).collect())
+        .map_err(|n| match n {
+            NotGranted::Revoked(v) => Why::Revoked(v.into_iter().map(tag).collect()),
+            NotGranted::Expired(v) => Why::Expired(v.into_iter().map(tag).collect()),
+            NotGranted::Ended => Why::Ended,
+            NotGranted::NotCovered | NotGranted::None => Why::Unspecified,
+        })
+}
+
+/// What a consent row names in its `refs` (CC C2): computed by the substrate,
+/// so a caller does not.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ConsentRefs {
+    /// `refs.head`: the owner binding, where the signer's person owns the key
+    /// the row is for.
+    pub head: Option<RowId>,
+    /// `refs.also.voice`: the newest roster head seating the signer (a
+    /// roster key of a person); `None` for an agent or node signing for itself.
+    pub voice: Option<RowId>,
+    /// `refs.prev`: the party's latest earlier concluded consent row for the
+    /// key (a grant, a revoke, or a withdrawal of one).
+    pub prev: Option<RowId>,
+    /// `refs.also.cites`: the party's other concurrent standing Revoked rows.
+    pub cites: Vec<RowId>,
+}
+
+/// **THE REFS A CONSENT ROW MUST NAME** (CC C2.1 to C2.4) for `signer`
+/// signing consent for `for_key` (the signer's own key for its own series).
+/// The party is the person the signer speaks for; its series runs over every
+/// key of that identity, evicted ones too.
+///
+/// # Errors
+/// As [`seats::presented_over`]; a read failure.
+#[allow(clippy::too_many_lines)]
+pub async fn consent_refs<D>(dir: &D, signer: &Key, for_key: &Key) -> Result<ConsentRefs, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let granted_f = fam("consent:state:granted:v1")?;
+    let revoked_f = fam("consent:state:revoked:v1")?;
+    let person: Key = seats::person_of_key(dir, signer)
+        .await?
+        .unwrap_or_else(|| signer.clone());
+    let mut party_keys: BTreeSet<Key> = BTreeSet::new();
+    party_keys.insert(person.clone());
+    party_keys.insert(signer.clone());
+    let devices = seats::devices_of(dir, &person, true).await?;
+    party_keys.extend(devices.iter().map(|d| d.key.clone()));
+    let live = seats::devices_of(dir, &person, false).await?;
+
+    let mut out = ConsentRefs::default();
+
+    // The key lane of the signer and the person: the record rows, and whether
+    // the signer is a person's key (a roster key) or an agent or node.
+    let pk = seats::presented_over(dir, Vec::new(), vec![signer.clone(), person.clone()]).await?;
+    let is_user = pk.rows().iter().any(|r| is_person_record(r, signer));
+    if is_user && live.iter().any(|d| d.key == *signer) {
+        // The newest concluded occurrence row (the landed roster head); else
+        // the identity's own key record (the roster's first head).
+        let mut best: Option<(i64, RowId)> = None;
+        for d in &live {
+            if let Some(o) = d.occurrence_row {
+                if let Loaded::Row(r) = rows::load_row(dir, &o).await? {
+                    let k = (r.asserted_at_ms, o);
+                    if best.is_none_or(|b| (b.0, b.1) < k) {
+                        best = Some(k);
+                    }
+                }
+            }
+        }
+        out.voice = match best {
+            Some((_, id)) => Some(id),
+            None => pk
+                .rows()
+                .iter()
+                .find(|r| r.key.record.is_some() && r.sub == person)
+                .map(|r| r.id),
+        };
+    }
+
+    // The owner binding, where the signer's person owns the key: the binding
+    // the crate keeps LIVE (never a withdrawn, re-bound or rival one).
+    if signer != for_key {
+        let own_ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), for_key).await?;
+        let o = seats::owner_reading(dir, for_key, &own_ids).await?;
+        if o.owner.as_ref() == Some(&person) {
+            let mut live: Vec<(i64, RowId)> = Vec::new();
+            for id in &o.live {
+                if let Loaded::Row(r) = rows::load_row(dir, id).await? {
+                    live.push((r.asserted_at_ms, *id));
+                }
+            }
+            out.head = live.into_iter().max().map(|(_, id)| id);
+        }
+    }
+
+    // The party's series for the key: grants, revokes, and their withdrawals.
+    let mut cand: BTreeMap<RowId, PRow> = BTreeMap::new();
+    for k in &party_keys {
+        for f in [&granted_f, &revoked_f] {
+            for id in rows::rows_about_in_family(dir, f, k).await? {
+                if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+                    if ends(&r) || stance_of(&r) == Word::Other {
+                        continue;
+                    }
+                    let mine = if *k == *for_key {
+                        true
+                    } else {
+                        for_key_of(&r).as_deref() == Some(for_key.as_str())
+                    };
+                    if mine {
+                        cand.insert(id, *r);
+                    }
+                }
+            }
+        }
+    }
+    let base: Vec<RowId> = cand.keys().copied().collect();
+    for id in &base {
+        for w in withdrawals::withdrawals_naming(dir, id).await? {
+            cand.insert(w.id, w);
+        }
+    }
+    if !cand.is_empty() {
+        let mut pkeys = party_keys.clone();
+        pkeys.extend(cand.values().map(|r| r.signer.clone()));
+        let p = seats::presented_over(
+            dir,
+            cand.keys().copied().collect(),
+            pkeys.into_iter().collect(),
+        )
+        .await?;
+        let (prev, cites) = p.read(|sc, _| {
+            let ix: Vec<usize> = cand.keys().filter_map(|i| sc.g.idx(i)).collect();
+            let mut front: Vec<usize> = ix
+                .iter()
+                .copied()
+                .filter(|&i| !ix.iter().any(|&j| j != i && sc.g.in_past(i, j)))
+                .collect();
+            front.sort_by_key(|&i| {
+                let r = sc.g.row(i);
+                std::cmp::Reverse((r.asserted_at_ms, r.id))
+            });
+            let mut it = front.into_iter();
+            let prev = it.next().map(|i| sc.g.row(i).id);
+            let cites: Vec<RowId> = it
+                .map(|i| sc.g.row(i))
+                .filter(|r| ends(r) || stance_of(r) == Word::Revoked)
+                .map(|r| r.id)
+                .collect();
+            (prev, cites)
+        });
+        out.prev = prev;
+        out.cites = cites;
+    }
+    Ok(out)
+}
+
+/// **CAPACITY CONSENT**: does `subject`'s consent cover `analyze:capacity`,
+/// read at the held row `at` (`None` reads every held row) and at the
+/// caller's instant `now_ms` for a grant's term (`None`: no expiry)?
+/// `scorer` is read for anti-self only: a key cannot score itself.
+///
+/// # Errors
+/// [`AskError::SelfScoring`] where `scorer == subject`;
+/// [`AskError::Undecided`] for a person subject (unsupported); as
+/// [`seats::presented_over`]; a read failure.
+#[allow(clippy::too_many_lines)]
+pub async fn capacity_consent<D>(
+    dir: &D,
+    scorer: &str,
+    subject: &str,
+    at: Option<&RowId>,
+    now_ms: Option<i64>,
+) -> Result<CapacityConsent, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if scorer == subject {
+        return Err(AskError::SelfScoring);
+    }
+    let granted_f = fam("consent:state:granted:v1")?;
+    let revoked_f = fam("consent:state:revoked:v1")?;
+    let subject_key: Key = subject.to_owned();
+
+    // 1. Present the subject's ownership rows and key lane: the owner, and
+    //    whether the subject is a person.
+    let own_ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP), subject).await?;
+    let mut ids1: BTreeSet<RowId> = own_ids.iter().copied().collect();
+    ids1.extend(at.copied());
+    let p1 =
+        seats::presented_over(dir, ids1.into_iter().collect(), vec![subject_key.clone()]).await?;
+    if p1.rows().iter().any(|r| is_person_record(r, subject)) {
+        return Err(AskError::Undecided {
+            what: "a person subject is not supported yet: its parties (the person and its proxies) have no reading",
+        });
+    }
+    let owner: Option<Key> = p1.read(|sc, spec| {
+        let kv = spec.key_view?;
+        let rd = SeatReading {
+            sc,
+            law: p1.law(),
+            spec,
+            kv,
+        };
+        rd.owner(&subject_key, at, true)
+    });
+
+    // 2. The keys whose consent rows are read: the subject, and every key
+    //    that was a roster key of the owner's identity at any time.
+    let mut keys: BTreeSet<Key> = BTreeSet::new();
+    keys.insert(subject_key.clone());
+    if let Some(o) = &owner {
+        keys.insert(o.clone());
+        for d in seats::devices_of(dir, o, true).await? {
+            keys.insert(d.key);
+        }
+    }
+
+    let mut waiting: BTreeSet<RowId> = BTreeSet::new();
+    let mut held: BTreeMap<RowId, PRow> = BTreeMap::new();
+    let families: BTreeSet<&String> = [&granted_f, &revoked_f].into_iter().collect();
+    for k in &keys {
+        for f in &families {
+            for id in rows::rows_about_in_family(dir, f, k).await? {
+                match rows::load_row(dir, &id).await? {
+                    Loaded::Row(r) => {
+                        if ends(&r) || stance_of(&r) == Word::Other {
+                            continue;
+                        }
+                        // A row of another key counts toward the subject only
+                        // where it names the subject.
+                        if *k != subject_key && for_key_of(&r).as_deref() != Some(subject) {
+                            continue;
+                        }
+                        held.insert(id, *r);
+                    }
+                    _ => {
+                        waiting.insert(id);
+                    }
+                }
+            }
+        }
+    }
+    // Admitted withdrawals of any held row: a withdrawn grant is the party's
+    // revocation; a withdrawn REVOKE still sets its party's boundary (C1.9),
+    // and its withdrawal is a Revoked row too.
+    let mut withdrawing: BTreeMap<RowId, PRow> = BTreeMap::new();
+    let grant_ids: Vec<RowId> = held.keys().copied().collect();
+    for gid in &grant_ids {
+        let target = held[gid].clone();
+        for w in withdrawals::withdrawals_naming(dir, gid).await? {
+            match withdrawals::withdrawn_over(dir, &target, std::slice::from_ref(&w)).await? {
+                Ok(Some(_)) => {
+                    withdrawing.insert(w.id, w);
+                }
+                Ok(None) => {}
+                Err(_) => {
+                    waiting.insert(*gid);
+                    waiting.insert(w.id);
+                }
+            }
+        }
+    }
+    // A row whose past is not all held concludes nothing; neither does a row
+    // naming one that waits.
+    for id in held.keys().chain(withdrawing.keys()) {
+        match rows::past_of(dir, id, PAST_LIMIT).await {
+            Ok(p) => {
+                if !p.lacks.is_empty() || !p.not_presentable.is_empty() {
+                    waiting.insert(*id);
+                }
+            }
+            Err(rows::Error::PastLimit { .. }) => {
+                waiting.insert(*id);
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    loop {
+        let before = waiting.len();
+        for (id, r) in held.iter().chain(withdrawing.iter()) {
+            if r.names.iter().any(|n| waiting.contains(n)) {
+                waiting.insert(*id);
+            }
+        }
+        if waiting.len() == before {
+            break;
+        }
+    }
+    let counted: BTreeSet<RowId> = held
+        .keys()
+        .chain(withdrawing.keys())
+        .filter(|i| !waiting.contains(i))
+        .copied()
+        .collect();
+
+    // 3. Present them with the subject's ownership rows, every key lane read,
+    //    and the cut.
+    let mut ids: BTreeSet<RowId> = counted.clone();
+    ids.extend(own_ids.iter().copied());
+    ids.extend(at.copied());
+    let mut pkeys: BTreeSet<Key> = keys.clone();
+    pkeys.extend(
+        held.values()
+            .chain(withdrawing.values())
+            .filter(|r| counted.contains(&r.id))
+            .map(|r| r.signer.clone()),
+    );
+    let p =
+        seats::presented_over(dir, ids.into_iter().collect(), pkeys.into_iter().collect()).await?;
+
+    p.read(|sc, spec| -> Result<CapacityConsent, AskError> {
+        let kv = spec.key_view.ok_or(AskError::Undecided {
+            what: "the seat lane concluded with no key view",
+        })?;
+        let rd = SeatReading {
+            sc,
+            law: p.law(),
+            spec,
+            kv,
+        };
+        // The cut: rows in the past of `at`, and `at` itself.
+        let cut: Option<usize> = match at {
+            None => None,
+            Some(a) => Some(sc.g.idx(a).ok_or(AskError::Undecided {
+                what: "the cut row is not presented",
+            })?),
+        };
+        let in_cut = |r: &PRow| -> bool {
+            match (cut, sc.g.idx(&r.id)) {
+                (None, _) => true,
+                (Some(c), Some(i)) => i == c || sc.g.in_past(i, c),
+                (Some(_), None) => false,
+            }
+        };
+        let rows_in: Vec<&PRow> = p
+            .rows()
+            .iter()
+            .filter(|r| counted.contains(&r.id) && in_cut(r))
+            .collect();
+        let c = layers::conclude(rows_in.iter().copied(), |_| true, None);
+        let all: Vec<usize> = (0..c.g.len()).collect();
+
+        // The parties: K, and its owner as one identity.
+        let mut principals: Vec<(Key, ConsentPrincipalPath)> =
+            vec![(subject_key.clone(), ConsentPrincipalPath::Subject)];
+        if let Some(o) = rd.owner(&subject_key, at, true) {
+            if o != subject_key {
+                principals.push((o, ConsentPrincipalPath::DelegatesTo));
+            }
+        }
+        let expired = |i: usize| -> bool {
+            valid_until(c.g.row(i)).is_some_and(|u| now_ms.is_some_and(|n| u <= n))
+        };
+        let j = joint_read(&c, &all, &principals, &rd, expired, CAPACITY_SCOPE);
+        let basis_of = |v: &[Tagged]| -> Vec<ConsentBasisRow> {
+            v.iter()
+                .map(|(i, k, path)| ConsentBasisRow {
+                    principal: k.clone(),
+                    path: *path,
+                    row_id: c.g.row(*i).id,
+                })
+                .collect()
+        };
+        let (stance, basis) = match &j {
+            Ok(g) => (ConsentState::Granted, basis_of(g)),
+            Err(Why::Ended) => (ConsentState::Revoked, Vec::new()),
+            Err(Why::Revoked(r)) => (ConsentState::Revoked, basis_of(r)),
+            Err(Why::Expired(r)) => (ConsentState::Expired, basis_of(r)),
+            Err(Why::Unspecified) => (ConsentState::Unspecified, Vec::new()),
+        };
+        Ok(CapacityConsent {
+            stance,
+            basis,
+            waiting: waiting.iter().copied().collect(),
+        })
+    })
+}
