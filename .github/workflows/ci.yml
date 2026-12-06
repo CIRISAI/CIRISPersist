@@ -404,6 +404,30 @@ jobs:
           # row's postgres service starts and goes unused — `set test-anchor`
           # carries no `postgres`.
           - { name: test-anchor, leg: test-anchor, gauntlet: true }
+          # CIRISPersist#1310 — the BENCH targets run in a row of their own.
+          #
+          # Under `--all-targets` nextest runs every bench case once, as a
+          # test, in every leg whose features enable it. `attestation_read`
+          # needs only `sqlite`, so it ran in all nine test rows, and its
+          # large cases (16,000 and 100,000 seeded rows) sat at the suite's
+          # 6-minute per-test bound: on 52703afc the telemetry, core-1 and
+          # secrets rows went red on those timeouts alone while the tag run
+          # of the same commit passed. A row that goes red on runner load
+          # hides a real red.
+          #
+          # So the test rows exclude bench targets (`not kind(bench)` in the
+          # step below) and this row runs ONLY them (`--bench '*'`), once, under
+          # nextest's `bench` profile, which has its own per-case bound
+          # (`.config/nextest.toml`). The bench binaries are still COMPILED in
+          # every test row (`--all-targets` builds them) and linted by both
+          # clippy passes.
+          #
+          # The feature set is the `rest` leg's: it satisfies the
+          # `required-features` of every `[[bench]]` in Cargo.toml. A bench
+          # whose required feature is outside this row's set would be skipped
+          # here without a word, so `ci_feature_matrix.py check` fails the
+          # lint job when that happens.
+          - { name: benches,    leg: rest,       gauntlet: true,  benches: true }
     services:
       postgres:
         # CIRISPersist#222 — PLAIN postgres:16, NOT timescaledb. The
@@ -515,6 +539,8 @@ jobs:
         timeout-minutes: 75
         env:
           CIRIS_PERSIST_TEST_PG_URL: postgres://ciris:ciris@localhost:5432/ciris_persist_test
+          # CIRISPersist#1310 — `yes` on the one row that runs the bench targets.
+          BENCH_ROW: ${{ matrix.substrate.benches && 'yes' || 'no' }}
         # Tests run in parallel, not `--test-threads=1` (CIRISPersist#17).
         #
         # nextest spawns each test in its own PROCESS. Substrate PG tests that
@@ -546,10 +572,30 @@ jobs:
           set -euo pipefail
           FEATURES="$(python3 scripts/ci_feature_matrix.py set '${{ matrix.substrate.leg }}')"
           echo "leg '${{ matrix.substrate.leg }}' → --features \"${FEATURES}\""
+          # CIRISPersist#1310 — the bench row runs the bench targets and
+          # nothing else; every other row runs everything except them. One
+          # `-E` per invocation: nextest takes the UNION of repeated `-E`
+          # flags, so the two exclusions are one expression joined by `and`.
+          #
+          # `--bench '*'`, not `--benches`: `--benches` selects every target
+          # with `bench = true`, and the LIBRARY is one, so it would build
+          # and run the whole lib unit suite here a second time (measured:
+          # 1,253 lib tests beside 47 bench cases on one feature set). The
+          # glob names the `[[bench]]` targets only; `kind(bench)` states the
+          # same thing to nextest, so a target that slips in is not run.
+          # A glob is also an EXPLICIT selection: where `--benches` skips a
+          # bench whose `required-features` are off without a word, this
+          # fails the build naming the bench and the feature.
+          if [ "${BENCH_ROW}" = yes ]; then
+            cargo nextest run --bench '*' --profile bench --no-fail-fast \
+              --features "${FEATURES}" \
+              -E 'kind(bench)'
+            exit 0
+          fi
           cargo nextest run --all-targets --no-fail-fast \
             --features "${FEATURES}" \
             ${{ matrix.substrate.parts && format('--partition count:{0}/{1}', matrix.substrate.part, matrix.substrate.parts) || ' ' }} \
-            ${{ matrix.substrate.gauntlet && ' ' || '-E ''not test(/substrate_machine/)''' }}
+            -E '${{ matrix.substrate.gauntlet && 'not kind(bench)' || 'not kind(bench) and not test(/substrate_machine/)' }}'
       # CIRISPersist#658 — the BUILD and the RUN are SEPARATE steps
       # with separate budgets, because they fail for different reasons and only
       # one of them is a defect.
