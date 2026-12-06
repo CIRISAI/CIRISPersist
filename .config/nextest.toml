@@ -145,6 +145,21 @@ slow-timeout = { period = "60s", terminate-after = 12 }
 slow-timeout = { period = "20s", terminate-after = 3 }
 fail-fast = false
 
+# CIRISPersist#1310 — THE BENCH ROW'S BOUND.
+#
+# CI's `benches` row runs every bench target once, as a test, with
+# `--bench '*' --profile bench`; the test rows exclude them. The bench cases
+# are not unit tests: `attestation_read` seeds up to 100,000 rows before it
+# measures, and on a loaded shared runner that alone passed the default
+# profile's 6 minutes (three rows red on 52703afc, no test failed).
+#
+# 20 minutes per case. The bound is still a bound: a case that hangs is
+# killed by name here, well inside the step's 75-minute limit. Everything
+# else is inherited from `profile.default`.
+[profile.bench]
+slow-timeout = { period = "60s", terminate-after = 20 }
+fail-fast = false
+
 # v62 — THE LIB LANE'S JUNIT.
 #
 # `.github/workflows/lib-lane.yml` runs the lib suite as N hash partitions on
