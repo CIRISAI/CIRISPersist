@@ -506,9 +506,10 @@ pub const FAMILIES: &[FamilyPayload] = &[
         family: "key_grant:{axis}",
         replaces: "SignedKeyGrantRow (envelope)",
         authorship: "authored",
-        sub: "the recipient's identity-ref (attested_key_id / GrantWrap.recipient_key_id)",
+        sub: "the recipient VOICE (CC rc23 3.3.2; CIRISPersist#1323): the person where a roster seats identity keys, the seated room voice in a private room",
         members: &[
             m("axis", Ty::Tstr, R, "axis: \"epoch\" | \"content\" | \"stream\" (also the {axis} leaf)"),
+            m("recipient_key", Ty::IdentityRef, R, "the one key of the `sub` voice the wrap is made to (CC rc23 3.3.2, 4.4.3.22; REQUIRED on every axis; whether it is a live key of the voice is the roster's reading, `ask::key_grants`)"),
             m("wrap_algorithm", Ty::Tstr, R, "GrantWrap.wrap_algorithm (the v2 wire string only)"),
             m("wrapped_dek", Ty::Bstr, R, "GrantWrap.wrapped_dek"),
             m("community", Ty::GroupRef, Presence::RequiredWhen("axis", &["epoch"]), "community_key_id (GID-prod: a group-ref)"),

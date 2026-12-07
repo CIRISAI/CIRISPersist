@@ -1740,8 +1740,33 @@ pub enum GrantAxis<'a> {
     },
 }
 
+/// v62.3.0 (CIRISPersist#1323; CC rc23 3.3.2) — whom a key grant is to: the
+/// voice (`sub`), the one key of it the wrap is made to (`recipient_key`),
+/// and the newest head the sealer holds of the voice's key roster in which
+/// that key is seated (`refs.also.cites`; the Constitution's ruling of
+/// 2026-12-07: a key is the voice's only where that head is in the row's
+/// causal past). `roster` is `None` only where the key IS the voice and the
+/// voice has no roster (an agent's, a node's seat).
+#[derive(Clone, Copy, Debug)]
+pub struct GrantTo<'a> {
+    /// The recipient voice: the person, or a private room's seated voice.
+    pub voice: &'a str,
+    /// The one key of the voice the wrap is made to.
+    pub key: &'a str,
+    /// The head of the voice's key roster that seats `key` (a self roster
+    /// for an identity key, the voice roster for a room key).
+    pub roster: Option<&'a Digest32>,
+}
+
 /// **A KEY GRANT**: `key_grant:{axis}:v1` (row type `scores`, authored by the
-/// sealer, `sub` the recipient), one row per call.
+/// sealer), one row per recipient KEY per call. v62.3.0 (CIRISPersist#1323;
+/// CC rc23 3.3.2): `sub` is the recipient VOICE (the person where a roster
+/// seats identity keys; in a private room the seated room voice, named by its
+/// first room key) and `recipient_key` the one key of that voice the wrap is
+/// made to. A later device of the voice gets new rows of the same mint;
+/// nothing is re-wrapped. Whether the voice is seated and the key is the
+/// voice's is the roster's reading ([`crate::ask::key_grants`]): a row that
+/// fails it is held and concludes nothing.
 ///
 /// WHO SIGNS. The sealer (`pen`): the caller has the sealer's key sign.
 /// The recipient may be the signer: it is not refused.
@@ -1759,8 +1784,10 @@ pub enum GrantAxis<'a> {
 /// transport (persist wraps nothing); `wrap_algorithm` (one of
 /// [`WRAP_ALGORITHMS`], checked); the axis members including `minter` and
 /// `epoch` (computed here: nothing; chosen here: no recipient, no filter, no
-/// roster read). One row per recipient DEVICE of the roster after a roster
-/// change; `epoch` is supplied by the caller (it is a room-level counter
+/// roster read). One row per recipient KEY of each seated voice after a
+/// roster change, the voice, the key and the roster head that seats it
+/// ([`GrantTo`]) as the caller read them;
+/// `epoch` is supplied by the caller (it is a room-level counter
 /// whose next value is an answer over the room's rows, never computed here).
 /// `refs` are stated only for `PrivateRoom` (the voice head); otherwise none.
 ///
@@ -1773,7 +1800,7 @@ pub enum GrantAxis<'a> {
 /// empty `wrapped_dek`; `edition2_payload_invalid` from persist's own check.
 pub fn key_grant(
     pen: &Pen,
-    recipient: &str,
+    to: &GrantTo<'_>,
     axis: &GrantAxis<'_>,
     placement: &GrantAt<'_>,
     wrap_algorithm: &str,
@@ -1854,11 +1881,27 @@ pub fn key_grant(
     m.push((t("author"), t(&pen.iss)));
     m.push((t("dimension"), t(&dimension)));
     m.push((t("axis"), t(token)));
+    m.push((t("recipient_key"), t(to.key)));
     m.push((t("wrap_algorithm"), t(wrap_algorithm)));
     m.push((t("wrapped_dek"), Value::Bytes(wrapped_dek.to_vec())));
     m.push((t("asserted_at"), Value::Uint(asserted_at_ms)));
+    // The recipient voice's roster head, cited so the key is the voice's in
+    // the row's causal past (CC rc23 3.3.2, the Constitution's ruling).
+    let cites: Vec<Digest32> = to.roster.into_iter().copied().collect();
     match placement {
-        GrantAt::SelfScope => m.push((t("cohort_scope"), t("self"))),
+        GrantAt::SelfScope => {
+            m.push((t("cohort_scope"), t("self")));
+            if !cites.is_empty() {
+                m.push((
+                    t("refs"),
+                    Refs {
+                        cites: &cites,
+                        ..Refs::default()
+                    }
+                    .value(),
+                ));
+            }
+        }
         GrantAt::Room { kind, id, head } => {
             let (_, scope, room_member) = kind.parts();
             m.push((t("cohort_scope"), t(scope)));
@@ -1867,6 +1910,7 @@ pub fn key_grant(
                 t("refs"),
                 Refs {
                     head: Some(head),
+                    cites: &cites,
                     ..Refs::default()
                 }
                 .value(),
@@ -1886,6 +1930,7 @@ pub fn key_grant(
                 Refs {
                     head: Some(head),
                     voice: Some(set_of(&[**voice])),
+                    cites: &cites,
                     ..Refs::default()
                 }
                 .value(),
@@ -1894,21 +1939,21 @@ pub fn key_grant(
     }
     finish(
         pen,
-        recipient,
+        to.voice,
         attestation_type::SCORES,
         &stage_family(&dimension)?,
         m,
     )
 }
 
-/// One key-grant draft per `(recipient, wrapped_dek)`, in order. A convenience
-/// over [`key_grant`]: nothing is chosen or filtered.
+/// One key-grant draft per `(recipient, wrapped_dek)`, in order. A
+/// convenience over [`key_grant`]: nothing is chosen or filtered.
 ///
 /// # Errors
 /// The first refusal of [`key_grant`].
 pub fn key_grants(
     pen: &Pen,
-    recipients: &[(&str, &[u8])],
+    recipients: &[(GrantTo<'_>, &[u8])],
     axis: &GrantAxis<'_>,
     placement: &GrantAt<'_>,
     wrap_algorithm: &str,
@@ -1916,7 +1961,17 @@ pub fn key_grants(
 ) -> Result<Vec<Draft>, Error> {
     recipients
         .iter()
-        .map(|(r, dek)| key_grant(pen, r, axis, placement, wrap_algorithm, dek, asserted_at_ms))
+        .map(|(to, dek)| {
+            key_grant(
+                pen,
+                to,
+                axis,
+                placement,
+                wrap_algorithm,
+                dek,
+                asserted_at_ms,
+            )
+        })
         .collect()
 }
 

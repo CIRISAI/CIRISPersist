@@ -6957,7 +6957,7 @@ impl Engine {
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn emit_content_grants(&self, granted: &[crate::ask::content_grants::NewGrant]) {
         use crate::ask::content_grants::Cohort;
-        use crate::ask::produce::{key_grant, GrantAt, GrantAxis, GroupKind};
+        use crate::ask::produce::{key_grant, GrantAt, GrantAxis, GrantTo, GroupKind};
         if granted.is_empty() {
             return;
         }
@@ -6997,9 +6997,14 @@ impl Engine {
                 },
                 _ => GrantAt::SelfScope,
             };
+            let roster = g.roster.map(|r| r.0);
             let draft = match key_grant(
                 &pen,
-                &g.recipient,
+                &GrantTo {
+                    voice: &g.voice,
+                    key: &g.recipient,
+                    roster: roster.as_ref(),
+                },
                 &GrantAxis::Content {
                     at_rest_sha256: g.at_rest_sha256,
                     owner: g.cohort.owner(),

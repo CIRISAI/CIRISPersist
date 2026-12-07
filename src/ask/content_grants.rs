@@ -138,11 +138,17 @@ where
     })
 }
 
-/// One recipient device: its key and its content-KEM keys.
+/// One recipient device: its voice, its key and its content-KEM keys.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Recipient {
-    /// The device key (the grant's `sub`).
+    /// v62.3.0 (CIRISPersist#1323) — the voice the key is of (the grant's
+    /// `sub`): the person, or the seated key of a family.
+    pub voice: Key,
+    /// The device key (the grant's `recipient_key`).
     pub key: Key,
+    /// The voice's roster row that seats the key (the grant cites it,
+    /// [`seats::Device::roster_row`]); `None` for a seat of no roster.
+    pub roster: Option<RowId>,
     /// `encryption_pubkeys.x25519` (32 bytes).
     pub x25519: Vec<u8>,
     /// `encryption_pubkeys.ml_kem_768` (1184 bytes).
@@ -167,13 +173,15 @@ impl Recipients {
     }
 }
 
-fn sort_into(out: &mut Recipients, key: &Key, device: Option<&seats::Device>) {
+fn sort_into(out: &mut Recipients, voice: &Key, key: &Key, device: Option<&seats::Device>) {
     if out.contains(key) || out.keyless.contains(key) {
         return;
     }
     match device.and_then(|d| Some((d.x25519.as_ref()?, d.ml_kem_768.as_ref()?))) {
         Some((x, m)) if !x.is_empty() && !m.is_empty() => out.granted.push(Recipient {
+            voice: voice.clone(),
             key: key.clone(),
+            roster: device.and_then(|d| d.roster_row),
             x25519: x.clone(),
             ml_kem_768: m.clone(),
         }),
@@ -200,7 +208,7 @@ where
     match cohort {
         Cohort::Person(p) => {
             for d in seats::devices_of(dir, p, false).await? {
-                sort_into(&mut out, &d.key.clone(), Some(&d));
+                sort_into(&mut out, p, &d.key.clone(), Some(&d));
             }
         }
         Cohort::Family(f) => {
@@ -211,7 +219,7 @@ where
             for (seat, keys) in room.keys_of() {
                 let devices = seats::devices_of(dir, seat, false).await?;
                 for k in keys {
-                    sort_into(&mut out, k, devices.iter().find(|d| &d.key == k));
+                    sort_into(&mut out, seat, k, devices.iter().find(|d| &d.key == k));
                 }
             }
         }
@@ -225,8 +233,13 @@ where
 pub struct NewGrant {
     /// The sealed envelope's address.
     pub at_rest_sha256: [u8; 32],
-    /// The recipient device.
+    /// v62.3.0 (CIRISPersist#1323) — the voice the recipient key is of (the
+    /// grant row's `sub`).
+    pub voice: Key,
+    /// The recipient device (the grant row's `recipient_key`).
     pub recipient: Key,
+    /// The voice's roster row that seats the recipient (cited).
+    pub roster: Option<RowId>,
     /// The `KeyGrantWrapV2` JSON.
     pub wrapped_dek: String,
     /// Whose content it is.
@@ -315,7 +328,9 @@ where
         .await?;
         report.granted.push(NewGrant {
             at_rest_sha256: *address,
+            voice: r.voice.clone(),
             recipient: r.key.clone(),
+            roster: r.roster,
             wrapped_dek: wrap,
             cohort: cohort.clone(),
         });
@@ -645,10 +660,15 @@ where
 }
 
 /// **Project an admitted `key_grant:content:v1` row** into the grant table:
-/// the wrap it carries, addressed to its `sub`, on its `at_rest_sha256`, at
-/// its `cohort_scope`. The table is a union (first write wins). Projecting a
-/// row authorizes nothing: [`fetch_sealed`] serves only a live recipient as
-/// the Kernel reads it. `false` when `row` is no content grant row.
+/// the wrap it carries, addressed to its `recipient_key`, on its
+/// `at_rest_sha256`, at its `cohort_scope`. The table is a union (first
+/// write wins). Projecting a row authorizes nothing: [`fetch_sealed`] serves
+/// only a live recipient as the Kernel reads it. `false` when `row` is no
+/// content grant row, or (v62.3.0, CIRISPersist#1323) one that does not
+/// conclude: an earlier-shape row with no `recipient_key` is not read, and a
+/// row whose voice is not seated or whose key is not the voice's concludes
+/// nothing ([`crate::ask::key_grants`]). A row whose reading waits on rows
+/// not held yet is projected: the serve gate still decides.
 ///
 /// # Errors
 /// [`GrantError`].
@@ -683,7 +703,22 @@ where
     let Ok(wrapped) = std::str::from_utf8(wrapped) else {
         return Ok(false);
     };
-    dir.put_at_rest_grant(&sha, &p.sub, alg, wrapped, scope)
+    // v62.3.0 (CIRISPersist#1323) — the wrap is to `recipient_key`; a row
+    // without one (the earlier shape) is not read, and a row the roster voids
+    // (`ask::key_grants`) is not projected. A row whose reading WAITS on rows
+    // not held yet is projected: nothing re-reads it later, and the table
+    // authorizes nothing (`fetch_sealed` serves a wrap only to a key the
+    // Kernel reads as a live recipient now).
+    use crate::ask::key_grants::{grant_reading, GrantReading};
+    let Some(key) = text_of(payload, "recipient_key") else {
+        return Ok(false);
+    };
+    match grant_reading(dir, row).await {
+        Ok(GrantReading::Concludes { .. }) | Err(AskError::Waiting { .. }) => {}
+        Ok(_) => return Ok(false),
+        Err(e) => return Err(e.into()),
+    }
+    dir.put_at_rest_grant(&sha, key, alg, wrapped, scope)
         .await?;
     Ok(true)
 }

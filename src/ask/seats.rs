@@ -2240,6 +2240,39 @@ where
     }))
 }
 
+/// v62.3.0 (CIRISPersist#1323) — whose key `key` is at the held row `at`:
+/// the Kernel's `seat::person_at` (the person, or the private-room voice,
+/// whose roster has the key live in the row's past) and
+/// `seat::author_person_at` (the voice the key speaks as there: the key
+/// itself for a key of no roster, `None` for a key an end held here does
+/// not reach the row with). Both the crate's answers, as is.
+///
+/// # Errors
+/// As [`person_keys`]. A row `at` that is not held is [`AskError::Waiting`].
+pub async fn key_voice_at<D>(
+    dir: &D,
+    key: &Key,
+    at: &RowId,
+) -> Result<(Option<Obj<RowId, Key>>, Option<Key>), AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let seed = Seed {
+        rows: vec![*at],
+        keys: vec![key.clone()],
+        ..Seed::default()
+    };
+    let p = present_for(dir, &seed).await?;
+    let law = p.law;
+    Ok(p.read(|sc, spec| match sc.g.idx(at) {
+        Some(i) => (
+            seat::person_at(sc, i, law, spec, key),
+            seat::author_person_at(sc, i, law, spec, key),
+        ),
+        None => (None, None),
+    }))
+}
+
 /// v62.0.3 — `seat::deferral_seat_at`: the seat `attester` holds for
 /// `agent`'s deferrals at the held row `head` (the head a `deferral:response`
 /// names in `refs.head`), read over the concluded rows in `head`'s past, in
@@ -2389,6 +2422,13 @@ pub struct Device {
     /// The `identity:occurrence` row that adds it (`None` for the identity's
     /// own genesis key, which no occurrence adds).
     pub occurrence_row: Option<RowId>,
+    /// v62.3.0 (CIRISPersist#1323; the Constitution's ruling of 2026-12-07)
+    /// — the row of the identity's self roster that seats the key: its
+    /// occurrence row, or for the genesis key the identity's own first
+    /// concluded `key:record` (the roster's founding). A key grant to the key
+    /// cites it (`refs.also.cites`), so the key is the identity's in the
+    /// grant's causal past. `None` where no such row is held (history rows).
+    pub roster_row: Option<RowId>,
     /// In `seat::person_keys(identity)`.
     pub live: bool,
     /// `device_class`.
@@ -2409,6 +2449,7 @@ fn device_of(row: Option<&PRow>, key: &Key, live: bool) -> Device {
     Device {
         key: key.clone(),
         occurrence_row: row.map(|r| r.id),
+        roster_row: row.map(|r| r.id),
         live,
         device_class: row.and_then(|r| text_member(r, "device_class")),
         ml_kem_768: row.and_then(|r| bytes_member(member(r, "encryption_pubkeys"), "ml_kem_768")),
@@ -2468,6 +2509,18 @@ where
         })
         .collect();
     occ.sort_by_key(|r| (r.asserted_at_ms, r.id));
+    // The self roster's founding: the identity's own first concluded record.
+    let founding: Option<RowId> = p
+        .rows()
+        .iter()
+        .filter(|r| {
+            fam(r, P_KEY_RECORD)
+                && r.sub == *identity
+                && r.signer == *identity
+                && concluded.contains(&r.id)
+        })
+        .min_by_key(|r| (r.asserted_at_ms, r.id))
+        .map(|r| r.id);
     if history {
         return Ok(occ
             .iter()
@@ -2490,7 +2543,11 @@ where
                         && concluded.contains(&r.id)
                 })
                 .copied();
-            device_of(row, k, true)
+            let mut d = device_of(row, k, true);
+            if d.roster_row.is_none() && k == identity {
+                d.roster_row = founding;
+            }
+            d
         })
         .collect())
 }

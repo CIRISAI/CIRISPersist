@@ -5,6 +5,46 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.3.0] - unreleased
+
+A FLAG DAY with every peer (CIRISPersist#1323; CIRISConstitution#262, CC
+v1.0-rc23 3.3.2). A key grant is addressed to a VOICE. A node of this
+release refuses a grant without `recipient_key`, and a 62.2 node refuses one
+with it. Eric decides when the roll happens.
+
+### Changed (breaking)
+- **`key_grant:{axis}:v1` carries `recipient_key`**, REQUIRED on every axis;
+  without it the door refuses, `edition2_payload_invalid`. `sub` is the
+  recipient voice: the person where a roster seats identity keys, or the
+  seated room voice in a private room. One row per key of the voice.
+- **`ask::produce::key_grant(pen, &GrantTo { voice, key, roster }, …)`**.
+  `key_grants` takes `(GrantTo, wrapped_dek)` pairs. The draft cites
+  `roster`, the head of the voice's key roster that seats `key`, under
+  `refs.also.cites`. This is the Constitution's ruling of 2026-12-07: the key
+  is the voice's only where that head is in the row's causal past. A key that
+  is its own voice and has no roster cites nothing.
+- **Earlier-shape grants are not read.** A held grant with no
+  `recipient_key` is not projected into the grant table, and it must be
+  re-issued.
+
+### Added
+- **`ask::key_grants::grant_reading`**: does a held grant conclude? It
+  returns `Concludes { voice, key }`, or one of two voids under CC 2.7.3,
+  which a reader passes over:
+  - `key_grant_recipient_not_seat`: `sub` is not a seated voice of the room
+    at the heads the row names, or at `self` is not the content's owner.
+  - `key_grant_key_not_of_voice`: `recipient_key` is not a live key of the
+    voice in the row's past (the Kernel's `seat::person_at`, then
+    `seat::author_person_at` for a key of no roster).
+
+  It also returns `EarlierShape` and `NotAGrant`. A content grant is
+  projected only where it concludes, or where its reading still waits on
+  rows not yet held.
+- `ask::seats::key_voice_at` returns the Kernel's two answers for a key at a
+  row. `seats::Device::roster_row` is the self-roster row that seats a
+  device; `content_grants::Recipient` and `NewGrant` carry the voice and that
+  row, and the content-grant walk emits grants of the new shape.
+
 ## [62.2.0] - unreleased
 
 The reads Edge needs to move large files between more than two holders

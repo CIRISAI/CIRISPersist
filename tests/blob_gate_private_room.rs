@@ -803,20 +803,19 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
         "one voice speaks through both keys"
     );
 
-    // A key grant is DELIVERED by its placement, not by the key it names
-    // (`sub`): the other member's grant of its epoch to the voice's FIRST key
-    // is served to the later device's node too, and so is the grant to the
-    // new key. This is today's shape (one row per key, `sub` the key). The
-    // shape that addresses a grant to the voice is CIRISConstitution#262 and
-    // CIRISPersist#1323; delivery by placement is what it will stand on.
-    let mut grants = Vec::new();
-    for (to, wrapped) in [
-        (&w.rb.pen.iss, &b"wrapped to the first key"[..]),
-        (&rb2.pen.iss, &b"wrapped to the later key"[..]),
-    ] {
-        let g = key_grant(
+    // A key grant is DELIVERED by its placement, not by the key it names.
+    // v62.3.0 (CIRISPersist#1323; CC rc23 3.3.2): each row is addressed to
+    // the VOICE (`sub`), names the one key in `recipient_key`, and cites the
+    // head of the voice's roster that seats that key (`refs.also.cites`, the
+    // Constitution's ruling of 2026-12-07), so the key is the voice's in the
+    // row's causal past. The later device gets a new row of the same mint.
+    use ciris_persist::ask::key_grants::{grant_reading, GrantReading};
+    use ciris_persist::ask::produce::GrantTo;
+    let later_add = RowId::of_statement(&by_new).expect("row id");
+    let mint = |to: GrantTo<'_>, wrapped: &'static [u8]| {
+        key_grant(
             &w.ra.pen,
-            to,
+            &to,
             &GrantAxis::Epoch {
                 community: &w.group,
                 minter: &w.ra.pen.iss,
@@ -832,13 +831,86 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
             wrapped,
             3_100,
         )
-        .expect("grant draft");
+        .expect("grant draft")
+    };
+    let mut grants = Vec::new();
+    for (to, wrapped) in [
+        (
+            GrantTo {
+                voice: &w.rb.pen.iss,
+                key: &w.rb.pen.iss,
+                roster: Some(&w.head_b.0),
+            },
+            &b"wrapped to the first key"[..],
+        ),
+        (
+            GrantTo {
+                voice: &w.rb.pen.iss,
+                key: &rb2.pen.iss,
+                roster: Some(&later_add.0),
+            },
+            &b"wrapped to the later key"[..],
+        ),
+    ] {
+        let g = mint(to, wrapped);
         let st = w.ra.engine.sign_draft(&g).await.expect("the minter signs");
         let id = RowId::of_statement(&st).expect("row id");
         let out = w.store_a.put_edition2_statement(&st, None).await;
-        println!("grant to {to} on A: {out:?}");
+        println!("grant to {} on A: {out:?}", to.key);
         let _ = out.expect("the minter's node keeps its grant");
+        assert_eq!(
+            grant_reading(dir_a.as_ref(), &id).await.expect("reading"),
+            GrantReading::Concludes {
+                voice: w.rb.pen.iss.clone(),
+                key: to.key.to_owned(),
+            },
+            "the grant to {} concludes",
+            to.key
+        );
         grants.push(id);
+    }
+    // The two voids (CC 2.7.3: held, concluding nothing).
+    for (what, to, want) in [
+        (
+            "a voice not seated in the room",
+            GrantTo {
+                voice: &nb2.pen.iss,
+                key: &nb2.pen.iss,
+                roster: None,
+            },
+            GrantReading::NotSeat,
+        ),
+        (
+            "the later key, citing no roster row that seats it",
+            GrantTo {
+                voice: &w.rb.pen.iss,
+                key: &rb2.pen.iss,
+                roster: None,
+            },
+            GrantReading::KeyNotOfVoice,
+        ),
+        (
+            "another member's key under this voice",
+            GrantTo {
+                voice: &w.rb.pen.iss,
+                key: &w.ra.pen.iss,
+                roster: Some(&w.head_a.0),
+            },
+            GrantReading::KeyNotOfVoice,
+        ),
+    ] {
+        let st =
+            w.ra.engine
+                .sign_draft(&mint(to, b"a void wrap"))
+                .await
+                .expect("the minter signs");
+        let id = RowId::of_statement(&st).expect("row id");
+        let out = w.store_a.put_edition2_statement(&st, None).await;
+        println!("{what} on A: {out:?}");
+        let _ = out.unwrap_or_else(|e| panic!("{what}: a void is held, not refused: {e}"));
+        let r = grant_reading(dir_a.as_ref(), &id).await.expect("reading");
+        assert_eq!(r, want, "{what}");
+        assert!(r.void_token().is_some(), "{what} names its void");
     }
     assert_ne!(grants[0], grants[1], "one row per key");
     for (g, what) in grants.iter().zip(["to the first key", "to the later key"]) {
