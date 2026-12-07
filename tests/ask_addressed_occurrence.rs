@@ -512,6 +512,117 @@ async fn a_later_devices_node_receives_the_addressed_binding(dsn: &str) {
     );
 }
 
+/// v62.3.0 (CIRISServer#942) — the SENDING side of the same question, in the
+/// row shape Server's harness holds: on P's first node NB, the rows P wrote at
+/// `self` about that node (its owner binding at `self`, and the one addressed
+/// to a contact) are served to the node ND of P's later device, which P owns
+/// by a binding at `federation`. `may_receive` answers `Yes` for ND, and
+/// `person_rows(P, ND)` lists them.
+async fn the_first_node_serves_a_later_devices_node(dsn: &str) {
+    let a = person(dsn, "user").await;
+    let b = person(dsn, "user").await;
+    let nb = person(dsn, "node").await;
+    let d = person(dsn, "user").await;
+    let nd = person(dsn, "node").await;
+    let store = nb.engine.clone();
+    for p in [&a, &b, &nb, &nd] {
+        put(&store, &p.record).await;
+    }
+    bind_node(&store, &b, &nb).await;
+    let scopes = ["infra:serve".to_owned()];
+    let self_draft =
+        owner_binding(&b.pen, &nb.pen.iss, &scopes, &BindingScope::SelfScope, 600).expect("self");
+    let addressed_draft = ciris_persist::ask::produce::owner_binding_for(
+        &b.pen,
+        &nb.pen.iss,
+        &scopes,
+        &BindingScope::SelfScope,
+        Some(&ciris_persist::ask::produce::Addressed {
+            contact: &a.pen.iss,
+            contact_code: Some("CIRIS-V4-FIRSTNODE"),
+        }),
+        1_500,
+    )
+    .expect("addressed");
+    let mut ids = Vec::new();
+    for draft in [&self_draft, &addressed_draft] {
+        let o = b.engine.sign_draft(draft).await.expect("sign");
+        let v = nb
+            .engine
+            .sign_draft(&further_voice(&o, &nb.pen).expect("voice"))
+            .await
+            .expect("node signs");
+        ids.push(put(&store, &o).await);
+        put(&store, &v).await;
+    }
+    let (at_self, addressed) = (ids[0], ids[1]);
+    // Later: the device, and its node, which P owns.
+    let rec = key_record(&KeyRecord {
+        key: &d.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&b.pen.iss),
+    })
+    .expect("device record draft");
+    let dev_record = put(
+        &store,
+        &d.engine.sign_draft(&rec).await.expect("device signs"),
+    )
+    .await;
+    let b_head = RowId::of_statement(&b.record).unwrap();
+    let occ = occurrence_of(
+        &store,
+        &b,
+        &d,
+        2_000,
+        None,
+        &Named {
+            head: b_head,
+            cites: vec![dev_record],
+        },
+    )
+    .await;
+    bind_node(&store, &b, &nd).await;
+    let dir = store.federation_directory();
+    let mut answers = Vec::new();
+    for (what, row) in [
+        ("the device occurrence at self", &occ),
+        ("the owner binding at self", &at_self),
+        ("the owner binding addressed to a contact", &addressed),
+    ] {
+        let m = may_receive(dir.as_ref(), row, &nd.pen.iss)
+            .await
+            .expect("read");
+        println!("may_receive({what}, the later device's node) = {m:?}");
+        answers.push((what, m));
+    }
+    let page =
+        ciris_persist::ask::person::person_rows(dir.as_ref(), &b.pen.iss, &nd.pen.iss, 200, None)
+            .await
+            .expect("person rows");
+    let listed: Vec<RowId> = page.rows.iter().map(|r| r.row).collect();
+    println!(
+        "person_rows(P, ND): {} rows; self binding={}, addressed={}, occurrence={}",
+        listed.len(),
+        listed.contains(&at_self),
+        listed.contains(&addressed),
+        listed.contains(&occ)
+    );
+    for (what, m) in &answers {
+        assert!(matches!(m, MayReceive::Yes), "{what}: {m:?}");
+    }
+    for (what, row) in [
+        ("self binding", &at_self),
+        ("addressed binding", &addressed),
+        ("occurrence", &occ),
+    ] {
+        assert!(listed.contains(row), "person_rows(P, ND) lists the {what}");
+    }
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -563,4 +674,8 @@ both!(senders_node, the_senders_node_keeps_its_addressed_rows);
 both!(
     later_devices_node,
     a_later_devices_node_receives_the_addressed_binding
+);
+both!(
+    first_node_serves,
+    the_first_node_serves_a_later_devices_node
 );
