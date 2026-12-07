@@ -770,6 +770,24 @@ async fn run(dsn: &str, base: u64) {
         "a blob the stream's manifest does not name has no file row"
     );
 
+    // v62.2.0 — received: a `here` in force for EVERY stored object. The
+    // manifest's receipt and two chunks' are not the file; with chunks 2, 3
+    // and 4 they are, and the node that signed them is named (this node
+    // is not left out of this read).
+    assert_eq!(
+        e.file_received_by(&file).await.unwrap(),
+        Holders::Nodes(Vec::new()),
+        "receipts for the manifest and two of five chunks: not received"
+    );
+    for (i, c) in plan.chunks.iter().enumerate().skip(2) {
+        receipt(sha(c), base + 2001 + i as u64).await;
+    }
+    assert_eq!(
+        e.file_received_by(&file).await.unwrap(),
+        Holders::Nodes(vec![a.pen.iss.clone()]),
+        "a receipt for every stored object: received"
+    );
+
     // ── (3) a withdrawal cuts every chunk ──
     // A second member's node holds the same file (its rows, manifest and
     // chunks; on postgres the one store already does).

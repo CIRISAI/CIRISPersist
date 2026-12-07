@@ -1249,14 +1249,17 @@ where
 /// The most nodes [`holders_of`] answers.
 pub const HOLDERS_MAX: usize = 64;
 
-/// Who holds a file's bytes ([`holders_of`]).
+/// Who holds a file's bytes ([`holders_of`], [`received_by`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Holders {
-    /// The NODE keys with a `here` in force for the file's root object (an
+    /// NODE keys, ascending. In a private room the receipt is signed by a
+    /// room key: the nodes are those the key owns in that room. Empty: no
+    /// receipt in force is held.
+    ///
+    /// From [`holders_of`]: a `here` in force for the file's root object (an
     /// inline file's one blob; a chunked file's manifest), this node left
-    /// out, ascending, at most [`HOLDERS_MAX`]. In a private room the
-    /// receipt is signed by a room key: the nodes are those the key owns in
-    /// that room. Empty: no receipt in force is held.
+    /// out, at most [`HOLDERS_MAX`]. From [`received_by`]: a `here` in force
+    /// for every stored object of the file, this node included, not capped.
     Nodes(Vec<crate::present::Key>),
     /// A chunked file whose manifest (bound to its head) is not held here. A
     /// receipt names a digest and not the file row (CC 3.1.3.3), so until
@@ -1305,16 +1308,71 @@ where
     let Some(held) = crate::ask::blobs::holding_keys_in_force(dir, row, &sha, &named).await? else {
         return Ok(Holders::NoFileRow);
     };
-    let mut nodes = match (held.private, &held.group) {
+    let mut nodes = nodes_of_held(dir, held).await?;
+    nodes.remove(me);
+    Ok(Holders::Nodes(
+        nodes.into_iter().take(HOLDERS_MAX).collect(),
+    ))
+}
+
+/// The node keys of the keys a blob is held under: in a private room the
+/// nodes the room keys own in that room, at a clear scope the keys.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn nodes_of_held<D>(
+    dir: &D,
+    held: crate::ask::blobs::HeldUnder,
+) -> Result<std::collections::BTreeSet<crate::present::Key>, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    Ok(match (held.private, &held.group) {
         (true, Some(g)) => crate::ask::audience::nodes_of_room_keys(dir, &held.keys, g)
             .await
             .map_err(BlobPlaneError::Audience)?,
         (true, None) => std::collections::BTreeSet::new(),
         (false, _) => held.keys,
+    })
+}
+
+/// v62.2.0 (CIRISPersist#1283) — **the nodes that have received the whole
+/// file `row`**, as node keys, this node included: each node with a `here`
+/// in force for EVERY stored object of the file (the one blob; or the
+/// manifest and each chunk the manifest names). A node that holds the
+/// manifest and some chunks has not received the file. Not capped: the
+/// answer is the "received by" mark of a file, and a room is bounded.
+/// [`Holders::NoManifest`], [`Holders::NoFileRow`] and
+/// [`Holders::BytesInRow`] as [`holders_of`].
+///
+/// # Errors
+/// [`ChunkError`] for a read failure.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn received_by<D>(dir: &D, row: &RowId) -> Result<Holders, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let Some(f) = file_row_of(dir, row).await? else {
+        return Ok(Holders::NoFileRow);
     };
-    nodes.remove(me);
+    if f.bytes.is_some() {
+        return Ok(Holders::BytesInRow);
+    }
+    let (digests, named) = match &f.address {
+        FileAddress::Digest(d) => (vec![*d], Vec::new()),
+        FileAddress::Stream(sid) => match manifest_of_stream(dir, sid).await? {
+            Some(m) => {
+                let mut all = vec![m.sha256];
+                all.extend(m.positions().into_iter().map(|(_, c)| c.sha));
+                (all, vec![m.named(sid)])
+            }
+            None => return Ok(Holders::NoManifest),
+        },
+    };
+    let Some(held) = crate::ask::blobs::holding_keys_for_every(dir, row, &digests, &named).await?
+    else {
+        return Ok(Holders::NoFileRow);
+    };
     Ok(Holders::Nodes(
-        nodes.into_iter().take(HOLDERS_MAX).collect(),
+        nodes_of_held(dir, held).await?.into_iter().collect(),
     ))
 }
 

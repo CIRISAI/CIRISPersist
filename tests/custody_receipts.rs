@@ -293,6 +293,11 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
             Holders::Nodes(Vec::new()),
             "the asking node is left out"
         );
+        assert_eq!(
+            e.file_received_by(&file).await.expect("received"),
+            Holders::Nodes(vec![a.pen.iss.clone()]),
+            "v62.2.0: received by the node with the `here`, itself included"
+        );
     }
 
     // A later `none` by the same holder ends the receipt.
@@ -321,6 +326,11 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
         e.file_holders(&b.pen.iss, &file).await.expect("holders"),
         ciris_persist::ask::chunks::Holders::Nodes(Vec::new()),
         "a later `none` ends the holder"
+    );
+    assert_eq!(
+        e.file_received_by(&file).await.expect("received"),
+        ciris_persist::ask::chunks::Holders::Nodes(Vec::new()),
+        "a later `none` ends the receipt"
     );
 
     // ── a small file: bytes in its row, no receipt, erased whole ──

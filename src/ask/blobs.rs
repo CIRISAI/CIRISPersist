@@ -857,6 +857,84 @@ where
     }))
 }
 
+/// v62.2.0 (CIRISPersist#1283) — **the keys that hold EVERY one of
+/// `digests` of the file row `row`**: [`holding_keys_in_force`] asked of each
+/// digest and intersected, over one read of the held receipts (a chunked
+/// file has a receipt per stored object: its manifest and each chunk). `None`
+/// when `digests` is empty or `row` is not a held file row naming the first
+/// of them.
+///
+/// # Errors
+/// As [`may_offer_blob`].
+pub(crate) async fn holding_keys_for_every<D>(
+    dir: &D,
+    row: &RowId,
+    digests: &[[u8; 32]],
+    named: &[NamedDigests],
+) -> Result<Option<HeldUnder>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::present::k5::audience::AudienceRow;
+    let Some(first) = digests.first() else {
+        return Ok(None);
+    };
+    let g = gather(dir, first, &[], named).await?;
+    let Some(f) = g.files.iter().find(|f| f.id == *row) else {
+        return Ok(None);
+    };
+    let want: BTreeSet<[u8; 32]> = digests.iter().copied().collect();
+    let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
+    let mut by_digest: BTreeMap<[u8; 32], Vec<PCustody>> = BTreeMap::new();
+    for r in rows_for(dir, &custody_family(), &mut rooms, |r| {
+        PCustody::of(r, false).is_some_and(|c| c.digest.is_some_and(|d| want.contains(&d)))
+    })
+    .await?
+    {
+        let gone = matches!(withdrawn_held(dir, &r).await?, Ok(Some(_)));
+        if let Some(c) = PCustody::of(&r, gone) {
+            if let Some(d) = c.digest {
+                by_digest.entry(d).or_default().push(c);
+            }
+        }
+    }
+    let mut keys: Option<BTreeSet<Key>> = None;
+    for d in &want {
+        let rows = by_digest.get(d).map_or(&[][..], Vec::as_slice);
+        let custody: Vec<&PCustody> = rows.iter().collect();
+        let digest = Some(*d);
+        let signers: BTreeSet<Key> = rows.iter().map(|c| c.holder.clone()).collect();
+        let here: BTreeSet<Key> = signers
+            .into_iter()
+            .filter(|h| {
+                let one: BTreeSet<Key> = std::iter::once(h.clone()).collect();
+                kblob::held_here(
+                    &custody,
+                    &digest,
+                    &one,
+                    AudienceRow::scope(f),
+                    AudienceRow::room(f),
+                )
+                .is_some()
+            })
+            .collect();
+        let both = match keys {
+            None => here,
+            Some(k) => k.intersection(&here).cloned().collect(),
+        };
+        let none_left = both.is_empty();
+        keys = Some(both);
+        if none_left {
+            break;
+        }
+    }
+    Ok(Some(HeldUnder {
+        private: f.refs.iter().any(|n| n.role == "also:voice"),
+        group: group_of(f),
+        keys: keys.unwrap_or_default(),
+    }))
+}
+
 /// The rooms the gates read to answer a request for `sha256`: those of the
 /// file rows the request names (and the receipts for it), never every room a
 /// file row of the store names. A witness of [`gather`]'s narrowing.

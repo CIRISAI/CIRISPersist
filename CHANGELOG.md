@@ -52,6 +52,11 @@ these are the reads that were missing.
   steward purge withholds, and a file over `max_size` are left out. It is a
   work list: each pull is still asked of `may_receive_blob`.
 
+- **Who has received a file.** `Engine::file_received_by(row)` answers the
+  node keys (this node included) with a `here` in force for every stored
+  object of the file: the one blob, or the manifest and each chunk. A node
+  with the manifest and some chunks has not received it.
+
 ## [62.1.1] - unreleased
 
 A node no longer reads itself unowned over a half-delivered addressed row

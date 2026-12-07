@@ -498,6 +498,11 @@ async fn a_private_rooms_file_moves_between_its_members_nodes(dsn: &str, dsn_b: 
         "the asking node is left out"
     );
     assert_eq!(
+        w.store_b.file_received_by(&p.file).await.expect("received"),
+        Holders::Nodes(vec![w.na.pen.iss.clone()]),
+        "received by the holder's node, read on the reader's node"
+    );
+    assert_eq!(
         w.store_a
             .file_holders(&w.na.pen.iss, &w.founding)
             .await

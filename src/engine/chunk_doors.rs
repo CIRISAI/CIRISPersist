@@ -140,6 +140,16 @@ impl Engine {
         on_backend!(self, b => chunks::file_chunks(b, row, from_seq, limit).await)
     }
 
+    /// v62.2.0 (CIRISPersist#1283) — **the nodes that have received the
+    /// whole file `row`**, as node keys, this node included: a `here` in
+    /// force for every stored object of it ([`chunks::received_by`]).
+    ///
+    /// # Errors
+    /// [`ChunkError`].
+    pub async fn file_received_by(&self, row: &RowId) -> Result<Holders, ChunkError> {
+        on_backend!(self, b => chunks::received_by(b, row).await)
+    }
+
     /// v62.2.0 (CIRISPersist#1283) — **the files this node holds the row of
     /// and not the whole bytes**, after `after` in row-id order, at most
     /// `limit`, none larger than `max_size` ([`chunks::owed_files`]). A work
