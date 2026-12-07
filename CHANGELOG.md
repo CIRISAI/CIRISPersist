@@ -71,7 +71,12 @@ these are the reads that were missing.
   The check and the delete are not one transaction yet (#1302's other
   items).
 
-## [62.1.1] - unreleased
+## [62.1.1] - 2026-12-06
+
+Two fixes for the 0.6 roll: a node that read itself unowned
+(CIRISPersist#1315) and a private room's files (CIRISPersist#1312). No
+function an adopter calls changes; the Verify and Kernel pins are those of
+62.1.0.
 
 A node no longer reads itself unowned over a half-delivered addressed row
 (CIRISPersist#1315; Server 0.6 and Client's add-device run).
