@@ -524,8 +524,35 @@ async fn a_private_rooms_file_moves_between_its_members_nodes(dsn: &str, dsn_b: 
             .file_holders(&w.na.pen.iss, &w.founding)
             .await
             .expect("holders"),
-        Holders::NoFileRow,
+        Holders::NotAFile,
         "a row that is not a file row"
+    );
+    // v62.2.0 (Edge's wiring) — a row not held is a wait, told apart from a
+    // row that is no file.
+    let unheld = RowId([0x5a; 32]);
+    assert_eq!(
+        w.store_a
+            .file_holders(&w.na.pen.iss, &unheld)
+            .await
+            .expect("holders"),
+        Holders::NotHeld,
+        "a row not held"
+    );
+    assert_eq!(
+        w.store_a
+            .file_received_by(&unheld)
+            .await
+            .expect("received_by"),
+        Holders::NotHeld,
+        "a row not held, to received_by"
+    );
+    assert_eq!(
+        w.store_a
+            .file_received_by(&w.founding)
+            .await
+            .expect("received_by"),
+        Holders::NotAFile,
+        "a row that is not a file row, to received_by"
     );
     assert_eq!(
         offer(&w, &p, &w.nb).await,

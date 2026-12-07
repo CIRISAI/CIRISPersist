@@ -105,6 +105,14 @@ DELEGATED_DEFAULTS = (
     # a `Backend` refusal; PX-fix1 made every unrouted default `Unsupported`
     # (I2180), so they are found too.
     "edition2_statements_since",
+    # v62.2.0 (V306) — the address reads: sqlite and postgres override each
+    # with an indexed read. The defaults are slow but correct (a scan over
+    # `edition2_statements_since`, "cannot say" for the stream relation), so
+    # through the double they must reach the backend's index, or a witness
+    # through the double tests the scan and never the index.
+    "edition2_rows_of_family",
+    "edition2_rows_at_address",
+    "dag_streams_naming",
     # v62.0.0 (wave G0) — the fold store's reads (`fold_held`,
     # `fold_held_page`, `fold_dependents`, `fold_state`, `fold_slot_rows`,
     # `fold_any_refolding`, `fold_slot_held`) were listed here while they

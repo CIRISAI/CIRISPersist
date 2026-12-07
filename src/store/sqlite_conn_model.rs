@@ -442,6 +442,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("edition2_rows_of_key", ConnClass::Read),
     ("edition2_rows_open_of_key", ConnClass::Read),
     ("edition2_rows_addressed_to", ConnClass::Read),
+    ("edition2_rows_of_family", ConnClass::Read),
+    ("edition2_rows_at_address", ConnClass::Read),
     ("edition2_objects", ConnClass::Read),
     ("edition2_voices", ConnClass::Read),
     // v62.0.0 (AU-fix1) — the first-held instant of a row.
@@ -859,6 +861,7 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // reads, the helper the seal and the promote call inside their
     // transaction, and the test seam that edits the rows (a write door).
     ("dag_manifests_of_chunk", ConnClass::Read),
+    ("dag_streams_naming", ConnClass::Read),
     ("dag_chunks_of_manifest", ConnClass::Read),
     ("sqlite_link_dag_chunks", ConnClass::HelperWrite),
     ("test_dag_link", ConnClass::Write),

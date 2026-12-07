@@ -28,7 +28,10 @@ these are the reads that were missing.
   that room, which is a key a peer can be linked by. `NoManifest` for a
   chunked file whose manifest is not held yet: a receipt names a digest and
   not the file row, so before the manifest is held no receipt can be read as
-  this file's. `BytesInRow` and `NoFileRow` are the other answers.
+  this file's. `BytesInRow` is another answer; a row that is no held file
+  row answers `NotHeld` (no statement of it held yet: a wait) or `NotAFile`
+  (held, and not a file row), so a caller need not load the row to tell
+  them apart (Edge's wiring). `file_received_by` answers the same arms.
 
 - **The plan and the chunk list, with both lengths.**
   `Engine::file_plan(row)` answers `ask::chunks::FilePlan` (the manifest's
@@ -71,6 +74,22 @@ these are the reads that were missing.
   Both arms are witnessed in `tests/custody_receipts.rs`: a second member's
   file row at the same digest, and a held trace row's body. The check and
   the delete are not one transaction yet (#1302's other items).
+
+- **The file reads find rows by address, not by reading every row**
+  (Edge's wiring). The file reads read the rows of one family by decoding
+  every statement held, on every call: `owed_files`, `file_blobs_of`, the
+  blob gates (which ran on every chunk served), and the withdrawal cut. A
+  migration (V306, both backends) stores the address each row states beside
+  its statement: a file row's digest or stream id, a trace row's content
+  hash, a custody report's digest. The reads ask the index for the rows at
+  one address, plus the rows held before V306 (their address is unknown, so
+  they are decoded as before); every row handed back is still decoded and
+  checked. `file_blobs_of` reaches a chunked file's row through the stream
+  the manifest relation names. A row of one family is read through a
+  `(family, row_id)` index on every backend that has one. A directory
+  without the index (the capsule proxy) reads every row, as before.
+  `file_blobs_of` no longer loads an inline blob's body to learn it is not
+  a manifest: it reads the blob's stored kind.
 
 ## [62.1.1] - 2026-12-06
 

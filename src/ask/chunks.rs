@@ -1281,10 +1281,27 @@ pub enum Holders {
     /// receipt names a digest and not the file row (CC 3.1.3.3), so until
     /// the manifest is held no receipt can be read as this file's. A wait.
     NoManifest,
-    /// `row` is not a held file row.
-    NoFileRow,
+    /// v62.2.0 (Edge's wiring) — no statement of `row` is held here (yet):
+    /// a wait, not an answer about the row.
+    NotHeld,
+    /// `row` is held and is not a file row (or not one the blob gates
+    /// present as naming its own bytes).
+    NotAFile,
     /// The file's bytes ride in its row: there is nothing to pull.
     BytesInRow,
+}
+
+/// [`Holders::NotHeld`] or [`Holders::NotAFile`] for a row that is no held
+/// file row.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn no_file_row<D>(dir: &D, row: &RowId) -> Result<Holders, ChunkError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(match crate::ask::rows::load_row(dir, row).await? {
+        crate::ask::rows::Loaded::Absent => Holders::NotHeld,
+        _ => Holders::NotAFile,
+    })
 }
 
 /// v62.2.0 (CIRISPersist#1283; Edge's `holders_of`) — **the nodes that hold
@@ -1309,7 +1326,7 @@ where
     D: crate::federation::blob_admit::BlobFloorStore,
 {
     let Some(f) = file_row_of(dir, row).await? else {
-        return Ok(Holders::NoFileRow);
+        return no_file_row(dir, row).await;
     };
     if f.bytes.is_some() {
         return Ok(Holders::BytesInRow);
@@ -1322,7 +1339,7 @@ where
         },
     };
     let Some(held) = crate::ask::blobs::holding_keys_in_force(dir, row, &sha, &named).await? else {
-        return Ok(Holders::NoFileRow);
+        return Ok(Holders::NotAFile);
     };
     let mut nodes = nodes_of_held(dir, held).await?;
     nodes.remove(me);
@@ -1356,7 +1373,7 @@ where
 /// manifest and each chunk the manifest names). A node that holds the
 /// manifest and some chunks has not received the file. Not capped: the
 /// answer is the "received by" mark of a file, and a room is bounded.
-/// [`Holders::NoManifest`], [`Holders::NoFileRow`] and
+/// [`Holders::NoManifest`], [`Holders::NotHeld`], [`Holders::NotAFile`] and
 /// [`Holders::BytesInRow`] as [`holders_of`].
 ///
 /// # Errors
@@ -1367,7 +1384,7 @@ where
     D: crate::federation::blob_admit::BlobFloorStore,
 {
     let Some(f) = file_row_of(dir, row).await? else {
-        return Ok(Holders::NoFileRow);
+        return no_file_row(dir, row).await;
     };
     if f.bytes.is_some() {
         return Ok(Holders::BytesInRow);
@@ -1385,7 +1402,7 @@ where
     };
     let Some(held) = crate::ask::blobs::holding_keys_for_every(dir, row, &digests, &named).await?
     else {
-        return Ok(Holders::NoFileRow);
+        return Ok(Holders::NotAFile);
     };
     Ok(Holders::Nodes(
         nodes_of_held(dir, held).await?.into_iter().collect(),
@@ -1428,10 +1445,6 @@ pub struct FileBlobAt {
 ///
 /// # Errors
 /// [`ChunkError`] for a read failure.
-// SLOW(lead): after the indexed narrowing (the manifest relation, by chunk),
-// the file rows are found by a scan of the file family; needs an index of
-// file rows by address (stream id, digest), the one `ask::blobs::gather`
-// needs too.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) async fn file_blobs_of<D>(
     dir: &D,
@@ -1448,7 +1461,15 @@ where
         .map_err(BlobPlaneError::Directory)?
         .into_iter()
         .collect();
-    if matches!(dir.get_blob(sha256).await?, Some(BlobBody::ChunkDag(_))) {
+    // v62.2.0 (Edge's wiring) — the row head's `storage_kind`, never the
+    // body: `get_blob` loaded a whole inline body (up to the inline cap) on
+    // every ask for an inline blob, only to learn it was no manifest. A
+    // candidate that is no verified manifest is dropped below.
+    if dir
+        .blob_head(sha256)
+        .await?
+        .is_some_and(|h| h.storage_kind == "chunk_dag")
+    {
         candidates.insert(*sha256);
     }
     if candidates.is_empty() {
@@ -1457,7 +1478,9 @@ where
     let mut verified: std::collections::BTreeMap<String, Option<FileManifest>> =
         std::collections::BTreeMap::new();
     let mut out = Vec::new();
-    for id in crate::ask::rows::rows_by_family(dir, crate::ask::blobs::FILE_FAMILY).await? {
+    // v62.2.0 (V306) — the file rows of the streams whose manifest relation
+    // names the digest, by address; never the whole family.
+    for id in crate::ask::rows::file_rows_naming(dir, sha256).await? {
         let Ok((_, sid)) = chunked(dir, &id).await? else {
             continue;
         };

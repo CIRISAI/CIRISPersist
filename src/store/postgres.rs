@@ -7420,6 +7420,29 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .await
     }
 
+    async fn edition2_rows_of_family(
+        &self,
+        family: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        crate::federation::edition2::store::rows_of_family_postgres(&client, family).await
+    }
+
+    async fn edition2_rows_at_address(
+        &self,
+        family: &str,
+        address: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        crate::federation::edition2::store::rows_at_address_postgres(&client, family, address).await
+    }
+
     async fn edition2_objects(&self, typ: &str) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
         let client = self
             .get_client()
@@ -9530,6 +9553,31 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         )
         .await?;
         Ok(ids)
+    }
+
+    async fn dag_streams_naming(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<Vec<String>>, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        let sha = sha256.to_vec();
+        let rows = client
+            .query(
+                "SELECT stream_id AS s FROM cirislens.federation_dag_chunks WHERE chunk_sha256 = $1 \
+                 UNION \
+                 SELECT stream_id AS s FROM cirislens.federation_dag_chunks WHERE manifest_sha256 = $1 \
+                 ORDER BY 1",
+                &[&sha],
+            )
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("dag_streams_naming: {e}")))?;
+        rows.iter()
+            .map(|r| r.safe_get_with("s", crate::federation::Error::Backend))
+            .collect::<Result<Vec<String>, _>>()
+            .map(Some)
     }
 
     async fn dag_manifests_of_chunk(

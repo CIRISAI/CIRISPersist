@@ -359,9 +359,8 @@ where
     else {
         return Ok(None);
     };
-    let mut ids = rows::rows_by_family(dir, "file:.version").await?;
-    ids.sort();
-    for id in ids {
+    // v62.2.0 (V306) — the file rows that may name the digest, by address.
+    for id in rows::file_rows_naming(dir, &want).await? {
         let Loaded::Row(mut f) = rows::load_row(dir, &id).await? else {
             continue;
         };

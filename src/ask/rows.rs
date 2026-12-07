@@ -745,12 +745,80 @@ where
 }
 
 /// WIRE_MAP section 8 item 1: every held row of the family `family`, as
-/// written.
-// SLOW(lead): needs an indexed read.
+/// written. v62.2.0 (V306) — the directory's indexed read
+/// ([`FederationDirectory::edition2_rows_of_family`]); a directory without
+/// the index reads every held statement ([`scan_rows_of_family`]).
+///
+/// # Errors
+/// [`Error::Directory`].
+pub async fn rows_by_family<D>(dir: &D, family: &str) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    dir.edition2_rows_of_family(family)
+        .await
+        .map_err(|e| Error::Directory(Box::new(e)))
+}
+
+/// v62.2.0 (V306) — the address a digest is stored under
+/// (`edition2::store::address_of`): `sha256:` and 64 lowercase hex.
+#[must_use]
+pub fn digest_address(sha: &[u8; 32]) -> String {
+    format!("sha256:{}", hex::encode(sha))
+}
+
+/// v62.2.0 (V306) — CANDIDATES for the held rows of `family` stored at
+/// `address` ([`FederationDirectory::edition2_rows_at_address`]): a superset,
+/// ascending by row id; the caller decodes each.
+///
+/// # Errors
+/// [`Error::Directory`].
+pub async fn rows_at_address<D>(dir: &D, family: &str, address: &str) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    dir.edition2_rows_at_address(family, address)
+        .await
+        .map_err(|e| Error::Directory(Box::new(e)))
+}
+
+/// v62.2.0 (V306) — CANDIDATES for the held file rows that may name the blob
+/// `sha`: the inline file rows at its digest, and the chunked file rows of
+/// every stream whose manifest relation names it (as the manifest or a
+/// chunk, [`FederationDirectory::dag_streams_naming`]). Where the directory
+/// cannot say which streams, every held file row. A superset, ascending by
+/// row id: the caller decodes each and reads its verified manifest.
+///
+/// # Errors
+/// [`Error::Directory`].
+pub async fn file_rows_naming<D>(dir: &D, sha: &[u8; 32]) -> Result<Vec<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    const FILE: &str = crate::federation::edition2::store::FILE_FAMILY;
+    let Some(streams) = dir
+        .dag_streams_naming(sha)
+        .await
+        .map_err(|e| Error::Directory(Box::new(e)))?
+    else {
+        return rows_by_family(dir, FILE).await;
+    };
+    let mut out: BTreeSet<RowId> = rows_at_address(dir, FILE, &digest_address(sha))
+        .await?
+        .into_iter()
+        .collect();
+    for s in &streams {
+        out.extend(rows_at_address(dir, FILE, s).await?);
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// Every held row of the family `family`, by reading every held statement:
+/// the default of [`FederationDirectory::edition2_rows_of_family`].
 ///
 /// # Errors
 /// As [`Scan::of`].
-pub async fn rows_by_family<D>(dir: &D, family: &str) -> Result<Vec<RowId>, Error>
+pub async fn scan_rows_of_family<D>(dir: &D, family: &str) -> Result<Vec<RowId>, Error>
 where
     D: FederationDirectory + ?Sized,
 {

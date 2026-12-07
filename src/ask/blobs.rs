@@ -252,7 +252,6 @@ where
 ///
 /// # Errors
 /// [`BlobPlaneError`].
-// SLOW(lead): a scan of the file rows; needs an index of rows by digest.
 pub async fn bytes_of<D>(dir: &D, sha256: &[u8; 32]) -> Result<Option<Vec<u8>>, BlobPlaneError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
@@ -260,7 +259,9 @@ where
     if let Some(b) = get(dir, sha256).await? {
         return Ok(Some(b));
     }
-    for id in rows::rows_by_family(dir, FILE_FAMILY).await? {
+    // v62.2.0 (V306) — the file rows stored at the digest's address (and
+    // those of unknown address), never the whole family.
+    for id in rows::rows_at_address(dir, FILE_FAMILY, &rows::digest_address(sha256)).await? {
         if let Some(FileRow {
             address: FileAddress::Digest(d),
             bytes: Some(b),
@@ -546,8 +547,6 @@ where
 ///
 /// # Errors
 /// [`BlobPlaneError`].
-// SLOW(lead): two family scans per cut; needs an index of rows by the digest
-// they name.
 pub(crate) async fn named_by_a_kept_row<D>(
     dir: &D,
     except: &RowId,
@@ -557,7 +556,8 @@ pub(crate) async fn named_by_a_kept_row<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    for id in rows::rows_by_family(dir, FILE_FAMILY).await? {
+    let at = rows::digest_address(sha);
+    for id in rows::rows_at_address(dir, FILE_FAMILY, &at).await? {
         if id == *except {
             continue;
         }
@@ -571,8 +571,8 @@ where
             }
         }
     }
-    let want = format!("sha256:{}", hex::encode(sha));
-    for id in rows::rows_by_family(dir, crate::ingest::TRACE_FAMILY_ID).await? {
+    let want = at;
+    for id in rows::rows_at_address(dir, crate::ingest::TRACE_FAMILY_ID, &want).await? {
         for st in dir.edition2_voices(&id).await? {
             let names = crate::federation::edition2::liveness::statement_parts(&st)
                 .and_then(|(_, p)| {
@@ -620,15 +620,15 @@ fn group_of(r: &PRow) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Every held row of `family` that `keep` takes, presented through the
-/// audience view (its scope, room and digest); the room of each row KEPT is
-/// read through the seat lane first, and no other: what `keep` reads (the
-/// digest a file row addresses, the stream its manifest names) does not
-/// depend on a room, so a row it refuses never concludes the room it names.
-// SLOW(lead): a scan of the family; needs an index of rows by blob digest.
+/// Every held row of `ids` (candidates, v62.2.0: read by address, V306)
+/// that `keep` takes, presented through the audience view (its scope, room
+/// and digest); the room of each row KEPT is read through the seat lane
+/// first, and no other: what `keep` reads (the digest a file row addresses,
+/// the stream its manifest names) does not depend on a room, so a row it
+/// refuses never concludes the room it names.
 async fn rows_for<D>(
     dir: &D,
-    family: &str,
+    ids: Vec<RowId>,
     rooms: &mut BTreeMap<String, (Id, BTreeSet<Key>)>,
     keep: impl Fn(&PRow) -> bool,
 ) -> Result<Vec<PRow>, BlobPlaneError>
@@ -636,7 +636,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let mut out = Vec::new();
-    for id in rows::rows_by_family(dir, family).await? {
+    for id in ids {
         let Loaded::Row(mut r) = rows::load_row(dir, &id).await? else {
             continue;
         };
@@ -812,7 +812,18 @@ where
 {
     let want = Some(*sha);
     let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
-    let mut files = rows_for(dir, FILE_FAMILY, &mut rooms, |r| {
+    // v62.2.0 (V306) — the candidates by address: the inline file rows at the
+    // digest, and the chunked file rows of each stream whose verified
+    // manifest names it (`named`); never the whole family.
+    let at = rows::digest_address(sha);
+    let mut file_ids: BTreeSet<RowId> = rows::rows_at_address(dir, FILE_FAMILY, &at)
+        .await?
+        .into_iter()
+        .collect();
+    for n in named.iter().filter(|n| n.names_digest(sha)) {
+        file_ids.extend(rows::rows_at_address(dir, FILE_FAMILY, &n.stream_id).await?);
+    }
+    let mut files = rows_for(dir, file_ids.into_iter().collect(), &mut rooms, |r| {
         kblob::FileRow::names_digest(r, &want)
             || names_of(r, named).is_some_and(|n| n.names_digest(sha))
     })
@@ -824,7 +835,8 @@ where
         }
     }
     let mut custody = Vec::new();
-    for r in rows_for(dir, &custody_family(), &mut rooms, |r| {
+    let custody_ids = rows::rows_at_address(dir, &custody_family(), &at).await?;
+    for r in rows_for(dir, custody_ids, &mut rooms, |r| {
         PCustody::of(r, false).is_some_and(|c| c.digest == want)
     })
     .await?
@@ -976,7 +988,12 @@ where
     let want: BTreeSet<[u8; 32]> = digests.iter().copied().collect();
     let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
     let mut by_digest: BTreeMap<[u8; 32], Vec<PCustody>> = BTreeMap::new();
-    for r in rows_for(dir, &custody_family(), &mut rooms, |r| {
+    let mut custody_ids: BTreeSet<RowId> = BTreeSet::new();
+    for d in &want {
+        custody_ids
+            .extend(rows::rows_at_address(dir, &custody_family(), &rows::digest_address(d)).await?);
+    }
+    for r in rows_for(dir, custody_ids.into_iter().collect(), &mut rooms, |r| {
         PCustody::of(r, false).is_some_and(|c| c.digest.is_some_and(|d| want.contains(&d)))
     })
     .await?

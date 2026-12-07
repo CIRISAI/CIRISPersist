@@ -134,7 +134,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 208 delegations, generated. Every one: fault first, then delegate.
+// 211 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -286,6 +286,12 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.dag_manifests_of_chunk(chunk_sha256).await
     }
+    async fn dag_streams_naming(&self, sha256: &[u8; 32]) -> Result<Option<Vec<String>>, Error> {
+        if let Some(e) = self.faulted("dag_streams_naming") {
+            return Err(e);
+        }
+        self.inner.dag_streams_naming(sha256).await
+    }
     async fn dial_hints_for(
         &self,
         node: &str,
@@ -356,6 +362,16 @@ impl FederationDirectory for FaultInjectingDirectory {
             .edition2_rows_addressed_to(key, after, limit)
             .await
     }
+    async fn edition2_rows_at_address(
+        &self,
+        family: &str,
+        address: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        if let Some(e) = self.faulted("edition2_rows_at_address") {
+            return Err(e);
+        }
+        self.inner.edition2_rows_at_address(family, address).await
+    }
     async fn edition2_rows_authored_in_family(
         &self,
         family: &str,
@@ -377,6 +393,15 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.edition2_rows_naming(named, role).await
+    }
+    async fn edition2_rows_of_family(
+        &self,
+        family: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        if let Some(e) = self.faulted("edition2_rows_of_family") {
+            return Err(e);
+        }
+        self.inner.edition2_rows_of_family(family).await
     }
     async fn edition2_rows_of_key(
         &self,

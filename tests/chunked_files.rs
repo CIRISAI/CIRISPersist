@@ -496,6 +496,19 @@ async fn run(dsn: &str, base: u64) {
             .is_empty(),
         "a refused manifest names nothing"
     );
+    // v62.2.0 (V306) — a row held before the address column has none: the
+    // reads still find it among the family's rows of unknown address.
+    forget_addresses(e, dsn).await;
+    assert_eq!(
+        e.file_blobs_of(&plan.manifest_sha256).await.unwrap(),
+        placed(FileBlobKind::Manifest),
+        "a file row of unknown address (held before V306)"
+    );
+    assert_eq!(
+        e.file_blobs_of(&sha(&plan.chunks[3])).await.unwrap(),
+        placed(FileBlobKind::Chunk(3)),
+        "a chunk of a file row of unknown address"
+    );
     // Any order.
     for i in [3usize, 0, 4, 1, 2] {
         assert_eq!(
@@ -1038,6 +1051,29 @@ async fn run(dsn: &str, base: u64) {
         e.read_file(&prow, &[]).await.is_err(),
         "no key, no plaintext"
     );
+}
+
+/// Set every held statement's V306 `address` to NULL, as a row held before
+/// the migration has it.
+async fn forget_addresses(e: &Engine, dsn: &str) {
+    use ciris_persist::engine::BackendDispatch;
+    match e.backend() {
+        BackendDispatch::Sqlite(b) => b
+            .write(|c| c.execute("UPDATE ceg_statements SET address = NULL", []))
+            .await
+            .map(|_| ())
+            .expect("forget addresses (sqlite)"),
+        BackendDispatch::Postgres(_) => {
+            let (client, conn) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
+                .await
+                .expect("connect");
+            tokio::spawn(conn);
+            client
+                .batch_execute("UPDATE cirislens.ceg_statements SET address = NULL")
+                .await
+                .expect("forget addresses (postgres)");
+        }
+    }
 }
 
 fn fresh_base() -> u64 {
