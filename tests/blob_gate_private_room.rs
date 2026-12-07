@@ -839,6 +839,16 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
         e.roster_heads.iter().map(|r| r.0).collect()
     };
     let (first_h, later_h, other_h) = (heads(&first), heads(&later), heads(&other));
+    // The grant names the room's roster head as the minter holds it now (a
+    // head before a member's seating does not seat it: NotSeat).
+    use ciris_persist::ask::seats::roster_heads;
+    let room_heads = roster_heads(dir_a.as_ref(), &gid)
+        .await
+        .expect("roster heads")
+        .heads;
+    let [room_head] = room_heads.as_slice() else {
+        panic!("one roster head: {room_heads:?}");
+    };
     let mint = |to: GrantTo<'_>, wrapped: &'static [u8]| {
         key_grant(
             &w.ra.pen,
@@ -851,7 +861,7 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
             &GrantAt::PrivateRoom {
                 kind: GroupKind::Community,
                 id: &w.group,
-                head: &w.founding.0,
+                head: &room_head.0,
                 voice: &w.head_a.0,
             },
             "xwing_hpke_aes256_gcm_hkdf_sha256",
