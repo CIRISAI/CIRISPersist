@@ -56,7 +56,7 @@ pub struct PCustody {
 
 /// The one `hash-digest` of an `evidence_refs` array: `[-16, bstr .size 32]`,
 /// read back through Verify's own encoder so no second spelling exists.
-fn one_digest(v: &Value) -> Option<[u8; 32]> {
+pub(crate) fn one_digest(v: &Value) -> Option<[u8; 32]> {
     let [one] = v.as_array()? else {
         return None;
     };

@@ -34,8 +34,9 @@
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::blobs::{self, MayServe, PutOutcome};
 use ciris_persist::ask::chunks::{
-    open_chunk, plan_file, ChunkOutcome, ManifestOutcome, StreamKey, HEAD_NOT_THE_PRODUCERS,
-    INSTANT_FINER_THAN_SUBSTRATE, MANIFEST_NOT_BOUND, WITNESS_COSIGNATURE_REFUSED,
+    open_chunk, plan_file, ChunkOutcome, FileBlobAt, FileBlobKind, Holders, ManifestOutcome,
+    StreamKey, HEAD_NOT_THE_PRODUCERS, INSTANT_FINER_THAN_SUBSTRATE, MANIFEST_NOT_BOUND,
+    WITNESS_COSIGNATURE_REFUSED,
 };
 use ciris_persist::ask::produce::{
     content_withdraw, file_row, found_room, further_voice, ContentFacts, FileAddress, FileBody,
@@ -208,6 +209,39 @@ async fn run(dsn: &str, base: u64) {
         e.put_file_chunk(&file, 0, &plan.chunks[0]).await.unwrap(),
         ChunkOutcome::NoManifest,
         "a chunk before its manifest waits"
+    );
+    // v62.2.0 — the row is held and no byte of it: the file is owed, as a
+    // chunked file of its stated size; a size cap under it leaves it out,
+    // and so does paging past it.
+    let owed = e.owed_files(&a.pen.iss, None, 100, None).await.unwrap();
+    let mine: Vec<_> = owed.iter().filter(|o| o.row == file).collect();
+    assert_eq!(mine.len(), 1, "owed before any byte is held");
+    assert!(mine[0].chunked);
+    assert_eq!(mine[0].size, big.len() as u64);
+    let capped = e
+        .owed_files(&a.pen.iss, None, 100, Some(big.len() as u64 - 1))
+        .await
+        .unwrap();
+    assert!(capped.iter().all(|o| o.row != file), "over the size cap");
+    let exact = e
+        .owed_files(&a.pen.iss, None, 100, Some(big.len() as u64))
+        .await
+        .unwrap();
+    assert!(exact.iter().any(|o| o.row == file), "at the size cap");
+    let past = e
+        .owed_files(&a.pen.iss, Some(file), 100, None)
+        .await
+        .unwrap();
+    assert!(past.iter().all(|o| o.row > file), "after is exclusive");
+    assert!(e
+        .owed_files(&a.pen.iss, None, 0, None)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        e.file_holders(&b.pen.iss, &file).await.unwrap(),
+        Holders::NoManifest,
+        "v62.2.0: before the manifest is held, no receipt can be read as this file's"
     );
     // A manifest that is not the row's (another size) is refused.
     let other = plan_file(&sid, &big[..30_000], 10_000, None).unwrap();
@@ -429,6 +463,61 @@ async fn run(dsn: &str, base: u64) {
         None,
         "not whole yet"
     );
+    // v62.2.0 — from a blob digest to the file rows that name it, read from
+    // the store on every call. The manifest is held and no chunk is: a chunk
+    // this node is about to pull already has its place.
+    let placed = |k: FileBlobKind| {
+        vec![FileBlobAt {
+            row: file,
+            stream_id: sid.clone(),
+            at: k,
+        }]
+    };
+    assert_eq!(
+        e.file_blobs_of(&plan.manifest_sha256).await.unwrap(),
+        placed(FileBlobKind::Manifest)
+    );
+    assert_eq!(
+        e.file_blobs_of(&sha(&plan.chunks[3])).await.unwrap(),
+        placed(FileBlobKind::Chunk(3)),
+        "a chunk the manifest names, not held yet"
+    );
+    assert!(
+        e.file_blobs_of(&sha(b"no file's blob"))
+            .await
+            .unwrap()
+            .is_empty(),
+        "a digest no manifest names"
+    );
+    assert!(
+        e.file_blobs_of(&sha(&swapped.chunks[0]))
+            .await
+            .unwrap()
+            .is_empty(),
+        "a refused manifest names nothing"
+    );
+    // v62.2.0 (V306) — a row held before the address column has none: the
+    // reads still find it among the family's rows of unknown address.
+    forget_addresses(e, dsn).await;
+    assert_eq!(
+        e.file_blobs_of(&plan.manifest_sha256).await.unwrap(),
+        placed(FileBlobKind::Manifest),
+        "a file row of unknown address (held before V306)"
+    );
+    assert_eq!(
+        e.file_blobs_of(&sha(&plan.chunks[3])).await.unwrap(),
+        placed(FileBlobKind::Chunk(3)),
+        "a chunk of a file row of unknown address"
+    );
+    // v62.2.0 (Edge's wiring) — from a stream to its file row.
+    assert_eq!(e.file_rows_of_stream(&sid).await.unwrap(), vec![file]);
+    assert!(
+        e.file_rows_of_stream("file-no-such-stream")
+            .await
+            .unwrap()
+            .is_empty(),
+        "a stream no held row names"
+    );
     // Any order.
     for i in [3usize, 0, 4, 1, 2] {
         assert_eq!(
@@ -446,6 +535,62 @@ async fn run(dsn: &str, base: u64) {
     assert!(held.whole() && held.missing().is_empty());
     assert_eq!(held.stream_id, sid);
     assert_eq!(held.manifest, Some(plan.manifest_sha256));
+    assert_eq!(
+        e.file_blobs_of(&sha(&plan.chunks[2])).await.unwrap(),
+        placed(FileBlobKind::Chunk(2)),
+        "a held chunk"
+    );
+    assert!(
+        e.owed_files(&a.pen.iss, None, 100, None)
+            .await
+            .unwrap()
+            .iter()
+            .all(|o| o.row != file),
+        "held whole: no longer owed"
+    );
+    // v62.2.0 (#1292) — a stored object's length without its body: a chunk's
+    // stored length, the manifest's own length (not the file's), and nothing
+    // for a digest it does not hold.
+    assert_eq!(
+        e.blob_len(&sha(&plan.chunks[2])).await.unwrap(),
+        Some(plan.chunks[2].len() as u64)
+    );
+    assert_eq!(
+        e.blob_len(&plan.manifest_sha256).await.unwrap(),
+        Some(plan.manifest.len() as u64)
+    );
+    assert_ne!(
+        plan.manifest.len(),
+        big.len(),
+        "the manifest is not the file"
+    );
+    assert_eq!(e.blob_len(&[0xEE; 32]).await.unwrap(), None);
+    // v62.2.0 — the plan and the chunk list, with both lengths. A clear
+    // file: stored is plain.
+    let cp = e.file_plan(&file).await.unwrap().expect("plan");
+    assert_eq!(
+        (cp.manifest, cp.manifest_len, cp.chunks),
+        (plan.manifest_sha256, plan.manifest.len() as u64, 5)
+    );
+    assert_eq!(
+        (cp.stored_size, cp.plain_size),
+        (big.len() as u64, big.len() as u64)
+    );
+    let page = e.file_chunks(&file, 3, 1).await.unwrap().expect("chunks");
+    assert_eq!(page.len(), 1, "one page entry");
+    assert_eq!(
+        (
+            page[0].seq,
+            page[0].sha256,
+            page[0].stored_len,
+            page[0].plain_len
+        ),
+        (3, sha(&plan.chunks[3]), 10_000, 10_000)
+    );
+    assert_eq!(
+        e.file_chunks(&file, 0, 100).await.unwrap().unwrap().len(),
+        5
+    );
     assert_eq!(
         e.read_file(&file, &[]).await.unwrap().as_deref(),
         Some(&big[..]),
@@ -561,8 +706,18 @@ async fn run(dsn: &str, base: u64) {
     };
     // A receipt for the manifest, and one for chunk 1, are not a receipt for
     // chunk 0 (K42 / CC C46: per stored object).
-    receipt(plan.manifest_sha256, base + 1990).await;
     receipt(c1, base + 1995).await;
+    assert_eq!(
+        e.file_holders(&b.pen.iss, &file).await.unwrap(),
+        Holders::Nodes(Vec::new()),
+        "v62.2.0: a receipt for a chunk does not make a holder of the file"
+    );
+    receipt(plan.manifest_sha256, base + 1990).await;
+    assert_eq!(
+        e.file_holders(&b.pen.iss, &file).await.unwrap(),
+        Holders::Nodes(vec![a.pen.iss.clone()]),
+        "v62.2.0: the manifest's receipt does"
+    );
     assert_eq!(
         offer(&b).await,
         "own_receipt_pending",
@@ -642,6 +797,24 @@ async fn run(dsn: &str, base: u64) {
         .word(),
         "no_file_row",
         "a blob the stream's manifest does not name has no file row"
+    );
+
+    // v62.2.0 — received: a `here` in force for EVERY stored object. The
+    // manifest's receipt and two chunks' are not the file; with chunks 2, 3
+    // and 4 they are, and the node that signed them is named (this node
+    // is not left out of this read).
+    assert_eq!(
+        e.file_received_by(&file).await.unwrap(),
+        Holders::Nodes(Vec::new()),
+        "receipts for the manifest and two of five chunks: not received"
+    );
+    for (i, c) in plan.chunks.iter().enumerate().skip(2) {
+        receipt(sha(c), base + 2001 + i as u64).await;
+    }
+    assert_eq!(
+        e.file_received_by(&file).await.unwrap(),
+        Holders::Nodes(vec![a.pen.iss.clone()]),
+        "a receipt for every stored object: received"
     );
 
     // ── (3) a withdrawal cuts every chunk ──
@@ -726,6 +899,24 @@ async fn run(dsn: &str, base: u64) {
         }
         assert!(eb.file_manifest(&file).await.unwrap().is_none());
         assert!(!eb.cut_withdrawn_file_chunks(&file).await.unwrap());
+        // v62.2.0 — the row is still held and its bytes are cut: a withdrawn
+        // file is not owed (the puller is not sent after it again).
+        assert!(
+            !eb.federation_directory()
+                .edition2_voices(&file)
+                .await
+                .unwrap()
+                .is_empty(),
+            "the withdrawn file row is still held at the non-signer node"
+        );
+        assert!(
+            eb.owed_files(&b.pen.iss, None, 100, None)
+                .await
+                .unwrap()
+                .iter()
+                .all(|o| o.row != file),
+            "a withdrawn file is not owed"
+        );
     }
 
     // ── (4) a private room's file: sealed at rest, open to their digests ──
@@ -803,6 +994,28 @@ async fn run(dsn: &str, base: u64) {
         );
     }
     let m = e.file_manifest(&prow).await.unwrap().unwrap();
+    // v62.2.0 — a sealed file: the plaintext size is the file's, the stored
+    // size is the row's, and each chunk says both.
+    let pp = e.file_plan(&prow).await.unwrap().expect("sealed plan");
+    assert_eq!(pp.stored_size, pplan.size);
+    assert_eq!(pp.plain_size, big.len() as u64);
+    assert!(pp.plain_size < pp.stored_size);
+    let pcs = e
+        .file_chunks(&prow, 0, 100)
+        .await
+        .unwrap()
+        .expect("sealed chunks");
+    assert_eq!(pcs.len(), pplan.chunks.len());
+    assert_eq!(
+        e.blob_len(&sha(&pplan.chunks[0])).await.unwrap(),
+        Some(pplan.chunks[0].len() as u64),
+        "a sealed chunk's length is its stored length"
+    );
+    for (i, c) in pcs.iter().enumerate() {
+        let plain = (i * 10_000 + 10_000).min(big.len()) - i * 10_000;
+        assert_eq!(c.plain_len as usize, plain, "chunk {i}: plaintext length");
+        assert_eq!(c.stored_len as usize, pplan.chunks[i].len(), "chunk {i}");
+    }
     for (i, (seq, entry)) in m.positions().into_iter().enumerate() {
         let stored = e.file_chunk(&prow, seq).await.unwrap().expect("held");
         let plain = &big[i * 10_000..(i * 10_000 + 10_000).min(big.len())];
@@ -847,6 +1060,29 @@ async fn run(dsn: &str, base: u64) {
         e.read_file(&prow, &[]).await.is_err(),
         "no key, no plaintext"
     );
+}
+
+/// Set every held statement's V306 `address` to NULL, as a row held before
+/// the migration has it.
+async fn forget_addresses(e: &Engine, dsn: &str) {
+    use ciris_persist::engine::BackendDispatch;
+    match e.backend() {
+        BackendDispatch::Sqlite(b) => b
+            .write(|c| c.execute("UPDATE ceg_statements SET address = NULL", []))
+            .await
+            .map(|_| ())
+            .expect("forget addresses (sqlite)"),
+        BackendDispatch::Postgres(_) => {
+            let (client, conn) = tokio_postgres::connect(dsn, tokio_postgres::NoTls)
+                .await
+                .expect("connect");
+            tokio::spawn(conn);
+            client
+                .batch_execute("UPDATE cirislens.ceg_statements SET address = NULL")
+                .await
+                .expect("forget addresses (postgres)");
+        }
+    }
 }
 
 fn fresh_base() -> u64 {

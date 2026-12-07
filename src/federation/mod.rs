@@ -2173,6 +2173,37 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v62.2.0 (V306; Edge's file wiring) — the held rows of `family`,
+    /// ascending by row id. The sqlite and postgres backends read the
+    /// `(family, row_id)` index; the default reads every held statement
+    /// ([`crate::ask::rows::Scan`]), so a directory without the index (the
+    /// capsule proxy) answers the same set, slowly.
+    async fn edition2_rows_of_family(
+        &self,
+        family: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        crate::ask::rows::scan_rows_of_family(self, family)
+            .await
+            .map_err(|e| Error::Backend(format!("edition2_rows_of_family: {e}")))
+    }
+
+    /// v62.2.0 (V306; Edge's file wiring) — CANDIDATES for the held rows of
+    /// `family` whose stated address is `address` (a file row's `digest` as
+    /// `sha256:` and lowercase hex, or its `stream_id`; a trace row's
+    /// `manifest.content_hash`: `edition2::store::address_of`), ascending by
+    /// row id: the rows stored at that address and the family's rows of
+    /// unknown address (held before V306). A superset: the caller decodes
+    /// each row and keeps those that name the address. The default is
+    /// [`Self::edition2_rows_of_family`].
+    async fn edition2_rows_at_address(
+        &self,
+        family: &str,
+        address: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        let _ = address;
+        self.edition2_rows_of_family(family).await
+    }
+
     /// v62.0.0 (slice E2a, CC 2.6.1.9) — every held voice of one edition-2
     /// row id: the statements over one payload that a counted row's fold
     /// counts (`cosign:{state}` keys on `event_row_id`). Refuses by default
@@ -3998,6 +4029,18 @@ pub trait FederationDirectory: Send + Sync {
     /// the absence is a decision per backend, never a silent fallback.
     async fn dag_manifests_of_chunk(&self, chunk_sha256: &[u8; 32])
         -> Result<Vec<[u8; 32]>, Error>;
+
+    /// v62.2.0 (Edge's file wiring) — **the streams whose manifest relation
+    /// names `sha256`**, as the manifest or as a chunk (the V176 relation's
+    /// `stream_id`, written by persist when it stores a file's manifest).
+    /// `Some` list (possibly empty) from a backend that holds the relation;
+    /// `None` where this directory cannot say, and the caller reads every
+    /// held file row instead (the capsule proxy). Never a verdict: a caller
+    /// reads each stream's verified manifest.
+    async fn dag_streams_naming(&self, sha256: &[u8; 32]) -> Result<Option<Vec<String>>, Error> {
+        let _ = sha256;
+        Ok(None)
+    }
 
     // ── Revocations ────────────────────────────────────────────────
 

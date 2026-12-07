@@ -122,6 +122,74 @@ pub fn placement_of(row: &AdmittedRow) -> (Option<String>, Option<String>) {
     (placement, recipient)
 }
 
+/// The family of a file row (`file:{version}`).
+pub const FILE_FAMILY: &str = "file:.version";
+
+/// v62.3.0 (CIRISPersist#1323; CC 4.4.3.22) — the address of one epoch mint,
+/// `(community, minter, epoch)`: every `key_grant:epoch:v1` row of the mint is
+/// indexed under it, so "the keys a mint reached" is one indexed read.
+#[must_use]
+pub fn mint_address(community: &str, minter: &str, epoch: u64) -> String {
+    format!("mint:{epoch}:{community}:{minter}")
+}
+
+/// v62.2.0 (V306; Edge's file wiring) — the `address` column of a stored
+/// row, read from the already-decoded row: a file row's body `digest` (as
+/// `sha256:` and 64 lowercase hex) or `stream_id`, a trace row's
+/// `manifest.content_hash`, a custody report's one `evidence_refs` digest
+/// (each as `sha256:` and 64 lowercase hex). `None` for
+/// any other row, and for a file or trace row whose member is not of that
+/// form (such a row is no file the blob plane reads, `ask::blobs::file_row_of`).
+/// v62.3.0: an epoch key grant's mint ([`mint_address`]).
+/// Decides nothing: the address reads decode every row they are handed.
+#[must_use]
+pub fn address_of(row: &AdmittedRow) -> Option<String> {
+    use ciris_verify_core::cde::Value;
+    let digest = |v: Option<&Value>| {
+        let hex = v?.as_text()?.strip_prefix("sha256:")?;
+        let b = hex::decode(hex).ok()?;
+        (b.len() == 32).then(|| format!("sha256:{}", hex::encode(b)))
+    };
+    if row.family == FILE_FAMILY {
+        let body = row.payload.get_text("body")?;
+        return match (body.get_text("digest"), body.get_text("stream_id")) {
+            (Some(d), None) => digest(Some(d)),
+            (None, Some(s)) => s.as_text().map(str::to_owned),
+            _ => None,
+        };
+    }
+    if row.family == crate::ingest::TRACE_FAMILY_ID {
+        return digest(
+            row.payload
+                .get_text("manifest")
+                .and_then(|m| m.get_text("content_hash")),
+        );
+    }
+    // A custody report names its one digest in `evidence_refs`
+    // (`present::blob::PCustody::of`).
+    static CUSTODY_FAMILY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let custody = crate::federation::custody_ack::CUSTODY_ACK_DIMENSION;
+    if CUSTODY_FAMILY
+        .get_or_init(|| super::emit::family_of_dimension(custody))
+        .as_deref()
+        == Some(row.family.as_str())
+        && row.payload.get_text("dimension").and_then(Value::as_text) == Some(custody)
+    {
+        let d = crate::present::blob::one_digest(row.payload.get_text("evidence_refs")?)?;
+        return Some(format!("sha256:{}", hex::encode(d)));
+    }
+    // An epoch key grant: its mint.
+    let text = |m: &str| row.payload.get_text(m).and_then(Value::as_text);
+    if text("dimension") == Some("key_grant:epoch:v1") {
+        let epoch = match row.payload.get_text("epoch")? {
+            Value::Uint(e) => *e,
+            _ => return None,
+        };
+        return Some(mint_address(text("community")?, text("minter")?, epoch));
+    }
+    None
+}
+
 /// sqlite: the next admission position, read in the caller's write
 /// transaction (BEGIN IMMEDIATE serialises it).
 #[cfg(feature = "sqlite")]
@@ -292,11 +360,13 @@ pub fn put_row_sqlite(
     // fault (`receipts::held_bytes`).
     let held = super::receipts::held_bytes(&row.bytes);
     let (placement, recipient) = placement_of(row);
+    let address = address_of(row);
     let n = tx
         .execute(
             "INSERT OR IGNORE INTO ceg_statements (statement_id, row_id, typ, row_type, family, \
              kid, iss, sub, author, asserted_at_ms, bytes, admitted_us, first_held_us, placement, \
-             recipient) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13, ?14)",
+             recipient, address) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, \
+             ?13, ?14, ?15)",
             rusqlite::params![
                 &row.statement_id[..],
                 &row.row_id.0[..],
@@ -312,6 +382,7 @@ pub fn put_row_sqlite(
                 admitted,
                 placement,
                 recipient,
+                address,
             ],
         )
         .map_err(be)?;
@@ -646,6 +717,129 @@ where
     page_ids_postgres(client, ROWS_ADDRESSED_TO_POSTGRES, key, after, limit).await
 }
 
+/// The statement [`rows_of_family_sqlite`] runs.
+pub const ROWS_OF_FAMILY_SQLITE: &str = "SELECT DISTINCT row_id FROM ceg_statements \
+     INDEXED BY ceg_statements_family_row WHERE family = ?1 ORDER BY row_id";
+
+/// The statement [`rows_of_family_postgres`] runs.
+pub const ROWS_OF_FAMILY_POSTGRES: &str = "SELECT DISTINCT row_id FROM \
+     cirislens.ceg_statements WHERE family = $1 ORDER BY row_id";
+
+/// The statement [`rows_at_address_sqlite`] runs: the rows of the family at
+/// the address, and the family's rows of unknown address (V306).
+pub const ROWS_AT_ADDRESS_SQLITE: &str = "SELECT row_id FROM ceg_statements \
+     INDEXED BY ceg_statements_address_row WHERE address = ?2 AND family = ?1 \
+     UNION SELECT row_id FROM ceg_statements INDEXED BY ceg_statements_unaddressed \
+     WHERE family = ?1 AND address IS NULL ORDER BY row_id";
+
+/// The statement [`rows_at_address_postgres`] runs.
+pub const ROWS_AT_ADDRESS_POSTGRES: &str = "SELECT row_id FROM cirislens.ceg_statements \
+     WHERE address = $2 AND family = $1 UNION SELECT row_id FROM \
+     cirislens.ceg_statements WHERE family = $1 AND address IS NULL ORDER BY row_id";
+
+#[cfg(feature = "sqlite")]
+fn ids_sqlite(
+    conn: &rusqlite::Connection,
+    sql: &str,
+    params: &[&dyn rusqlite::ToSql],
+) -> Result<Vec<super::names::RowId>, crate::federation::Error> {
+    let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_statements: {e}"));
+    let mut st = conn.prepare(sql).map_err(be)?;
+    let rows = st
+        .query_map(params, |r| r.get::<_, Vec<u8>>(0))
+        .map_err(be)?;
+    rows.map(|r| {
+        let b = r.map_err(be)?;
+        <[u8; 32]>::try_from(b.as_slice())
+            .map(super::names::RowId)
+            .map_err(|_| crate::federation::Error::Backend("ceg_statements: row_id".into()))
+    })
+    .collect()
+}
+
+#[cfg(feature = "postgres")]
+async fn ids_postgres<C>(
+    client: &C,
+    sql: &str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> Result<Vec<super::names::RowId>, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let be = |e: tokio_postgres::Error| {
+        crate::federation::Error::Backend(format!("ceg_statements: {e}"))
+    };
+    let rows = client.query(sql, params).await.map_err(be)?;
+    rows.iter()
+        .map(|r| {
+            let b: Vec<u8> = r.try_get(0).map_err(be)?;
+            <[u8; 32]>::try_from(b.as_slice())
+                .map(super::names::RowId)
+                .map_err(|_| crate::federation::Error::Backend("ceg_statements: row_id".into()))
+        })
+        .collect()
+}
+
+/// v62.2.0 (V306) — sqlite: the held rows of `family`, ascending by row id,
+/// read through the `(family, row_id)` index.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn rows_of_family_sqlite(
+    conn: &rusqlite::Connection,
+    family: &str,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error> {
+    ids_sqlite(conn, ROWS_OF_FAMILY_SQLITE, &[&family])
+}
+
+/// postgres: [`rows_of_family_sqlite`].
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn rows_of_family_postgres<C>(
+    client: &C,
+    family: &str,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    ids_postgres(client, ROWS_OF_FAMILY_POSTGRES, &[&family]).await
+}
+
+/// v62.2.0 (V306) — sqlite: the held rows of `family` whose stored
+/// [`address_of`] is `address`, and the family's rows whose address is
+/// unknown (NULL: held before V306), ascending by row id. Candidates: the
+/// caller decodes each.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn rows_at_address_sqlite(
+    conn: &rusqlite::Connection,
+    family: &str,
+    address: &str,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error> {
+    ids_sqlite(conn, ROWS_AT_ADDRESS_SQLITE, &[&family, &address])
+}
+
+/// postgres: [`rows_at_address_sqlite`].
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn rows_at_address_postgres<C>(
+    client: &C,
+    family: &str,
+    address: &str,
+) -> Result<Vec<super::names::RowId>, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    ids_postgres(client, ROWS_AT_ADDRESS_POSTGRES, &[&family, &address]).await
+}
+
 /// sqlite: the rows that name `named` under `role`.
 ///
 /// # Errors
@@ -700,12 +894,13 @@ where
     // fault (`receipts::held_bytes`).
     let held = super::receipts::held_bytes(&row.bytes);
     let (placement, recipient) = placement_of(row);
+    let address = address_of(row);
     let n = client
         .execute(
             "INSERT INTO cirislens.ceg_statements (statement_id, row_id, typ, row_type, family, \
              kid, iss, sub, author, asserted_at_ms, bytes, admitted_us, first_held_us, placement, \
-             recipient) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14) \
-             ON CONFLICT (statement_id) DO NOTHING",
+             recipient, address) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, \
+             $13, $14, $15) ON CONFLICT (statement_id) DO NOTHING",
             &[
                 &&row.statement_id[..],
                 &&row.row_id.0[..],
@@ -721,6 +916,7 @@ where
                 &admitted,
                 &placement,
                 &recipient,
+                &address,
             ],
         )
         .await

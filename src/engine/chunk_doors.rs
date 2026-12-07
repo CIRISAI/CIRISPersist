@@ -10,7 +10,8 @@
 
 use super::{BackendDispatch, Engine};
 use crate::ask::chunks::{
-    self, ChunkError, ChunkOutcome, FileManifest, Holdings, ManifestOutcome, StreamKey,
+    self, ChunkAt, ChunkError, ChunkOutcome, FileBlobAt, FileManifest, FilePlan, Holders, Holdings,
+    ManifestOutcome, OwedFile, StreamKey,
 };
 use crate::federation::edition2::names::RowId;
 use crate::present::k5::blob::Verdict;
@@ -111,6 +112,93 @@ impl Engine {
     /// [`ChunkError`] for a read failure.
     pub async fn file_holdings(&self, row: &RowId) -> Result<Option<Holdings>, ChunkError> {
         on_backend!(self, b => chunks::holdings(b, row).await)
+    }
+
+    /// v62.2.0 (CIRISPersist#1283) — **what the chunked file `row` is**: its
+    /// manifest's address and length, its chunk count, and the stored and
+    /// the plaintext size of the whole file ([`chunks::file_plan`]). `None`
+    /// without a held manifest bound to its head.
+    ///
+    /// # Errors
+    /// [`ChunkError`].
+    pub async fn file_plan(&self, row: &RowId) -> Result<Option<FilePlan>, ChunkError> {
+        on_backend!(self, b => chunks::file_plan(b, row).await)
+    }
+
+    /// v62.2.0 (CIRISPersist#1283) — **the chunk list of the chunked file
+    /// `row`** from `from_seq`, at most `limit`, each chunk with its stored
+    /// and its plaintext length ([`chunks::file_chunks`]).
+    ///
+    /// # Errors
+    /// [`ChunkError`].
+    pub async fn file_chunks(
+        &self,
+        row: &RowId,
+        from_seq: u64,
+        limit: usize,
+    ) -> Result<Option<Vec<ChunkAt>>, ChunkError> {
+        on_backend!(self, b => chunks::file_chunks(b, row, from_seq, limit).await)
+    }
+
+    /// v62.2.0 (CIRISPersist#1283) — **the nodes that have received the
+    /// whole file `row`**, as node keys, this node included: a `here` in
+    /// force for every stored object of it ([`chunks::received_by`]).
+    ///
+    /// # Errors
+    /// [`ChunkError`].
+    pub async fn file_received_by(&self, row: &RowId) -> Result<Holders, ChunkError> {
+        on_backend!(self, b => chunks::received_by(b, row).await)
+    }
+
+    /// v62.2.0 (CIRISPersist#1283) — **the files this node holds the row of
+    /// and not the whole bytes**, after `after` in row-id order, at most
+    /// `limit`, none larger than `max_size`, none this node (`me`) dropped
+    /// on purpose ([`chunks::owed_files`]). A work list: each pull is still
+    /// asked of the receive gate.
+    ///
+    /// # Errors
+    /// [`ChunkError`].
+    pub async fn owed_files(
+        &self,
+        me: &Key,
+        after: Option<RowId>,
+        limit: usize,
+        max_size: Option<u64>,
+    ) -> Result<Vec<OwedFile>, ChunkError> {
+        on_backend!(self, b => chunks::owed_files(b, me, after, limit, max_size).await)
+    }
+
+    /// v62.2.0 (CIRISPersist#1283) — **the nodes that hold the file `row`**
+    /// (inline or chunked), by the receipts in force this node holds, `me`
+    /// left out ([`chunks::holders_of`], [`Holders`]).
+    ///
+    /// # Errors
+    /// [`ChunkError`] for a read failure or a wait of the blob plane.
+    pub async fn file_holders(&self, me: &Key, row: &RowId) -> Result<Holders, ChunkError> {
+        on_backend!(self, b => chunks::holders_of(b, me, row).await)
+    }
+
+    /// v62.2.0 (CIRISPersist#1283) — **from a blob digest to the held chunked
+    /// file rows that name it**: the manifest, or the chunk at a position
+    /// ([`chunks::file_blobs_of`]). Read from the store, so the answer is the
+    /// same after a restart; the chunk itself need not be held.
+    ///
+    /// # Errors
+    /// [`ChunkError`] for a read failure.
+    pub async fn file_blobs_of(&self, sha256: &[u8; 32]) -> Result<Vec<FileBlobAt>, ChunkError> {
+        on_backend!(self, b => chunks::file_blobs_of(b, sha256).await)
+    }
+
+    /// v62.2.0 (Edge's wiring) — **the held file rows that name the stream
+    /// `stream_id`**, ascending by row id ([`chunks::file_rows_of_stream`]),
+    /// read by address (V306): Edge kept a memo from stream to row. Several
+    /// rows may name one stream; each is a held `file:{version}` row whose
+    /// body names it. Says nothing of the manifest or the chunks.
+    ///
+    /// # Errors
+    /// [`ChunkError`] for a read failure.
+    pub async fn file_rows_of_stream(&self, stream_id: &str) -> Result<Vec<RowId>, ChunkError> {
+        on_backend!(self, b => chunks::file_rows_of_stream(b, stream_id).await)
     }
 
     /// **The whole chunked file `row`**, every chunk checked against its

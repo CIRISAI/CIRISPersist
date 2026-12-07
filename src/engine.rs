@@ -417,9 +417,9 @@ fn rekey_result_of(
     let mut granted: Vec<(String, usize)> = Vec::new();
     let mut changed: Vec<[u8; 32]> = Vec::new();
     for g in &r.granted {
-        match granted.iter_mut().find(|(k, _)| *k == g.recipient) {
+        match granted.iter_mut().find(|(k, _)| *k == g.to.key) {
             Some((_, n)) => *n += 1,
-            None => granted.push((g.recipient.clone(), 1)),
+            None => granted.push((g.to.key.clone(), 1)),
         }
         if !changed.contains(&g.at_rest_sha256) {
             changed.push(g.at_rest_sha256);
@@ -3516,7 +3516,7 @@ impl Engine {
         owner_iss: &str,
         owner_kid_hex: &str,
         at: &crate::ask::produce::BindingScope<'_>,
-        for_key_id: Option<&str>,
+        to: Option<&crate::ask::produce::Addressed<'_>>,
         asserted_at_ms: u64,
     ) -> Result<crate::federation::edition2::emit::Draft, crate::federation::Error> {
         // v62: the owner binding is a draft of `ask::produce::owner_binding_for`
@@ -3539,7 +3539,7 @@ impl Engine {
             node_key_id,
             infra_scopes,
             at,
-            for_key_id,
+            to,
             asserted_at_ms,
         )
     }
@@ -5671,6 +5671,25 @@ impl Engine {
         }
     }
 
+    /// v62.2.0 (CIRISPersist#1292) — the length of the stored object at
+    /// `sha256`, without reading an inline body ([`crate::ask::blobs::len`]);
+    /// for a chunked file's manifest, the length of the manifest's own bytes.
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn blob_len(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<u64>, crate::ask::blobs::BlobPlaneError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => crate::ask::blobs::len(b.as_ref(), sha256).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => crate::ask::blobs::len(b.as_ref(), sha256).await,
+        }
+    }
+
     /// v62.0.3 (CC 2.4.1.1, CC 4.5.3) — **execute a steward purge** on this
     /// node: `notice` is a held `takedown_notice:steward_purge:v1` row,
     /// `selection` its `"plane:id"` record ids (the tombstone bundle's; their
@@ -6980,7 +6999,7 @@ impl Engine {
             };
             let draft = match key_grant(
                 &pen,
-                &g.recipient,
+                &g.to.grant_to(),
                 &GrantAxis::Content {
                     at_rest_sha256: g.at_rest_sha256,
                     owner: g.cohort.owner(),

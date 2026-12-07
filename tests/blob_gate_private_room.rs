@@ -26,11 +26,12 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::blobs::{may_offer_blob, may_receive_blob, own_receipt};
+use ciris_persist::ask::chunks::Holders;
 use ciris_persist::ask::produce::{accept_invitation, counted_widening, propose_member};
 use ciris_persist::ask::produce::{
-    file_row, found_room, further_voice, key_record, owner_binding, BindingScope, Change,
-    ContentFacts, FileAddress, FileBody, Founder, Founding, GroupKind, KeyRecord, Pen, Proposal,
-    RoomKeyFacts, RoomVoice,
+    file_row, found_room, further_voice, key_record, occurrence, owner_binding, BindingScope,
+    Change, ContentFacts, FileAddress, FileBody, Founder, Founding, GroupKind, KeyRecord,
+    Occurrence, OccurrenceKind, Pen, Proposal, RoomKeyFacts, RoomVoice,
 };
 use ciris_persist::federation::custody_ack::CustodyState;
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -112,6 +113,9 @@ struct Pair {
     group: String,
     founding: RowId,
     head_a: RowId,
+    head_b: RowId,
+    /// The person behind the invitee's room key (a seat commitment's input).
+    pb_iss: String,
     ra: Person,
     rb: Person,
     na: Person,
@@ -241,12 +245,15 @@ async fn pair(dsn: &str, dsn_b: &str) -> Pair {
     background.extend(in_room_binding(&ra, &na, &group).await);
     background.extend(in_room_binding(&rb, &nb, &group).await);
     let (store_a, store_b) = (na.engine.clone(), nb.engine.clone());
+    let pb_iss = pb.pen.iss.clone();
     Pair {
         store_a,
         store_b,
         group,
         founding,
         head_a,
+        head_b,
+        pb_iss,
         ra,
         rb,
         na,
@@ -323,6 +330,8 @@ struct Posted {
     file: RowId,
     sha: [u8; 32],
     size: u64,
+    /// The holder's `here` for the file.
+    here: RowId,
 }
 
 /// RA posts a 20,000-byte file in the pair's private room from its node NA:
@@ -388,6 +397,14 @@ async fn post(w: &Pair) -> Posted {
         "own_receipt_pending",
         "the member's node is in the audience; the holder has not signed its `here` yet"
     );
+    assert_eq!(
+        w.store_a
+            .file_holders(&w.nb.pen.iss, &file)
+            .await
+            .expect("holders"),
+        Holders::Nodes(Vec::new()),
+        "no receipt in force yet: no holder"
+    );
     let here = own_receipt(
         dir_a.as_ref(),
         &w.ra.pen,
@@ -406,7 +423,12 @@ async fn post(w: &Pair) -> Posted {
         .expect("the holder's `here` is kept");
     deliver(&w.store_a, &w.na, &w.store_b, &w.nb, &file).await;
     deliver(&w.store_a, &w.na, &w.store_b, &w.nb, &here_row).await;
-    Posted { file, sha, size }
+    Posted {
+        file,
+        sha,
+        size,
+        here: here_row,
+    }
 }
 
 async fn offer(w: &Pair, p: &Posted, peer: &Person) -> &'static str {
@@ -454,6 +476,84 @@ async fn a_private_rooms_file_moves_between_its_members_nodes(dsn: &str, dsn_b: 
         1,
         "the file row is held on the reader's node"
     );
+    // v62.2.0 — the reader's node holds the row and not the bytes: the file
+    // is owed there, and not on the node that posted it.
+    let owed = w
+        .store_b
+        .owed_files(&w.nb.pen.iss, None, 10, None)
+        .await
+        .expect("owed");
+    assert_eq!(owed.len(), 1, "one file owed on the reader's node");
+    assert_eq!(
+        (owed[0].row, owed[0].size, owed[0].chunked),
+        (p.file, p.size, false)
+    );
+    assert!(
+        w.store_a
+            .owed_files(&w.na.pen.iss, None, 10, None)
+            .await
+            .expect("owed")
+            .is_empty(),
+        "the holder owes itself nothing"
+    );
+    // v62.2.0 — who holds it, as node keys: the receipt is the room key's,
+    // the holder answered is the node that key owns in the room.
+    assert_eq!(
+        w.store_b
+            .file_holders(&w.nb.pen.iss, &p.file)
+            .await
+            .expect("holders"),
+        Holders::Nodes(vec![w.na.pen.iss.clone()]),
+        "the reader's node is told the holder's NODE key"
+    );
+    assert_eq!(
+        w.store_a
+            .file_holders(&w.na.pen.iss, &p.file)
+            .await
+            .expect("holders"),
+        Holders::Nodes(Vec::new()),
+        "the asking node is left out"
+    );
+    assert_eq!(
+        w.store_b.file_received_by(&p.file).await.expect("received"),
+        Holders::Nodes(vec![w.na.pen.iss.clone()]),
+        "received by the holder's node, read on the reader's node"
+    );
+    assert_eq!(
+        w.store_a
+            .file_holders(&w.na.pen.iss, &w.founding)
+            .await
+            .expect("holders"),
+        Holders::NotAFile,
+        "a row that is not a file row"
+    );
+    // v62.2.0 (Edge's wiring) — a row not held is a wait, told apart from a
+    // row that is no file.
+    let unheld = RowId([0x5a; 32]);
+    assert_eq!(
+        w.store_a
+            .file_holders(&w.na.pen.iss, &unheld)
+            .await
+            .expect("holders"),
+        Holders::NotHeld,
+        "a row not held"
+    );
+    assert_eq!(
+        w.store_a
+            .file_received_by(&unheld)
+            .await
+            .expect("received_by"),
+        Holders::NotHeld,
+        "a row not held, to received_by"
+    );
+    assert_eq!(
+        w.store_a
+            .file_received_by(&w.founding)
+            .await
+            .expect("received_by"),
+        Holders::NotAFile,
+        "a row that is not a file row, to received_by"
+    );
     assert_eq!(
         offer(&w, &p, &w.nb).await,
         "go",
@@ -469,6 +569,440 @@ async fn a_private_rooms_file_moves_between_its_members_nodes(dsn: &str, dsn_b: 
         "not_audience",
         "a stranger's node is not in a private room's file audience"
     );
+    // v62.2.0 — the reader's node signs its own `none` (as a node does after
+    // it cut bytes it held): the file is no longer owed there. The same
+    // store asked for another node, whose `none` it is not, still lists it.
+    let dir_b = w.store_b.federation_directory();
+    let none = own_receipt(
+        dir_b.as_ref(),
+        &w.rb.pen,
+        &p.file,
+        CustodyState::None,
+        RoomVoice::Private(&w.head_b.0),
+        5_000,
+    )
+    .await
+    .expect("none draft");
+    let none = w.rb.engine.sign_draft(&none).await.expect("room key signs");
+    w.store_b
+        .put_edition2_statement(&none, None)
+        .await
+        .expect("the reader's own `none` is kept");
+    assert!(
+        w.store_b
+            .owed_files(&w.nb.pen.iss, None, 10, None)
+            .await
+            .expect("owed")
+            .is_empty(),
+        "a file this node dropped on purpose is not owed"
+    );
+    assert_eq!(
+        w.store_b
+            .owed_files(&w.nx.pen.iss, None, 10, None)
+            .await
+            .expect("owed")
+            .len(),
+        1,
+        "another node's `none` is not this one's"
+    );
+}
+
+/// A person's LATER device (Server's second-device steps; CC 3.1.3.2,
+/// 3.3.6.4). The reader's second device mints its OWN room key RB2 in the
+/// voice of the first (RB), and three rows are signed:
+///
+/// 1. RB2's `key:record` as a FURTHER room key of the voice (`iss` and
+///    `author` the voice), signed by RB2;
+/// 2. an `identity:occurrence` with identity = the voice and occurrence =
+///    RB2, placed in the room, signed by the voice's existing key RB and
+///    voiced by RB2;
+/// 3. the in-room owner binding of the new node NB2 by RB2.
+///
+/// After them the new node is in the room: the holder sends it the file row
+/// and its receipt, the blob gates answer `go` on both sides, and the new
+/// node's store lists the file as owed with the holder's node as its holder.
+/// Before them NB2 is a stranger's node.
+async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &str) {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    let w = pair(dsn, dsn_b).await;
+    seed(&w).await;
+    let p = post(&w).await;
+    let rb2 = person(dsn_b, "user").await;
+    let nb2 = person(dsn_b, "node").await;
+    let store_c = nb2.engine.clone();
+    for st in &w.background {
+        store_c
+            .put_edition2_statement(st, None)
+            .await
+            .expect("background on the later device's node");
+    }
+    assert_eq!(
+        offer(&w, &p, &nb2).await,
+        "not_audience",
+        "before its room key is added the later device's node is a stranger's"
+    );
+
+    // (1) the further room key's record.
+    let commitment = ciris_verify_core::edition2::room::seat_commitment(
+        &w.group,
+        &rb2.pen.kid,
+        &w.pb_iss,
+        &[7; 32],
+    )
+    .expect("commitment");
+    let xw = vec![0x43u8; 1216];
+    let rec = key_record(&KeyRecord {
+        key: &rb2.key,
+        identity_types: &["user"],
+        asserted_at_ms: 2_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: Some(RoomKeyFacts {
+            room: &w.group,
+            kind: GroupKind::Community,
+            kem_xwing_pubkey: &xw,
+            seat_commitment: &commitment,
+            voice: Some(&w.rb.pen.iss),
+        }),
+        issuer: None,
+    })
+    .expect("further room key record");
+    let rec = rb2
+        .engine
+        .sign_draft(&rec)
+        .await
+        .expect("the new key signs");
+    let rec_row = RowId::of_statement(&rec).expect("row id");
+    // (2) the add: the voice's existing key states it, the new key voices it.
+    let occ = occurrence(
+        &w.rb.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &w.rb.pen.iss,
+            occurrence_key_id: &rb2.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_100,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &w.head_b.0,
+            further_heads: &[],
+            cites: &[rec_row.0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::Community(&w.group),
+        },
+    )
+    .expect("occurrence draft");
+    let by_voice = w.rb.engine.sign_draft(&occ).await.expect("the voice signs");
+    let by_new = rb2
+        .engine
+        .sign_draft(&further_voice(&by_voice, &rb2.pen).expect("voice"))
+        .await
+        .expect("the new key signs");
+    // (3) the new node, owned in-room by the new key.
+    let bd = owner_binding(
+        &rb2.pen,
+        &nb2.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Community(&w.group),
+        2_200,
+    )
+    .expect("in-room binding");
+    let bo = rb2.engine.sign_draft(&bd).await.expect("sign");
+    let bn = nb2
+        .engine
+        .sign_draft(&further_voice(&bo, &nb2.pen).expect("voice"))
+        .await
+        .expect("sign");
+    let steps: [(&str, &Vec<u8>); 6] = [
+        ("the later node's key record", &nb2.record),
+        ("(1) the further room key's record", &rec),
+        ("(2) the add, by the voice", &by_voice),
+        ("(2) the add, by the new key", &by_new),
+        ("(3) the in-room binding, by the new key", &bo),
+        ("(3) the in-room binding, by the node", &bn),
+    ];
+    for (what, st) in steps {
+        for (name, e) in [("A", &w.store_a), ("B", &w.store_b), ("C", &store_c)] {
+            let out = e.put_edition2_statement(st, None).await;
+            println!("{what} on {name}: {out:?}");
+            let _ = out.unwrap_or_else(|e| panic!("{what} is kept on {name}: {e}"));
+        }
+    }
+
+    // The sender's side: the row audience and the blob gate.
+    let dir_a = w.store_a.federation_directory();
+    let row_audience = may_receive(dir_a.as_ref(), &p.file, &nb2.pen.iss)
+        .await
+        .expect("row audience");
+    let offered = offer(&w, &p, &nb2).await;
+    println!("row audience for the later device's node: {row_audience:?}; offer: {offered}");
+    assert_eq!(
+        row_audience,
+        MayReceive::Yes,
+        "the file row is for the later device's node"
+    );
+    assert_eq!(offered, "go", "the holder serves the later device's node");
+    // The row and the holder's receipt cross to the new node's own store.
+    deliver(&w.store_a, &w.na, &store_c, &nb2, &p.file).await;
+    deliver(&w.store_a, &w.na, &store_c, &nb2, &p.here).await;
+    let dir_c = store_c.federation_directory();
+    assert_eq!(
+        may_receive_blob(
+            dir_c.as_ref(),
+            &nb2.pen.iss,
+            &w.na.pen.iss,
+            &p.sha,
+            &link(&w.na.pen.iss, p.size),
+        )
+        .await
+        .expect("receive gate")
+        .word(),
+        "go",
+        "the later device's node takes the file from the holder"
+    );
+    let owed = store_c
+        .owed_files(&nb2.pen.iss, None, 10, None)
+        .await
+        .expect("owed");
+    assert!(
+        owed.iter().any(|o| o.row == p.file),
+        "the file is owed on the later device's node: {owed:?}"
+    );
+    assert_eq!(
+        store_c
+            .file_holders(&nb2.pen.iss, &p.file)
+            .await
+            .expect("holders"),
+        Holders::Nodes(vec![w.na.pen.iss.clone()]),
+        "and its holder is the posting node"
+    );
+
+    // The wrap set is keys: both keys of the voice with the later device.
+    use ciris_persist::ask::produce::{key_grant, GrantAt, GrantAxis};
+    use ciris_persist::ask::seats::{concluded_room, group_id32, wrap_set};
+    let gid = group_id32(&w.group).expect("a group id");
+    let wraps = wrap_set(dir_a.as_ref(), &gid).await.expect("wrap set");
+    println!("wrap set: {wraps:?}");
+    for k in [&w.ra.pen.iss, &w.rb.pen.iss, &rb2.pen.iss] {
+        assert!(wraps.contains(k), "the wrap set holds {k}");
+    }
+    let room = concluded_room(dir_a.as_ref(), &gid)
+        .await
+        .expect("the concluded room");
+    println!("keys_of: {:?}", room.keys_of());
+    assert!(
+        room.keys_of()
+            .values()
+            .any(|ks| ks.contains(&w.rb.pen.iss) && ks.contains(&rb2.pen.iss)),
+        "one voice speaks through both keys"
+    );
+
+    // A key grant is DELIVERED by its placement, not by the key it names.
+    // v62.3.0 (CIRISPersist#1323; CC rc23 3.3.2): each row is addressed to
+    // the VOICE (`sub`), names the one key in `recipient_key`, and cites the
+    // head of the voice's roster that seats that key (`refs.also.cites`, the
+    // Constitution's ruling of 2026-12-07), so the key is the voice's in the
+    // row's causal past. The later device gets a new row of the same mint.
+    use ciris_persist::ask::key_grants::{
+        concluded_grants_to, grant_reading, unreached, GrantReading,
+    };
+    use ciris_persist::ask::produce::GrantTo;
+    // The wrap set as grants state it: per key, its voice and the heads of
+    // the voice's roster to cite.
+    use ciris_persist::ask::seats::wrap_set_to;
+    let wt = wrap_set_to(dir_a.as_ref(), &gid)
+        .await
+        .expect("wrap set to");
+    println!("wrap_set_to: {wt:?}");
+    let entry = |k: &str| {
+        wt.iter()
+            .find(|e| e.key == k)
+            .unwrap_or_else(|| panic!("{k} is in the wrap set"))
+            .clone()
+    };
+    let (first, later, other) = (
+        entry(&w.rb.pen.iss),
+        entry(&rb2.pen.iss),
+        entry(&w.ra.pen.iss),
+    );
+    assert_eq!(first.voice, w.rb.pen.iss, "the first key is the voice");
+    assert_eq!(
+        later.voice, w.rb.pen.iss,
+        "the later key speaks as the voice"
+    );
+    assert!(!later.roster_heads.is_empty(), "the voice has roster heads");
+    // The grant names the room's roster head as the minter holds it now (a
+    // head before a member's seating does not seat it: NotSeat).
+    use ciris_persist::ask::seats::roster_heads;
+    let room_heads = roster_heads(dir_a.as_ref(), &gid)
+        .await
+        .expect("roster heads")
+        .heads;
+    let [room_head] = room_heads.as_slice() else {
+        panic!("one roster head: {room_heads:?}");
+    };
+    let mint = |to: GrantTo<'_>, wrapped: &'static [u8]| {
+        key_grant(
+            &w.ra.pen,
+            &to,
+            &GrantAxis::Epoch {
+                community: &w.group,
+                minter: &w.ra.pen.iss,
+                epoch: 1,
+            },
+            &GrantAt::PrivateRoom {
+                kind: GroupKind::Community,
+                id: &w.group,
+                head: &room_head.0,
+                voice: &w.head_a.0,
+            },
+            "xwing_hpke_aes256_gcm_hkdf_sha256",
+            wrapped,
+            3_100,
+        )
+        .expect("grant draft")
+    };
+    // CC 4.4.3.22: before any grant of the mint, every key is unreached.
+    let unreached_keys = || async {
+        unreached(dir_a.as_ref(), &w.group, &w.ra.pen.iss, 1)
+            .await
+            .expect("unreached")
+            .into_iter()
+            .map(|t| t.key)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = unreached_keys().await;
+    for k in [&w.ra.pen.iss, &w.rb.pen.iss, &rb2.pen.iss] {
+        assert!(
+            before.contains(k),
+            "{k} is unreached before the mint's grants"
+        );
+    }
+    let mut grants = Vec::new();
+    for (to, wrapped) in [
+        (first.grant_to(), &b"wrapped to the first key"[..]),
+        (later.grant_to(), &b"wrapped to the later key"[..]),
+    ] {
+        let g = mint(to, wrapped);
+        let st = w.ra.engine.sign_draft(&g).await.expect("the minter signs");
+        let id = RowId::of_statement(&st).expect("row id");
+        let out = w.store_a.put_edition2_statement(&st, None).await;
+        println!("grant to {} on A: {out:?}", to.key);
+        let _ = out.expect("the minter's node keeps its grant");
+        assert_eq!(
+            grant_reading(dir_a.as_ref(), &id).await.expect("reading"),
+            GrantReading::Concludes {
+                voice: w.rb.pen.iss.clone(),
+                key: to.key.to_owned(),
+            },
+            "the grant to {} concludes",
+            to.key
+        );
+        grants.push(id);
+    }
+    // The two voids (CC 2.7.3: held, concluding nothing).
+    for (what, to, want) in [
+        (
+            "a voice not seated in the room",
+            GrantTo {
+                voice: &nb2.pen.iss,
+                key: &nb2.pen.iss,
+                roster: &[],
+            },
+            GrantReading::NotSeat,
+        ),
+        (
+            "the later key, citing no roster head",
+            GrantTo {
+                voice: &w.rb.pen.iss,
+                key: &rb2.pen.iss,
+                roster: &[],
+            },
+            GrantReading::KeyNotOfVoice,
+        ),
+        (
+            "the later key, citing a head from before its add",
+            GrantTo {
+                voice: &w.rb.pen.iss,
+                key: &rb2.pen.iss,
+                roster: std::slice::from_ref(&w.head_b),
+            },
+            GrantReading::KeyNotOfVoice,
+        ),
+        (
+            "another member's key under this voice",
+            GrantTo {
+                voice: &w.rb.pen.iss,
+                key: &w.ra.pen.iss,
+                roster: &other.roster_heads,
+            },
+            GrantReading::KeyNotOfVoice,
+        ),
+    ] {
+        let st =
+            w.ra.engine
+                .sign_draft(&mint(to, b"a void wrap"))
+                .await
+                .expect("the minter signs");
+        let id = RowId::of_statement(&st).expect("row id");
+        let out = w.store_a.put_edition2_statement(&st, None).await;
+        println!("{what} on A: {out:?}");
+        let _ = out.unwrap_or_else(|e| panic!("{what}: a void is held, not refused: {e}"));
+        let r = grant_reading(dir_a.as_ref(), &id).await.expect("reading");
+        assert_eq!(r, want, "{what}");
+        assert!(r.void_token().is_some(), "{what} names its void");
+    }
+    assert_ne!(grants[0], grants[1], "one row per key");
+    // Reach counts concluding rows only: the void naming the minter's own key
+    // under this voice does not reach it.
+    let after = unreached_keys().await;
+    assert!(
+        !after.contains(&w.rb.pen.iss) && !after.contains(&rb2.pen.iss),
+        "both keys of the voice are reached: {after:?}"
+    );
+    assert!(
+        after.contains(&w.ra.pen.iss),
+        "a void reaches nothing: {after:?}"
+    );
+    // Install: the grants to the voice that conclude, with their keys.
+    let to_voice = concluded_grants_to(dir_a.as_ref(), &w.rb.pen.iss)
+        .await
+        .expect("grants to the voice");
+    assert_eq!(
+        to_voice,
+        vec![
+            (grants[0], w.rb.pen.iss.clone()),
+            (grants[1], rb2.pen.iss.clone())
+        ]
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>(),
+        "the two concluding grants to the voice, and not the voids"
+    );
+    for (g, what) in grants.iter().zip(["to the first key", "to the later key"]) {
+        for (peer, want) in [
+            (&nb2, MayReceive::Yes),
+            (&w.nb, MayReceive::Yes),
+            (&w.nx, MayReceive::No),
+        ] {
+            assert_eq!(
+                may_receive(dir_a.as_ref(), g, &peer.pen.iss)
+                    .await
+                    .expect("grant audience"),
+                want,
+                "the grant {what}, asked for node {}",
+                peer.pen.iss
+            );
+        }
+        deliver(&w.store_a, &w.na, &store_c, &nb2, g).await;
+    }
 }
 
 /// A node bound in the room by a key that is NOT of the room's wrap set is
@@ -543,6 +1077,10 @@ macro_rules! both {
 }
 
 both!(moves, a_private_rooms_file_moves_between_its_members_nodes);
+both!(
+    later_device,
+    a_later_devices_room_key_puts_its_node_in_the_room
+);
 both!(
     outside_key,
     a_binding_by_a_key_outside_the_room_changes_nothing

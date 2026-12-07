@@ -5,6 +5,191 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.3.0] - 2026-12-07
+
+A FLAG DAY with every peer (CIRISPersist#1323; CIRISConstitution#262, CC
+v1.0-rc23 3.3.2). A key grant is addressed to a VOICE. A node of this
+release refuses a grant without `recipient_key`, and a 62.1 node refuses one
+with it. Contacts and chats on a person's later devices stand on it.
+
+This release also carries everything under 62.2.0 below (the file reads by
+address, V306), which was never tagged on its own.
+
+### Changed (breaking)
+- **`key_grant:{axis}:v1` carries `recipient_key`**, REQUIRED on every axis;
+  without it the door refuses, `edition2_payload_invalid`. `sub` is the
+  recipient voice: the person where a roster seats identity keys, or the
+  seated room voice in a private room. One row per key of the voice.
+- **`ask::produce::key_grant(pen, &GrantTo { voice, key, roster }, …)`**.
+  `roster: &[RowId]` holds the heads of the voice's key roster, which the
+  draft cites under `refs.also.cites`. This is the Constitution's ruling of
+  2026-12-07: the key is the voice's only where its seating is in the row's
+  causal past. A key that is its own voice and has no roster cites nothing.
+  `key_grants` takes `(GrantTo, wrapped_dek)` pairs, and
+  `seats::WrapTo::grant_to()` builds a `GrantTo` from the read.
+- **Earlier-shape grants are not read.** A held grant with no
+  `recipient_key` is not projected into the grant table, and it must be
+  re-issued.
+
+### Changed
+- **CC vendored at v1.0-rc23** (tag object 84f227eb, commit c9e0360c, was
+  rc23-pre17 844d6edd). Four files move: `namespace_registry.json`,
+  `namespace_match_vectors.json`, `csd4_chain.json` and `family_model.json`
+  (the #262 key-grant rows). The matcher binds are regenerated, and
+  `check_vendored_cc.sh` passes on all 15 files.
+
+### Added
+- **`ask::key_grants::grant_reading`**: does a held grant conclude? It
+  returns `Concludes { voice, key }`, or one of two voids under CC 2.7.3,
+  which a reader passes over:
+  - `key_grant_recipient_not_seat`: `sub` is not on the room's roster at
+    the heads the row names (the Kernel's `seat::members_at_row`), or at
+    `self` is not the content's owner.
+  - `key_grant_key_not_of_voice`: `recipient_key` is not a live key of the
+    voice in the row's past (`seats::key_of_voice_at`: the Kernel's
+    `seat::person_at`, then `seat::author_person_at` for a key of no
+    roster).
+
+  It also returns `EarlierShape` and `NotAGrant`. `grant_reading_of` reads a
+  row already loaded. A content grant is projected only where it concludes:
+  a void, an earlier-shape row, or a reading that waits never takes a key's
+  slot in the first-write-wins grant table.
+- `ask::seats::key_of_voice_at_row(dir, key, voice, row)`.
+- **`key_grants::unreached(dir, community, minter, epoch) -> Vec<WrapTo>`**
+  (CC 4.4.3.22): the room's wrap set, less every key that a CONCLUDING row of
+  the mint names in `recipient_key`. This is the minter's work list, at an
+  admission and in the sweep that re-grants earlier-shape mints. Epoch grants
+  are indexed by mint (`store::mint_address`, on the V306 `address` column),
+  so the read is indexed; rows held before it are read through the NULL arm.
+- **`key_grants::concluded_grants_to(dir, voice) -> Vec<(RowId, Key)>`**:
+  the grants to a voice that conclude, with their keys, for install. It is
+  read by `sub` (indexed).
+- **A person's other nodes are served the owner bindings written at `self`**
+  (CIRISServer#942). The presenting signer of an owner binding is the bound
+  node, so `may_receive` read the row's self as that one node: the contact
+  received an addressed binding and the owner's later device never did. At
+  `self` (addressed or not) a node of the same owner is now within the
+  audience, by `audience::node_of_same_owner`, the one reading the addressed
+  door uses too. A third person's node is still answered `No`.
+- **The flag day carries no grandfather window.** Earlier-shape grants are
+  not read. Keys a node has already installed stay installed; minters
+  re-grant their live epochs through `unreached`.
+- **`ask::seats::wrap_set_to(dir, room)`** and **`ConcludedRoom::wrap_to()`**
+  give the wrap set as grants state it: one `WrapTo { voice, key,
+  roster_heads }` per live key of each seated voice. `roster_heads` are the
+  heads of the voice's key roster: the Kernel's `Seats::tips` over each
+  roster the voice founded (`Obj::Row` of the founding `key:record`). A
+  grant cites them. Citing the newest heads, rather than the row that added
+  the key, also puts a later roster end of the key in the grant's past.
+- **Contacts on every device (CC rc23 2.6.8; CIRISServer#942).**
+  - `produce::Addressed { contact, contact_code }` replaces
+    `owner_binding_for`'s `for_key_id: Option<&str>`. This is a clean break:
+    `Engine::owner_binding_draft` takes `Option<&Addressed>` too.
+  - The door refuses `contact_code` on a row without `for_key_id`, or when
+    it is not text.
+  - `person::contacts_of(dir, identity)` returns `Contact { contact,
+    contact_code, node, binding }`: the person's nodes' live owner bindings
+    that are addressed to one contact. `PersonDirectory.contacts` carries
+    the same list.
+- `audience::owned_nodes(dir, person)` is now the one reading of a person's
+  nodes. `person_directory`, `contacts_of` and the occurrence planner use it;
+  before, two of them each restated it. `OwnedNode` moves there, re-exported
+  from `person`.
+- `seats::Device::roster_heads` holds the same heads for a person's devices.
+  `content_grants::Recipient` and `NewGrant` carry a `seats::WrapTo`. A
+  family's recipients come from `ConcludedRoom::wrap_to()`, the same read a
+  room minter uses. The content-grant walk emits grants of the new shape.
+
+## [62.2.0] - 2026-12-07
+
+Never tagged on its own: it ships in 62.3.0.
+
+The reads Edge needs to move large files between more than two holders
+(CIRISPersist#1283). Persist has kept and served chunked files since 62.0.3;
+these are the reads that were missing.
+
+- **From a blob digest to the file rows that name it.**
+  `Engine::file_blobs_of(sha256)` answers each held chunked file row whose
+  verified manifest names the digest, with its place: the manifest, or the
+  chunk at a position (`ask::chunks::{FileBlobAt, FileBlobKind}`). It reads
+  the store on every call, so a holder answers the same after a restart;
+  Edge kept this mapping in memory and a restarted holder refused chunks of
+  files it held. The chunk itself need not be held.
+
+- **Who holds a file.** `Engine::file_holders(me, row)` answers
+  `ask::chunks::Holders`: the NODE keys with a receipt (`here`) in force for
+  the file's root object (an inline file's blob, a chunked file's manifest),
+  the asking node left out, ascending, at most 64. Which receipts are in
+  force is the Kernel's reading (`blob::held_here`). In a private room the
+  receipt is signed by a room key; the answer is the nodes that key owns in
+  that room, which is a key a peer can be linked by. `NoManifest` for a
+  chunked file whose manifest is not held yet: a receipt names a digest and
+  not the file row, so before the manifest is held no receipt can be read as
+  this file's. `BytesInRow` is another answer; a row that is no held file
+  row answers `NotHeld` (no statement of it held yet: a wait) or `NotAFile`
+  (held, and not a file row), so a caller need not load the row to tell
+  them apart (Edge's wiring). `file_received_by` answers the same arms.
+
+- **The plan and the chunk list, with both lengths.**
+  `Engine::file_plan(row)` answers `ask::chunks::FilePlan` (the manifest's
+  address and its own length, the chunk count, the stored and the plaintext
+  size of the whole file); `Engine::file_chunks(row, from_seq, limit)`
+  answers `ChunkAt { seq, sha256, stored_len, plain_len }`. A private room's
+  chunks are sealed, so the two lengths differ by the envelope's overhead
+  per chunk; a caller that had only the manifest's stored sizes reported the
+  wrong progress and the wrong size to a shaped link.
+
+- **A held blob's length without its body** (CIRISPersist#1292).
+  `ask::blobs::len(dir, sha256)` and `Engine::blob_len(sha256)` answer the
+  length of the stored object: the bytes that are sent and that hash to the
+  digest. For a chunked file's manifest that is the manifest's own length;
+  the manifest row's size column holds the file's size.
+
+- **The files a node is owed.**
+  `Engine::owed_files(me, after, limit, max_size)` answers
+  `ask::chunks::OwedFile { row, size, chunked }`: the files this node holds
+  the row of and not the whole bytes, in row-id order. A file with its bytes
+  in its row, a file held whole, a withdrawn file, a file a steward purge
+  withholds, a file over `max_size`, and a file this node dropped on purpose
+  (its own `none` in force for the root object; its own later `here` lifts
+  it) are left out. It is a work list: each pull is still asked of
+  `may_receive_blob`.
+
+- **Who has received a file.** `Engine::file_received_by(row)` answers the
+  node keys (this node included) with a `here` in force for every stored
+  object of the file: the one blob, or the manifest and each chunk. A node
+  with the manifest and some chunks has not received it.
+
+- **A withdrawn file cuts only bytes no kept row names**
+  (CIRISPersist#1302, the high-severity item). A file row's address is text
+  its author types. A member who posted a row naming another file's digest,
+  or a trace body's, and then withdrew it had every node that read the
+  withdrawal as an erasure delete those bytes. The cut now keeps a blob
+  that another held file row (one this node does not itself cut) or a held
+  `trace:complete:v1` row names, and never deletes a chunked file's stored
+  object through an inline row's address. The chunk cut reads the same.
+  Both arms are witnessed in `tests/custody_receipts.rs`: a second member's
+  file row at the same digest, and a held trace row's body. The check and
+  the delete are not one transaction yet (#1302's other items).
+
+- **The file reads find rows by address, not by reading every row**
+  (Edge's wiring). The file reads read the rows of one family by decoding
+  every statement held, on every call: `owed_files`, `file_blobs_of`, the
+  blob gates (which ran on every chunk served), and the withdrawal cut. A
+  migration (V306, both backends) stores the address each row states beside
+  its statement: a file row's digest or stream id, a trace row's content
+  hash, a custody report's digest. The reads ask the index for the rows at
+  one address, plus the rows held before V306 (their address is unknown, so
+  they are decoded as before); every row handed back is still decoded and
+  checked. `file_blobs_of` reaches a chunked file's row through the stream
+  the manifest relation names. A row of one family is read through a
+  `(family, row_id)` index on every backend that has one. A directory
+  without the index (the capsule proxy) reads every row, as before.
+  `file_blobs_of` no longer loads an inline blob's body to learn it is not
+  a manifest: it reads the blob's stored kind. `Engine::file_rows_of_stream`
+  answers the held file rows that name a stream, so a caller needs no memo
+  from stream to row.
+
 ## [62.1.1] - 2026-12-06
 
 Two fixes for the 0.6 roll: a node that read itself unowned

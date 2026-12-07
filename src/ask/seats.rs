@@ -1782,8 +1782,87 @@ pub struct ConcludedRoom {
     presented: Presented,
     roster: BTreeSet<Key>,
     keys_of: BTreeMap<Key, BTreeSet<Key>>,
+    voice_heads: BTreeMap<Key, Vec<RowId>>,
     removals: Vec<RowId>,
     kind: Option<CommunityKind>,
+}
+
+/// v62.3.0 (CIRISPersist#1323; CC rc23 3.3.2, the Constitution's ruling of
+/// 2026-12-07) — one key a wrap goes to, with what its key grant states: the
+/// voice (`sub`), the key (`recipient_key`) and the heads of the voice's key
+/// roster the grant cites (`refs.also.cites`), so the key is the voice's,
+/// and any end of it on that roster is seen, in the grant's causal past.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrapTo {
+    /// The voice: the seated key (a person's genesis key, a private room's
+    /// seated voice, an agent's or a node's own key).
+    pub voice: Key,
+    /// One live key of the voice.
+    pub key: Key,
+    /// The heads of the voice's key roster (`Seats::tips` over the voice);
+    /// where the roster has no counted act yet, the voice's own first
+    /// concluded `key:record` (the roster's founding). Empty for a seat of
+    /// no roster (an agent's or a node's own key).
+    pub roster_heads: Vec<RowId>,
+}
+
+impl WrapTo {
+    /// The producer's [`crate::ask::produce::GrantTo`] for this key.
+    #[must_use]
+    pub fn grant_to(&self) -> crate::ask::produce::GrantTo<'_> {
+        crate::ask::produce::GrantTo {
+            voice: &self.voice,
+            key: &self.key,
+            roster: &self.roster_heads,
+        }
+    }
+}
+
+/// The heads of `voice`'s key roster over the concluded set: the Kernel's
+/// `Seats::tips` over each roster the voice founded (a concluded `key:record`
+/// the voice signed whose seat object is its own row: the self roster of a
+/// person's genesis key, the voice roster of a private room's first key). The
+/// tips include the founding row while nothing has been added. Shared by
+/// [`ConcludedRoom::wrap_to`] and [`devices_of`].
+fn voice_roster_heads(
+    seats: &Seats<'_, '_, PRow, PersistCut<'_>>,
+    sc: &Concluded<'_, PRow>,
+    voice: &Key,
+) -> Vec<RowId> {
+    let mut out: BTreeSet<RowId> = BTreeSet::new();
+    for &i in sc.cs() {
+        let r = sc.g.row(i);
+        if fam(r, P_KEY_RECORD) && r.signer == *voice && is_founding(r) {
+            out.extend(
+                seats
+                    .tips(&Obj::Row(r.id))
+                    .into_iter()
+                    .map(|t| sc.g.row(t).id),
+            );
+        }
+    }
+    out.into_iter().collect()
+}
+
+/// v62.3.0 (CIRISPersist#1323; CC rc23 3.3.2) — is `key` a live key of
+/// `voice` in the causal past of the held row `x`? The Kernel's
+/// `seat::person_at` (the person, or the private-room voice, whose roster has
+/// the key live there); where no roster has it, `seat::author_person_at`,
+/// which is the key itself only for a key of no roster (an agent's, a node's
+/// seat) and nothing for one revoked in that past.
+pub(crate) fn key_of_voice_at(
+    c: &Concluded<'_, PRow>,
+    x: usize,
+    law: &SeatLaw,
+    spec: &PersistCut<'_>,
+    key: &Key,
+    voice: &Key,
+) -> bool {
+    match seat::person_at(c, x, law, spec, key) {
+        Some(Obj::Key(v)) => v == *voice,
+        Some(_) => false,
+        None => key == voice && seat::author_person_at(c, x, law, spec, key).as_ref() == Some(key),
+    }
 }
 
 impl ConcludedRoom {
@@ -1797,7 +1876,7 @@ impl ConcludedRoom {
             &|i: &RowId| presented.rows().iter().find(|r| r.id == *i),
             &obj,
         );
-        let (roster, keys_of, removals, own) = presented.read(|sc, spec| {
+        let (roster, keys_of, voice_heads, removals, own) = presented.read(|sc, spec| {
             let seats = Seats::new(sc, law, spec, None);
             let roster = seats.roster(&obj);
             // Keys, not nodes (KERNEL_ANSWERS 20, 23, 27): a person's live keys
@@ -1818,8 +1897,13 @@ impl ConcludedRoom {
                     (k.clone(), ks)
                 })
                 .collect();
+            let voice_heads: BTreeMap<Key, Vec<RowId>> = roster
+                .iter()
+                .filter(|k| !own.contains(*k))
+                .map(|k| (k.clone(), voice_roster_heads(&seats, sc, k)))
+                .collect();
             let removals = seat::room_removals(&seats, &obj);
-            (roster, keys_of, removals, own)
+            (roster, keys_of, voice_heads, removals, own)
         });
         // A seated agent's or node's own key: `Seats::holders` reads no
         // revocation and the crate has no answer for "still live".
@@ -1840,6 +1924,7 @@ impl ConcludedRoom {
             presented,
             roster,
             keys_of,
+            voice_heads,
             removals,
             kind,
         })
@@ -1889,6 +1974,25 @@ impl ConcludedRoom {
     #[must_use]
     pub fn wrap_keys(&self) -> BTreeSet<Key> {
         self.keys_of.values().flatten().cloned().collect()
+    }
+
+    /// v62.3.0 (CIRISPersist#1323) — the wrap set as key grants state it:
+    /// per seated voice, per live key of it, a [`WrapTo`] (voice, key, the
+    /// voice roster's heads to cite). Ordered by voice, then key. Not
+    /// filtered by content-KEM keys.
+    #[must_use]
+    pub fn wrap_to(&self) -> Vec<WrapTo> {
+        self.keys_of
+            .iter()
+            .flat_map(|(voice, ks)| {
+                let heads = self.voice_heads.get(voice).cloned().unwrap_or_default();
+                ks.iter().map(move |k| WrapTo {
+                    voice: voice.clone(),
+                    key: k.clone(),
+                    roster_heads: heads.clone(),
+                })
+            })
+            .collect()
     }
 
     /// `seat::room_removals(seats, room)`.
@@ -2084,6 +2188,19 @@ where
         .collect())
 }
 
+/// v62.3.0 (CIRISPersist#1323) — [`wrap_set`] as key grants state it
+/// ([`ConcludedRoom::wrap_to`]): per key, its voice and the voice roster's
+/// heads a grant cites.
+///
+/// # Errors
+/// As [`concluded_room`].
+pub async fn wrap_set_to<D>(dir: &D, room: &GroupId32) -> Result<Vec<WrapTo>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(concluded_room(dir, room).await?.wrap_to())
+}
+
 /// The crate's `seat::roster_change` for a row of the room, as is.
 /// The crate's `seat::roster_change` for a row of the room, as is.
 ///
@@ -2240,6 +2357,33 @@ where
     }))
 }
 
+/// v62.3.0 (CIRISPersist#1323) — [`key_of_voice_at`] at the held row `at`,
+/// over the rows presented for it. `false` where `at` is not held.
+///
+/// # Errors
+/// As [`person_keys`].
+pub async fn key_of_voice_at_row<D>(
+    dir: &D,
+    key: &Key,
+    voice: &Key,
+    at: &RowId,
+) -> Result<bool, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let seed = Seed {
+        rows: vec![*at],
+        keys: vec![key.clone(), voice.clone()],
+        ..Seed::default()
+    };
+    let p = present_for(dir, &seed).await?;
+    let law = p.law;
+    Ok(p.read(|sc, spec| {
+        sc.g.idx(at)
+            .is_some_and(|i| key_of_voice_at(sc, i, law, spec, key, voice))
+    }))
+}
+
 /// v62.0.3 — `seat::deferral_seat_at`: the seat `attester` holds for
 /// `agent`'s deferrals at the held row `head` (the head a `deferral:response`
 /// names in `refs.head`), read over the concluded rows in `head`'s past, in
@@ -2389,6 +2533,11 @@ pub struct Device {
     /// The `identity:occurrence` row that adds it (`None` for the identity's
     /// own genesis key, which no occurrence adds).
     pub occurrence_row: Option<RowId>,
+    /// v62.3.0 (CIRISPersist#1323; the Constitution's ruling of 2026-12-07)
+    /// — the heads of the identity's self roster (as [`WrapTo::roster_heads`]).
+    /// A key grant to the key cites them (`refs.also.cites`), so the key is
+    /// the identity's in the grant's causal past. Empty on history rows.
+    pub roster_heads: Vec<RowId>,
     /// In `seat::person_keys(identity)`.
     pub live: bool,
     /// `device_class`.
@@ -2409,6 +2558,7 @@ fn device_of(row: Option<&PRow>, key: &Key, live: bool) -> Device {
     Device {
         key: key.clone(),
         occurrence_row: row.map(|r| r.id),
+        roster_heads: Vec::new(),
         live,
         device_class: row.and_then(|r| text_member(r, "device_class")),
         ml_kem_768: row.and_then(|r| bytes_member(member(r, "encryption_pubkeys"), "ml_kem_768")),
@@ -2453,12 +2603,15 @@ where
     };
     let p = present_for(dir, &seed).await?;
     let law = p.law;
-    let (live_keys, concluded): (BTreeSet<Key>, BTreeSet<RowId>) = p.read(|sc, spec| {
-        (
-            seat::person_keys(sc, law, spec, identity),
-            sc.cs().iter().map(|&i| sc.g.row(i).id).collect(),
-        )
-    });
+    let (live_keys, concluded, heads): (BTreeSet<Key>, BTreeSet<RowId>, Vec<RowId>) =
+        p.read(|sc, spec| {
+            let seats = Seats::new(sc, law, spec, None);
+            (
+                seat::person_keys(sc, law, spec, identity),
+                sc.cs().iter().map(|&i| sc.g.row(i).id).collect(),
+                voice_roster_heads(&seats, sc, identity),
+            )
+        });
     let mut occ: Vec<&PRow> = p
         .rows()
         .iter()
@@ -2490,7 +2643,9 @@ where
                         && concluded.contains(&r.id)
                 })
                 .copied();
-            device_of(row, k, true)
+            let mut d = device_of(row, k, true);
+            d.roster_heads.clone_from(&heads);
+            d
         })
         .collect())
 }

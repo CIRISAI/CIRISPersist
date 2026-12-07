@@ -592,38 +592,10 @@ pub async fn read_facts_evicting<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let mut owners = crate::ask::seats::person_keys(dir, person).await?;
-    owners.insert(person.clone());
-    // Every node an owner binding of one of the person's keys is about: read
-    // by author through the (family, author, row_id) index (V303).
-    let mut nodes: BTreeSet<Key> = BTreeSet::new();
-    for owner in &owners {
-        for id in dir
-            .edition2_rows_authored_in_family(&family_id(OWNERSHIP_PREFIX), owner)
-            .await
-            .map_err(rows::Error::from)?
-        {
-            if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
-                nodes.insert(r.sub.clone());
-            }
-        }
-    }
+    // The scopes of the live bindings of every node the person owns.
     let mut bindings = BTreeSet::new();
-    for node in &nodes {
-        let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await?;
-        let ids = not_by_room_keys(dir, &ids).await?;
-        let reading = match crate::ask::seats::owner_reading(dir, node, &ids).await {
-            Ok(r) => r,
-            Err(crate::ask::seats::AskError::Waiting { .. }) => continue,
-            Err(e) => return Err(e.into()),
-        };
-        let owned = reading.owner.as_ref().is_some_and(|o| {
-            owners.contains(o) && reading.nodes_of.get(o).is_some_and(|n| n.contains(node))
-        });
-        if !owned {
-            continue;
-        }
-        bindings.extend(live_scopes(dir, &reading.live).await?);
+    for n in crate::ask::audience::owned_nodes(dir, person).await? {
+        bindings.extend(live_scopes(dir, &n.bindings).await?);
     }
     // The devices: every key an occurrence row of the person adds, with the
     // scopes of its concluded rows, its open change at `self`, and whether a

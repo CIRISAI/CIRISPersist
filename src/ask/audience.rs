@@ -359,9 +359,8 @@ where
     else {
         return Ok(None);
     };
-    let mut ids = rows::rows_by_family(dir, "file:.version").await?;
-    ids.sort();
-    for id in ids {
+    // v62.2.0 (V306) — the file rows that may name the digest, by address.
+    for id in rows::file_rows_naming(dir, &want).await? {
         let Loaded::Row(mut f) = rows::load_row(dir, &id).await? else {
             continue;
         };
@@ -550,8 +549,13 @@ where
     };
     Ok(match placed {
         Ok(Placed::Placed(_, Audience::Everyone)) => MayReceive::Yes,
-        Ok(Placed::Placed(_, Audience::Keys(ks))) => {
-            if peer_holds_one_of(dir, peer, &ks).await? {
+        Ok(Placed::Placed(at, Audience::Keys(ks))) => {
+            // A row at `self` (addressed or not) is held by the signer's
+            // whole self. The presenting signer of an owner binding is the
+            // bound NODE, and a node's self is its owner's: the person's
+            // other nodes hold the row too.
+            let selfs = matches!(at, Placement::SelfCollective | Placement::Addressed);
+            if peer_holds_one_of(dir, peer, &ks, selfs).await? {
                 MayReceive::Yes
             } else {
                 MayReceive::No
@@ -582,6 +586,7 @@ async fn peer_holds_one_of<D>(
     dir: &D,
     peer: &Key,
     audience: &BTreeSet<Key>,
+    selfs: bool,
 ) -> Result<bool, AudienceError>
 where
     D: FederationDirectory + ?Sized,
@@ -625,7 +630,46 @@ where
     if keys.iter().any(|k| audience.contains(k)) {
         return Ok(true);
     }
+    // v62.3.0 (CIRISServer#942) — at `self`, a key of the audience that is
+    // itself a node of the peer's owner: the two nodes are one self.
+    if selfs {
+        for k in audience {
+            if k != peer && node_of_same_owner(dir, &owner, k).await? {
+                return Ok(true);
+            }
+        }
+    }
     Ok(false)
+}
+
+/// Is `key` a node whose one live owner is `owner`, or a key of `owner`'s
+/// person? The one reading of "two nodes of one self", for the audience read
+/// here and the addressed door (`ask::addressed`).
+///
+/// # Errors
+/// [`AudienceError`] for a read failure.
+pub(crate) async fn node_of_same_owner<D>(
+    dir: &D,
+    owner: &Key,
+    key: &Key,
+) -> Result<bool, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(theirs) = live_owner_of(dir, key).await? else {
+        return Ok(false);
+    };
+    if theirs == *owner {
+        return Ok(true);
+    }
+    let person_of = |k: Key| async move {
+        Ok::<Key, AudienceError>(
+            crate::ask::seats::person_of_key(dir, &k)
+                .await?
+                .unwrap_or(k),
+        )
+    };
+    Ok(person_of(theirs).await? == person_of(owner.clone()).await?)
 }
 
 /// The node's one live owner, as the seat lane reads it over the node's
@@ -686,6 +730,120 @@ where
                 out.insert(r.author.clone().unwrap_or_else(|| r.signer.clone()));
             }
         }
+    }
+    Ok(out)
+}
+
+/// v62.2.0 (CIRISPersist#1283) — the nodes that the room keys `keys` own
+/// IN-ROOM in the room `group` names: the inverse of [`room_keys_of`], which
+/// stays the one rule (a node is answered only when `room_keys_of` of it
+/// holds one of `keys`). A private room's receipt is signed by a room key; a
+/// peer is linked by its node key.
+///
+/// # Errors
+/// [`AudienceError`] for a read failure.
+// SLOW(lead): the candidates are found by a scan of the owner bindings held;
+// needs an index of in-room bindings by room.
+pub(crate) async fn nodes_of_room_keys<D>(
+    dir: &D,
+    keys: &BTreeSet<Key>,
+    group: &str,
+) -> Result<BTreeSet<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut candidates = BTreeSet::new();
+    if keys.is_empty() {
+        return Ok(candidates);
+    }
+    for id in rows::rows_by_family(dir, &family_id(OWNERSHIP_PREFIX)).await? {
+        if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            let in_this_room = r.payload.as_ref().is_some_and(|p| {
+                ["community_id", "family_id"]
+                    .iter()
+                    .any(|m| p.get_text(m).and_then(|v| v.as_text()) == Some(group))
+            });
+            let by = r.author.as_deref().unwrap_or(r.signer.as_str());
+            if in_this_room && keys.contains(by) {
+                candidates.insert(r.sub.clone());
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    for node in candidates {
+        if room_keys_of(dir, &node, group)
+            .await?
+            .iter()
+            .any(|k| keys.contains(k))
+        {
+            out.insert(node);
+        }
+    }
+    Ok(out)
+}
+
+/// A node a live owner binding of a person binds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedNode {
+    /// The node key.
+    pub node: Key,
+    /// The live owner (the identity or one of its keys).
+    pub owner: Key,
+    /// The live binding rows (withdrawn ones are absent).
+    pub bindings: Vec<RowId>,
+}
+
+/// **The nodes `person` owns**: every node an owner binding authored by the
+/// person or one of its live keys is about (read by author through the
+/// `(family, author, row_id)` index, V303), kept where the seat lane's
+/// [`crate::ask::seats::owner_reading`] over the node's bindings (room keys'
+/// in-room bindings set aside, [`not_by_room_keys`]) reads one of those keys
+/// as its owner with at least one live binding. A node whose bindings are not
+/// all held is not listed (a wait is not an answer). Ordered by node. The one
+/// reading of "the person's nodes" for `person::person_directory`,
+/// `person::contacts_of` and `occurrence_plan::read_facts`.
+///
+/// # Errors
+/// [`AudienceError`].
+pub async fn owned_nodes<D>(dir: &D, person: &Key) -> Result<Vec<OwnedNode>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let family = family_id(OWNERSHIP_PREFIX);
+    let mut owners = crate::ask::seats::person_keys(dir, person).await?;
+    owners.insert(person.clone());
+    let mut nodes: BTreeSet<Key> = BTreeSet::new();
+    for owner in &owners {
+        for id in dir.edition2_rows_authored_in_family(&family, owner).await? {
+            if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+                nodes.insert(r.sub.clone());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for node in nodes {
+        let ids = rows::rows_about_in_family(dir, &family, &node).await?;
+        let ids = not_by_room_keys(dir, &ids).await?;
+        let reading = match crate::ask::seats::owner_reading(dir, &node, &ids).await {
+            Ok(r) => r,
+            Err(crate::ask::seats::AskError::Waiting { .. }) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let Some(owner) = reading.owner else { continue };
+        if !owners.contains(&owner)
+            || reading.live.is_empty()
+            || !reading
+                .nodes_of
+                .get(&owner)
+                .is_some_and(|n| n.contains(&node))
+        {
+            continue;
+        }
+        out.push(OwnedNode {
+            node,
+            owner,
+            bindings: reading.live,
+        });
     }
     Ok(out)
 }

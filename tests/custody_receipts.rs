@@ -280,6 +280,25 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
     }
     assert_eq!(offer(true).await.unwrap().word(), "go");
     assert_eq!(receive().await.unwrap().word(), "go");
+    // v62.2.0 — the holders read: at a clear scope the receipt's signer is
+    // the node itself.
+    {
+        use ciris_persist::ask::chunks::Holders;
+        assert_eq!(
+            e.file_holders(&b.pen.iss, &file).await.expect("holders"),
+            Holders::Nodes(vec![a.pen.iss.clone()])
+        );
+        assert_eq!(
+            e.file_holders(&a.pen.iss, &file).await.expect("holders"),
+            Holders::Nodes(Vec::new()),
+            "the asking node is left out"
+        );
+        assert_eq!(
+            e.file_received_by(&file).await.expect("received"),
+            Holders::Nodes(vec![a.pen.iss.clone()]),
+            "v62.2.0: received by the node with the `here`, itself included"
+        );
+    }
 
     // A later `none` by the same holder ends the receipt.
     let none = custody_ack(
@@ -303,6 +322,16 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
         .expect("none kept");
     assert_eq!(offer(true).await.unwrap().word(), "own_receipt_pending");
     assert_eq!(receive().await.unwrap().word(), "sender_no_receipt");
+    assert_eq!(
+        e.file_holders(&b.pen.iss, &file).await.expect("holders"),
+        ciris_persist::ask::chunks::Holders::Nodes(Vec::new()),
+        "a later `none` ends the holder"
+    );
+    assert_eq!(
+        e.file_received_by(&file).await.expect("received"),
+        ciris_persist::ask::chunks::Holders::Nodes(Vec::new()),
+        "a later `none` ends the receipt"
+    );
 
     // ── a small file: bytes in its row, no receipt, erased whole ──
     let small = format!("small file {base}").into_bytes();
@@ -326,6 +355,18 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
     e.put_edition2_statement(&sr, None)
         .await
         .expect("small file row");
+    assert_eq!(
+        e.file_holders(&b.pen.iss, &srow).await.expect("holders"),
+        ciris_persist::ask::chunks::Holders::BytesInRow
+    );
+    assert!(
+        e.owed_files(&a.pen.iss, None, 100, None)
+            .await
+            .expect("owed")
+            .iter()
+            .all(|o| o.row != srow),
+        "v62.2.0: a file whose bytes are in its row is never owed"
+    );
     assert!(
         custody_ack(
             &a.pen,
@@ -435,6 +476,218 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
         again
     );
     assert!(dn.edition2_voices(&srow).await.unwrap().is_empty());
+
+    // ── v62.2.0 (#1302) — a withdrawn file cuts only bytes no kept row names ──
+    // The other member posts a file row of its own naming the SAME digest
+    // (the address is text its author types). Both rows and the bytes are
+    // held on the non-signer node. The first author withdraws: that row is
+    // cut, and the bytes stay, because the other member's row names them.
+    // Before this the bytes were deleted by digest and the other member's
+    // file was gone from every node that read the withdrawal.
+    let facts_b = ContentFacts {
+        asserted_at_ms: base + 1001,
+        ..facts
+    };
+    let fr_b = sign(
+        &b,
+        &file_row(
+            &b.pen,
+            FileAddress::Digest(&digest),
+            big.len() as u64,
+            None,
+            &body,
+            &facts_b,
+        )
+        .unwrap()
+        .draft,
+    )
+    .await;
+    let file_b = RowId::of_statement(&fr_b).unwrap();
+    for st in [&fr, &fr_b] {
+        en.put_edition2_statement(st, None).await.expect("file row");
+    }
+    en.put_file_bytes(&file, &big).await.expect("bytes kept");
+    assert!(en.file_bytes(&sha).await.unwrap().is_some());
+    let withdraw = |who: &'static str, target: Vec<u8>, at: u64| {
+        let p = if who == "a" { &a } else { &b };
+        async move {
+            let wd = sign(
+                p,
+                &content_withdraw(
+                    &p.pen,
+                    &Retraction {
+                        target_statement: &target,
+                        head: &head,
+                        voice: RoomVoice::Public,
+                        asserted_at_ms: at,
+                    },
+                )
+                .unwrap(),
+            )
+            .await;
+            en.put_edition2_statement(&wd, None)
+                .await
+                .expect("withdrawal kept");
+        }
+    };
+    withdraw("a", fr.clone(), base + 6000).await;
+    assert_eq!(
+        en.file_bytes(&sha).await.unwrap().as_deref(),
+        Some(&big[..]),
+        "the bytes stay: the other member's row names them"
+    );
+    assert!(file_row_of(dn, &file_b).await.unwrap().is_some());
+    // The second author withdraws too: now nothing kept names the bytes.
+    withdraw("b", fr_b.clone(), base + 6001).await;
+    assert_eq!(
+        en.file_bytes(&sha).await.unwrap(),
+        None,
+        "with both rows withdrawn the bytes are cut"
+    );
+
+    // A trace body sits in the same digest keyspace. A member's file row that
+    // names a held trace's body, then withdrawn, leaves the body where it is:
+    // the held `trace:complete:v1` row names it.
+    #[cfg(feature = "test-anchor")]
+    {
+        use ciris_persist::engine::BackendDispatch;
+        use ciris_persist::federation::edition2::produce::{composite_public_key, sign_row};
+        use ciris_persist::ingest::{
+            canonical_trace_blob, trace_anchor::admit_trace_row, trace_row_payload, SealedTrace,
+            TRACE_FAMILY_ID, TRACE_ROW_TYPE,
+        };
+        let seed = [0x95u8; 32];
+        let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "custody-receipts").unwrap();
+        let agent = Arc::new(LocalSigner::from_parts(
+            SigningKey::from_bytes(&seed),
+            "custody-receipts-agent".into(),
+            Some(Arc::new(mldsa)),
+            Some("custody-receipts".into()),
+        ));
+        let agent_engine = Engine::with_signer_pre_genesis(agent.clone(), dsn_n)
+            .await
+            .expect("agent engine");
+        let (_, agent_iss) = signer_identity(&agent).await.expect("identity");
+        let agent_key = composite_public_key(&agent).await.expect("key");
+        let agent_rec: Draft =
+            key_record_draft(&agent_key, &["agent"], 0, None, None).expect("agent record draft");
+        let agent_record = agent_engine
+            .sign_draft(&agent_rec)
+            .await
+            .expect("sign agent record");
+        en.put_edition2_statement(&agent_record, None)
+            .await
+            .expect("agent record");
+        let trace = trace_of(&format!("t-1302-{base}"), 1_500_000);
+        let trace_blob = canonical_trace_blob(&trace).expect("trace blob");
+        let parsed: ciris_persist::schema::CompleteTrace =
+            serde_json::from_slice(&trace_blob).expect("a trace");
+        let trace_payload =
+            trace_row_payload(&parsed, &trace_blob, &agent_iss).expect("trace payload");
+        let statement = sign_row(
+            &agent,
+            &agent_iss,
+            TRACE_ROW_TYPE,
+            TRACE_FAMILY_ID,
+            &trace_payload,
+        )
+        .await
+        .expect("trace row");
+        let sealed = SealedTrace {
+            statement,
+            trace_blob: trace_blob.clone(),
+        };
+        let held = match en.backend() {
+            BackendDispatch::Sqlite(b) => admit_trace_row(b.as_ref(), &sealed).await,
+            BackendDispatch::Postgres(b) => admit_trace_row(b.as_ref(), &sealed).await,
+        }
+        .expect("trace row admitted");
+        assert!(!held, "the trace row is admitted, not held");
+        let trace_sha: [u8; 32] = sha2::Sha256::digest(&trace_blob).into();
+        assert_eq!(
+            en.file_bytes(&trace_sha).await.unwrap().as_deref(),
+            Some(&trace_blob[..]),
+            "the trace body is held"
+        );
+        let trace_digest = format!("sha256:{}", hex::encode(trace_sha));
+        let facts_t = ContentFacts {
+            asserted_at_ms: base + 1002,
+            ..facts
+        };
+        let fr_t = sign(
+            &b,
+            &file_row(
+                &b.pen,
+                FileAddress::Digest(&trace_digest),
+                20_000,
+                None,
+                &body,
+                &facts_t,
+            )
+            .unwrap()
+            .draft,
+        )
+        .await;
+        let file_t = RowId::of_statement(&fr_t).unwrap();
+        en.put_edition2_statement(&fr_t, None)
+            .await
+            .expect("a file row naming the trace body");
+        assert!(file_row_of(dn, &file_t).await.unwrap().is_some());
+        // A blob file's withdrawal cuts the bytes at its address and keeps
+        // the row; the cut is what must leave the trace body alone.
+        withdraw("b", fr_t.clone(), base + 6002).await;
+        assert_eq!(
+            en.file_bytes(&trace_sha).await.unwrap().as_deref(),
+            Some(&trace_blob[..]),
+            "the trace body stays: its trace row names it"
+        );
+    }
+}
+
+/// A one-component `CompleteTrace` completed at `at` (ms), as JSON.
+#[cfg(feature = "test-anchor")]
+fn trace_of(trace_id: &str, at: i64) -> serde_json::Value {
+    use ciris_persist::schema::{
+        CompleteTrace, ComponentType, ReasoningEventType, SchemaVersion, TraceComponent, TraceLevel,
+    };
+    let stamp = |t: i64| {
+        chrono::DateTime::<chrono::Utc>::from_timestamp_millis(t)
+            .unwrap()
+            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+    };
+    let mut data = serde_json::Map::new();
+    data.insert("attempt_index".into(), 0.into());
+    data.insert("action_executed".into(), "speak".into());
+    data.insert("benefit_exchanged".into(), true.into());
+    data.insert("run_kind".into(), "production".into());
+    data.insert("requester_id".into(), "r".into());
+    let trace = CompleteTrace {
+        trace_id: trace_id.into(),
+        thought_id: format!("th-{trace_id}"),
+        task_id: Some("task-1302".into()),
+        agent_id_hash: "custody-receipts-agent".into(),
+        started_at: stamp(at - 2000).parse().expect("wire instant"),
+        completed_at: stamp(at).parse().expect("wire instant"),
+        trace_level: TraceLevel::Generic,
+        trace_schema_version: SchemaVersion::parse("2.7.0").unwrap(),
+        components: vec![TraceComponent {
+            component_type: ComponentType::Action,
+            event_type: ReasoningEventType::ActionResult,
+            timestamp: stamp(at).parse().expect("wire instant"),
+            data,
+            agent_id_hash: None,
+        }],
+        deployment_profile: None,
+        cohort_scope: "federation".into(),
+        cohort_target_id: None,
+        signature: String::new(),
+        signature_key_id: String::new(),
+        signature_ml_dsa_65: None,
+        pubkey_ml_dsa_65: None,
+        pqc_key_id: None,
+        run_kind: None,
+    };
+    serde_json::to_value(&trace).unwrap()
 }
 
 fn fresh_base() -> u64 {

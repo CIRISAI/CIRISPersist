@@ -26,7 +26,7 @@ use ciris_persist::ask::produce::{
     accept_invitation, content_edit, content_recant, content_row, content_withdraw,
     counted_removal, counted_widening, evict_device, found_room, further_voice, key_grant,
     key_grants, key_record, occurrence, owner_binding, resign, BindingScope, Change, ContentFacts,
-    Eviction, Founder, Founding, GrantAt, GrantAxis, GrantPlacement, GroupKind, KeyRecord,
+    Eviction, Founder, Founding, GrantAt, GrantAxis, GrantPlacement, GrantTo, GroupKind, KeyRecord,
     Occurrence, OccurrenceKind, OccurrenceTransport, Pen, ResignRefs, Retraction, RoomKeyFacts,
     RoomVoice,
 };
@@ -34,6 +34,7 @@ use ciris_persist::ask::produce::{
     decline_invitation, file_row, propose_member, FileAddress, FileBody, Proposal,
 };
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
@@ -462,6 +463,14 @@ async fn key_grants_state_their_placement_and_pass_verify() {
     let a = person(0x41).await;
     let b = person(0x42).await;
     let kd = keys_of(&[&a, &b]);
+    // v62.3.0 (CIRISPersist#1323): to b's voice, b's key, citing the head of
+    // b's key roster that seats it (the Constitution's ruling, 2026-12-07).
+    let b_roster = RowId(hash(0x5b));
+    let to_b = GrantTo {
+        voice: &b.pen.iss,
+        key: &b.pen.iss,
+        roster: std::slice::from_ref(&b_roster),
+    };
     let axis = GrantAxis::Epoch {
         community: GROUP,
         minter: &b.pen.iss,
@@ -477,8 +486,15 @@ async fn key_grants_state_their_placement_and_pass_verify() {
     let drafts = key_grants(
         &a.pen,
         &[
-            (&b.pen.iss, b"wrapped-for-b"),
-            (&a.pen.iss, b"wrapped-for-a"),
+            (to_b, &b"wrapped-for-b"[..]),
+            (
+                GrantTo {
+                    voice: &a.pen.iss,
+                    key: &a.pen.iss,
+                    roster: &[],
+                },
+                &b"wrapped-for-a"[..],
+            ),
         ],
         &axis,
         &room,
@@ -500,6 +516,39 @@ async fn key_grants_state_their_placement_and_pass_verify() {
             "refs.head is the roster head"
         );
         verdict(&format!("key_grant {i}"), &st, &kd, None);
+        // v62.3.0 (CIRISPersist#1323; CC rc23 3.3.2) — `sub` is the voice and
+        // `recipient_key` the key of it the wrap is made to.
+        let want = if i == 0 { &b.pen.iss } else { &a.pen.iss };
+        assert_eq!(
+            text_of(&st, "recipient_key").as_deref(),
+            Some(want.as_str())
+        );
+        // The recipient's roster head is cited under `refs.also.cites`; a
+        // recipient of no roster cites nothing.
+        let cites = parts(&st)
+            .1
+            .get_text("refs")
+            .and_then(|r| r.get_text("also"))
+            .and_then(|a| a.get_text("cites"))
+            .cloned();
+        let want_cites =
+            (i == 0).then(|| Value::Array(vec![ciris_verify_core::edition2::row_ref(&b_roster.0)]));
+        assert_eq!(
+            cites.as_ref().map(cde::encode),
+            want_cites.as_ref().map(cde::encode),
+            "refs.also.cites names the recipient's roster head"
+        );
+        // The door's rule: without `recipient_key` the payload is refused.
+        let mut p = parts(&st).1.clone();
+        if let Value::Map(m) = &mut p {
+            m.retain(|(k, _)| k.as_text() != Some("recipient_key"));
+        }
+        let e = ciris_persist::federation::edition2::payloads::check("key_grant:{axis}", &p)
+            .expect_err("a grant without recipient_key is refused");
+        assert!(
+            format!("{e:?}").contains("recipient_key"),
+            "refused naming recipient_key: {e:?}"
+        );
     }
     // An epoch grant is placed at the community its key names, nowhere else.
     for bad in [
@@ -515,7 +564,7 @@ async fn key_grants_state_their_placement_and_pass_verify() {
         },
         GrantAt::SelfScope,
     ] {
-        assert!(key_grant(&a.pen, &b.pen.iss, &axis, &bad, V2, b"w", 1).is_err());
+        assert!(key_grant(&a.pen, &to_b, &axis, &bad, V2, b"w", 1).is_err());
     }
     let family_room = GrantAt::Room {
         kind: GroupKind::Family,
@@ -528,7 +577,7 @@ async fn key_grants_state_their_placement_and_pass_verify() {
     };
     let st = sign(
         &a,
-        &key_grant(&a.pen, &b.pen.iss, &c, &family_room, V2, b"w", 2000).unwrap(),
+        &key_grant(&a.pen, &to_b, &c, &family_room, V2, b"w", 2000).unwrap(),
     )
     .await;
     assert_eq!(text_of(&st, "cohort_scope").as_deref(), Some("family"));
@@ -541,7 +590,7 @@ async fn key_grants_state_their_placement_and_pass_verify() {
     };
     let st = sign(
         &a,
-        &key_grant(&a.pen, &b.pen.iss, &s, &GrantAt::SelfScope, V2, b"w", 2000).unwrap(),
+        &key_grant(&a.pen, &to_b, &s, &GrantAt::SelfScope, V2, b"w", 2000).unwrap(),
     )
     .await;
     assert_eq!(text_of(&st, "cohort_scope").as_deref(), Some("self"));
@@ -549,12 +598,12 @@ async fn key_grants_state_their_placement_and_pass_verify() {
     // The X-Wing string the CDDL allows now drafts and reads Valid.
     let st = sign(
         &a,
-        &key_grant(&a.pen, &b.pen.iss, &axis, &room, XWING, b"w", 2000).unwrap(),
+        &key_grant(&a.pen, &to_b, &axis, &room, XWING, b"w", 2000).unwrap(),
     )
     .await;
     verdict("key_grant xwing", &st, &kd, None);
-    assert!(key_grant(&a.pen, &b.pen.iss, &axis, &room, "rot13", b"w", 1).is_err());
-    assert!(key_grant(&a.pen, &b.pen.iss, &axis, &room, V2, b"", 1).is_err());
+    assert!(key_grant(&a.pen, &to_b, &axis, &room, "rot13", b"w", 1).is_err());
+    assert!(key_grant(&a.pen, &to_b, &axis, &room, V2, b"", 1).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -834,7 +883,6 @@ async fn a_voice_signed_by_another_kid_keeps_the_row_id() {
         Some(&b.pen.kid[..]),
         "the header names the pen's kid"
     );
-    use ciris_persist::federation::edition2::names::RowId;
     assert_eq!(RowId::of_statement(&voice_st), RowId::of_statement(&st));
 }
 
@@ -1176,6 +1224,12 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
     let a = person(0xE1).await;
     let b = person(0xE2).await;
     let kd = keys_of(&[&a, &b]);
+    let b_roster = RowId(hash(0xB2));
+    let to_b = GrantTo {
+        voice: &b.pen.iss,
+        key: &b.pen.iss,
+        roster: std::slice::from_ref(&b_roster),
+    };
     let voice = hash(0xF2);
     let axis = GrantAxis::Epoch {
         community: GROUP,
@@ -1191,7 +1245,7 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
     };
     let st = sign(
         &a,
-        &key_grant(&a.pen, &b.pen.iss, &axis, &private, XWING, b"w", 2000).unwrap(),
+        &key_grant(&a.pen, &to_b, &axis, &private, XWING, b"w", 2000).unwrap(),
     )
     .await;
     let refs = parts(&st).1.get_text("refs").cloned().unwrap();
@@ -1201,13 +1255,19 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
             (t("head"), ciris_verify_core::edition2::row_ref(&roster)),
             (
                 t("also"),
-                Value::Map(vec![(
-                    t("voice"),
-                    Value::Array(vec![ciris_verify_core::edition2::row_ref(&voice)])
-                )])
+                Value::Map(vec![
+                    (
+                        t("voice"),
+                        Value::Array(vec![ciris_verify_core::edition2::row_ref(&voice)])
+                    ),
+                    (
+                        t("cites"),
+                        Value::Array(vec![ciris_verify_core::edition2::row_ref(&b_roster.0)])
+                    ),
+                ])
             ),
         ])),
-        "refs = {{head: roster head, also: {{voice: [one head]}}}}"
+        "refs = {{head: roster head, also: {{voice: [one head], cites: [recipient roster]}}}}"
     );
     verdict("private key grant", &st, &kd, None);
     // An identity room's grant names the roster head and no voice head.
@@ -1218,16 +1278,22 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
     };
     let st = sign(
         &a,
-        &key_grant(&a.pen, &b.pen.iss, &axis, &public, V2, b"w", 2000).unwrap(),
+        &key_grant(&a.pen, &to_b, &axis, &public, V2, b"w", 2000).unwrap(),
     )
     .await;
     let refs = parts(&st).1.get_text("refs").cloned().unwrap();
     assert_eq!(
         cde::encode(&refs),
-        cde::encode(&Value::Map(vec![(
-            t("head"),
-            ciris_verify_core::edition2::row_ref(&roster)
-        )]))
+        cde::encode(&Value::Map(vec![
+            (t("head"), ciris_verify_core::edition2::row_ref(&roster)),
+            (
+                t("also"),
+                Value::Map(vec![(
+                    t("cites"),
+                    Value::Array(vec![ciris_verify_core::edition2::row_ref(&b_roster.0)])
+                )])
+            ),
+        ]))
     );
 
     // Resignation: private names the roster head and the voice head; public the head.

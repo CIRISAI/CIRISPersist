@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The family a file row is of, as a row header writes it.
-const FILE_FAMILY: &str = "file:.version";
+pub(crate) const FILE_FAMILY: &str = "file:.version";
 
 /// Errors of the blob reads and writes.
 #[derive(Debug, thiserror::Error)]
@@ -252,7 +252,6 @@ where
 ///
 /// # Errors
 /// [`BlobPlaneError`].
-// SLOW(lead): a scan of the file rows; needs an index of rows by digest.
 pub async fn bytes_of<D>(dir: &D, sha256: &[u8; 32]) -> Result<Option<Vec<u8>>, BlobPlaneError>
 where
     D: FederationDirectory + BlobStorage + ?Sized,
@@ -260,7 +259,9 @@ where
     if let Some(b) = get(dir, sha256).await? {
         return Ok(Some(b));
     }
-    for id in rows::rows_by_family(dir, FILE_FAMILY).await? {
+    // v62.2.0 (V306) — the file rows stored at the digest's address (and
+    // those of unknown address), never the whole family.
+    for id in rows::rows_at_address(dir, FILE_FAMILY, &rows::digest_address(sha256)).await? {
         if let Some(FileRow {
             address: FileAddress::Digest(d),
             bytes: Some(b),
@@ -273,6 +274,34 @@ where
         }
     }
     Ok(None)
+}
+
+/// v62.2.0 (CIRISPersist#1292) — **the length of the stored object at
+/// `sha256`**, without reading an inline body: the bytes that are sent and
+/// that hash to `sha256`. For an inline blob, the stored length (a sealed
+/// chunk's is its envelope's); for a chunked file's manifest, the length of
+/// the manifest's own bytes, not the file's. `None` when this node does not
+/// hold the object here (absent, or an external reference).
+///
+/// # Errors
+/// [`BlobPlaneError::Store`].
+pub async fn len<D>(dir: &D, sha256: &[u8; 32]) -> Result<Option<u64>, BlobPlaneError>
+where
+    D: BlobStorage + ?Sized,
+{
+    let Some(head) = dir.blob_head(sha256).await? else {
+        return Ok(None);
+    };
+    Ok(match head.storage_kind.as_str() {
+        "inline" => Some(head.size_bytes),
+        // The manifest row's `size_bytes` is the file's size, so the length
+        // is read off the manifest (small: one entry per chunk).
+        "chunk_dag" => match dir.get_blob(sha256).await? {
+            Some(BlobBody::ChunkDag(m)) => Some(m.to_jcs_bytes().len() as u64),
+            _ => None,
+        },
+        _ => None,
+    })
 }
 
 /// Which of `shas` this node holds, in order.
@@ -465,11 +494,100 @@ where
         .await
         .map_err(from_disclosure_error)?;
         let dropped = dir.drop_erased_row(row).await? > 0;
-        let bytes = dir.has_blob(&sha).await? && dir.delete_blob(&sha).await?;
+        let bytes = cut_blob_unless_kept(dir, row, &sha, node).await?;
         return Ok(dropped || bytes);
     }
     // `true` only when bytes were held and are now gone.
-    Ok(dir.has_blob(&sha).await? && dir.delete_blob(&sha).await?)
+    cut_blob_unless_kept(dir, row, &sha, node).await
+}
+
+/// v62.2.0 (CIRISPersist#1302) — delete the blob at `sha` for the withdrawn
+/// file row `row`, unless this node keeps something else that names it
+/// ([`named_by_a_kept_row`]) or the blob is a stored object of a chunked file
+/// (a chunk at a stream position, a chunk of a manifest, or a manifest:
+/// those are cut by [`crate::ask::chunks`]'s own reading). `true` only when
+/// bytes were held and are now gone.
+///
+/// The address a file row carries is text its author typed. Before this, a
+/// member who posted a row naming another file's digest (or a trace body's)
+/// and withdrew it had every node that read the withdrawal as an erasure
+/// delete those bytes.
+async fn cut_blob_unless_kept<D>(
+    dir: &D,
+    row: &RowId,
+    sha: &[u8; 32],
+    node: &str,
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    if !dir.has_blob(sha).await? {
+        return Ok(false);
+    }
+    let chunk_plane = !dir.stream_positions_of_chunk(sha).await?.is_empty()
+        || !dir.dag_manifests_of_chunk(sha).await?.is_empty()
+        || dir
+            .blob_head(sha)
+            .await?
+            .is_some_and(|h| h.storage_kind == "chunk_dag");
+    if chunk_plane || named_by_a_kept_row(dir, row, sha, node).await? {
+        return Ok(false);
+    }
+    Ok(dir.delete_blob(sha).await?)
+}
+
+/// v62.2.0 (CIRISPersist#1302) — **whether a row this node keeps, other than
+/// the file row `except`, names the blob at `sha`**:
+///
+/// - another held file row addressed by the digest that this node does not
+///   cut (not withdrawn, or withdrawn where the Kernel's erasure reading does
+///   not answer `Erase` for `node`);
+/// - a held `trace:complete:v1` row whose `manifest.content_hash` is the
+///   digest (a trace body sits at its SHA-256 in the same blob plane).
+///
+/// # Errors
+/// [`BlobPlaneError`].
+pub(crate) async fn named_by_a_kept_row<D>(
+    dir: &D,
+    except: &RowId,
+    sha: &[u8; 32],
+    node: &str,
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let at = rows::digest_address(sha);
+    for id in rows::rows_at_address(dir, FILE_FAMILY, &at).await? {
+        if id == *except {
+            continue;
+        }
+        if let Some(FileRow {
+            address: FileAddress::Digest(d),
+            ..
+        }) = file_row_of(dir, &id).await?
+        {
+            if d == *sha && cutting_withdrawal(dir, &id, node).await?.is_none() {
+                return Ok(true);
+            }
+        }
+    }
+    let want = at;
+    for id in rows::rows_at_address(dir, crate::ingest::TRACE_FAMILY_ID, &want).await? {
+        for st in dir.edition2_voices(&id).await? {
+            let names = crate::federation::edition2::liveness::statement_parts(&st)
+                .and_then(|(_, p)| {
+                    p.get_text("manifest")
+                        .and_then(|m| m.get_text("content_hash"))
+                        .and_then(Value::as_text)
+                        .map(|h| h == want)
+                })
+                .unwrap_or(false);
+            if names {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 // ── no blob without a receipt (Kernel 0.6.6 `blob`) ──────────────────
@@ -502,15 +620,15 @@ fn group_of(r: &PRow) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Every held row of `family` that `keep` takes, presented through the
-/// audience view (its scope, room and digest); the room of each row KEPT is
-/// read through the seat lane first, and no other: what `keep` reads (the
-/// digest a file row addresses, the stream its manifest names) does not
-/// depend on a room, so a row it refuses never concludes the room it names.
-// SLOW(lead): a scan of the family; needs an index of rows by blob digest.
+/// Every held row of `ids` (candidates, v62.2.0: read by address, V306)
+/// that `keep` takes, presented through the audience view (its scope, room
+/// and digest); the room of each row KEPT is read through the seat lane
+/// first, and no other: what `keep` reads (the digest a file row addresses,
+/// the stream its manifest names) does not depend on a room, so a row it
+/// refuses never concludes the room it names.
 async fn rows_for<D>(
     dir: &D,
-    family: &str,
+    ids: Vec<RowId>,
     rooms: &mut BTreeMap<String, (Id, BTreeSet<Key>)>,
     keep: impl Fn(&PRow) -> bool,
 ) -> Result<Vec<PRow>, BlobPlaneError>
@@ -518,7 +636,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let mut out = Vec::new();
-    for id in rows::rows_by_family(dir, family).await? {
+    for id in ids {
         let Loaded::Row(mut r) = rows::load_row(dir, &id).await? else {
             continue;
         };
@@ -694,7 +812,18 @@ where
 {
     let want = Some(*sha);
     let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
-    let mut files = rows_for(dir, FILE_FAMILY, &mut rooms, |r| {
+    // v62.2.0 (V306) — the candidates by address: the inline file rows at the
+    // digest, and the chunked file rows of each stream whose verified
+    // manifest names it (`named`); never the whole family.
+    let at = rows::digest_address(sha);
+    let mut file_ids: BTreeSet<RowId> = rows::rows_at_address(dir, FILE_FAMILY, &at)
+        .await?
+        .into_iter()
+        .collect();
+    for n in named.iter().filter(|n| n.names_digest(sha)) {
+        file_ids.extend(rows::rows_at_address(dir, FILE_FAMILY, &n.stream_id).await?);
+    }
+    let mut files = rows_for(dir, file_ids.into_iter().collect(), &mut rooms, |r| {
         kblob::FileRow::names_digest(r, &want)
             || names_of(r, named).is_some_and(|n| n.names_digest(sha))
     })
@@ -706,7 +835,8 @@ where
         }
     }
     let mut custody = Vec::new();
-    for r in rows_for(dir, &custody_family(), &mut rooms, |r| {
+    let custody_ids = rows::rows_at_address(dir, &custody_family(), &at).await?;
+    for r in rows_for(dir, custody_ids, &mut rooms, |r| {
         PCustody::of(r, false).is_some_and(|c| c.digest == want)
     })
     .await?
@@ -767,6 +897,193 @@ where
         voices,
         keys,
     })
+}
+
+/// The keys a blob of one file row is held under, by the receipts in force.
+pub(crate) struct HeldUnder {
+    /// The file row is a private room's (it names a voice head): the keys
+    /// are room keys.
+    pub private: bool,
+    /// The room the file row names, as text.
+    pub group: Option<String>,
+    /// Each key with a `here` in force for the blob at the row's scope and
+    /// room.
+    pub keys: BTreeSet<Key>,
+}
+
+/// v62.2.0 (CIRISPersist#1283) — **the keys that hold the blob `sha256` of
+/// the file row `row`**: each signer of a held `custody:ack:v1` row for the
+/// digest whose `here` is in force by the Kernel's own reading
+/// (`blob::held_here`: held, not withdrawn, at the file row's scope and room,
+/// no later `none` by the same key), asked once per signer. `None` when
+/// `row` is not a held file row naming the digest. `named` as
+/// [`may_offer_named`].
+///
+/// # Errors
+/// As [`may_offer_blob`].
+pub(crate) async fn holding_keys_in_force<D>(
+    dir: &D,
+    row: &RowId,
+    sha256: &[u8; 32],
+    named: &[NamedDigests],
+) -> Result<Option<HeldUnder>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::present::k5::audience::AudienceRow;
+    let g = gather(dir, sha256, &[], named).await?;
+    let Some(f) = g.files.iter().find(|f| f.id == *row) else {
+        return Ok(None);
+    };
+    let custody: Vec<&PCustody> = g.custody.iter().collect();
+    let digest = Some(*sha256);
+    let signers: BTreeSet<Key> = g.custody.iter().map(|c| c.holder.clone()).collect();
+    let keys = signers
+        .into_iter()
+        .filter(|h| {
+            let one: BTreeSet<Key> = std::iter::once(h.clone()).collect();
+            kblob::held_here(
+                &custody,
+                &digest,
+                &one,
+                AudienceRow::scope(f),
+                AudienceRow::room(f),
+            )
+            .is_some()
+        })
+        .collect();
+    Ok(Some(HeldUnder {
+        private: f.refs.iter().any(|n| n.role == "also:voice"),
+        group: group_of(f),
+        keys,
+    }))
+}
+
+/// v62.2.0 (CIRISPersist#1283) — **the keys that hold EVERY one of
+/// `digests` of the file row `row`**: [`holding_keys_in_force`] asked of each
+/// digest and intersected, over one read of the held receipts (a chunked
+/// file has a receipt per stored object: its manifest and each chunk). `None`
+/// when `digests` is empty or `row` is not a held file row naming the first
+/// of them.
+///
+/// # Errors
+/// As [`may_offer_blob`].
+pub(crate) async fn holding_keys_for_every<D>(
+    dir: &D,
+    row: &RowId,
+    digests: &[[u8; 32]],
+    named: &[NamedDigests],
+) -> Result<Option<HeldUnder>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::present::k5::audience::AudienceRow;
+    let Some(first) = digests.first() else {
+        return Ok(None);
+    };
+    let g = gather(dir, first, &[], named).await?;
+    let Some(f) = g.files.iter().find(|f| f.id == *row) else {
+        return Ok(None);
+    };
+    let want: BTreeSet<[u8; 32]> = digests.iter().copied().collect();
+    let mut rooms: BTreeMap<String, (Id, BTreeSet<Key>)> = BTreeMap::new();
+    let mut by_digest: BTreeMap<[u8; 32], Vec<PCustody>> = BTreeMap::new();
+    let mut custody_ids: BTreeSet<RowId> = BTreeSet::new();
+    for d in &want {
+        custody_ids
+            .extend(rows::rows_at_address(dir, &custody_family(), &rows::digest_address(d)).await?);
+    }
+    for r in rows_for(dir, custody_ids.into_iter().collect(), &mut rooms, |r| {
+        PCustody::of(r, false).is_some_and(|c| c.digest.is_some_and(|d| want.contains(&d)))
+    })
+    .await?
+    {
+        let gone = matches!(withdrawn_held(dir, &r).await?, Ok(Some(_)));
+        if let Some(c) = PCustody::of(&r, gone) {
+            if let Some(d) = c.digest {
+                by_digest.entry(d).or_default().push(c);
+            }
+        }
+    }
+    let mut keys: Option<BTreeSet<Key>> = None;
+    for d in &want {
+        let rows = by_digest.get(d).map_or(&[][..], Vec::as_slice);
+        let custody: Vec<&PCustody> = rows.iter().collect();
+        let digest = Some(*d);
+        let signers: BTreeSet<Key> = rows.iter().map(|c| c.holder.clone()).collect();
+        let here: BTreeSet<Key> = signers
+            .into_iter()
+            .filter(|h| {
+                let one: BTreeSet<Key> = std::iter::once(h.clone()).collect();
+                kblob::held_here(
+                    &custody,
+                    &digest,
+                    &one,
+                    AudienceRow::scope(f),
+                    AudienceRow::room(f),
+                )
+                .is_some()
+            })
+            .collect();
+        let both = match keys {
+            None => here,
+            Some(k) => k.intersection(&here).cloned().collect(),
+        };
+        let none_left = both.is_empty();
+        keys = Some(both);
+        if none_left {
+            break;
+        }
+    }
+    Ok(Some(HeldUnder {
+        private: f.refs.iter().any(|n| n.role == "also:voice"),
+        group: group_of(f),
+        keys: keys.unwrap_or_default(),
+    }))
+}
+
+/// v62.2.0 (CIRISPersist#1283; Edge's ask) — **whether `node` dropped the
+/// blob `sha256` of the file row `row` on purpose**: a `none` by one of the
+/// node's own holding keys for the digest, at the file row's scope and room
+/// and not withdrawn, and no `here` in force under those keys (the Kernel's
+/// `blob::held_here`: a later `here` lifts the `none`). A node signs its own
+/// `none` only when it held the bytes and cut them (a withdrawal, an
+/// eviction), so the puller is not sent after such a file again. `false`
+/// when `row` is not a held file row naming the digest.
+///
+/// # Errors
+/// As [`may_offer_blob`].
+pub(crate) async fn own_none_in_force<D>(
+    dir: &D,
+    node: &Key,
+    row: &RowId,
+    sha256: &[u8; 32],
+    named: &[NamedDigests],
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::present::k5::audience::AudienceRow;
+    use kblob::CustodyRow;
+    let g = gather(dir, sha256, &[], named).await?;
+    let Some(f) = g.files.iter().find(|f| f.id == *row) else {
+        return Ok(false);
+    };
+    let mine = holding_keys(dir, node, std::slice::from_ref(f)).await?;
+    let custody: Vec<&PCustody> = g.custody.iter().collect();
+    let digest = Some(*sha256);
+    let (scope, room) = (AudienceRow::scope(f), AudienceRow::room(f));
+    if kblob::held_here(&custody, &digest, &mine, scope, room).is_some() {
+        return Ok(false);
+    }
+    Ok(g.custody.iter().any(|c| {
+        !c.here()
+            && !c.withdrawn()
+            && *c.digest() == digest
+            && CustodyRow::scope(c) == scope
+            && CustodyRow::room(c) == room
+            && mine.contains(c.holder())
+    }))
 }
 
 /// The rooms the gates read to answer a request for `sha256`: those of the

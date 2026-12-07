@@ -42,3 +42,5 @@ sqlite	304	ceg_statements_by_key	4873072846955937576
 postgres	304	ceg_statements_by_key	9975937577722919398
 sqlite	305	ceg_statements_placement	15328078775548814859
 postgres	305	ceg_statements_placement	16761527410882699337
+sqlite	306	ceg_statements_address	3498451451859245331
+postgres	306	ceg_statements_address	8033657463301036670

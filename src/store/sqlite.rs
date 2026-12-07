@@ -2825,6 +2825,29 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .await
     }
 
+    async fn edition2_rows_of_family(
+        &self,
+        family: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        let family = family.to_owned();
+        self.read(move |conn| {
+            crate::federation::edition2::store::rows_of_family_sqlite(conn, &family)
+        })
+        .await
+    }
+
+    async fn edition2_rows_at_address(
+        &self,
+        family: &str,
+        address: &str,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        let (family, address) = (family.to_owned(), address.to_owned());
+        self.read(move |conn| {
+            crate::federation::edition2::store::rows_at_address_sqlite(conn, &family, &address)
+        })
+        .await
+    }
+
     async fn edition2_objects(&self, typ: &str) -> Result<Vec<Vec<u8>>, crate::federation::Error> {
         let typ = typ.to_owned();
         self.read(move |conn| crate::federation::edition2::store::objects_of_sqlite(conn, &typ))
@@ -4788,6 +4811,27 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         )
         .await?;
         Ok(ids)
+    }
+
+    async fn dag_streams_naming(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<Vec<String>>, crate::federation::Error> {
+        let sha = sha256.to_vec();
+        let streams: Vec<String> = self
+            .read(move |conn| -> Result<Vec<String>, rusqlite::Error> {
+                let mut stmt = conn.prepare(
+                    "SELECT stream_id FROM federation_dag_chunks WHERE chunk_sha256 = ?1 \
+                     UNION \
+                     SELECT stream_id FROM federation_dag_chunks WHERE manifest_sha256 = ?1 \
+                     ORDER BY 1",
+                )?;
+                let it = stmt.query_map(rusqlite::params![sha], |r| r.get(0))?;
+                it.collect()
+            })
+            .await
+            .map_err(|e| crate::federation::Error::Backend(format!("dag_streams_naming: {e}")))?;
+        Ok(Some(streams))
     }
 
     async fn dag_manifests_of_chunk(

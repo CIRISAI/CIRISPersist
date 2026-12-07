@@ -918,13 +918,8 @@ where
     // The floor's `plaintext_size` column: the stored length, less the
     // at-rest envelope's overhead for a sealed chunk (its form, not a member
     // read off the chunk).
-    let plaintext_size = if f.sealed {
-        match sealed_plaintext_len(bytes.len() as u64) {
-            Some(n) => n,
-            None => return Ok(ChunkOutcome::NotTheChunk),
-        }
-    } else {
-        bytes.len() as u64
+    let Some(plaintext_size) = plain_of(f.sealed, bytes.len() as u64) else {
+        return Ok(ChunkOutcome::NotTheChunk);
     };
     if dir.has_blob(&got).await?
         && dir
@@ -1044,6 +1039,506 @@ where
         manifest: Some(m.sha256),
         chunks,
     }))
+}
+
+/// The plaintext length of a chunk stored in `stored` bytes: for a private
+/// room's file (sealed) the at-rest envelope's overhead less, by its form;
+/// else the stored length. `None` for a sealed length shorter than an
+/// envelope.
+fn plain_of(sealed: bool, stored: u64) -> Option<u64> {
+    if sealed {
+        sealed_plaintext_len(stored)
+    } else {
+        Some(stored)
+    }
+}
+
+/// One chunk of a chunked file's verified manifest ([`file_chunks`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChunkAt {
+    /// Its position.
+    pub seq: u64,
+    /// The address of its stored bytes.
+    pub sha256: [u8; 32],
+    /// The length of its stored bytes: what is sent and hashed (CC C45).
+    pub stored_len: u32,
+    /// The length of the plaintext it holds (`stored_len` for a clear file).
+    pub plain_len: u32,
+}
+
+/// What a chunked file is, by its verified manifest ([`file_plan`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilePlan {
+    /// The manifest's address: the file's one identity (Kernel K41).
+    pub manifest: [u8; 32],
+    /// The length of the manifest's own bytes (the stored object).
+    pub manifest_len: u64,
+    /// How many chunks the file has (the head's `tree_size`).
+    pub chunks: u64,
+    /// The stored length of the whole file: the row's `size`.
+    pub stored_size: u64,
+    /// The plaintext length of the whole file.
+    pub plain_size: u64,
+}
+
+/// v62.2.0 (CIRISPersist#1283) — **what the chunked file `row` is**, by its
+/// verified manifest: the manifest's address and length, the chunk count,
+/// and the stored and the plaintext size of the whole file. The two sizes
+/// differ for a private room's file (each chunk is sealed), and a transfer's
+/// progress and a link's size check need the right one of them. `None` when
+/// `row` is not a held chunked file row or no manifest bound to its head is
+/// held.
+///
+/// # Errors
+/// [`ChunkError::Invalid`] for a sealed chunk shorter than an envelope; a
+/// read failure.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn file_plan<D>(dir: &D, row: &RowId) -> Result<Option<FilePlan>, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let Ok((f, sid)) = chunked(dir, row).await? else {
+        return Ok(None);
+    };
+    let Some(m) = manifest_of_stream(dir, &sid).await? else {
+        return Ok(None);
+    };
+    let mut stored_size = 0u64;
+    let mut plain_size = 0u64;
+    for (seq, c) in m.positions() {
+        let stored = u64::from(c.size);
+        stored_size += stored;
+        plain_size += plain_of(f.sealed, stored).ok_or_else(|| {
+            ChunkError::Invalid(format!("chunk {seq}: a sealed length under an envelope's"))
+        })?;
+    }
+    Ok(Some(FilePlan {
+        manifest: m.sha256,
+        manifest_len: m.bytes.len() as u64,
+        chunks: m.head_tree_size,
+        stored_size,
+        plain_size,
+    }))
+}
+
+/// v62.2.0 (CIRISPersist#1283) — **the chunk list of the chunked file
+/// `row`** from position `from_seq`, at most `limit` entries, in position
+/// order, each with its stored and its plaintext length. `None` as
+/// [`file_plan`].
+///
+/// # Errors
+/// As [`file_plan`].
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn file_chunks<D>(
+    dir: &D,
+    row: &RowId,
+    from_seq: u64,
+    limit: usize,
+) -> Result<Option<Vec<ChunkAt>>, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let Ok((f, sid)) = chunked(dir, row).await? else {
+        return Ok(None);
+    };
+    let Some(m) = manifest_of_stream(dir, &sid).await? else {
+        return Ok(None);
+    };
+    let mut out = Vec::new();
+    for (seq, c) in m.positions() {
+        if seq < from_seq {
+            continue;
+        }
+        if out.len() >= limit {
+            break;
+        }
+        let plain = plain_of(f.sealed, u64::from(c.size))
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| {
+                ChunkError::Invalid(format!("chunk {seq}: a sealed length under an envelope's"))
+            })?;
+        out.push(ChunkAt {
+            seq,
+            sha256: c.sha,
+            stored_len: c.size,
+            plain_len: plain,
+        });
+    }
+    Ok(Some(out))
+}
+
+/// A file this node holds the row of and not the bytes ([`owed_files`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwedFile {
+    /// The file row.
+    pub row: RowId,
+    /// The whole file's size, as the row states it.
+    pub size: u64,
+    /// A chunked file (a manifest and chunks) or one inline blob.
+    pub chunked: bool,
+}
+
+/// v62.2.0 (CIRISPersist#1283) — **the files this node holds the row of and
+/// not the whole bytes**, after `after` in row-id order, at most `limit`: the
+/// puller's work list. Left out: a file whose bytes are in its row, a file
+/// held whole (the blob; or the manifest and every chunk), a file larger
+/// than `max_size`, a withdrawn file, and a file whose root digest a steward
+/// purge withholds here (the store would refuse the bytes again), and a file
+/// this node (`me`) dropped on purpose: its own `none` in force for the
+/// file's root object ([`crate::ask::blobs::own_none_in_force`]). A node
+/// signs its own `none` only after it held the bytes and cut them, so
+/// listing such a file would have an evicting node pull it and evict it
+/// again. Its own later `here` lifts that; a host that wants the file back
+/// starts the pull itself.
+///
+/// A work list and no permission: each pull is still asked of
+/// [`crate::ask::blobs::may_receive_blob`] with the link's facts, which this
+/// read does not have.
+///
+/// # Errors
+/// [`ChunkError`] for a read failure.
+// SLOW(lead): a scan of the file rows, and a withdrawal reading and a
+// receipt reading per row not held; needs an index of file rows with their
+// held state.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn owed_files<D>(
+    dir: &D,
+    me: &crate::present::Key,
+    after: Option<RowId>,
+    limit: usize,
+    max_size: Option<u64>,
+) -> Result<Vec<OwedFile>, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let mut out = Vec::new();
+    for id in crate::ask::rows::rows_by_family(dir, crate::ask::blobs::FILE_FAMILY).await? {
+        if out.len() >= limit {
+            break;
+        }
+        if after.is_some_and(|a| id <= a) {
+            continue;
+        }
+        let Some(f) = file_row_of(dir, &id).await? else {
+            continue;
+        };
+        if f.bytes.is_some() || max_size.is_some_and(|m| f.size > m) {
+            continue;
+        }
+        let (chunked, whole, root, named) = match &f.address {
+            FileAddress::Digest(d) => (false, dir.has_blob(d).await?, Some(*d), Vec::new()),
+            FileAddress::Stream(sid) => match holdings(dir, &id).await? {
+                Some(h) => {
+                    let named = match manifest_of_stream(dir, sid).await? {
+                        Some(m) => vec![m.named(sid)],
+                        None => Vec::new(),
+                    };
+                    (true, h.whole(), h.manifest, named)
+                }
+                None => continue,
+            },
+        };
+        if whole || withdrawn(dir, &id).await? {
+            continue;
+        }
+        if let Some(root) = root {
+            if crate::ask::takedown::withheld(dir, &root)
+                .await
+                .map_err(BlobPlaneError::from)?
+                .is_some()
+            {
+                continue;
+            }
+            if crate::ask::blobs::own_none_in_force(dir, me, &id, &root, &named).await? {
+                continue;
+            }
+        }
+        out.push(OwedFile {
+            row: id,
+            size: f.size,
+            chunked,
+        });
+    }
+    Ok(out)
+}
+
+/// The most nodes [`holders_of`] answers.
+pub const HOLDERS_MAX: usize = 64;
+
+/// Who holds a file's bytes ([`holders_of`], [`received_by`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Holders {
+    /// NODE keys, ascending. In a private room the receipt is signed by a
+    /// room key: the nodes are those the key owns in that room. Empty: no
+    /// receipt in force is held.
+    ///
+    /// From [`holders_of`]: a `here` in force for the file's root object (an
+    /// inline file's one blob; a chunked file's manifest), this node left
+    /// out, at most [`HOLDERS_MAX`]. From [`received_by`]: a `here` in force
+    /// for every stored object of the file, this node included, not capped.
+    Nodes(Vec<crate::present::Key>),
+    /// A chunked file whose manifest (bound to its head) is not held here. A
+    /// receipt names a digest and not the file row (CC 3.1.3.3), so until
+    /// the manifest is held no receipt can be read as this file's. A wait.
+    NoManifest,
+    /// v62.2.0 (Edge's wiring) — no statement of `row` is held here (yet):
+    /// a wait, not an answer about the row.
+    NotHeld,
+    /// `row` is held and is not a file row (or not one the blob gates
+    /// present as naming its own bytes).
+    NotAFile,
+    /// The file's bytes ride in its row: there is nothing to pull.
+    BytesInRow,
+}
+
+/// [`Holders::NotHeld`] or [`Holders::NotAFile`] for a row that is no held
+/// file row.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn no_file_row<D>(dir: &D, row: &RowId) -> Result<Holders, ChunkError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(match crate::ask::rows::load_row(dir, row).await? {
+        crate::ask::rows::Loaded::Absent => Holders::NotHeld,
+        _ => Holders::NotAFile,
+    })
+}
+
+/// v62.2.0 (CIRISPersist#1283; Edge's `holders_of`) — **the nodes that hold
+/// the file `row`**, by the receipts this node holds. The receipts in force
+/// are the Kernel's reading ([`crate::ask::blobs::holding_keys_in_force`]);
+/// persist maps a private room's holding key to the nodes it owns in that
+/// room ([`crate::ask::audience::nodes_of_room_keys`]). A holder of the
+/// manifest may not hold every chunk: what a peer has of the chunks is
+/// learned by asking it. Whether a blob may be pulled from a holder is the
+/// receive gate's answer, not this read's.
+///
+/// # Errors
+/// [`ChunkError`] for a read failure; a wait of the blob plane (a room not
+/// readable yet).
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn holders_of<D>(
+    dir: &D,
+    me: &crate::present::Key,
+    row: &RowId,
+) -> Result<Holders, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let Some(f) = file_row_of(dir, row).await? else {
+        return no_file_row(dir, row).await;
+    };
+    if f.bytes.is_some() {
+        return Ok(Holders::BytesInRow);
+    }
+    let (sha, named) = match &f.address {
+        FileAddress::Digest(d) => (*d, Vec::new()),
+        FileAddress::Stream(sid) => match manifest_of_stream(dir, sid).await? {
+            Some(m) => (m.sha256, vec![m.named(sid)]),
+            None => return Ok(Holders::NoManifest),
+        },
+    };
+    let Some(held) = crate::ask::blobs::holding_keys_in_force(dir, row, &sha, &named).await? else {
+        return Ok(Holders::NotAFile);
+    };
+    let mut nodes = nodes_of_held(dir, held).await?;
+    nodes.remove(me);
+    Ok(Holders::Nodes(
+        nodes.into_iter().take(HOLDERS_MAX).collect(),
+    ))
+}
+
+/// The node keys of the keys a blob is held under: in a private room the
+/// nodes the room keys own in that room, at a clear scope the keys.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn nodes_of_held<D>(
+    dir: &D,
+    held: crate::ask::blobs::HeldUnder,
+) -> Result<std::collections::BTreeSet<crate::present::Key>, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    Ok(match (held.private, &held.group) {
+        (true, Some(g)) => crate::ask::audience::nodes_of_room_keys(dir, &held.keys, g)
+            .await
+            .map_err(BlobPlaneError::Audience)?,
+        (true, None) => std::collections::BTreeSet::new(),
+        (false, _) => held.keys,
+    })
+}
+
+/// v62.2.0 (CIRISPersist#1283) — **the nodes that have received the whole
+/// file `row`**, as node keys, this node included: each node with a `here`
+/// in force for EVERY stored object of the file (the one blob; or the
+/// manifest and each chunk the manifest names). A node that holds the
+/// manifest and some chunks has not received the file. Not capped: the
+/// answer is the "received by" mark of a file, and a room is bounded.
+/// [`Holders::NoManifest`], [`Holders::NotHeld`], [`Holders::NotAFile`] and
+/// [`Holders::BytesInRow`] as [`holders_of`].
+///
+/// # Errors
+/// [`ChunkError`] for a read failure.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn received_by<D>(dir: &D, row: &RowId) -> Result<Holders, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let Some(f) = file_row_of(dir, row).await? else {
+        return no_file_row(dir, row).await;
+    };
+    if f.bytes.is_some() {
+        return Ok(Holders::BytesInRow);
+    }
+    let (digests, named) = match &f.address {
+        FileAddress::Digest(d) => (vec![*d], Vec::new()),
+        FileAddress::Stream(sid) => match manifest_of_stream(dir, sid).await? {
+            Some(m) => {
+                let mut all = vec![m.sha256];
+                all.extend(m.positions().into_iter().map(|(_, c)| c.sha));
+                (all, vec![m.named(sid)])
+            }
+            None => return Ok(Holders::NoManifest),
+        },
+    };
+    let Some(held) = crate::ask::blobs::holding_keys_for_every(dir, row, &digests, &named).await?
+    else {
+        return Ok(Holders::NotAFile);
+    };
+    Ok(Holders::Nodes(
+        nodes_of_held(dir, held).await?.into_iter().collect(),
+    ))
+}
+
+/// v62.2.0 (Edge's wiring) — **the held file rows that name the stream
+/// `stream_id`**, ascending by row id: the candidates at that address
+/// (V306), each decoded and kept only where its body names the stream.
+///
+/// # Errors
+/// [`ChunkError`] for a read failure.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn file_rows_of_stream<D>(
+    dir: &D,
+    stream_id: &str,
+) -> Result<Vec<RowId>, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let mut out = Vec::new();
+    for id in
+        crate::ask::rows::rows_at_address(dir, crate::ask::blobs::FILE_FAMILY, stream_id).await?
+    {
+        if let Some(f) = file_row_of(dir, &id).await? {
+            if f.address == FileAddress::Stream(stream_id.to_owned()) {
+                out.push(id);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What a blob is to a chunked file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FileBlobKind {
+    /// The file's manifest.
+    Manifest,
+    /// The chunk at this position (`seq`).
+    Chunk(u64),
+}
+
+/// One place a blob has in a held chunked file: the file row, its stream and
+/// what the blob is there.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FileBlobAt {
+    /// The file row.
+    pub row: RowId,
+    /// The stream the row names.
+    pub stream_id: String,
+    /// The manifest, or a chunk and its position.
+    pub at: FileBlobKind,
+}
+
+/// v62.2.0 (CIRISPersist#1283; Edge's ask) — **from a blob digest to the
+/// held chunked file rows that name it**, each with the blob's place: the
+/// manifest, or the chunk at a position. Read from the store on every call,
+/// so a node answers the same after a restart as before it: Edge kept this
+/// mapping in memory, and a restarted holder refused chunks of files it held.
+///
+/// Only a VERIFIED manifest names anything (Kernel K43: the held manifest
+/// that binds to the held head of its stream). The chunk need not be held: a
+/// node that holds the row and the manifest is told where a chunk it is
+/// about to pull belongs. A digest no held manifest names (an inline file's
+/// blob included) is the empty list. A row a withdrawal retracts is listed:
+/// whether its blob moves is the gates' answer.
+///
+/// # Errors
+/// [`ChunkError`] for a read failure.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn file_blobs_of<D>(
+    dir: &D,
+    sha256: &[u8; 32],
+) -> Result<Vec<FileBlobAt>, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    // The manifests that could name it: itself, or one whose relation lists
+    // it as a chunk (indexed by chunk). None: no file row is read.
+    let mut candidates: std::collections::BTreeSet<[u8; 32]> = dir
+        .dag_manifests_of_chunk(sha256)
+        .await
+        .map_err(BlobPlaneError::Directory)?
+        .into_iter()
+        .collect();
+    // v62.2.0 (Edge's wiring) — the row head's `storage_kind`, never the
+    // body: `get_blob` loaded a whole inline body (up to the inline cap) on
+    // every ask for an inline blob, only to learn it was no manifest. A
+    // candidate that is no verified manifest is dropped below.
+    if dir
+        .blob_head(sha256)
+        .await?
+        .is_some_and(|h| h.storage_kind == "chunk_dag")
+    {
+        candidates.insert(*sha256);
+    }
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut verified: std::collections::BTreeMap<String, Option<FileManifest>> =
+        std::collections::BTreeMap::new();
+    let mut out = Vec::new();
+    // v62.2.0 (V306) — the file rows of the streams whose manifest relation
+    // names the digest, by address; never the whole family.
+    for id in crate::ask::rows::file_rows_naming(dir, sha256).await? {
+        let Ok((_, sid)) = chunked(dir, &id).await? else {
+            continue;
+        };
+        if !verified.contains_key(&sid) {
+            let m = manifest_of_stream(dir, &sid)
+                .await?
+                .filter(|m| candidates.contains(&m.sha256));
+            verified.insert(sid.clone(), m);
+        }
+        let Some(m) = verified.get(&sid).and_then(Option::as_ref) else {
+            continue;
+        };
+        if m.sha256 == *sha256 {
+            out.push(FileBlobAt {
+                row: id,
+                stream_id: sid.clone(),
+                at: FileBlobKind::Manifest,
+            });
+        }
+        for (seq, c) in m.positions() {
+            if c.sha == *sha256 {
+                out.push(FileBlobAt {
+                    row: id,
+                    stream_id: sid.clone(),
+                    at: FileBlobKind::Chunk(seq),
+                });
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 /// **The whole of the chunked file `row`**, when its verified manifest and
@@ -1264,12 +1759,19 @@ where
             .await?
             .iter()
             .any(|(s, _)| *s != sid);
-        if !elsewhere && dir.has_blob(sha).await? {
+        // v62.2.0 (#1302) — nor a chunk another kept row names at its
+        // digest (an inline file row, a trace body).
+        if !elsewhere
+            && dir.has_blob(sha).await?
+            && !crate::ask::blobs::named_by_a_kept_row(dir, row, sha, node).await?
+        {
             cut |= dir.delete_blob(sha).await?;
         }
     }
     for m in &manifests {
-        if dir.has_blob(m).await? {
+        if dir.has_blob(m).await?
+            && !crate::ask::blobs::named_by_a_kept_row(dir, row, m, node).await?
+        {
             cut |= dir.delete_blob(m).await?;
         }
     }
