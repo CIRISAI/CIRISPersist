@@ -1,0 +1,549 @@
+//! v62.1.1 (CIRISPersist#1312; Edge, Server 0.6 and Client's two-node run) --
+//! a PRIVATE room's file moves between its members' nodes through the blob
+//! gates.
+//!
+//! On v62.1.0 `ask::blobs::may_offer_blob` and `may_receive_blob` answered
+//! `not_audience` for every node in a private room. A private room's audience
+//! is its room keys; the gates read a node's owner as its person, and a room
+//! key maps to its voice, never to the person (CC 3.1.3.2). No node was in
+//! the audience, the holder was never asked, and a file over 16,384 stored
+//! bytes opened only on the device that posted it.
+//!
+//! The gates now read, for a private room's file, the room key that owns the
+//! node IN that room (a concluded in-room owner binding by a key of the
+//! room's wrap set): the same reading the row plane uses.
+//!
+//! Two nodes, two stores. The file row and the receipt cross through the
+//! replication verbs (`statement_for_peer`, `apply_replicated_statement_from`).
+//! Postgres runs on a database of its own when `CIRIS_PERSIST_TEST_PG_URL` is
+//! set.
+
+#![cfg(feature = "sqlite")]
+
+#[cfg(feature = "postgres")]
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::blobs::{may_offer_blob, may_receive_blob, own_receipt};
+use ciris_persist::ask::produce::{accept_invitation, counted_widening, propose_member};
+use ciris_persist::ask::produce::{
+    file_row, found_room, further_voice, key_record, owner_binding, BindingScope, Change,
+    ContentFacts, FileAddress, FileBody, Founder, Founding, GroupKind, KeyRecord, Pen, Proposal,
+    RoomKeyFacts, RoomVoice,
+};
+use ciris_persist::federation::custody_ack::CustodyState;
+use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::federation::edition2::ingest::ReplicatedStatementOutcome;
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::present::k5::copy::{LinkFacts, Want};
+use ciris_persist::present::k5::planes::LinkShaping;
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ed25519_dalek::SigningKey;
+use sha2::Digest as _;
+use std::sync::Arc;
+
+fn fresh() -> [u8; 32] {
+    let mut b = [0u8; 32];
+    b[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+    b
+}
+
+struct Person {
+    engine: Engine,
+    pen: Pen,
+    record: Vec<u8>,
+    key: ciris_crypto::composite::CompositePublicKey,
+}
+
+async fn person(dsn: &str, ty: &str) -> Person {
+    let seed: [u8; 32] = fresh();
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&seed, "room-file").unwrap();
+    let signer = Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&seed),
+        format!("room-file-{}", hex::encode(&seed[..4])),
+        Some(Arc::new(mldsa)),
+        Some("room-file".into()),
+    ));
+    let engine = Engine::with_signer_pre_genesis(signer.clone(), dsn)
+        .await
+        .expect("engine");
+    let (kid, iss) = signer_identity(&signer).await.expect("identity");
+    let key = composite_public_key(&signer).await.expect("key");
+    let rec: Draft = key_record_draft(&key, &[ty], 0, None, None).expect("record draft");
+    let record = engine.sign_draft(&rec).await.expect("sign record");
+    Person {
+        engine,
+        pen: Pen { kid, iss },
+        record,
+        key,
+    }
+}
+
+/// An in-room owner binding: the room key `by` owns `node` in `group`, the
+/// node voicing it too.
+async fn in_room_binding(by: &Person, node: &Person, group: &str) -> Vec<Vec<u8>> {
+    let bd = owner_binding(
+        &by.pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Community(group),
+        1_500,
+    )
+    .expect("in-room binding");
+    let o = by.engine.sign_draft(&bd).await.expect("sign");
+    let n = node
+        .engine
+        .sign_draft(&further_voice(&o, &node.pen).expect("voice"))
+        .await
+        .expect("sign");
+    vec![o, n]
+}
+
+/// A private pair room as Server makes it: founder room key RA (a voice of
+/// person PA), invitee room key RB (person PB); the nodes NA, NB own their
+/// room keys in-room; NX is a stranger's node.
+struct Pair {
+    store_a: Engine,
+    store_b: Engine,
+    group: String,
+    founding: RowId,
+    head_a: RowId,
+    ra: Person,
+    rb: Person,
+    na: Person,
+    nb: Person,
+    nx: Person,
+    background: Vec<Vec<u8>>,
+}
+
+async fn room_key(p: &Person, group: &str, person: &str, nonce: u8, at: u64) -> (Vec<u8>, RowId) {
+    let commitment =
+        ciris_verify_core::edition2::room::seat_commitment(group, &p.pen.kid, person, &[nonce; 32])
+            .expect("commitment");
+    let xw = vec![0x42u8; 1216];
+    let rec = key_record(&KeyRecord {
+        key: &p.key,
+        identity_types: &["user"],
+        asserted_at_ms: at,
+        valid_until_ms: None,
+        evidence: None,
+        room: Some(RoomKeyFacts {
+            room: group,
+            kind: GroupKind::Community,
+            kem_xwing_pubkey: &xw,
+            seat_commitment: &commitment,
+            voice: None,
+        }),
+        issuer: None,
+    })
+    .expect("room key record");
+    let st = p.engine.sign_draft(&rec).await.expect("sign");
+    let id = RowId::of_statement(&st).unwrap();
+    (st, id)
+}
+
+async fn pair(dsn: &str, dsn_b: &str) -> Pair {
+    let ra = person(dsn, "user").await;
+    let rb = person(dsn_b, "user").await;
+    let na = person(dsn, "node").await;
+    let nb = person(dsn_b, "node").await;
+    let nx = person(dsn, "node").await;
+    let pa = person(dsn, "user").await;
+    let pb = person(dsn_b, "user").await;
+    let nonce: [u8; 32] = sha2::Sha256::digest(fresh()).into();
+    let group = ciris_persist::federation::edition2::group_id::derive_group_id(
+        "community",
+        &[ra.pen.iss.as_str()],
+        1000,
+        &nonce,
+    );
+    let (rec_a, head_a) = room_key(&ra, &group, &pa.pen.iss, 5, 900).await;
+    let (rec_b, head_b) = room_key(&rb, &group, &pb.pen.iss, 6, 1100).await;
+    let founders = [Founder {
+        key: ra.pen.iss.clone(),
+        role: Some("founder".into()),
+    }];
+    let holders: [&str; 1] = [ra.pen.iss.as_str()];
+    let duties: [(&str, &[&str]); 1] = [("founding", &holders)];
+    let f = found_room(
+        &ra.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "chat",
+            founders: &founders,
+            duty_holders: &duties,
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &nonce,
+            membership: Some("private"),
+            cites: &[head_a.0],
+            voice: Some(&head_a.0),
+        },
+    )
+    .expect("private found_room");
+    let fst = ra.engine.sign_draft(&f.draft).await.expect("sign");
+    let founding = RowId::of_statement(&fst).unwrap();
+    // A invites RB, RB accepts, A's voice counts the widening.
+    let prop = propose_member(
+        &ra.pen,
+        &rb.pen.iss,
+        &Proposal {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &founding.0,
+            role: None,
+            asserted_at_ms: 1_200,
+            expires_at_ms: 9_000_000,
+            voice: RoomVoice::Private(&head_a.0),
+        },
+    )
+    .expect("proposal");
+    let prop_st = ra.engine.sign_draft(&prop).await.expect("sign");
+    let prop_row = RowId::of_statement(&prop_st).unwrap();
+    let acc = accept_invitation(
+        &rb.pen,
+        GroupKind::Community,
+        &group,
+        &prop_row.0,
+        None,
+        &RoomVoice::Private(&head_b.0),
+        1_300,
+    )
+    .expect("acceptance");
+    let acc_st = rb.engine.sign_draft(&acc).await.expect("sign");
+    let acc_row = RowId::of_statement(&acc_st).unwrap();
+    let wid = counted_widening(
+        &ra.pen,
+        &Change {
+            kind: GroupKind::Community,
+            group: &group,
+            member: &rb.pen.iss,
+            head: &founding.0,
+            effective_at_ms: 1_400,
+            asserted_at_ms: 1_400,
+            voice: RoomVoice::Private(&head_a.0),
+        },
+        &acc_row.0,
+        None,
+        1_400,
+    )
+    .expect("widening");
+    let wid_st = ra.engine.sign_draft(&wid).await.expect("sign");
+    let mut background: Vec<Vec<u8>> = [&na, &nb, &nx, &pa, &pb]
+        .iter()
+        .map(|p| p.record.clone())
+        .collect();
+    background.extend([rec_a, rec_b, fst, prop_st, acc_st, wid_st]);
+    background.extend(in_room_binding(&ra, &na, &group).await);
+    background.extend(in_room_binding(&rb, &nb, &group).await);
+    let (store_a, store_b) = (na.engine.clone(), nb.engine.clone());
+    Pair {
+        store_a,
+        store_b,
+        group,
+        founding,
+        head_a,
+        ra,
+        rb,
+        na,
+        nb,
+        nx,
+        background,
+    }
+}
+
+fn big<F, Fut>(f: F)
+where
+    F: FnOnce() -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()>,
+{
+    std::thread::Builder::new()
+        .stack_size(256 << 20)
+        .spawn(move || {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .thread_stack_size(64 << 20)
+                .build()
+                .expect("runtime")
+                .block_on(f());
+        })
+        .expect("thread")
+        .join()
+        .expect("the test body");
+}
+
+/// Everyone's background rows into BOTH stores (a replicated federation).
+async fn seed(w: &Pair) {
+    for st in &w.background {
+        for e in [&w.store_a, &w.store_b] {
+            e.put_edition2_statement(st, None)
+                .await
+                .expect("background");
+        }
+    }
+}
+
+fn link(to: &str, whole_size: u64) -> LinkFacts<String> {
+    LinkFacts {
+        attributed: Some(to.to_owned()),
+        key_matches_row: true,
+        announced: false,
+        shaping: LinkShaping::None,
+        wants: Want::Bytes,
+        whole_size,
+    }
+}
+
+/// `row`, held on `from`, as `from` sends it to the node `to_node`, kept on
+/// `to` through the replication door.
+async fn deliver(from: &Engine, from_node: &Person, to: &Engine, to_node: &Person, row: &RowId) {
+    let st = from
+        .statement_for_peer(&to_node.pen.iss, row)
+        .await
+        .expect("statement_for_peer")
+        .expect("held");
+    let out = to
+        .apply_replicated_statement_from(&st, &row.0, &from_node.pen.iss)
+        .await
+        .expect("the member's node takes it");
+    assert!(
+        matches!(
+            out,
+            ReplicatedStatementOutcome::Admitted(_) | ReplicatedStatementOutcome::Unchanged(_)
+        ),
+        "kept on the member's node: {out:?}"
+    );
+}
+
+struct Posted {
+    file: RowId,
+    sha: [u8; 32],
+    size: u64,
+}
+
+/// RA posts a 20,000-byte file in the pair's private room from its node NA:
+/// the row, the bytes and RA's own `here` on A; the row and the `here`
+/// delivered to B. Before the `here` is signed the sender's gate answers
+/// `own_receipt_pending` for the member's node (the Kernel's word for "sign
+/// your report first"), which is already past the audience question.
+async fn post(w: &Pair) -> Posted {
+    let big: Vec<u8> = fresh().into_iter().cycle().take(20_000).collect();
+    let sha: [u8; 32] = sha2::Sha256::digest(&big).into();
+    let digest = format!("sha256:{}", hex::encode(sha));
+    let size = big.len() as u64;
+    let blind = file_row(
+        &w.ra.pen,
+        FileAddress::Digest(&digest),
+        size,
+        None,
+        &FileBody::Private {
+            epoch: 0,
+            minter: &w.ra.pen.iss,
+            sealed: b"sealed descriptor",
+        },
+        &ContentFacts {
+            kind: GroupKind::Community,
+            group: &w.group,
+            head: &w.founding.0,
+            prev: None,
+            further_prev: &[],
+            answers: None,
+            voice: RoomVoice::Private(&w.head_a.0),
+            asserted_at_ms: 3_000,
+        },
+    )
+    .expect("private file row");
+    let signed = w.ra.engine.sign_draft(&blind.draft).await.expect("sign");
+    let presented = ciris_persist::federation::erasable::with_disclosures(
+        &signed,
+        &blind.disclosures.disclosures,
+    )
+    .expect("present");
+    let file = RowId::of_statement(&signed).expect("row id");
+    w.store_a
+        .put_edition2_statement(&presented, None)
+        .await
+        .expect("the author's node keeps the file row");
+    w.store_a
+        .put_file_bytes(&file, &big)
+        .await
+        .expect("bytes kept");
+    let dir_a = w.store_a.federation_directory();
+    assert_eq!(
+        may_offer_blob(
+            dir_a.as_ref(),
+            &w.na.pen.iss,
+            &w.nb.pen.iss,
+            &sha,
+            &link(&w.nb.pen.iss, size),
+            true
+        )
+        .await
+        .expect("offer gate")
+        .word(),
+        "own_receipt_pending",
+        "the member's node is in the audience; the holder has not signed its `here` yet"
+    );
+    let here = own_receipt(
+        dir_a.as_ref(),
+        &w.ra.pen,
+        &file,
+        CustodyState::Here,
+        RoomVoice::Private(&w.head_a.0),
+        4_000,
+    )
+    .await
+    .expect("here draft");
+    let here = w.ra.engine.sign_draft(&here).await.expect("room key signs");
+    let here_row = RowId::of_statement(&here).expect("row id");
+    w.store_a
+        .put_edition2_statement(&here, None)
+        .await
+        .expect("the holder's `here` is kept");
+    deliver(&w.store_a, &w.na, &w.store_b, &w.nb, &file).await;
+    deliver(&w.store_a, &w.na, &w.store_b, &w.nb, &here_row).await;
+    Posted { file, sha, size }
+}
+
+async fn offer(w: &Pair, p: &Posted, peer: &Person) -> &'static str {
+    let dir = w.store_a.federation_directory();
+    may_offer_blob(
+        dir.as_ref(),
+        &w.na.pen.iss,
+        &peer.pen.iss,
+        &p.sha,
+        &link(&peer.pen.iss, p.size),
+        true,
+    )
+    .await
+    .expect("offer gate")
+    .word()
+}
+
+async fn receive(w: &Pair, p: &Posted) -> &'static str {
+    let dir = w.store_b.federation_directory();
+    may_receive_blob(
+        dir.as_ref(),
+        &w.nb.pen.iss,
+        &w.na.pen.iss,
+        &p.sha,
+        &link(&w.na.pen.iss, p.size),
+    )
+    .await
+    .expect("receive gate")
+    .word()
+}
+
+/// The file's holder offers to the other member's node, and that node takes
+/// it. A stranger's node is offered nothing.
+async fn a_private_rooms_file_moves_between_its_members_nodes(dsn: &str, dsn_b: &str) {
+    let w = pair(dsn, dsn_b).await;
+    seed(&w).await;
+    let p = post(&w).await;
+    assert_eq!(
+        w.store_b
+            .federation_directory()
+            .edition2_voices(&p.file)
+            .await
+            .expect("voices")
+            .len(),
+        1,
+        "the file row is held on the reader's node"
+    );
+    assert_eq!(
+        offer(&w, &p, &w.nb).await,
+        "go",
+        "the holder serves the member's node (v62.1.0: not_audience)"
+    );
+    assert_eq!(
+        receive(&w, &p).await,
+        "go",
+        "the member's node takes it from the holder (v62.1.0: not_audience)"
+    );
+    assert_eq!(
+        offer(&w, &p, &w.nx).await,
+        "not_audience",
+        "a stranger's node is not in a private room's file audience"
+    );
+}
+
+/// A node bound in the room by a key that is NOT of the room's wrap set is
+/// not in the file's audience. And the member's node, bound a second time by
+/// such a key, still is: the reading takes the binding by a key of the wrap
+/// set, whichever sorts first.
+async fn a_binding_by_a_key_outside_the_room_changes_nothing(dsn: &str, dsn_b: &str) {
+    let w = pair(dsn, dsn_b).await;
+    seed(&w).await;
+    let p = post(&w).await;
+    // A key outside the room that sorts BEFORE the member's room key, so a
+    // reading that took the first binding it found would take this one.
+    let rx = loop {
+        let c = person(dsn, "user").await;
+        if c.pen.iss < w.rb.pen.iss {
+            break c;
+        }
+    };
+    for e in [&w.store_a, &w.store_b] {
+        e.put_edition2_statement(&rx.record, None)
+            .await
+            .expect("rx");
+    }
+    for st in in_room_binding(&rx, &w.nx, &w.group).await {
+        w.store_a
+            .put_edition2_statement(&st, None)
+            .await
+            .expect("the stranger's binding");
+    }
+    assert_eq!(
+        offer(&w, &p, &w.nx).await,
+        "not_audience",
+        "a node bound in the room by a non-member is not in the audience"
+    );
+    for st in in_room_binding(&rx, &w.nb, &w.group).await {
+        for e in [&w.store_a, &w.store_b] {
+            e.put_edition2_statement(&st, None)
+                .await
+                .expect("the second binding of the member's node");
+        }
+    }
+    assert_eq!(offer(&w, &p, &w.nb).await, "go", "still served");
+    assert_eq!(receive(&w, &p).await, "go", "still taken");
+}
+
+macro_rules! both {
+    ($name:ident, $body:ident) => {
+        mod $name {
+            use super::*;
+            #[test]
+            fn sqlite() {
+                big(|| $body("sqlite::memory:", "sqlite::memory:"));
+            }
+            #[cfg(feature = "postgres")]
+            #[test]
+            fn postgres() {
+                big(|| async {
+                    let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
+                        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                        return;
+                    };
+                    let Some((dsn_b, base_b, name_b)) = fresh_pg::fresh_pg().await else {
+                        return;
+                    };
+                    $body(&dsn, &dsn_b).await;
+                    fresh_pg::drop_pg(&base, &name).await;
+                    fresh_pg::drop_pg(&base_b, &name_b).await;
+                });
+            }
+        }
+    };
+}
+
+both!(moves, a_private_rooms_file_moves_between_its_members_nodes);
+both!(
+    outside_key,
+    a_binding_by_a_key_outside_the_room_changes_nothing
+);

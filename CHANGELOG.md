@@ -30,6 +30,16 @@ the row presentable. The node stayed that way.
   voice of.** A voice is held only where the door passed it or the node
   signed it, so the node is already party to the row. The recipient test is
   not asked a second time.
+- **A private room's file moves between its members' nodes**
+  (CIRISPersist#1312). `ask::blobs::may_offer_blob` and `may_receive_blob`
+  answered `not_audience` for every node in a private room: the room's
+  audience is its room keys, and the gates read a node's owner as its person,
+  which reaches no room key (CC 3.1.3.2). For a private room's file the gates
+  now read the room key that owns the node in that room (a concluded in-room
+  owner binding by a key of the room's wrap set), the reading the row plane
+  already uses. A file over 16,384 stored bytes in a private room opened only
+  on the device that posted it; the holder is now asked, and signs its `here`
+  with the room key (`ask::blobs::own_receipt`).
 - A node stuck on 62.1.0 heals on restart with this version: Edge asks for a
   refused statement again in a new session.
 - CI: the bench targets run in a matrix row of their own, under a 20-minute
