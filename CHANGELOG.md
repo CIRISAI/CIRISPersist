@@ -5,6 +5,20 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.2.0] - unreleased
+
+The reads Edge needs to move large files between more than two holders
+(CIRISPersist#1283). Persist has kept and served chunked files since 62.0.3;
+these are the reads that were missing.
+
+- **From a blob digest to the file rows that name it.**
+  `Engine::file_blobs_of(sha256)` answers each held chunked file row whose
+  verified manifest names the digest, with its place: the manifest, or the
+  chunk at a position (`ask::chunks::{FileBlobAt, FileBlobKind}`). It reads
+  the store on every call, so a holder answers the same after a restart;
+  Edge kept this mapping in memory and a restarted holder refused chunks of
+  files it held. The chunk itself need not be held.
+
 ## [62.1.1] - unreleased
 
 A node no longer reads itself unowned over a half-delivered addressed row

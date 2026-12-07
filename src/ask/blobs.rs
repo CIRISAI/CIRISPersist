@@ -36,7 +36,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The family a file row is of, as a row header writes it.
-const FILE_FAMILY: &str = "file:.version";
+pub(crate) const FILE_FAMILY: &str = "file:.version";
 
 /// Errors of the blob reads and writes.
 #[derive(Debug, thiserror::Error)]

@@ -1046,6 +1046,105 @@ where
     }))
 }
 
+/// What a blob is to a chunked file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FileBlobKind {
+    /// The file's manifest.
+    Manifest,
+    /// The chunk at this position (`seq`).
+    Chunk(u64),
+}
+
+/// One place a blob has in a held chunked file: the file row, its stream and
+/// what the blob is there.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FileBlobAt {
+    /// The file row.
+    pub row: RowId,
+    /// The stream the row names.
+    pub stream_id: String,
+    /// The manifest, or a chunk and its position.
+    pub at: FileBlobKind,
+}
+
+/// v62.2.0 (CIRISPersist#1283; Edge's ask) — **from a blob digest to the
+/// held chunked file rows that name it**, each with the blob's place: the
+/// manifest, or the chunk at a position. Read from the store on every call,
+/// so a node answers the same after a restart as before it: Edge kept this
+/// mapping in memory, and a restarted holder refused chunks of files it held.
+///
+/// Only a VERIFIED manifest names anything (Kernel K43: the held manifest
+/// that binds to the held head of its stream). The chunk need not be held: a
+/// node that holds the row and the manifest is told where a chunk it is
+/// about to pull belongs. A digest no held manifest names (an inline file's
+/// blob included) is the empty list. A row a withdrawal retracts is listed:
+/// whether its blob moves is the gates' answer.
+///
+/// # Errors
+/// [`ChunkError`] for a read failure.
+// SLOW(lead): after the indexed narrowing (the manifest relation, by chunk),
+// the file rows are found by a scan of the file family; needs an index of
+// file rows by address (stream id, digest), the one `ask::blobs::gather`
+// needs too.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn file_blobs_of<D>(
+    dir: &D,
+    sha256: &[u8; 32],
+) -> Result<Vec<FileBlobAt>, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    // The manifests that could name it: itself, or one whose relation lists
+    // it as a chunk (indexed by chunk). None: no file row is read.
+    let mut candidates: std::collections::BTreeSet<[u8; 32]> = dir
+        .dag_manifests_of_chunk(sha256)
+        .await
+        .map_err(BlobPlaneError::Directory)?
+        .into_iter()
+        .collect();
+    if matches!(dir.get_blob(sha256).await?, Some(BlobBody::ChunkDag(_))) {
+        candidates.insert(*sha256);
+    }
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut verified: std::collections::BTreeMap<String, Option<FileManifest>> =
+        std::collections::BTreeMap::new();
+    let mut out = Vec::new();
+    for id in crate::ask::rows::rows_by_family(dir, crate::ask::blobs::FILE_FAMILY).await? {
+        let Ok((_, sid)) = chunked(dir, &id).await? else {
+            continue;
+        };
+        if !verified.contains_key(&sid) {
+            let m = manifest_of_stream(dir, &sid)
+                .await?
+                .filter(|m| candidates.contains(&m.sha256));
+            verified.insert(sid.clone(), m);
+        }
+        let Some(m) = verified.get(&sid).and_then(Option::as_ref) else {
+            continue;
+        };
+        if m.sha256 == *sha256 {
+            out.push(FileBlobAt {
+                row: id,
+                stream_id: sid.clone(),
+                at: FileBlobKind::Manifest,
+            });
+        }
+        for (seq, c) in m.positions() {
+            if c.sha == *sha256 {
+                out.push(FileBlobAt {
+                    row: id,
+                    stream_id: sid.clone(),
+                    at: FileBlobKind::Chunk(seq),
+                });
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
 /// **The whole of the chunked file `row`**, when its verified manifest and
 /// every chunk are held: the chunks in order, each checked against its
 /// digest, and, for a private room's file, each opened under the key of its

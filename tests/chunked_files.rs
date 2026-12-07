@@ -34,8 +34,9 @@
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::blobs::{self, MayServe, PutOutcome};
 use ciris_persist::ask::chunks::{
-    open_chunk, plan_file, ChunkOutcome, ManifestOutcome, StreamKey, HEAD_NOT_THE_PRODUCERS,
-    INSTANT_FINER_THAN_SUBSTRATE, MANIFEST_NOT_BOUND, WITNESS_COSIGNATURE_REFUSED,
+    open_chunk, plan_file, ChunkOutcome, FileBlobAt, FileBlobKind, ManifestOutcome, StreamKey,
+    HEAD_NOT_THE_PRODUCERS, INSTANT_FINER_THAN_SUBSTRATE, MANIFEST_NOT_BOUND,
+    WITNESS_COSIGNATURE_REFUSED,
 };
 use ciris_persist::ask::produce::{
     content_withdraw, file_row, found_room, further_voice, ContentFacts, FileAddress, FileBody,
@@ -429,6 +430,39 @@ async fn run(dsn: &str, base: u64) {
         None,
         "not whole yet"
     );
+    // v62.2.0 — from a blob digest to the file rows that name it, read from
+    // the store on every call. The manifest is held and no chunk is: a chunk
+    // this node is about to pull already has its place.
+    let placed = |k: FileBlobKind| {
+        vec![FileBlobAt {
+            row: file,
+            stream_id: sid.clone(),
+            at: k,
+        }]
+    };
+    assert_eq!(
+        e.file_blobs_of(&plan.manifest_sha256).await.unwrap(),
+        placed(FileBlobKind::Manifest)
+    );
+    assert_eq!(
+        e.file_blobs_of(&sha(&plan.chunks[3])).await.unwrap(),
+        placed(FileBlobKind::Chunk(3)),
+        "a chunk the manifest names, not held yet"
+    );
+    assert!(
+        e.file_blobs_of(&sha(b"no file's blob"))
+            .await
+            .unwrap()
+            .is_empty(),
+        "a digest no manifest names"
+    );
+    assert!(
+        e.file_blobs_of(&sha(&swapped.chunks[0]))
+            .await
+            .unwrap()
+            .is_empty(),
+        "a refused manifest names nothing"
+    );
     // Any order.
     for i in [3usize, 0, 4, 1, 2] {
         assert_eq!(
@@ -446,6 +480,11 @@ async fn run(dsn: &str, base: u64) {
     assert!(held.whole() && held.missing().is_empty());
     assert_eq!(held.stream_id, sid);
     assert_eq!(held.manifest, Some(plan.manifest_sha256));
+    assert_eq!(
+        e.file_blobs_of(&sha(&plan.chunks[2])).await.unwrap(),
+        placed(FileBlobKind::Chunk(2)),
+        "a held chunk"
+    );
     assert_eq!(
         e.read_file(&file, &[]).await.unwrap().as_deref(),
         Some(&big[..]),
