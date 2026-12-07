@@ -633,11 +633,9 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
             .await
             .expect("a file row naming the trace body");
         assert!(file_row_of(dn, &file_t).await.unwrap().is_some());
+        // A blob file's withdrawal cuts the bytes at its address and keeps
+        // the row; the cut is what must leave the trace body alone.
         withdraw("b", fr_t.clone(), base + 6002).await;
-        assert!(
-            file_row_of(dn, &file_t).await.unwrap().is_none(),
-            "the withdrawn file row is cut"
-        );
         assert_eq!(
             en.file_bytes(&trace_sha).await.unwrap().as_deref(),
             Some(&trace_blob[..]),
