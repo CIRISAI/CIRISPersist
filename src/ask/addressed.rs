@@ -16,6 +16,7 @@
 
 use crate::ask::audience::{live_owner_of, OWNERSHIP_PREFIX};
 use crate::federation::edition2::liveness::statement_parts;
+use crate::federation::edition2::names::RowId;
 use crate::federation::{malformed_row, Error, FederationDirectory};
 use crate::present::Key;
 use ciris_verify_core::namespace_match::family_id;
@@ -101,6 +102,19 @@ where
     let (Some(contact), Some("self")) = (text("for_key_id"), text("cohort_scope")) else {
         return Ok(());
     };
+    // v62.1.1 (CIRISPersist#1315) — a statement of a row this node ALREADY
+    // holds a voice of. A voice is held only where this door passed it or
+    // this node signed it, and every statement of one row carries the same
+    // `author`, `for_key_id` and scope, so the row is one this node is party
+    // to and the test below has nothing new to ask. It must not be asked
+    // again: it reads this node's owner, and while that reading waits (for
+    // any reason) it answers "no owner", which refused the author's statement
+    // of a row whose further voice was already held, for good.
+    if let Some(row) = RowId::of_statement(statement) {
+        if !dir.edition2_voices(&row).await?.is_empty() {
+            return Ok(());
+        }
+    }
     // A directory that cannot say who it is is neither the signer's node nor
     // the contact: it holds no addressed row (fail closed). Every engine knows
     // its node key at construction and the capsule proxy answers a sentinel
