@@ -61,6 +61,7 @@ REPO = Path(__file__).resolve().parent.parent
 CARGO_TOML = REPO / "Cargo.toml"
 CI_YML = REPO / ".github" / "workflows" / "ci.yml"
 PYPROJECT = REPO / "pyproject.toml"
+NEXTEST_TOML = REPO / ".config" / "nextest.toml"
 
 # ── The plan ────────────────────────────────────────────────────────────────
 
@@ -154,6 +155,13 @@ def feature_graph() -> dict[str, list[str]]:
     }
 
 
+def bench_required_features() -> dict[str, list[str]]:
+    """`bench name -> its required-features`, for every `[[bench]]`."""
+    with CARGO_TOML.open("rb") as fh:
+        benches = tomllib.load(fh).get("bench", [])
+    return {b["name"]: list(b.get("required-features", [])) for b in benches}
+
+
 def closure(seeds: list[str]) -> set[str]:
     """Everything `cargo --features <seeds>` actually turns on, transitively."""
     graph = feature_graph()
@@ -217,6 +225,13 @@ ALL_FEATURES_CLIPPY = re.compile(
 
 #: ci.yml must ASK for its feature sets, never spell them.
 DERIVED_CALL = re.compile(r"ci_feature_matrix\.py set ")
+
+#: The matrix row that runs the bench targets (CIRISPersist#1310), e.g.
+#: `- { name: benches, leg: rest, gauntlet: true, benches: true }`.
+BENCH_ROW = re.compile(
+    r"^\s*-\s*\{\s*name:\s*(\S+?)\s*,\s*leg:\s*(\S+?)\s*,[^}\n]*\bbenches:\s*true\s*\}",
+    re.M,
+)
 
 #: The matrix rows, e.g. `- { name: core, leg: core, gauntlet: true }`.
 MATRIX_LEG = re.compile(r"^\s*-\s*\{\s*name:\s*(\S+?)\s*,\s*leg:\s*(\S+?)\s*,", re.M)
@@ -365,6 +380,55 @@ def check() -> int:
         problems.append(
             f"ci.yml no longer runs `{ALONE_STEP}`: the features consumers enable on "
             f"their own are compiled alone by nothing (CIRISPersist#1030)."
+        )
+
+    # 4d. CIRISPersist#1310 — the bench targets run in ONE row of their own,
+    #     and every bench can run there. A `[[bench]]` whose
+    #     `required-features` the row's set does not carry is skipped by cargo
+    #     without a word, and the test rows no longer run benches at all, so
+    #     without this it would run nowhere.
+    bench_rows = BENCH_ROW.findall(ci)
+    if len(bench_rows) != 1:
+        problems.append(
+            f"ci.yml must have exactly one matrix row with `benches: true` "
+            f"(CIRISPersist#1310); found {len(bench_rows)}: {bench_rows}."
+        )
+    else:
+        _row, bench_leg = bench_rows[0]
+        carried = closure(plan.get(bench_leg, []))
+        for name, needs in bench_required_features().items():
+            lacking = sorted(set(needs) - carried)
+            if lacking:
+                problems.append(
+                    f"bench {name!r} requires {lacking}, which the bench row's set "
+                    f"(`set {bench_leg}`) does not carry: it would run in NO row. "
+                    f"Give the bench row a set that carries it."
+                )
+    for needle, why in (
+        (
+            "cargo nextest run --bench '*' --profile bench",
+            "the bench row no longer runs the `[[bench]]` targets (`--bench '*'`; "
+            "`--benches` would add the whole lib unit suite) under the `bench` "
+            "profile",
+        ),
+        (
+            "              -E 'kind(bench)'\n",
+            "the bench row no longer restricts itself to bench targets",
+        ),
+        (
+            "-E '${{ matrix.substrate.gauntlet && 'not kind(bench)' || "
+            "'not kind(bench) and not test(/substrate_machine/)' }}'",
+            "the test rows no longer exclude the bench targets on BOTH branches "
+            "of the gauntlet switch, so benches run under the suite's per-test "
+            "bound again",
+        ),
+    ):
+        if needle not in ci:
+            problems.append(f"ci.yml: {why} (CIRISPersist#1310).")
+    if "\n[profile.bench]\n" not in NEXTEST_TOML.read_text():
+        problems.append(
+            ".config/nextest.toml has no `[profile.bench]`, which ci.yml's bench "
+            "row names (CIRISPersist#1310)."
         )
 
     # 5. Deployment shapes may only name features that exist.
