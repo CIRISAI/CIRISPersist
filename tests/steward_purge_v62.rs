@@ -403,9 +403,18 @@ async fn scenario_waiting(nodes: NodeMaker) {
     let _ = (&ct.big_row_st, &ct.small_row_st);
 }
 
+/// The waiting scenario runs on the real genesis: Verify's test-anchor mode
+/// is OFF. The counted scenario's `mock_root` turns it on for the process,
+/// and under `cargo test` both scenarios share one process (each holds
+/// `SERIAL`), so each scenario's node maker sets the mode it needs.
+fn real_root() {
+    std::env::remove_var("CIRIS_TESTING_MODE");
+}
+
 fn sqlite_nodes() -> NodeMaker {
     Box::new(|seed| {
         Box::pin(async move {
+            real_root();
             Engine::with_signer(signer(seed), "sqlite::memory:")
                 .await
                 .expect("sqlite node")
@@ -476,6 +485,7 @@ async fn on_postgres<F, Fut>(
 
 #[cfg(feature = "postgres")]
 async fn pg_node(s: Arc<LocalSigner>, dsn: String) -> Engine {
+    real_root();
     Engine::with_signer(s, &dsn).await.expect("postgres node")
 }
 
