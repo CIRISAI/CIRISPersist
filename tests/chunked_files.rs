@@ -490,6 +490,32 @@ async fn run(dsn: &str, base: u64) {
         placed(FileBlobKind::Chunk(2)),
         "a held chunk"
     );
+    // v62.2.0 — the plan and the chunk list, with both lengths. A clear
+    // file: stored is plain.
+    let cp = e.file_plan(&file).await.unwrap().expect("plan");
+    assert_eq!(
+        (cp.manifest, cp.manifest_len, cp.chunks),
+        (plan.manifest_sha256, plan.manifest.len() as u64, 5)
+    );
+    assert_eq!(
+        (cp.stored_size, cp.plain_size),
+        (big.len() as u64, big.len() as u64)
+    );
+    let page = e.file_chunks(&file, 3, 1).await.unwrap().expect("chunks");
+    assert_eq!(page.len(), 1, "one page entry");
+    assert_eq!(
+        (
+            page[0].seq,
+            page[0].sha256,
+            page[0].stored_len,
+            page[0].plain_len
+        ),
+        (3, sha(&plan.chunks[3]), 10_000, 10_000)
+    );
+    assert_eq!(
+        e.file_chunks(&file, 0, 100).await.unwrap().unwrap().len(),
+        5
+    );
     assert_eq!(
         e.read_file(&file, &[]).await.unwrap().as_deref(),
         Some(&big[..]),
@@ -857,6 +883,23 @@ async fn run(dsn: &str, base: u64) {
         );
     }
     let m = e.file_manifest(&prow).await.unwrap().unwrap();
+    // v62.2.0 — a sealed file: the plaintext size is the file's, the stored
+    // size is the row's, and each chunk says both.
+    let pp = e.file_plan(&prow).await.unwrap().expect("sealed plan");
+    assert_eq!(pp.stored_size, pplan.size);
+    assert_eq!(pp.plain_size, big.len() as u64);
+    assert!(pp.plain_size < pp.stored_size);
+    let pcs = e
+        .file_chunks(&prow, 0, 100)
+        .await
+        .unwrap()
+        .expect("sealed chunks");
+    assert_eq!(pcs.len(), pplan.chunks.len());
+    for (i, c) in pcs.iter().enumerate() {
+        let plain = (i * 10_000 + 10_000).min(big.len()) - i * 10_000;
+        assert_eq!(c.plain_len as usize, plain, "chunk {i}: plaintext length");
+        assert_eq!(c.stored_len as usize, pplan.chunks[i].len(), "chunk {i}");
+    }
     for (i, (seq, entry)) in m.positions().into_iter().enumerate() {
         let stored = e.file_chunk(&prow, seq).await.unwrap().expect("held");
         let plain = &big[i * 10_000..(i * 10_000 + 10_000).min(big.len())];

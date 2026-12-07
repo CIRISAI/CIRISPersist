@@ -10,8 +10,8 @@
 
 use super::{BackendDispatch, Engine};
 use crate::ask::chunks::{
-    self, ChunkError, ChunkOutcome, FileBlobAt, FileManifest, Holders, Holdings, ManifestOutcome,
-    StreamKey,
+    self, ChunkAt, ChunkError, ChunkOutcome, FileBlobAt, FileManifest, FilePlan, Holders, Holdings,
+    ManifestOutcome, StreamKey,
 };
 use crate::federation::edition2::names::RowId;
 use crate::present::k5::blob::Verdict;
@@ -112,6 +112,32 @@ impl Engine {
     /// [`ChunkError`] for a read failure.
     pub async fn file_holdings(&self, row: &RowId) -> Result<Option<Holdings>, ChunkError> {
         on_backend!(self, b => chunks::holdings(b, row).await)
+    }
+
+    /// v62.2.0 (CIRISPersist#1283) — **what the chunked file `row` is**: its
+    /// manifest's address and length, its chunk count, and the stored and
+    /// the plaintext size of the whole file ([`chunks::file_plan`]). `None`
+    /// without a held manifest bound to its head.
+    ///
+    /// # Errors
+    /// [`ChunkError`].
+    pub async fn file_plan(&self, row: &RowId) -> Result<Option<FilePlan>, ChunkError> {
+        on_backend!(self, b => chunks::file_plan(b, row).await)
+    }
+
+    /// v62.2.0 (CIRISPersist#1283) — **the chunk list of the chunked file
+    /// `row`** from `from_seq`, at most `limit`, each chunk with its stored
+    /// and its plaintext length ([`chunks::file_chunks`]).
+    ///
+    /// # Errors
+    /// [`ChunkError`].
+    pub async fn file_chunks(
+        &self,
+        row: &RowId,
+        from_seq: u64,
+        limit: usize,
+    ) -> Result<Option<Vec<ChunkAt>>, ChunkError> {
+        on_backend!(self, b => chunks::file_chunks(b, row, from_seq, limit).await)
     }
 
     /// v62.2.0 (CIRISPersist#1283) — **the nodes that hold the file `row`**

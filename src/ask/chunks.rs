@@ -918,13 +918,8 @@ where
     // The floor's `plaintext_size` column: the stored length, less the
     // at-rest envelope's overhead for a sealed chunk (its form, not a member
     // read off the chunk).
-    let plaintext_size = if f.sealed {
-        match sealed_plaintext_len(bytes.len() as u64) {
-            Some(n) => n,
-            None => return Ok(ChunkOutcome::NotTheChunk),
-        }
-    } else {
-        bytes.len() as u64
+    let Some(plaintext_size) = plain_of(f.sealed, bytes.len() as u64) else {
+        return Ok(ChunkOutcome::NotTheChunk);
     };
     if dir.has_blob(&got).await?
         && dir
@@ -1044,6 +1039,132 @@ where
         manifest: Some(m.sha256),
         chunks,
     }))
+}
+
+/// The plaintext length of a chunk stored in `stored` bytes: for a private
+/// room's file (sealed) the at-rest envelope's overhead less, by its form;
+/// else the stored length. `None` for a sealed length shorter than an
+/// envelope.
+fn plain_of(sealed: bool, stored: u64) -> Option<u64> {
+    if sealed {
+        sealed_plaintext_len(stored)
+    } else {
+        Some(stored)
+    }
+}
+
+/// One chunk of a chunked file's verified manifest ([`file_chunks`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChunkAt {
+    /// Its position.
+    pub seq: u64,
+    /// The address of its stored bytes.
+    pub sha256: [u8; 32],
+    /// The length of its stored bytes: what is sent and hashed (CC C45).
+    pub stored_len: u32,
+    /// The length of the plaintext it holds (`stored_len` for a clear file).
+    pub plain_len: u32,
+}
+
+/// What a chunked file is, by its verified manifest ([`file_plan`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FilePlan {
+    /// The manifest's address: the file's one identity (Kernel K41).
+    pub manifest: [u8; 32],
+    /// The length of the manifest's own bytes (the stored object).
+    pub manifest_len: u64,
+    /// How many chunks the file has (the head's `tree_size`).
+    pub chunks: u64,
+    /// The stored length of the whole file: the row's `size`.
+    pub stored_size: u64,
+    /// The plaintext length of the whole file.
+    pub plain_size: u64,
+}
+
+/// v62.2.0 (CIRISPersist#1283) — **what the chunked file `row` is**, by its
+/// verified manifest: the manifest's address and length, the chunk count,
+/// and the stored and the plaintext size of the whole file. The two sizes
+/// differ for a private room's file (each chunk is sealed), and a transfer's
+/// progress and a link's size check need the right one of them. `None` when
+/// `row` is not a held chunked file row or no manifest bound to its head is
+/// held.
+///
+/// # Errors
+/// [`ChunkError::Invalid`] for a sealed chunk shorter than an envelope; a
+/// read failure.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn file_plan<D>(dir: &D, row: &RowId) -> Result<Option<FilePlan>, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let Ok((f, sid)) = chunked(dir, row).await? else {
+        return Ok(None);
+    };
+    let Some(m) = manifest_of_stream(dir, &sid).await? else {
+        return Ok(None);
+    };
+    let mut stored_size = 0u64;
+    let mut plain_size = 0u64;
+    for (seq, c) in m.positions() {
+        let stored = u64::from(c.size);
+        stored_size += stored;
+        plain_size += plain_of(f.sealed, stored).ok_or_else(|| {
+            ChunkError::Invalid(format!("chunk {seq}: a sealed length under an envelope's"))
+        })?;
+    }
+    Ok(Some(FilePlan {
+        manifest: m.sha256,
+        manifest_len: m.bytes.len() as u64,
+        chunks: m.head_tree_size,
+        stored_size,
+        plain_size,
+    }))
+}
+
+/// v62.2.0 (CIRISPersist#1283) — **the chunk list of the chunked file
+/// `row`** from position `from_seq`, at most `limit` entries, in position
+/// order, each with its stored and its plaintext length. `None` as
+/// [`file_plan`].
+///
+/// # Errors
+/// As [`file_plan`].
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn file_chunks<D>(
+    dir: &D,
+    row: &RowId,
+    from_seq: u64,
+    limit: usize,
+) -> Result<Option<Vec<ChunkAt>>, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let Ok((f, sid)) = chunked(dir, row).await? else {
+        return Ok(None);
+    };
+    let Some(m) = manifest_of_stream(dir, &sid).await? else {
+        return Ok(None);
+    };
+    let mut out = Vec::new();
+    for (seq, c) in m.positions() {
+        if seq < from_seq {
+            continue;
+        }
+        if out.len() >= limit {
+            break;
+        }
+        let plain = plain_of(f.sealed, u64::from(c.size))
+            .and_then(|n| u32::try_from(n).ok())
+            .ok_or_else(|| {
+                ChunkError::Invalid(format!("chunk {seq}: a sealed length under an envelope's"))
+            })?;
+        out.push(ChunkAt {
+            seq,
+            sha256: c.sha,
+            stored_len: c.size,
+            plain_len: plain,
+        });
+    }
+    Ok(Some(out))
 }
 
 /// The most nodes [`holders_of`] answers.

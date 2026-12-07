@@ -30,6 +30,15 @@ these are the reads that were missing.
   not the file row, so before the manifest is held no receipt can be read as
   this file's. `BytesInRow` and `NoFileRow` are the other answers.
 
+- **The plan and the chunk list, with both lengths.**
+  `Engine::file_plan(row)` answers `ask::chunks::FilePlan` (the manifest's
+  address and its own length, the chunk count, the stored and the plaintext
+  size of the whole file); `Engine::file_chunks(row, from_seq, limit)`
+  answers `ChunkAt { seq, sha256, stored_len, plain_len }`. A private room's
+  chunks are sealed, so the two lengths differ by the envelope's overhead
+  per chunk; a caller that had only the manifest's stored sizes reported the
+  wrong progress and the wrong size to a shaped link.
+
 ## [62.1.1] - unreleased
 
 A node no longer reads itself unowned over a half-delivered addressed row
