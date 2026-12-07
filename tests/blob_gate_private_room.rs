@@ -29,9 +29,9 @@ use ciris_persist::ask::blobs::{may_offer_blob, may_receive_blob, own_receipt};
 use ciris_persist::ask::chunks::Holders;
 use ciris_persist::ask::produce::{accept_invitation, counted_widening, propose_member};
 use ciris_persist::ask::produce::{
-    file_row, found_room, further_voice, key_record, owner_binding, BindingScope, Change,
-    ContentFacts, FileAddress, FileBody, Founder, Founding, GroupKind, KeyRecord, Pen, Proposal,
-    RoomKeyFacts, RoomVoice,
+    file_row, found_room, further_voice, key_record, occurrence, owner_binding, BindingScope,
+    Change, ContentFacts, FileAddress, FileBody, Founder, Founding, GroupKind, KeyRecord,
+    Occurrence, OccurrenceKind, Pen, Proposal, RoomKeyFacts, RoomVoice,
 };
 use ciris_persist::federation::custody_ack::CustodyState;
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -114,6 +114,8 @@ struct Pair {
     founding: RowId,
     head_a: RowId,
     head_b: RowId,
+    /// The person behind the invitee's room key (a seat commitment's input).
+    pb_iss: String,
     ra: Person,
     rb: Person,
     na: Person,
@@ -243,6 +245,7 @@ async fn pair(dsn: &str, dsn_b: &str) -> Pair {
     background.extend(in_room_binding(&ra, &na, &group).await);
     background.extend(in_room_binding(&rb, &nb, &group).await);
     let (store_a, store_b) = (na.engine.clone(), nb.engine.clone());
+    let pb_iss = pb.pen.iss.clone();
     Pair {
         store_a,
         store_b,
@@ -250,6 +253,7 @@ async fn pair(dsn: &str, dsn_b: &str) -> Pair {
         founding,
         head_a,
         head_b,
+        pb_iss,
         ra,
         rb,
         na,
@@ -326,6 +330,8 @@ struct Posted {
     file: RowId,
     sha: [u8; 32],
     size: u64,
+    /// The holder's `here` for the file.
+    here: RowId,
 }
 
 /// RA posts a 20,000-byte file in the pair's private room from its node NA:
@@ -417,7 +423,12 @@ async fn post(w: &Pair) -> Posted {
         .expect("the holder's `here` is kept");
     deliver(&w.store_a, &w.na, &w.store_b, &w.nb, &file).await;
     deliver(&w.store_a, &w.na, &w.store_b, &w.nb, &here_row).await;
-    Posted { file, sha, size }
+    Posted {
+        file,
+        sha,
+        size,
+        here: here_row,
+    }
 }
 
 async fn offer(w: &Pair, p: &Posted, peer: &Person) -> &'static str {
@@ -569,6 +580,183 @@ async fn a_private_rooms_file_moves_between_its_members_nodes(dsn: &str, dsn_b: 
     );
 }
 
+/// A person's LATER device (Server's second-device steps; CC 3.1.3.2,
+/// 3.3.6.4). The reader's second device mints its OWN room key RB2 in the
+/// voice of the first (RB), and three rows are signed:
+///
+/// 1. RB2's `key:record` as a FURTHER room key of the voice (`iss` and
+///    `author` the voice), signed by RB2;
+/// 2. an `identity:occurrence` with identity = the voice and occurrence =
+///    RB2, placed in the room, signed by the voice's existing key RB and
+///    voiced by RB2;
+/// 3. the in-room owner binding of the new node NB2 by RB2.
+///
+/// After them the new node is in the room: the holder sends it the file row
+/// and its receipt, the blob gates answer `go` on both sides, and the new
+/// node's store lists the file as owed with the holder's node as its holder.
+/// Before them NB2 is a stranger's node.
+async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &str) {
+    use ciris_persist::ask::audience::{may_receive, MayReceive};
+    let w = pair(dsn, dsn_b).await;
+    seed(&w).await;
+    let p = post(&w).await;
+    let rb2 = person(dsn_b, "user").await;
+    let nb2 = person(dsn_b, "node").await;
+    let store_c = nb2.engine.clone();
+    for st in &w.background {
+        store_c
+            .put_edition2_statement(st, None)
+            .await
+            .expect("background on the later device's node");
+    }
+    assert_eq!(
+        offer(&w, &p, &nb2).await,
+        "not_audience",
+        "before its room key is added the later device's node is a stranger's"
+    );
+
+    // (1) the further room key's record.
+    let commitment = ciris_verify_core::edition2::room::seat_commitment(
+        &w.group,
+        &rb2.pen.kid,
+        &w.pb_iss,
+        &[7; 32],
+    )
+    .expect("commitment");
+    let xw = vec![0x43u8; 1216];
+    let rec = key_record(&KeyRecord {
+        key: &rb2.key,
+        identity_types: &["user"],
+        asserted_at_ms: 2_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: Some(RoomKeyFacts {
+            room: &w.group,
+            kind: GroupKind::Community,
+            kem_xwing_pubkey: &xw,
+            seat_commitment: &commitment,
+            voice: Some(&w.rb.pen.iss),
+        }),
+        issuer: None,
+    })
+    .expect("further room key record");
+    let rec = rb2
+        .engine
+        .sign_draft(&rec)
+        .await
+        .expect("the new key signs");
+    let rec_row = RowId::of_statement(&rec).expect("row id");
+    // (2) the add: the voice's existing key states it, the new key voices it.
+    let occ = occurrence(
+        &w.rb.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &w.rb.pen.iss,
+            occurrence_key_id: &rb2.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_100,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &w.head_b.0,
+            further_heads: &[],
+            cites: &[rec_row.0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::Community(&w.group),
+        },
+    )
+    .expect("occurrence draft");
+    let by_voice = w.rb.engine.sign_draft(&occ).await.expect("the voice signs");
+    let by_new = rb2
+        .engine
+        .sign_draft(&further_voice(&by_voice, &rb2.pen).expect("voice"))
+        .await
+        .expect("the new key signs");
+    // (3) the new node, owned in-room by the new key.
+    let bd = owner_binding(
+        &rb2.pen,
+        &nb2.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Community(&w.group),
+        2_200,
+    )
+    .expect("in-room binding");
+    let bo = rb2.engine.sign_draft(&bd).await.expect("sign");
+    let bn = nb2
+        .engine
+        .sign_draft(&further_voice(&bo, &nb2.pen).expect("voice"))
+        .await
+        .expect("sign");
+    let steps: [(&str, &Vec<u8>); 6] = [
+        ("the later node's key record", &nb2.record),
+        ("(1) the further room key's record", &rec),
+        ("(2) the add, by the voice", &by_voice),
+        ("(2) the add, by the new key", &by_new),
+        ("(3) the in-room binding, by the new key", &bo),
+        ("(3) the in-room binding, by the node", &bn),
+    ];
+    for (what, st) in steps {
+        for (name, e) in [("A", &w.store_a), ("B", &w.store_b), ("C", &store_c)] {
+            let out = e.put_edition2_statement(st, None).await;
+            println!("{what} on {name}: {out:?}");
+            let _ = out.unwrap_or_else(|e| panic!("{what} is kept on {name}: {e}"));
+        }
+    }
+
+    // The sender's side: the row audience and the blob gate.
+    let dir_a = w.store_a.federation_directory();
+    let row_audience = may_receive(dir_a.as_ref(), &p.file, &nb2.pen.iss)
+        .await
+        .expect("row audience");
+    let offered = offer(&w, &p, &nb2).await;
+    println!("row audience for the later device's node: {row_audience:?}; offer: {offered}");
+    assert_eq!(
+        row_audience,
+        MayReceive::Yes,
+        "the file row is for the later device's node"
+    );
+    assert_eq!(offered, "go", "the holder serves the later device's node");
+    // The row and the holder's receipt cross to the new node's own store.
+    deliver(&w.store_a, &w.na, &store_c, &nb2, &p.file).await;
+    deliver(&w.store_a, &w.na, &store_c, &nb2, &p.here).await;
+    let dir_c = store_c.federation_directory();
+    assert_eq!(
+        may_receive_blob(
+            dir_c.as_ref(),
+            &nb2.pen.iss,
+            &w.na.pen.iss,
+            &p.sha,
+            &link(&w.na.pen.iss, p.size),
+        )
+        .await
+        .expect("receive gate")
+        .word(),
+        "go",
+        "the later device's node takes the file from the holder"
+    );
+    let owed = store_c
+        .owed_files(&nb2.pen.iss, None, 10, None)
+        .await
+        .expect("owed");
+    assert!(
+        owed.iter().any(|o| o.row == p.file),
+        "the file is owed on the later device's node: {owed:?}"
+    );
+    assert_eq!(
+        store_c
+            .file_holders(&nb2.pen.iss, &p.file)
+            .await
+            .expect("holders"),
+        Holders::Nodes(vec![w.na.pen.iss.clone()]),
+        "and its holder is the posting node"
+    );
+}
+
 /// A node bound in the room by a key that is NOT of the room's wrap set is
 /// not in the file's audience. And the member's node, bound a second time by
 /// such a key, still is: the reading takes the binding by a key of the wrap
@@ -641,6 +829,10 @@ macro_rules! both {
 }
 
 both!(moves, a_private_rooms_file_moves_between_its_members_nodes);
+both!(
+    later_device,
+    a_later_devices_room_key_puts_its_node_in_the_room
+);
 both!(
     outside_key,
     a_binding_by_a_key_outside_the_room_changes_nothing
