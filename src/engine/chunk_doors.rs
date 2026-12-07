@@ -11,7 +11,7 @@
 use super::{BackendDispatch, Engine};
 use crate::ask::chunks::{
     self, ChunkAt, ChunkError, ChunkOutcome, FileBlobAt, FileManifest, FilePlan, Holders, Holdings,
-    ManifestOutcome, StreamKey,
+    ManifestOutcome, OwedFile, StreamKey,
 };
 use crate::federation::edition2::names::RowId;
 use crate::present::k5::blob::Verdict;
@@ -138,6 +138,22 @@ impl Engine {
         limit: usize,
     ) -> Result<Option<Vec<ChunkAt>>, ChunkError> {
         on_backend!(self, b => chunks::file_chunks(b, row, from_seq, limit).await)
+    }
+
+    /// v62.2.0 (CIRISPersist#1283) — **the files this node holds the row of
+    /// and not the whole bytes**, after `after` in row-id order, at most
+    /// `limit`, none larger than `max_size` ([`chunks::owed_files`]). A work
+    /// list: each pull is still asked of the receive gate.
+    ///
+    /// # Errors
+    /// [`ChunkError`].
+    pub async fn owed_files(
+        &self,
+        after: Option<RowId>,
+        limit: usize,
+        max_size: Option<u64>,
+    ) -> Result<Vec<OwedFile>, ChunkError> {
+        on_backend!(self, b => chunks::owed_files(b, after, limit, max_size).await)
     }
 
     /// v62.2.0 (CIRISPersist#1283) — **the nodes that hold the file `row`**

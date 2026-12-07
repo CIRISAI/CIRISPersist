@@ -350,6 +350,14 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
         ciris_persist::ask::chunks::Holders::BytesInRow
     );
     assert!(
+        e.owed_files(None, 100, None)
+            .await
+            .expect("owed")
+            .iter()
+            .all(|o| o.row != srow),
+        "v62.2.0: a file whose bytes are in its row is never owed"
+    );
+    assert!(
         custody_ack(
             &a.pen,
             &Receipt {

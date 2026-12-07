@@ -1167,6 +1167,85 @@ where
     Ok(Some(out))
 }
 
+/// A file this node holds the row of and not the bytes ([`owed_files`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OwedFile {
+    /// The file row.
+    pub row: RowId,
+    /// The whole file's size, as the row states it.
+    pub size: u64,
+    /// A chunked file (a manifest and chunks) or one inline blob.
+    pub chunked: bool,
+}
+
+/// v62.2.0 (CIRISPersist#1283) — **the files this node holds the row of and
+/// not the whole bytes**, after `after` in row-id order, at most `limit`: the
+/// puller's work list. Left out: a file whose bytes are in its row, a file
+/// held whole (the blob; or the manifest and every chunk), a file larger
+/// than `max_size`, a withdrawn file, and a file whose root digest a steward
+/// purge withholds here (the store would refuse the bytes again).
+///
+/// A work list and no permission: each pull is still asked of
+/// [`crate::ask::blobs::may_receive_blob`] with the link's facts, which this
+/// read does not have. A file this node signed a `none` for is listed (a
+/// `none` says the node holds no copy, which is true of every file here).
+///
+/// # Errors
+/// [`ChunkError`] for a read failure.
+// SLOW(lead): a scan of the file rows, and a withdrawal reading per row not
+// held; needs an index of file rows with their held state.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn owed_files<D>(
+    dir: &D,
+    after: Option<RowId>,
+    limit: usize,
+    max_size: Option<u64>,
+) -> Result<Vec<OwedFile>, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let mut out = Vec::new();
+    for id in crate::ask::rows::rows_by_family(dir, crate::ask::blobs::FILE_FAMILY).await? {
+        if out.len() >= limit {
+            break;
+        }
+        if after.is_some_and(|a| id <= a) {
+            continue;
+        }
+        let Some(f) = file_row_of(dir, &id).await? else {
+            continue;
+        };
+        if f.bytes.is_some() || max_size.is_some_and(|m| f.size > m) {
+            continue;
+        }
+        let (chunked, whole, root) = match &f.address {
+            FileAddress::Digest(d) => (false, dir.has_blob(d).await?, Some(*d)),
+            FileAddress::Stream(_) => match holdings(dir, &id).await? {
+                Some(h) => (true, h.whole(), h.manifest),
+                None => continue,
+            },
+        };
+        if whole || withdrawn(dir, &id).await? {
+            continue;
+        }
+        if let Some(root) = root {
+            if crate::ask::takedown::withheld(dir, &root)
+                .await
+                .map_err(BlobPlaneError::from)?
+                .is_some()
+            {
+                continue;
+            }
+        }
+        out.push(OwedFile {
+            row: id,
+            size: f.size,
+            chunked,
+        });
+    }
+    Ok(out)
+}
+
 /// The most nodes [`holders_of`] answers.
 pub const HOLDERS_MAX: usize = 64;
 

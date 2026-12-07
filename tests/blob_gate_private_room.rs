@@ -463,6 +463,22 @@ async fn a_private_rooms_file_moves_between_its_members_nodes(dsn: &str, dsn_b: 
         1,
         "the file row is held on the reader's node"
     );
+    // v62.2.0 — the reader's node holds the row and not the bytes: the file
+    // is owed there, and not on the node that posted it.
+    let owed = w.store_b.owed_files(None, 10, None).await.expect("owed");
+    assert_eq!(owed.len(), 1, "one file owed on the reader's node");
+    assert_eq!(
+        (owed[0].row, owed[0].size, owed[0].chunked),
+        (p.file, p.size, false)
+    );
+    assert!(
+        w.store_a
+            .owed_files(None, 10, None)
+            .await
+            .expect("owed")
+            .is_empty(),
+        "the holder owes itself nothing"
+    );
     // v62.2.0 — who holds it, as node keys: the receipt is the room key's,
     // the holder answered is the node that key owns in the room.
     assert_eq!(

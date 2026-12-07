@@ -45,6 +45,13 @@ these are the reads that were missing.
   digest. For a chunked file's manifest that is the manifest's own length;
   the manifest row's size column holds the file's size.
 
+- **The files a node is owed.** `Engine::owed_files(after, limit, max_size)`
+  answers `ask::chunks::OwedFile { row, size, chunked }`: the files this
+  node holds the row of and not the whole bytes, in row-id order. A file
+  with its bytes in its row, a file held whole, a withdrawn file, a file a
+  steward purge withholds, and a file over `max_size` are left out. It is a
+  work list: each pull is still asked of `may_receive_blob`.
+
 ## [62.1.1] - unreleased
 
 A node no longer reads itself unowned over a half-delivered addressed row
