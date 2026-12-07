@@ -755,6 +755,81 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
         Holders::Nodes(vec![w.na.pen.iss.clone()]),
         "and its holder is the posting node"
     );
+
+    // The wrap set is keys: both keys of the voice with the later device.
+    use ciris_persist::ask::produce::{key_grant, GrantAt, GrantAxis};
+    use ciris_persist::ask::seats::{concluded_room, group_id32, wrap_set};
+    let gid = group_id32(&w.group).expect("a group id");
+    let wraps = wrap_set(dir_a.as_ref(), &gid).await.expect("wrap set");
+    println!("wrap set: {wraps:?}");
+    for k in [&w.ra.pen.iss, &w.rb.pen.iss, &rb2.pen.iss] {
+        assert!(wraps.contains(k), "the wrap set holds {k}");
+    }
+    let room = concluded_room(dir_a.as_ref(), &gid)
+        .await
+        .expect("the concluded room");
+    println!("keys_of: {:?}", room.keys_of());
+    assert!(
+        room.keys_of()
+            .values()
+            .any(|ks| ks.contains(&w.rb.pen.iss) && ks.contains(&rb2.pen.iss)),
+        "one voice speaks through both keys"
+    );
+
+    // A key grant is DELIVERED by its placement, not by the key it names
+    // (`sub`): the other member's grant of its epoch to the voice's FIRST key
+    // is served to the later device's node too, and so is the grant to the
+    // new key. Only the key a grant names can open its wrap; one row per key
+    // of the voice is what "addressed to the person" is on the wire.
+    let mut grants = Vec::new();
+    for (to, wrapped) in [
+        (&w.rb.pen.iss, &b"wrapped to the first key"[..]),
+        (&rb2.pen.iss, &b"wrapped to the later key"[..]),
+    ] {
+        let g = key_grant(
+            &w.ra.pen,
+            to,
+            &GrantAxis::Epoch {
+                community: &w.group,
+                minter: &w.ra.pen.iss,
+                epoch: 1,
+            },
+            &GrantAt::PrivateRoom {
+                kind: GroupKind::Community,
+                id: &w.group,
+                head: &w.founding.0,
+                voice: &w.head_a.0,
+            },
+            "xwing_hpke_aes256_gcm_hkdf_sha256",
+            wrapped,
+            3_100,
+        )
+        .expect("grant draft");
+        let st = w.ra.engine.sign_draft(&g).await.expect("the minter signs");
+        let id = RowId::of_statement(&st).expect("row id");
+        let out = w.store_a.put_edition2_statement(&st, None).await;
+        println!("grant to {to} on A: {out:?}");
+        let _ = out.expect("the minter's node keeps its grant");
+        grants.push(id);
+    }
+    assert_ne!(grants[0], grants[1], "one row per key");
+    for (g, what) in grants.iter().zip(["to the first key", "to the later key"]) {
+        for (peer, want) in [
+            (&nb2, MayReceive::Yes),
+            (&w.nb, MayReceive::Yes),
+            (&w.nx, MayReceive::No),
+        ] {
+            assert_eq!(
+                may_receive(dir_a.as_ref(), g, &peer.pen.iss)
+                    .await
+                    .expect("grant audience"),
+                want,
+                "the grant {what}, asked for node {}",
+                peer.pen.iss
+            );
+        }
+        deliver(&w.store_a, &w.na, &store_c, &nb2, g).await;
+    }
 }
 
 /// A node bound in the room by a key that is NOT of the room's wrap set is
