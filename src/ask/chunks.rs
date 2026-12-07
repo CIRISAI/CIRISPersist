@@ -1409,6 +1409,33 @@ where
     ))
 }
 
+/// v62.2.0 (Edge's wiring) — **the held file rows that name the stream
+/// `stream_id`**, ascending by row id: the candidates at that address
+/// (V306), each decoded and kept only where its body names the stream.
+///
+/// # Errors
+/// [`ChunkError`] for a read failure.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn file_rows_of_stream<D>(
+    dir: &D,
+    stream_id: &str,
+) -> Result<Vec<RowId>, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let mut out = Vec::new();
+    for id in
+        crate::ask::rows::rows_at_address(dir, crate::ask::blobs::FILE_FAMILY, stream_id).await?
+    {
+        if let Some(f) = file_row_of(dir, &id).await? {
+            if f.address == FileAddress::Stream(stream_id.to_owned()) {
+                out.push(id);
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// What a blob is to a chunked file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FileBlobKind {

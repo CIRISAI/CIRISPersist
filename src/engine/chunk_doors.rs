@@ -189,6 +189,18 @@ impl Engine {
         on_backend!(self, b => chunks::file_blobs_of(b, sha256).await)
     }
 
+    /// v62.2.0 (Edge's wiring) — **the held file rows that name the stream
+    /// `stream_id`**, ascending by row id ([`chunks::file_rows_of_stream`]),
+    /// read by address (V306): Edge kept a memo from stream to row. Several
+    /// rows may name one stream; each is a held `file:{version}` row whose
+    /// body names it. Says nothing of the manifest or the chunks.
+    ///
+    /// # Errors
+    /// [`ChunkError`] for a read failure.
+    pub async fn file_rows_of_stream(&self, stream_id: &str) -> Result<Vec<RowId>, ChunkError> {
+        on_backend!(self, b => chunks::file_rows_of_stream(b, stream_id).await)
+    }
+
     /// **The whole chunked file `row`**, every chunk checked against its
     /// digest and, in a private room, opened under the key of its stream
     /// epoch in `keys`. `None` while the manifest or a chunk is missing.

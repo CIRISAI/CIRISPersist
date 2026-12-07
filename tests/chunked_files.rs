@@ -509,6 +509,15 @@ async fn run(dsn: &str, base: u64) {
         placed(FileBlobKind::Chunk(3)),
         "a chunk of a file row of unknown address"
     );
+    // v62.2.0 (Edge's wiring) — from a stream to its file row.
+    assert_eq!(e.file_rows_of_stream(&sid).await.unwrap(), vec![file]);
+    assert!(
+        e.file_rows_of_stream("file-no-such-stream")
+            .await
+            .unwrap()
+            .is_empty(),
+        "a stream no held row names"
+    );
     // Any order.
     for i in [3usize, 0, 4, 1, 2] {
         assert_eq!(

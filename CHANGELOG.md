@@ -89,7 +89,9 @@ these are the reads that were missing.
   `(family, row_id)` index on every backend that has one. A directory
   without the index (the capsule proxy) reads every row, as before.
   `file_blobs_of` no longer loads an inline blob's body to learn it is not
-  a manifest: it reads the blob's stored kind.
+  a manifest: it reads the blob's stored kind. `Engine::file_rows_of_stream`
+  answers the held file rows that name a stream, so a caller needs no memo
+  from stream to row.
 
 ## [62.1.1] - 2026-12-06
 
