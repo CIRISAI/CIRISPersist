@@ -5,12 +5,15 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [62.3.0] - unreleased
+## [62.3.0] - 2026-12-07
 
 A FLAG DAY with every peer (CIRISPersist#1323; CIRISConstitution#262, CC
 v1.0-rc23 3.3.2). A key grant is addressed to a VOICE. A node of this
-release refuses a grant without `recipient_key`, and a 62.2 node refuses one
-with it. Eric decides when the roll happens.
+release refuses a grant without `recipient_key`, and a 62.1 node refuses one
+with it. Contacts and chats on a person's later devices stand on it.
+
+This release also carries everything under 62.2.0 below (the file reads by
+address, V306), which was never tagged on its own.
 
 ### Changed (breaking)
 - **`key_grant:{axis}:v1` carries `recipient_key`**, REQUIRED on every axis;
@@ -90,7 +93,9 @@ with it. Eric decides when the roll happens.
   family's recipients come from `ConcludedRoom::wrap_to()`, the same read a
   room minter uses. The content-grant walk emits grants of the new shape.
 
-## [62.2.0] - unreleased
+## [62.2.0] - 2026-12-07
+
+Never tagged on its own: it ships in 62.3.0.
 
 The reads Edge needs to move large files between more than two holders
 (CIRISPersist#1283). Persist has kept and served chunked files since 62.0.3;
