@@ -68,8 +68,9 @@ these are the reads that were missing.
   that another held file row (one this node does not itself cut) or a held
   `trace:complete:v1` row names, and never deletes a chunked file's stored
   object through an inline row's address. The chunk cut reads the same.
-  The check and the delete are not one transaction yet (#1302's other
-  items).
+  Both arms are witnessed in `tests/custody_receipts.rs`: a second member's
+  file row at the same digest, and a held trace row's body. The check and
+  the delete are not one transaction yet (#1302's other items).
 
 ## [62.1.1] - 2026-12-06
 
