@@ -6997,13 +6997,13 @@ impl Engine {
                 },
                 _ => GrantAt::SelfScope,
             };
-            let roster = g.roster.map(|r| r.0);
+            let roster: Vec<[u8; 32]> = g.roster.iter().map(|r| r.0).collect();
             let draft = match key_grant(
                 &pen,
                 &GrantTo {
                     voice: &g.voice,
                     key: &g.recipient,
-                    roster: roster.as_ref(),
+                    roster: &roster,
                 },
                 &GrantAxis::Content {
                     at_rest_sha256: g.at_rest_sha256,

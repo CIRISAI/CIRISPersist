@@ -17,7 +17,7 @@ with it. Eric decides when the roll happens.
   without it the door refuses, `edition2_payload_invalid`. `sub` is the
   recipient voice: the person where a roster seats identity keys, or the
   seated room voice in a private room. One row per key of the voice.
-- **`ask::produce::key_grant(pen, &GrantTo { voice, key, roster }, …)`**.
+- **`ask::produce::key_grant(pen, &GrantTo { voice, key, roster }, …)`**, where `roster` is a slice of heads.
   `key_grants` takes `(GrantTo, wrapped_dek)` pairs. The draft cites
   `roster`, the head of the voice's key roster that seats `key`, under
   `refs.also.cites`. This is the Constitution's ruling of 2026-12-07: the key
@@ -48,9 +48,17 @@ with it. Eric decides when the roll happens.
   projected only where it concludes, or where its reading still waits on
   rows not yet held.
 - `ask::seats::key_voice_at` returns the Kernel's two answers for a key at a
-  row. `seats::Device::roster_row` is the self-roster row that seats a
-  device; `content_grants::Recipient` and `NewGrant` carry the voice and that
-  row, and the content-grant walk emits grants of the new shape.
+  row.
+- **`ask::seats::wrap_set_to(dir, room)`** and **`ConcludedRoom::wrap_to()`**
+  give the wrap set as grants state it: one `WrapTo { voice, key,
+  roster_heads }` per live key of each seated voice. `roster_heads` are the
+  heads of the voice's key roster (the Kernel's `Seats::tips` over the
+  voice, else its founding `key:record`); a grant cites them. Citing the
+  newest heads, not the row that added the key, puts any later end of the
+  key in the grant's past.
+- `seats::Device::roster_heads` holds the same heads for a person's devices.
+  `content_grants::Recipient` and `NewGrant` carry the voice and those
+  heads, and the content-grant walk emits grants of the new shape.
 
 ## [62.2.0] - unreleased
 

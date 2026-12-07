@@ -468,7 +468,7 @@ async fn key_grants_state_their_placement_and_pass_verify() {
     let to_b = GrantTo {
         voice: &b.pen.iss,
         key: &b.pen.iss,
-        roster: Some(&b_roster),
+        roster: std::slice::from_ref(&b_roster),
     };
     let axis = GrantAxis::Epoch {
         community: GROUP,
@@ -490,7 +490,7 @@ async fn key_grants_state_their_placement_and_pass_verify() {
                 GrantTo {
                     voice: &a.pen.iss,
                     key: &a.pen.iss,
-                    roster: None,
+                    roster: &[],
                 },
                 &b"wrapped-for-a"[..],
             ),
@@ -1228,7 +1228,7 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
     let to_b = GrantTo {
         voice: &b.pen.iss,
         key: &b.pen.iss,
-        roster: Some(&b_roster),
+        roster: std::slice::from_ref(&b_roster),
     };
     let voice = hash(0xF2);
     let axis = GrantAxis::Epoch {

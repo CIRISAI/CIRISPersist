@@ -146,9 +146,9 @@ pub struct Recipient {
     pub voice: Key,
     /// The device key (the grant's `recipient_key`).
     pub key: Key,
-    /// The voice's roster row that seats the key (the grant cites it,
-    /// [`seats::Device::roster_row`]); `None` for a seat of no roster.
-    pub roster: Option<RowId>,
+    /// The voice roster's heads the grant cites
+    /// ([`seats::Device::roster_heads`]); empty for a seat of no roster.
+    pub roster: Vec<RowId>,
     /// `encryption_pubkeys.x25519` (32 bytes).
     pub x25519: Vec<u8>,
     /// `encryption_pubkeys.ml_kem_768` (1184 bytes).
@@ -181,7 +181,7 @@ fn sort_into(out: &mut Recipients, voice: &Key, key: &Key, device: Option<&seats
         Some((x, m)) if !x.is_empty() && !m.is_empty() => out.granted.push(Recipient {
             voice: voice.clone(),
             key: key.clone(),
-            roster: device.and_then(|d| d.roster_row),
+            roster: device.map(|d| d.roster_heads.clone()).unwrap_or_default(),
             x25519: x.clone(),
             ml_kem_768: m.clone(),
         }),
@@ -238,8 +238,8 @@ pub struct NewGrant {
     pub voice: Key,
     /// The recipient device (the grant row's `recipient_key`).
     pub recipient: Key,
-    /// The voice's roster row that seats the recipient (cited).
-    pub roster: Option<RowId>,
+    /// The voice roster's heads (cited).
+    pub roster: Vec<RowId>,
     /// The `KeyGrantWrapV2` JSON.
     pub wrapped_dek: String,
     /// Whose content it is.
@@ -330,7 +330,7 @@ where
             at_rest_sha256: *address,
             voice: r.voice.clone(),
             recipient: r.key.clone(),
-            roster: r.roster,
+            roster: r.roster.clone(),
             wrapped_dek: wrap,
             cohort: cohort.clone(),
         });

@@ -811,7 +811,34 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
     // row's causal past. The later device gets a new row of the same mint.
     use ciris_persist::ask::key_grants::{grant_reading, GrantReading};
     use ciris_persist::ask::produce::GrantTo;
-    let later_add = RowId::of_statement(&by_new).expect("row id");
+    // The wrap set as grants state it: per key, its voice and the heads of
+    // the voice's roster to cite.
+    use ciris_persist::ask::seats::wrap_set_to;
+    let wt = wrap_set_to(dir_a.as_ref(), &gid)
+        .await
+        .expect("wrap set to");
+    println!("wrap_set_to: {wt:?}");
+    let entry = |k: &str| {
+        wt.iter()
+            .find(|e| e.key == k)
+            .unwrap_or_else(|| panic!("{k} is in the wrap set"))
+            .clone()
+    };
+    let (first, later, other) = (
+        entry(&w.rb.pen.iss),
+        entry(&rb2.pen.iss),
+        entry(&w.ra.pen.iss),
+    );
+    assert_eq!(first.voice, w.rb.pen.iss, "the first key is the voice");
+    assert_eq!(
+        later.voice, w.rb.pen.iss,
+        "the later key speaks as the voice"
+    );
+    assert!(!later.roster_heads.is_empty(), "the voice has roster heads");
+    let heads = |e: &ciris_persist::ask::seats::WrapTo| -> Vec<[u8; 32]> {
+        e.roster_heads.iter().map(|r| r.0).collect()
+    };
+    let (first_h, later_h, other_h) = (heads(&first), heads(&later), heads(&other));
     let mint = |to: GrantTo<'_>, wrapped: &'static [u8]| {
         key_grant(
             &w.ra.pen,
@@ -837,17 +864,17 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
     for (to, wrapped) in [
         (
             GrantTo {
-                voice: &w.rb.pen.iss,
-                key: &w.rb.pen.iss,
-                roster: Some(&w.head_b.0),
+                voice: &first.voice,
+                key: &first.key,
+                roster: &first_h,
             },
             &b"wrapped to the first key"[..],
         ),
         (
             GrantTo {
-                voice: &w.rb.pen.iss,
-                key: &rb2.pen.iss,
-                roster: Some(&later_add.0),
+                voice: &later.voice,
+                key: &later.key,
+                roster: &later_h,
             },
             &b"wrapped to the later key"[..],
         ),
@@ -876,16 +903,25 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
             GrantTo {
                 voice: &nb2.pen.iss,
                 key: &nb2.pen.iss,
-                roster: None,
+                roster: &[],
             },
             GrantReading::NotSeat,
         ),
         (
-            "the later key, citing no roster row that seats it",
+            "the later key, citing no roster head",
             GrantTo {
                 voice: &w.rb.pen.iss,
                 key: &rb2.pen.iss,
-                roster: None,
+                roster: &[],
+            },
+            GrantReading::KeyNotOfVoice,
+        ),
+        (
+            "the later key, citing a head from before its add",
+            GrantTo {
+                voice: &w.rb.pen.iss,
+                key: &rb2.pen.iss,
+                roster: std::slice::from_ref(&w.head_b.0),
             },
             GrantReading::KeyNotOfVoice,
         ),
@@ -894,7 +930,7 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
             GrantTo {
                 voice: &w.rb.pen.iss,
                 key: &w.ra.pen.iss,
-                roster: Some(&w.head_a.0),
+                roster: &other_h,
             },
             GrantReading::KeyNotOfVoice,
         ),

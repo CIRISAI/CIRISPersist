@@ -1742,20 +1742,22 @@ pub enum GrantAxis<'a> {
 
 /// v62.3.0 (CIRISPersist#1323; CC rc23 3.3.2) — whom a key grant is to: the
 /// voice (`sub`), the one key of it the wrap is made to (`recipient_key`),
-/// and the newest head the sealer holds of the voice's key roster in which
+/// and the newest heads the sealer holds of the voice's key roster, in which
 /// that key is seated (`refs.also.cites`; the Constitution's ruling of
-/// 2026-12-07: a key is the voice's only where that head is in the row's
-/// causal past). `roster` is `None` only where the key IS the voice and the
-/// voice has no roster (an agent's, a node's seat).
+/// 2026-12-07: a key is the voice's only where such a head is in the row's
+/// causal past). Read them with [`crate::ask::seats::wrap_set_to`] (a room)
+/// or [`crate::ask::seats::devices_of`] (a person). `roster` is empty only
+/// where the key IS the voice and the voice has no roster (an agent's, a
+/// node's seat).
 #[derive(Clone, Copy, Debug)]
 pub struct GrantTo<'a> {
     /// The recipient voice: the person, or a private room's seated voice.
     pub voice: &'a str,
     /// The one key of the voice the wrap is made to.
     pub key: &'a str,
-    /// The head of the voice's key roster that seats `key` (a self roster
-    /// for an identity key, the voice roster for a room key).
-    pub roster: Option<&'a Digest32>,
+    /// The heads of the voice's key roster that seats `key` (a self roster
+    /// for an identity key, the voice roster for a room key), cited.
+    pub roster: &'a [Digest32],
 }
 
 /// **A KEY GRANT**: `key_grant:{axis}:v1` (row type `scores`, authored by the
@@ -1887,7 +1889,7 @@ pub fn key_grant(
     m.push((t("asserted_at"), Value::Uint(asserted_at_ms)));
     // The recipient voice's roster head, cited so the key is the voice's in
     // the row's causal past (CC rc23 3.3.2, the Constitution's ruling).
-    let cites: Vec<Digest32> = to.roster.into_iter().copied().collect();
+    let cites: Vec<Digest32> = to.roster.to_vec();
     match placement {
         GrantAt::SelfScope => {
             m.push((t("cohort_scope"), t("self")));
