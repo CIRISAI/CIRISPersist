@@ -52,6 +52,18 @@ with it. Eric decides when the roll happens.
   a void, an earlier-shape row, or a reading that waits never takes a key's
   slot in the first-write-wins grant table.
 - `ask::seats::key_of_voice_at_row(dir, key, voice, row)`.
+- **`key_grants::unreached(dir, community, minter, epoch) -> Vec<WrapTo>`**
+  (CC 4.4.3.22): the room's wrap set, less every key that a CONCLUDING row of
+  the mint names in `recipient_key`. This is the minter's work list, at an
+  admission and in the sweep that re-grants earlier-shape mints. Epoch grants
+  are indexed by mint (`store::mint_address`, on the V306 `address` column),
+  so the read is indexed; rows held before it are read through the NULL arm.
+- **`key_grants::concluded_grants_to(dir, voice) -> Vec<(RowId, Key)>`**:
+  the grants to a voice that conclude, with their keys, for install. It is
+  read by `sub` (indexed).
+- **The flag day carries no grandfather window.** Earlier-shape grants are
+  not read. Keys a node has already installed stay installed; minters
+  re-grant their live epochs through `unreached`.
 - **`ask::seats::wrap_set_to(dir, room)`** and **`ConcludedRoom::wrap_to()`**
   give the wrap set as grants state it: one `WrapTo { voice, key,
   roster_heads }` per live key of each seated voice. `roster_heads` are the

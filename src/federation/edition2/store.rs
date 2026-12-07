@@ -125,6 +125,14 @@ pub fn placement_of(row: &AdmittedRow) -> (Option<String>, Option<String>) {
 /// The family of a file row (`file:{version}`).
 pub const FILE_FAMILY: &str = "file:.version";
 
+/// v62.3.0 (CIRISPersist#1323; CC 4.4.3.22) — the address of one epoch mint,
+/// `(community, minter, epoch)`: every `key_grant:epoch:v1` row of the mint is
+/// indexed under it, so "the keys a mint reached" is one indexed read.
+#[must_use]
+pub fn mint_address(community: &str, minter: &str, epoch: u64) -> String {
+    format!("mint:{epoch}:{community}:{minter}")
+}
+
 /// v62.2.0 (V306; Edge's file wiring) — the `address` column of a stored
 /// row, read from the already-decoded row: a file row's body `digest` (as
 /// `sha256:` and 64 lowercase hex) or `stream_id`, a trace row's
@@ -132,6 +140,7 @@ pub const FILE_FAMILY: &str = "file:.version";
 /// (each as `sha256:` and 64 lowercase hex). `None` for
 /// any other row, and for a file or trace row whose member is not of that
 /// form (such a row is no file the blob plane reads, `ask::blobs::file_row_of`).
+/// v62.3.0: an epoch key grant's mint ([`mint_address`]).
 /// Decides nothing: the address reads decode every row they are handed.
 #[must_use]
 pub fn address_of(row: &AdmittedRow) -> Option<String> {
@@ -168,6 +177,15 @@ pub fn address_of(row: &AdmittedRow) -> Option<String> {
     {
         let d = crate::present::blob::one_digest(row.payload.get_text("evidence_refs")?)?;
         return Some(format!("sha256:{}", hex::encode(d)));
+    }
+    // An epoch key grant: its mint.
+    let text = |m: &str| row.payload.get_text(m).and_then(Value::as_text);
+    if text("dimension") == Some("key_grant:epoch:v1") {
+        let epoch = match row.payload.get_text("epoch")? {
+            Value::Uint(e) => *e,
+            _ => return None,
+        };
+        return Some(mint_address(text("community")?, text("minter")?, epoch));
     }
     None
 }

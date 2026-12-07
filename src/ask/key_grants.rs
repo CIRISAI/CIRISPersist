@@ -168,3 +168,96 @@ where
         not_presentable: Vec::new(),
     })
 }
+
+/// The `key_grant:{axis}` family id, as rows are stored under it.
+fn grant_family() -> Option<&'static str> {
+    static F: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    F.get_or_init(|| crate::federation::edition2::emit::family_of_dimension("key_grant:epoch:v1"))
+        .as_deref()
+}
+
+/// **The grants to `voice` that conclude** (CC rc23 3.3.2): every held
+/// `key_grant:*` row whose `sub` is `voice` (the indexed read by family and
+/// `sub`), kept where [`grant_reading_of`] reads `Concludes`, as `(row, the
+/// key the wrap is made to)`. A node installs the ones whose key is its own.
+/// A row whose reading waits is left out (it is not yet a grant).
+///
+/// # Errors
+/// A row read, or a reading that fails other than by waiting.
+pub async fn concluded_grants_to<D>(dir: &D, voice: &Key) -> Result<Vec<(RowId, Key)>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(family) = grant_family() else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for id in rows::rows_about_in_family(dir, family, voice).await? {
+        let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        match grant_reading_of(dir, &p).await {
+            Ok(GrantReading::Concludes { key, .. }) => out.push((id, key)),
+            Ok(_) | Err(AskError::Waiting { .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(out)
+}
+
+/// **The keys a mint has not reached** (CC 4.4.3.22: a mint reached key K
+/// exactly when a row of the mint names K in `recipient_key`; only rows that
+/// conclude count). The room's wrap set as grants state it
+/// ([`seats::ConcludedRoom::wrap_to`]) less every key a concluding
+/// `key_grant:epoch:v1` row of `(community, minter, epoch)` names: the
+/// minter's work list, at an admission (the current epoch) and in the sweep
+/// that re-grants earlier-shape mints (every live epoch). The mint's rows are
+/// one indexed read ([`crate::federation::edition2::store::mint_address`]);
+/// a row held before the index is read too, and its members are checked.
+///
+/// # Errors
+/// As [`seats::concluded_room`]; a row read.
+pub async fn unreached<D>(
+    dir: &D,
+    community: &str,
+    minter: &Key,
+    epoch: u64,
+) -> Result<Vec<seats::WrapTo>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(gid) = seats::group_id32(community) else {
+        return Ok(Vec::new());
+    };
+    let wrap = seats::concluded_room(dir, &gid).await?.wrap_to();
+    let Some(family) = grant_family() else {
+        return Ok(wrap);
+    };
+    let address = crate::federation::edition2::store::mint_address(community, minter, epoch);
+    let mut reached: std::collections::BTreeSet<Key> = std::collections::BTreeSet::new();
+    for id in rows::rows_at_address(dir, family, &address).await? {
+        let Loaded::Row(p) = rows::load_row(dir, &id).await? else {
+            continue;
+        };
+        let Some(payload) = p.payload.as_ref() else {
+            continue;
+        };
+        let of_mint = text_of(payload, "community") == Some(community)
+            && text_of(payload, "minter") == Some(minter.as_str())
+            && payload.get_text("epoch") == Some(&ciris_verify_core::cde::Value::Uint(epoch));
+        if !of_mint {
+            continue;
+        }
+        match grant_reading_of(dir, &p).await {
+            Ok(GrantReading::Concludes { key, .. }) => {
+                reached.insert(key);
+            }
+            Ok(_) | Err(AskError::Waiting { .. }) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(wrap
+        .into_iter()
+        .filter(|w| !reached.contains(&w.key))
+        .collect())
+}

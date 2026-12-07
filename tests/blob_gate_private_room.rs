@@ -809,7 +809,9 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
     // head of the voice's roster that seats that key (`refs.also.cites`, the
     // Constitution's ruling of 2026-12-07), so the key is the voice's in the
     // row's causal past. The later device gets a new row of the same mint.
-    use ciris_persist::ask::key_grants::{grant_reading, GrantReading};
+    use ciris_persist::ask::key_grants::{
+        concluded_grants_to, grant_reading, unreached, GrantReading,
+    };
     use ciris_persist::ask::produce::GrantTo;
     // The wrap set as grants state it: per key, its voice and the heads of
     // the voice's roster to cite.
@@ -866,6 +868,22 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
         )
         .expect("grant draft")
     };
+    // CC 4.4.3.22: before any grant of the mint, every key is unreached.
+    let unreached_keys = || async {
+        unreached(dir_a.as_ref(), &w.group, &w.ra.pen.iss, 1)
+            .await
+            .expect("unreached")
+            .into_iter()
+            .map(|t| t.key)
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+    let before = unreached_keys().await;
+    for k in [&w.ra.pen.iss, &w.rb.pen.iss, &rb2.pen.iss] {
+        assert!(
+            before.contains(k),
+            "{k} is unreached before the mint's grants"
+        );
+    }
     let mut grants = Vec::new();
     for (to, wrapped) in [
         (first.grant_to(), &b"wrapped to the first key"[..]),
@@ -941,6 +959,33 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
         assert!(r.void_token().is_some(), "{what} names its void");
     }
     assert_ne!(grants[0], grants[1], "one row per key");
+    // Reach counts concluding rows only: the void naming the minter's own key
+    // under this voice does not reach it.
+    let after = unreached_keys().await;
+    assert!(
+        !after.contains(&w.rb.pen.iss) && !after.contains(&rb2.pen.iss),
+        "both keys of the voice are reached: {after:?}"
+    );
+    assert!(
+        after.contains(&w.ra.pen.iss),
+        "a void reaches nothing: {after:?}"
+    );
+    // Install: the grants to the voice that conclude, with their keys.
+    let to_voice = concluded_grants_to(dir_a.as_ref(), &w.rb.pen.iss)
+        .await
+        .expect("grants to the voice");
+    assert_eq!(
+        to_voice,
+        vec![
+            (grants[0], w.rb.pen.iss.clone()),
+            (grants[1], rb2.pen.iss.clone())
+        ]
+        .into_iter()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>(),
+        "the two concluding grants to the voice, and not the voids"
+    );
     for (g, what) in grants.iter().zip(["to the first key", "to the later key"]) {
         for (peer, want) in [
             (&nb2, MayReceive::Yes),
