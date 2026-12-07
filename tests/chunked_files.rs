@@ -34,8 +34,8 @@
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::blobs::{self, MayServe, PutOutcome};
 use ciris_persist::ask::chunks::{
-    open_chunk, plan_file, ChunkOutcome, FileBlobAt, FileBlobKind, ManifestOutcome, StreamKey,
-    HEAD_NOT_THE_PRODUCERS, INSTANT_FINER_THAN_SUBSTRATE, MANIFEST_NOT_BOUND,
+    open_chunk, plan_file, ChunkOutcome, FileBlobAt, FileBlobKind, Holders, ManifestOutcome,
+    StreamKey, HEAD_NOT_THE_PRODUCERS, INSTANT_FINER_THAN_SUBSTRATE, MANIFEST_NOT_BOUND,
     WITNESS_COSIGNATURE_REFUSED,
 };
 use ciris_persist::ask::produce::{
@@ -209,6 +209,11 @@ async fn run(dsn: &str, base: u64) {
         e.put_file_chunk(&file, 0, &plan.chunks[0]).await.unwrap(),
         ChunkOutcome::NoManifest,
         "a chunk before its manifest waits"
+    );
+    assert_eq!(
+        e.file_holders(&b.pen.iss, &file).await.unwrap(),
+        Holders::NoManifest,
+        "v62.2.0: before the manifest is held, no receipt can be read as this file's"
     );
     // A manifest that is not the row's (another size) is refused.
     let other = plan_file(&sid, &big[..30_000], 10_000, None).unwrap();
@@ -600,8 +605,18 @@ async fn run(dsn: &str, base: u64) {
     };
     // A receipt for the manifest, and one for chunk 1, are not a receipt for
     // chunk 0 (K42 / CC C46: per stored object).
-    receipt(plan.manifest_sha256, base + 1990).await;
     receipt(c1, base + 1995).await;
+    assert_eq!(
+        e.file_holders(&b.pen.iss, &file).await.unwrap(),
+        Holders::Nodes(Vec::new()),
+        "v62.2.0: a receipt for a chunk does not make a holder of the file"
+    );
+    receipt(plan.manifest_sha256, base + 1990).await;
+    assert_eq!(
+        e.file_holders(&b.pen.iss, &file).await.unwrap(),
+        Holders::Nodes(vec![a.pen.iss.clone()]),
+        "v62.2.0: the manifest's receipt does"
+    );
     assert_eq!(
         offer(&b).await,
         "own_receipt_pending",

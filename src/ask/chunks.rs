@@ -1046,6 +1046,78 @@ where
     }))
 }
 
+/// The most nodes [`holders_of`] answers.
+pub const HOLDERS_MAX: usize = 64;
+
+/// Who holds a file's bytes ([`holders_of`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Holders {
+    /// The NODE keys with a `here` in force for the file's root object (an
+    /// inline file's one blob; a chunked file's manifest), this node left
+    /// out, ascending, at most [`HOLDERS_MAX`]. In a private room the
+    /// receipt is signed by a room key: the nodes are those the key owns in
+    /// that room. Empty: no receipt in force is held.
+    Nodes(Vec<crate::present::Key>),
+    /// A chunked file whose manifest (bound to its head) is not held here. A
+    /// receipt names a digest and not the file row (CC 3.1.3.3), so until
+    /// the manifest is held no receipt can be read as this file's. A wait.
+    NoManifest,
+    /// `row` is not a held file row.
+    NoFileRow,
+    /// The file's bytes ride in its row: there is nothing to pull.
+    BytesInRow,
+}
+
+/// v62.2.0 (CIRISPersist#1283; Edge's `holders_of`) — **the nodes that hold
+/// the file `row`**, by the receipts this node holds. The receipts in force
+/// are the Kernel's reading ([`crate::ask::blobs::holding_keys_in_force`]);
+/// persist maps a private room's holding key to the nodes it owns in that
+/// room ([`crate::ask::audience::nodes_of_room_keys`]). A holder of the
+/// manifest may not hold every chunk: what a peer has of the chunks is
+/// learned by asking it. Whether a blob may be pulled from a holder is the
+/// receive gate's answer, not this read's.
+///
+/// # Errors
+/// [`ChunkError`] for a read failure; a wait of the blob plane (a room not
+/// readable yet).
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn holders_of<D>(
+    dir: &D,
+    me: &crate::present::Key,
+    row: &RowId,
+) -> Result<Holders, ChunkError>
+where
+    D: crate::federation::blob_admit::BlobFloorStore,
+{
+    let Some(f) = file_row_of(dir, row).await? else {
+        return Ok(Holders::NoFileRow);
+    };
+    if f.bytes.is_some() {
+        return Ok(Holders::BytesInRow);
+    }
+    let (sha, named) = match &f.address {
+        FileAddress::Digest(d) => (*d, Vec::new()),
+        FileAddress::Stream(sid) => match manifest_of_stream(dir, sid).await? {
+            Some(m) => (m.sha256, vec![m.named(sid)]),
+            None => return Ok(Holders::NoManifest),
+        },
+    };
+    let Some(held) = crate::ask::blobs::holding_keys_in_force(dir, row, &sha, &named).await? else {
+        return Ok(Holders::NoFileRow);
+    };
+    let mut nodes = match (held.private, &held.group) {
+        (true, Some(g)) => crate::ask::audience::nodes_of_room_keys(dir, &held.keys, g)
+            .await
+            .map_err(BlobPlaneError::Audience)?,
+        (true, None) => std::collections::BTreeSet::new(),
+        (false, _) => held.keys,
+    };
+    nodes.remove(me);
+    Ok(Holders::Nodes(
+        nodes.into_iter().take(HOLDERS_MAX).collect(),
+    ))
+}
+
 /// What a blob is to a chunked file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum FileBlobKind {

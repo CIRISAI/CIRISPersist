@@ -26,6 +26,7 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::blobs::{may_offer_blob, may_receive_blob, own_receipt};
+use ciris_persist::ask::chunks::Holders;
 use ciris_persist::ask::produce::{accept_invitation, counted_widening, propose_member};
 use ciris_persist::ask::produce::{
     file_row, found_room, further_voice, key_record, owner_binding, BindingScope, Change,
@@ -388,6 +389,14 @@ async fn post(w: &Pair) -> Posted {
         "own_receipt_pending",
         "the member's node is in the audience; the holder has not signed its `here` yet"
     );
+    assert_eq!(
+        w.store_a
+            .file_holders(&w.nb.pen.iss, &file)
+            .await
+            .expect("holders"),
+        Holders::Nodes(Vec::new()),
+        "no receipt in force yet: no holder"
+    );
     let here = own_receipt(
         dir_a.as_ref(),
         &w.ra.pen,
@@ -453,6 +462,32 @@ async fn a_private_rooms_file_moves_between_its_members_nodes(dsn: &str, dsn_b: 
             .len(),
         1,
         "the file row is held on the reader's node"
+    );
+    // v62.2.0 — who holds it, as node keys: the receipt is the room key's,
+    // the holder answered is the node that key owns in the room.
+    assert_eq!(
+        w.store_b
+            .file_holders(&w.nb.pen.iss, &p.file)
+            .await
+            .expect("holders"),
+        Holders::Nodes(vec![w.na.pen.iss.clone()]),
+        "the reader's node is told the holder's NODE key"
+    );
+    assert_eq!(
+        w.store_a
+            .file_holders(&w.na.pen.iss, &p.file)
+            .await
+            .expect("holders"),
+        Holders::Nodes(Vec::new()),
+        "the asking node is left out"
+    );
+    assert_eq!(
+        w.store_a
+            .file_holders(&w.na.pen.iss, &w.founding)
+            .await
+            .expect("holders"),
+        Holders::NoFileRow,
+        "a row that is not a file row"
     );
     assert_eq!(
         offer(&w, &p, &w.nb).await,

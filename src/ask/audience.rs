@@ -690,6 +690,54 @@ where
     Ok(out)
 }
 
+/// v62.2.0 (CIRISPersist#1283) — the nodes that the room keys `keys` own
+/// IN-ROOM in the room `group` names: the inverse of [`room_keys_of`], which
+/// stays the one rule (a node is answered only when `room_keys_of` of it
+/// holds one of `keys`). A private room's receipt is signed by a room key; a
+/// peer is linked by its node key.
+///
+/// # Errors
+/// [`AudienceError`] for a read failure.
+// SLOW(lead): the candidates are found by a scan of the owner bindings held;
+// needs an index of in-room bindings by room.
+pub(crate) async fn nodes_of_room_keys<D>(
+    dir: &D,
+    keys: &BTreeSet<Key>,
+    group: &str,
+) -> Result<BTreeSet<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut candidates = BTreeSet::new();
+    if keys.is_empty() {
+        return Ok(candidates);
+    }
+    for id in rows::rows_by_family(dir, &family_id(OWNERSHIP_PREFIX)).await? {
+        if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+            let in_this_room = r.payload.as_ref().is_some_and(|p| {
+                ["community_id", "family_id"]
+                    .iter()
+                    .any(|m| p.get_text(m).and_then(|v| v.as_text()) == Some(group))
+            });
+            let by = r.author.as_deref().unwrap_or(r.signer.as_str());
+            if in_this_room && keys.contains(by) {
+                candidates.insert(r.sub.clone());
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    for node in candidates {
+        if room_keys_of(dir, &node, group)
+            .await?
+            .iter()
+            .any(|k| keys.contains(k))
+        {
+            out.insert(node);
+        }
+    }
+    Ok(out)
+}
+
 /// The owner bindings among `ids` NOT authored by a room key. A room key's
 /// in-room binding of a node (a member's device owning it inside one room) is
 /// another axis than the node's owner: counted with the owner's bindings, a

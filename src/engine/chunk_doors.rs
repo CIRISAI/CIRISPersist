@@ -10,7 +10,8 @@
 
 use super::{BackendDispatch, Engine};
 use crate::ask::chunks::{
-    self, ChunkError, ChunkOutcome, FileBlobAt, FileManifest, Holdings, ManifestOutcome, StreamKey,
+    self, ChunkError, ChunkOutcome, FileBlobAt, FileManifest, Holders, Holdings, ManifestOutcome,
+    StreamKey,
 };
 use crate::federation::edition2::names::RowId;
 use crate::present::k5::blob::Verdict;
@@ -111,6 +112,16 @@ impl Engine {
     /// [`ChunkError`] for a read failure.
     pub async fn file_holdings(&self, row: &RowId) -> Result<Option<Holdings>, ChunkError> {
         on_backend!(self, b => chunks::holdings(b, row).await)
+    }
+
+    /// v62.2.0 (CIRISPersist#1283) — **the nodes that hold the file `row`**
+    /// (inline or chunked), by the receipts in force this node holds, `me`
+    /// left out ([`chunks::holders_of`], [`Holders`]).
+    ///
+    /// # Errors
+    /// [`ChunkError`] for a read failure or a wait of the blob plane.
+    pub async fn file_holders(&self, me: &Key, row: &RowId) -> Result<Holders, ChunkError> {
+        on_backend!(self, b => chunks::holders_of(b, me, row).await)
     }
 
     /// v62.2.0 (CIRISPersist#1283) — **from a blob digest to the held chunked

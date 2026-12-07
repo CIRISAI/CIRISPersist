@@ -19,6 +19,17 @@ these are the reads that were missing.
   Edge kept this mapping in memory and a restarted holder refused chunks of
   files it held. The chunk itself need not be held.
 
+- **Who holds a file.** `Engine::file_holders(me, row)` answers
+  `ask::chunks::Holders`: the NODE keys with a receipt (`here`) in force for
+  the file's root object (an inline file's blob, a chunked file's manifest),
+  the asking node left out, ascending, at most 64. Which receipts are in
+  force is the Kernel's reading (`blob::held_here`). In a private room the
+  receipt is signed by a room key; the answer is the nodes that key owns in
+  that room, which is a key a peer can be linked by. `NoManifest` for a
+  chunked file whose manifest is not held yet: a receipt names a digest and
+  not the file row, so before the manifest is held no receipt can be read as
+  this file's. `BytesInRow` and `NoFileRow` are the other answers.
+
 ## [62.1.1] - unreleased
 
 A node no longer reads itself unowned over a half-delivered addressed row

@@ -280,6 +280,20 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
     }
     assert_eq!(offer(true).await.unwrap().word(), "go");
     assert_eq!(receive().await.unwrap().word(), "go");
+    // v62.2.0 — the holders read: at a clear scope the receipt's signer is
+    // the node itself.
+    {
+        use ciris_persist::ask::chunks::Holders;
+        assert_eq!(
+            e.file_holders(&b.pen.iss, &file).await.expect("holders"),
+            Holders::Nodes(vec![a.pen.iss.clone()])
+        );
+        assert_eq!(
+            e.file_holders(&a.pen.iss, &file).await.expect("holders"),
+            Holders::Nodes(Vec::new()),
+            "the asking node is left out"
+        );
+    }
 
     // A later `none` by the same holder ends the receipt.
     let none = custody_ack(
@@ -303,6 +317,11 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
         .expect("none kept");
     assert_eq!(offer(true).await.unwrap().word(), "own_receipt_pending");
     assert_eq!(receive().await.unwrap().word(), "sender_no_receipt");
+    assert_eq!(
+        e.file_holders(&b.pen.iss, &file).await.expect("holders"),
+        ciris_persist::ask::chunks::Holders::Nodes(Vec::new()),
+        "a later `none` ends the holder"
+    );
 
     // ── a small file: bytes in its row, no receipt, erased whole ──
     let small = format!("small file {base}").into_bytes();
@@ -326,6 +345,10 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
     e.put_edition2_statement(&sr, None)
         .await
         .expect("small file row");
+    assert_eq!(
+        e.file_holders(&b.pen.iss, &srow).await.expect("holders"),
+        ciris_persist::ask::chunks::Holders::BytesInRow
+    );
     assert!(
         custody_ack(
             &a.pen,

@@ -769,6 +769,66 @@ where
     })
 }
 
+/// The keys a blob of one file row is held under, by the receipts in force.
+pub(crate) struct HeldUnder {
+    /// The file row is a private room's (it names a voice head): the keys
+    /// are room keys.
+    pub private: bool,
+    /// The room the file row names, as text.
+    pub group: Option<String>,
+    /// Each key with a `here` in force for the blob at the row's scope and
+    /// room.
+    pub keys: BTreeSet<Key>,
+}
+
+/// v62.2.0 (CIRISPersist#1283) — **the keys that hold the blob `sha256` of
+/// the file row `row`**: each signer of a held `custody:ack:v1` row for the
+/// digest whose `here` is in force by the Kernel's own reading
+/// (`blob::held_here`: held, not withdrawn, at the file row's scope and room,
+/// no later `none` by the same key), asked once per signer. `None` when
+/// `row` is not a held file row naming the digest. `named` as
+/// [`may_offer_named`].
+///
+/// # Errors
+/// As [`may_offer_blob`].
+pub(crate) async fn holding_keys_in_force<D>(
+    dir: &D,
+    row: &RowId,
+    sha256: &[u8; 32],
+    named: &[NamedDigests],
+) -> Result<Option<HeldUnder>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::present::k5::audience::AudienceRow;
+    let g = gather(dir, sha256, &[], named).await?;
+    let Some(f) = g.files.iter().find(|f| f.id == *row) else {
+        return Ok(None);
+    };
+    let custody: Vec<&PCustody> = g.custody.iter().collect();
+    let digest = Some(*sha256);
+    let signers: BTreeSet<Key> = g.custody.iter().map(|c| c.holder.clone()).collect();
+    let keys = signers
+        .into_iter()
+        .filter(|h| {
+            let one: BTreeSet<Key> = std::iter::once(h.clone()).collect();
+            kblob::held_here(
+                &custody,
+                &digest,
+                &one,
+                AudienceRow::scope(f),
+                AudienceRow::room(f),
+            )
+            .is_some()
+        })
+        .collect();
+    Ok(Some(HeldUnder {
+        private: f.refs.iter().any(|n| n.role == "also:voice"),
+        group: group_of(f),
+        keys,
+    }))
+}
+
 /// The rooms the gates read to answer a request for `sha256`: those of the
 /// file rows the request names (and the receipts for it), never every room a
 /// file row of the store names. A witness of [`gather`]'s narrowing.
