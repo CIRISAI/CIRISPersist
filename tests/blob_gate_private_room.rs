@@ -113,6 +113,7 @@ struct Pair {
     group: String,
     founding: RowId,
     head_a: RowId,
+    head_b: RowId,
     ra: Person,
     rb: Person,
     na: Person,
@@ -248,6 +249,7 @@ async fn pair(dsn: &str, dsn_b: &str) -> Pair {
         group,
         founding,
         head_a,
+        head_b,
         ra,
         rb,
         na,
@@ -465,7 +467,11 @@ async fn a_private_rooms_file_moves_between_its_members_nodes(dsn: &str, dsn_b: 
     );
     // v62.2.0 — the reader's node holds the row and not the bytes: the file
     // is owed there, and not on the node that posted it.
-    let owed = w.store_b.owed_files(None, 10, None).await.expect("owed");
+    let owed = w
+        .store_b
+        .owed_files(&w.nb.pen.iss, None, 10, None)
+        .await
+        .expect("owed");
     assert_eq!(owed.len(), 1, "one file owed on the reader's node");
     assert_eq!(
         (owed[0].row, owed[0].size, owed[0].chunked),
@@ -473,7 +479,7 @@ async fn a_private_rooms_file_moves_between_its_members_nodes(dsn: &str, dsn_b: 
     );
     assert!(
         w.store_a
-            .owed_files(None, 10, None)
+            .owed_files(&w.na.pen.iss, None, 10, None)
             .await
             .expect("owed")
             .is_empty(),
@@ -524,6 +530,42 @@ async fn a_private_rooms_file_moves_between_its_members_nodes(dsn: &str, dsn_b: 
         offer(&w, &p, &w.nx).await,
         "not_audience",
         "a stranger's node is not in a private room's file audience"
+    );
+    // v62.2.0 — the reader's node signs its own `none` (as a node does after
+    // it cut bytes it held): the file is no longer owed there. The same
+    // store asked for another node, whose `none` it is not, still lists it.
+    let dir_b = w.store_b.federation_directory();
+    let none = own_receipt(
+        dir_b.as_ref(),
+        &w.rb.pen,
+        &p.file,
+        CustodyState::None,
+        RoomVoice::Private(&w.head_b.0),
+        5_000,
+    )
+    .await
+    .expect("none draft");
+    let none = w.rb.engine.sign_draft(&none).await.expect("room key signs");
+    w.store_b
+        .put_edition2_statement(&none, None)
+        .await
+        .expect("the reader's own `none` is kept");
+    assert!(
+        w.store_b
+            .owed_files(&w.nb.pen.iss, None, 10, None)
+            .await
+            .expect("owed")
+            .is_empty(),
+        "a file this node dropped on purpose is not owed"
+    );
+    assert_eq!(
+        w.store_b
+            .owed_files(&w.nx.pen.iss, None, 10, None)
+            .await
+            .expect("owed")
+            .len(),
+        1,
+        "another node's `none` is not this one's"
     );
 }
 

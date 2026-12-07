@@ -152,18 +152,20 @@ impl Engine {
 
     /// v62.2.0 (CIRISPersist#1283) — **the files this node holds the row of
     /// and not the whole bytes**, after `after` in row-id order, at most
-    /// `limit`, none larger than `max_size` ([`chunks::owed_files`]). A work
-    /// list: each pull is still asked of the receive gate.
+    /// `limit`, none larger than `max_size`, none this node (`me`) dropped
+    /// on purpose ([`chunks::owed_files`]). A work list: each pull is still
+    /// asked of the receive gate.
     ///
     /// # Errors
     /// [`ChunkError`].
     pub async fn owed_files(
         &self,
+        me: &Key,
         after: Option<RowId>,
         limit: usize,
         max_size: Option<u64>,
     ) -> Result<Vec<OwedFile>, ChunkError> {
-        on_backend!(self, b => chunks::owed_files(b, after, limit, max_size).await)
+        on_backend!(self, b => chunks::owed_files(b, me, after, limit, max_size).await)
     }
 
     /// v62.2.0 (CIRISPersist#1283) — **the nodes that hold the file `row`**

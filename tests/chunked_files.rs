@@ -213,24 +213,31 @@ async fn run(dsn: &str, base: u64) {
     // v62.2.0 — the row is held and no byte of it: the file is owed, as a
     // chunked file of its stated size; a size cap under it leaves it out,
     // and so does paging past it.
-    let owed = e.owed_files(None, 100, None).await.unwrap();
+    let owed = e.owed_files(&a.pen.iss, None, 100, None).await.unwrap();
     let mine: Vec<_> = owed.iter().filter(|o| o.row == file).collect();
     assert_eq!(mine.len(), 1, "owed before any byte is held");
     assert!(mine[0].chunked);
     assert_eq!(mine[0].size, big.len() as u64);
     let capped = e
-        .owed_files(None, 100, Some(big.len() as u64 - 1))
+        .owed_files(&a.pen.iss, None, 100, Some(big.len() as u64 - 1))
         .await
         .unwrap();
     assert!(capped.iter().all(|o| o.row != file), "over the size cap");
     let exact = e
-        .owed_files(None, 100, Some(big.len() as u64))
+        .owed_files(&a.pen.iss, None, 100, Some(big.len() as u64))
         .await
         .unwrap();
     assert!(exact.iter().any(|o| o.row == file), "at the size cap");
-    let past = e.owed_files(Some(file), 100, None).await.unwrap();
+    let past = e
+        .owed_files(&a.pen.iss, Some(file), 100, None)
+        .await
+        .unwrap();
     assert!(past.iter().all(|o| o.row > file), "after is exclusive");
-    assert!(e.owed_files(None, 0, None).await.unwrap().is_empty());
+    assert!(e
+        .owed_files(&a.pen.iss, None, 0, None)
+        .await
+        .unwrap()
+        .is_empty());
     assert_eq!(
         e.file_holders(&b.pen.iss, &file).await.unwrap(),
         Holders::NoManifest,
@@ -512,7 +519,7 @@ async fn run(dsn: &str, base: u64) {
         "a held chunk"
     );
     assert!(
-        e.owed_files(None, 100, None)
+        e.owed_files(&a.pen.iss, None, 100, None)
             .await
             .unwrap()
             .iter()
@@ -881,7 +888,7 @@ async fn run(dsn: &str, base: u64) {
             "the withdrawn file row is still held at the non-signer node"
         );
         assert!(
-            eb.owed_files(None, 100, None)
+            eb.owed_files(&b.pen.iss, None, 100, None)
                 .await
                 .unwrap()
                 .iter()

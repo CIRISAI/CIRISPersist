@@ -1183,20 +1183,27 @@ pub struct OwedFile {
 /// puller's work list. Left out: a file whose bytes are in its row, a file
 /// held whole (the blob; or the manifest and every chunk), a file larger
 /// than `max_size`, a withdrawn file, and a file whose root digest a steward
-/// purge withholds here (the store would refuse the bytes again).
+/// purge withholds here (the store would refuse the bytes again), and a file
+/// this node (`me`) dropped on purpose: its own `none` in force for the
+/// file's root object ([`crate::ask::blobs::own_none_in_force`]). A node
+/// signs its own `none` only after it held the bytes and cut them, so
+/// listing such a file would have an evicting node pull it and evict it
+/// again. Its own later `here` lifts that; a host that wants the file back
+/// starts the pull itself.
 ///
 /// A work list and no permission: each pull is still asked of
 /// [`crate::ask::blobs::may_receive_blob`] with the link's facts, which this
-/// read does not have. A file this node signed a `none` for is listed (a
-/// `none` says the node holds no copy, which is true of every file here).
+/// read does not have.
 ///
 /// # Errors
 /// [`ChunkError`] for a read failure.
-// SLOW(lead): a scan of the file rows, and a withdrawal reading per row not
-// held; needs an index of file rows with their held state.
+// SLOW(lead): a scan of the file rows, and a withdrawal reading and a
+// receipt reading per row not held; needs an index of file rows with their
+// held state.
 #[cfg(any(feature = "postgres", feature = "sqlite"))]
 pub(crate) async fn owed_files<D>(
     dir: &D,
+    me: &crate::present::Key,
     after: Option<RowId>,
     limit: usize,
     max_size: Option<u64>,
@@ -1218,10 +1225,16 @@ where
         if f.bytes.is_some() || max_size.is_some_and(|m| f.size > m) {
             continue;
         }
-        let (chunked, whole, root) = match &f.address {
-            FileAddress::Digest(d) => (false, dir.has_blob(d).await?, Some(*d)),
-            FileAddress::Stream(_) => match holdings(dir, &id).await? {
-                Some(h) => (true, h.whole(), h.manifest),
+        let (chunked, whole, root, named) = match &f.address {
+            FileAddress::Digest(d) => (false, dir.has_blob(d).await?, Some(*d), Vec::new()),
+            FileAddress::Stream(sid) => match holdings(dir, &id).await? {
+                Some(h) => {
+                    let named = match manifest_of_stream(dir, sid).await? {
+                        Some(m) => vec![m.named(sid)],
+                        None => Vec::new(),
+                    };
+                    (true, h.whole(), h.manifest, named)
+                }
                 None => continue,
             },
         };
@@ -1234,6 +1247,9 @@ where
                 .map_err(BlobPlaneError::from)?
                 .is_some()
             {
+                continue;
+            }
+            if crate::ask::blobs::own_none_in_force(dir, me, &id, &root, &named).await? {
                 continue;
             }
         }

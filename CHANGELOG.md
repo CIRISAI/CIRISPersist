@@ -45,12 +45,15 @@ these are the reads that were missing.
   digest. For a chunked file's manifest that is the manifest's own length;
   the manifest row's size column holds the file's size.
 
-- **The files a node is owed.** `Engine::owed_files(after, limit, max_size)`
-  answers `ask::chunks::OwedFile { row, size, chunked }`: the files this
-  node holds the row of and not the whole bytes, in row-id order. A file
-  with its bytes in its row, a file held whole, a withdrawn file, a file a
-  steward purge withholds, and a file over `max_size` are left out. It is a
-  work list: each pull is still asked of `may_receive_blob`.
+- **The files a node is owed.**
+  `Engine::owed_files(me, after, limit, max_size)` answers
+  `ask::chunks::OwedFile { row, size, chunked }`: the files this node holds
+  the row of and not the whole bytes, in row-id order. A file with its bytes
+  in its row, a file held whole, a withdrawn file, a file a steward purge
+  withholds, a file over `max_size`, and a file this node dropped on purpose
+  (its own `none` in force for the root object; its own later `here` lifts
+  it) are left out. It is a work list: each pull is still asked of
+  `may_receive_blob`.
 
 - **Who has received a file.** `Engine::file_received_by(row)` answers the
   node keys (this node included) with a `here` in force for every stored

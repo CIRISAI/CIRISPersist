@@ -935,6 +935,50 @@ where
     }))
 }
 
+/// v62.2.0 (CIRISPersist#1283; Edge's ask) — **whether `node` dropped the
+/// blob `sha256` of the file row `row` on purpose**: a `none` by one of the
+/// node's own holding keys for the digest, at the file row's scope and room
+/// and not withdrawn, and no `here` in force under those keys (the Kernel's
+/// `blob::held_here`: a later `here` lifts the `none`). A node signs its own
+/// `none` only when it held the bytes and cut them (a withdrawal, an
+/// eviction), so the puller is not sent after such a file again. `false`
+/// when `row` is not a held file row naming the digest.
+///
+/// # Errors
+/// As [`may_offer_blob`].
+pub(crate) async fn own_none_in_force<D>(
+    dir: &D,
+    node: &Key,
+    row: &RowId,
+    sha256: &[u8; 32],
+    named: &[NamedDigests],
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::present::k5::audience::AudienceRow;
+    use kblob::CustodyRow;
+    let g = gather(dir, sha256, &[], named).await?;
+    let Some(f) = g.files.iter().find(|f| f.id == *row) else {
+        return Ok(false);
+    };
+    let mine = holding_keys(dir, node, std::slice::from_ref(f)).await?;
+    let custody: Vec<&PCustody> = g.custody.iter().collect();
+    let digest = Some(*sha256);
+    let (scope, room) = (AudienceRow::scope(f), AudienceRow::room(f));
+    if kblob::held_here(&custody, &digest, &mine, scope, room).is_some() {
+        return Ok(false);
+    }
+    Ok(g.custody.iter().any(|c| {
+        !c.here()
+            && !c.withdrawn()
+            && *c.digest() == digest
+            && CustodyRow::scope(c) == scope
+            && CustodyRow::room(c) == room
+            && mine.contains(c.holder())
+    }))
+}
+
 /// The rooms the gates read to answer a request for `sha256`: those of the
 /// file rows the request names (and the receipts for it), never every room a
 /// file row of the store names. A witness of [`gather`]'s narrowing.

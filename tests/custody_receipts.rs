@@ -360,7 +360,7 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
         ciris_persist::ask::chunks::Holders::BytesInRow
     );
     assert!(
-        e.owed_files(None, 100, None)
+        e.owed_files(&a.pen.iss, None, 100, None)
             .await
             .expect("owed")
             .iter()
