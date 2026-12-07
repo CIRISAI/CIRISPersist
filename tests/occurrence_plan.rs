@@ -812,7 +812,10 @@ async fn an_addressed_binding_reaches_the_owner_and_the_contact_only(dsns: [&str
         &a_node.pen.iss,
         &["infra:serve".to_owned()],
         &BindingScope::SelfScope,
-        Some(&c.pen.iss),
+        Some(&ciris_persist::ask::produce::Addressed {
+            contact: &c.pen.iss,
+            contact_code: None,
+        }),
         now_ms() + 2_000,
     )
     .expect("addressed binding draft");
@@ -941,15 +944,32 @@ async fn the_engine_owner_binding_draft_states_any_scope_and_the_addressed_form(
     let kid = hex::encode(owner.pen.kid);
     let scopes = ["infra:serve".to_owned()];
     let g = format!("group-{}", "A".repeat(43));
-    let cases: Vec<(BindingScope<'_>, Option<&str>)> = vec![
+    use ciris_persist::ask::produce::Addressed;
+    // v62.3.0 (CC rc23 2.6.8): the addressed form carries the code it was
+    // added from.
+    let cases: Vec<(BindingScope<'_>, Option<Addressed<'_>>)> = vec![
         (BindingScope::Federation, None),
         (BindingScope::Community(&g), None),
-        (BindingScope::SelfScope, Some(contact.pen.iss.as_str())),
+        (
+            BindingScope::SelfScope,
+            Some(Addressed {
+                contact: contact.pen.iss.as_str(),
+                contact_code: Some("CIRIS-V4-TESTCODE"),
+            }),
+        ),
     ];
     for (at, fk) in cases {
         let via_engine = node
             .engine
-            .owner_binding_draft(&node.pen.iss, &scopes, &owner.pen.iss, &kid, &at, fk, 9_000)
+            .owner_binding_draft(
+                &node.pen.iss,
+                &scopes,
+                &owner.pen.iss,
+                &kid,
+                &at,
+                fk.as_ref(),
+                9_000,
+            )
             .await
             .expect("the engine draft");
         let direct = ciris_persist::ask::produce::owner_binding_for(
@@ -957,7 +977,7 @@ async fn the_engine_owner_binding_draft_states_any_scope_and_the_addressed_form(
             &node.pen.iss,
             &scopes,
             &at,
-            fk,
+            fk.as_ref(),
             9_000,
         )
         .expect("the producer");
@@ -965,8 +985,13 @@ async fn the_engine_owner_binding_draft_states_any_scope_and_the_addressed_form(
         let p = ciris_verify_core::cde::decode(&via_engine.payload).unwrap();
         assert_eq!(
             p.get_text("for_key_id").and_then(Value::as_text),
-            fk,
+            fk.map(|a| a.contact),
             "{at:?}"
+        );
+        assert_eq!(
+            p.get_text("contact_code").and_then(Value::as_text),
+            fk.and_then(|a| a.contact_code),
+            "the code rides the addressed form: {at:?}"
         );
         if fk.is_some() {
             assert_eq!(stated_scope(&via_engine), "self");
@@ -981,7 +1006,10 @@ async fn the_engine_owner_binding_draft_states_any_scope_and_the_addressed_form(
             &owner.pen.iss,
             &kid,
             &BindingScope::Federation,
-            Some(&contact.pen.iss),
+            Some(&ciris_persist::ask::produce::Addressed {
+                contact: &contact.pen.iss,
+                contact_code: None,
+            }),
             9_000
         )
         .await
@@ -1726,7 +1754,12 @@ mod person_reads {
             &node.pen.iss,
             &["infra:serve".to_owned()],
             &BindingScope::SelfScope,
-            for_key,
+            for_key
+                .map(|c| ciris_persist::ask::produce::Addressed {
+                    contact: c,
+                    contact_code: None,
+                })
+                .as_ref(),
             ts,
         )
         .expect("binding draft");

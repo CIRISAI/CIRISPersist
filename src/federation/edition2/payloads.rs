@@ -1988,10 +1988,23 @@ fn check_prose(family_id: &str, payload: &Value, names: &[Name]) -> Result<(), S
 /// `edition2_payload_invalid` (`federation_malformed_row`), naming the
 /// member.
 pub fn check(family_id: &str, payload: &Value) -> Result<(), Error> {
+    let fail = |e: String| refuse(format!("{family_id}: {e}"));
+    // v62.3.0 (CC rc23 2.6.8) — `contact_code` rides only a row addressed to
+    // one contact, as text; on any family (the owner binding's has no closed
+    // member list, so this is its rule).
+    match payload.get_text("contact_code") {
+        None => {}
+        Some(Value::Text(_)) if payload.get_text("for_key_id").is_some() => {}
+        Some(Value::Text(_)) => {
+            return Err(fail(
+                "`contact_code` rides only a row that carries `for_key_id` (CC 2.6.8)".into(),
+            ))
+        }
+        Some(_) => return Err(fail("`contact_code` is text (CC 2.6.8)".into())),
+    }
     let Some(f) = family(family_id) else {
         return Ok(());
     };
-    let fail = |e: String| refuse(format!("{family_id}: {e}"));
     // v62.0.0 (KR-fix32; CC 2.6.1.3's role table, the Constitution's ruling
     // (A) of 2026-11-22) — a membership REPLY (`acceptance` / `decline`)
     // names the row it answers in `refs.answers`, exactly one, and never in
@@ -2215,4 +2228,34 @@ pub fn render_markdown() -> String {
         out.push_str(&format!("- {rule}\n"));
     }
     out
+}
+
+#[cfg(test)]
+mod contact_code_tests {
+    use super::*;
+
+    fn t(s: &str) -> Value {
+        Value::Text(s.to_owned())
+    }
+
+    /// v62.3.0 (CC rc23 2.6.8) — `contact_code` rides only a row addressed to
+    /// one contact, as text; without `for_key_id` it is refused.
+    #[test]
+    fn contact_code_rides_only_an_addressed_row() {
+        let fam = "ownership:{relation}:{target_kind}:{version}";
+        let addressed = Value::Map(vec![
+            (t("for_key_id"), t("urn:contact")),
+            (t("contact_code"), t("CIRIS-V4-CODE")),
+        ]);
+        assert!(check(fam, &addressed).is_ok(), "addressed: kept");
+        let bare = Value::Map(vec![(t("contact_code"), t("CIRIS-V4-CODE"))]);
+        let e = check(fam, &bare).expect_err("no for_key_id: refused");
+        assert!(format!("{e:?}").contains("for_key_id"), "{e:?}");
+        let not_text = Value::Map(vec![
+            (t("for_key_id"), t("urn:contact")),
+            (t("contact_code"), Value::Uint(7)),
+        ]);
+        let e = check(fam, &not_text).expect_err("not text: refused");
+        assert!(format!("{e:?}").contains("text"), "{e:?}");
+    }
 }

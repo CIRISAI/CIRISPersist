@@ -2629,18 +2629,32 @@ pub fn owner_binding(
     owner_binding_for(pen, node, infra_scopes, at, None, asserted_at_ms)
 }
 
-/// [`owner_binding`] addressed to one contact (`for_key_id`, CC 5.4.6, 6.1.9):
-/// at `self` only, and the row's audience is the owner's self and that
-/// contact. `for_key_id` `None` is [`owner_binding`].
+/// v62.3.0 (CC rc23 2.6.8, CC 5.4.6, 6.1.9) — the one contact an owner
+/// binding is addressed to (`for_key_id`), and the code the contact was added
+/// from (`contact_code`, the FedCode exactly as handed, `CIRIS-V4-…`). The
+/// code rides only an addressed binding, so it lives here.
+#[derive(Clone, Copy, Debug)]
+pub struct Addressed<'a> {
+    /// The contact (`for_key_id`).
+    pub contact: &'a str,
+    /// The FedCode the contact was added from, if any. Unsigned, no
+    /// authority: the signature says only that this is the code handed over.
+    pub contact_code: Option<&'a str>,
+}
+
+/// [`owner_binding`] addressed to one contact ([`Addressed`]): at `self` only,
+/// and the row's audience is the owner's self and that contact. `None` is
+/// [`owner_binding`].
 ///
 /// # Errors
-/// As [`owner_binding`]; `InvalidArgument` for a `for_key_id` not at `self`.
+/// As [`owner_binding`]; `InvalidArgument` for an addressed binding not at
+/// `self`.
 pub fn owner_binding_for(
     pen: &Pen,
     node: &str,
     infra_scopes: &[String],
     at: &BindingScope<'_>,
-    for_key_id: Option<&str>,
+    to: Option<&Addressed<'_>>,
     asserted_at_ms: u64,
 ) -> Result<Draft, Error> {
     use crate::federation::types::owner_binding as ob;
@@ -2661,14 +2675,17 @@ pub fn owner_binding_for(
         (t("asserted_at"), Value::Uint(asserted_at_ms)),
     ];
     let (cohort, id) = at.members();
-    if for_key_id.is_some() && !matches!(at, BindingScope::SelfScope) {
+    if to.is_some() && !matches!(at, BindingScope::SelfScope) {
         return Err(Error::InvalidArgument(
             "owner binding: an addressed binding is at `self` (CC 6.1.9)".into(),
         ));
     }
     m.push((t("cohort_scope"), t(cohort)));
-    if let Some(k) = for_key_id {
-        m.push((t("for_key_id"), t(k)));
+    if let Some(a) = to {
+        m.push((t("for_key_id"), t(a.contact)));
+        if let Some(code) = a.contact_code {
+            m.push((t("contact_code"), t(code)));
+        }
     }
     if let Some((member, v)) = id {
         m.push((t(member), t(v)));

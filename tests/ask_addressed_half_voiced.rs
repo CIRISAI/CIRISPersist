@@ -277,7 +277,10 @@ async fn the_authors_statement_of_a_held_row_is_kept_while_the_owner_reading_wai
         &w.nb.pen.iss,
         &["infra:serve".to_owned()],
         &BindingScope::SelfScope,
-        Some(&w.a.pen.iss),
+        Some(&ciris_persist::ask::produce::Addressed {
+            contact: &w.a.pen.iss,
+            contact_code: Some("CIRIS-V4-HALFVOICED"),
+        }),
         3_500,
     )
     .expect("addressed binding");
@@ -304,6 +307,19 @@ async fn the_authors_statement_of_a_held_row_is_kept_while_the_owner_reading_wai
             .await
             .expect("node signs");
     put(&w.store, &voice).await;
+
+    // v62.3.0 (CC rc23 2.6.8; CIRISServer#942) — the owner's contacts read
+    // lists the binding's contact with the code it was added from.
+    let dir = w.store.federation_directory();
+    let cs = ciris_persist::ask::person::contacts_of(dir.as_ref(), &w.b.pen.iss)
+        .await
+        .expect("contacts");
+    assert!(
+        cs.iter().any(|c| c.contact == w.a.pen.iss
+            && c.contact_code.as_deref() == Some("CIRIS-V4-HALFVOICED")
+            && c.node == w.nb.pen.iss),
+        "the contact and its code: {cs:?}"
+    );
 }
 
 fn big<F, Fut>(f: F)

@@ -408,7 +408,10 @@ async fn the_senders_node_keeps_its_addressed_rows(dsn: &str) {
         &nb.pen.iss,
         &["infra:serve".to_owned()],
         &BindingScope::SelfScope,
-        Some(&a.pen.iss),
+        Some(&ciris_persist::ask::produce::Addressed {
+            contact: &a.pen.iss,
+            contact_code: None,
+        }),
         3_500,
     )
     .expect("addressed binding");

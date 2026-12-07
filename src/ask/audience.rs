@@ -737,6 +737,72 @@ where
     Ok(out)
 }
 
+/// A node a live owner binding of a person binds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OwnedNode {
+    /// The node key.
+    pub node: Key,
+    /// The live owner (the identity or one of its keys).
+    pub owner: Key,
+    /// The live binding rows (withdrawn ones are absent).
+    pub bindings: Vec<RowId>,
+}
+
+/// **The nodes `person` owns**: every node an owner binding authored by the
+/// person or one of its live keys is about (read by author through the
+/// `(family, author, row_id)` index, V303), kept where the seat lane's
+/// [`crate::ask::seats::owner_reading`] over the node's bindings (room keys'
+/// in-room bindings set aside, [`not_by_room_keys`]) reads one of those keys
+/// as its owner with at least one live binding. A node whose bindings are not
+/// all held is not listed (a wait is not an answer). Ordered by node. The one
+/// reading of "the person's nodes" for `person::person_directory`,
+/// `person::contacts_of` and `occurrence_plan::read_facts`.
+///
+/// # Errors
+/// [`AudienceError`].
+pub async fn owned_nodes<D>(dir: &D, person: &Key) -> Result<Vec<OwnedNode>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let family = family_id(OWNERSHIP_PREFIX);
+    let mut owners = crate::ask::seats::person_keys(dir, person).await?;
+    owners.insert(person.clone());
+    let mut nodes: BTreeSet<Key> = BTreeSet::new();
+    for owner in &owners {
+        for id in dir.edition2_rows_authored_in_family(&family, owner).await? {
+            if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
+                nodes.insert(r.sub.clone());
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for node in nodes {
+        let ids = rows::rows_about_in_family(dir, &family, &node).await?;
+        let ids = not_by_room_keys(dir, &ids).await?;
+        let reading = match crate::ask::seats::owner_reading(dir, &node, &ids).await {
+            Ok(r) => r,
+            Err(crate::ask::seats::AskError::Waiting { .. }) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let Some(owner) = reading.owner else { continue };
+        if !owners.contains(&owner)
+            || reading.live.is_empty()
+            || !reading
+                .nodes_of
+                .get(&owner)
+                .is_some_and(|n| n.contains(&node))
+        {
+            continue;
+        }
+        out.push(OwnedNode {
+            node,
+            owner,
+            bindings: reading.live,
+        });
+    }
+    Ok(out)
+}
+
 /// The owner bindings among `ids` NOT authored by a room key. A room key's
 /// in-room binding of a node (a member's device owning it inside one room) is
 /// another axis than the node's owner: counted with the owner's bindings, a

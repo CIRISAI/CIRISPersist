@@ -3516,7 +3516,7 @@ impl Engine {
         owner_iss: &str,
         owner_kid_hex: &str,
         at: &crate::ask::produce::BindingScope<'_>,
-        for_key_id: Option<&str>,
+        to: Option<&crate::ask::produce::Addressed<'_>>,
         asserted_at_ms: u64,
     ) -> Result<crate::federation::edition2::emit::Draft, crate::federation::Error> {
         // v62: the owner binding is a draft of `ask::produce::owner_binding_for`
@@ -3539,7 +3539,7 @@ impl Engine {
             node_key_id,
             infra_scopes,
             at,
-            for_key_id,
+            to,
             asserted_at_ms,
         )
     }

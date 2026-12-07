@@ -10,7 +10,7 @@
 //! owns what.
 
 use crate::ask::audience::{
-    live_owner_of, may_receive_in, not_by_room_keys, AudienceContext, AudienceError, MayReceive,
+    live_owner_of, may_receive_in, AudienceContext, AudienceError, MayReceive,
 };
 use crate::ask::reads::{feed_item, FeedClass};
 use crate::ask::rows::{self, Loaded};
@@ -62,8 +62,6 @@ impl From<rows::Error> for PersonError {
         Self::Rows(Box::new(e))
     }
 }
-
-const OWNERSHIP: &str = "ownership:{relation}:{target_kind}:{version}";
 
 /// The keys a person's rows are read by: the identity and its live devices.
 async fn person_key_set<D>(
@@ -514,15 +512,22 @@ pub struct DeviceEntry {
     pub for_key_id: Option<String>,
 }
 
-/// A node a live owner binding of the identity binds.
+pub use crate::ask::audience::OwnedNode;
+
+/// v62.3.0 (CC rc23 2.6.8, CC 5.4.6; CIRISServer#942) — one contact of a
+/// person: a live owner binding of one of the person's nodes ADDRESSED to the
+/// contact (`for_key_id`), with the code it was added from, if it states one.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OwnedNode {
-    /// The node key.
+pub struct Contact {
+    /// The contact (`for_key_id`).
+    pub contact: Key,
+    /// `contact_code`: the FedCode exactly as handed (`CIRIS-V4-…`). Unsigned
+    /// and no authority: a dial hint source, never a credential.
+    pub contact_code: Option<String>,
+    /// The person's node the binding binds.
     pub node: Key,
-    /// The live owner (the identity or one of its keys).
-    pub owner: Key,
-    /// The live binding rows (withdrawn ones are absent).
-    pub bindings: Vec<RowId>,
+    /// The binding row.
+    pub binding: RowId,
 }
 
 /// A route of a live device: its occurrence row's transport and dial hints,
@@ -552,6 +557,8 @@ pub struct PersonDirectory {
     pub owned_nodes: Vec<OwnedNode>,
     /// The routes its live devices' occurrence rows state.
     pub routes: Vec<DeviceRoute>,
+    /// v62.3.0 — its contacts ([`contacts_of`]).
+    pub contacts: Vec<Contact>,
 }
 
 /// **The person's directory entry**, composed of the seat lane's readings:
@@ -626,51 +633,59 @@ where
             for_key_id,
         });
     }
-    // the owned nodes
-    let mut owners = seats::person_keys(dir, identity).await?;
-    owners.insert(identity.clone());
-    let family = family_id(OWNERSHIP);
-    let mut nodes: BTreeSet<Key> = BTreeSet::new();
-    for owner in &owners {
-        for id in dir.edition2_rows_authored_in_family(&family, owner).await? {
-            if let Loaded::Row(r) = rows::load_row(dir, &id).await? {
-                nodes.insert(r.sub.clone());
-            }
-        }
-    }
-    let mut owned: BTreeMap<Key, OwnedNode> = BTreeMap::new();
-    for node in &nodes {
-        let ids = rows::rows_about_in_family(dir, &family, node).await?;
-        let ids = not_by_room_keys(dir, &ids).await?;
-        let reading = match seats::owner_reading(dir, node, &ids).await {
-            Ok(r) => r,
-            Err(AskError::Waiting { .. }) => continue,
-            Err(e) => return Err(e.into()),
-        };
-        let Some(owner) = reading.owner else { continue };
-        if !owners.contains(&owner)
-            || reading.live.is_empty()
-            || !reading
-                .nodes_of
-                .get(&owner)
-                .is_some_and(|n| n.contains(node))
-        {
-            continue;
-        }
-        owned.insert(
-            node.clone(),
-            OwnedNode {
-                node: node.clone(),
-                owner,
-                bindings: reading.live,
-            },
-        );
-    }
+    // the owned nodes, and the contacts their live bindings are addressed to
+    let owned = crate::ask::audience::owned_nodes(dir, identity).await?;
+    let contacts = contacts_in(dir, &owned).await?;
     Ok(PersonDirectory {
         identity: identity.clone(),
         key_record,
         devices,
-        owned_nodes: owned.into_values().collect(),
+        owned_nodes: owned,
         routes,
+        contacts,
     })
+}
+
+/// **The contacts of `identity`** (CC rc23 2.6.8; CIRISServer#942): the live
+/// owner bindings of the person's nodes ([`crate::ask::audience::owned_nodes`])
+/// that are addressed to one contact (`for_key_id`), each with its
+/// `contact_code`. Ordered by node, then binding. Readable on every node of
+/// the person (an addressed binding's audience is the signer's self and the
+/// contact, `ask::addressed`), so a later device lists them too.
+///
+/// # Errors
+/// [`PersonError`].
+pub async fn contacts_of<D>(dir: &D, identity: &Key) -> Result<Vec<Contact>, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let owned = crate::ask::audience::owned_nodes(dir, identity).await?;
+    contacts_in(dir, &owned).await
+}
+
+async fn contacts_in<D>(dir: &D, owned: &[OwnedNode]) -> Result<Vec<Contact>, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = Vec::new();
+    for n in owned {
+        for id in &n.bindings {
+            let Loaded::Row(r) = rows::load_row(dir, id).await? else {
+                continue;
+            };
+            let Some(p) = r.payload.as_ref() else {
+                continue;
+            };
+            let text = |m: &str| p.get_text(m).and_then(Value::as_text).map(str::to_owned);
+            if let Some(contact) = text("for_key_id") {
+                out.push(Contact {
+                    contact,
+                    contact_code: text("contact_code"),
+                    node: n.node.clone(),
+                    binding: *id,
+                });
+            }
+        }
+    }
+    Ok(out)
 }

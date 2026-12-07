@@ -56,6 +56,20 @@ with it. Eric decides when the roll happens.
   voice, else its founding `key:record`); a grant cites them. Citing the
   newest heads, not the row that added the key, puts any later end of the
   key in the grant's past.
+- **Contacts on every device (CC rc23 2.6.8; CIRISServer#942).**
+  - `produce::Addressed { contact, contact_code }` replaces
+    `owner_binding_for`'s `for_key_id: Option<&str>`. This is a clean break:
+    `Engine::owner_binding_draft` takes `Option<&Addressed>` too.
+  - The door refuses `contact_code` on a row without `for_key_id`, or when
+    it is not text.
+  - `person::contacts_of(dir, identity)` returns `Contact { contact,
+    contact_code, node, binding }`: the person's nodes' live owner bindings
+    that are addressed to one contact. `PersonDirectory.contacts` carries
+    the same list.
+- `audience::owned_nodes(dir, person)` is now the one reading of a person's
+  nodes. `person_directory`, `contacts_of` and the occurrence planner use it;
+  before, two of them each restated it. `OwnedNode` moves there, re-exported
+  from `person`.
 - `seats::Device::roster_heads` holds the same heads for a person's devices.
   `content_grants::Recipient` and `NewGrant` carry the voice and those
   heads, and the content-grant walk emits grants of the new shape.
