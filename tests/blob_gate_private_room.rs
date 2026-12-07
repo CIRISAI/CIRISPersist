@@ -779,8 +779,9 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
     // A key grant is DELIVERED by its placement, not by the key it names
     // (`sub`): the other member's grant of its epoch to the voice's FIRST key
     // is served to the later device's node too, and so is the grant to the
-    // new key. Only the key a grant names can open its wrap; one row per key
-    // of the voice is what "addressed to the person" is on the wire.
+    // new key. This is today's shape (one row per key, `sub` the key). The
+    // shape that addresses a grant to the voice is CIRISConstitution#262 and
+    // CIRISPersist#1323; delivery by placement is what it will stand on.
     let mut grants = Vec::new();
     for (to, wrapped) in [
         (&w.rb.pen.iss, &b"wrapped to the first key"[..]),
