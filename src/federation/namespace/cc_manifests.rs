@@ -68,7 +68,7 @@ pub const VENDORED_GOVERNANCE_POLICY_VECTORS_FILE_SHA256: &str =
 
 /// SHA-256 of the vendored `csd4_chain.json` FILE bytes.
 pub const VENDORED_CSD4_CHAIN_FILE_SHA256: &str =
-    "0d0aa91d795802b136d9313fd526a26a83f66a9ae77c4953d91c127d798c2f04";
+    "ff42216111089cfb876c7fec36a49c5e2212b990a172fee1e75fa1abcc277aa4";
 
 /// SHA-256 of the vendored `topology_vocabulary.json` FILE bytes. The chain's
 /// `_meta.pins.vocabulary_sha256` and CIRISServer's catalogue pin
@@ -96,7 +96,7 @@ pub const VENDORED_WIRE_VOCABULARY_FILE_SHA256: &str =
 /// `shape` and `descends_on_withdrawal`), compiled in by
 /// [`super::family_table`].
 pub const VENDORED_FAMILY_MODEL_FILE_SHA256: &str =
-    "69f1dbf0191c76aa8e2ab60388643c32132316446b72f19379826dcc1b6d4289";
+    "ac899905e4f96d95495ef355217b3c1f8e2c1cd03c8b9e98db795a31a311d8fa";
 
 /// The six files, `(file under src/federation/namespace/, pinned sha256)`,
 /// in the order `scripts/check_vendored_cc.sh` compares them.

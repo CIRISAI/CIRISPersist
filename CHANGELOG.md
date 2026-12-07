@@ -27,6 +27,13 @@ with it. Eric decides when the roll happens.
   `recipient_key` is not projected into the grant table, and it must be
   re-issued.
 
+### Changed
+- **CC vendored at v1.0-rc23** (tag object 84f227eb, commit c9e0360c, was
+  rc23-pre17 844d6edd). Four files move: `namespace_registry.json`,
+  `namespace_match_vectors.json`, `csd4_chain.json` and `family_model.json`
+  (the #262 key-grant rows). The matcher binds are regenerated, and
+  `check_vendored_cc.sh` passes on all 15 files.
+
 ### Added
 - **`ask::key_grants::grant_reading`**: does a held grant conclude? It
   returns `Concludes { voice, key }`, or one of two voids under CC 2.7.3,
