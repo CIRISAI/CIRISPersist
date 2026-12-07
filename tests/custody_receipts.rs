@@ -476,6 +476,74 @@ async fn run(dsn: &str, dsn_n: &str, base: u64) {
         again
     );
     assert!(dn.edition2_voices(&srow).await.unwrap().is_empty());
+
+    // ── v62.2.0 (#1302) — a withdrawn file cuts only bytes no kept row names ──
+    // The other member posts a file row of its own naming the SAME digest
+    // (the address is text its author types). Both rows and the bytes are
+    // held on the non-signer node. The first author withdraws: that row is
+    // cut, and the bytes stay, because the other member's row names them.
+    // Before this the bytes were deleted by digest and the other member's
+    // file was gone from every node that read the withdrawal.
+    let facts_b = ContentFacts {
+        asserted_at_ms: base + 1001,
+        ..facts
+    };
+    let fr_b = sign(
+        &b,
+        &file_row(
+            &b.pen,
+            FileAddress::Digest(&digest),
+            big.len() as u64,
+            None,
+            &body,
+            &facts_b,
+        )
+        .unwrap()
+        .draft,
+    )
+    .await;
+    let file_b = RowId::of_statement(&fr_b).unwrap();
+    for st in [&fr, &fr_b] {
+        en.put_edition2_statement(st, None).await.expect("file row");
+    }
+    en.put_file_bytes(&file, &big).await.expect("bytes kept");
+    assert!(en.file_bytes(&sha).await.unwrap().is_some());
+    let withdraw = |who: &'static str, target: Vec<u8>, at: u64| {
+        let p = if who == "a" { &a } else { &b };
+        async move {
+            let wd = sign(
+                p,
+                &content_withdraw(
+                    &p.pen,
+                    &Retraction {
+                        target_statement: &target,
+                        head: &head,
+                        voice: RoomVoice::Public,
+                        asserted_at_ms: at,
+                    },
+                )
+                .unwrap(),
+            )
+            .await;
+            en.put_edition2_statement(&wd, None)
+                .await
+                .expect("withdrawal kept");
+        }
+    };
+    withdraw("a", fr.clone(), base + 6000).await;
+    assert_eq!(
+        en.file_bytes(&sha).await.unwrap().as_deref(),
+        Some(&big[..]),
+        "the bytes stay: the other member's row names them"
+    );
+    assert!(file_row_of(dn, &file_b).await.unwrap().is_some());
+    // The second author withdraws too: now nothing kept names the bytes.
+    withdraw("b", fr_b.clone(), base + 6001).await;
+    assert_eq!(
+        en.file_bytes(&sha).await.unwrap(),
+        None,
+        "with both rows withdrawn the bytes are cut"
+    );
 }
 
 fn fresh_base() -> u64 {

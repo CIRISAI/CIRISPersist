@@ -1709,12 +1709,19 @@ where
             .await?
             .iter()
             .any(|(s, _)| *s != sid);
-        if !elsewhere && dir.has_blob(sha).await? {
+        // v62.2.0 (#1302) — nor a chunk another kept row names at its
+        // digest (an inline file row, a trace body).
+        if !elsewhere
+            && dir.has_blob(sha).await?
+            && !crate::ask::blobs::named_by_a_kept_row(dir, row, sha, node).await?
+        {
             cut |= dir.delete_blob(sha).await?;
         }
     }
     for m in &manifests {
-        if dir.has_blob(m).await? {
+        if dir.has_blob(m).await?
+            && !crate::ask::blobs::named_by_a_kept_row(dir, row, m, node).await?
+        {
             cut |= dir.delete_blob(m).await?;
         }
     }

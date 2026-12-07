@@ -493,11 +493,101 @@ where
         .await
         .map_err(from_disclosure_error)?;
         let dropped = dir.drop_erased_row(row).await? > 0;
-        let bytes = dir.has_blob(&sha).await? && dir.delete_blob(&sha).await?;
+        let bytes = cut_blob_unless_kept(dir, row, &sha, node).await?;
         return Ok(dropped || bytes);
     }
     // `true` only when bytes were held and are now gone.
-    Ok(dir.has_blob(&sha).await? && dir.delete_blob(&sha).await?)
+    cut_blob_unless_kept(dir, row, &sha, node).await
+}
+
+/// v62.2.0 (CIRISPersist#1302) — delete the blob at `sha` for the withdrawn
+/// file row `row`, unless this node keeps something else that names it
+/// ([`named_by_a_kept_row`]) or the blob is a stored object of a chunked file
+/// (a chunk at a stream position, a chunk of a manifest, or a manifest:
+/// those are cut by [`crate::ask::chunks`]'s own reading). `true` only when
+/// bytes were held and are now gone.
+///
+/// The address a file row carries is text its author typed. Before this, a
+/// member who posted a row naming another file's digest (or a trace body's)
+/// and withdrew it had every node that read the withdrawal as an erasure
+/// delete those bytes.
+async fn cut_blob_unless_kept<D>(
+    dir: &D,
+    row: &RowId,
+    sha: &[u8; 32],
+    node: &str,
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
+    if !dir.has_blob(sha).await? {
+        return Ok(false);
+    }
+    let chunk_plane = !dir.stream_positions_of_chunk(sha).await?.is_empty()
+        || !dir.dag_manifests_of_chunk(sha).await?.is_empty()
+        || dir
+            .blob_head(sha)
+            .await?
+            .is_some_and(|h| h.storage_kind == "chunk_dag");
+    if chunk_plane || named_by_a_kept_row(dir, row, sha, node).await? {
+        return Ok(false);
+    }
+    Ok(dir.delete_blob(sha).await?)
+}
+
+/// v62.2.0 (CIRISPersist#1302) — **whether a row this node keeps, other than
+/// the file row `except`, names the blob at `sha`**:
+///
+/// - another held file row addressed by the digest that this node does not
+///   cut (not withdrawn, or withdrawn where the Kernel's erasure reading does
+///   not answer `Erase` for `node`);
+/// - a held `trace:complete:v1` row whose `manifest.content_hash` is the
+///   digest (a trace body sits at its SHA-256 in the same blob plane).
+///
+/// # Errors
+/// [`BlobPlaneError`].
+// SLOW(lead): two family scans per cut; needs an index of rows by the digest
+// they name.
+pub(crate) async fn named_by_a_kept_row<D>(
+    dir: &D,
+    except: &RowId,
+    sha: &[u8; 32],
+    node: &str,
+) -> Result<bool, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    for id in rows::rows_by_family(dir, FILE_FAMILY).await? {
+        if id == *except {
+            continue;
+        }
+        if let Some(FileRow {
+            address: FileAddress::Digest(d),
+            ..
+        }) = file_row_of(dir, &id).await?
+        {
+            if d == *sha && cutting_withdrawal(dir, &id, node).await?.is_none() {
+                return Ok(true);
+            }
+        }
+    }
+    let want = format!("sha256:{}", hex::encode(sha));
+    for id in rows::rows_by_family(dir, crate::ingest::TRACE_FAMILY_ID).await? {
+        for st in dir.edition2_voices(&id).await? {
+            let names = crate::federation::edition2::liveness::statement_parts(&st)
+                .and_then(|(_, p)| {
+                    p.get_text("manifest")
+                        .and_then(|m| m.get_text("content_hash"))
+                        .and_then(Value::as_text)
+                        .map(|h| h == want)
+                })
+                .unwrap_or(false);
+            if names {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 // ── no blob without a receipt (Kernel 0.6.6 `blob`) ──────────────────

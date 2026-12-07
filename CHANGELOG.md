@@ -60,6 +60,17 @@ these are the reads that were missing.
   object of the file: the one blob, or the manifest and each chunk. A node
   with the manifest and some chunks has not received it.
 
+- **A withdrawn file cuts only bytes no kept row names**
+  (CIRISPersist#1302, the high-severity item). A file row's address is text
+  its author types. A member who posted a row naming another file's digest,
+  or a trace body's, and then withdrew it had every node that read the
+  withdrawal as an erasure delete those bytes. The cut now keeps a blob
+  that another held file row (one this node does not itself cut) or a held
+  `trace:complete:v1` row names, and never deletes a chunked file's stored
+  object through an inline row's address. The chunk cut reads the same.
+  The check and the delete are not one transaction yet (#1302's other
+  items).
+
 ## [62.1.1] - unreleased
 
 A node no longer reads itself unowned over a half-delivered addressed row
