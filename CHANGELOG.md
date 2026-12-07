@@ -17,12 +17,13 @@ with it. Eric decides when the roll happens.
   without it the door refuses, `edition2_payload_invalid`. `sub` is the
   recipient voice: the person where a roster seats identity keys, or the
   seated room voice in a private room. One row per key of the voice.
-- **`ask::produce::key_grant(pen, &GrantTo { voice, key, roster }, …)`**, where `roster` is a slice of heads.
-  `key_grants` takes `(GrantTo, wrapped_dek)` pairs. The draft cites
-  `roster`, the head of the voice's key roster that seats `key`, under
-  `refs.also.cites`. This is the Constitution's ruling of 2026-12-07: the key
-  is the voice's only where that head is in the row's causal past. A key that
-  is its own voice and has no roster cites nothing.
+- **`ask::produce::key_grant(pen, &GrantTo { voice, key, roster }, …)`**.
+  `roster: &[RowId]` holds the heads of the voice's key roster, which the
+  draft cites under `refs.also.cites`. This is the Constitution's ruling of
+  2026-12-07: the key is the voice's only where its seating is in the row's
+  causal past. A key that is its own voice and has no roster cites nothing.
+  `key_grants` takes `(GrantTo, wrapped_dek)` pairs, and
+  `seats::WrapTo::grant_to()` builds a `GrantTo` from the read.
 - **Earlier-shape grants are not read.** A held grant with no
   `recipient_key` is not projected into the grant table, and it must be
   re-issued.
@@ -38,24 +39,26 @@ with it. Eric decides when the roll happens.
 - **`ask::key_grants::grant_reading`**: does a held grant conclude? It
   returns `Concludes { voice, key }`, or one of two voids under CC 2.7.3,
   which a reader passes over:
-  - `key_grant_recipient_not_seat`: `sub` is not a seated voice of the room
-    at the heads the row names, or at `self` is not the content's owner.
+  - `key_grant_recipient_not_seat`: `sub` is not on the room's roster at
+    the heads the row names (the Kernel's `seat::members_at_row`), or at
+    `self` is not the content's owner.
   - `key_grant_key_not_of_voice`: `recipient_key` is not a live key of the
-    voice in the row's past (the Kernel's `seat::person_at`, then
-    `seat::author_person_at` for a key of no roster).
+    voice in the row's past (`seats::key_of_voice_at`: the Kernel's
+    `seat::person_at`, then `seat::author_person_at` for a key of no
+    roster).
 
-  It also returns `EarlierShape` and `NotAGrant`. A content grant is
-  projected only where it concludes, or where its reading still waits on
-  rows not yet held.
-- `ask::seats::key_voice_at` returns the Kernel's two answers for a key at a
-  row.
+  It also returns `EarlierShape` and `NotAGrant`. `grant_reading_of` reads a
+  row already loaded. A content grant is projected only where it concludes:
+  a void, an earlier-shape row, or a reading that waits never takes a key's
+  slot in the first-write-wins grant table.
+- `ask::seats::key_of_voice_at_row(dir, key, voice, row)`.
 - **`ask::seats::wrap_set_to(dir, room)`** and **`ConcludedRoom::wrap_to()`**
   give the wrap set as grants state it: one `WrapTo { voice, key,
   roster_heads }` per live key of each seated voice. `roster_heads` are the
-  heads of the voice's key roster (the Kernel's `Seats::tips` over the
-  voice, else its founding `key:record`); a grant cites them. Citing the
-  newest heads, not the row that added the key, puts any later end of the
-  key in the grant's past.
+  heads of the voice's key roster: the Kernel's `Seats::tips` over each
+  roster the voice founded (`Obj::Row` of the founding `key:record`). A
+  grant cites them. Citing the newest heads, rather than the row that added
+  the key, also puts a later roster end of the key in the grant's past.
 - **Contacts on every device (CC rc23 2.6.8; CIRISServer#942).**
   - `produce::Addressed { contact, contact_code }` replaces
     `owner_binding_for`'s `for_key_id: Option<&str>`. This is a clean break:
@@ -71,8 +74,9 @@ with it. Eric decides when the roll happens.
   before, two of them each restated it. `OwnedNode` moves there, re-exported
   from `person`.
 - `seats::Device::roster_heads` holds the same heads for a person's devices.
-  `content_grants::Recipient` and `NewGrant` carry the voice and those
-  heads, and the content-grant walk emits grants of the new shape.
+  `content_grants::Recipient` and `NewGrant` carry a `seats::WrapTo`. A
+  family's recipients come from `ConcludedRoom::wrap_to()`, the same read a
+  room minter uses. The content-grant walk emits grants of the new shape.
 
 ## [62.2.0] - unreleased
 

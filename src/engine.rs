@@ -417,9 +417,9 @@ fn rekey_result_of(
     let mut granted: Vec<(String, usize)> = Vec::new();
     let mut changed: Vec<[u8; 32]> = Vec::new();
     for g in &r.granted {
-        match granted.iter_mut().find(|(k, _)| *k == g.recipient) {
+        match granted.iter_mut().find(|(k, _)| *k == g.to.key) {
             Some((_, n)) => *n += 1,
-            None => granted.push((g.recipient.clone(), 1)),
+            None => granted.push((g.to.key.clone(), 1)),
         }
         if !changed.contains(&g.at_rest_sha256) {
             changed.push(g.at_rest_sha256);
@@ -6957,7 +6957,7 @@ impl Engine {
     #[cfg(any(feature = "postgres", feature = "sqlite"))]
     async fn emit_content_grants(&self, granted: &[crate::ask::content_grants::NewGrant]) {
         use crate::ask::content_grants::Cohort;
-        use crate::ask::produce::{key_grant, GrantAt, GrantAxis, GrantTo, GroupKind};
+        use crate::ask::produce::{key_grant, GrantAt, GrantAxis, GroupKind};
         if granted.is_empty() {
             return;
         }
@@ -6997,14 +6997,9 @@ impl Engine {
                 },
                 _ => GrantAt::SelfScope,
             };
-            let roster: Vec<[u8; 32]> = g.roster.iter().map(|r| r.0).collect();
             let draft = match key_grant(
                 &pen,
-                &GrantTo {
-                    voice: &g.voice,
-                    key: &g.recipient,
-                    roster: &roster,
-                },
+                &g.to.grant_to(),
                 &GrantAxis::Content {
                     at_rest_sha256: g.at_rest_sha256,
                     owner: g.cohort.owner(),

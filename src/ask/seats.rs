@@ -1806,30 +1806,63 @@ pub struct WrapTo {
     pub roster_heads: Vec<RowId>,
 }
 
+impl WrapTo {
+    /// The producer's [`crate::ask::produce::GrantTo`] for this key.
+    #[must_use]
+    pub fn grant_to(&self) -> crate::ask::produce::GrantTo<'_> {
+        crate::ask::produce::GrantTo {
+            voice: &self.voice,
+            key: &self.key,
+            roster: &self.roster_heads,
+        }
+    }
+}
+
 /// The heads of `voice`'s key roster over the concluded set: the Kernel's
-/// `Seats::tips` over `Obj::Key(voice)`, else the voice's own first concluded
-/// `key:record`. Shared by [`ConcludedRoom::wrap_to`] and [`devices_of`].
+/// `Seats::tips` over each roster the voice founded (a concluded `key:record`
+/// the voice signed whose seat object is its own row: the self roster of a
+/// person's genesis key, the voice roster of a private room's first key). The
+/// tips include the founding row while nothing has been added. Shared by
+/// [`ConcludedRoom::wrap_to`] and [`devices_of`].
 fn voice_roster_heads(
     seats: &Seats<'_, '_, PRow, PersistCut<'_>>,
     sc: &Concluded<'_, PRow>,
     voice: &Key,
 ) -> Vec<RowId> {
-    let tips: Vec<RowId> = seats
-        .tips(&Obj::Key(voice.clone()))
-        .into_iter()
-        .map(|i| sc.g.row(i).id)
-        .collect();
-    if !tips.is_empty() {
-        return tips;
+    let mut out: BTreeSet<RowId> = BTreeSet::new();
+    for &i in sc.cs() {
+        let r = sc.g.row(i);
+        if fam(r, P_KEY_RECORD) && r.signer == *voice && is_founding(r) {
+            out.extend(
+                seats
+                    .tips(&Obj::Row(r.id))
+                    .into_iter()
+                    .map(|t| sc.g.row(t).id),
+            );
+        }
     }
-    sc.cs()
-        .iter()
-        .map(|&i| sc.g.row(i))
-        .filter(|r| fam(r, P_KEY_RECORD) && r.sub == *voice && r.signer == *voice)
-        .min_by_key(|r| (r.asserted_at_ms, r.id))
-        .map(|r| r.id)
-        .into_iter()
-        .collect()
+    out.into_iter().collect()
+}
+
+/// v62.3.0 (CIRISPersist#1323; CC rc23 3.3.2) — is `key` a live key of
+/// `voice` in the causal past of the held row `x`? The Kernel's
+/// `seat::person_at` (the person, or the private-room voice, whose roster has
+/// the key live there); where no roster has it, `seat::author_person_at`,
+/// which is the key itself only for a key of no roster (an agent's, a node's
+/// seat) and nothing for one revoked in that past.
+pub(crate) fn key_of_voice_at(
+    c: &Concluded<'_, PRow>,
+    x: usize,
+    law: &SeatLaw,
+    spec: &PersistCut<'_>,
+    key: &Key,
+    voice: &Key,
+) -> bool {
+    match seat::person_at(c, x, law, spec, key) {
+        Some(Obj::Key(v)) => v == *voice,
+        Some(_) => false,
+        None => key == voice && seat::author_person_at(c, x, law, spec, key).as_ref() == Some(key),
+    }
 }
 
 impl ConcludedRoom {
@@ -2324,36 +2357,30 @@ where
     }))
 }
 
-/// v62.3.0 (CIRISPersist#1323) — whose key `key` is at the held row `at`:
-/// the Kernel's `seat::person_at` (the person, or the private-room voice,
-/// whose roster has the key live in the row's past) and
-/// `seat::author_person_at` (the voice the key speaks as there: the key
-/// itself for a key of no roster, `None` for a key an end held here does
-/// not reach the row with). Both the crate's answers, as is.
+/// v62.3.0 (CIRISPersist#1323) — [`key_of_voice_at`] at the held row `at`,
+/// over the rows presented for it. `false` where `at` is not held.
 ///
 /// # Errors
-/// As [`person_keys`]. A row `at` that is not held is [`AskError::Waiting`].
-pub async fn key_voice_at<D>(
+/// As [`person_keys`].
+pub async fn key_of_voice_at_row<D>(
     dir: &D,
     key: &Key,
+    voice: &Key,
     at: &RowId,
-) -> Result<(Option<Obj<RowId, Key>>, Option<Key>), AskError>
+) -> Result<bool, AskError>
 where
     D: FederationDirectory + ?Sized,
 {
     let seed = Seed {
         rows: vec![*at],
-        keys: vec![key.clone()],
+        keys: vec![key.clone(), voice.clone()],
         ..Seed::default()
     };
     let p = present_for(dir, &seed).await?;
     let law = p.law;
-    Ok(p.read(|sc, spec| match sc.g.idx(at) {
-        Some(i) => (
-            seat::person_at(sc, i, law, spec, key),
-            seat::author_person_at(sc, i, law, spec, key),
-        ),
-        None => (None, None),
+    Ok(p.read(|sc, spec| {
+        sc.g.idx(at)
+            .is_some_and(|i| key_of_voice_at(sc, i, law, spec, key, voice))
     }))
 }
 

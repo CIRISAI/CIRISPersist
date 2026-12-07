@@ -1757,7 +1757,7 @@ pub struct GrantTo<'a> {
     pub key: &'a str,
     /// The heads of the voice's key roster that seats `key` (a self roster
     /// for an identity key, the voice roster for a room key), cited.
-    pub roster: &'a [Digest32],
+    pub roster: &'a [RowId],
 }
 
 /// **A KEY GRANT**: `key_grant:{axis}:v1` (row type `scores`, authored by the
@@ -1889,7 +1889,7 @@ pub fn key_grant(
     m.push((t("asserted_at"), Value::Uint(asserted_at_ms)));
     // The recipient voice's roster head, cited so the key is the voice's in
     // the row's causal past (CC rc23 3.3.2, the Constitution's ruling).
-    let cites: Vec<Digest32> = to.roster.to_vec();
+    let cites: Vec<Digest32> = to.roster.iter().map(|r| r.0).collect();
     match placement {
         GrantAt::SelfScope => {
             m.push((t("cohort_scope"), t("self")));

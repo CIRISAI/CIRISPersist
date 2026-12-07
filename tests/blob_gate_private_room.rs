@@ -835,10 +835,6 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
         "the later key speaks as the voice"
     );
     assert!(!later.roster_heads.is_empty(), "the voice has roster heads");
-    let heads = |e: &ciris_persist::ask::seats::WrapTo| -> Vec<[u8; 32]> {
-        e.roster_heads.iter().map(|r| r.0).collect()
-    };
-    let (first_h, later_h, other_h) = (heads(&first), heads(&later), heads(&other));
     // The grant names the room's roster head as the minter holds it now (a
     // head before a member's seating does not seat it: NotSeat).
     use ciris_persist::ask::seats::roster_heads;
@@ -872,22 +868,8 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
     };
     let mut grants = Vec::new();
     for (to, wrapped) in [
-        (
-            GrantTo {
-                voice: &first.voice,
-                key: &first.key,
-                roster: &first_h,
-            },
-            &b"wrapped to the first key"[..],
-        ),
-        (
-            GrantTo {
-                voice: &later.voice,
-                key: &later.key,
-                roster: &later_h,
-            },
-            &b"wrapped to the later key"[..],
-        ),
+        (first.grant_to(), &b"wrapped to the first key"[..]),
+        (later.grant_to(), &b"wrapped to the later key"[..]),
     ] {
         let g = mint(to, wrapped);
         let st = w.ra.engine.sign_draft(&g).await.expect("the minter signs");
@@ -931,7 +913,7 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
             GrantTo {
                 voice: &w.rb.pen.iss,
                 key: &rb2.pen.iss,
-                roster: std::slice::from_ref(&w.head_b.0),
+                roster: std::slice::from_ref(&w.head_b),
             },
             GrantReading::KeyNotOfVoice,
         ),
@@ -940,7 +922,7 @@ async fn a_later_devices_room_key_puts_its_node_in_the_room(dsn: &str, dsn_b: &s
             GrantTo {
                 voice: &w.rb.pen.iss,
                 key: &w.ra.pen.iss,
-                roster: &other_h,
+                roster: &other.roster_heads,
             },
             GrantReading::KeyNotOfVoice,
         ),

@@ -9,34 +9,35 @@
 //! readings void a grant; each reads the roster, so each is a void under CC
 //! 2.7.3 (the row concludes nothing), never a door refusal:
 //!
-//! - `key_grant_recipient_not_seat`: `sub` is not a seated voice of the
-//!   placement the row states, read at the roster heads the row names
-//!   (`refs.head`). At `self` the only voice is the person whose content it
-//!   is (the content's `owner`).
+//! - `key_grant_recipient_not_seat`: `sub` is not on the room's roster at the
+//!   heads the row names (`refs.head`; the Kernel's `seat::members_at_row`,
+//!   read off the PRESENTED row, whose seat facts a bare `load_row` lacks).
+//!   At `self` the only voice is the person whose content it is (`owner`).
 //! - `key_grant_key_not_of_voice`: `recipient_key` is not a live key of that
 //!   voice in the row's causal past (the Kernel's `seat::person_at` at the
 //!   row: the person whose self roster, or the voice whose room-key roster,
-//!   has the key live there). A seated key of no roster (an agent, a node) is
-//!   its own voice: its one key is itself. The grant CITES the head of the
-//!   voice's key roster that seats the key (`refs.also.cites`, the
-//!   Constitution's ruling of 2026-12-07), so that head is in its past; a
-//!   rostered key cited by no such head is `key_grant_key_not_of_voice`.
+//!   has the key live there; [`seats::key_of_voice_at`]). A seated key of no
+//!   roster (an agent, a node) is its own voice: its one key is itself. The
+//!   grant CITES the heads of the voice's key roster (`refs.also.cites`, the
+//!   Constitution's ruling of 2026-12-07; read them with
+//!   [`seats::wrap_set_to`]), so the key's seating is in its past; a rostered
+//!   key cited by no such head is `key_grant_key_not_of_voice`.
 //!
 //! Grants in the earlier shape (no `recipient_key`) are not read
 //! ([`GrantReading::EarlierShape`]): they are re-issued.
 //!
-//! Who decides what: the Kernel decides who is seated at a head
-//! (`seat::members_at`) and whose key a key is at a row (`seat::person_at`);
-//! persist compares the row's two names to those answers.
-
-use ciris_verify_core::cde::Value;
+//! Who decides what: the Kernel decides who is seated at a row's heads
+//! (`seat::members_at_row`) and whose key a key is at a row
+//! (`seat::person_at`, `seat::author_person_at`); persist compares the row's
+//! two names to those answers.
 
 use super::rows::{self, Loaded};
 use super::seats::{self, AskError};
 use crate::federation::edition2::names::RowId;
 use crate::federation::FederationDirectory;
-use crate::present::k5::layers::Past;
 use crate::present::k5::seat::{self as kseat, Obj};
+use crate::present::k5::Wait;
+use crate::present::kind::text_of;
 use crate::present::{Key, PRow};
 
 /// The void token of a grant whose `sub` is not a seated voice.
@@ -79,10 +80,6 @@ impl GrantReading {
     }
 }
 
-fn text<'a>(p: &'a Value, m: &str) -> Option<&'a str> {
-    p.get_text(m).and_then(Value::as_text)
-}
-
 /// **Does the held key-grant row `row` conclude?** ([`GrantReading`]).
 ///
 /// # Errors
@@ -92,120 +89,82 @@ pub async fn grant_reading<D>(dir: &D, row: &RowId) -> Result<GrantReading, AskE
 where
     D: FederationDirectory + ?Sized,
 {
-    let p = match rows::load_row(dir, row).await? {
-        Loaded::Row(p) => p,
-        _ => return Ok(GrantReading::NotAGrant),
-    };
+    match rows::load_row(dir, row).await? {
+        Loaded::Row(p) => grant_reading_of(dir, &p).await,
+        _ => Ok(GrantReading::NotAGrant),
+    }
+}
+
+/// [`grant_reading`] of a row already loaded.
+///
+/// # Errors
+/// As [`grant_reading`].
+pub async fn grant_reading_of<D>(dir: &D, p: &PRow) -> Result<GrantReading, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let Some(payload) = p.payload.as_ref() else {
         return Ok(GrantReading::NotAGrant);
     };
-    if !text(payload, "dimension").is_some_and(|d| d.starts_with("key_grant:")) {
+    if !text_of(payload, "dimension").is_some_and(|d| d.starts_with("key_grant:")) {
         return Ok(GrantReading::NotAGrant);
     }
-    let Some(key) = text(payload, "recipient_key").map(str::to_owned) else {
+    let Some(key) = text_of(payload, "recipient_key").map(str::to_owned) else {
         return Ok(GrantReading::EarlierShape);
     };
     let voice = p.sub.clone();
-    match text(payload, "cohort_scope") {
-        Some("self") => self_reading(dir, &p, payload, voice, key).await,
+    let ok = match text_of(payload, "cohort_scope") {
+        // At `self` the one voice is the person whose content or stream it is.
+        Some("self") => {
+            if text_of(payload, "owner") != Some(voice.as_str()) {
+                return Ok(GrantReading::NotSeat);
+            }
+            seats::key_of_voice_at_row(dir, &key, &voice, &p.id).await?
+        }
         Some(_) => {
-            let group = text(payload, "community_id").or_else(|| text(payload, "family_id"));
+            let group = text_of(payload, "community_id").or_else(|| text_of(payload, "family_id"));
             let Some(gid) = group.and_then(seats::group_id32) else {
                 return Ok(GrantReading::NotSeat);
             };
-            room_reading(dir, &p, &gid, voice, key).await
+            match room_reading(dir, p.id, &gid, &voice, &key).await? {
+                None => return Ok(GrantReading::NotSeat),
+                Some(ok) => ok,
+            }
         }
-        None => Ok(GrantReading::NotSeat),
-    }
-}
-
-/// A grant at `self`: the voice is the person whose content it is.
-async fn self_reading<D>(
-    dir: &D,
-    p: &PRow,
-    payload: &Value,
-    voice: Key,
-    key: Key,
-) -> Result<GrantReading, AskError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    if text(payload, "owner") != Some(voice.as_str()) {
-        return Ok(GrantReading::NotSeat);
-    }
-    let (of, speaks_as) = seats::key_voice_at(dir, &key, &p.id).await?;
-    Ok(judge(of, speaks_as, voice, key))
-}
-
-/// A grant at a room (family or community, identity or private): the voice
-/// is seated at the roster heads the row names; the key is the voice's at
-/// the row.
-async fn room_reading<D>(
-    dir: &D,
-    p: &PRow,
-    gid: &seats::GroupId32,
-    voice: Key,
-    key: Key,
-) -> Result<GrantReading, AskError>
-where
-    D: FederationDirectory + ?Sized,
-{
-    let heads = p.seat.head.clone();
-    if heads.is_empty() {
-        return Ok(GrantReading::NotSeat);
-    }
-    let cr = seats::concluded_room_with(dir, gid, vec![p.id]).await?;
-    if !cr.presented().rows().iter().any(|r| r.id == p.id) {
-        return Err(AskError::Waiting {
-            lacks: vec![p.id],
-            not_presentable: Vec::new(),
-        });
-    }
-    let room_obj: Obj<RowId, Key> = Obj::Row(cr.room());
-    let (seated, of, speaks_as) = cr.ask(|c, spec, law| {
-        let Some(x) = c.g.idx(&p.id) else {
-            return (false, None, None);
-        };
-        let anc: Vec<usize> = c
-            .cs()
-            .iter()
-            .copied()
-            .filter(|&q| c.g.in_past(q, x))
-            .collect();
-        let past = Past::new(&c.g, x, &anc);
-        let seated =
-            kseat::members_at(&past, law, spec, &room_obj, &heads, "member").contains(&voice);
-        (
-            seated,
-            kseat::person_at(c, x, law, spec, &key),
-            kseat::author_person_at(c, x, law, spec, &key),
-        )
-    });
-    if !seated {
-        return Ok(GrantReading::NotSeat);
-    }
-    Ok(judge(of, speaks_as, voice, key))
-}
-
-/// The key's voice at the row against the row's `sub`: the person or room
-/// voice whose roster has it live there (`person_at`); where no roster has it
-/// live, the voice it speaks as (`author_person_at`), which is the key itself
-/// only for a key of no roster (an agent's, a node's seat) and nothing for a
-/// key revoked or evicted in that past.
-fn judge(
-    of: Option<Obj<RowId, Key>>,
-    speaks_as: Option<Key>,
-    voice: Key,
-    key: Key,
-) -> GrantReading {
-    let ok = match of {
-        Some(Obj::Key(v)) => v == voice,
-        Some(_) => false,
-        None => key == voice && speaks_as.as_ref() == Some(&key),
+        None => return Ok(GrantReading::NotSeat),
     };
-    if ok {
+    Ok(if ok {
         GrantReading::Concludes { voice, key }
     } else {
         GrantReading::KeyNotOfVoice
-    }
+    })
+}
+
+/// A grant at a room (family or community, identity or private): `None` where
+/// the voice is not on the room's roster at the heads the row names (the
+/// Kernel's `seat::members_at_row`), else whether the key is the voice's in
+/// the row's past ([`seats::key_of_voice_at`]).
+async fn room_reading<D>(
+    dir: &D,
+    id: RowId,
+    gid: &seats::GroupId32,
+    voice: &Key,
+    key: &Key,
+) -> Result<Option<bool>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let cr = seats::concluded_room_with(dir, gid, vec![id]).await?;
+    let room: Obj<RowId, Key> = Obj::Row(cr.room());
+    let read = cr.ask(|c, spec, law| {
+        let seated = kseat::members_at_row(c, law, spec, &id, &room)?;
+        let x = c.g.idx(&id).ok_or(Wait(id))?;
+        Ok(seated
+            .contains(voice)
+            .then(|| seats::key_of_voice_at(c, x, law, spec, key, voice)))
+    });
+    read.map_err(|w: Wait<RowId>| AskError::Waiting {
+        lacks: vec![w.0],
+        not_presentable: Vec::new(),
+    })
 }

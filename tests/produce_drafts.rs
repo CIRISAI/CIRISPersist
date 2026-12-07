@@ -34,6 +34,7 @@ use ciris_persist::ask::produce::{
     decline_invitation, file_row, propose_member, FileAddress, FileBody, Proposal,
 };
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
+use ciris_persist::federation::edition2::names::RowId;
 use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
@@ -464,7 +465,7 @@ async fn key_grants_state_their_placement_and_pass_verify() {
     let kd = keys_of(&[&a, &b]);
     // v62.3.0 (CIRISPersist#1323): to b's voice, b's key, citing the head of
     // b's key roster that seats it (the Constitution's ruling, 2026-12-07).
-    let b_roster = hash(0x5b);
+    let b_roster = RowId(hash(0x5b));
     let to_b = GrantTo {
         voice: &b.pen.iss,
         key: &b.pen.iss,
@@ -531,7 +532,7 @@ async fn key_grants_state_their_placement_and_pass_verify() {
             .and_then(|a| a.get_text("cites"))
             .cloned();
         let want_cites =
-            (i == 0).then(|| Value::Array(vec![ciris_verify_core::edition2::row_ref(&b_roster)]));
+            (i == 0).then(|| Value::Array(vec![ciris_verify_core::edition2::row_ref(&b_roster.0)]));
         assert_eq!(
             cites.as_ref().map(cde::encode),
             want_cites.as_ref().map(cde::encode),
@@ -882,7 +883,6 @@ async fn a_voice_signed_by_another_kid_keeps_the_row_id() {
         Some(&b.pen.kid[..]),
         "the header names the pen's kid"
     );
-    use ciris_persist::federation::edition2::names::RowId;
     assert_eq!(RowId::of_statement(&voice_st), RowId::of_statement(&st));
 }
 
@@ -1224,7 +1224,7 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
     let a = person(0xE1).await;
     let b = person(0xE2).await;
     let kd = keys_of(&[&a, &b]);
-    let b_roster = hash(0xB2);
+    let b_roster = RowId(hash(0xB2));
     let to_b = GrantTo {
         voice: &b.pen.iss,
         key: &b.pen.iss,
@@ -1262,7 +1262,7 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
                     ),
                     (
                         t("cites"),
-                        Value::Array(vec![ciris_verify_core::edition2::row_ref(&b_roster)])
+                        Value::Array(vec![ciris_verify_core::edition2::row_ref(&b_roster.0)])
                     ),
                 ])
             ),
@@ -1290,7 +1290,7 @@ async fn private_room_grant_and_resignation_name_the_voice_head() {
                 t("also"),
                 Value::Map(vec![(
                     t("cites"),
-                    Value::Array(vec![ciris_verify_core::edition2::row_ref(&b_roster)])
+                    Value::Array(vec![ciris_verify_core::edition2::row_ref(&b_roster.0)])
                 )])
             ),
         ]))
