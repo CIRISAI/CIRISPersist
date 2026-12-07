@@ -852,6 +852,24 @@ async fn run(dsn: &str, base: u64) {
         }
         assert!(eb.file_manifest(&file).await.unwrap().is_none());
         assert!(!eb.cut_withdrawn_file_chunks(&file).await.unwrap());
+        // v62.2.0 — the row is still held and its bytes are cut: a withdrawn
+        // file is not owed (the puller is not sent after it again).
+        assert!(
+            !eb.federation_directory()
+                .edition2_voices(&file)
+                .await
+                .unwrap()
+                .is_empty(),
+            "the withdrawn file row is still held at the non-signer node"
+        );
+        assert!(
+            eb.owed_files(None, 100, None)
+                .await
+                .unwrap()
+                .iter()
+                .all(|o| o.row != file),
+            "a withdrawn file is not owed"
+        );
     }
 
     // ── (4) a private room's file: sealed at rest, open to their digests ──
