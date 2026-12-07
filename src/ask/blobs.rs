@@ -275,6 +275,34 @@ where
     Ok(None)
 }
 
+/// v62.2.0 (CIRISPersist#1292) — **the length of the stored object at
+/// `sha256`**, without reading an inline body: the bytes that are sent and
+/// that hash to `sha256`. For an inline blob, the stored length (a sealed
+/// chunk's is its envelope's); for a chunked file's manifest, the length of
+/// the manifest's own bytes, not the file's. `None` when this node does not
+/// hold the object here (absent, or an external reference).
+///
+/// # Errors
+/// [`BlobPlaneError::Store`].
+pub async fn len<D>(dir: &D, sha256: &[u8; 32]) -> Result<Option<u64>, BlobPlaneError>
+where
+    D: BlobStorage + ?Sized,
+{
+    let Some(head) = dir.blob_head(sha256).await? else {
+        return Ok(None);
+    };
+    Ok(match head.storage_kind.as_str() {
+        "inline" => Some(head.size_bytes),
+        // The manifest row's `size_bytes` is the file's size, so the length
+        // is read off the manifest (small: one entry per chunk).
+        "chunk_dag" => match dir.get_blob(sha256).await? {
+            Some(BlobBody::ChunkDag(m)) => Some(m.to_jcs_bytes().len() as u64),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
 /// Which of `shas` this node holds, in order.
 ///
 /// # Errors

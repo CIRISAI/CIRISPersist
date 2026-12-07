@@ -39,6 +39,12 @@ these are the reads that were missing.
   per chunk; a caller that had only the manifest's stored sizes reported the
   wrong progress and the wrong size to a shaped link.
 
+- **A held blob's length without its body** (CIRISPersist#1292).
+  `ask::blobs::len(dir, sha256)` and `Engine::blob_len(sha256)` answer the
+  length of the stored object: the bytes that are sent and that hash to the
+  digest. For a chunked file's manifest that is the manifest's own length;
+  the manifest row's size column holds the file's size.
+
 ## [62.1.1] - unreleased
 
 A node no longer reads itself unowned over a half-delivered addressed row

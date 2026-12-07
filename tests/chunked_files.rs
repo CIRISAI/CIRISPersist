@@ -490,6 +490,23 @@ async fn run(dsn: &str, base: u64) {
         placed(FileBlobKind::Chunk(2)),
         "a held chunk"
     );
+    // v62.2.0 (#1292) — a stored object's length without its body: a chunk's
+    // stored length, the manifest's own length (not the file's), and nothing
+    // for a digest it does not hold.
+    assert_eq!(
+        e.blob_len(&sha(&plan.chunks[2])).await.unwrap(),
+        Some(plan.chunks[2].len() as u64)
+    );
+    assert_eq!(
+        e.blob_len(&plan.manifest_sha256).await.unwrap(),
+        Some(plan.manifest.len() as u64)
+    );
+    assert_ne!(
+        plan.manifest.len(),
+        big.len(),
+        "the manifest is not the file"
+    );
+    assert_eq!(e.blob_len(&[0xEE; 32]).await.unwrap(), None);
     // v62.2.0 — the plan and the chunk list, with both lengths. A clear
     // file: stored is plain.
     let cp = e.file_plan(&file).await.unwrap().expect("plan");
@@ -895,6 +912,11 @@ async fn run(dsn: &str, base: u64) {
         .unwrap()
         .expect("sealed chunks");
     assert_eq!(pcs.len(), pplan.chunks.len());
+    assert_eq!(
+        e.blob_len(&sha(&pplan.chunks[0])).await.unwrap(),
+        Some(pplan.chunks[0].len() as u64),
+        "a sealed chunk's length is its stored length"
+    );
     for (i, c) in pcs.iter().enumerate() {
         let plain = (i * 10_000 + 10_000).min(big.len()) - i * 10_000;
         assert_eq!(c.plain_len as usize, plain, "chunk {i}: plaintext length");

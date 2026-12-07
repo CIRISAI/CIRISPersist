@@ -5671,6 +5671,25 @@ impl Engine {
         }
     }
 
+    /// v62.2.0 (CIRISPersist#1292) — the length of the stored object at
+    /// `sha256`, without reading an inline body ([`crate::ask::blobs::len`]);
+    /// for a chunked file's manifest, the length of the manifest's own bytes.
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`].
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn blob_len(
+        &self,
+        sha256: &[u8; 32],
+    ) -> Result<Option<u64>, crate::ask::blobs::BlobPlaneError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => crate::ask::blobs::len(b.as_ref(), sha256).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => crate::ask::blobs::len(b.as_ref(), sha256).await,
+        }
+    }
+
     /// v62.0.3 (CC 2.4.1.1, CC 4.5.3) — **execute a steward purge** on this
     /// node: `notice` is a held `takedown_notice:steward_purge:v1` row,
     /// `selection` its `"plane:id"` record ids (the tombstone bundle's; their
