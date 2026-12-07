@@ -425,6 +425,93 @@ async fn the_senders_node_keeps_its_addressed_rows(dsn: &str) {
     put(&store, &voice).await;
 }
 
+/// v62.3.0 (CIRISServer#942, Server's question 6) — a node of a device B adds
+/// AFTER B wrote an addressed owner binding receives that binding: the
+/// audience is B's self as the receiving node reads it now, not the node
+/// that wrote it. On the later device's node ND (owned by D, B's added
+/// device), B's binding of its first node NB addressed to contact A, with
+/// the code it was added from, is kept, and `contacts_of(B)` lists A there.
+async fn a_later_devices_node_receives_the_addressed_binding(dsn: &str) {
+    let a = person(dsn, "user").await;
+    let b = person(dsn, "user").await;
+    let nb = person(dsn, "node").await;
+    let d = person(dsn, "user").await;
+    let nd = person(dsn, "node").await;
+    // The receiving node is the LATER device's node.
+    let store = nd.engine.clone();
+    for p in [&a, &b, &nb, &nd] {
+        put(&store, &p.record).await;
+    }
+    // B's first node, bound before the device exists.
+    bind_node(&store, &b, &nb).await;
+    // B's addressed binding of NB, written on NB before the device is added.
+    let abd = ciris_persist::ask::produce::owner_binding_for(
+        &b.pen,
+        &nb.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::SelfScope,
+        Some(&ciris_persist::ask::produce::Addressed {
+            contact: &a.pen.iss,
+            contact_code: Some("CIRIS-V4-LATERDEVICE"),
+        }),
+        1_500,
+    )
+    .expect("addressed binding");
+    let ao = b.engine.sign_draft(&abd).await.expect("sign");
+    let ao_voice = nb
+        .engine
+        .sign_draft(&further_voice(&ao, &nb.pen).expect("voice"))
+        .await
+        .expect("node signs");
+    // Later: B adds device D, and D owns node ND.
+    let rec = key_record(&KeyRecord {
+        key: &d.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&b.pen.iss),
+    })
+    .expect("device record draft");
+    let dev_record = put(
+        &store,
+        &d.engine.sign_draft(&rec).await.expect("device signs"),
+    )
+    .await;
+    let b_head = RowId::of_statement(&b.record).unwrap();
+    occurrence_of(
+        &store,
+        &b,
+        &d,
+        2_000,
+        None,
+        &Named {
+            head: b_head,
+            cites: vec![dev_record],
+        },
+    )
+    .await;
+    bind_node(&store, &d, &nd).await;
+    // Now the addressed binding reaches ND: kept, not refused as
+    // `federation_addressed_not_recipient`.
+    for (what, st) in [("B's voice", &ao), ("NB's voice", &ao_voice)] {
+        let out = store.put_edition2_statement(st, None).await;
+        println!("the addressed binding, {what}, on ND: {out:?}");
+        let _ = out.unwrap_or_else(|e| panic!("ND is in B's self and keeps it ({what}): {e}"));
+    }
+    let dir = store.federation_directory();
+    let cs = ciris_persist::ask::person::contacts_of(dir.as_ref(), &b.pen.iss)
+        .await
+        .expect("contacts");
+    assert!(
+        cs.iter().any(|c| c.contact == a.pen.iss
+            && c.contact_code.as_deref() == Some("CIRIS-V4-LATERDEVICE")
+            && c.node == nb.pen.iss),
+        "the later device's node lists B's contact: {cs:?}"
+    );
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -473,3 +560,7 @@ both!(person_addressee, addressed_to_a_person);
 both!(node_addressee, addressed_to_a_node);
 both!(unaddressed_commons, unaddressed_and_commons);
 both!(senders_node, the_senders_node_keeps_its_addressed_rows);
+both!(
+    later_devices_node,
+    a_later_devices_node_receives_the_addressed_binding
+);
