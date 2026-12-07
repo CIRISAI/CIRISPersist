@@ -64,6 +64,13 @@ address, V306), which was never tagged on its own.
 - **`key_grants::concluded_grants_to(dir, voice) -> Vec<(RowId, Key)>`**:
   the grants to a voice that conclude, with their keys, for install. It is
   read by `sub` (indexed).
+- **A person's other nodes are served the owner bindings written at `self`**
+  (CIRISServer#942). The presenting signer of an owner binding is the bound
+  node, so `may_receive` read the row's self as that one node: the contact
+  received an addressed binding and the owner's later device never did. At
+  `self` (addressed or not) a node of the same owner is now within the
+  audience, by `audience::node_of_same_owner`, the one reading the addressed
+  door uses too. A third person's node is still answered `No`.
 - **The flag day carries no grandfather window.** Earlier-shape grants are
   not read. Keys a node has already installed stay installed; minters
   re-grant their live epochs through `unreached`.

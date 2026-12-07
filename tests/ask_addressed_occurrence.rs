@@ -513,7 +513,10 @@ async fn a_later_devices_node_receives_the_addressed_binding(dsn: &str) {
 }
 
 /// v62.3.0 (CIRISServer#942) — the SENDING side of the same question, in the
-/// row shape Server's harness holds: on P's first node NB, the rows P wrote at
+/// row shape Server's harness holds (there the binding reached the contact
+/// and never the owner's later device: the presenting signer of an owner
+/// binding is the bound node, and the audience read did not count a second
+/// node of the same owner as that node's self): on P's first node NB, the rows P wrote at
 /// `self` about that node (its owner binding at `self`, and the one addressed
 /// to a contact) are served to the node ND of P's later device, which P owns
 /// by a binding at `federation`. `may_receive` answers `Yes` for ND, and
@@ -586,7 +589,23 @@ async fn the_first_node_serves_a_later_devices_node(dsn: &str) {
     )
     .await;
     bind_node(&store, &b, &nd).await;
+    // A third person's node is in nobody's self here.
+    let c = person(dsn, "user").await;
+    let nc = person(dsn, "node").await;
+    for p in [&c, &nc] {
+        put(&store, &p.record).await;
+    }
+    bind_node(&store, &c, &nc).await;
     let dir = store.federation_directory();
+    for (what, row) in [("at self", &at_self), ("addressed", &addressed)] {
+        let m = may_receive(dir.as_ref(), row, &nc.pen.iss)
+            .await
+            .expect("read");
+        assert!(
+            matches!(m, MayReceive::No),
+            "a third person's node is not served the owner binding {what}: {m:?}"
+        );
+    }
     let mut answers = Vec::new();
     for (what, row) in [
         ("the device occurrence at self", &occ),

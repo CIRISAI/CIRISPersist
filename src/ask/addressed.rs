@@ -77,7 +77,9 @@ where
         return Ok(true);
     }
     // `who` is itself a node of the same owner.
-    Ok(owner_of(who).await?.is_some_and(|theirs| theirs == mine))
+    crate::ask::audience::node_of_same_owner(dir, &mine, who)
+        .await
+        .map_err(|e| Error::Backend(format!("addressed: {e}")))
 }
 
 /// Refuse a received addressed row this node is not a recipient of.

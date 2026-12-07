@@ -549,8 +549,13 @@ where
     };
     Ok(match placed {
         Ok(Placed::Placed(_, Audience::Everyone)) => MayReceive::Yes,
-        Ok(Placed::Placed(_, Audience::Keys(ks))) => {
-            if peer_holds_one_of(dir, peer, &ks).await? {
+        Ok(Placed::Placed(at, Audience::Keys(ks))) => {
+            // A row at `self` (addressed or not) is held by the signer's
+            // whole self. The presenting signer of an owner binding is the
+            // bound NODE, and a node's self is its owner's: the person's
+            // other nodes hold the row too.
+            let selfs = matches!(at, Placement::SelfCollective | Placement::Addressed);
+            if peer_holds_one_of(dir, peer, &ks, selfs).await? {
                 MayReceive::Yes
             } else {
                 MayReceive::No
@@ -581,6 +586,7 @@ async fn peer_holds_one_of<D>(
     dir: &D,
     peer: &Key,
     audience: &BTreeSet<Key>,
+    selfs: bool,
 ) -> Result<bool, AudienceError>
 where
     D: FederationDirectory + ?Sized,
@@ -624,7 +630,46 @@ where
     if keys.iter().any(|k| audience.contains(k)) {
         return Ok(true);
     }
+    // v62.3.0 (CIRISServer#942) — at `self`, a key of the audience that is
+    // itself a node of the peer's owner: the two nodes are one self.
+    if selfs {
+        for k in audience {
+            if k != peer && node_of_same_owner(dir, &owner, k).await? {
+                return Ok(true);
+            }
+        }
+    }
     Ok(false)
+}
+
+/// Is `key` a node whose one live owner is `owner`, or a key of `owner`'s
+/// person? The one reading of "two nodes of one self", for the audience read
+/// here and the addressed door (`ask::addressed`).
+///
+/// # Errors
+/// [`AudienceError`] for a read failure.
+pub(crate) async fn node_of_same_owner<D>(
+    dir: &D,
+    owner: &Key,
+    key: &Key,
+) -> Result<bool, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(theirs) = live_owner_of(dir, key).await? else {
+        return Ok(false);
+    };
+    if theirs == *owner {
+        return Ok(true);
+    }
+    let person_of = |k: Key| async move {
+        Ok::<Key, AudienceError>(
+            crate::ask::seats::person_of_key(dir, &k)
+                .await?
+                .unwrap_or(k),
+        )
+    };
+    Ok(person_of(theirs).await? == person_of(owner.clone()).await?)
 }
 
 /// The node's one live owner, as the seat lane reads it over the node's
