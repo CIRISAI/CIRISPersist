@@ -893,6 +893,44 @@ impl RowSet {
         incomplete(&self.lacks, &self.not_presentable)
     }
 
+    /// v62.1.1 (CIRISPersist#1315) — leave out every held entry that has no
+    /// statement by its author ([`PresentError::NoAuthorStatement`]), unless
+    /// it was asked for by id (`asked`) or a presented row of this set names
+    /// it. The ids left out are returned.
+    ///
+    /// Such an entry is a voice over a row nobody who could author it has
+    /// stated here: it is not yet a row. Where it reached the set only
+    /// because a selector matched it (a key lane, the rows over a room), the
+    /// set without it is the set as it stood before that voice arrived, so
+    /// the answer over it is the earlier answer and not a smaller one. Before
+    /// this, one such voice (a peer's device voice whose person's statement
+    /// had not landed) made every reading whose key lane reached it wait,
+    /// the owner reading of the node itself included.
+    ///
+    /// An entry asked for by id, or named by a presented row, stays: the
+    /// answer needs that row, and waits for its author's statement.
+    pub fn leave_out_unauthored(&mut self, asked: &BTreeSet<RowId>) -> Vec<RowId> {
+        let named: BTreeSet<RowId> = self
+            .rows
+            .values()
+            .flat_map(|r| r.names.iter().copied())
+            .collect();
+        let mut left = Vec::new();
+        self.not_presentable.retain(|(id, error)| {
+            let out = *error == PresentError::NoAuthorStatement
+                && !asked.contains(id)
+                && !named.contains(id);
+            if out {
+                left.push(*id);
+            }
+            !out
+        });
+        for id in &left {
+            self.statements.remove(id);
+        }
+        left
+    }
+
     /// A stable digest of the set: every entry (presented, not presentable,
     /// object) with its sorted statement ids, and the ids that lack. A new
     /// voice on ANY held entry, or a lacking row landing, changes it; input

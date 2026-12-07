@@ -561,6 +561,13 @@ where
     let all = close(&scan, all);
     let mut set = RowSet::gather(dir, &all.into_iter().collect::<Vec<_>>()).await?;
     let over = set.key();
+    // v62.1.1 (CIRISPersist#1315) — a held voice of a row whose author has
+    // stated nothing here is not yet a row. Where only a selector brought it
+    // in (the key lane, the rows over the room) it is left out; asked for by
+    // id or named by a presented row, it still waits. `over` is taken first,
+    // so the author's statement landing changes the key.
+    let asked: BTreeSet<RowId> = seed.rows.iter().copied().chain(seed.founding).collect();
+    set.leave_out_unauthored(&asked);
     // v62.0.3 (CC rc23-pre11, the stub ruling) — a content row a takedown
     // dropped whole (a small file's in-row bytes, at hard delete) is
     // presented as the kept set CC 2.7.10 names, so the notice naming it

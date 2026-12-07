@@ -5,6 +5,51 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.1.1] - 2026-12-06
+
+Two fixes for the 0.6 roll: a node that read itself unowned
+(CIRISPersist#1315) and a private room's files (CIRISPersist#1312). No
+function an adopter calls changes; the Verify and Kernel pins are those of
+62.1.0.
+
+A node no longer reads itself unowned over a half-delivered addressed row
+(CIRISPersist#1315; Server 0.6 and Client's add-device run).
+
+What happened on 62.1.0: an addressed device row (`identity:occurrence` at
+`self` with a `for_key_id`) reached a node as the device's further voice
+before the person's statement. The row is in the key lane of the node's
+owner, so the node's owner reading answered `waiting on [] (not presentable:
+NoAuthorStatement)`, and with it the stored-config read and the contact and
+room readings. The receive door for an addressed row reads this node's owner,
+read the wait as "no owner", and refused the person's statement
+(`federation_addressed_not_recipient`), the statement that would have made
+the row presentable. The node stayed that way.
+
+- **Readings leave out a voice whose row has no author yet.** A held entry
+  with no statement by its author is left out of a seat reading where only a
+  selector brought it in (the key lane, the rows over a room). Asked for by
+  id, or named by a presented row, it still waits. `ask::rows::RowSet`
+  gains `leave_out_unauthored`. An owner binding held in one voice is not
+  changed by this: it still makes the owner reading wait (#1303).
+- **The addressed-row door keeps a statement of a row it already holds a
+  voice of.** A voice is held only where the door passed it or the node
+  signed it, so the node is already party to the row. The recipient test is
+  not asked a second time.
+- **A private room's file moves between its members' nodes**
+  (CIRISPersist#1312). `ask::blobs::may_offer_blob` and `may_receive_blob`
+  answered `not_audience` for every node in a private room: the room's
+  audience is its room keys, and the gates read a node's owner as its person,
+  which reaches no room key (CC 3.1.3.2). For a private room's file the gates
+  now read the room key that owns the node in that room (a concluded in-room
+  owner binding by a key of the room's wrap set), the reading the row plane
+  already uses. A file over 16,384 stored bytes in a private room opened only
+  on the device that posted it; the holder is now asked, and signs its `here`
+  with the room key (`ask::blobs::own_receipt`).
+- A node stuck on 62.1.0 heals on restart with this version: Edge asks for a
+  refused statement again in a new session.
+- CI: the bench targets run in a matrix row of their own, under a 20-minute
+  bound per case; the test rows no longer run them (#1310).
+
 ## [62.1.0] - 2026-12-05
 
 The manifest digests of agent 3.0 (RATCHET crc-v1e §10; CIRISPersist#1308).

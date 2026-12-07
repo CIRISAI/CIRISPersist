@@ -607,6 +607,47 @@ where
     Ok(out)
 }
 
+/// v62.1.1 (CIRISPersist#1312) — the owner the gates read for `node` over a
+/// PRIVATE room's file rows: a room key that owns the node IN that room (a
+/// concluded in-room owner binding, [`room_keys_of`]) and is in the room's
+/// wrap set. A private room's audience is its room keys, and a room key maps
+/// to its voice, never to the person (CC 3.1.3.2), so the node's person owner
+/// reaches no key of it: with that owner alone no node was ever in a private
+/// room's file audience. `None` where no file row is a private room's or no
+/// such key owns the node: the caller reads the person owner as before.
+///
+/// The same stand-in as [`crate::ask::audience`]'s row read
+/// (`peer_holds_one_of`), until the crate's `audience::receives` reads the
+/// in-room binding itself. The crate still decides: it is handed this key as
+/// the node's owner and asks whether the audience holds it.
+async fn in_room_owner<D>(
+    dir: &D,
+    node: &Key,
+    files: &[PRow],
+    rooms: &BTreeMap<String, (Id, BTreeSet<Key>)>,
+) -> Result<Option<Key>, BlobPlaneError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    for f in files {
+        if !f.refs.iter().any(|n| n.role == "also:voice") {
+            continue;
+        }
+        let Some(g) = group_of(f) else { continue };
+        let Some((_, wrap)) = rooms.get(&g) else {
+            continue;
+        };
+        if let Some(k) = room_keys_of(dir, node, &g)
+            .await?
+            .into_iter()
+            .find(|k| wrap.contains(k))
+        {
+            return Ok(Some(k));
+        }
+    }
+    Ok(None)
+}
+
 /// The stream a chunked file row names (`body.stream_id`).
 fn stream_of(r: &PRow) -> Option<&str> {
     r.payload
@@ -692,7 +733,10 @@ where
     let mut owners = BTreeMap::new();
     let mut read: BTreeSet<Key> = files.iter().map(|f| f.signer.clone()).collect();
     for k in parties {
-        let o = live_owner_of(dir, k).await?;
+        let o = match in_room_owner(dir, k, &files, &rooms).await? {
+            Some(room_key) => Some(room_key),
+            None => live_owner_of(dir, k).await?,
+        };
         read.insert((*k).clone());
         read.extend(o.clone());
         owners.insert((*k).clone(), o);
