@@ -719,6 +719,36 @@ async fn a_stranger_reaches_the_person_through_its_node(dsn: &str) {
             .as_ref()
             .map(|v| v.iter().map(|n| n.node == nb.pen.iss).collect::<Vec<_>>())
     );
+    let own_fam = ciris_verify_core::namespace_match::family_id(
+        "ownership:{relation}:{target_kind}:{version}",
+    );
+    let authored = dir
+        .edition2_rows_authored_in_family(&own_fam, &p.pen.iss)
+        .await;
+    println!("PROBE authored_in_family(ownership, P) = {authored:?}; binding={binding:?}");
+    let about = ciris_persist::ask::rows::rows_about_in_family(dir.as_ref(), &own_fam, &nb.pen.iss)
+        .await
+        .expect("about");
+    println!("PROBE rows_about(ownership, NB) = {about:?}");
+    let reading = ciris_persist::ask::seats::owner_reading(dir.as_ref(), &nb.pen.iss, &about).await;
+    println!(
+        "PROBE owner_reading(NB) = {:?}",
+        reading.as_ref().map(|r| (
+            r.owner.as_ref() == Some(&p.pen.iss),
+            r.owner.clone(),
+            r.live.clone(),
+            r.nodes_of
+                .iter()
+                .map(|(k, v)| (k == &p.pen.iss, v.contains(&nb.pen.iss)))
+                .collect::<Vec<_>>()
+        ))
+    );
+    println!(
+        "PROBE person_keys(P) = {:?}",
+        ciris_persist::ask::seats::person_keys(dir.as_ref(), &p.pen.iss)
+            .await
+            .map(|k| k.len())
+    );
     let fam = ciris_verify_core::namespace_match::family_id("key:record");
     println!(
         "PROBE rows_about(key:record, NB) = {:?}; nb_record={nb_record:?}",
