@@ -64,7 +64,12 @@ not yet folded."
 
 - `load_row` hashed each voice's row id twice; it takes the decode's own.
 - `ask::counters()` gains `scans_advanced`, `scan_rows_refolded`,
-  `scans_unshared`, `rows_read` and `rows_shared`.
+  `scans_unshared`, `rows_read`, `rows_shared`, and why a whole scan was
+  read although one was kept: `scans_reread_unvouched` and
+  `scans_reread_many`.
+- Memory: a kept row is the presented row (decoded payload and facts, no
+  statement bytes or signatures), one per row id asked for. At the cap the
+  cache drops every entry and starts over. Its size per row is not measured.
 
 Witnesses: `tests/scan_advance.rs` (after a new row, a further statement of
 a held row, a re-put, a removed row, a diverged log, a pruned log and eighty

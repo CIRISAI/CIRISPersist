@@ -11,6 +11,8 @@ pub(crate) static SCANS_SHARED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCANS_ADVANCED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCAN_ROWS_REFOLDED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCANS_UNSHARED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SCANS_REREAD_UNVOUCHED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SCANS_REREAD_MANY: AtomicU64 = AtomicU64::new(0);
 pub(crate) static ROWS_READ: AtomicU64 = AtomicU64::new(0);
 pub(crate) static ROWS_SHARED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LINEAGE_READS: AtomicU64 = AtomicU64::new(0);
@@ -50,6 +52,14 @@ pub struct Counters {
     /// directory that keeps no generation (each one built, none shared). A
     /// caller of `Scan::of` itself is in `scans_built` alone.
     pub scans_unshared: u64,
+    /// v62.5.1 — whole scans read although a kept scan was there, because
+    /// the store's change log could not vouch for it: the log no longer
+    /// reached back, the kept scan was another store's, or a copy diverged.
+    pub scans_reread_unvouched: u64,
+    /// v62.5.1 — whole scans read although a kept scan was there, because
+    /// more rows had changed than an advance takes (64, or a quarter of the
+    /// scan). A whole scan in neither count is a first read (a boot).
+    pub scans_reread_many: u64,
     /// v62.5.1 — rows `load_row` read from the directory (its voices
     /// fetched, hashed, decoded and presented).
     pub rows_read: u64,
@@ -85,6 +95,8 @@ pub fn counters() -> Counters {
         scans_advanced: get(&SCANS_ADVANCED),
         scan_rows_refolded: get(&SCAN_ROWS_REFOLDED),
         scans_unshared: get(&SCANS_UNSHARED),
+        scans_reread_unvouched: get(&SCANS_REREAD_UNVOUCHED),
+        scans_reread_many: get(&SCANS_REREAD_MANY),
         rows_read: get(&ROWS_READ),
         rows_shared: get(&ROWS_SHARED),
         lineage_reads: get(&LINEAGE_READS),

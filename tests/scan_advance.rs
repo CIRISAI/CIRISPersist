@@ -168,6 +168,12 @@ async fn an_advanced_scan_is_the_whole_read() {
     }
     assert_eq!(same(d, "eighty rows at once").await, (1, 0));
 
+    let c = counters();
+    assert!(
+        c.scans_reread_unvouched >= 2 && c.scans_reread_many >= 1,
+        "each whole read says why: {c:?}"
+    );
+
     // And after each of those, the next single change advances again.
     put(d, &row(0x31, 200)).await;
     assert_eq!(same(d, "one more row").await, (0, 1));

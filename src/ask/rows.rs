@@ -522,7 +522,11 @@ pub struct Kept {
 
 type KeptScan = Kept;
 
-/// The most loaded rows a [`RowCache`] keeps before it starts over.
+/// The most loaded rows a [`RowCache`] keeps. At the cap it drops every
+/// entry and starts over (no eviction by age). It holds at most one entry
+/// per row id asked for, so it is also bounded by the rows the store has
+/// held. An entry is the presented row: its decoded payload and facts, not
+/// its statement bytes or signatures.
 const ROW_CACHE_MAX: usize = 32_768;
 
 /// The rows [`load_row`] has read, each with the generation count of the
@@ -851,6 +855,9 @@ impl Scan {
             .filter_map(|(_, c)| c.get().cloned())
             .collect();
         bases.sort_by_key(|k| std::cmp::Reverse(k.generation.seq));
+        // Why a whole read follows, where a kept scan was there to advance.
+        let mut whole =
+            (!bases.is_empty()).then_some(&crate::ask::counters::SCANS_REREAD_UNVOUCHED);
         for base in bases {
             // `None`: another store's scan, a diverged copy's, or one the
             // log no longer reaches back to.
@@ -859,6 +866,7 @@ impl Scan {
             };
             // Past this many rows a whole read is the cheaper one.
             if changed.len() > ADVANCE_MAX.max(base.scan.rows.len() / 4) {
+                whole = Some(&crate::ask::counters::SCANS_REREAD_MANY);
                 break;
             }
             // The head was read BEFORE the rows are: the scan may be newer
@@ -871,6 +879,9 @@ impl Scan {
                 scan,
                 rows: base.rows.clone(),
             }));
+        }
+        if let Some(why) = whole {
+            crate::ask::counters::bump(why);
         }
         Ok(Arc::new(KeptScan {
             generation,
