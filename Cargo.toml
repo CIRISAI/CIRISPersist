@@ -1170,6 +1170,11 @@ harness = false
 required-features = ["sqlite"]
 
 [[bench]]
+name = "audience_read"
+harness = false
+required-features = ["sqlite"]
+
+[[bench]]
 name = "attestation_read"
 harness = false
 required-features = ["sqlite"]
