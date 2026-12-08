@@ -192,10 +192,31 @@ where
     if got != want {
         return Ok(PutOutcome::NotTheAddress);
     }
+    let tier = if f.sealed {
+        CryptoTier::CommunityDek
+    } else {
+        CryptoTier::Plaintext
+    };
+    keep(dir, &want, bytes, &f.scope, tier).await
+}
+
+/// Keep `bytes`, already checked to be the blob at `want`, at `scope` and
+/// `tier`: the one write both byte doors share.
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+async fn keep<D>(
+    dir: &D,
+    want: &[u8; 32],
+    bytes: &[u8],
+    scope: &str,
+    tier: CryptoTier,
+) -> Result<PutOutcome, BlobPlaneError>
+where
+    D: crate::federation::blob_admit::BlobWriteStore,
+{
     // v62.0.3 (CC 4.5.3) — bytes a standing takedown tombstone names are
     // refused (`purge_tombstoned`); a takedown the rule crate reads as no
     // longer in force is passed over by the write's in-transaction look.
-    if let Some(notice_id) = crate::ask::takedown::withheld(dir, &want).await? {
+    if let Some(notice_id) = crate::ask::takedown::withheld(dir, want).await? {
         return Err(BlobPlaneError::Directory(
             crate::federation::Error::PurgeRefused {
                 token: crate::ask::takedown::token::TOMBSTONED,
@@ -206,28 +227,89 @@ where
             },
         ));
     }
-    let lifted = crate::ask::takedown::lifted_of(dir, &want).await?;
-    if dir.has_blob(&want).await? {
-        return Ok(PutOutcome::AlreadyHeld(want));
+    let lifted = crate::ask::takedown::lifted_of(dir, want).await?;
+    if dir.has_blob(want).await? {
+        return Ok(PutOutcome::AlreadyHeld(*want));
     }
-    let tier = if f.sealed {
-        CryptoTier::CommunityDek
-    } else {
-        CryptoTier::Plaintext
-    };
     crate::federation::blob_admit::store_blob_local_planned(
         dir,
-        &want,
+        want,
         BlobBody::Inline(bytes.to_vec()),
         None,
-        &f.scope,
+        scope,
         StorageFloor::resolved(tier),
         None,
         None,
         lifted,
     )
     .await?;
-    Ok(PutOutcome::Stored(want))
+    Ok(PutOutcome::Stored(*want))
+}
+
+/// v62.6.0 (CIRISPersist#1325; CC 3.1.2.1) — keep a build manifest blob
+/// for the held build row `row`. The blob is unsigned: the row's signature
+/// covers its digest. Verify reads the row (`build_standing::read_build_row`:
+/// its family, dimension, closed `build` and `evidence_refs`) and checks the
+/// blob against it (`check_blob`: its length is `manifest_size` before any
+/// hashing, its SHA-256 is `manifest_hash`, it decodes as
+/// `ciris-binary-manifest/1` within 1 MiB, and names the row's project,
+/// version and target). Only then are the bytes kept, public, at
+/// `manifest_hash`. Whether the row STANDS (its grant) is a separate reading
+/// (`ask::builds::build_standing`): bytes are kept for a row whose grant has
+/// not arrived yet.
+///
+/// [`PutOutcome::NoFileRow`] where `row` is not a held build row Verify
+/// reads as valid; [`PutOutcome::NotTheAddress`] where the bytes are not
+/// that row's blob.
+///
+/// # Errors
+/// [`BlobPlaneError::Waiting`] naming `row` where Verify's reading of it
+/// waits (a key record not held yet); otherwise as [`put_for_row`].
+#[cfg(any(feature = "postgres", feature = "sqlite"))]
+pub(crate) async fn put_for_build_row<D>(
+    dir: &D,
+    row: &RowId,
+    bytes: &[u8],
+) -> Result<PutOutcome, BlobPlaneError>
+where
+    D: crate::federation::blob_admit::BlobWriteStore,
+{
+    use ciris_verify_core::edition2::build_standing as bs;
+    let voices = dir.edition2_voices(row).await?;
+    if voices.is_empty() {
+        return Ok(PutOutcome::NoFileRow);
+    }
+    let all: Vec<&[u8]> = voices.iter().map(Vec::as_slice).collect();
+    let keys = crate::ask::admit::key_directory_over(dir, &all).await?;
+    let mut waits = false;
+    let mut build = None;
+    for v in &voices {
+        match bs::read_build_row(v, &keys) {
+            bs::Reading::Valid(b) => {
+                build = Some(b);
+                break;
+            }
+            bs::Reading::Waiting(_) => waits = true,
+            bs::Reading::Refused(_) => {}
+        }
+    }
+    let Some(b) = build else {
+        if waits {
+            return Err(BlobPlaneError::Waiting { lacks: vec![*row] });
+        }
+        return Ok(PutOutcome::NoFileRow);
+    };
+    if bs::check_blob(&b, bytes).is_err() {
+        return Ok(PutOutcome::NotTheAddress);
+    }
+    keep(
+        dir,
+        &b.manifest_hash,
+        bytes,
+        "federation",
+        CryptoTier::Plaintext,
+    )
+    .await
 }
 
 /// The blob at `sha256`, whole, when this node holds it inline.

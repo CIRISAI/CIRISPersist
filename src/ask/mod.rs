@@ -32,6 +32,7 @@ pub mod addressed;
 pub mod admit;
 pub mod audience;
 pub mod blobs;
+pub mod builds;
 pub mod chunks;
 pub mod claims;
 pub mod concluded;

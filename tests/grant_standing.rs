@@ -133,6 +133,9 @@ struct World {
     node: Engine,
     grant_hex: String,
     stored_answer: bool,
+    node_key: String,
+    bundle: [u8; 32],
+    answer: RowId,
 }
 
 /// One world: the grantee node, the grant, and the acceptance of `case`.
@@ -224,6 +227,9 @@ async fn world(dsn: &str, case: Case) -> World {
         node,
         grant_hex: hex::encode(grant.0),
         stored_answer,
+        node_key,
+        bundle,
+        answer: RowId::of_statement(&answer).expect("answer row"),
     }
 }
 
@@ -243,18 +249,182 @@ async fn confers(w: &World) -> Result<(), GrantRefusal> {
         .map(|_| ())
 }
 
+/// v62.6.0 (CIRISPersist#1325; CIRISServer 0.7.0) — the pipeline's
+/// standing found by its key, its build row and blob, and Verify's verdict.
+async fn a_pipelines_build_stands(w: &World) {
+    use ciris_persist::ask::accord_root::KeyConfers;
+    use ciris_persist::ask::blobs::PutOutcome;
+    use ciris_persist::ask::builds::BUILD_MANIFEST_SCOPE;
+    use ciris_persist::ask::produce::{build_manifest, BuildManifest};
+    use ciris_verify_core::edition2::build_manifest::{encode, BinaryManifest, FunctionLeaf};
+    use sha2::{Digest, Sha256};
+
+    // The grant, found by the pipeline's key.
+    let k = w
+        .node
+        .key_confers(&w.node_key, BUILD_MANIFEST_SCOPE, Some("agent"))
+        .await
+        .expect("read");
+    assert!(
+        matches!(k, KeyConfers::Yes(_)),
+        "the accepted grant confers: {k:?}"
+    );
+    let k = w
+        .node
+        .key_confers(&w.node_key, BUILD_MANIFEST_SCOPE, Some("edge"))
+        .await
+        .expect("read");
+    assert!(
+        matches!(&k, KeyConfers::No(r) if !r.is_empty()),
+        "a project the grant does not list: {k:?}"
+    );
+    let k = w
+        .node
+        .key_confers(&identity_ref_of(0x7E), BUILD_MANIFEST_SCOPE, None)
+        .await
+        .expect("read");
+    assert!(
+        matches!(&k, KeyConfers::No(r) if r.is_empty()),
+        "a key no grant names: {k:?}"
+    );
+
+    // The blob and the row the pipeline signs over its digest.
+    let target = "x86_64-unknown-linux-gnu";
+    let m = BinaryManifest::new(
+        "agent",
+        "3.0.2",
+        target,
+        [1; 32],
+        vec![FunctionLeaf {
+            name: "main".into(),
+            offset: 0,
+            size: 16,
+            hash: [7; 32],
+        }],
+        true,
+        "ciris-manifest-tool/23.6.0",
+    )
+    .expect("manifest");
+    let blob = encode(&m).expect("encode");
+    let hash: [u8; 32] = Sha256::digest(&blob).into();
+    let d = build_manifest(
+        &node_pen().await,
+        &BuildManifest {
+            target,
+            project: "agent",
+            version: "3.0.2",
+            manifest_hash: &hash,
+            manifest_size: u64::try_from(blob.len()).unwrap(),
+            head: &w.bundle,
+            stands_on: Some(&w.answer.0),
+            supersedes: None,
+            asserted_at_ms: now_ms() + 3_000,
+        },
+    )
+    .expect("build row draft");
+    let st = w.node.sign_draft(&d).await.expect("the pipeline signs");
+    w.node
+        .submit_voice(&st)
+        .await
+        .unwrap_or_else(|e| panic!("the door admits the build row: {e}"));
+    let row = RowId::of_statement(&st).expect("build row");
+
+    let e = w.node.build_standing(&row).await.expect("read");
+    println!(
+        "BUILD before its blob: stands {}, blob held {}, refusal {:?}",
+        e.standing.stands, e.blob_held, e.standing.refusal
+    );
+    assert!(!e.standing.stands && !e.blob_held, "no blob, no standing");
+    assert_eq!(
+        w.node
+            .put_build_manifest_bytes(&row, b"not the manifest")
+            .await
+            .expect("put"),
+        PutOutcome::NotTheAddress,
+        "other bytes are refused"
+    );
+    assert_eq!(
+        w.node
+            .put_build_manifest_bytes(&row, &blob)
+            .await
+            .expect("put"),
+        PutOutcome::Stored(hash)
+    );
+    let e = w.node.build_standing(&row).await.expect("read");
+    println!(
+        "BUILD with its blob: stands {}, row {}, grant {:?}, refusal {:?}, waiting {:?}",
+        e.standing.stands,
+        e.standing.manifest_row_verdict,
+        e.standing.grant_verdict,
+        e.standing.refusal,
+        e.standing.waiting
+    );
+    assert!(
+        e.blob_held && e.standing.stands,
+        "the build stands: {:?}",
+        e.standing
+    );
+    let all = w
+        .node
+        .builds_of("agent", "3.0.2", None)
+        .await
+        .expect("read");
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].row, row);
+    assert!(
+        w.node
+            .builds_of("agent", "3.0.2", Some(target))
+            .await
+            .expect("read")
+            .len()
+            == 1
+    );
+    assert!(w
+        .node
+        .builds_of("agent", "3.0.2", Some("aarch64-apple-darwin"))
+        .await
+        .expect("read")
+        .is_empty());
+    assert!(w
+        .node
+        .builds_of("agent", "9.9.9", None)
+        .await
+        .expect("read")
+        .is_empty());
+    assert_eq!(
+        w.node.file_bytes(&hash).await.expect("read").as_deref(),
+        Some(blob.as_slice()),
+        "the blob is served by its digest"
+    );
+}
+
 async fn run(dsn: impl Fn() -> String) {
     let w = world(&dsn(), Case::OwnerAccepts).await;
     assert!(w.stored_answer, "the owner's acceptance is stored");
     confers(&w)
         .await
         .expect("a valid owner acceptance under a live binding confers");
+    a_pipelines_build_stands(&w).await;
     for case in [
         Case::SignedByGrantee,
         Case::AboutAnotherGrantee,
         Case::GranteeHasNoOwner,
     ] {
         let w = world(&dsn(), case).await;
+        // v62.6.0 — found by the key, the same grant confers nothing.
+        let k = w
+            .node
+            .key_confers(
+                &w.node_key,
+                ciris_persist::ask::builds::BUILD_MANIFEST_SCOPE,
+                Some("agent"),
+            )
+            .await
+            .expect("read");
+        assert!(
+            matches!(k, ciris_persist::ask::accord_root::KeyConfers::No(_)),
+            "{case:?}: {k:?}"
+        );
         assert!(
             w.stored_answer,
             "{case:?}: the answer is admitted and stored"

@@ -340,6 +340,80 @@ pub enum GrantRefusal {
     NotAccepted(String),
 }
 
+/// v62.6.0 (CIRISPersist#1325; CIRISServer 0.7.0) — what [`key_confers`]
+/// found for one key.
+#[derive(Debug)]
+pub enum KeyConfers {
+    /// A root grant held here confers the scope (and project) on the key,
+    /// and the key's owner accepted it.
+    Yes(crate::ask::root::GrantReading),
+    /// No grant held here confers it. Each grant row held about the key,
+    /// with why it does not.
+    No(Vec<(RowId, GrantRefusal)>),
+    /// No grant confers it yet, and a row the answer needs is not held.
+    Waiting {
+        /// The rows waited on.
+        lacks: Vec<RowId>,
+    },
+}
+
+/// v62.6.0 (CIRISPersist#1325) — **does any root grant held here confer
+/// `wanted` (and `project`) on `key`?** The grant a reader would have to
+/// hold in hand for [`grant_confers`], found by the key: every row of the
+/// grant family whose `sub` is `key` (a pipeline grant's `sub` is the
+/// pipeline's key), each asked of [`grant_confers`]. A build pipeline's
+/// standing for a project is
+/// `key_confers(dir, reader, key, "infra:attest:provenance:build_manifest", Some(project))`.
+///
+/// `Yes` on the first grant that confers. Otherwise `Waiting` where some
+/// grant waits on a row not held, else `No` with each grant's refusal. A row
+/// of the family that is no root grant (an acceptance) is passed over. "None
+/// held" and "could not read" stay apart (CSD-144): a directory or gathering
+/// failure is an `Err`, never a `No`.
+///
+/// # Errors
+/// [`RootError::Directory`] and [`RootError::Gather`] for a failed read.
+pub async fn key_confers<D>(
+    dir: &D,
+    reader: Option<&ReaderAcks>,
+    key: &str,
+    wanted: &str,
+    project: Option<&str>,
+) -> Result<KeyConfers, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // `GRANT_FAMILY` is already the family id (`trust:.job:.version`).
+    let ids = rows::rows_about_in_family(dir, GRANT_FAMILY, key)
+        .await
+        .map_err(|e| RootError::Gather(Box::new(e)))?;
+    let mut refused = Vec::new();
+    let mut lacks: BTreeSet<RowId> = BTreeSet::new();
+    for id in ids {
+        match grant_confers(dir, reader, &id, wanted, project).await {
+            Ok(r) => return Ok(KeyConfers::Yes(r)),
+            Err(GrantRefusal::Root(e @ (RootError::Directory(_) | RootError::Gather(_)))) => {
+                return Err(e)
+            }
+            Err(GrantRefusal::Root(RootError::Waiting { lacks: l })) => lacks.extend(l),
+            // Not a root grant (an acceptance shares the family).
+            Err(GrantRefusal::Root(RootError::Present { .. })) => {}
+            Err(GrantRefusal::NotInForce {
+                waits_on: Some(w), ..
+            }) => {
+                lacks.insert(w);
+            }
+            Err(other) => refused.push((id, other)),
+        }
+    }
+    if !lacks.is_empty() {
+        return Ok(KeyConfers::Waiting {
+            lacks: lacks.into_iter().collect(),
+        });
+    }
+    Ok(KeyConfers::No(refused))
+}
+
 /// **Does the root grant `grant` confer `wanted` (and `project`) on its key,
 /// for `reader`?** The crate answers whether the grant is in force
 /// (`Root::grant_in_force`); the directional sub-scope match is the crate's
@@ -382,7 +456,7 @@ where
 }
 
 /// The bundles a held lineage places, as Verify's reading looks them up.
-struct HeldBundles(Vec<ciris_verify_core::edition2::genesis::GenesisPlacement>);
+pub(crate) struct HeldBundles(Vec<ciris_verify_core::edition2::genesis::GenesisPlacement>);
 
 impl bs::BundleLookup for HeldBundles {
     fn view(&self, head: &[u8; 32]) -> bs::BundleView {
@@ -415,84 +489,20 @@ where
     D: FederationDirectory + ?Sized,
 {
     let not = |why: String| GrantRefusal::NotAccepted(why);
-    let reading = owner_of(dir, key).await?;
-    let grant_statements = dir.edition2_voices(grant).await.map_err(rt)?;
-    // The rows that name the grant: the owner's answers, and the withdrawals.
-    let mut answers: Vec<Vec<u8>> = Vec::new();
-    let mut grant_withdrawals: Vec<Vec<u8>> = Vec::new();
-    let mut answer_withdrawals: Vec<Vec<u8>> = Vec::new();
-    for id in rows::rows_naming(dir, grant).await.map_err(rt)? {
-        let Loaded::Row(row) = rows::load_row(dir, &id).await.map_err(rt)? else {
-            continue;
-        };
-        let voices = dir.edition2_voices(&id).await.map_err(rt)?;
-        match (row.row_type.as_str(), row.author.is_some()) {
-            ("scores", _) => answers.extend(voices),
-            ("withdraws", false) => grant_withdrawals.extend(voices),
-            _ => {}
-        }
-    }
-    // The owner's withdrawals of an answer name the answer.
-    for a in &answers {
-        let Some(aid) = RowId::of_statement(a) else {
-            continue;
-        };
-        for id in rows::rows_naming(dir, &aid).await.map_err(rt)? {
-            if let Loaded::Row(row) = rows::load_row(dir, &id).await.map_err(rt)? {
-                if row.row_type == "withdraws" && row.author.is_some() {
-                    answer_withdrawals.extend(dir.edition2_voices(&id).await.map_err(rt)?);
-                }
-            }
-        }
-    }
-    // Keys: every statement handed over is read under the held key records.
-    let mut all: Vec<&[u8]> = Vec::new();
-    all.extend(grant_statements.iter().map(Vec::as_slice));
-    all.extend(answers.iter().map(Vec::as_slice));
-    all.extend(grant_withdrawals.iter().map(Vec::as_slice));
-    all.extend(answer_withdrawals.iter().map(Vec::as_slice));
-    let mut binding_statements: Vec<Vec<u8>> = Vec::new();
-    let bindings = rows::rows_about_in_family(
-        dir,
-        &ciris_verify_core::namespace_match::family_id(crate::ask::audience::OWNERSHIP_PREFIX),
-        key,
-    )
-    .await
-    .map_err(rt)?;
-    for id in &bindings {
-        binding_statements.extend(dir.edition2_voices(id).await.map_err(rt)?);
-    }
-    all.extend(binding_statements.iter().map(Vec::as_slice));
-    let keys = crate::ask::admit::key_directory_over(dir, &all)
+    let gb = grant_bytes(dir, grant, key).await?;
+    let keys = crate::ask::admit::key_directory_over(dir, &gb.statements(&[]))
         .await
         .map_err(rt)?;
-    // The owner: Verify reads each live binding; persist supplies which ones
-    // are live (the seat lane's reading) and the other held ones.
-    let mut live: Vec<bs::OwnerBinding> = Vec::new();
-    for id in &reading.live {
-        for st in dir.edition2_voices(id).await.map_err(rt)? {
-            if let bs::Reading::Valid(b) = bs::read_owner_binding(&st, &keys) {
-                live.push(b);
-                break;
-            }
-        }
-    }
-    let other: Vec<[u8; 32]> = bindings
-        .iter()
-        .filter(|b| !reading.live.contains(b))
-        .map(|b| b.0)
-        .collect();
-    let owner = bs::GranteeOwner::of_live(&live, &other);
-    let placed = in_force(dir, None, None).await?;
-    let bundles = HeldBundles(placed.valid().to_vec());
-    let stmts: Vec<&[u8]> = grant_statements.iter().map(Vec::as_slice).collect();
+    let owner = gb.owner(&keys);
+    let bundles = held_bundles(dir).await?;
+    let stmts: Vec<&[u8]> = gb.grant.iter().map(Vec::as_slice).collect();
     let g = match bs::grant_counted(&stmts, &bundles) {
         bs::Reading::Valid(g) => g,
         other => return Err(not(format!("the grant is not counted: {other:?}"))),
     };
-    let gw: Vec<&[u8]> = grant_withdrawals.iter().map(Vec::as_slice).collect();
-    let aw: Vec<&[u8]> = answer_withdrawals.iter().map(Vec::as_slice).collect();
-    let an: Vec<&[u8]> = answers.iter().map(Vec::as_slice).collect();
+    let gw: Vec<&[u8]> = gb.grant_withdrawals.iter().map(Vec::as_slice).collect();
+    let aw: Vec<&[u8]> = gb.answer_withdrawals.iter().map(Vec::as_slice).collect();
+    let an: Vec<&[u8]> = gb.answers.iter().map(Vec::as_slice).collect();
     let r = bs::grant_in_force(
         &g,
         &bs::GrantEndsInput {
@@ -510,6 +520,144 @@ where
         bs::Reading::Waiting(w) => Err(not(format!("waiting: {w:?}"))),
         bs::Reading::Refused(why) => Err(not(why.token())),
     }
+}
+
+/// The bundles the held lineage places, for Verify's readings.
+pub(crate) async fn held_bundles<D>(dir: &D) -> Result<HeldBundles, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(HeldBundles(
+        in_force(dir, None, None).await?.valid().to_vec(),
+    ))
+}
+
+/// v62.6.0 — the statements Verify reads a root grant's standing over, for
+/// its grantee `key`: the grant's voices, the owner's answers and the
+/// withdrawals of the grant and of the answers (the rows that name them), and
+/// the grantee's owner bindings, live ones (the seat lane's reading) apart
+/// from the others. Persist presents the bytes and judges none of them.
+pub(crate) struct GrantBytes {
+    /// Every voice of the grant row.
+    pub(crate) grant: Vec<Vec<u8>>,
+    /// The owner's acceptance or decline statements.
+    pub(crate) answers: Vec<Vec<u8>>,
+    /// Statements of any counted withdrawal of the grant.
+    pub(crate) grant_withdrawals: Vec<Vec<u8>>,
+    /// The owner's withdrawals of an answer.
+    pub(crate) answer_withdrawals: Vec<Vec<u8>>,
+    /// Every held owner binding of the grantee, every voice.
+    bindings: Vec<Vec<u8>>,
+    /// The live bindings' voices, one list per binding.
+    live: Vec<Vec<Vec<u8>>>,
+    /// The other held bindings, by row id.
+    other: Vec<[u8; 32]>,
+}
+
+impl GrantBytes {
+    /// Every statement handed to Verify, and `extra`: the key directory is
+    /// built over these.
+    pub(crate) fn statements<'a>(&'a self, extra: &[&'a [u8]]) -> Vec<&'a [u8]> {
+        let mut all: Vec<&[u8]> = extra.to_vec();
+        for set in [
+            &self.grant,
+            &self.answers,
+            &self.grant_withdrawals,
+            &self.answer_withdrawals,
+            &self.bindings,
+        ] {
+            all.extend(set.iter().map(Vec::as_slice));
+        }
+        all
+    }
+
+    /// Who owns the grantee: Verify reads each live binding.
+    pub(crate) fn owner(
+        &self,
+        keys: &dyn ciris_verify_core::edition2::KeyDirectory,
+    ) -> bs::GranteeOwner {
+        let mut live: Vec<bs::OwnerBinding> = Vec::new();
+        for voices in &self.live {
+            for st in voices {
+                if let bs::Reading::Valid(b) = bs::read_owner_binding(st, keys) {
+                    live.push(b);
+                    break;
+                }
+            }
+        }
+        bs::GranteeOwner::of_live(&live, &self.other)
+    }
+}
+
+/// Gather [`GrantBytes`] for `grant` and its grantee `key`.
+pub(crate) async fn grant_bytes<D>(
+    dir: &D,
+    grant: &RowId,
+    key: &str,
+) -> Result<GrantBytes, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let reading = owner_of(dir, key).await?;
+    let grant_statements = dir.edition2_voices(grant).await?;
+    // The rows that name the grant: the owner's answers, and the withdrawals.
+    let mut answers: Vec<Vec<u8>> = Vec::new();
+    let mut grant_withdrawals: Vec<Vec<u8>> = Vec::new();
+    let mut answer_withdrawals: Vec<Vec<u8>> = Vec::new();
+    let gather = |e: rows::Error| RootError::Gather(Box::new(e));
+    for id in rows::rows_naming(dir, grant).await.map_err(gather)? {
+        let Loaded::Row(row) = rows::load_row(dir, &id).await.map_err(gather)? else {
+            continue;
+        };
+        let voices = dir.edition2_voices(&id).await?;
+        match (row.row_type.as_str(), row.author.is_some()) {
+            ("scores", _) => answers.extend(voices),
+            ("withdraws", false) => grant_withdrawals.extend(voices),
+            _ => {}
+        }
+    }
+    // The owner's withdrawals of an answer name the answer.
+    for a in &answers {
+        let Some(aid) = RowId::of_statement(a) else {
+            continue;
+        };
+        for id in rows::rows_naming(dir, &aid).await.map_err(gather)? {
+            if let Loaded::Row(row) = rows::load_row(dir, &id).await.map_err(gather)? {
+                if row.row_type == "withdraws" && row.author.is_some() {
+                    answer_withdrawals.extend(dir.edition2_voices(&id).await?);
+                }
+            }
+        }
+    }
+    let binding_ids = rows::rows_about_in_family(
+        dir,
+        &ciris_verify_core::namespace_match::family_id(crate::ask::audience::OWNERSHIP_PREFIX),
+        key,
+    )
+    .await
+    .map_err(gather)?;
+    let mut bindings: Vec<Vec<u8>> = Vec::new();
+    for id in &binding_ids {
+        bindings.extend(dir.edition2_voices(id).await?);
+    }
+    let mut live = Vec::new();
+    for id in &reading.live {
+        live.push(dir.edition2_voices(id).await?);
+    }
+    let other: Vec<[u8; 32]> = binding_ids
+        .iter()
+        .filter(|b| !reading.live.contains(b))
+        .map(|b| b.0)
+        .collect();
+    Ok(GrantBytes {
+        grant: grant_statements,
+        answers,
+        grant_withdrawals,
+        answer_withdrawals,
+        bindings,
+        live,
+        other,
+    })
 }
 
 fn rt<E>(e: E) -> GrantRefusal

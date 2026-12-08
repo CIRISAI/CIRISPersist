@@ -5671,6 +5671,79 @@ impl Engine {
         }
     }
 
+    /// v62.6.0 (CIRISPersist#1325; CC 3.1.2.1) — keep a build manifest blob
+    /// for the held build row `row` ([`crate::ask::blobs`]): Verify reads the
+    /// row and checks the blob against it (length, SHA-256, decode within
+    /// 1 MiB, project, version and target) before the bytes are kept,
+    /// public, at the row's `manifest_hash`. Served by digest with
+    /// [`Self::file_bytes`].
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`]; `Waiting` naming the row where
+    /// Verify's reading of it waits on a key record not held yet.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn put_build_manifest_bytes(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+        bytes: &[u8],
+    ) -> Result<crate::ask::blobs::PutOutcome, crate::ask::blobs::BlobPlaneError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::blobs::put_for_build_row(b.as_ref(), row, bytes).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::blobs::put_for_build_row(b.as_ref(), row, bytes).await
+            }
+        }
+    }
+
+    /// v62.6.0 (CIRISPersist#1325) — **does the build row `row` stand?**
+    /// Verify's verdict ([`crate::ask::builds::build_standing`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::root::RootError`]: a read failure, never a verdict.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn build_standing(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::builds::BuildEntry, crate::ask::root::RootError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => crate::ask::builds::build_standing(b.as_ref(), row).await,
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::builds::build_standing(b.as_ref(), row).await
+            }
+        }
+    }
+
+    /// v62.6.0 (CIRISPersist#1325) — **the build manifest rows held for
+    /// `project` at `version`** (every target, or `target`), each with
+    /// Verify's verdict ([`crate::ask::builds::builds_of`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::root::RootError`]: a read failure, never "none".
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn builds_of(
+        &self,
+        project: &str,
+        version: &str,
+        target: Option<&str>,
+    ) -> Result<Vec<crate::ask::builds::BuildEntry>, crate::ask::root::RootError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::builds::builds_of(b.as_ref(), project, version, target).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::builds::builds_of(b.as_ref(), project, version, target).await
+            }
+        }
+    }
+
     /// v62.2.0 (CIRISPersist#1292) — the length of the stored object at
     /// `sha256`, without reading an inline body ([`crate::ask::blobs::len`]);
     /// for a chunked file's manifest, the length of the manifest's own bytes.
@@ -7979,6 +8052,32 @@ impl Engine {
             &binding.0,
             at_ms,
         )
+    }
+
+    /// v62.6.0 (CIRISPersist#1325) — **does any root grant held here confer
+    /// `wanted` (and `project`) on `key`, for this node?** The grant found by
+    /// the key ([`crate::ask::accord_root::key_confers`]); a build pipeline's
+    /// standing for a project asks
+    /// `"infra:attest:provenance:build_manifest"` with `Some(project)`.
+    ///
+    /// # Errors
+    /// [`crate::ask::root::RootError`]: a read failure, never a "no".
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn key_confers(
+        &self,
+        key: &str,
+        wanted: &str,
+        project: Option<&str>,
+    ) -> Result<crate::ask::accord_root::KeyConfers, crate::ask::root::RootError> {
+        let reader = self.node_root_reader().await?;
+        crate::ask::accord_root::key_confers(
+            self.federation_directory().as_ref(),
+            reader.as_ref(),
+            key,
+            wanted,
+            project,
+        )
+        .await
     }
 
     /// v62.0.3 — **does the root grant `grant_row_hex` confer `wanted` (and

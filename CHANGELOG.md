@@ -31,6 +31,52 @@ Witness: `tests/ask_addressed_occurrence.rs`
 (`a_node_answers_for_a_key_as_the_store_can_say`), both backends: each of
 the five answers.
 
+**Build manifests, for CIRISServer 0.7.0 (CIRISPersist#1325).** The
+registry folds into the canonicals, and the release pipelines of Verify,
+Agent, Edge and Persist register their builds there. On v62 a key record
+carries no capability role, so `admission::has_accord_conferred_role`
+answers `false` for every key: standing is a counted `trust:confers:v1`
+grant the key's owner accepted. These are the reads and the producer that
+path needs. Each keeps "none held" and "could not read" apart (CSD-144).
+
+- **`ask::accord_root::key_confers(dir, reader, key, wanted, project)`** and
+  **`Engine::key_confers`**: the root grant found by the key. Every grant row
+  about the key is asked of `grant_confers`. The answer is
+  `KeyConfers::Yes(reading)`, `No` with each grant's refusal, or
+  `Waiting { lacks }`. A build pipeline's standing for a project asks
+  `"infra:attest:provenance:build_manifest"` with `Some(project)`
+  (`builds::BUILD_MANIFEST_SCOPE`).
+- **`ask::produce::build_manifest(pen, &BuildManifest)`**: the row of CC
+  3.1.2.1 and CC 2.6.1.4. Family `provenance:build_manifest:{target}`,
+  dimension `…:{target}:v1`, `scores` (or `supersedes` naming the earlier
+  row). Signed by the pipeline, which is its `author` and `sub`. It states
+  the closed `build` descriptor, the blob's digest in `evidence_refs`,
+  `refs.head` the bundle in force, and `refs.also.stands_on` the acceptance
+  it stands on.
+- **`Engine::put_build_manifest_bytes(row, bytes)`**: keeps the unsigned
+  manifest blob for a held build row, public, at its `manifest_hash`. It is
+  kept only once Verify reads the row (`read_build_row`) and checks the blob
+  against it (`check_blob`: length before hashing, SHA-256, decode within
+  1 MiB, and the row's project, version and target). Served by digest with
+  `Engine::file_bytes`. The file door and this one now share one write
+  (tombstone check, then store).
+- **`ask::builds::build_standing` / `Engine::build_standing(row)`** and
+  **`builds_of` / `Engine::builds_of(project, version, target)`**: Verify's
+  verdict (`evaluate_build_standing`) over the row, its blob where held, and
+  each grant about the pipeline, with every measurement. `BuildEntry::blob_held`
+  says whether the blob is here. The grant's statements are gathered by one
+  helper (`accord_root::grant_bytes`), which `grant_confers` uses too.
+
+Witness: `tests/grant_standing.rs` (`a_pipelines_build_stands`). A node
+holding a grant counted by two of three holders and accepted by its owner:
+- `key_confers` is `Yes` for its project, `No` with a refusal for another,
+  `No` with none for a key no grant names, and `No` in each world where the
+  acceptance concludes nothing.
+- It signs a build row for `x86_64-unknown-linux-gnu`, which the door
+  admits. Before its blob the row does not stand; other bytes are refused;
+  the blob is kept; then the row stands, `builds_of` lists it (and nothing
+  for another target or version), and the blob is served by its digest.
+
 ## [62.5.3] - 2026-12-08
 
 **A seat reading keeps the rows it loads, whoever asks.** 62.5.1 on the

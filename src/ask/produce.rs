@@ -141,6 +141,9 @@ struct Refs<'a> {
     /// `also.cites`: the rows a row cites (a Commit's KeyPackages, a
     /// Welcome's Commit).
     cites: &'a [Digest32],
+    /// v62.6.0 — `also.stands_on`: the acceptance a build row stands on
+    /// (CC 3.1.2.1, two standings).
+    stands_on: &'a [Digest32],
 }
 
 impl Refs<'_> {
@@ -170,6 +173,9 @@ impl Refs<'_> {
         }
         if !self.cites.is_empty() {
             also.push((t("cites"), set_of(self.cites)));
+        }
+        if !self.stands_on.is_empty() {
+            also.push((t("stands_on"), set_of(self.stands_on)));
         }
         if !also.is_empty() {
             m.push((t("also"), sorted_map(also)));
@@ -2316,6 +2322,87 @@ pub const PIPELINE_GRANT_SCOPES: &[&str] =
 
 /// The refusal of a pipeline grant naming any other scope token.
 pub const PIPELINE_GRANT_OUT_OF_ROLE: &str = "pipeline_grant_out_of_role";
+
+/// v62.6.0 (CIRISPersist#1325; CC 3.1.2.1, CC 2.6.1.4) — what a build
+/// manifest row states.
+#[derive(Clone, Debug)]
+pub struct BuildManifest<'a> {
+    /// The dimension's `{target}`: the target triple, as the blob states it.
+    pub target: &'a str,
+    /// `build.project`, as the blob and the pipeline's grant state it.
+    pub project: &'a str,
+    /// `build.version`, as the blob states it.
+    pub version: &'a str,
+    /// `build.manifest_hash`: the SHA-256 of the manifest blob.
+    pub manifest_hash: &'a Digest32,
+    /// `build.manifest_size`: the blob's length in bytes, at least 1.
+    pub manifest_size: u64,
+    /// `refs.head`: the bundle in force when the row is signed (the one the
+    /// pipeline's grant names, or a later bundle of its lineage).
+    pub head: &'a Digest32,
+    /// `refs.also.stands_on`: the owner's acceptance of the grant the row
+    /// stands on, where known.
+    pub stands_on: Option<&'a Digest32>,
+    /// A later row of the same (project, version, target) by the same
+    /// signer: the earlier row it supersedes (`refs.target`).
+    pub supersedes: Option<&'a Digest32>,
+    /// `asserted_at`, POSIX ms: the manifest's signed instant.
+    pub asserted_at_ms: u64,
+}
+
+/// **A BUILD MANIFEST ROW** (CC 3.1.2.1): family
+/// `provenance:build_manifest:{target}`, dimension
+/// `provenance:build_manifest:{target}:v1`, row type `scores` (or
+/// `supersedes` naming the earlier row). Signed by the build pipeline, which
+/// is its `author` and its `sub`. It states the closed `build` descriptor
+/// {project, version, manifest_hash, manifest_size}, the blob's digest in
+/// `evidence_refs`, and the bundle in force in `refs.head`. The blob itself
+/// is unsigned: the row's signature covers its digest, and it is kept
+/// beside the row (`Engine::put_build_manifest_bytes`). Whether the row
+/// STANDS is Verify's reading (`ask::builds::build_standing`).
+///
+/// # Errors
+/// `edition2_payload_invalid` for a `manifest_size` of 0 or an unregistered
+/// dimension; what persist's own check refuses.
+pub fn build_manifest(pen: &Pen, b: &BuildManifest<'_>) -> Result<Draft, Error> {
+    if b.manifest_size == 0 {
+        return Err(Error::InvalidArgument(
+            "edition2_payload_invalid: build.manifest_size must be at least 1".into(),
+        ));
+    }
+    let dim = format!("provenance:build_manifest:{}:v1", b.target);
+    let digest = ciris_verify_core::edition2::hash_digest_value(b.manifest_hash);
+    let build = sorted_map(vec![
+        (t("project"), t(b.project)),
+        (t("version"), t(b.version)),
+        (t("manifest_hash"), digest.clone()),
+        (t("manifest_size"), Value::Uint(b.manifest_size)),
+    ]);
+    let stands_on: Vec<Digest32> = b.stands_on.copied().into_iter().collect();
+    let m = vec![
+        (t("author"), t(&pen.iss)),
+        (t("dimension"), t(&dim)),
+        (t("build"), build),
+        (t("evidence_refs"), Value::Array(vec![digest])),
+        (t("asserted_at"), Value::Uint(b.asserted_at_ms)),
+        (
+            t("refs"),
+            Refs {
+                head: Some(b.head),
+                target: b.supersedes,
+                stands_on: &stands_on,
+                ..Refs::default()
+            }
+            .value(),
+        ),
+    ];
+    let row_type = if b.supersedes.is_some() {
+        attestation_type::SUPERSEDES
+    } else {
+        attestation_type::SCORES
+    };
+    finish(pen, &pen.iss, row_type, &stage_family(&dim)?, m)
+}
 
 /// **A PIPELINE GRANT** (the accord's bless of a CI build-signing key, CC
 /// 3.1.2.1, CC 4.2.1): `trust:confers:v1` (row type `delegates_to`, family
