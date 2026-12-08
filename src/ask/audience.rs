@@ -631,11 +631,8 @@ impl AudienceContext {
         if let Some(s) = held {
             return Ok(s);
         }
+        // MUTANT: the standing is never kept (read per row).
         let s = Arc::new(peer_standing(dir, peer).await?);
-        self.peers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(peer.clone(), Arc::clone(&s));
         Ok(s)
     }
 }
