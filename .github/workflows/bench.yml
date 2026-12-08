@@ -17,6 +17,24 @@ on:
     # so a single coffee surveys both PoB primitives' health.
     - cron: '0 7 * * 1'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: 'suite = the weekly trend suite; smoke = run each named bench once (criterion test mode); ab = interleaved before/after'
+        type: choice
+        options: [suite, smoke, ab]
+        default: suite
+      benches:
+        description: 'smoke/ab: space-separated bench targets (the after side)'
+        default: 'ingest_pipeline scores_read'
+      features:
+        description: 'smoke/ab: cargo features'
+        default: 'sqlite,test-anchor'
+      before_ref:
+        description: 'ab: the before checkout (tag/branch/sha), built beside the after checkout'
+        default: 'v61.4.4'
+      rounds:
+        description: 'ab: alternating rounds'
+        default: '5'
   # No `pull_request` trigger (CIRISPersist#639).
   # This job books a runner for the better part of an hour, and the org's
   # slot pool is shared with every sibling repo; a persist PR that touched
@@ -52,6 +70,7 @@ env:
 jobs:
   bench:
     name: Criterion bench suite
+    if: ${{ github.event_name == 'schedule' || inputs.mode == 'suite' }}
     runs-on: ubuntu-latest
     # The core benches are ~60s each; sequence_contention,
     # engine_cold_start, read_engine_analytics, secrets_crypto,
@@ -422,3 +441,86 @@ jobs:
             bench-output-normalized.txt
             calibration-output.txt
           retention-days: 90
+
+  # ── v62 bench port: smoke and interleaved A/B (dispatch only) ──────────
+  # `smoke` runs each named bench once in criterion's test mode (a panic is
+  # the step's failure, with its message). `ab` builds the before checkout and
+  # this one side by side and alternates them round by round on ONE runner:
+  # never all-A then all-B (CIRISPersist#728's method note). The ranges across
+  # rounds, and whether they are disjoint, are printed by scripts/bench_ab.py.
+  port:
+    name: Bench port (smoke / A-B)
+    if: ${{ inputs.mode == 'smoke' || inputs.mode == 'ab' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          path: after
+          fetch-depth: 0
+      - name: Free runner disk
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
+                      /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
+                      /usr/local/share/boost 2>/dev/null || true
+          sudo docker image prune -af 2>/dev/null || true
+          df -h / | tail -1
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: "1.97.0"
+      - name: Before checkout
+        if: ${{ inputs.mode == 'ab' }}
+        run: |
+          git -C after worktree add ../before "${{ inputs.before_ref }}"
+          git -C before log -1 --format='before = %H %s'
+          git -C after log -1 --format='after  = %H %s'
+      - name: Smoke (each bench once, test mode)
+        if: ${{ inputs.mode == 'smoke' }}
+        working-directory: after
+        run: |
+          set -o pipefail
+          args=""
+          for b in ${{ inputs.benches }}; do args="$args --bench $b"; done
+          cargo test --features "${{ inputs.features }}" $args 2>&1 | tail -n 200
+      - name: Build both sides
+        if: ${{ inputs.mode == 'ab' }}
+        run: |
+          set -o pipefail
+          args=""
+          for b in ${{ inputs.benches }}; do args="$args --bench $b"; done
+          for side in before after; do
+            echo "::group::build $side"
+            (cd "$side" && cargo bench --features "${{ inputs.features }}" $args --no-run) 2>&1 | tail -n 40
+            echo "::endgroup::"
+          done
+      - name: Alternate rounds
+        if: ${{ inputs.mode == 'ab' }}
+        run: |
+          set -o pipefail
+          mkdir -p ab-out
+          { echo "load before: $(cat /proc/loadavg)"; nproc; } > ab-out/host.txt
+          for r in $(seq 1 ${{ inputs.rounds }}); do
+            # Alternate which side goes first, so a drift in the runner is not
+            # always charged to the same side.
+            if [ $((r % 2)) -eq 1 ]; then order="before after"; else order="after before"; fi
+            for side in $order; do
+              echo "::group::round $r $side ($(cat /proc/loadavg))"
+              : > "ab-out/round-$r-$side.txt"
+              for b in ${{ inputs.benches }}; do
+                (cd "$side" && cargo bench --features "${{ inputs.features }}" --bench "$b" -- \
+                   --output-format bencher --warm-up-time 1 --measurement-time 3) \
+                  | tee -a "ab-out/round-$r-$side.txt" || echo "::warning::$b failed on $side round $r"
+              done
+              echo "::endgroup::"
+            done
+          done
+      - name: Summary
+        if: ${{ always() && inputs.mode == 'ab' }}
+        run: |
+          python3 after/scripts/bench_ab.py ab-out --md ab-out/summary.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: ${{ always() && inputs.mode == 'ab' }}
+        with:
+          name: bench-ab-${{ github.run_id }}
+          path: ab-out/**
+          retention-days: 30

@@ -1160,6 +1160,16 @@ required-features = ["sqlite"]
 # 1k / 16k / 100k rows: the door (V216 seek; the two-phase read) against
 # the v61.4.1 statement shape (sort every match, then LIMIT).
 [[bench]]
+name = "ingest_pipeline"
+harness = false
+required-features = ["sqlite"]
+
+[[bench]]
+name = "scores_read"
+harness = false
+required-features = ["sqlite"]
+
+[[bench]]
 name = "attestation_read"
 harness = false
 required-features = ["sqlite"]
