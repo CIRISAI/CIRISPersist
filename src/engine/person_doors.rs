@@ -1,5 +1,6 @@
 //! v62.0.3 — **two reads about one person**, for Edge: the Engine's verbs
-//! over [`crate::ask::person`], run on the Engine's one backend.
+//! over [`crate::ask::person`], run on the Engine's one backend; v62.4.0 adds
+//! whether a node's address may be shown to a peer.
 
 use super::{BackendDispatch, Engine};
 use crate::ask::person::{self, PersonDirectory, PersonError, PersonPage};
@@ -53,5 +54,22 @@ impl Engine {
     /// [`PersonError`].
     pub async fn person_directory(&self, identity: &Key) -> Result<PersonDirectory, PersonError> {
         on_backend!(self, b => person::person_directory(b, identity).await)
+    }
+
+    /// **May `me`'s address be shown to `peer`?** `Yes` where `peer` may
+    /// receive one of `me`'s standing route rows (CC 5.4.6), over a fresh
+    /// audience context; see [`crate::ask::reads::may_show_route`].
+    ///
+    /// # Errors
+    /// [`crate::ask::reads::ShowError`].
+    pub async fn may_show_route(
+        &self,
+        me: &Key,
+        peer: &Key,
+    ) -> Result<crate::ask::audience::MayReceive, crate::ask::reads::ShowError> {
+        on_backend!(self, b => {
+            let ctx = crate::ask::audience::AudienceContext::load(b).await?;
+            crate::ask::reads::may_show_route(b, &ctx, me, peer).await
+        })
     }
 }

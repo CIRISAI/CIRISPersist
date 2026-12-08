@@ -14,7 +14,7 @@ use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::audience::{may_receive, may_receive_many, MayReceive};
 use ciris_persist::ask::produce::{
     further_voice, key_record, occurrence, owner_binding, BindingScope, KeyRecord, Occurrence,
-    OccurrenceKind, Pen,
+    OccurrenceKind, OccurrenceTransport, Pen,
 };
 use ciris_persist::ask::seats::devices_of;
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -729,6 +729,137 @@ async fn a_stranger_reaches_the_person_through_its_node(dsn: &str) {
     }
 }
 
+/// `node`'s own route at `at`, addressed to `to` where given, naming its own
+/// key record `record` as the roster head; the row's id.
+async fn route_of_node(
+    store: &Engine,
+    node: &Person,
+    record: RowId,
+    at: BindingScope<'_>,
+    to: Option<&str>,
+) -> RowId {
+    let aspects = ["node".to_owned()];
+    let draft = occurrence(
+        &node.pen,
+        &Occurrence {
+            kind: OccurrenceKind::SelfRoute,
+            identity_key_id: &node.pen.iss,
+            occurrence_key_id: &node.pen.iss,
+            device_class: "server",
+            asserted_at_ms: 5_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: Some(OccurrenceTransport {
+                reticulum_x25519_pubkey: &[1; 32],
+                reticulum_ed25519_pubkey: &[2; 32],
+                app_name: "ciris",
+                aspects: &aspects,
+                transit_xwing_pubkey: None,
+                onion_hop_xwing_pubkey: None,
+            }),
+            dial_hints: &[],
+            head: &record.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: to,
+            at,
+        },
+    )
+    .expect("route draft");
+    put(
+        store,
+        &node.engine.sign_draft(&draft).await.expect("node signs"),
+    )
+    .await
+}
+
+/// v62.4.0 (CC 5.4.6; Edge's direct links): may a node's address be shown to
+/// a peer? P owns NB (announced: bound at `federation`, its route there) and
+/// NS (bound at `self` only, its route at `self`); NA is A's node, NC is C's.
+/// NB's address is shown to anyone; NS's to P's own node NB and to no
+/// stranger. Once NS's route is also addressed to A, NA sees it and NC does
+/// not. A node with no route row shows nothing.
+async fn a_nodes_address_follows_its_route_rows(dsn: &str) {
+    let p = person(dsn, "user").await;
+    let nb = person(dsn, "node").await;
+    let ns = person(dsn, "node").await;
+    let a = person(dsn, "user").await;
+    let na = person(dsn, "node").await;
+    let c = person(dsn, "user").await;
+    let nc = person(dsn, "node").await;
+    let store = person(dsn, "node").await.engine;
+    let mut records = Vec::new();
+    for x in [&p, &nb, &ns, &a, &na, &c, &nc] {
+        records.push(put(&store, &x.record).await);
+    }
+    bind_node(&store, &p, &nb).await;
+    bind_node(&store, &a, &na).await;
+    bind_node(&store, &c, &nc).await;
+    let at_self = owner_binding(
+        &p.pen,
+        &ns.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::SelfScope,
+        600,
+    )
+    .expect("self binding");
+    let o = p.engine.sign_draft(&at_self).await.expect("sign");
+    let v = ns
+        .engine
+        .sign_draft(&further_voice(&o, &ns.pen).expect("voice"))
+        .await
+        .expect("node signs");
+    put(&store, &o).await;
+    put(&store, &v).await;
+    route_of_node(&store, &nb, records[1], BindingScope::Federation, None).await;
+    route_of_node(&store, &ns, records[2], BindingScope::SelfScope, None).await;
+    let show = |me: &Person, peer: &Person| {
+        let (store, me, peer) = (store.clone(), me.pen.iss.clone(), peer.pen.iss.clone());
+        async move { store.may_show_route(&me, &peer).await.expect("read") }
+    };
+    let cases = [
+        (
+            "NB (announced) to a stranger's node NA",
+            show(&nb, &na).await,
+            true,
+        ),
+        (
+            "NS (self only) to P's own node NB",
+            show(&ns, &nb).await,
+            true,
+        ),
+        (
+            "NS (self only) to a stranger's node NA",
+            show(&ns, &na).await,
+            false,
+        ),
+        ("NC (no route row) to NA", show(&nc, &na).await, false),
+    ];
+    for (what, m, yes) in &cases {
+        println!("may_show_route: {what} = {m:?}");
+        assert_eq!(matches!(m, MayReceive::Yes), *yes, "{what}: {m:?}");
+        if !yes {
+            assert!(matches!(m, MayReceive::No), "{what}: {m:?}");
+        }
+    }
+    // NS's route addressed to A: A's node now sees it, C's does not.
+    route_of_node(
+        &store,
+        &ns,
+        records[2],
+        BindingScope::SelfScope,
+        Some(&a.pen.iss),
+    )
+    .await;
+    let to_a = show(&ns, &na).await;
+    let to_c = show(&ns, &nc).await;
+    println!("may_show_route: NS addressed to A, to NA = {to_a:?}, to NC = {to_c:?}");
+    assert!(matches!(to_a, MayReceive::Yes), "{to_a:?}");
+    assert!(matches!(to_c, MayReceive::No), "{to_c:?}");
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -789,3 +920,4 @@ both!(
     stranger_reaches_node,
     a_stranger_reaches_the_person_through_its_node
 );
+both!(show_route, a_nodes_address_follows_its_route_rows);

@@ -221,6 +221,106 @@ where
     Ok(out)
 }
 
+/// Why [`may_show_route`] could not answer.
+#[derive(Debug, thiserror::Error)]
+pub enum ShowError {
+    /// A row read failed, or a route row of `me` does not read.
+    #[error("{0}")]
+    Read(#[from] ReadError),
+    /// The audience read failed.
+    #[error("audience: {0}")]
+    Audience(#[from] crate::ask::audience::AudienceError),
+}
+
+/// v62.4.0 (CC 5.4.6; Edge's direct links) — **may `me`'s address be shown
+/// to `peer`?** The address a direct dial needs (transport, dial hints) is on
+/// `me`'s own `identity:occurrence` rows, and "an identity occurrence is
+/// served by its stated `cohort_scope` alone". So the answer is the one
+/// audience function's ([`crate::ask::audience::may_receive_in`]) over `me`'s
+/// standing route rows: `Yes` where one of them is `Yes` for `peer` (an
+/// announced node at `federation`: anyone; a room: its co-members; an
+/// addressed row: its contact; `self`: the person's own nodes). No second
+/// audience rule lives here, and a contact is one-sided: `me`'s rows reach
+/// whom `me`'s owner addressed, whatever the other side did.
+///
+/// A route row stands while no held row withdraws or replaces it
+/// ([`route_change`]). Without a `Yes`: an error from any row, else
+/// `Waiting` naming every row waited on, else the first `Undecided`, else
+/// `No` (including a node that holds no route row at all).
+///
+/// `ctx` is the caller's, valid until the next statement is stored; the
+/// peer's standing is read once per context.
+///
+/// # Errors
+/// [`ShowError`].
+pub async fn may_show_route<D>(
+    dir: &D,
+    ctx: &crate::ask::audience::AudienceContext,
+    me: &Key,
+    peer: &Key,
+) -> Result<crate::ask::audience::MayReceive, ShowError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::ask::audience::{may_receive_in, MayReceive};
+    let mut lacks: BTreeSet<RowId> = BTreeSet::new();
+    let mut undecided: Option<MayReceive> = None;
+    let mut error: Option<ShowError> = None;
+    for id in rows::rows_about_in_family(dir, OCCURRENCE_FAMILY, me)
+        .await
+        .map_err(ReadError::from)?
+    {
+        match may_receive_in(dir, ctx, &id, peer).await {
+            Ok(MayReceive::Yes) => {}
+            Ok(MayReceive::Waiting { lacks: l }) => {
+                lacks.extend(l);
+                continue;
+            }
+            Ok(u @ MayReceive::Undecided { .. }) => {
+                undecided.get_or_insert(u);
+                continue;
+            }
+            Ok(MayReceive::No) => continue,
+            Err(e) => {
+                error.get_or_insert(e.into());
+                continue;
+            }
+        }
+        let row = match presented(dir, &id).await {
+            Ok(r) => r,
+            Err(ReadError::NotPresentable(..)) => {
+                lacks.insert(id);
+                continue;
+            }
+            Err(e) => {
+                error.get_or_insert(e.into());
+                continue;
+            }
+        };
+        match route_of(&row) {
+            Ok(Some(_)) => {}
+            Ok(None) => continue,
+            Err(e) => {
+                error.get_or_insert(ReadError::Route(id, e).into());
+                continue;
+            }
+        }
+        let (replaced_by, withdrawn_by) = changes_naming(dir, &id).await?;
+        if replaced_by.is_empty() && withdrawn_by.is_empty() {
+            return Ok(MayReceive::Yes);
+        }
+    }
+    if let Some(e) = error {
+        return Err(e);
+    }
+    if !lacks.is_empty() {
+        return Ok(MayReceive::Waiting {
+            lacks: lacks.into_iter().collect(),
+        });
+    }
+    Ok(undecided.unwrap_or(MayReceive::No))
+}
+
 /// The causal past, as the crate's `Past` asks it: built beforehand from the
 /// store (the crate's question is synchronous), one walk of the names per row.
 struct PastOracle {

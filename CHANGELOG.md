@@ -5,6 +5,39 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.4.0] - 2026-12-07
+
+**A read for whether a node's address may be shown to a peer**, so Edge can
+propose and accept direct links. Edge asks the store before it proposes or
+accepts a direct link, and with no such read it answered "unavailable". A
+wait is never a yes, so no pair behind NAT ever went direct: every byte
+relayed through the canonical.
+
+- **`ask::reads::may_show_route(dir, &ctx, me, peer)`** and
+  **`Engine::may_show_route(me, peer)`** (over a fresh context). The address
+  a direct dial needs is on the node's own `identity:occurrence` rows, and an
+  occurrence is served by its stated `cohort_scope` alone (CC 5.4.6). So the
+  answer is `may_receive_in` over `me`'s standing route rows: those that carry
+  a `transport_destination` and that no held row withdraws or replaces.
+  - `Yes` if `peer` may receive one of them: anyone for an announced node at
+    `federation`; co-members for a room; the contact for an addressed row;
+    the person's own nodes for `self`.
+  - Otherwise: an error from any row; else `Waiting`, naming every row waited
+    on; else the first `Undecided`; else `No`. A node with no route row is
+    `No`.
+  - No audience rule is new. A contact is one-sided: `me`'s rows reach the
+    contacts `me`'s owner addressed.
+- `ask::reads::ShowError`, the read's error.
+
+Witness: `tests/ask_addressed_occurrence.rs`
+(`a_nodes_address_follows_its_route_rows`), both backends:
+- an announced node's address is shown to a stranger's node;
+- a node bound at `self` only is shown to its person's other node and to no
+  stranger;
+- once that node's route is addressed to A, A's node sees it and C's does
+  not;
+- a node with no route row shows nothing.
+
 ## [62.3.2] - 2026-12-07
 
 **A stranger who adds a person by code gets the person's node.** Edge asks
