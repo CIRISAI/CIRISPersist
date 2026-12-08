@@ -251,7 +251,59 @@ struct Lineage {
     voices: BTreeMap<RowId, Vec<(HeldObject, Value)>>,
 }
 
-async fn lineage<D>(dir: &D, anchor: Option<&Anchor>) -> Result<Lineage, RootError>
+/// v62.4.1 — **the lineage readings already made**, by a digest of their
+/// whole input ([`lineage_key`]). `read_lineage` is pure (no clock, no I/O),
+/// so a reading is reused only for the same bytes: a new or removed bundle
+/// voice, a changed named row or a new test root is another key. Every
+/// audience context load reads the lineage, and Verify's reader re-verifies
+/// every bundle signature (Edge measured 84 ms a load on one bundle, debug).
+/// Small: cleared when full (several stores in one process, tests).
+static LINEAGE_MEMO: std::sync::LazyLock<
+    std::sync::Mutex<BTreeMap<[u8; 32], std::sync::Arc<Lineage>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// The most readings [`LINEAGE_MEMO`] keeps.
+const LINEAGE_MEMO_MAX: usize = 16;
+
+/// How many times Verify's lineage reader has run in this process (a witness
+/// counts the memo's misses with it).
+#[cfg(any(test, feature = "test-anchor"))]
+static LINEAGE_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// **Test builds only.** How many times Verify's lineage reader has run in
+/// this process.
+#[cfg(any(test, feature = "test-anchor"))]
+#[must_use]
+pub fn lineage_reads() -> usize {
+    LINEAGE_READS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The digest of a lineage read's whole input with no anchor: the held voices
+/// in the order held, the named rows by id, and the test attestation roots
+/// (the baked roots are the build's). Each item is length-prefixed.
+fn lineage_key(held: &[Vec<u8>], named: &BTreeMap<Digest32, Vec<u8>>) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    let mut item = |tag: u8, b: &[u8]| {
+        h.update([tag]);
+        h.update(u64::try_from(b.len()).unwrap_or(u64::MAX).to_be_bytes());
+        h.update(b);
+    };
+    item(0, b"ciris-persist lineage memo v1");
+    for v in held {
+        item(1, v);
+    }
+    for (id, v) in named {
+        item(2, id);
+        item(3, v);
+    }
+    for r in crate::federation::edition2::genesis::test_attestation_roots() {
+        item(4, &r);
+    }
+    h.finalize().into()
+}
+
+async fn lineage<D>(dir: &D, anchor: Option<&Anchor>) -> Result<std::sync::Arc<Lineage>, RootError>
 where
     D: FederationDirectory + ?Sized,
 {
@@ -262,11 +314,11 @@ where
         voices.entry(h.object_id).or_default().push((h, payload));
     }
     if held.is_empty() {
-        return Ok(Lineage {
+        return Ok(std::sync::Arc::new(Lineage {
             legacy: GenesisInForce::default(),
             not_counted: Vec::new(),
             voices,
-        });
+        }));
     }
     // The rows the bundles name: the held statements by row id (a key record
     // is read as the key's OWN voice: a rotation record is one row with two).
@@ -294,6 +346,18 @@ where
         });
         named.insert(id.0, vs.swap_remove(own.unwrap_or(0)));
     }
+    // An anchored read roots a first bundle not held: not memoised.
+    let key = anchor.is_none().then(|| lineage_key(&held, &named));
+    if let Some(k) = &key {
+        let memo = LINEAGE_MEMO
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(l) = memo.get(k) {
+            return Ok(l.clone());
+        }
+    }
+    #[cfg(any(test, feature = "test-anchor"))]
+    LINEAGE_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let roots = attestation_roots();
     let reading = read_lineage(&LineageInput {
         held: &held,
@@ -315,11 +379,21 @@ where
         .filter(|o| o.held && !counted.contains(&o.reading.object_id))
         .map(|o| RowId(o.reading.object_id))
         .collect();
-    Ok(Lineage {
+    let l = std::sync::Arc::new(Lineage {
         legacy,
         not_counted,
         voices,
-    })
+    });
+    if let Some(k) = key {
+        let mut memo = LINEAGE_MEMO
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if memo.len() >= LINEAGE_MEMO_MAX {
+            memo.clear();
+        }
+        memo.insert(k, l.clone());
+    }
+    Ok(l)
 }
 
 /// The valid bundles of a reading, presented, with each one's `asserted_at`.

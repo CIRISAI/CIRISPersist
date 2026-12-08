@@ -5,6 +5,32 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.4.1] - 2026-12-07
+
+**Loading an audience context no longer re-verifies every bundle.** Edge
+measured `AudienceContext::load` at 84 ms (debug build, one bundle) against
+0.5 ms for one row's audience read, and loads one context per feed page. On
+the canonical, every new link walks the whole feed, about 6,900 rows: 110
+loads a session at page 64, 860 at page 8. Each load ran Verify's lineage
+reader, which re-verifies every bundle signature that admission already
+verified.
+
+- **The lineage reading is memoised by a digest of its whole input**: the
+  held bundle voices, the rows they name and the test attestation roots.
+  Verify's `read_lineage` is pure (no clock, no I/O), so a reading is reused
+  only for the same bytes. It has no staleness window: a new or removed voice,
+  a changed named row, or a write by another process is another key. An
+  anchored read is not memoised. The memo is process-wide, keeps at most 16
+  readings, and is cleared when full. Every caller of the lineage benefits:
+  the audience context, `root::in_force`, `root_lane`, the grant reads and
+  `counted_bundles`.
+- `ask::root::lineage_reads()` (test builds) counts the reader's runs.
+
+Witness: `tests/lineage_memo.rs`. A bundle two voices short is held and not
+counted. A second load reads nothing new. The third voice makes the next
+load read again, and the bundle counts, so no stale reading. Eight further
+loads read nothing.
+
 ## [62.4.0] - 2026-12-07
 
 **A read for whether a node's address may be shown to a peer**, so Edge can
