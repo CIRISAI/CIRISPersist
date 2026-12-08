@@ -45,6 +45,15 @@ context per feed page. 62.4.0 and 62.4.1 were never tagged; they ship here.
 - At most two generations of each are kept. A scan pins about the store's
   size in memory.
 
+### Cheaper per read
+
+- The sqlite edition2 reads (`voices`, `statement`, `first_held_us`, the row
+  listings, the generation) reuse their compiled statements
+  (`prepare_cached`). In the seat's profile about three quarters of the
+  sqlite time was compiling SQL text, once per read.
+- A scan hashed every held statement's row id twice; it now takes the
+  decode's own.
+
 ### Counted
 
 - **`ask::counters()`** (`ask::Counters`), cumulative per process, for a host

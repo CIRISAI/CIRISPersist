@@ -525,12 +525,13 @@ impl Scan {
                     }
                     Kind::Row => {}
                 }
-                let row_id = RowId::of_statement(&s.bytes).ok_or(Error::Undecodable {
-                    row: RowId([0; 32]),
-                    why: "row headers do not read",
+                // The row id is the decode's own (v62.5.0: it was hashed a
+                // second time here, for every held statement of every scan).
+                let v = decode_statement(&s.bytes).map_err(|why| Error::Undecodable {
+                    row: RowId::of_statement(&s.bytes).unwrap_or(RowId([0; 32])),
+                    why,
                 })?;
-                let v = decode_statement(&s.bytes)
-                    .map_err(|why| Error::Undecodable { row: row_id, why })?;
+                let row_id = v.row_id;
                 let e = rows.entry(row_id).or_insert_with(|| {
                     let mut names: BTreeSet<RowId> = v.names.iter().map(|n: &Name| n.row).collect();
                     names.extend(attached_digest(&v.payload));
