@@ -247,7 +247,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let group = group_text(room);
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let (fc, fk, fv) = (
         family_id(P_COMMIT),
         family_id(P_KEY_PACKAGE),

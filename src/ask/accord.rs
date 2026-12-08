@@ -404,7 +404,7 @@ where
     }
 
     // 3. the accord rows, in ancestry order.
-    let scan = rows::Scan::of(dir).await?;
+    let scan = rows::Scan::shared(dir).await?;
     let accord: BTreeSet<String> = ACCORD_FAMILIES.iter().map(|p| family_id(p)).collect();
     let ids: BTreeSet<RowId> = scan
         .rows

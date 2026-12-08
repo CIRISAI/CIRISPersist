@@ -12,6 +12,7 @@ use ciris_verify_core::edition2::identity_ref;
 use ciris_verify_core::namespace_match::family_id;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
 /// The most statements one [`Scan`] reads before it refuses.
 pub const SCAN_LIMIT: usize = 2_000_000;
@@ -468,6 +469,18 @@ pub struct ScanRow {
     pub targets: BTreeSet<RowId>,
 }
 
+type SharedScan = Arc<tokio::sync::OnceCell<Arc<Scan>>>;
+
+/// The scans kept by [`Scan::shared`], newest first, by generation token.
+static SHARED_SCANS: std::sync::LazyLock<
+    std::sync::Mutex<Vec<(crate::federation::edition2::store::Generation, SharedScan)>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// The most generations [`SHARED_SCANS`] keeps: the present one and one
+/// more (a second store in the process, or an asker of the generation just
+/// passed). A scan pins about the store's size in memory.
+const SHARED_SCANS_MAX: usize = 2;
+
 /// Every held row statement, read once, for selectors the indexed reads do
 /// not serve. One pass over `edition2_statements_since` pages.
 // SLOW(lead): needs an indexed read (see the report, MISSING READS).
@@ -542,7 +555,57 @@ impl Scan {
                 e.statements.insert(v.statement_id);
             }
         }
+        crate::ask::counters::bump(&crate::ask::counters::SCANS_BUILT);
         Ok(Scan { rows })
+    }
+
+    /// v62.5.0 — **[`Scan::of`], shared**: the scan of the store's present
+    /// generation (`edition2_generation`, V307), built once and handed to
+    /// every asker until a statement is stored or removed. A scan is a pure
+    /// function of the held statements, and the token moves in the same
+    /// transaction as any change to them, so a kept scan is never served
+    /// past a change. The token is read BEFORE the scan: a scan may hold
+    /// rows newer than its token (the next ask then builds again), never
+    /// older. Askers that miss together share one build. A directory that
+    /// keeps no generation (the capsule proxy) is scanned each time.
+    ///
+    /// Every seat reading, owner reading and root lane asked for a whole
+    /// scan of its own; on the canonical that was five or more scans (each
+    /// hashing every held statement) per feed page per peer.
+    ///
+    /// # Errors
+    /// As [`Scan::of`].
+    pub async fn shared<D>(dir: &D) -> Result<Arc<Scan>, Error>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        let Some(token) = dir.edition2_generation().await? else {
+            return Ok(Arc::new(Self::of(dir).await?));
+        };
+        let cell = {
+            let mut kept = SHARED_SCANS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((_, c)) = kept.iter().find(|(t, _)| *t == token) {
+                c.clone()
+            } else {
+                // The newest first; an older generation's scan is dropped
+                // here and freed when its last asker finishes.
+                let c: SharedScan = Arc::default();
+                kept.insert(0, (token, c.clone()));
+                kept.truncate(SHARED_SCANS_MAX);
+                c
+            }
+        };
+        if let Some(scan) = cell.get() {
+            crate::ask::counters::bump(&crate::ask::counters::SCANS_SHARED);
+            return Ok(scan.clone());
+        }
+        // One build for every asker of this generation; a failed build
+        // leaves the cell empty for the next asker.
+        cell.get_or_try_init(|| async { Self::of(dir).await.map(Arc::new) })
+            .await
+            .cloned()
     }
 
     fn pick(&self, f: impl Fn(&ScanRow) -> bool) -> BTreeSet<RowId> {
@@ -682,7 +745,7 @@ pub async fn rows_about<D>(dir: &D, sub: &str) -> Result<Vec<RowId>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     Ok(sorted(scan.pick(|r| r.sub == sub)))
 }
 
@@ -714,7 +777,7 @@ pub async fn rows_naming<D>(dir: &D, row_id: &RowId) -> Result<Vec<RowId>, Error
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(sorted(Scan::of(dir).await?.naming(row_id)))
+    Ok(sorted(Scan::shared(dir).await?.naming(row_id)))
 }
 
 /// [`rows_naming`] under one role, by the indexed read.
@@ -741,7 +804,9 @@ pub async fn rows_by_signer<D>(dir: &D, key: &str) -> Result<Vec<RowId>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(sorted(Scan::of(dir).await?.pick(|r| r.keys.contains(key))))
+    Ok(sorted(
+        Scan::shared(dir).await?.pick(|r| r.keys.contains(key)),
+    ))
 }
 
 /// WIRE_MAP section 8 item 1: every held row of the family `family`, as
@@ -822,7 +887,9 @@ pub async fn scan_rows_of_family<D>(dir: &D, family: &str) -> Result<Vec<RowId>,
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(sorted(Scan::of(dir).await?.pick(|r| r.family == family)))
+    Ok(sorted(
+        Scan::shared(dir).await?.pick(|r| r.family == family),
+    ))
 }
 
 /// WIRE_MAP section 8 item 1: "every held row over the object".
@@ -842,7 +909,7 @@ pub async fn over_object<D>(dir: &D, obj: &Object) -> Result<Vec<RowId>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(sorted(Scan::of(dir).await?.over(obj)))
+    Ok(sorted(Scan::shared(dir).await?.over(obj)))
 }
 
 /// WIRE_MAP section 8 item 2: for each key, its `key:record` rows (every
@@ -859,7 +926,7 @@ pub async fn key_lane_of<D>(dir: &D, keys: &[Key]) -> Result<Vec<RowId>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(sorted(Scan::of(dir).await?.key_lane(keys)?))
+    Ok(sorted(Scan::shared(dir).await?.key_lane(keys)?))
 }
 
 /// WIRE_MAP section 8 item 3: the reader's own rows over `obj`: the rows of
@@ -876,7 +943,7 @@ pub async fn signed_by_over<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let over = scan.over(obj);
     Ok(sorted(
         over.into_iter()

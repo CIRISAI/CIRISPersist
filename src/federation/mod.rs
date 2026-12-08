@@ -2173,6 +2173,19 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
+    /// v62.5.0 (V307) — the store's generation token
+    /// ([`crate::federation::edition2::store::Generation`]): it changes with
+    /// every change to the held statements, in that change's transaction, so
+    /// a reading that is a pure function of the held statements may be kept
+    /// while the token stands (`ask::rows::Scan::shared`). `None` (the
+    /// default; the capsule proxy): the directory keeps none, and nothing is
+    /// kept for it. The sqlite and postgres backends read `ceg_generation`.
+    async fn edition2_generation(
+        &self,
+    ) -> Result<Option<crate::federation::edition2::store::Generation>, Error> {
+        Ok(None)
+    }
+
     /// v62.2.0 (V306; Edge's file wiring) — the held rows of `family`,
     /// ascending by row id. The sqlite and postgres backends read the
     /// `(family, row_id)` index; the default reads every held statement

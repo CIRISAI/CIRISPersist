@@ -775,7 +775,7 @@ async fn route_of_node(
     .await
 }
 
-/// v62.4.0 (CC 5.4.6; Edge's direct links): may a node's address be shown to
+/// v62.5.0 (CC 5.4.6; Edge's direct links): may a node's address be shown to
 /// a peer? P owns NB (announced: bound at `federation`, its route there) and
 /// NS (bound at `self` only, its route at `self`); NA is A's node, NC is C's.
 /// NB's address is shown to anyone; NS's to P's own node NB and to no

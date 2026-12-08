@@ -857,7 +857,7 @@ async fn vote_of<D>(dir: &D, room: &GroupId32, proposal: &RowId) -> Result<VoteR
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let fam_ballot = family_id("ballot:moderation_action");
     let mut seed = vec![*proposal];
     let fam_window = family_id("window:{state}");
@@ -1211,7 +1211,7 @@ pub async fn content_class_flags<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let fam = family_id(P_CONTENT_CLASS);
     let flag_ids: Vec<RowId> = scan
         .naming(item)
@@ -1440,7 +1440,7 @@ pub async fn act_standing<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let fam_obj = family_id(P_OBJECTION);
     let objection_ids: Vec<RowId> = scan
         .naming(act)
@@ -1616,7 +1616,7 @@ where
     if act_standing(dir, room, act, now_ms).await?.standing != Standing::Lifted {
         return Ok(None);
     }
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let fam_consent = family_id(crate::present::moderation::P_VIEW_CONSENT);
     let consents: Vec<RowId> = scan
         .naming(item)
@@ -1807,7 +1807,7 @@ pub async fn members_window_step<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let fam_ballot = family_id("ballot:moderation_action");
     let fam_window = family_id("window:{state}");
     let mut seed = vec![*proposal];

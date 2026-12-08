@@ -740,7 +740,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let fams = capacity_family_ids();
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let ids: Vec<RowId> = scan
         .rows
         .iter()
@@ -1020,7 +1020,7 @@ pub async fn retraction_ledger<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let mut ids = Vec::new();
     for (id, r) in &scan.rows {
         if !r.keys.contains(attester) || r.targets.is_empty() {
@@ -1171,7 +1171,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let fam = trace_family();
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let mut traces = Vec::new();
     for (id, r) in &scan.rows {
         if r.family != fam {
@@ -1344,7 +1344,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let trace = trace_family();
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     // Candidates: rows sharing a key, a subject and a family with another.
     let mut by: BTreeMap<(String, String, String), Vec<RowId>> = BTreeMap::new();
     for (id, r) in &scan.rows {

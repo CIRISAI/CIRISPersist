@@ -5,7 +5,53 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
-## [62.4.1] - 2026-12-07
+## [62.5.0] - 2026-12-08
+
+**The hot paths 0.6 lost, restored: one scan per store change, one audience
+context per store change, no bundle re-verification per load; and the read
+Edge needs for direct links.** Canonical-1 ran 2 to 3.8 cores with two fresh
+nodes. Bridge's profile of the seat (3,342 statements, 20.7 MB): a quarter in
+software SHA-256, a quarter in BTree inserts, a third in malloc. The cause
+was in the code: every seat, owner and person reading asked for its own scan
+of the whole store, at least five per audience context, and Edge loads a
+context per feed page. 62.4.0 and 62.4.1 were never tagged; they ship here.
+
+### The store's generation (V307)
+
+- **`ceg_generation`**: one random token that changes with every change to
+  `ceg_statements`, written by triggers in the change's own transaction. A
+  reader sees the new token exactly when it sees the changed rows. It is a
+  token, not a counter: two copies of one store share it only while their
+  statements are the same. A re-put of a held statement moves nothing.
+- **`FederationDirectory::edition2_generation()`** reads it (sqlite and
+  postgres). The default is `None`: a directory that keeps none (the capsule
+  proxy) has nothing kept for it.
+- On postgres the one row serialises concurrent statement writers on its
+  row lock until they commit.
+
+### Shared until the store changes
+
+- **`ask::rows::Scan::shared`**: the whole-store scan of the present
+  generation, built once and handed to every asker; askers that miss together
+  share one build. Every scan inside `ask` now goes through it (seat, owner
+  and person readings, the root lane, moderation, scoring, routes). The token
+  is read before the scan, so a kept scan is never older than its token.
+  `Scan::of` is unchanged and still builds a fresh one.
+- **`AudienceContext::load` hands out one context per generation**, with the
+  peer standings read so far. Edge keeps loading per page and changes
+  nothing: a peer's standing is now read once per store change, not once per
+  page. Nothing in a context reads the clock or anything but the held
+  statements.
+- At most two generations of each are kept. A scan pins about the store's
+  size in memory.
+
+### Counted
+
+- **`ask::counters()`** (`ask::Counters`), cumulative per process, for a host
+  to export: scans built and shared, lineage reads and shared, contexts built
+  and shared, standings read, seat gathers.
+
+### No bundle re-verification per load (was 62.4.1)
 
 **Loading an audience context no longer re-verifies every bundle.** Edge
 measured `AudienceContext::load` at 84 ms (debug build, one bundle) against
@@ -31,7 +77,7 @@ counted. A second load reads nothing new. The third voice makes the next
 load read again, and the bundle counts, so no stale reading. Eight further
 loads read nothing.
 
-## [62.4.0] - 2026-12-07
+### May a node's address be shown to a peer (was 62.4.0)
 
 **A read for whether a node's address may be shown to a peer**, so Edge can
 propose and accept direct links. Edge asks the store before it proposes or
@@ -63,6 +109,12 @@ Witness: `tests/ask_addressed_occurrence.rs`
 - once that node's route is addressed to A, A's node sees it and C's does
   not;
 - a node with no route row shows nothing.
+
+Witness for the sharing: `tests/audience_cost.rs`, both backends. A peer's
+standing is read once over four loads and 81 rows. After one write, four
+reads at once build one scan. With no write, 64 more rows build no scan, no
+context and no standing. A node P does not own is refused; P binds it, and
+the next read serves it, so nothing kept from before the write answers.
 
 ## [62.3.2] - 2026-12-07
 

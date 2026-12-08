@@ -2825,6 +2825,14 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .await
     }
 
+    async fn edition2_generation(
+        &self,
+    ) -> Result<Option<crate::federation::edition2::store::Generation>, crate::federation::Error>
+    {
+        self.read(|conn| crate::federation::edition2::store::generation_sqlite(conn).map(Some))
+            .await
+    }
+
     async fn edition2_rows_of_family(
         &self,
         family: &str,

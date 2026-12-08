@@ -112,6 +112,10 @@ DELEGATED_DEFAULTS = (
     # through the double tests the scan and never the index.
     "edition2_rows_of_family",
     "edition2_rows_at_address",
+    # v62.5.0 (V307) — the generation token: the default is `None` ("keeps
+    # none"), so through the double it must reach the backend's, or a witness
+    # through the double never shares a scan.
+    "edition2_generation",
     "dag_streams_naming",
     # v62.0.0 (wave G0) — the fold store's reads (`fold_held`,
     # `fold_held_page`, `fold_dependents`, `fold_state`, `fold_slot_rows`,

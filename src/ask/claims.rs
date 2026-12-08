@@ -490,7 +490,7 @@ where
 {
     let family = fam("file:v1")?;
     // SLOW(lead): needs an indexed read by family and room.
-    let scan = rows::Scan::of(dir).await?;
+    let scan = rows::Scan::shared(dir).await?;
     let ids: Vec<RowId> = scan
         .rows
         .iter()
@@ -771,7 +771,7 @@ where
 {
     let grant_family = fam("consent:replication:v1")?;
     // SLOW(lead): needs an indexed read by family.
-    let scan = rows::Scan::of(dir).await?;
+    let scan = rows::Scan::shared(dir).await?;
     // A consent row whose past is not all held concludes nothing (a
     // federation grant WAITS on the bindings it cites, CC 3.3.7): it is left
     // out and reported, so one such row never stalls every other grant.

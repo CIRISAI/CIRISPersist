@@ -492,7 +492,8 @@ async fn gather<D>(dir: &D, seed: &Seed) -> Result<(GatheredSet, Vec<Stalled>), 
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = Scan::of(dir).await?;
+    crate::ask::counters::bump(&crate::ask::counters::SEAT_GATHERS);
+    let scan = Scan::shared(dir).await?;
     let families = seat_families();
     // Item 1: the founding row and every held row over it, of the seat families.
     let mut ids: BTreeSet<RowId> = seed.rows.iter().copied().collect();
@@ -1736,12 +1737,12 @@ where
     // declares (`group_id`), not by where it is filed.
     // SLOW(lead): needs an indexed read by declared group id.
     let roster_family = family_id(P_ROSTER);
-    let mut cands: BTreeSet<RowId> = Scan::of(dir)
+    let mut cands: BTreeSet<RowId> = Scan::shared(dir)
         .await?
         .rows
-        .into_iter()
+        .iter()
         .filter(|(_, r)| r.family == roster_family)
-        .map(|(i, _)| i)
+        .map(|(i, _)| *i)
         .collect();
     // The founding row is its group's object by its own digest.
     cands.insert(RowId(*gid));
@@ -2778,12 +2779,12 @@ where
         }
     }
     let roster = family_id(P_ROSTER);
-    let ids: Vec<RowId> = Scan::of(dir)
+    let ids: Vec<RowId> = Scan::shared(dir)
         .await?
         .rows
-        .into_iter()
+        .iter()
         .filter(|(_, r)| r.family == roster)
-        .map(|(i, _)| i)
+        .map(|(i, _)| *i)
         .collect();
     let set = RowSet::gather(dir, &ids).await?;
     for r in set.rows.values() {

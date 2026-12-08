@@ -141,7 +141,7 @@ async fn key_lane_set<D>(dir: &D, key: &Key) -> Result<RowSet, RouteReadError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = rows::Scan::of(dir).await?;
+    let scan = rows::Scan::shared(dir).await?;
     let lane = scan.key_lane(std::slice::from_ref(key))?;
     let rec = family_id("key:record");
     let rev = family_id("key:revocation");
@@ -313,7 +313,7 @@ where
             }
         }
     }
-    let scan = rows::Scan::of(dir).await?;
+    let scan = rows::Scan::shared(dir).await?;
     let rebind = family_id("transport:canonical_rebind");
     let occ_rev = family_id("identity:occurrence_revocation");
     for (id, r) in &scan.rows {
@@ -393,7 +393,7 @@ pub async fn nodes_at<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = rows::Scan::of(dir).await?;
+    let scan = rows::Scan::shared(dir).await?;
     let candidates: BTreeSet<Key> = scan
         .rows
         .values()

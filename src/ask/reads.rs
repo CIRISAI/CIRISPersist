@@ -232,7 +232,7 @@ pub enum ShowError {
     Audience(#[from] crate::ask::audience::AudienceError),
 }
 
-/// v62.4.0 (CC 5.4.6; Edge's direct links) — **may `me`'s address be shown
+/// v62.5.0 (CC 5.4.6; Edge's direct links) — **may `me`'s address be shown
 /// to `peer`?** The address a direct dial needs (transport, dial hints) is on
 /// `me`'s own `identity:occurrence` rows, and "an identity occurrence is
 /// served by its stated `cohort_scope` alone". So the answer is the one
@@ -552,7 +552,7 @@ pub async fn node_at<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = Scan::of(dir).await?;
+    let scan = Scan::shared(dir).await?;
     let nodes: BTreeSet<Key> = scan
         .rows
         .values()

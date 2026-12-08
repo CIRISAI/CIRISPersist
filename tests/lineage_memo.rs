@@ -1,4 +1,4 @@
-//! v62.4.1 — the audience context loads without re-running Verify's lineage
+//! v62.5.0 — the audience context loads without re-running Verify's lineage
 //! reader while the held bundle voices and the rows they name are unchanged,
 //! and with it when they change. Edge measured `AudienceContext::load` at
 //! 84 ms (debug, one bundle) against 0.5 ms for one row's audience read: the

@@ -49,7 +49,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let family = family_of_dimension(ACCEPTS_DIMENSION).unwrap_or_else(|| GRANT_FAMILY.to_owned());
-    let scan = rows::Scan::of(dir).await?;
+    let scan = rows::Scan::shared(dir).await?;
     let ids: Vec<RowId> = scan
         .rows
         .iter()

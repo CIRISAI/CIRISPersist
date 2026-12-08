@@ -8,14 +8,15 @@
 //! another person's node (`No`). The cost is counted in directory calls
 //! (`FaultInjectingDirectory::calls`), not timed: the calls of 64 rows less
 //! those of 16, over 48, is what one more row costs; the first row's cost is
-//! one row's calls less those of an empty call (the context's own load). Over one
-//! `AudienceContext` the peer's owner, person, keys and nodes are read once,
-//! so one more row must cost less than half of what the FIRST row costs (the
-//! first row pays for the peer's standing). On 62.3.0 every row re-read the
-//! standing and walked the owner of every key in the row's audience.
+//! one row's calls less those of an empty call (the context's own load). On
+//! 62.3.0 every row re-read the peer's standing and walked the owner of every
+//! key in the row's audience (about 490 calls a row against 27 on 62.1.1).
 //!
-//! The witness uses only APIs that 62.1.1 has too, and prints its counts
-//! before it asserts, so the same file measures the earlier releases.
+//! v62.5.0 — the standing is counted directly (`ask::counters`): it is read
+//! ONCE per peer over four loads and 81 rows, because the context is shared
+//! until the store changes; and the whole-store scan is built once per store
+//! change, whoever asks (`shared_until_the_store_changes`). The directory
+//! call counts are still printed.
 
 // The directory double is built for tests and `test-anchor` only.
 #![cfg(all(feature = "sqlite", feature = "test-anchor"))]
@@ -26,6 +27,7 @@ mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::audience::{may_receive_many, MayReceive};
+use ciris_persist::ask::counters;
 use ciris_persist::ask::produce::{further_voice, owner_binding, BindingScope, Pen};
 use ciris_persist::federation::directory_double::FaultInjectingDirectory;
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
@@ -127,6 +129,7 @@ async fn one_more_row_costs_less_than_the_peer(dsn: &str) {
     let dir = FaultInjectingDirectory::new(store.federation_directory());
     let mut costs = Vec::new();
     for (who, peer) in [("P's other node", &nd), ("a stranger's node", &nc)] {
+        let standings_before = counters().standings_read;
         let cost = |n: usize| {
             let (dir, rows) = (&dir, &rows);
             async move {
@@ -151,17 +154,92 @@ async fn one_more_row_costs_less_than_the_peer(dsn: &str) {
             "AUDIENCE COST {who}: context {load} calls, first row {first}, {FEW} rows {few}, \
              {ROWS} rows {all}, one more row {per_row}; {yes} of {ROWS} Yes"
         );
-        costs.push((who, first, per_row, yes));
+        costs.push((
+            who,
+            first,
+            per_row,
+            yes,
+            counters().standings_read - standings_before,
+        ));
     }
-    for (who, first, per_row, _) in &costs {
+    for (who, first, per_row, _, standings) in &costs {
+        assert_eq!(
+            *standings, 1,
+            "{who}: the peer's standing is read once over four loads and 81 rows"
+        );
         assert!(
-            per_row * 2 < *first,
-            "{who}: one more row costs {per_row} directory calls, the first row {first}: \
-             the peer's standing is read per row"
+            per_row <= first,
+            "{who}: one more row costs {per_row} directory calls, the first row {first}"
         );
     }
     assert_eq!(costs[0].3, ROWS, "a node of P's self is served every row");
     assert_eq!(costs[1].3, 0, "a stranger's node is served none");
+    shared_until_the_store_changes(dsn, &store, &dir, &p, &rows).await;
+}
+
+/// v62.5.0 — the scan and the context are shared until the store changes,
+/// and not past it. After a write, four reads at once build ONE scan. Then a
+/// node NE that P does not own is refused P's rows at `self`; P binds NE (a
+/// write), and the next read serves it: nothing kept from before the write
+/// answered.
+async fn shared_until_the_store_changes(
+    dsn: &str,
+    store: &Engine,
+    dir: &FaultInjectingDirectory,
+    p: &Person,
+    rows: &[RowId],
+) {
+    let ne = person(dsn, "node").await;
+    put(store, &ne.record).await;
+    let who = ne.pen.iss.clone();
+    let before = counters();
+    let ask = || may_receive_many(dir, &rows[..4], &who);
+    let (a, b, c, d) = tokio::join!(ask(), ask(), ask(), ask());
+    let after = counters();
+    println!(
+        "SHARED after one write, four reads at once: scans built {}, shared {}, contexts built \
+         {}, shared {}, standings {}, seat gathers {}",
+        after.scans_built - before.scans_built,
+        after.scans_shared - before.scans_shared,
+        after.contexts_built - before.contexts_built,
+        after.contexts_shared - before.contexts_shared,
+        after.standings_read - before.standings_read,
+        after.seat_gathers - before.seat_gathers,
+    );
+    assert_eq!(
+        after.scans_built - before.scans_built,
+        1,
+        "four reads at once after one write share one scan"
+    );
+    for out in [a, b, c, d] {
+        let out = out.expect("read");
+        assert!(
+            out.iter().all(|(_, m)| matches!(m, MayReceive::No)),
+            "a node P does not own is served no row at P's self"
+        );
+    }
+    let quiet = counters();
+    may_receive_many(dir, rows, &who).await.expect("read");
+    let still = counters();
+    assert_eq!(
+        (
+            still.scans_built - quiet.scans_built,
+            still.contexts_built - quiet.contexts_built,
+            still.standings_read - quiet.standings_read
+        ),
+        (0, 0, 0),
+        "with no write, 64 more rows build no scan, no context and no standing"
+    );
+    bind(store, p, &ne, &BindingScope::Federation, 9_000).await;
+    let now = may_receive_many(dir, rows, &who).await.expect("read");
+    let yes = now
+        .iter()
+        .filter(|(_, m)| matches!(m, MayReceive::Yes))
+        .count();
+    assert_eq!(
+        yes, ROWS,
+        "once P binds the node, the next read serves it: nothing from before the write answers"
+    );
 }
 
 fn big<F, Fut>(f: F)
@@ -184,22 +262,19 @@ where
         .expect("the test body");
 }
 
-mod per_row_cost {
-    use super::*;
-    #[test]
-    fn sqlite() {
-        big(|| one_more_row_costs_less_than_the_peer("sqlite::memory:"));
-    }
-    #[cfg(feature = "postgres")]
-    #[test]
-    fn postgres() {
-        big(|| async {
+/// One test over both backends in turn: the counters are the process's.
+#[test]
+fn per_row_cost_both_backends() {
+    big(|| async {
+        one_more_row_costs_less_than_the_peer("sqlite::memory:").await;
+        #[cfg(feature = "postgres")]
+        {
             let Some((dsn, base, name)) = fresh_pg::fresh_pg().await else {
-                eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                eprintln!("postgres skipped: CIRIS_PERSIST_TEST_PG_URL unset");
                 return;
             };
             one_more_row_costs_less_than_the_peer(&dsn).await;
             fresh_pg::drop_pg(&base, &name).await;
-        });
-    }
+        }
+    });
 }

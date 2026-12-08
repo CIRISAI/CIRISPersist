@@ -251,7 +251,7 @@ struct Lineage {
     voices: BTreeMap<RowId, Vec<(HeldObject, Value)>>,
 }
 
-/// v62.4.1 — **the lineage readings already made**, by a digest of their
+/// v62.5.0 — **the lineage readings already made**, by a digest of their
 /// whole input ([`lineage_key`]). `read_lineage` is pure (no clock, no I/O),
 /// so a reading is reused only for the same bytes: a new or removed bundle
 /// voice, a changed named row or a new test root is another key. Every
@@ -265,17 +265,12 @@ static LINEAGE_MEMO: std::sync::LazyLock<
 /// The most readings [`LINEAGE_MEMO`] keeps.
 const LINEAGE_MEMO_MAX: usize = 16;
 
-/// How many times Verify's lineage reader has run in this process (a witness
-/// counts the memo's misses with it).
-#[cfg(any(test, feature = "test-anchor"))]
-static LINEAGE_READS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
 /// **Test builds only.** How many times Verify's lineage reader has run in
 /// this process.
 #[cfg(any(test, feature = "test-anchor"))]
 #[must_use]
 pub fn lineage_reads() -> usize {
-    LINEAGE_READS.load(std::sync::atomic::Ordering::SeqCst)
+    usize::try_from(crate::ask::counters().lineage_reads).unwrap_or(usize::MAX)
 }
 
 /// The digest of a lineage read's whole input with no anchor: the held voices
@@ -353,11 +348,11 @@ where
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(l) = memo.get(k) {
+            crate::ask::counters::bump(&crate::ask::counters::LINEAGE_SHARED);
             return Ok(l.clone());
         }
     }
-    #[cfg(any(test, feature = "test-anchor"))]
-    LINEAGE_READS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    crate::ask::counters::bump(&crate::ask::counters::LINEAGE_READS);
     let roots = attestation_roots();
     let reading = read_lineage(&LineageInput {
         held: &held,
@@ -499,7 +494,7 @@ where
         .flat_map(|b| b.holders().iter().cloned())
         .collect();
     let rev = family_id("key:revocation");
-    let scan = rows::Scan::of(dir).await?;
+    let scan = rows::Scan::shared(dir).await?;
     let ids: Vec<RowId> = scan
         .rows
         .iter()
@@ -765,7 +760,7 @@ where
     // halts
     let mut grants: Vec<PGrant> = Vec::new();
     if with_halts {
-        let scan = rows::Scan::of(dir).await?;
+        let scan = rows::Scan::shared(dir).await?;
         for id in scan
             .rows
             .iter()

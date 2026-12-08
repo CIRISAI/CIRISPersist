@@ -737,6 +737,47 @@ pub const ROWS_AT_ADDRESS_POSTGRES: &str = "SELECT row_id FROM cirislens.ceg_sta
      WHERE address = $2 AND family = $1 UNION SELECT row_id FROM \
      cirislens.ceg_statements WHERE family = $1 AND address IS NULL ORDER BY row_id";
 
+/// v62.5.0 (V307) — the store's generation token: 16 random bytes that change
+/// with every change to `ceg_statements`, in that change's transaction.
+pub type Generation = [u8; 16];
+
+/// sqlite: the store's [`Generation`].
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn generation_sqlite(
+    conn: &rusqlite::Connection,
+) -> Result<Generation, crate::federation::Error> {
+    let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_generation: {e}"));
+    let b: Vec<u8> = conn
+        .query_row("SELECT token FROM ceg_generation", [], |r| r.get(0))
+        .map_err(be)?;
+    Generation::try_from(b.as_slice())
+        .map_err(|_| crate::federation::Error::Backend("ceg_generation: token".into()))
+}
+
+/// postgres: [`generation_sqlite`].
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn generation_postgres<C>(client: &C) -> Result<Generation, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let be = |e: tokio_postgres::Error| {
+        crate::federation::Error::Backend(format!("ceg_generation: {e}"))
+    };
+    let row = client
+        .query_one("SELECT token FROM cirislens.ceg_generation", &[])
+        .await
+        .map_err(be)?;
+    let b: Vec<u8> = row.try_get(0).map_err(be)?;
+    Generation::try_from(b.as_slice())
+        .map_err(|_| crate::federation::Error::Backend("ceg_generation: token".into()))
+}
+
 #[cfg(feature = "sqlite")]
 fn ids_sqlite(
     conn: &rusqlite::Connection,

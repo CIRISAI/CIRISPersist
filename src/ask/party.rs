@@ -68,7 +68,7 @@ where
     use std::collections::BTreeSet;
     /// The most tips a `refs.trusted_through` names.
     const MAX: usize = crate::federation::edition2::produce::TRUSTED_THROUGH_MAX;
-    let scan = rows::Scan::of(dir).await?;
+    let scan = rows::Scan::shared(dir).await?;
     let ends = |f: &str| {
         f.starts_with("identity:occurrence_revocation")
             || f.starts_with("key:revocation")

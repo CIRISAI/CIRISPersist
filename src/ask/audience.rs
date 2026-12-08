@@ -47,8 +47,10 @@
 //! Any other signed object has no placement: [`may_receive`] answers
 //! `Undecided { why: "no rule read for a signed object" }`.
 
+use crate::ask::counters;
 use crate::ask::rows::{self, Loaded};
 use crate::federation::edition2::names::RowId;
+use crate::federation::edition2::store::Generation;
 use crate::federation::FederationDirectory;
 use crate::present::audience::{derive, derive_key, key_record_room, AudCtx, AudKeyCtx};
 use crate::present::content::ContentError;
@@ -129,9 +131,17 @@ impl From<rows::Error> for AudienceError {
 }
 
 /// What does not depend on the row: the counted bundle ids and the rows
-/// they cite. Computed ONCE by [`AudienceContext::load`] (one run of Verify's
-/// lineage reader and the kernel's root). The caller holds it; persist caches
-/// nothing across calls. It is valid only until the next statement is stored.
+/// they cite, and each peer's standing as it is asked. It is valid only until
+/// the next statement is stored or removed.
+///
+/// v62.5.0 — [`AudienceContext::load`] hands out ONE context per store
+/// generation (`edition2_generation`, V307): every load until the next change
+/// to the held statements shares it, with the standings read so far. Nothing
+/// in it reads the clock or anything but the held statements, and the
+/// generation moves in the same transaction as any change to them, so a
+/// caller that loads per page (Edge) holds a current one and pays for a
+/// peer's standing once per store change, not once per page. A directory
+/// that keeps no generation gets a fresh context per load, as before.
 #[derive(Clone, Debug, Default)]
 pub struct AudienceContext {
     /// Object ids of the bundles that count on this node.
@@ -143,8 +153,16 @@ pub struct AudienceContext {
     peers: Arc<std::sync::Mutex<BTreeMap<Key, Arc<PeerStanding>>>>,
 }
 
+/// The contexts [`AudienceContext::load`] keeps, newest first, by generation.
+static KEPT_CONTEXTS: std::sync::LazyLock<std::sync::Mutex<Vec<(Generation, AudienceContext)>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The most generations [`KEPT_CONTEXTS`] keeps (as `rows::Scan::shared`).
+const KEPT_CONTEXTS_MAX: usize = 2;
+
 impl AudienceContext {
-    /// Compute the context once.
+    /// The context of the store's present generation: built on the first
+    /// load after a change, shared until the next.
     ///
     /// # Errors
     /// [`AudienceError::Bundles`].
@@ -152,12 +170,42 @@ impl AudienceContext {
     where
         D: FederationDirectory + ?Sized,
     {
+        // The token is read BEFORE the facts: a context may be newer than
+        // its token (the next load then builds again), never older.
+        let token = dir.edition2_generation().await?;
+        let kept = |token: &Generation| {
+            KEPT_CONTEXTS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .find(|(t, _)| t == token)
+                .map(|(_, c)| c.clone())
+        };
+        if let Some(ctx) = token.as_ref().and_then(kept) {
+            counters::bump(&counters::CONTEXTS_SHARED);
+            return Ok(ctx);
+        }
         let (counted, cited) = crate::ask::accord::bundle_facts(dir).await?;
-        Ok(Self {
+        counters::bump(&counters::CONTEXTS_BUILT);
+        let ctx = Self {
             counted,
             cited,
             peers: Arc::default(),
-        })
+        };
+        let Some(token) = token else {
+            return Ok(ctx);
+        };
+        let mut all = KEPT_CONTEXTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Another load of this generation finished first: share its
+        // standings.
+        if let Some((_, c)) = all.iter().find(|(t, _)| *t == token) {
+            return Ok(c.clone());
+        }
+        all.insert(0, (token, ctx.clone()));
+        all.truncate(KEPT_CONTEXTS_MAX);
+        Ok(ctx)
     }
 }
 
@@ -632,6 +680,7 @@ impl AudienceContext {
             return Ok(s);
         }
         let s = Arc::new(peer_standing(dir, peer).await?);
+        counters::bump(&counters::STANDINGS_READ);
         self.peers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)

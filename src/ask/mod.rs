@@ -37,6 +37,8 @@ pub mod claims;
 pub mod concluded;
 pub mod consent;
 pub mod content_grants;
+pub mod counters;
+pub use counters::{counters, Counters};
 #[cfg(all(test, feature = "sqlite"))]
 mod content_grants_invariants;
 pub mod disclosures;

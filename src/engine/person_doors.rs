@@ -1,5 +1,5 @@
 //! v62.0.3 — **two reads about one person**, for Edge: the Engine's verbs
-//! over [`crate::ask::person`], run on the Engine's one backend; v62.4.0 adds
+//! over [`crate::ask::person`], run on the Engine's one backend; v62.5.0 adds
 //! whether a node's address may be shown to a peer.
 
 use super::{BackendDispatch, Engine};
