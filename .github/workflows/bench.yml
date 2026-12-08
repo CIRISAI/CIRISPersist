@@ -32,6 +32,21 @@ on:
       before_ref:
         description: 'ab: the before checkout (tag/branch/sha), built beside the after checkout'
         default: 'v61.4.4'
+      before_benches:
+        description: 'ab: the before side bench targets (default: the same as benches)'
+        default: ''
+      before_features:
+        description: 'ab: the before side features (default: the same as features)'
+        default: ''
+      filter:
+        description: 'ab: criterion name filter, after side (e.g. owner_of/.*/1000$)'
+        default: ''
+      before_filter:
+        description: 'ab: criterion name filter, before side (default: the same)'
+        default: ''
+      overlay:
+        description: 'ab: bench files (names) copied from the after checkout into the before one, with a [[bench]] stanza (required-features = [sqlite])'
+        default: ''
       rounds:
         description: 'ab: alternating rounds'
         default: '5'
@@ -174,7 +189,7 @@ jobs:
           # included — is one cargo fingerprint and therefore one release
           # build. Running calibration on default features while the rest ran
           # on five other sets made it a seventh distinct build.
-          BENCH_FEATURES="postgres,sqlite,secrets,cirislens_sequence,cirislens_occurrence"
+          BENCH_FEATURES="postgres,sqlite,secrets,cirislens_sequence,cirislens_occurrence,queue"
           echo "::group::build all benches once (features: ${BENCH_FEATURES})"
           cargo bench --features "$BENCH_FEATURES" --no-run
           echo "::endgroup::"
@@ -475,6 +490,10 @@ jobs:
         if: ${{ inputs.mode == 'ab' }}
         run: |
           git -C after worktree add ../before "${{ inputs.before_ref }}"
+          for b in ${{ inputs.overlay }}; do
+            cp "after/benches/$b.rs" "before/benches/$b.rs"
+            printf '\n[[bench]]\nname = "%s"\nharness = false\nrequired-features = ["sqlite"]\n' "$b" >> before/Cargo.toml
+          done
           git -C before log -1 --format='before = %H %s'
           git -C after log -1 --format='after  = %H %s'
       - name: Smoke (each bench once, test mode)
@@ -489,19 +508,27 @@ jobs:
         if: ${{ inputs.mode == 'ab' }}
         run: |
           set -o pipefail
-          args=""
-          for b in ${{ inputs.benches }}; do args="$args --bench $b"; done
-          for side in before after; do
-            echo "::group::build $side"
-            (cd "$side" && cargo bench --features "${{ inputs.features }}" $args --no-run) 2>&1 | tail -n 40
-            echo "::endgroup::"
-          done
+          BB="${{ inputs.before_benches }}"; BB="${BB:-${{ inputs.benches }}}"
+          BF="${{ inputs.before_features }}"; BF="${BF:-${{ inputs.features }}}"
+          args=""; for b in ${{ inputs.benches }}; do args="$args --bench $b"; done
+          bargs=""; for b in $BB; do bargs="$bargs --bench $b"; done
+          echo "::group::build after"
+          (cd after && cargo bench --features "${{ inputs.features }}" $args --no-run) 2>&1 | tail -n 40
+          echo "::endgroup::"
+          echo "::group::build before"
+          (cd before && cargo bench --features "$BF" $bargs --no-run) 2>&1 | tail -n 40
+          echo "::endgroup::"
       - name: Alternate rounds
         if: ${{ inputs.mode == 'ab' }}
         run: |
           set -o pipefail
+          set -f   # the filter is a regex; never let the shell glob it
           mkdir -p ab-out
-          { echo "load before: $(cat /proc/loadavg)"; nproc; } > ab-out/host.txt
+          BB="${{ inputs.before_benches }}"; BB="${BB:-${{ inputs.benches }}}"
+          BF="${{ inputs.before_features }}"; BF="${BF:-${{ inputs.features }}}"
+          AFILT="${{ inputs.filter }}"
+          BFILT="${{ inputs.before_filter }}"; BFILT="${BFILT:-$AFILT}"
+          { echo "loadavg: $(cat /proc/loadavg)"; echo "nproc: $(nproc)"; } > ab-out/host.txt
           for r in $(seq 1 ${{ inputs.rounds }}); do
             # Alternate which side goes first, so a drift in the runner is not
             # always charged to the same side.
@@ -509,9 +536,10 @@ jobs:
             for side in $order; do
               echo "::group::round $r $side ($(cat /proc/loadavg))"
               : > "ab-out/round-$r-$side.txt"
-              for b in ${{ inputs.benches }}; do
-                (cd "$side" && cargo bench --features "${{ inputs.features }}" --bench "$b" -- \
-                   --output-format bencher --warm-up-time 1 --measurement-time 3) \
+              if [ "$side" = before ]; then benches="$BB"; feats="$BF"; filt="$BFILT"; else benches="${{ inputs.benches }}"; feats="${{ inputs.features }}"; filt="$AFILT"; fi
+              for b in $benches; do
+                (cd "$side" && cargo bench --features "$feats" --bench "$b" -- \
+                   --output-format bencher $filt) \
                   | tee -a "ab-out/round-$r-$side.txt" || echo "::warning::$b failed on $side round $r"
               done
               echo "::endgroup::"
