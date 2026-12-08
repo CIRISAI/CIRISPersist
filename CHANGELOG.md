@@ -5,6 +5,32 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.6.0] - 2026-12-08
+
+**One reading of "does this node answer for this key".** Edge's adapter
+composed it from `person_of_key` and `owned_nodes`, and mapped "no node of
+this person known" to `No`. So a seat refused an unannounced person's claim
+to their own mail: their owner binding is placed at `self`, and a seat never
+holds it (CIRISServer#926). Edge fixed its mapping in 47.2.1. This puts the
+rule in one place, with every fact the caller needs to decide.
+
+- **`ask::person::node_answers_for(dir, node, key)`** and
+  **`Engine::node_answers_for(node, key)`** answer `NodeAnswersFor`:
+  - `Yes`: the node is the key, or a node the key's person owns by a binding
+    held here.
+  - `NoHeldAsAnothers { owner }`: the store holds the node as another
+    person's. Room keys' in-room bindings are set aside, as for the audience.
+  - `NoNotAmongKnown`: the store knows nodes of the key's person, and this
+    is not one.
+  - `CannotSay`: no self-signed record of the key is held, or no node of the
+    key's person is.
+  - `Waiting { lacks }`: never a `No` while a row is missing.
+- `audience::OWNERSHIP_PREFIX` is public.
+
+Witness: `tests/ask_addressed_occurrence.rs`
+(`a_node_answers_for_a_key_as_the_store_can_say`), both backends: each of
+the five answers.
+
 ## [62.5.3] - 2026-12-08
 
 **A seat reading keeps the rows it loads, whoever asks.** 62.5.1 on the

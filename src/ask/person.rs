@@ -727,6 +727,141 @@ where
     })
 }
 
+/// v62.6.0 — whether a node answers for a key, as one store can say.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NodeAnswersFor {
+    /// The node is the key itself, or a node the key's person owns by a
+    /// binding this store holds.
+    Yes,
+    /// This store holds the node as ANOTHER person's: its one live owner
+    /// (`owner`) is not of the key's person.
+    NoHeldAsAnothers {
+        /// The node's owner, as this store reads it.
+        owner: Key,
+    },
+    /// This store knows nodes of the key's person, and the node is not one
+    /// of them. A person who announced a node has said in public which
+    /// nodes answer for them; whether to honour one of their unannounced
+    /// nodes anyway is the caller's rule (a seat refuses it today).
+    NoNotAmongKnown,
+    /// This store cannot say: it holds no self-signed record of the key, or
+    /// no node of the key's person (an unannounced person's owner bindings
+    /// are placed at `self`, and a seat never holds them).
+    CannotSay,
+    /// A row the answer needs is not held yet.
+    Waiting {
+        /// The rows waited on.
+        lacks: Vec<RowId>,
+    },
+}
+
+/// v62.6.0 (Edge's mail claims and direct links; CIRISServer#926) — **does
+/// `node` answer for `key`, as this store can say?** One reading, so the
+/// rule lives in one place:
+///
+/// 1. `node` is `key`: [`NodeAnswersFor::Yes`].
+/// 2. No self-signed record of `key` is held: [`NodeAnswersFor::CannotSay`].
+/// 3. `key`'s person (`seats::person_of_key`, else `key`) owns `node` by a
+///    binding held here (`audience::owned_nodes`): `Yes`.
+/// 4. The node's own held bindings (room keys' in-room bindings set aside)
+///    read one live owner whose person is not `key`'s:
+///    [`NodeAnswersFor::NoHeldAsAnothers`].
+/// 5. The store knows other nodes of `key`'s person:
+///    [`NodeAnswersFor::NoNotAmongKnown`].
+/// 6. Otherwise: `CannotSay`.
+///
+/// A reading that lacks a row answers [`NodeAnswersFor::Waiting`] naming
+/// it, never a `No`.
+///
+/// # Errors
+/// [`PersonError`].
+pub async fn node_answers_for<D>(
+    dir: &D,
+    node: &Key,
+    key: &Key,
+) -> Result<NodeAnswersFor, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rows::held(dir, Box::pin(node_answers_for_read(dir, node, key))).await
+}
+
+async fn node_answers_for_read<D>(
+    dir: &D,
+    node: &Key,
+    key: &Key,
+) -> Result<NodeAnswersFor, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::ask::audience::{not_by_room_keys, owned_nodes, person_of_owner, OWNERSHIP_PREFIX};
+    let wait = |lacks: Vec<RowId>| Ok(NodeAnswersFor::Waiting { lacks });
+    if node == key {
+        return Ok(NodeAnswersFor::Yes);
+    }
+    if crate::ask::admit::identity_types_of(dir, key)
+        .await?
+        .is_none()
+    {
+        return Ok(NodeAnswersFor::CannotSay);
+    }
+    let person = match seats::person_of_key(dir, key).await {
+        Ok(p) => p.unwrap_or_else(|| key.clone()),
+        Err(AskError::Waiting {
+            mut lacks,
+            not_presentable,
+        }) => {
+            lacks.extend(not_presentable.into_iter().map(|(i, _)| i));
+            return wait(lacks);
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let owned = match owned_nodes(dir, &person).await {
+        Ok(o) => o,
+        Err(AudienceError::Waiting { lacks }) => return wait(lacks),
+        Err(e) => return Err(e.into()),
+    };
+    if owned.iter().any(|n| &n.node == node) {
+        return Ok(NodeAnswersFor::Yes);
+    }
+    // The node's own held bindings: is it held as another person's?
+    let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), node).await?;
+    let ids = match not_by_room_keys(dir, &ids).await {
+        Ok(i) => i,
+        Err(AudienceError::Waiting { lacks }) => return wait(lacks),
+        Err(e) => return Err(e.into()),
+    };
+    if !ids.is_empty() {
+        match seats::owner_reading(dir, node, &ids).await {
+            Ok(r) => {
+                if let Some(owner) = r.owner {
+                    let theirs = match person_of_owner(dir, &owner).await {
+                        Ok(p) => p,
+                        Err(AudienceError::Waiting { lacks }) => return wait(lacks),
+                        Err(e) => return Err(e.into()),
+                    };
+                    if theirs != person {
+                        return Ok(NodeAnswersFor::NoHeldAsAnothers { owner });
+                    }
+                }
+            }
+            Err(AskError::Waiting {
+                mut lacks,
+                not_presentable,
+            }) => {
+                lacks.extend(not_presentable.into_iter().map(|(i, _)| i));
+                return wait(lacks);
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(if owned.is_empty() {
+        NodeAnswersFor::CannotSay
+    } else {
+        NodeAnswersFor::NoNotAmongKnown
+    })
+}
+
 /// **The contacts of `identity`** (CC rc23 2.6.8; CIRISServer#942): the live
 /// owner bindings of the person's nodes ([`crate::ask::audience::owned_nodes`])
 /// that are addressed to one contact (`for_key_id`), each with its

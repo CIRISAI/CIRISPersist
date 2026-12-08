@@ -56,6 +56,19 @@ impl Engine {
         on_backend!(self, b => person::person_directory(b, identity).await)
     }
 
+    /// **Does `node` answer for `key`, as this store can say?** See
+    /// [`crate::ask::person::node_answers_for`] (v62.6.0).
+    ///
+    /// # Errors
+    /// [`PersonError`].
+    pub async fn node_answers_for(
+        &self,
+        node: &Key,
+        key: &Key,
+    ) -> Result<person::NodeAnswersFor, PersonError> {
+        on_backend!(self, b => person::node_answers_for(b, node, key).await)
+    }
+
     /// **May `me`'s address be shown to `peer`** (the gate on a direct
     /// link)? `Yes` where `peer` is a node of `me`'s own person, or `me`'s
     /// person addressed a live owner binding to `peer`, or a route row of

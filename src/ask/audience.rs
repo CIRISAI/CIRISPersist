@@ -475,7 +475,7 @@ where
 }
 
 /// The family id of an owner binding (`ownership:{relation}:{target_kind}:{version}`).
-pub(crate) const OWNERSHIP_PREFIX: &str = "ownership:{relation}:{target_kind}:{version}";
+pub const OWNERSHIP_PREFIX: &str = "ownership:{relation}:{target_kind}:{version}";
 
 /// The answer of [`may_receive`].
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -971,6 +971,59 @@ async fn an_address_is_shown_only_to_whom_its_person_chose(dsn: &str) {
     assert!(matches!(own, MayReceive::Yes), "P's own node: {own:?}");
 }
 
+/// v62.6.0 — `node_answers_for`, the one reading of "does this node answer
+/// for this key" (Edge's mail claims; CIRISServer#926). P owns NB at
+/// `federation`; C owns NC; NX is bound to nobody; Q's person record is held
+/// and no node of Q's is; U's key has no record held.
+async fn a_node_answers_for_a_key_as_the_store_can_say(dsn: &str) {
+    use ciris_persist::ask::person::NodeAnswersFor as A;
+    let p = person(dsn, "user").await;
+    let nb = person(dsn, "node").await;
+    let c = person(dsn, "user").await;
+    let nc = person(dsn, "node").await;
+    let nx = person(dsn, "node").await;
+    let q = person(dsn, "user").await;
+    let u = person(dsn, "user").await;
+    let store = person(dsn, "node").await.engine;
+    for x in [&p, &nb, &c, &nc, &nx, &q] {
+        put(&store, &x.record).await;
+    }
+    bind_node(&store, &p, &nb).await;
+    bind_node(&store, &c, &nc).await;
+    let ask = |node: &Person, key: &Person| {
+        let (store, node, key) = (store.clone(), node.pen.iss.clone(), key.pen.iss.clone());
+        async move { store.node_answers_for(&node, &key).await.expect("read") }
+    };
+    let cases = [
+        ("P's node for P", ask(&nb, &p).await),
+        ("a node for itself", ask(&nb, &nb).await),
+        ("C's node for P", ask(&nc, &p).await),
+        (
+            "an unbound node for P, whose nodes are known",
+            ask(&nx, &p).await,
+        ),
+        (
+            "an unbound node for Q, no node of Q's known",
+            ask(&nx, &q).await,
+        ),
+        ("a node for a key with no record held", ask(&nb, &u).await),
+    ];
+    for (what, a) in &cases {
+        println!("NODE ANSWERS FOR {what}: {a:?}");
+    }
+    assert_eq!(cases[0].1, A::Yes);
+    assert_eq!(cases[1].1, A::Yes);
+    assert_eq!(
+        cases[2].1,
+        A::NoHeldAsAnothers {
+            owner: c.pen.iss.clone()
+        }
+    );
+    assert_eq!(cases[3].1, A::NoNotAmongKnown);
+    assert_eq!(cases[4].1, A::CannotSay);
+    assert_eq!(cases[5].1, A::CannotSay);
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -1036,3 +1089,5 @@ both!(
     show_address,
     an_address_is_shown_only_to_whom_its_person_chose
 );
+
+both!(node_answers, a_node_answers_for_a_key_as_the_store_can_say);
