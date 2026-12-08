@@ -70,17 +70,12 @@ async fn put(e: &Engine, st: &[u8]) -> RowId {
 
 /// `owner` binds `node` (the node voices it too).
 async fn bind_node(store: &Engine, owner: &Person, node: &Person) -> RowId {
-    bind_node_at(store, owner, node, 500).await
-}
-
-/// [`bind_node`], asserted at `at_ms`.
-async fn bind_node_at(store: &Engine, owner: &Person, node: &Person, at_ms: u64) -> RowId {
     let bd = owner_binding(
         &owner.pen,
         &node.pen.iss,
         &["infra:serve".to_owned()],
         &BindingScope::Federation,
-        at_ms,
+        500,
     )
     .expect("binding");
     let o = owner.engine.sign_draft(&bd).await.expect("sign");
@@ -654,7 +649,6 @@ async fn the_first_node_serves_a_later_devices_node(dsn: &str) {
 /// carries the binding AND NB's key record and route (the asker reaches P
 /// through NB); it carries no row of a node P does not own.
 async fn a_stranger_reaches_the_person_through_its_node(dsn: &str) {
-    static HEAD: [u8; 32] = [0xC1; 32];
     let p = person(dsn, "user").await;
     let nb = person(dsn, "node").await;
     let a = person(dsn, "user").await;
@@ -666,14 +660,13 @@ async fn a_stranger_reaches_the_person_through_its_node(dsn: &str) {
     for x in [&p, &nb, &a, &na, &c, &nc] {
         records.push(put(&store, &x.record).await);
     }
-    // Asserted now, as an announce is: the owner reading of a node whose
-    // binding states an instant long past reads no owner.
-    let now = u64::try_from(chrono::Utc::now().timestamp_millis()).expect("now");
-    let binding = bind_node_at(&store, &p, &nb, now).await;
-    bind_node_at(&store, &a, &na, now).await;
-    bind_node_at(&store, &c, &nc, now).await;
+    let binding = bind_node(&store, &p, &nb).await;
+    bind_node(&store, &a, &na).await;
+    bind_node(&store, &c, &nc).await;
     let mut routes = Vec::new();
-    for n in [&nb, &nc] {
+    // A node's own route names its own key record as the roster head: the
+    // owner reading of the node reads the route, and waits on a head not held.
+    for (n, record) in [(&nb, records[1]), (&nc, records[5])] {
         let draft = occurrence(
             &n.pen,
             &Occurrence {
@@ -681,13 +674,13 @@ async fn a_stranger_reaches_the_person_through_its_node(dsn: &str) {
                 identity_key_id: &n.pen.iss,
                 occurrence_key_id: &n.pen.iss,
                 device_class: "server",
-                asserted_at_ms: now + 1,
+                asserted_at_ms: 5_000,
                 valid_until_ms: None,
                 hardware_attestation: None,
                 encryption_pubkeys: None,
                 transport: None,
                 dial_hints: &[],
-                head: &HEAD,
+                head: &record.0,
                 further_heads: &[],
                 cites: &[],
                 room_binding_xwing_pubkey: None,
@@ -712,64 +705,6 @@ async fn a_stranger_reaches_the_person_through_its_node(dsn: &str) {
             .await
             .expect("person rows");
     let listed: Vec<RowId> = page.rows.iter().map(|r| r.row).collect();
-    let owned = ciris_persist::ask::audience::owned_nodes(dir.as_ref(), &p.pen.iss).await;
-    println!(
-        "PROBE owned_nodes(P) = {:?}",
-        owned
-            .as_ref()
-            .map(|v| v.iter().map(|n| n.node == nb.pen.iss).collect::<Vec<_>>())
-    );
-    let own_fam = ciris_verify_core::namespace_match::family_id(
-        "ownership:{relation}:{target_kind}:{version}",
-    );
-    let authored = dir
-        .edition2_rows_authored_in_family(&own_fam, &p.pen.iss)
-        .await;
-    println!("PROBE authored_in_family(ownership, P) = {authored:?}; binding={binding:?}");
-    let about = ciris_persist::ask::rows::rows_about_in_family(dir.as_ref(), &own_fam, &nb.pen.iss)
-        .await
-        .expect("about");
-    println!("PROBE rows_about(ownership, NB) = {about:?}");
-    let reading = ciris_persist::ask::seats::owner_reading(dir.as_ref(), &nb.pen.iss, &about).await;
-    println!(
-        "PROBE owner_reading(NB) = {:?}",
-        reading.as_ref().map(|r| (
-            r.owner.as_ref() == Some(&p.pen.iss),
-            r.owner.clone(),
-            r.live.clone(),
-            r.nodes_of
-                .iter()
-                .map(|(k, v)| (k == &p.pen.iss, v.contains(&nb.pen.iss)))
-                .collect::<Vec<_>>()
-        ))
-    );
-    println!(
-        "PROBE person_keys(P) = {:?}",
-        ciris_persist::ask::seats::person_keys(dir.as_ref(), &p.pen.iss)
-            .await
-            .map(|k| k.len())
-    );
-    let fam = ciris_verify_core::namespace_match::family_id("key:record");
-    println!(
-        "PROBE rows_about(key:record, NB) = {:?}; nb_record={nb_record:?}",
-        ciris_persist::ask::rows::rows_about_in_family(dir.as_ref(), &fam, &nb.pen.iss).await
-    );
-    let fam = ciris_verify_core::namespace_match::family_id("identity:occurrence");
-    println!(
-        "PROBE rows_about(occ, NB) = {:?}; nb_route={nb_route:?}",
-        ciris_persist::ask::rows::rows_about_in_family(dir.as_ref(), &fam, &nb.pen.iss).await
-    );
-    for (w, r) in [
-        ("p_record", &p_record),
-        ("nb_record", &nb_record),
-        ("nb_route", &nb_route),
-        ("binding", &binding),
-    ] {
-        println!(
-            "PROBE may_receive({w}, NA) = {:?}",
-            may_receive(dir.as_ref(), r, &na.pen.iss).await
-        );
-    }
     println!(
         "person_rows(P, NA): {} rows; P record={}, binding={}, NB record={}, NB route={}",
         listed.len(),
