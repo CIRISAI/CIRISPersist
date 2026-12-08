@@ -262,6 +262,18 @@ pub async fn may_show_route<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    rows::held(dir, Box::pin(may_show_route_read(dir, ctx, me, peer))).await
+}
+
+async fn may_show_route_read<D>(
+    dir: &D,
+    ctx: &crate::ask::audience::AudienceContext,
+    me: &Key,
+    peer: &Key,
+) -> Result<crate::ask::audience::MayReceive, ShowError>
+where
+    D: FederationDirectory + ?Sized,
+{
     use crate::ask::audience::{may_receive_in, MayReceive};
     let mut lacks: BTreeSet<RowId> = BTreeSet::new();
     let mut undecided: Option<MayReceive> = None;
@@ -552,11 +564,14 @@ pub async fn node_at<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    // v62.5.1 — only a node with a held occurrence row stating this
+    // destination (or one whose hash does not read) can be in the answer:
+    // an in-force, pinned, contested or undecided hit is such a row.
     let scan = Scan::shared(dir).await?;
     let nodes: BTreeSet<Key> = scan
         .rows
         .values()
-        .filter(|r| r.family == OCCURRENCE_FAMILY)
+        .filter(|r| r.family == OCCURRENCE_FAMILY && r.may_be_at(&destination_hash))
         .map(|r| r.sub.clone())
         .collect();
     let mut out = NodesAt::default();

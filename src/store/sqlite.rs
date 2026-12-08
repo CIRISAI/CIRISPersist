@@ -2825,6 +2825,15 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         .await
     }
 
+    async fn edition2_changed_since(
+        &self,
+        from: &crate::federation::edition2::store::Generation,
+    ) -> Result<crate::federation::edition2::store::Changed, crate::federation::Error> {
+        let from = *from;
+        self.read(move |conn| crate::federation::edition2::store::changed_since_sqlite(conn, &from))
+            .await
+    }
+
     async fn edition2_generation(
         &self,
     ) -> Result<Option<crate::federation::edition2::store::Generation>, crate::federation::Error>

@@ -29,6 +29,7 @@ use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::audience::{may_receive_many, MayReceive};
 use ciris_persist::ask::counters;
 use ciris_persist::ask::produce::{further_voice, owner_binding, BindingScope, Pen};
+use ciris_persist::ask::rows::Scan;
 use ciris_persist::federation::directory_double::FaultInjectingDirectory;
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
@@ -254,6 +255,32 @@ async fn shared_until_the_store_changes(
     assert_eq!(
         yes, ROWS,
         "once P binds the node, the next read serves it: nothing from before the write answers"
+    );
+    // v62.5.1 — the shared scan was ADVANCED over the rows that changed, and
+    // is the scan a whole read gives.
+    let shared = Scan::shared(dir).await.expect("shared scan");
+    let whole = Scan::of(dir).await.expect("whole scan");
+    let end = counters();
+    println!(
+        "ADVANCE scans advanced {}, rows refolded {}, whole scans built {}",
+        end.scans_advanced - before.scans_advanced,
+        end.scan_rows_refolded - before.scan_rows_refolded,
+        end.scans_built - before.scans_built,
+    );
+    assert_eq!(
+        shared.rows, whole.rows,
+        "an advanced scan is the whole read"
+    );
+    assert!(
+        end.scans_advanced > before.scans_advanced,
+        "a store change advances the kept scan"
+    );
+    // The two whole scans here are this function's own `Scan::of` and at
+    // most one more; the writes above built none.
+    assert!(
+        end.scans_built - before.scans_built <= 2,
+        "the writes rebuilt no whole scan: {}",
+        end.scans_built - before.scans_built
     );
 }
 

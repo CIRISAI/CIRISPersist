@@ -737,9 +737,80 @@ pub const ROWS_AT_ADDRESS_POSTGRES: &str = "SELECT row_id FROM cirislens.ceg_sta
      WHERE address = $2 AND family = $1 UNION SELECT row_id FROM \
      cirislens.ceg_statements WHERE family = $1 AND address IS NULL ORDER BY row_id";
 
-/// v62.5.0 (V307) — the store's generation token: 16 random bytes that change
-/// with every change to `ceg_statements`, in that change's transaction.
-pub type Generation = [u8; 16];
+/// v62.5.0 (V307), v62.5.1 (V308) — the store's generation: a random token
+/// that changes with every change to `ceg_statements`, and the count of those
+/// changes. Both are written in the change's own transaction. The TOKEN
+/// names the state (two copies of a store share it only while their
+/// statements are the same); `seq` orders the changes of one store and finds
+/// them in `ceg_changes`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Generation {
+    /// 16 random bytes, new at every change.
+    pub token: [u8; 16],
+    /// How many changes the store has seen.
+    pub seq: u64,
+}
+
+/// What a changed-since read answers: the head generation and the row ids
+/// changed after the asked one, or `None` where the store cannot say.
+pub type Changed = Option<(Generation, Vec<super::names::RowId>)>;
+
+/// One row of the changed-since query.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+type ChangeRow = (Vec<u8>, i64, Option<i64>, Option<Vec<u8>>, Option<Vec<u8>>);
+
+/// Read the answer of the one changed-since query (`token`, `seq` of the
+/// head, then each log entry from the asked seq on: its seq, token, row id).
+/// See [`crate::federation::FederationDirectory::edition2_changed_since`].
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+fn changed_since_of(
+    from: &Generation,
+    rows: &[ChangeRow],
+) -> Result<Changed, crate::federation::Error> {
+    let bad = |what: &str| crate::federation::Error::Backend(format!("ceg_changes: {what}"));
+    let Some((token, seq, ..)) = rows.first() else {
+        return Err(bad("no generation row"));
+    };
+    let head = Generation {
+        token: <[u8; 16]>::try_from(token.as_slice()).map_err(|_| bad("token"))?,
+        seq: u64::try_from(*seq).map_err(|_| bad("seq"))?,
+    };
+    if head == *from {
+        return Ok(Some((head, Vec::new())));
+    }
+    if head.seq <= from.seq {
+        return Ok(None);
+    }
+    let mut out: Vec<super::names::RowId> = Vec::new();
+    let mut next = from.seq;
+    for (_, _, cseq, ctoken, row) in rows {
+        let (Some(cseq), Some(ctoken), Some(row)) = (cseq, ctoken, row) else {
+            return Ok(None);
+        };
+        // Every entry from the asked one to the head, none missing.
+        if u64::try_from(*cseq).ok() != Some(next) {
+            return Ok(None);
+        }
+        if next == from.seq {
+            // The reader's own entry: the store's history holds its state.
+            if ctoken.as_slice() != from.token.as_slice() {
+                return Ok(None);
+            }
+        } else {
+            let id = super::names::RowId(
+                <[u8; 32]>::try_from(row.as_slice()).map_err(|_| bad("row_id"))?,
+            );
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        }
+        next += 1;
+    }
+    if next != head.seq + 1 {
+        return Ok(None);
+    }
+    Ok(Some((head, out)))
+}
 
 /// sqlite: the store's [`Generation`].
 ///
@@ -750,13 +821,45 @@ pub fn generation_sqlite(
     conn: &rusqlite::Connection,
 ) -> Result<Generation, crate::federation::Error> {
     let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_generation: {e}"));
-    let b: Vec<u8> = conn
-        .prepare_cached("SELECT token FROM ceg_generation")
+    let (b, seq): (Vec<u8>, i64) = conn
+        .prepare_cached("SELECT token, seq FROM ceg_generation")
         .map_err(be)?
-        .query_row([], |r| r.get(0))
+        .query_row([], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(be)?;
-    Generation::try_from(b.as_slice())
-        .map_err(|_| crate::federation::Error::Backend("ceg_generation: token".into()))
+    let bad = || crate::federation::Error::Backend("ceg_generation: token or seq".into());
+    Ok(Generation {
+        token: <[u8; 16]>::try_from(b.as_slice()).map_err(|_| bad())?,
+        seq: u64::try_from(seq).map_err(|_| bad())?,
+    })
+}
+
+/// v62.5.1 (V308) — sqlite: the rows changed after `from`, with the head
+/// generation, in one statement (one snapshot).
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn changed_since_sqlite(
+    conn: &rusqlite::Connection,
+    from: &Generation,
+) -> Result<Changed, crate::federation::Error> {
+    let be = |e: rusqlite::Error| crate::federation::Error::Backend(format!("ceg_changes: {e}"));
+    let seq = i64::try_from(from.seq)
+        .map_err(|_| crate::federation::Error::Backend("ceg_changes: seq".into()))?;
+    let mut st = conn
+        .prepare_cached(
+            "SELECT g.token, g.seq, c.seq, c.token, c.row_id FROM ceg_generation g \
+             LEFT JOIN ceg_changes c ON c.seq >= ?1 ORDER BY c.seq",
+        )
+        .map_err(be)?;
+    let rows = st
+        .query_map([seq], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })
+        .map_err(be)?
+        .collect::<Result<Vec<ChangeRow>, _>>()
+        .map_err(be)?;
+    changed_since_of(from, &rows)
 }
 
 /// postgres: [`generation_sqlite`].
@@ -772,12 +875,53 @@ where
         crate::federation::Error::Backend(format!("ceg_generation: {e}"))
     };
     let row = client
-        .query_one("SELECT token FROM cirislens.ceg_generation", &[])
+        .query_one("SELECT token, seq FROM cirislens.ceg_generation", &[])
         .await
         .map_err(be)?;
     let b: Vec<u8> = row.try_get(0).map_err(be)?;
-    Generation::try_from(b.as_slice())
-        .map_err(|_| crate::federation::Error::Backend("ceg_generation: token".into()))
+    let seq: i64 = row.try_get(1).map_err(be)?;
+    let bad = || crate::federation::Error::Backend("ceg_generation: token or seq".into());
+    Ok(Generation {
+        token: <[u8; 16]>::try_from(b.as_slice()).map_err(|_| bad())?,
+        seq: u64::try_from(seq).map_err(|_| bad())?,
+    })
+}
+
+/// postgres: [`changed_since_sqlite`].
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn changed_since_postgres<C>(
+    client: &C,
+    from: &Generation,
+) -> Result<Changed, crate::federation::Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let be =
+        |e: tokio_postgres::Error| crate::federation::Error::Backend(format!("ceg_changes: {e}"));
+    let seq = i64::try_from(from.seq)
+        .map_err(|_| crate::federation::Error::Backend("ceg_changes: seq".into()))?;
+    let found = client
+        .query(
+            "SELECT g.token, g.seq, c.seq, c.token, c.row_id FROM cirislens.ceg_generation g \
+             LEFT JOIN cirislens.ceg_changes c ON c.seq >= $1 ORDER BY c.seq",
+            &[&seq],
+        )
+        .await
+        .map_err(be)?;
+    let mut rows: Vec<ChangeRow> = Vec::with_capacity(found.len());
+    for r in &found {
+        rows.push((
+            r.try_get(0).map_err(be)?,
+            r.try_get(1).map_err(be)?,
+            r.try_get(2).map_err(be)?,
+            r.try_get(3).map_err(be)?,
+            r.try_get(4).map_err(be)?,
+        ));
+    }
+    changed_since_of(from, &rows)
 }
 
 #[cfg(feature = "sqlite")]

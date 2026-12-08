@@ -146,7 +146,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 212 delegations, generated. Every one: fault first, then delegate.
+// 213 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -336,6 +336,15 @@ impl FederationDirectory for FaultInjectingDirectory {
             return Err(e);
         }
         self.inner.drop_held_row(row_id).await
+    }
+    async fn edition2_changed_since(
+        &self,
+        from: &crate::federation::edition2::store::Generation,
+    ) -> Result<crate::federation::edition2::store::Changed, Error> {
+        if let Some(e) = self.faulted("edition2_changed_since") {
+            return Err(e);
+        }
+        self.inner.edition2_changed_since(from).await
     }
     async fn edition2_first_held_us(
         &self,

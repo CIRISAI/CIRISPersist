@@ -8,6 +8,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub(crate) static GENERATIONS_SEEN: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCANS_BUILT: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCANS_SHARED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SCANS_ADVANCED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SCAN_ROWS_REFOLDED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SCANS_UNSHARED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static ROWS_READ: AtomicU64 = AtomicU64::new(0);
+pub(crate) static ROWS_SHARED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LINEAGE_READS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static LINEAGE_SHARED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static CONTEXTS_BUILT: AtomicU64 = AtomicU64::new(0);
@@ -17,6 +22,10 @@ pub(crate) static SEAT_GATHERS: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn bump(c: &AtomicU64) {
     c.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn add(c: &AtomicU64, n: usize) {
+    c.fetch_add(u64::try_from(n).unwrap_or(u64::MAX), Ordering::Relaxed);
 }
 
 /// The counts, read together (each is exact; the set is not one instant).
@@ -32,6 +41,21 @@ pub struct Counters {
     pub scans_built: u64,
     /// Scan asks answered by a scan already built for the store's generation.
     pub scans_shared: u64,
+    /// v62.5.1 — scans made by advancing a kept one over the rows that
+    /// changed (`Scan::advanced`), not by reading the whole store.
+    pub scans_advanced: u64,
+    /// v62.5.1 — rows read again by those advances, in all.
+    pub scan_rows_refolded: u64,
+    /// v62.5.1 — whole-store scans asked through `Scan::shared` of a
+    /// directory that keeps no generation (each one built, none shared). A
+    /// caller of `Scan::of` itself is in `scans_built` alone.
+    pub scans_unshared: u64,
+    /// v62.5.1 — rows `load_row` read from the directory (its voices
+    /// fetched, hashed, decoded and presented).
+    pub rows_read: u64,
+    /// v62.5.1 — rows `load_row` answered from the kept state of a read
+    /// door (`ask::rows::held`), with no directory read.
+    pub rows_shared: u64,
     /// Runs of Verify's bundle lineage reader (every bundle signature
     /// verified).
     pub lineage_reads: u64,
@@ -58,6 +82,11 @@ pub fn counters() -> Counters {
         generations_seen: get(&GENERATIONS_SEEN),
         scans_built: get(&SCANS_BUILT),
         scans_shared: get(&SCANS_SHARED),
+        scans_advanced: get(&SCANS_ADVANCED),
+        scan_rows_refolded: get(&SCAN_ROWS_REFOLDED),
+        scans_unshared: get(&SCANS_UNSHARED),
+        rows_read: get(&ROWS_READ),
+        rows_shared: get(&ROWS_SHARED),
         lineage_reads: get(&LINEAGE_READS),
         lineage_shared: get(&LINEAGE_SHARED),
         contexts_built: get(&CONTEXTS_BUILT),

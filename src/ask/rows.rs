@@ -254,6 +254,26 @@ pub async fn load_row<D>(dir: &D, row_id: &RowId) -> Result<Loaded, Error>
 where
     D: FederationDirectory + ?Sized,
 {
+    // v62.5.1 — under a read door's kept state ([`held`]) a row loaded
+    // since it last changed is answered from memory.
+    let Ok(kept) = HELD.try_with(Arc::clone) else {
+        return read_row(dir, row_id).await;
+    };
+    if let Some(row) = kept.rows.get(row_id) {
+        crate::ask::counters::bump(&crate::ask::counters::ROWS_SHARED);
+        return Ok(row);
+    }
+    let row = read_row(dir, row_id).await?;
+    kept.rows.put(*row_id, kept.generation.seq, row.clone());
+    Ok(row)
+}
+
+/// [`load_row`], read from the directory.
+async fn read_row<D>(dir: &D, row_id: &RowId) -> Result<Loaded, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    crate::ask::counters::bump(&crate::ask::counters::ROWS_READ);
     let held = dir.edition2_voices(row_id).await?;
     if held.is_empty() {
         return Ok(Loaded::Absent);
@@ -270,14 +290,16 @@ where
             }
             Kind::Object => objects += 1,
             Kind::Row => {
-                if RowId::of_statement(bytes) != Some(*row_id) {
+                // v62.5.1 — the row id is the decode's own: it was hashed a
+                // second time here for every voice of every row loaded.
+                let v = decode_statement(bytes)
+                    .map_err(|why| Error::Undecodable { row: *row_id, why })?;
+                if v.row_id != *row_id {
                     return Err(Error::Undecodable {
                         row: *row_id,
                         why: "held under another row's id, or its headers do not read",
                     });
                 }
-                let v = decode_statement(bytes)
-                    .map_err(|why| Error::Undecodable { row: *row_id, why })?;
                 voices.push(v);
             }
         }
@@ -447,7 +469,7 @@ where
 // ---- GATHERING --------------------------------------------------------------
 
 /// What a row is, read off its stored statements; no [`PRow`] is built.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScanRow {
     /// The family id, as written.
     pub family: String,
@@ -467,24 +489,163 @@ pub struct ScanRow {
     pub occurrence_key_id: Option<String>,
     /// The rows named under `refs.target`.
     pub targets: BTreeSet<RowId>,
+    /// v62.5.1 — the `destination_hash` bytes the payload's
+    /// `transport_destination` states, as written (a route row's address;
+    /// 16 bytes where well-formed). `Some` and empty where the payload has a
+    /// `transport_destination` whose hash does not read as bytes; `None`
+    /// where it has none. A selector only: [`crate::ask::route::route_of`]
+    /// reads the route.
+    pub destination_hash: Option<Vec<u8>>,
 }
 
-type SharedScan = Arc<tokio::sync::OnceCell<Arc<Scan>>>;
+impl ScanRow {
+    /// Whether this row may state a route at `destination`: its stated hash
+    /// is that one, or does not read (and so cannot be ruled out).
+    #[must_use]
+    pub fn may_be_at(&self, destination: &[u8; 16]) -> bool {
+        self.destination_hash
+            .as_ref()
+            .is_some_and(|d| d.len() != 16 || d.as_slice() == destination)
+    }
+}
+
+/// v62.5.1 — **what is kept of one store between two changes**: the scan,
+/// the generation it was read at (for the change log), and the rows loaded
+/// so far ([`RowCache`], carried from one generation to the next while the
+/// log names what changed).
+#[derive(Debug)]
+pub struct Kept {
+    generation: crate::federation::edition2::store::Generation,
+    scan: Arc<Scan>,
+    rows: Arc<RowCache>,
+}
+
+type KeptScan = Kept;
+
+/// The most loaded rows a [`RowCache`] keeps before it starts over.
+const ROW_CACHE_MAX: usize = 32_768;
+
+/// The rows [`load_row`] has read, each with the generation count of the
+/// [`Kept`] that read it, and for each changed row the count at which a
+/// later generation learned of the change. An entry answers only if it was
+/// read at or after the last change known of its row. A read tagged `s` was
+/// made after generation `s` was read, so it holds every change up to `s`; a
+/// change after `s` is recorded with a greater count when the kept state
+/// advances past it, and the entry then no longer answers.
+#[derive(Debug, Default)]
+struct RowCache {
+    loaded: std::sync::Mutex<BTreeMap<RowId, (u64, Loaded)>>,
+    changed: std::sync::Mutex<BTreeMap<RowId, u64>>,
+}
+
+impl RowCache {
+    fn get(&self, id: &RowId) -> Option<Loaded> {
+        let since = self
+            .changed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .copied()
+            .unwrap_or(0);
+        self.loaded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .filter(|(at, _)| *at >= since)
+            .map(|(_, l)| l.clone())
+    }
+
+    fn put(&self, id: RowId, at: u64, row: Loaded) {
+        let mut loaded = self
+            .loaded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if loaded.len() >= ROW_CACHE_MAX {
+            loaded.clear();
+        }
+        // Never replace a later read by an earlier one.
+        if loaded.get(&id).is_none_or(|(had, _)| *had <= at) {
+            loaded.insert(id, (at, row));
+        }
+    }
+
+    fn mark(&self, changed: &[RowId], at: u64) {
+        let mut c = self
+            .changed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for id in changed {
+            c.insert(*id, at);
+        }
+    }
+}
+
+tokio::task_local! {
+    /// The kept state a read door runs under ([`held`]): [`load_row`] reads
+    /// through its row cache.
+    static HELD: Arc<Kept>;
+}
+
+/// v62.5.1 — **run one read door over the store's kept state**: inside `f`,
+/// [`load_row`] answers a row already loaded since that row last changed
+/// from memory (no directory read, no hashing, no decode), and keeps what it
+/// reads. On the seat nearly all the cost was this per-row path, repeated
+/// for every id a peer asked about.
+///
+/// For a READ door over ONE directory only: `f` sees the store as of the
+/// kept generation or later, the contract an `AudienceContext` already has
+/// ("valid until the next statement is stored"). A door that writes and
+/// reads back must not run under it. Nested calls keep the outer state. A
+/// directory that keeps no generation, or a scan that cannot be read, runs
+/// `f` as before.
+pub async fn held<D, F, T>(dir: &D, f: F) -> T
+where
+    D: FederationDirectory + ?Sized,
+    F: std::future::Future<Output = T>,
+{
+    if HELD.try_with(|_| ()).is_ok() {
+        return f.await;
+    }
+    match Scan::kept(dir).await {
+        Ok(Some(k)) => HELD.scope(k, f).await,
+        _ => f.await,
+    }
+}
+
+/// [`held`] over a kept state the caller already holds (an
+/// `AudienceContext`'s): no generation read.
+pub(crate) async fn held_in<F, T>(kept: Option<&Arc<Kept>>, f: F) -> T
+where
+    F: std::future::Future<Output = T>,
+{
+    match kept {
+        Some(k) => HELD.scope(k.clone(), f).await,
+        None => f.await,
+    }
+}
+
+type SharedScan = Arc<tokio::sync::OnceCell<Arc<KeptScan>>>;
+
+/// A generation token and the state kept for it.
+type KeptOf = ([u8; 16], SharedScan);
 
 /// The scans kept by [`Scan::shared`], newest first, by generation token.
-static SHARED_SCANS: std::sync::LazyLock<
-    std::sync::Mutex<Vec<(crate::federation::edition2::store::Generation, SharedScan)>>,
-> = std::sync::LazyLock::new(Default::default);
+static SHARED_SCANS: std::sync::LazyLock<std::sync::Mutex<Vec<KeptOf>>> =
+    std::sync::LazyLock::new(Default::default);
 
-/// The most generations [`SHARED_SCANS`] keeps: the present one and one
-/// more (a second store in the process, or an asker of the generation just
-/// passed). A scan pins about the store's size in memory.
-const SHARED_SCANS_MAX: usize = 2;
+/// The most generations [`SHARED_SCANS`] keeps: the present one and those
+/// just passed, of each store open in the process (a harness runs several).
+/// A scan holds each row's names and keys, not its bytes.
+const SHARED_SCANS_MAX: usize = 8;
+
+/// The fewest changed rows past which [`Scan::shared`] may read the whole
+/// store again and not advance (it advances up to a quarter of the scan).
+const ADVANCE_MAX: usize = 64;
 
 /// Every held row statement, read once, for selectors the indexed reads do
 /// not serve. One pass over `edition2_statements_since` pages.
 // SLOW(lead): needs an indexed read (see the report, MISSING READS).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scan {
     /// One entry per held row id.
     pub rows: BTreeMap<RowId, ScanRow>,
@@ -515,48 +676,91 @@ impl Scan {
                 return Err(Error::ScanLimit { limit: SCAN_LIMIT });
             }
             for s in &page {
-                match kind_of(&s.bytes) {
-                    Kind::Object => continue,
-                    Kind::Unreadable => {
-                        return Err(Error::Undecodable {
-                            row: RowId([0; 32]),
-                            why: "not_cose_sign1",
-                        })
-                    }
-                    Kind::Row => {}
-                }
-                // The row id is the decode's own (v62.5.0: it was hashed a
-                // second time here, for every held statement of every scan).
-                let v = decode_statement(&s.bytes).map_err(|why| Error::Undecodable {
-                    row: RowId::of_statement(&s.bytes).unwrap_or(RowId([0; 32])),
-                    why,
-                })?;
-                let row_id = v.row_id;
-                let e = rows.entry(row_id).or_insert_with(|| {
-                    let mut names: BTreeSet<RowId> = v.names.iter().map(|n: &Name| n.row).collect();
-                    names.extend(attached_digest(&v.payload));
-                    ScanRow {
-                        family: v.family.clone(),
-                        sub: v.sub.clone(),
-                        author: v.author.clone(),
-                        names,
-                        keys: BTreeSet::new(),
-                        statements: BTreeSet::new(),
-                        identity_key_id: text(&v.payload, "identity_key_id"),
-                        occurrence_key_id: text(&v.payload, "occurrence_key_id"),
-                        targets: v
-                            .names
-                            .iter()
-                            .filter(|n| n.role == "target")
-                            .map(|n| n.row)
-                            .collect(),
-                    }
-                });
-                e.keys.insert(identity_ref(&v.kid));
-                e.statements.insert(v.statement_id);
+                Self::fold(&mut rows, &s.bytes)?;
             }
         }
         crate::ask::counters::bump(&crate::ask::counters::SCANS_BUILT);
+        Ok(Scan { rows })
+    }
+
+    /// Fold one held statement into the rows: a signed object is passed
+    /// over, a row statement that does not decode is an error.
+    fn fold(rows: &mut BTreeMap<RowId, ScanRow>, bytes: &[u8]) -> Result<(), Error> {
+        match kind_of(bytes) {
+            Kind::Object => return Ok(()),
+            Kind::Unreadable => {
+                return Err(Error::Undecodable {
+                    row: RowId([0; 32]),
+                    why: "not_cose_sign1",
+                })
+            }
+            Kind::Row => {}
+        }
+        // The row id is the decode's own (v62.5.0: it was hashed a second
+        // time here, for every held statement of every scan).
+        let v = decode_statement(bytes).map_err(|why| Error::Undecodable {
+            row: RowId::of_statement(bytes).unwrap_or(RowId([0; 32])),
+            why,
+        })?;
+        let e = rows.entry(v.row_id).or_insert_with(|| {
+            let mut names: BTreeSet<RowId> = v.names.iter().map(|n: &Name| n.row).collect();
+            names.extend(attached_digest(&v.payload));
+            ScanRow {
+                family: v.family.clone(),
+                sub: v.sub.clone(),
+                author: v.author.clone(),
+                names,
+                keys: BTreeSet::new(),
+                statements: BTreeSet::new(),
+                identity_key_id: text(&v.payload, "identity_key_id"),
+                occurrence_key_id: text(&v.payload, "occurrence_key_id"),
+                targets: v
+                    .names
+                    .iter()
+                    .filter(|n| n.role == "target")
+                    .map(|n| n.row)
+                    .collect(),
+                destination_hash: v.payload.get_text("transport_destination").map(|td| {
+                    td.get_text("destination_hash")
+                        .and_then(Value::as_bytes)
+                        .map(<[u8]>::to_vec)
+                        .unwrap_or_default()
+                }),
+            }
+        });
+        e.keys.insert(identity_ref(&v.kid));
+        e.statements.insert(v.statement_id);
+        Ok(())
+    }
+
+    /// v62.5.1 — **this scan, advanced over the rows that changed**: each of
+    /// `changed` is read again from the store (every held voice of it) and
+    /// replaces its entry, or leaves if nothing is held under it. Every other
+    /// row is kept as it was folded. The result is what [`Scan::of`] reads
+    /// where `changed` names every row that changed since this scan was
+    /// read (CC 2.7.10: "fold only the rows it has not yet folded").
+    ///
+    /// # Errors
+    /// As [`Scan::of`].
+    pub async fn advanced<D>(&self, dir: &D, changed: &[RowId]) -> Result<Scan, Error>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        let mut rows = self.rows.clone();
+        for id in changed {
+            rows.remove(id);
+            let mut one = BTreeMap::new();
+            for bytes in dir.edition2_voices(id).await? {
+                Self::fold(&mut one, &bytes)?;
+            }
+            // A statement held under `id` folds to `id` (a signed object
+            // folds to nothing).
+            if let Some(r) = one.remove(id) {
+                rows.insert(*id, r);
+            }
+        }
+        crate::ask::counters::bump(&crate::ask::counters::SCANS_ADVANCED);
+        crate::ask::counters::add(&crate::ask::counters::SCAN_ROWS_REFOLDED, changed.len());
         Ok(Scan { rows })
     }
 
@@ -580,34 +784,99 @@ impl Scan {
     where
         D: FederationDirectory + ?Sized,
     {
-        let Some(token) = dir.edition2_generation().await? else {
-            return Ok(Arc::new(Self::of(dir).await?));
+        match Self::kept(dir).await? {
+            Some(k) => Ok(k.scan.clone()),
+            None => {
+                crate::ask::counters::bump(&crate::ask::counters::SCANS_UNSHARED);
+                Ok(Arc::new(Self::of(dir).await?))
+            }
+        }
+    }
+
+    /// The store's kept state of its present generation ([`Kept`]: the
+    /// shared scan and the rows loaded), or `None` for a directory that
+    /// keeps no generation.
+    ///
+    /// # Errors
+    /// As [`Scan::of`].
+    pub async fn kept<D>(dir: &D) -> Result<Option<Arc<Kept>>, Error>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        let Some(generation) = dir.edition2_generation().await? else {
+            return Ok(None);
         };
         let cell = {
             let mut kept = SHARED_SCANS
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some((_, c)) = kept.iter().find(|(t, _)| *t == token) {
+            if let Some((_, c)) = kept.iter().find(|(t, _)| *t == generation.token) {
                 c.clone()
             } else {
-                // The newest first; an older generation's scan is dropped
+                // The newest first; the oldest generation's scan is dropped
                 // here and freed when its last asker finishes.
                 let c: SharedScan = Arc::default();
                 crate::ask::counters::bump(&crate::ask::counters::GENERATIONS_SEEN);
-                kept.insert(0, (token, c.clone()));
+                kept.insert(0, (generation.token, c.clone()));
                 kept.truncate(SHARED_SCANS_MAX);
                 c
             }
         };
-        if let Some(scan) = cell.get() {
+        if let Some(kept) = cell.get() {
             crate::ask::counters::bump(&crate::ask::counters::SCANS_SHARED);
-            return Ok(scan.clone());
+            return Ok(Some(kept.clone()));
         }
         // One build for every asker of this generation; a failed build
         // leaves the cell empty for the next asker.
-        cell.get_or_try_init(|| async { Self::of(dir).await.map(Arc::new) })
-            .await
-            .cloned()
+        let kept = cell
+            .get_or_try_init(|| Self::read_or_advance(dir, generation))
+            .await?;
+        Ok(Some(kept.clone()))
+    }
+
+    /// The scan of `generation`: the newest finished scan advanced over the
+    /// rows changed since it, where the store's log can say which
+    /// (v62.5.1), else the whole store read.
+    async fn read_or_advance<D>(
+        dir: &D,
+        generation: crate::federation::edition2::store::Generation,
+    ) -> Result<Arc<KeptScan>, Error>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        let mut bases: Vec<Arc<KeptScan>> = SHARED_SCANS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter_map(|(_, c)| c.get().cloned())
+            .collect();
+        bases.sort_by_key(|k| std::cmp::Reverse(k.generation.seq));
+        for base in bases {
+            // `None`: another store's scan, a diverged copy's, or one the
+            // log no longer reaches back to.
+            let Some((head, changed)) = dir.edition2_changed_since(&base.generation).await? else {
+                continue;
+            };
+            // Past this many rows a whole read is the cheaper one.
+            if changed.len() > ADVANCE_MAX.max(base.scan.rows.len() / 4) {
+                break;
+            }
+            // The head was read BEFORE the rows are: the scan may be newer
+            // than `head`, never older.
+            let scan = Arc::new(base.scan.advanced(dir, &changed).await?);
+            // The loaded rows carry over; those that changed answer no more.
+            base.rows.mark(&changed, head.seq);
+            return Ok(Arc::new(KeptScan {
+                generation: head,
+                scan,
+                rows: base.rows.clone(),
+            }));
+        }
+        Ok(Arc::new(KeptScan {
+            generation,
+            scan: Arc::new(Self::of(dir).await?),
+            rows: Arc::default(),
+        }))
     }
 
     fn pick(&self, f: impl Fn(&ScanRow) -> bool) -> BTreeSet<RowId> {

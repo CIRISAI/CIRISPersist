@@ -116,6 +116,8 @@ DELEGATED_DEFAULTS = (
     # none"), so through the double it must reach the backend's, or a witness
     # through the double never shares a scan.
     "edition2_generation",
+    # v62.5.1 (V308) — the change log: the default is `None` ("cannot say").
+    "edition2_changed_since",
     "dag_streams_naming",
     # v62.0.0 (wave G0) — the fold store's reads (`fold_held`,
     # `fold_held_page`, `fold_dependents`, `fold_state`, `fold_slot_rows`,

@@ -233,6 +233,23 @@ pub async fn person_rows<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    rows::held(
+        dir,
+        Box::pin(person_rows_read(dir, identity, peer, limit, cursor)),
+    )
+    .await
+}
+
+async fn person_rows_read<D>(
+    dir: &D,
+    identity: &Key,
+    peer: &Key,
+    limit: usize,
+    cursor: Option<&RowId>,
+) -> Result<PersonPage, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let limit = limit.min(PAGE_MAX);
     if limit == 0 {
         return Ok(PersonPage {

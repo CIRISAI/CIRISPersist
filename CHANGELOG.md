@@ -5,6 +5,74 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.5.1] - 2026-12-08
+
+**The kept state is advanced, not rebuilt, and a row is loaded once.**
+62.5.0 on the seat halved the CPU, and Server's harness and Bridge's profile
+of the live seat showed what was left:
+
+- Every store change still rebuilt the whole scan, so the cost per arriving
+  node stayed linear in the store.
+- Nearly all the rest was the per-row path, repeated for every id a peer
+  asked about: fetch the row's bytes through the read pool, copy them, hash
+  them, decode them (40% malloc, 20% thread switches, 18% SHA-256).
+- With no peers at all, the dial path asked every held node (about 1,300)
+  for its routes on each of about ten dials a minute: half a core, idle.
+
+CC 2.7.10: "A node MAY keep its folded state and fold only the rows it has
+not yet folded."
+
+### Which rows changed (V308)
+
+- **`ceg_generation.seq`** counts the changes, and **`ceg_changes`** keeps,
+  for the last 4,096, the token each change set and the row id it touched.
+  The V307 triggers write them in the change's own transaction.
+- **`FederationDirectory::edition2_changed_since(from)`** answers the row ids
+  changed after a generation, with the present one, in one read. It answers
+  `None` where the log cannot vouch for the asker's state: the log no longer
+  reaches back, or its entry there carries another token (a copy of the store
+  that diverged). The caller then reads everything again.
+- `store::Generation` is now `{ token, seq }` (it was the token alone).
+
+### Advanced, not rebuilt
+
+- **`Scan::shared` advances the newest kept scan over the changed rows**
+  (`Scan::advanced`): each is read again and replaces its entry. Past 64
+  changed rows, or a quarter of the scan if that is more, it reads the whole
+  store.
+- **`ask::rows::held` runs a read door over the store's kept state**
+  (`rows::Kept`). Inside it, `load_row` answers a row already loaded since
+  that row last changed from memory: no directory read, no hash, no decode.
+  The loaded rows carry from one generation to the next; a changed row is
+  read again. The audience read (`may_receive_in`, by its context),
+  `person_rows`, `may_show_route`, `route_of_node` and `nodes_at` run under
+  it. It is for a read door over one directory: a door that writes and
+  reads back does not use it.
+- Up to eight generations are kept (a harness runs several stores in one
+  process). A scan holds each row's names and keys, not its bytes; the row
+  cache holds the presented rows asked for, up to 32,768.
+
+### The route lookup by destination
+
+- **`nodes_at` and `reads::node_at` take as candidates only the nodes with a
+  held occurrence row stating that `destination_hash`** (or one whose hash
+  does not read), from the shared scan (`ScanRow::destination_hash`). A row
+  at another destination cannot be in the answer. One consequence: an
+  unreadable route row of an unrelated node no longer fails every lookup.
+
+### Smaller
+
+- `load_row` hashed each voice's row id twice; it takes the decode's own.
+- `ask::counters()` gains `scans_advanced`, `scan_rows_refolded`,
+  `scans_unshared`, `rows_read` and `rows_shared`.
+
+Witnesses: `tests/scan_advance.rs` (after a new row, a further statement of
+a held row, a re-put, a removed row, a diverged log, a pruned log and eighty
+rows at once, the shared scan equals a whole read; the first four advance,
+the last three read whole). `tests/audience_cost.rs` (the scan after writes
+is advanced and equals a whole read). V307 and V308 for postgres were run by
+hand against a postgres 16; the lane has no postgres.
+
 ## [62.5.0] - 2026-12-08
 
 **The hot paths 0.6 lost, restored: one scan per store change, one audience

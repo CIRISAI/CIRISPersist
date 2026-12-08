@@ -2173,7 +2173,23 @@ pub trait FederationDirectory: Send + Sync {
         })
     }
 
-    /// v62.5.0 (V307) — the store's generation token
+    /// v62.5.1 (V308) — the row ids changed after the generation `from`, with
+    /// the store's present generation, read together. `None` when the store
+    /// cannot say: it keeps no log (the default), its log no longer reaches
+    /// back to `from` (4,096 changes are kept), or `from` is not a state of
+    /// THIS store's history (the log's entry at `from.seq` carries another
+    /// token: a diverged copy). The caller then reads everything again. A
+    /// row id listed may have gained, lost or re-stamped a statement, or be
+    /// gone.
+    async fn edition2_changed_since(
+        &self,
+        from: &crate::federation::edition2::store::Generation,
+    ) -> Result<crate::federation::edition2::store::Changed, Error> {
+        let _ = from;
+        Ok(None)
+    }
+
+    /// v62.5.0 (V307) — the store's generation
     /// ([`crate::federation::edition2::store::Generation`]): it changes with
     /// every change to the held statements, in that change's transaction, so
     /// a reading that is a pure function of the held statements may be kept

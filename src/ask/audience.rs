@@ -151,19 +151,27 @@ pub struct AudienceContext {
     /// v62.3.1 — each peer's standing, read once per context (see
     /// `PeerStanding`). Shared by clones of the context.
     peers: Arc<std::sync::Mutex<BTreeMap<Key, KeptStanding>>>,
+    /// v62.5.1 — the store's kept state of this context's generation
+    /// (`rows::Kept`): each audience read runs over it, so a row is loaded
+    /// once however many peers are asked about it. `None` for a directory
+    /// that keeps no generation.
+    held: Option<Arc<rows::Kept>>,
 }
 
 /// The contexts [`AudienceContext::load`] keeps, newest first, by generation.
-static KEPT_CONTEXTS: std::sync::LazyLock<std::sync::Mutex<Vec<(Generation, KeptContext)>>> =
+static KEPT_CONTEXTS: std::sync::LazyLock<std::sync::Mutex<Vec<KeptOf>>> =
     std::sync::LazyLock::new(Default::default);
 
 type KeptContext = Arc<tokio::sync::OnceCell<AudienceContext>>;
+
+/// A generation token and the context kept for it.
+type KeptOf = ([u8; 16], KeptContext);
 
 /// One peer's standing in a context: read once, by whoever asks first.
 type KeptStanding = Arc<tokio::sync::OnceCell<Arc<PeerStanding>>>;
 
 /// The most generations [`KEPT_CONTEXTS`] keeps (as `rows::Scan::shared`).
-const KEPT_CONTEXTS_MAX: usize = 2;
+const KEPT_CONTEXTS_MAX: usize = 8;
 
 impl AudienceContext {
     /// The context of the store's present generation: built on the first
@@ -184,9 +192,10 @@ impl AudienceContext {
                 counted,
                 cited,
                 peers: Arc::default(),
+                held: rows::Scan::kept(dir).await?,
             })
         };
-        let Some(token) = dir.edition2_generation().await? else {
+        let Some(Generation { token, .. }) = dir.edition2_generation().await? else {
             return build().await;
         };
         let cell = {
@@ -542,6 +551,24 @@ where
 /// # Errors
 /// As [`may_receive`].
 pub async fn may_receive_in<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    row: &RowId,
+    peer: &Key,
+) -> Result<MayReceive, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // v62.5.1 — over the context's kept state: a row is loaded once
+    // however many peers are asked about it, until it changes.
+    rows::held_in(
+        ctx.held.as_ref(),
+        Box::pin(may_receive_read(dir, ctx, row, peer)),
+    )
+    .await
+}
+
+async fn may_receive_read<D>(
     dir: &D,
     ctx: &AudienceContext,
     row: &RowId,

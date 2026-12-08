@@ -7420,6 +7420,17 @@ impl crate::federation::FederationDirectory for PostgresBackend {
             .await
     }
 
+    async fn edition2_changed_since(
+        &self,
+        from: &crate::federation::edition2::store::Generation,
+    ) -> Result<crate::federation::edition2::store::Changed, crate::federation::Error> {
+        let client = self
+            .get_client()
+            .await
+            .map_err(crate::store::Error::into_federation)?;
+        crate::federation::edition2::store::changed_since_postgres(&client, from).await
+    }
+
     async fn edition2_generation(
         &self,
     ) -> Result<Option<crate::federation::edition2::store::Generation>, crate::federation::Error>

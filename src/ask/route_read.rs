@@ -360,6 +360,22 @@ pub async fn route_of_node<D>(
 where
     D: FederationDirectory + ?Sized,
 {
+    rows::held(
+        dir,
+        Box::pin(route_of_node_read(dir, node_key, at_ms, reader)),
+    )
+    .await
+}
+
+async fn route_of_node_read<D>(
+    dir: &D,
+    node_key: &str,
+    at_ms: i64,
+    reader: Option<&ReaderAcks>,
+) -> Result<RouteAnswer, RouteReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let state = key_state_of(dir, node_key, at_ms).await?;
     let pinned = pinned_binding_of(dir, node_key, reader).await?;
     refuse_unread(dir, node_key, pinned.as_ref()).await?;
@@ -383,8 +399,28 @@ where
 ///
 /// # Errors
 /// As [`route_of_node`], for any node with a route at the destination.
-// SLOW(lead): each node reads the key lane through a full scan.
+// v62.5.1 — the candidates are the nodes with a held occurrence row whose
+// stated `destination_hash` is the asked one (or does not read), from the
+// shared scan: the seat's dial path asked every held node (about 1,300) for
+// its routes on every dial. A row at another destination cannot be in the
+// answer, and is no longer read (nor fails the read where it is unreadable).
 pub async fn nodes_at<D>(
+    dir: &D,
+    destination_hash: [u8; 16],
+    at_ms: i64,
+    reader: Option<&ReaderAcks>,
+) -> Result<NodesAt, RouteReadError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rows::held(
+        dir,
+        Box::pin(nodes_at_read(dir, destination_hash, at_ms, reader)),
+    )
+    .await
+}
+
+async fn nodes_at_read<D>(
     dir: &D,
     destination_hash: [u8; 16],
     at_ms: i64,
@@ -397,7 +433,7 @@ where
     let candidates: BTreeSet<Key> = scan
         .rows
         .values()
-        .filter(|r| r.family == OCCURRENCE_FAMILY)
+        .filter(|r| r.family == OCCURRENCE_FAMILY && r.may_be_at(&destination_hash))
         .map(|r| r.sub.clone())
         .collect();
     let mut states: BTreeMap<Key, KeyState> = BTreeMap::new();
