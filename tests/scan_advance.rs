@@ -81,6 +81,8 @@ async fn same(d: &dyn FederationDirectory, what: &str) -> (u64, u64) {
         shared.rows, whole.rows,
         "{what}: the shared scan is the whole read"
     );
+    // v62.6.0 — and its indexes are the whole read's.
+    assert_eq!(*shared, whole, "{what}: the indexes too");
     let cost = (
         after.scans_built - before.scans_built,
         after.scans_advanced - before.scans_advanced,

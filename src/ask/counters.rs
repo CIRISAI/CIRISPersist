@@ -21,6 +21,7 @@ pub(crate) static CONTEXTS_BUILT: AtomicU64 = AtomicU64::new(0);
 pub(crate) static CONTEXTS_SHARED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static STANDINGS_READ: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SEAT_GATHERS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SCAN_ROWS_VISITED: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn bump(c: &AtomicU64) {
     c.fetch_add(1, Ordering::Relaxed);
@@ -82,6 +83,11 @@ pub struct Counters {
     /// reading). Each asks for a scan; with a shared scan it is in-memory
     /// work over it plus the rows it loads.
     pub seat_gathers: u64,
+    /// v62.6.0 — rows the kept scan's lookups (`naming`, `descendants`,
+    /// `over`, `of_family`, `key_lane`) looked at, in all. Each looks only at
+    /// the rows it needs through the scan's indexes, so over one lookup this
+    /// does not grow with the number of rows the store holds.
+    pub scan_rows_visited: u64,
 }
 
 /// The counts so far in this process.
@@ -105,5 +111,6 @@ pub fn counters() -> Counters {
         contexts_shared: get(&CONTEXTS_SHARED),
         standings_read: get(&STANDINGS_READ),
         seat_gathers: get(&SEAT_GATHERS),
+        scan_rows_visited: get(&SCAN_ROWS_VISITED),
     }
 }

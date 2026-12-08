@@ -651,8 +651,102 @@ const ADVANCE_MAX: usize = 64;
 // SLOW(lead): needs an indexed read (see the report, MISSING READS).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scan {
-    /// One entry per held row id.
+    /// One entry per held row id. Read it; do not change it: the lookups
+    /// below go through an index derived from it ([`ScanIndex`]).
     pub rows: BTreeMap<RowId, ScanRow>,
+    /// v62.6.0 — the reverse indexes of `rows`, kept exact by [`Scan::of`]
+    /// and [`Scan::advanced`]. Derived, so it takes part in equality: an
+    /// advanced scan equals a whole read only if its indexes do too.
+    index: ScanIndex,
+}
+
+/// v62.6.0 — **what a lookup needs to find rows without walking all of
+/// them**, derived from [`Scan::rows`]. Every entry is a set of row ids; a
+/// set left empty is removed, so two scans of the same rows hold equal
+/// indexes however they were made.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ScanIndex {
+    /// The rows of each CWT `sub`.
+    by_sub: BTreeMap<String, BTreeSet<RowId>>,
+    /// The rows each signing key (identity reference) has a statement of.
+    by_signer: BTreeMap<String, BTreeSet<RowId>>,
+    /// The rows of each family id.
+    by_family: BTreeMap<String, BTreeSet<RowId>>,
+    /// For each row id, the rows that name it (in any `refs` member, or
+    /// `attached_head_digest`).
+    named_by: BTreeMap<RowId, BTreeSet<RowId>>,
+    /// For each row id, the `key:record` rows that name it under
+    /// `refs.target` (the only rows whose targets a lane reads).
+    targeted_by_record: BTreeMap<RowId, BTreeSet<RowId>>,
+    /// For each key, the occurrence rows (`identity:occurrence` and its
+    /// revocation) whose `identity_key_id` or `occurrence_key_id` is it.
+    by_occurrence_key: BTreeMap<String, BTreeSet<RowId>>,
+}
+
+/// Put `id` under `key` in an index map.
+fn index_add<K: Ord>(m: &mut BTreeMap<K, BTreeSet<RowId>>, key: K, id: RowId) {
+    m.entry(key).or_default().insert(id);
+}
+
+/// Take `id` out from under `key`, dropping the entry if it empties.
+fn index_remove<K: Ord>(m: &mut BTreeMap<K, BTreeSet<RowId>>, key: &K, id: &RowId) {
+    if let Some(set) = m.get_mut(key) {
+        set.remove(id);
+        if set.is_empty() {
+            m.remove(key);
+        }
+    }
+}
+
+/// Whether `family` is one of the occurrence families a key lane reads
+/// the key fields of.
+fn is_occurrence_family(family: &str) -> bool {
+    family == family_id("identity:occurrence")
+        || family == family_id("identity:occurrence_revocation")
+}
+
+impl ScanIndex {
+    fn add(&mut self, id: RowId, r: &ScanRow) {
+        index_add(&mut self.by_sub, r.sub.clone(), id);
+        index_add(&mut self.by_family, r.family.clone(), id);
+        for k in &r.keys {
+            index_add(&mut self.by_signer, k.clone(), id);
+        }
+        for n in &r.names {
+            index_add(&mut self.named_by, *n, id);
+        }
+        if r.family == family_id("key:record") {
+            for t in &r.targets {
+                index_add(&mut self.targeted_by_record, *t, id);
+            }
+        }
+        if is_occurrence_family(&r.family) {
+            for k in r.identity_key_id.iter().chain(&r.occurrence_key_id) {
+                index_add(&mut self.by_occurrence_key, k.clone(), id);
+            }
+        }
+    }
+
+    fn remove(&mut self, id: &RowId, r: &ScanRow) {
+        index_remove(&mut self.by_sub, &r.sub, id);
+        index_remove(&mut self.by_family, &r.family, id);
+        for k in &r.keys {
+            index_remove(&mut self.by_signer, k, id);
+        }
+        for n in &r.names {
+            index_remove(&mut self.named_by, n, id);
+        }
+        if r.family == family_id("key:record") {
+            for t in &r.targets {
+                index_remove(&mut self.targeted_by_record, t, id);
+            }
+        }
+        if is_occurrence_family(&r.family) {
+            for k in r.identity_key_id.iter().chain(&r.occurrence_key_id) {
+                index_remove(&mut self.by_occurrence_key, k, id);
+            }
+        }
+    }
 }
 
 impl Scan {
@@ -684,7 +778,16 @@ impl Scan {
             }
         }
         crate::ask::counters::bump(&crate::ask::counters::SCANS_BUILT);
-        Ok(Scan { rows })
+        Ok(Scan::from_rows(rows))
+    }
+
+    /// v62.6.0 — a scan of `rows`, its indexes derived.
+    fn from_rows(rows: BTreeMap<RowId, ScanRow>) -> Scan {
+        let mut index = ScanIndex::default();
+        for (id, r) in &rows {
+            index.add(*id, r);
+        }
+        Scan { rows, index }
     }
 
     /// Fold one held statement into the rows: a signed object is passed
@@ -750,9 +853,11 @@ impl Scan {
     where
         D: FederationDirectory + ?Sized,
     {
-        let mut rows = self.rows.clone();
+        let mut next = self.clone();
         for id in changed {
-            rows.remove(id);
+            if let Some(old) = next.rows.remove(id) {
+                next.index.remove(id, &old);
+            }
             let mut one = BTreeMap::new();
             for bytes in dir.edition2_voices(id).await? {
                 Self::fold(&mut one, &bytes)?;
@@ -760,12 +865,13 @@ impl Scan {
             // A statement held under `id` folds to `id` (a signed object
             // folds to nothing).
             if let Some(r) = one.remove(id) {
-                rows.insert(*id, r);
+                next.index.add(*id, &r);
+                next.rows.insert(*id, r);
             }
         }
         crate::ask::counters::bump(&crate::ask::counters::SCANS_ADVANCED);
         crate::ask::counters::add(&crate::ask::counters::SCAN_ROWS_REFOLDED, changed.len());
-        Ok(Scan { rows })
+        Ok(next)
     }
 
     /// v62.5.0 — **[`Scan::of`], shared**: the scan of the store's present
@@ -890,44 +996,70 @@ impl Scan {
         }))
     }
 
-    fn pick(&self, f: impl Fn(&ScanRow) -> bool) -> BTreeSet<RowId> {
-        self.rows
-            .iter()
-            .filter(|(_, r)| f(r))
-            .map(|(id, _)| *id)
-            .collect()
+    /// v62.6.0 — count `n` rows a lookup looked at, for the witness that a
+    /// lookup's work does not grow with the store.
+    fn visited(n: usize) {
+        crate::ask::counters::add(&crate::ask::counters::SCAN_ROWS_VISITED, n);
     }
 
     /// Every held row that names `id` in any member of its signed refs (or
     /// `attached_head_digest`).
     #[must_use]
     pub fn naming(&self, id: &RowId) -> BTreeSet<RowId> {
-        self.pick(|r| r.names.contains(id))
+        let out = self.index.named_by.get(id).cloned().unwrap_or_default();
+        Self::visited(out.len());
+        out
+    }
+
+    /// v62.6.0 — every held row of `family` (a family id as written), in id
+    /// order. Reads the family's own entry, not the store.
+    #[must_use]
+    pub fn of_family(&self, family: &str) -> BTreeSet<RowId> {
+        let out = self
+            .index
+            .by_family
+            .get(family)
+            .cloned()
+            .unwrap_or_default();
+        Self::visited(out.len());
+        out
+    }
+
+    /// v62.6.0 — every held row a statement of which is signed by `key` (an
+    /// identity reference).
+    fn signed_by(&self, key: &str) -> BTreeSet<RowId> {
+        let out = self.index.by_signer.get(key).cloned().unwrap_or_default();
+        Self::visited(out.len());
+        out
+    }
+
+    /// v62.6.0 — every held row whose `sub` is `sub`.
+    fn about(&self, sub: &str) -> BTreeSet<RowId> {
+        let out = self.index.by_sub.get(sub).cloned().unwrap_or_default();
+        Self::visited(out.len());
+        out
     }
 
     /// Every row whose past contains one of `seeds`, and the seeds held
     /// themselves: the closure of "names", reversed.
     #[must_use]
     pub fn descendants(&self, seeds: &BTreeSet<RowId>) -> BTreeSet<RowId> {
-        let mut by_name: BTreeMap<RowId, Vec<RowId>> = BTreeMap::new();
-        for (id, r) in &self.rows {
-            for n in &r.names {
-                by_name.entry(*n).or_default().push(*id);
-            }
-        }
         let mut out: BTreeSet<RowId> = seeds
             .iter()
             .filter(|s| self.rows.contains_key(s))
             .copied()
             .collect();
         let mut queue: VecDeque<RowId> = seeds.iter().copied().collect();
+        let mut seen = 0usize;
         while let Some(id) = queue.pop_front() {
-            for d in by_name.get(&id).into_iter().flatten() {
+            for d in self.index.named_by.get(&id).into_iter().flatten() {
+                seen += 1;
                 if out.insert(*d) {
                     queue.push_back(*d);
                 }
             }
         }
+        Self::visited(seen + seeds.len());
         out
     }
 
@@ -936,67 +1068,207 @@ impl Scan {
     pub fn over(&self, obj: &Object) -> BTreeSet<RowId> {
         match obj {
             Object::Row(founding) => self.descendants(&BTreeSet::from([*founding])),
-            Object::Key(k) => {
-                let seeds = self.pick(|r| r.sub == *k);
-                self.descendants(&seeds)
-            }
+            Object::Key(k) => self.descendants(&self.about(k)),
         }
     }
 
     /// See [`key_lane_of`]: a FIXPOINT over keys and rows, by names and keys
     /// only. Nothing decides which record is live.
     ///
+    /// v62.6.0 — each pass looks only at the rows a new key or a new lane row
+    /// can have made a hit (by the indexes), in id order, where it looked at
+    /// every row. The passes, what each sees of the one before, and so the
+    /// answer and the pass count are the same: a row that becomes a candidate
+    /// ahead of the one being looked at is looked at in the same pass, one
+    /// behind it in the next, and a record named by a lane record counts from
+    /// the pass after the lane record joined.
+    ///
     /// # Errors
     /// [`Error::LaneLimit`].
     pub fn key_lane(&self, keys: &[Key]) -> Result<BTreeSet<RowId>, Error> {
-        let rec = family_id("key:record");
-        let rev = family_id("key:revocation");
-        let occ = family_id("identity:occurrence");
-        let occ_rev = family_id("identity:occurrence_revocation");
-        let mut ks: BTreeSet<Key> = keys.iter().cloned().collect();
-        let mut lane: BTreeSet<RowId> = BTreeSet::new();
+        let mut run = LaneRun::new(self);
+        for k in keys {
+            run.learn_key(k.clone());
+        }
         for _ in 0..KEY_LANE_PASSES {
-            let before = (ks.len(), lane.len());
-            // Records named as a target by a gathered record.
-            let named: BTreeSet<RowId> = lane
-                .iter()
-                .filter_map(|i| self.rows.get(i))
-                .filter(|r| r.family == rec)
-                .flat_map(|r| r.targets.iter().copied())
-                .collect();
-            for (id, r) in &self.rows {
-                let hit = if r.family == rec {
-                    ks.contains(&r.sub)
-                        || named.contains(id)
-                        || r.targets.iter().any(|t| lane.contains(t))
-                } else if r.family == rev {
-                    ks.contains(&r.sub)
-                } else if r.family == occ || r.family == occ_rev {
-                    ks.contains(&r.sub)
-                        || r.identity_key_id.as_ref().is_some_and(|k| ks.contains(k))
-                        || r.occurrence_key_id.as_ref().is_some_and(|k| ks.contains(k))
-                } else {
-                    false
-                };
-                if !hit {
-                    continue;
-                }
-                lane.insert(*id);
-                if r.family == rec {
-                    ks.insert(r.sub.clone());
-                } else if r.family == occ || r.family == occ_rev {
-                    ks.extend(r.identity_key_id.iter().cloned());
-                    ks.extend(r.occurrence_key_id.iter().cloned());
-                    ks.extend(r.keys.iter().cloned());
-                }
-            }
-            if before == (ks.len(), lane.len()) {
-                return Ok(lane);
+            if !run.pass() {
+                Self::visited(run.looked_at);
+                return Ok(run.lane);
             }
         }
+        Self::visited(run.looked_at);
         Err(Error::LaneLimit {
             limit: KEY_LANE_PASSES,
         })
+    }
+}
+
+/// v62.6.0 — one [`Scan::key_lane`] run: the keys and lane so far, and the
+/// rows that may now be hits.
+struct LaneRun<'a> {
+    scan: &'a Scan,
+    rec: String,
+    rev: String,
+    ks: BTreeSet<Key>,
+    lane: BTreeSet<RowId>,
+    /// Rows to look at in this pass, by id.
+    here: BTreeSet<RowId>,
+    /// Rows to look at in the next pass.
+    later: BTreeSet<RowId>,
+    /// The row being looked at: a candidate made at or behind it waits for
+    /// the next pass. `None` between passes.
+    cursor: Option<RowId>,
+    /// `key:record` rows that joined the lane in this pass; the records they
+    /// target are candidates from the next pass (the original read the
+    /// targets of the lane as the pass began).
+    joined: BTreeSet<RowId>,
+    looked_at: usize,
+}
+
+impl<'a> LaneRun<'a> {
+    fn new(scan: &'a Scan) -> Self {
+        LaneRun {
+            scan,
+            rec: family_id("key:record"),
+            rev: family_id("key:revocation"),
+            ks: BTreeSet::new(),
+            lane: BTreeSet::new(),
+            here: BTreeSet::new(),
+            later: BTreeSet::new(),
+            cursor: None,
+            joined: BTreeSet::new(),
+            looked_at: 0,
+        }
+    }
+
+    fn candidate(&mut self, id: RowId) {
+        if self.cursor.is_some_and(|c| id <= c) {
+            self.later.insert(id);
+        } else {
+            self.here.insert(id);
+        }
+    }
+
+    /// A key the lane now holds: the rows signed about it and the occurrence
+    /// rows that carry it are candidates. A key already held changes nothing.
+    fn learn_key(&mut self, k: Key) {
+        if self.ks.contains(&k) {
+            return;
+        }
+        let idx = &self.scan.index;
+        let mut made: Vec<RowId> = Vec::new();
+        for id in idx.by_sub.get(&k).into_iter().flatten() {
+            made.push(*id);
+        }
+        for id in idx.by_occurrence_key.get(&k).into_iter().flatten() {
+            made.push(*id);
+        }
+        self.ks.insert(k);
+        for id in made {
+            self.candidate(id);
+        }
+    }
+
+    /// One pass. Whether anything was added to the keys or the lane.
+    fn pass(&mut self) -> bool {
+        let before = (self.ks.len(), self.lane.len());
+        // Records the lane's records named at the pass's start.
+        for j in std::mem::take(&mut self.joined) {
+            let targets: Vec<RowId> = self
+                .scan
+                .rows
+                .get(&j)
+                .map(|r| r.targets.iter().copied().collect())
+                .unwrap_or_default();
+            for t in targets {
+                self.here.insert(t);
+            }
+        }
+        self.cursor = None;
+        loop {
+            let next = match self.cursor {
+                None => self.here.first().copied(),
+                Some(c) => self
+                    .here
+                    .range((std::ops::Bound::Excluded(c), std::ops::Bound::Unbounded))
+                    .next()
+                    .copied(),
+            };
+            let Some(id) = next else { break };
+            self.cursor = Some(id);
+            self.look(id);
+        }
+        self.cursor = None;
+        self.here = std::mem::take(&mut self.later);
+        before != (self.ks.len(), self.lane.len())
+    }
+
+    fn look(&mut self, id: RowId) {
+        self.looked_at += 1;
+        if self.lane.contains(&id) {
+            return;
+        }
+        let scan = self.scan;
+        let Some(r) = scan.rows.get(&id) else { return };
+        let occ = is_occurrence_family(&r.family);
+        let hit = if r.family == self.rec {
+            self.ks.contains(&r.sub)
+                || self.named_by_lane(&id)
+                || r.targets.iter().any(|t| self.lane.contains(t))
+        } else if r.family == self.rev {
+            self.ks.contains(&r.sub)
+        } else if occ {
+            self.ks.contains(&r.sub)
+                || r.identity_key_id
+                    .as_ref()
+                    .is_some_and(|k| self.ks.contains(k))
+                || r.occurrence_key_id
+                    .as_ref()
+                    .is_some_and(|k| self.ks.contains(k))
+        } else {
+            false
+        };
+        if !hit {
+            return;
+        }
+        self.lane.insert(id);
+        // A record that targets ANY lane row is a hit (the walk this replaces
+        // read `r.targets.iter().any(|t| lane.contains(t))` for a record,
+        // whatever the target's family): records targeting this row are
+        // candidates, ahead of it in this pass, behind it in the next.
+        let targeting: Vec<RowId> = scan
+            .index
+            .targeted_by_record
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        for t in targeting {
+            self.candidate(t);
+        }
+        if r.family == self.rec {
+            self.joined.insert(id);
+            self.learn_key(r.sub.clone());
+        } else if occ {
+            for k in r.identity_key_id.iter().chain(&r.occurrence_key_id) {
+                self.learn_key(k.clone());
+            }
+            for k in &r.keys {
+                self.learn_key(k.clone());
+            }
+        }
+    }
+
+    /// Whether a lane record, as the pass began, names `id` as a target.
+    fn named_by_lane(&self, id: &RowId) -> bool {
+        self.scan
+            .index
+            .targeted_by_record
+            .get(id)
+            .into_iter()
+            .flatten()
+            .any(|j| self.lane.contains(j) && !self.joined.contains(j))
     }
 }
 
@@ -1028,7 +1300,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let scan = Scan::shared(dir).await?;
-    Ok(sorted(scan.pick(|r| r.sub == sub)))
+    Ok(sorted(scan.about(sub)))
 }
 
 /// [`rows_about`] for one family, by the indexed read
@@ -1086,9 +1358,7 @@ pub async fn rows_by_signer<D>(dir: &D, key: &str) -> Result<Vec<RowId>, Error>
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(sorted(
-        Scan::shared(dir).await?.pick(|r| r.keys.contains(key)),
-    ))
+    Ok(sorted(Scan::shared(dir).await?.signed_by(key)))
 }
 
 /// WIRE_MAP section 8 item 1: every held row of the family `family`, as
@@ -1169,9 +1439,7 @@ pub async fn scan_rows_of_family<D>(dir: &D, family: &str) -> Result<Vec<RowId>,
 where
     D: FederationDirectory + ?Sized,
 {
-    Ok(sorted(
-        Scan::shared(dir).await?.pick(|r| r.family == family),
-    ))
+    Ok(sorted(Scan::shared(dir).await?.of_family(family)))
 }
 
 /// WIRE_MAP section 8 item 1: "every held row over the object".

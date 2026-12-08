@@ -530,11 +530,14 @@ where
         let mut texts: BTreeSet<String> = BTreeSet::from([group_text(&f.0)]);
         texts.extend(founder.rows.get(&f).and_then(|r| text_member(r, "group")));
         let linked = [family_id(P_DELEGATES), family_id(P_MEMBERSHIP)];
-        let cands: Vec<RowId> = scan
-            .rows
+        // v62.6.0 — by the family index: the rows of these two families, not
+        // every row of the store (still in id order).
+        let cands: Vec<RowId> = linked
             .iter()
-            .filter(|(i, r)| !ids.contains(i) && linked.contains(&r.family))
-            .map(|(i, _)| *i)
+            .flat_map(|f| scan.of_family(f))
+            .filter(|i| !ids.contains(i))
+            .collect::<BTreeSet<RowId>>()
+            .into_iter()
             .collect();
         let loaded = RowSet::gather(dir, &cands).await?;
         for (i, r) in &loaded.rows {
