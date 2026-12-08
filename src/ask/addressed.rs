@@ -76,10 +76,16 @@ where
     if of_one_person(dir, &mine, who).await? {
         return Ok(true);
     }
-    // `who` is itself a node of the same owner.
-    crate::ask::audience::node_of_same_owner(dir, &mine, who)
+    // `who` is itself a node of the same self (the audience read's reading).
+    let backend =
+        |e: crate::ask::audience::AudienceError| Error::Backend(format!("addressed: {e}"));
+    let person = crate::ask::audience::person_of_owner(dir, &mine)
         .await
-        .map_err(|e| Error::Backend(format!("addressed: {e}")))
+        .map_err(backend)?;
+    Ok(crate::ask::audience::self_nodes_of(dir, &person)
+        .await
+        .map_err(backend)?
+        .contains(who))
 }
 
 /// Refuse a received addressed row this node is not a recipient of.

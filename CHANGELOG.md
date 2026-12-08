@@ -5,6 +5,39 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.3.1] - 2026-12-07
+
+**The audience read pays for a peer once, not once per row.** Canonical-1
+on server 0.6.4 (persist 62.3.0) went from ~14% of 4 cores to all 4, with
+Edge's replication unchanged. It asks `may_receive` about 1,600 times per
+peer per minute, nearly all for rows at `self`. 62.3.0's same-self check
+(CIRISServer#942) walked the live owner of every key in a row's audience,
+for every row and every peer.
+
+- **`AudienceContext` now keeps each peer's standing** (its in-room owners,
+  its live owner, that owner's person and live keys, and the person's
+  nodes). It reads that once, on the first ask about the peer, so
+  `may_receive_in` does no owner or seat walk per row. That also drops the
+  per-row owner reading 62.1 already paid. The context's contract is
+  unchanged: it is valid until the next statement is stored. A failed read
+  is not kept.
+- **"A node of the same self" has one reading**, `audience::self_nodes_of`,
+  which is `owned_nodes` of the owner's person. The addressed door uses it
+  too; `node_of_same_owner` is gone.
+- **`ConcludedRoom` no longer reads the voice roster heads on every
+  construction** (the audience read builds one per room row). `wrap_to`
+  reads them when asked.
+- **`AudienceContext` gains a private field.** Build it with
+  `AudienceContext::load`, as before; a struct literal no longer compiles.
+  Nothing else in the API changed.
+- `FaultInjectingDirectory::calls()` counts the directory calls made through
+  the double, so a witness can count what a read costs.
+
+Witness: `tests/audience_cost.rs`. Over 64 owner bindings at `self`, asked
+for a node of the same person (all `Yes`) and for a stranger's node (all
+`No`), one more row must cost less than half of the first row, counted in
+directory calls.
+
 ## [62.3.0] - 2026-12-07
 
 A FLAG DAY with every peer (CIRISPersist#1323; CIRISConstitution#262, CC

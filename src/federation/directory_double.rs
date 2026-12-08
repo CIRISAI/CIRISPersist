@@ -61,6 +61,7 @@ pub struct FaultInjectingDirectory {
     inner: Arc<dyn FederationDirectory>,
     unsupported: BTreeSet<&'static str>,
     erroring: BTreeSet<&'static str>,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl std::fmt::Debug for FaultInjectingDirectory {
@@ -81,6 +82,7 @@ impl FaultInjectingDirectory {
             inner,
             unsupported: BTreeSet::new(),
             erroring: BTreeSet::new(),
+            calls: Arc::default(),
         }
     }
 
@@ -124,7 +126,17 @@ impl FaultInjectingDirectory {
         &self.erroring
     }
 
+    /// v62.3.1 — how many directory methods were called through this double
+    /// (clones share the count): a witness counts what a read COSTS in store
+    /// calls, instead of timing it.
+    #[must_use]
+    pub fn calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn faulted(&self, method: &'static str) -> Option<Error> {
+        self.calls
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.unsupported.contains(method) {
             return Some(Error::Unsupported { method });
         }

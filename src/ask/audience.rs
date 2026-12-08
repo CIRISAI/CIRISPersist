@@ -59,6 +59,7 @@ use crate::present::k5::Wait;
 use crate::present::{Id, Key};
 use ciris_verify_core::namespace_match::family_id;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// Why a placement could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -137,6 +138,9 @@ pub struct AudienceContext {
     pub counted: BTreeSet<RowId>,
     /// Rows any counted bundle cites.
     pub cited: BTreeSet<RowId>,
+    /// v62.3.1 — each peer's standing, read once per context (see
+    /// `PeerStanding`). Shared by clones of the context.
+    peers: Arc<std::sync::Mutex<BTreeMap<Key, Arc<PeerStanding>>>>,
 }
 
 impl AudienceContext {
@@ -149,7 +153,11 @@ impl AudienceContext {
         D: FederationDirectory + ?Sized,
     {
         let (counted, cited) = crate::ask::accord::bundle_facts(dir).await?;
-        Ok(Self { counted, cited })
+        Ok(Self {
+            counted,
+            cited,
+            peers: Arc::default(),
+        })
     }
 }
 
@@ -555,7 +563,7 @@ where
             // bound NODE, and a node's self is its owner's: the person's
             // other nodes hold the row too.
             let selfs = matches!(at, Placement::SelfCollective | Placement::Addressed);
-            if peer_holds_one_of(dir, peer, &ks, selfs).await? {
+            if ks.contains(peer) || ctx.standing(dir, peer).await?.within(&ks, selfs) {
                 MayReceive::Yes
             } else {
                 MayReceive::No
@@ -578,98 +586,120 @@ where
 /// A row names at most this many rooms before the read stops resolving.
 const MAX_ROOMS_PER_ROW: usize = 4;
 
-/// Whether the peer node receives for one of `audience`: the node key itself,
-/// or its one live owner and that owner's live keys (the seat lane's owner
-/// reading and person keys). A node with no owner, or two, receives only as
-/// itself.
-async fn peer_holds_one_of<D>(
-    dir: &D,
-    peer: &Key,
-    audience: &BTreeSet<Key>,
-    selfs: bool,
-) -> Result<bool, AudienceError>
+/// What a peer node receives for, read once per peer per [`AudienceContext`]
+/// (v62.3.1): every answer in it is the same for every row the context is
+/// asked about, so `may_receive_in` reads none of it per row.
+#[derive(Debug, Default)]
+pub(crate) struct PeerStanding {
+    /// The keys whose audiences the peer is within: the node key itself; the
+    /// room keys that own it IN-ROOM by a concluded binding (a private room's
+    /// wrap set holds ROOM keys, and a room key maps to its voice, never to
+    /// the person behind it, CC 3.1.3.2); and, where it has one live owner,
+    /// that owner, the owner's person and the person's live keys. A node with
+    /// no owner, or two, receives only as itself and its in-room owners.
+    keys: BTreeSet<Key>,
+    /// The person's nodes ([`owned_nodes`]): at `self` a row is the signer's
+    /// whole self, and the presenting signer of an owner binding is the bound
+    /// NODE, so a node of the same person is within it (CIRISServer#942).
+    self_nodes: BTreeSet<Key>,
+}
+
+impl PeerStanding {
+    /// Is the peer within `audience`? `selfs`: the row is placed at `self`
+    /// (addressed or not).
+    fn within(&self, audience: &BTreeSet<Key>, selfs: bool) -> bool {
+        audience
+            .iter()
+            .any(|k| self.keys.contains(k) || (selfs && self.self_nodes.contains(k)))
+    }
+}
+
+impl AudienceContext {
+    /// The peer's standing, read on the first ask in this context and kept
+    /// for its life (the context is valid only until the next statement is
+    /// stored). A failed read is not kept.
+    async fn standing<D>(&self, dir: &D, peer: &Key) -> Result<Arc<PeerStanding>, AudienceError>
+    where
+        D: FederationDirectory + ?Sized,
+    {
+        let held = self
+            .peers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(peer)
+            .cloned();
+        if let Some(s) = held {
+            return Ok(s);
+        }
+        let s = Arc::new(peer_standing(dir, peer).await?);
+        self.peers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(peer.clone(), Arc::clone(&s));
+        Ok(s)
+    }
+}
+
+/// Read a peer's [`PeerStanding`]. Stand-in for the in-room part until the
+/// crate's `audience::receives` (Kernel 0.6).
+async fn peer_standing<D>(dir: &D, peer: &Key) -> Result<PeerStanding, AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {
-    if audience.contains(peer) {
-        return Ok(true);
-    }
-    let ids = rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), peer).await?;
-    // A private room's wrap set holds ROOM keys. A room key maps to its
-    // voice, never to the person behind it (CC 3.1.3.2: that binding is not
-    // a row). So a node receives a room's rows only if it holds one of the
-    // room keys (handled above) or is owned IN-ROOM by one: a concluded owner
-    // binding of this node authored by a key in the audience. Stand-in until
-    // the crate's `audience::receives` (Kernel 0.6).
-    for id in &ids {
+    let mut keys: BTreeSet<Key> = BTreeSet::from([peer.clone()]);
+    for id in &rows::rows_about_in_family(dir, &family_id(OWNERSHIP_PREFIX), peer).await? {
         if let Loaded::Row(r) = rows::load_row(dir, id).await? {
             let in_room = r.payload.as_ref().is_some_and(|p| {
                 p.get_text("community_id").is_some() || p.get_text("family_id").is_some()
             });
-            let by = r.author.as_deref().unwrap_or(r.signer.as_str());
-            if in_room && audience.contains(by) && crate::ask::seats::row_concluded(dir, id).await?
-            {
-                return Ok(true);
+            if in_room && crate::ask::seats::row_concluded(dir, id).await? {
+                keys.insert(r.author.clone().unwrap_or_else(|| r.signer.clone()));
             }
         }
     }
     let Some(owner) = live_owner_of(dir, peer).await? else {
-        return Ok(false);
+        return Ok(PeerStanding {
+            keys,
+            self_nodes: BTreeSet::new(),
+        });
     };
-    if audience.contains(&owner) {
-        return Ok(true);
-    }
-    // `person_keys` takes the person (its voice), not a device key.
-    let person = crate::ask::seats::person_of_key(dir, &owner)
-        .await?
-        .unwrap_or_else(|| owner.clone());
-    if audience.contains(&person) {
-        return Ok(true);
-    }
-    let keys = crate::ask::seats::person_keys(dir, &person).await?;
-    if keys.iter().any(|k| audience.contains(k)) {
-        return Ok(true);
-    }
-    // v62.3.0 (CIRISServer#942) — at `self`, a key of the audience that is
-    // itself a node of the peer's owner: the two nodes are one self.
-    if selfs {
-        for k in audience {
-            if k != peer && node_of_same_owner(dir, &owner, k).await? {
-                return Ok(true);
-            }
-        }
-    }
-    Ok(false)
+    let person = person_of_owner(dir, &owner).await?;
+    keys.extend(crate::ask::seats::person_keys(dir, &person).await?);
+    keys.insert(owner);
+    keys.insert(person.clone());
+    let self_nodes = self_nodes_of(dir, &person).await?;
+    Ok(PeerStanding { keys, self_nodes })
 }
 
-/// Is `key` a node whose one live owner is `owner`, or a key of `owner`'s
-/// person? The one reading of "two nodes of one self", for the audience read
-/// here and the addressed door (`ask::addressed`).
+/// The person an owner key acts for (`person_keys` takes the person, its
+/// voice, not a device key); the key itself where it is no one's.
 ///
 /// # Errors
 /// [`AudienceError`] for a read failure.
-pub(crate) async fn node_of_same_owner<D>(
-    dir: &D,
-    owner: &Key,
-    key: &Key,
-) -> Result<bool, AudienceError>
+pub(crate) async fn person_of_owner<D>(dir: &D, owner: &Key) -> Result<Key, AudienceError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let Some(theirs) = live_owner_of(dir, key).await? else {
-        return Ok(false);
-    };
-    if theirs == *owner {
-        return Ok(true);
-    }
-    let person_of = |k: Key| async move {
-        Ok::<Key, AudienceError>(
-            crate::ask::seats::person_of_key(dir, &k)
-                .await?
-                .unwrap_or(k),
-        )
-    };
-    Ok(person_of(theirs).await? == person_of(owner.clone()).await?)
+    Ok(crate::ask::seats::person_of_key(dir, owner)
+        .await?
+        .unwrap_or_else(|| owner.clone()))
+}
+
+/// The nodes of one self: the nodes `person` owns ([`owned_nodes`]). The one
+/// reading of "two nodes of one self", for the audience read here and the
+/// addressed door (`ask::addressed`).
+///
+/// # Errors
+/// [`AudienceError`] for a read failure.
+pub(crate) async fn self_nodes_of<D>(dir: &D, person: &Key) -> Result<BTreeSet<Key>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    Ok(owned_nodes(dir, person)
+        .await?
+        .into_iter()
+        .map(|n| n.node)
+        .collect())
 }
 
 /// The node's one live owner, as the seat lane reads it over the node's
@@ -801,7 +831,8 @@ pub struct OwnedNode {
 /// as its owner with at least one live binding. A node whose bindings are not
 /// all held is not listed (a wait is not an answer). Ordered by node. The one
 /// reading of "the person's nodes" for `person::person_directory`,
-/// `person::contacts_of` and `occurrence_plan::read_facts`.
+/// `person::contacts_of`, `occurrence_plan::read_facts`, and (through
+/// [`self_nodes_of`]) the audience read and the addressed door.
 ///
 /// # Errors
 /// [`AudienceError`].

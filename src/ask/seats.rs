@@ -1782,7 +1782,8 @@ pub struct ConcludedRoom {
     presented: Presented,
     roster: BTreeSet<Key>,
     keys_of: BTreeMap<Key, BTreeSet<Key>>,
-    voice_heads: BTreeMap<Key, Vec<RowId>>,
+    /// Seated keys that are an agent's or a node's own (no voice roster).
+    own: BTreeSet<Key>,
     removals: Vec<RowId>,
     kind: Option<CommunityKind>,
 }
@@ -1876,7 +1877,7 @@ impl ConcludedRoom {
             &|i: &RowId| presented.rows().iter().find(|r| r.id == *i),
             &obj,
         );
-        let (roster, keys_of, voice_heads, removals, own) = presented.read(|sc, spec| {
+        let (roster, keys_of, removals, own) = presented.read(|sc, spec| {
             let seats = Seats::new(sc, law, spec, None);
             let roster = seats.roster(&obj);
             // Keys, not nodes (KERNEL_ANSWERS 20, 23, 27): a person's live keys
@@ -1897,13 +1898,8 @@ impl ConcludedRoom {
                     (k.clone(), ks)
                 })
                 .collect();
-            let voice_heads: BTreeMap<Key, Vec<RowId>> = roster
-                .iter()
-                .filter(|k| !own.contains(*k))
-                .map(|k| (k.clone(), voice_roster_heads(&seats, sc, k)))
-                .collect();
             let removals = seat::room_removals(&seats, &obj);
-            (roster, keys_of, voice_heads, removals, own)
+            (roster, keys_of, removals, own)
         });
         // A seated agent's or node's own key: `Seats::holders` reads no
         // revocation and the crate has no answer for "still live".
@@ -1924,7 +1920,7 @@ impl ConcludedRoom {
             presented,
             roster,
             keys_of,
-            voice_heads,
+            own,
             removals,
             kind,
         })
@@ -1979,20 +1975,28 @@ impl ConcludedRoom {
     /// v62.3.0 (CIRISPersist#1323) — the wrap set as key grants state it:
     /// per seated voice, per live key of it, a [`WrapTo`] (voice, key, the
     /// voice roster's heads to cite). Ordered by voice, then key. Not
-    /// filtered by content-KEM keys.
+    /// filtered by content-KEM keys. v62.3.1: the heads are read here, when
+    /// asked, not on every [`concluded_room`] (the audience read builds one
+    /// per room row and never reads them).
     #[must_use]
     pub fn wrap_to(&self) -> Vec<WrapTo> {
-        self.keys_of
-            .iter()
-            .flat_map(|(voice, ks)| {
-                let heads = self.voice_heads.get(voice).cloned().unwrap_or_default();
-                ks.iter().map(move |k| WrapTo {
-                    voice: voice.clone(),
-                    key: k.clone(),
-                    roster_heads: heads.clone(),
+        self.read(|seats, sc| {
+            self.keys_of
+                .iter()
+                .flat_map(|(voice, ks)| {
+                    let heads = if self.own.contains(voice) {
+                        Vec::new()
+                    } else {
+                        voice_roster_heads(seats, sc, voice)
+                    };
+                    ks.iter().map(move |k| WrapTo {
+                        voice: voice.clone(),
+                        key: k.clone(),
+                        roster_heads: heads.clone(),
+                    })
                 })
-            })
-            .collect()
+                .collect()
+        })
     }
 
     /// `seat::room_removals(seats, room)`.
