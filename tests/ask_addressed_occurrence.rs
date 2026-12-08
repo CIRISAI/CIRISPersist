@@ -780,7 +780,7 @@ async fn route_of_node(
 /// NS (bound at `self` only, its route at `self`); NA is A's node, NC is C's.
 /// NB's address is shown to anyone; NS's to P's own node NB and to no
 /// stranger. Once NS's route is also addressed to A, NA sees it and NC does
-/// not. A node with no route row shows nothing.
+/// not. A node with no route row shows nothing. The store is NS's own.
 async fn a_nodes_address_follows_its_route_rows(dsn: &str) {
     let p = person(dsn, "user").await;
     let nb = person(dsn, "node").await;
@@ -789,7 +789,9 @@ async fn a_nodes_address_follows_its_route_rows(dsn: &str) {
     let na = person(dsn, "node").await;
     let c = person(dsn, "user").await;
     let nc = person(dsn, "node").await;
-    let store = person(dsn, "node").await.engine;
+    // NS's own store: a node asks about its own address, and an addressed
+    // row is kept only by its signer or its recipient (CC 6.1.9).
+    let store = ns.engine.clone();
     let mut records = Vec::new();
     for x in [&p, &nb, &ns, &a, &na, &c, &nc] {
         records.push(put(&store, &x.record).await);
