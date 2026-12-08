@@ -27,7 +27,7 @@
 //!   (group config keeps it to a dozen or so iterations).
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::audience::{may_receive_many, owned_nodes};
+use ciris_persist::ask::audience::{may_receive_many, owned_nodes, MayReceive};
 use ciris_persist::ask::produce::{further_voice, owner_binding, BindingScope, Pen};
 use ciris_persist::federation::edition2::emit::{key_record_draft, Draft};
 use ciris_persist::federation::edition2::names::RowId;
@@ -155,8 +155,18 @@ fn audience_read(c: &mut Criterion, rt: &tokio::runtime::Runtime, fx: &Fixture) 
         for n in [1usize, 16, ROWS] {
             // Asked once untimed: the first call after the fixture builds the
             // context, and the id is the steady-state ask.
-            rt.block_on(may_receive_many(&*fx.dir, &fx.rows[..n], &peer.pen.iss))
+            let answers = rt
+                .block_on(may_receive_many(&*fx.dir, &fx.rows[..n], &peer.pen.iss))
                 .expect("read");
+            let yes = answers
+                .iter()
+                .filter(|(_, m)| matches!(m, MayReceive::Yes))
+                .count();
+            // The answers are what `tests/audience_cost.rs` asserts: a node of
+            // P's self is served every row, a stranger's node none. A before
+            // checkout that answered otherwise would be timing another path.
+            let want = if peer_name == "stranger" { 0 } else { n };
+            assert_eq!(yes, want, "{peer_name}: {yes} of {n} rows served");
             group.bench_with_input(
                 BenchmarkId::new(format!("may_receive_many/{peer_name}"), n),
                 &n,

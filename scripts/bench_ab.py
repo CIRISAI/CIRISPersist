@@ -59,8 +59,12 @@ def main() -> int:
     for name in sorted(data):
         b, a = data[name]["before"], data[name]["after"]
         if not b or not a:
-            side = "before only" if b else "after only"
-            rows.append(f"| {name} | | | | {side} |")
+            only = b or a
+            cell = f"{fmt(min(only))}..{fmt(max(only))} ({fmt(statistics.median(only))})"
+            if b:
+                rows.append(f"| {name} | {cell} | | | before only (n={len(b)}) |")
+            else:
+                rows.append(f"| {name} | | {cell} | | after only (n={len(a)}) |")
             continue
         bmin, bmax, bmed = min(b), max(b), statistics.median(b)
         amin, amax, amed = min(a), max(a), statistics.median(a)
@@ -68,7 +72,7 @@ def main() -> int:
         ratio = amed / bmed if bmed else float("nan")
         rows.append(
             f"| {name} | {fmt(bmin)}..{fmt(bmax)} ({fmt(bmed)}) "
-            f"| {fmt(amin)}..{fmt(amax)} ({fmt(amed)}) | {ratio:.2f}x "
+            f"| {fmt(amin)}..{fmt(amax)} ({fmt(amed)}) | {ratio:.3g}x "
             f"| {'DISJOINT' if disjoint else 'overlap'} (n={len(b)}/{len(a)}) |"
         )
     text = "\n".join(rows) + "\n"
