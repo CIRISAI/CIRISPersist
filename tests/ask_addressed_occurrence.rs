@@ -642,6 +642,92 @@ async fn the_first_node_serves_a_later_devices_node(dsn: &str) {
     }
 }
 
+/// v62.3.2 (CIRISServer#920): A adds P by code and asks the canonical for P's
+/// rows from A's node NA, a stranger to P. The canonical holds P's announce:
+/// P's key record, P's node NB's key record, the owner binding P->NB at
+/// `federation` (both voices) and NB's own route at `federation`. The page
+/// carries the binding AND NB's key record and route (the asker reaches P
+/// through NB); it carries no row of a node P does not own.
+async fn a_stranger_reaches_the_person_through_its_node(dsn: &str) {
+    static HEAD: [u8; 32] = [0xC1; 32];
+    let p = person(dsn, "user").await;
+    let nb = person(dsn, "node").await;
+    let a = person(dsn, "user").await;
+    let na = person(dsn, "node").await;
+    let c = person(dsn, "user").await;
+    let nc = person(dsn, "node").await;
+    let store = person(dsn, "node").await.engine;
+    let mut records = Vec::new();
+    for x in [&p, &nb, &a, &na, &c, &nc] {
+        records.push(put(&store, &x.record).await);
+    }
+    let binding = bind_node(&store, &p, &nb).await;
+    bind_node(&store, &a, &na).await;
+    bind_node(&store, &c, &nc).await;
+    let mut routes = Vec::new();
+    for n in [&nb, &nc] {
+        let draft = occurrence(
+            &n.pen,
+            &Occurrence {
+                kind: OccurrenceKind::SelfRoute,
+                identity_key_id: &n.pen.iss,
+                occurrence_key_id: &n.pen.iss,
+                device_class: "server",
+                asserted_at_ms: 5_000,
+                valid_until_ms: None,
+                hardware_attestation: None,
+                encryption_pubkeys: None,
+                transport: None,
+                dial_hints: &[],
+                head: &HEAD,
+                further_heads: &[],
+                cites: &[],
+                room_binding_xwing_pubkey: None,
+                for_key_id: None,
+                at: BindingScope::Federation,
+            },
+        )
+        .expect("route draft");
+        routes.push(
+            put(
+                &store,
+                &n.engine.sign_draft(&draft).await.expect("node signs"),
+            )
+            .await,
+        );
+    }
+    let (p_record, nb_record, nc_record) = (records[0], records[1], records[5]);
+    let (nb_route, nc_route) = (routes[0], routes[1]);
+    let dir = store.federation_directory();
+    let page =
+        ciris_persist::ask::person::person_rows(dir.as_ref(), &p.pen.iss, &na.pen.iss, 200, None)
+            .await
+            .expect("person rows");
+    let listed: Vec<RowId> = page.rows.iter().map(|r| r.row).collect();
+    println!(
+        "person_rows(P, NA): {} rows; P record={}, binding={}, NB record={}, NB route={}",
+        listed.len(),
+        listed.contains(&p_record),
+        listed.contains(&binding),
+        listed.contains(&nb_record),
+        listed.contains(&nb_route)
+    );
+    for (what, row) in [
+        ("P's key record", &p_record),
+        ("the owner binding P->NB", &binding),
+        ("NB's key record", &nb_record),
+        ("NB's route", &nb_route),
+    ] {
+        assert!(listed.contains(row), "person_rows(P, NA) lists {what}");
+    }
+    for (what, row) in [("NC's key record", &nc_record), ("NC's route", &nc_route)] {
+        assert!(
+            !listed.contains(row),
+            "person_rows(P, NA) lists no row of a node P does not own: {what}"
+        );
+    }
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -697,4 +783,8 @@ both!(
 both!(
     first_node_serves,
     the_first_node_serves_a_later_devices_node
+);
+both!(
+    stranger_reaches_node,
+    a_stranger_reaches_the_person_through_its_node
 );

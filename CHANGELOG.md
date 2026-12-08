@@ -5,6 +5,35 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.3.2] - 2026-12-07
+
+**A stranger who adds a person by code gets the person's node.** Edge asks
+the canonical for a person's rows (`person_rows`) when one person adds
+another by code. The canonical held the whole announce: the person's key
+record, the owner binding of the person's node at `federation` (both
+voices), the node's key record and the node's own route at `federation`.
+It paged only the rows of the person's own keys, so the node's key record
+and route were left out. Edge serves a requester who cannot already reach
+the person a page only if it carries an ownership row AND an occurrence, so
+every by-person fetch ended `NotReachableWithoutCode`. The contact crossed
+only if bulk replication happened to deliver the node's rows
+(CIRISServer#920; minutes in the cross-NAT run, or never).
+
+- **`person_rows` now also pages the key and route rows of the nodes the
+  person owns** (`audience::owned_nodes`): rows whose `sub` is the node, in
+  `key:record`, `key:revocation`, `identity:occurrence` and
+  `identity:occurrence_revocation`. They are candidates like every other
+  row: `may_receive_in` decides each, and no audience rule changed. Both
+  paths read them. A stranger's path reads them only once the person
+  publicly exists for that peer, like the device set, so an unannounced
+  identity still costs what a never-held one costs (CC 5.4.6).
+
+Witness: `tests/ask_addressed_occurrence.rs`
+(`a_stranger_reaches_the_person_through_its_node`), both backends. A
+stranger's node asks for P's rows and gets P's key record, the owner binding
+of P's node, the node's key record and its route at `federation`, and no row
+of a node P does not own.
+
 ## [62.3.1] - 2026-12-07
 
 **The audience read pays for a peer once, not once per row.** Canonical-1

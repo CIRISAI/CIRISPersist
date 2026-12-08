@@ -81,6 +81,57 @@ where
     Ok((keys, all))
 }
 
+/// The families of a node's own key and route: its key records and their
+/// revocations, its occurrence rows and theirs (the families of the key lane,
+/// [`rows::Scan::key_lane`]).
+const NODE_FAMILIES: [&str; 4] = [
+    "key:record",
+    "key:revocation",
+    "identity:occurrence",
+    "identity:occurrence_revocation",
+];
+
+/// v62.3.2 (CIRISServer#920) — **the key and route rows of the nodes the
+/// person owns** ([`crate::ask::audience::owned_nodes`]), whose `sub` is the
+/// node. A peer that adds the person by code asks for the person's rows and
+/// reaches the person through a node: the owner bindings alone name a node
+/// the peer holds no key record or route of. These are candidates like every
+/// other; [`may_receive_in`] decides each. A node whose bindings wait is not
+/// listed (the stricter reading); so is every node, if the person's keys wait.
+async fn node_rows<D>(
+    rd: &mut Reader<'_, D>,
+    identity: &Key,
+) -> Result<BTreeSet<RowId>, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rd.work.store_reads += 1;
+    let owned = match crate::ask::audience::owned_nodes(rd.dir, identity).await {
+        Ok(o) => o,
+        Err(AudienceError::Waiting { .. }) => return Ok(BTreeSet::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut out = BTreeSet::new();
+    for n in &owned {
+        for f in NODE_FAMILIES {
+            rd.work.store_reads += 1;
+            out.extend(rows::rows_about_in_family(rd.dir, &family_id(f), &n.node).await?);
+        }
+    }
+    Ok(out)
+}
+
+/// The rows of `set` strictly after `pos`.
+fn after(set: &BTreeSet<RowId>, pos: Option<&RowId>) -> BTreeSet<RowId> {
+    match pos {
+        Some(p) => set
+            .range((std::ops::Bound::Excluded(*p), std::ops::Bound::Unbounded))
+            .copied()
+            .collect(),
+        None => set.clone(),
+    }
+}
+
 /// The work one [`person_rows`] call did, so a caller's witness can compare
 /// two calls (CC 5.4.6: a stranger must not learn whether an unannounced
 /// identity exists by what the answer COSTS). Counted in this module around
@@ -147,7 +198,9 @@ where
 /// Held about the person: rows the identity (or one of its live devices)
 /// authored, rows whose `sub` is the identity or one of its live devices, the
 /// `identity:occurrence` rows of every device it ever added (an evicted
-/// device's included), and the owner bindings those keys authored. Ordered by
+/// device's included), the owner bindings those keys authored, and the key
+/// and route rows of the nodes the person owns (v62.3.2, [`node_rows`]: a
+/// peer that adds the person by code reaches it through one). Ordered by
 /// row id; `cursor` is the last row id of the previous page (`None`: from the
 /// first); `limit` counts STATEMENT ids and is capped at [`PAGE_MAX`]: a page
 /// is cut on a row boundary, and a row whose own ids pass the limit is
@@ -161,7 +214,9 @@ where
 /// or a node it owns) the person's whole key set is read. Otherwise the store
 /// loads only rows that CAN reach a stranger: the person's keys' rows whose
 /// stated placement is not `self` (V305 partial indexes), and the rows
-/// addressed to the peer (or the keys it holds) that the person wrote. No
+/// addressed to the peer (or the keys it holds) that the person wrote; and,
+/// once the person publicly exists for the peer (one of its rows not at
+/// `self` is the peer's to receive), the key and route rows of its nodes. No
 /// self-placed row of the identity is read, so an identity that holds only
 /// such rows costs exactly what an identity never held costs (CC 5.4.6); see
 /// [`PersonPage::work`].
@@ -303,8 +358,8 @@ where
 }
 
 /// The own path: the person's whole key set (the identity and its live
-/// devices), each key's rows in any placement, and every device's occurrence
-/// row.
+/// devices), each key's rows in any placement, every device's occurrence
+/// row, and the key and route rows of the nodes it owns ([`node_rows`]).
 async fn own_rows<D>(
     rd: &mut Reader<'_, D>,
     identity: &Key,
@@ -317,17 +372,14 @@ where
     let dir = rd.dir;
     rd.work.store_reads += 1;
     let (keys, devices) = person_key_set(dir, identity).await?;
-    let occurrences: BTreeSet<RowId> = devices.iter().filter_map(|d| d.occurrence_row).collect();
+    let mut fixed: BTreeSet<RowId> = devices.iter().filter_map(|d| d.occurrence_row).collect();
+    fixed.extend(node_rows(rd, identity).await?);
     let mut out: Vec<RowId> = Vec::with_capacity(limit);
     let mut pos: Option<RowId> = cursor.copied();
     loop {
         // The first PAGE_MAX candidates after `pos`: the first PAGE_MAX of the
         // union lie within the first PAGE_MAX of each side.
-        let mut cands: BTreeSet<RowId> = occurrences
-            .iter()
-            .filter(|r| pos.as_ref().is_none_or(|p| *r > p))
-            .copied()
-            .collect();
+        let mut cands = after(&fixed, pos.as_ref());
         for k in &keys {
             rd.work.store_reads += 1;
             cands.extend(dir.edition2_rows_of_key(k, pos.as_ref(), PAGE_MAX).await?);
@@ -386,6 +438,9 @@ where
     // no per-device occurrence set is added (it would cost in proportion to
     // the self-placed devices).
     let mut keys: BTreeSet<Key> = BTreeSet::from([identity.clone()]);
+    // The key and route rows of the person's nodes: read only where the
+    // person publicly exists, like the device set (CC 5.4.6).
+    let mut nodes: BTreeSet<RowId> = BTreeSet::new();
     if public {
         rd.work.store_reads += 1;
         match person_key_set(dir, identity).await {
@@ -395,13 +450,14 @@ where
             Err(PersonError::Seats(e)) if matches!(*e, AskError::Waiting { .. }) => {}
             Err(e) => return Err(e),
         }
+        nodes = node_rows(rd, identity).await?;
     }
     // Whose person a key is, read once per key per call.
     let mut belongs: BTreeMap<Key, bool> = BTreeMap::new();
     let mut out: Vec<RowId> = Vec::with_capacity(limit);
     let mut pos: Option<RowId> = cursor.copied();
     loop {
-        let mut cands: BTreeSet<RowId> = BTreeSet::new();
+        let mut cands = after(&nodes, pos.as_ref());
         for k in &keys {
             rd.work.store_reads += 1;
             cands.extend(
