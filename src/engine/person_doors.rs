@@ -56,9 +56,29 @@ impl Engine {
         on_backend!(self, b => person::person_directory(b, identity).await)
     }
 
-    /// **May `me`'s address be shown to `peer`?** `Yes` where `peer` may
+    /// **May `me`'s address be shown to `peer`** (the gate on a direct
+    /// link)? `Yes` where `peer` is a node of `me`'s own person, or `me`'s
+    /// person addressed a live owner binding to `peer`, or a route row of
+    /// `me` names an audience `peer` is in; a public route does not count.
+    /// See [`crate::ask::reads::may_show_address`] (v62.5.2).
+    ///
+    /// # Errors
+    /// [`crate::ask::reads::ShowError`].
+    pub async fn may_show_address(
+        &self,
+        me: &Key,
+        peer: &Key,
+    ) -> Result<crate::ask::audience::MayReceive, crate::ask::reads::ShowError> {
+        on_backend!(self, b => {
+            let ctx = crate::ask::audience::AudienceContext::load(b).await?;
+            crate::ask::reads::may_show_address(b, &ctx, me, peer).await
+        })
+    }
+
+    /// **May `me`'s ROUTE rows be shown to `peer`?** `Yes` where `peer` may
     /// receive one of `me`'s standing route rows (CC 5.4.6), over a fresh
-    /// audience context; see [`crate::ask::reads::may_show_route`].
+    /// audience context; see [`crate::ask::reads::may_show_route`]. Not the
+    /// gate on a direct link: [`Self::may_show_address`] is.
     ///
     /// # Errors
     /// [`crate::ask::reads::ShowError`].

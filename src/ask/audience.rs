@@ -563,16 +563,141 @@ where
     // however many peers are asked about it, until it changes.
     rows::held_in(
         ctx.held.as_ref(),
-        Box::pin(may_receive_read(dir, ctx, row, peer)),
+        Box::pin(may_receive_read(dir, ctx, row, peer, MayReceive::Yes)),
     )
     .await
 }
 
+/// v62.5.2 — [`may_receive_in`] where a row placed for EVERYONE answers
+/// `No`: is `peer` in an audience the row NAMES (its keys: a room's, an
+/// addressed row's, a self)? A public row says nothing about who its signer
+/// chose (see [`may_show_address_in`]).
+pub(crate) async fn may_receive_named_in<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    row: &RowId,
+    peer: &Key,
+) -> Result<MayReceive, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    rows::held_in(
+        ctx.held.as_ref(),
+        Box::pin(may_receive_read(dir, ctx, row, peer, MayReceive::No)),
+    )
+    .await
+}
+
+/// A live owner binding of one of a person's nodes that is addressed to one
+/// contact (`for_key_id`), as written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddressedBinding {
+    /// The contact (`for_key_id`).
+    pub contact: Key,
+    /// `contact_code`, as handed.
+    pub contact_code: Option<String>,
+    /// The person's node the binding binds.
+    pub node: Key,
+    /// The binding row.
+    pub binding: RowId,
+}
+
+/// The LIVE owner bindings of `owned` that are addressed to one contact
+/// (CC rc23 2.6.8). A withdrawn or replaced binding is not live and is not
+/// listed ([`owned_nodes`] keeps the live ones). Ordered by node, then
+/// binding.
+///
+/// # Errors
+/// [`AudienceError`].
+pub async fn addressed_bindings<D>(
+    dir: &D,
+    owned: &[OwnedNode],
+) -> Result<Vec<AddressedBinding>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut out = Vec::new();
+    for n in owned {
+        for id in &n.bindings {
+            let Loaded::Row(r) = rows::load_row(dir, id).await? else {
+                continue;
+            };
+            let Some(p) = r.payload.as_ref() else {
+                continue;
+            };
+            let text = |m: &str| {
+                p.get_text(m)
+                    .and_then(ciris_verify_core::cde::Value::as_text)
+                    .map(str::to_owned)
+            };
+            if let Some(contact) = text("for_key_id") {
+                out.push(AddressedBinding {
+                    contact,
+                    contact_code: text("contact_code"),
+                    node: n.node.clone(),
+                    binding: *id,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// v62.5.2 (Eric, 2026-10-30 and 2026-12-08: a direct link forms only after
+/// the contact is accepted; someone holding your code must not get your IP
+/// until you say yes) — **has `me`'s own person chosen `peer`?** `true`
+/// where:
+///
+/// - `peer` is `me`, or a node of `me`'s own person (the person's second
+///   device needs no contact row); or
+/// - `me`'s person holds a LIVE owner binding, of any of its nodes,
+///   ADDRESSED to `peer`: to the peer's own key, its one live owner, that
+///   owner's person or one of the person's keys ([`PeerStanding`]: the walk
+///   node, owner, person, which also reads an unannounced peer whose binding
+///   is held because it was addressed here). A person who addressed a
+///   binding to a contact has made each of its devices known to that
+///   contact (CC 5.4.6: "each of a person's devices is held wherever one of
+///   them is placed"), so any node of the person's counts.
+///
+/// ONE direction only: what `me`'s person addressed to `peer`. A binding
+/// that `peer`'s person addressed to `me`'s says nothing here; that is the
+/// other end's answer, and a punch needs both. A node with no live owner has
+/// chosen nobody.
+///
+/// # Errors
+/// [`AudienceError`]; [`AudienceError::Waiting`] where a row needed is not
+/// held.
+pub(crate) async fn chosen_by_owner_of<D>(
+    dir: &D,
+    ctx: &AudienceContext,
+    me: &Key,
+    peer: &Key,
+) -> Result<bool, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let standing = ctx.standing(dir, peer).await?;
+    if me == peer || standing.self_nodes.contains(me) {
+        return Ok(true);
+    }
+    let Some(owner) = live_owner_of(dir, me).await? else {
+        return Ok(false);
+    };
+    let person = person_of_owner(dir, &owner).await?;
+    let owned = owned_nodes(dir, &person).await?;
+    Ok(addressed_bindings(dir, &owned)
+        .await?
+        .iter()
+        .any(|b| standing.keys.contains(&b.contact)))
+}
+
+/// `everyone`: the answer for a row placed for everyone.
 async fn may_receive_read<D>(
     dir: &D,
     ctx: &AudienceContext,
     row: &RowId,
     peer: &Key,
+    everyone: MayReceive,
 ) -> Result<MayReceive, AudienceError>
 where
     D: FederationDirectory + ?Sized,
@@ -634,7 +759,7 @@ where
         }
     };
     Ok(match placed {
-        Ok(Placed::Placed(_, Audience::Everyone)) => MayReceive::Yes,
+        Ok(Placed::Placed(_, Audience::Everyone)) => everyone,
         Ok(Placed::Placed(at, Audience::Keys(ks))) => {
             // A row at `self` (addressed or not) is held by the signer's
             // whole self. The presenting signer of an owner binding is the

@@ -862,6 +862,115 @@ async fn a_nodes_address_follows_its_route_rows(dsn: &str) {
     assert!(matches!(to_c, MayReceive::No), "{to_c:?}");
 }
 
+/// `owner` addresses a binding of its node `node` to `contact` (at `self`,
+/// the node voices it): what a person writes when it adds or accepts a
+/// contact. The row's id.
+async fn address_to(
+    store: &Engine,
+    owner: &Person,
+    node: &Person,
+    contact: &str,
+    at: u64,
+) -> RowId {
+    let draft = ciris_persist::ask::produce::owner_binding_for(
+        &owner.pen,
+        &node.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::SelfScope,
+        Some(&ciris_persist::ask::produce::Addressed {
+            contact,
+            contact_code: Some("CIRIS-V4-ADDRESS"),
+        }),
+        at,
+    )
+    .expect("addressed binding");
+    let o = owner.engine.sign_draft(&draft).await.expect("owner signs");
+    let v = node
+        .engine
+        .sign_draft(&further_voice(&o, &node.pen).expect("voice"))
+        .await
+        .expect("node signs");
+    let id = put(store, &o).await;
+    put(store, &v).await;
+    id
+}
+
+/// v62.5.2 (Eric: a direct link forms only after the contact is accepted;
+/// someone holding your code must not get your IP until you say yes). On
+/// P's node NB, which is ANNOUNCED (bound at `federation`, its route there):
+///
+/// - NB's route may be shown to anyone, but its ADDRESS is shown to no
+///   stranger: A's node NA, which holds only what is public, reads `No`.
+/// - A adds P (A's binding addressed to P lands here): NB's answer for NA is
+///   STILL `No`. What the other side addressed is the other side's answer.
+/// - P accepts (P's own binding addressed to A): NB's answer for NA is `Yes`;
+///   for C's node NC it stays `No`.
+/// - P's second node ND: `Yes` with no contact row.
+async fn an_address_is_shown_only_to_whom_its_person_chose(dsn: &str) {
+    let p = person(dsn, "user").await;
+    let nb = person(dsn, "node").await;
+    let nd = person(dsn, "node").await;
+    let a = person(dsn, "user").await;
+    let na = person(dsn, "node").await;
+    let c = person(dsn, "user").await;
+    let nc = person(dsn, "node").await;
+    let store = nb.engine.clone();
+    let mut records = Vec::new();
+    for x in [&p, &nb, &nd, &a, &na, &c, &nc] {
+        records.push(put(&store, &x.record).await);
+    }
+    bind_node(&store, &p, &nb).await;
+    bind_node(&store, &p, &nd).await;
+    bind_node(&store, &a, &na).await;
+    bind_node(&store, &c, &nc).await;
+    route_of_node(&store, &nb, records[1], BindingScope::Federation, None).await;
+    let ask = |me: &Person, peer: &Person| {
+        let (store, me, peer) = (store.clone(), me.pen.iss.clone(), peer.pen.iss.clone());
+        async move {
+            (
+                store.may_show_route(&me, &peer).await.expect("route"),
+                store.may_show_address(&me, &peer).await.expect("address"),
+            )
+        }
+    };
+    let (route, address) = ask(&nb, &na).await;
+    println!("ADDRESS announced NB to a stranger NA: route {route:?}, address {address:?}");
+    assert!(
+        matches!(route, MayReceive::Yes),
+        "an announced route is public"
+    );
+    assert!(
+        matches!(address, MayReceive::No),
+        "an announced node's address is shown to no stranger: {address:?}"
+    );
+    // A adds P: A's binding of NA, addressed to P, is held on P's node.
+    address_to(&store, &a, &na, &p.pen.iss, 2_000).await;
+    let (_, address) = ask(&nb, &na).await;
+    println!("ADDRESS after A added P, before P accepts: {address:?}");
+    assert!(
+        matches!(address, MayReceive::No),
+        "what the other side addressed opens nothing here: {address:?}"
+    );
+    // P accepts: P's own binding of NB, addressed to A.
+    address_to(&store, &p, &nb, &a.pen.iss, 3_000).await;
+    let (_, to_a) = ask(&nb, &na).await;
+    let (_, to_c) = ask(&nb, &nc).await;
+    let (_, second) = ask(&nd, &na).await;
+    println!("ADDRESS after P accepts: NB to NA {to_a:?}, NB to NC {to_c:?}, ND to NA {second:?}");
+    assert!(matches!(to_a, MayReceive::Yes), "after P accepts: {to_a:?}");
+    assert!(
+        matches!(to_c, MayReceive::No),
+        "another person's node: {to_c:?}"
+    );
+    assert!(
+        matches!(second, MayReceive::Yes),
+        "P's other node is known to a contact P chose: {second:?}"
+    );
+    // P's own second node, with no contact row at all.
+    let (_, own) = ask(&nb, &nd).await;
+    assert!(matches!(own, MayReceive::Yes), "P's own node: {own:?}");
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -923,3 +1032,7 @@ both!(
     a_stranger_reaches_the_person_through_its_node
 );
 both!(show_route, a_nodes_address_follows_its_route_rows);
+both!(
+    show_address,
+    an_address_is_shown_only_to_whom_its_person_chose
+);

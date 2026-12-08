@@ -232,9 +232,12 @@ pub enum ShowError {
     Audience(#[from] crate::ask::audience::AudienceError),
 }
 
-/// v62.5.0 (CC 5.4.6; Edge's direct links) — **may `me`'s address be shown
-/// to `peer`?** The address a direct dial needs (transport, dial hints) is on
-/// `me`'s own `identity:occurrence` rows, and "an identity occurrence is
+/// v62.5.0 (CC 5.4.6) — **may `me`'s ROUTE be shown to `peer`?** That is,
+/// may `peer` receive one of `me`'s standing route rows (the transport keys
+/// and dial hints a node publishes). NOT the gate on a direct link: a punch
+/// shows a public IP that is on no row, and [`may_show_address`] answers
+/// that (v62.5.2; this read was the gate in 62.5.0 and 62.5.1, and let an
+/// announced node accept a punch from anyone). "An identity occurrence is
 /// served by its stated `cohort_scope` alone". So the answer is the one
 /// audience function's ([`crate::ask::audience::may_receive_in`]) over `me`'s
 /// standing route rows: `Yes` where one of them is `Yes` for `peer` (an
@@ -262,10 +265,41 @@ pub async fn may_show_route<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    rows::held(dir, Box::pin(may_show_route_read(dir, ctx, me, peer))).await
+    rows::held(dir, Box::pin(show_read(dir, ctx, me, peer, false))).await
 }
 
-async fn may_show_route_read<D>(
+/// v62.5.2 — **may `me`'s ADDRESS be shown to `peer`?** The gate on a direct
+/// link (a punch), which shows the peer `me`'s public IP and port. That
+/// address is on no row: behind NAT it exists only in the punch. So this is
+/// NOT [`may_show_route`]: a route row placed for everyone is public by
+/// design and says nothing about whom `me`'s person chose. (Eric,
+/// 2026-10-30 and 2026-12-08: a direct link forms only after the contact is
+/// accepted; someone holding your code must not get your IP until you say
+/// yes.)
+///
+/// `Yes` where any of these holds:
+///
+/// 1. `peer` is a node of `me`'s own person;
+/// 2. `me`'s person holds a live owner binding ADDRESSED to `peer` (to its
+///    key, its owner, its person or one of the person's keys): `me`'s person
+///    added or accepted `peer`'s. The direction is `me`'s to `peer`'s only
+///    (`audience::chosen_by_owner_of`);
+/// 3. one of `me`'s standing route rows names an audience `peer` is in: a
+///    room's co-members, an addressed row's contact, `me`'s own self. A
+///    route row placed for everyone does not count.
+///
+/// Each end asks about itself, and a punch needs both ends: A, who added B,
+/// answers `Yes` for B; B answers `Yes` for A only once B has accepted (B's
+/// own addressed binding). A contact that is removed must have its addressed
+/// binding withdrawn for the answer to turn `No`: a live binding stands.
+///
+/// Otherwise as [`may_show_route`]: an error from any row, else `Waiting`
+/// naming every row waited on (never a `No` while a row is missing), else
+/// the first `Undecided`, else `No`.
+///
+/// # Errors
+/// [`ShowError`].
+pub async fn may_show_address<D>(
     dir: &D,
     ctx: &crate::ask::audience::AudienceContext,
     me: &Key,
@@ -274,15 +308,45 @@ async fn may_show_route_read<D>(
 where
     D: FederationDirectory + ?Sized,
 {
-    use crate::ask::audience::{may_receive_in, MayReceive};
+    rows::held(dir, Box::pin(show_read(dir, ctx, me, peer, true))).await
+}
+
+/// [`may_show_route`] (`address` false) and [`may_show_address`] (`address`
+/// true).
+async fn show_read<D>(
+    dir: &D,
+    ctx: &crate::ask::audience::AudienceContext,
+    me: &Key,
+    peer: &Key,
+    address: bool,
+) -> Result<crate::ask::audience::MayReceive, ShowError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    use crate::ask::audience::{
+        chosen_by_owner_of, may_receive_in, may_receive_named_in, AudienceError, MayReceive,
+    };
     let mut lacks: BTreeSet<RowId> = BTreeSet::new();
+    if address {
+        match chosen_by_owner_of(dir, ctx, me, peer).await {
+            Ok(true) => return Ok(MayReceive::Yes),
+            Ok(false) => {}
+            Err(AudienceError::Waiting { lacks: l }) => lacks.extend(l),
+            Err(e) => return Err(e.into()),
+        }
+    }
     let mut undecided: Option<MayReceive> = None;
     let mut error: Option<ShowError> = None;
     for id in rows::rows_about_in_family(dir, OCCURRENCE_FAMILY, me)
         .await
         .map_err(ReadError::from)?
     {
-        match may_receive_in(dir, ctx, &id, peer).await {
+        let asked = if address {
+            may_receive_named_in(dir, ctx, &id, peer).await
+        } else {
+            may_receive_in(dir, ctx, &id, peer).await
+        };
+        match asked {
             Ok(MayReceive::Yes) => {}
             Ok(MayReceive::Waiting { lacks: l }) => {
                 lacks.extend(l);

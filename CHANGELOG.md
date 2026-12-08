@@ -5,6 +5,46 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.5.2] - 2026-12-08
+
+**A node's address is shown only to whom its own person chose.** On the
+62.5.0 candidate a cross-NAT direct link came up about 12 seconds before the
+responder accepted the contact. Edge gated a direct link on `may_show_route`,
+which answers `Yes` to anyone for an announced node, because its route row
+is public. A punch shows the node's public IP and port, and behind NAT that
+address is on no row. The ruling (Eric, 2026-10-30 and again 2026-12-08): a
+direct link forms only after the contact is accepted; someone holding your
+code must not get your IP until you say yes.
+
+- **`ask::reads::may_show_address(dir, &ctx, me, peer)`** and
+  **`Engine::may_show_address(me, peer)`**: the gate on a direct link. `Yes`
+  where:
+  1. `peer` is a node of `me`'s own person;
+  2. `me`'s person holds a live owner binding addressed to `peer` (to its
+     key, its owner, its person or one of the person's keys): `me`'s person
+     added or accepted `peer`'s;
+  3. one of `me`'s standing route rows names an audience `peer` is in (a
+     room's co-members, an addressed row's contact, `me`'s own self). A route
+     row placed for everyone does not count.
+- **One direction.** Each end answers for itself, and a punch needs both.
+  A, who added B, answers `Yes` for B. B answers `Yes` for A only once B has
+  accepted. A binding the other side addressed opens nothing here.
+- Removing a contact ends the standing only if its addressed binding is
+  withdrawn: a live binding stands.
+- **`may_show_route` is unchanged and means what its name says**: may the
+  peer receive one of my route rows. It is not the gate on a direct link.
+  Its doc said it was, in 62.5.0 and 62.5.1.
+- `audience::addressed_bindings` is the one listing of a person's live
+  addressed bindings; `contacts_of` and the address read both ask it.
+
+Witness: `tests/ask_addressed_occurrence.rs`
+(`an_address_is_shown_only_to_whom_its_person_chose`), both backends. An
+announced node's route is `Yes` for a stranger and its address is `No`.
+After the stranger's person adds the node's person it is still `No`. After
+the node's person accepts it is `Yes`, for the person's other node too, and
+`No` for a third person's node. The person's own second node is `Yes` with
+no contact row.
+
 ## [62.5.1] - 2026-12-08
 
 **The kept state is advanced, not rebuilt, and a row is loaded once.**

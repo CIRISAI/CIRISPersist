@@ -740,25 +740,16 @@ async fn contacts_in<D>(dir: &D, owned: &[OwnedNode]) -> Result<Vec<Contact>, Pe
 where
     D: FederationDirectory + ?Sized,
 {
-    let mut out = Vec::new();
-    for n in owned {
-        for id in &n.bindings {
-            let Loaded::Row(r) = rows::load_row(dir, id).await? else {
-                continue;
-            };
-            let Some(p) = r.payload.as_ref() else {
-                continue;
-            };
-            let text = |m: &str| p.get_text(m).and_then(Value::as_text).map(str::to_owned);
-            if let Some(contact) = text("for_key_id") {
-                out.push(Contact {
-                    contact,
-                    contact_code: text("contact_code"),
-                    node: n.node.clone(),
-                    binding: *id,
-                });
-            }
-        }
-    }
-    Ok(out)
+    // The one listing of a person's addressed bindings (v62.5.2:
+    // `audience::addressed_bindings`, which the address read asks too).
+    Ok(crate::ask::audience::addressed_bindings(dir, owned)
+        .await?
+        .into_iter()
+        .map(|b| Contact {
+            contact: b.contact,
+            contact_code: b.contact_code,
+            node: b.node,
+            binding: b.binding,
+        })
+        .collect())
 }
