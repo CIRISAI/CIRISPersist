@@ -168,7 +168,25 @@ Reading:
 
 ### `read_engine_analytics` (run 48119327626)
 
-RE_ANALYTICS_PLACEHOLDER
+v61.4.4 against v62.5.3, 2 rounds only (the bench takes about 6.5 minutes a pass), features `sqlite`. The
+file differs by one seeding line (the retired `scrub_signature` field), so this is the same read over a
+slightly different row.
+
+| bench | before | after | after/before (medians) | ranges |
+|---|---|---|---|---|
+| read_engine_analytics/aggregate_llm_costs/1000 | 924.133 us..1.358 ms (1.141 ms) | 503.325 us..534.452 us (518.889 us) | 0.455x | DISJOINT (n=2/2) |
+| read_engine_analytics/aggregate_llm_costs/10000 | 3.836 ms..5.266 ms (4.551 ms) | 3.207 ms..4.002 ms (3.605 ms) | 0.792x | overlap (n=2/2) |
+| read_engine_analytics/aggregate_llm_costs/25000 | 12.643 ms..12.673 ms (12.658 ms) | 8.938 ms..9.584 ms (9.261 ms) | 0.732x | DISJOINT (n=2/2) |
+| read_engine_analytics/cross_agent_divergence/1000 | 1.346 ms..1.569 ms (1.458 ms) | 909.085 us..1.138 ms (1.023 ms) | 0.702x | DISJOINT (n=2/2) |
+| read_engine_analytics/cross_agent_divergence/10000 | 12.357 ms..14.178 ms (13.268 ms) | 8.271 ms..8.560 ms (8.416 ms) | 0.634x | DISJOINT (n=2/2) |
+| read_engine_analytics/cross_agent_divergence/25000 | 33.385 ms..33.654 ms (33.520 ms) | 26.142 ms..26.882 ms (26.512 ms) | 0.791x | DISJOINT (n=2/2) |
+| read_engine_analytics/list_trace_summaries/1000 | 2.442 ms..3.452 ms (2.947 ms) | 3.960 ms..4.361 ms (4.160 ms) | 1.41x | DISJOINT (n=2/2) |
+| read_engine_analytics/list_trace_summaries/10000 | 9.413 ms..11.047 ms (10.230 ms) | 10.346 ms..11.261 ms (10.804 ms) | 1.06x | overlap (n=2/2) |
+| read_engine_analytics/list_trace_summaries/25000 | 25.064 ms..25.991 ms (25.527 ms) | 22.855 ms..23.040 ms (22.948 ms) | 0.899x | DISJOINT (n=2/2) |
+
+Reading: the three analytics reads at 25,000 traces are 0.73x to 0.90x of v61.4.4, disjoint; at 1,000
+`list_trace_summaries` is 1.41x (disjoint) and `aggregate_llm_costs` 0.46x. Two rounds is thin: the
+`overlap` rows are no result and the `DISJOINT` ones are two-versus-two.
 
 ## Paths with no v62 equivalent
 
@@ -191,10 +209,11 @@ Not ported, and not faked. "Stub" means the function is present and answers
 
 ## What was not verified
 
-- The `audience_read` bench was copied into each before checkout; it compiled and ran on 62.3.0, 62.5.0
-  and 62.5.2. Neither side asserts the answers (`Yes` for the owner's other node, `No` for the
-  stranger's); `tests/audience_cost.rs` asserts them, and the 62.5.2 against 62.5.3 overlap on the
-  unchanged asks is consistent with the same path, but no count was printed in these runs.
+- The `audience_read` bench was copied into each before checkout. The answers it times were asserted
+  (`Yes` for P's other node on every row, `No` for the stranger) only from commit `342a03fd`: one
+  round against v62.3.0 (run 48125499322) passed the assertion on both sides (62.3.0 took 2.09 s for
+  64 rows on that runner). The 62.5.0 and 62.5.2 runs predate the assertion; they ran, and 62.5.2
+  against 62.5.3 overlaps on the unchanged asks, but their answers were not checked.
 - Postgres: no variant of any bench here.
 - The CI runner is a 4 vCPU shared VM; ranges across 3 to 5 rounds do not bound its drift.
 - `bench.yml`'s weekly suite failed on 2026-12-07 on `queue` ("target `queue` requires the features
