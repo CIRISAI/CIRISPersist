@@ -26,7 +26,7 @@
 mod fresh_pg;
 
 use ciris_keyring::MlDsa65SoftwareSigner;
-use ciris_persist::ask::audience::{may_receive_many, MayReceive};
+use ciris_persist::ask::audience::{may_receive_many, owned_nodes, MayReceive};
 use ciris_persist::ask::counters;
 use ciris_persist::ask::produce::{further_voice, owner_binding, BindingScope, Pen};
 use ciris_persist::ask::rows::Scan;
@@ -255,6 +255,30 @@ async fn shared_until_the_store_changes(
     assert_eq!(
         yes, ROWS,
         "once P binds the node, the next read serves it: nothing from before the write answers"
+    );
+    // v62.5.3 — a seat reading asked OUTSIDE a read door runs over the kept
+    // state too: asked again with no write, it reads no row.
+    let person = p.pen.iss.clone();
+    let first = owned_nodes(dir, &person).await.expect("owned nodes");
+    let warm = counters();
+    let again = owned_nodes(dir, &person).await.expect("owned nodes");
+    let cold = counters();
+    println!(
+        "OWNED NODES asked again with no write: rows read {}, shared {}, seat gathers {}",
+        cold.rows_read - warm.rows_read,
+        cold.rows_shared - warm.rows_shared,
+        cold.seat_gathers - warm.seat_gathers,
+    );
+    assert_eq!(first, again);
+    assert!(first.len() >= 3, "P owns NB, ND and NE: {}", first.len());
+    assert_eq!(
+        cold.rows_read - warm.rows_read,
+        0,
+        "a seat reading asked again with no write reads no row from the directory"
+    );
+    assert!(
+        cold.rows_shared > warm.rows_shared,
+        "it is answered from the kept rows"
     );
     // v62.5.1 — the shared scan was ADVANCED over the rows that changed, and
     // is the scan a whole read gives.

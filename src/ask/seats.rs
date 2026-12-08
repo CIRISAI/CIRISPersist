@@ -492,6 +492,19 @@ async fn gather<D>(dir: &D, seed: &Seed) -> Result<(GatheredSet, Vec<Stalled>), 
 where
     D: FederationDirectory + ?Sized,
 {
+    // v62.5.3 — over the store's kept state, whoever asks: a gather is a
+    // pure read, and the kept generation is read as it starts, so it sees
+    // everything committed. A seat reading asked outside a read door (the
+    // host's `person_of_key`, `owned_nodes`, `node_member`) loaded every row
+    // of its lane from the directory each time and kept none: on the seat,
+    // 16,249 row reads in a minute in which 3 rows changed.
+    crate::ask::rows::held(dir, Box::pin(gather_read(dir, seed))).await
+}
+
+async fn gather_read<D>(dir: &D, seed: &Seed) -> Result<(GatheredSet, Vec<Stalled>), AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
     crate::ask::counters::bump(&crate::ask::counters::SEAT_GATHERS);
     let scan = Scan::shared(dir).await?;
     let families = seat_families();

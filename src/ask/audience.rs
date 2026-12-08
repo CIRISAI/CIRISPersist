@@ -1044,6 +1044,14 @@ pub async fn owned_nodes<D>(dir: &D, person: &Key) -> Result<Vec<OwnedNode>, Aud
 where
     D: FederationDirectory + ?Sized,
 {
+    // v62.5.3 — over the kept state (a pure read; see `seats::gather`).
+    rows::held(dir, Box::pin(owned_nodes_read(dir, person))).await
+}
+
+async fn owned_nodes_read<D>(dir: &D, person: &Key) -> Result<Vec<OwnedNode>, AudienceError>
+where
+    D: FederationDirectory + ?Sized,
+{
     let family = family_id(OWNERSHIP_PREFIX);
     let mut owners = crate::ask::seats::person_keys(dir, person).await?;
     owners.insert(person.clone());

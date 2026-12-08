@@ -5,6 +5,26 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.5.3] - 2026-12-08
+
+**A seat reading keeps the rows it loads, whoever asks.** 62.5.1 on the
+canonical: 14% of a core for a minute with a full first sync, against 221%
+for the comparable minute on 62.5.0. Bridge's counters for that minute also
+showed 16,249 row reads with 3 rows changed and 3,670 statements held. The
+row cache answered only inside the read doors 62.5.1 named. A seat reading
+the host asks directly (`person_of_key`, `owned_nodes`, `node_member`, the
+owner readings) loaded every row of its lane from the directory each time
+and kept none: 72 seat gathers in the minute, 3 of them inside a door.
+
+- **The seat lane's gather runs over the store's kept state** (`rows::held`),
+  as do `owned_nodes`, `person_directory` and `contacts_of`. Each is a pure
+  read, and the kept generation is read as it starts, so it sees everything
+  committed. A row is then loaded once until it changes, across every seat
+  reading and every door.
+
+Witness: `tests/audience_cost.rs`: `owned_nodes` asked again with no write
+reads no row from the directory.
+
 ## [62.5.2] - 2026-12-08
 
 **A node's address is shown only to whom its own person chose.** On the

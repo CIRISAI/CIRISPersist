@@ -646,6 +646,14 @@ pub async fn person_directory<D>(dir: &D, identity: &Key) -> Result<PersonDirect
 where
     D: FederationDirectory + ?Sized,
 {
+    // v62.5.3 — over the kept state (a pure read).
+    rows::held(dir, Box::pin(person_directory_read(dir, identity))).await
+}
+
+async fn person_directory_read<D>(dir: &D, identity: &Key) -> Result<PersonDirectory, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
     // the key record
     let mut best: Option<(i64, RowId)> = None;
     for id in rows::rows_about_in_family(dir, &family_id("key:record"), identity).await? {
@@ -732,8 +740,14 @@ pub async fn contacts_of<D>(dir: &D, identity: &Key) -> Result<Vec<Contact>, Per
 where
     D: FederationDirectory + ?Sized,
 {
-    let owned = crate::ask::audience::owned_nodes(dir, identity).await?;
-    contacts_in(dir, &owned).await
+    rows::held(
+        dir,
+        Box::pin(async {
+            let owned = crate::ask::audience::owned_nodes(dir, identity).await?;
+            contacts_in(dir, &owned).await
+        }),
+    )
+    .await
 }
 
 async fn contacts_in<D>(dir: &D, owned: &[OwnedNode]) -> Result<Vec<Contact>, PersonError>
