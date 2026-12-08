@@ -11,14 +11,14 @@ name: v62 lane (lint + integration tests on runners)
 on:
   push:
     branches:
-      - 'v62-run'
+      - 'probe-cost-623'
 
 permissions:
   contents: read
   packages: read
 
 concurrency:
-  group: v62-lane-${{ github.ref }}
+  group: probe-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -29,29 +29,6 @@ env:
   CARGO_NET_GIT_FETCH_WITH_CLI: 'true'
 
 jobs:
-  lint:
-    name: lint (lib, bins, integration tests, examples)
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v6
-      - name: Free runner disk
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc \
-                      /usr/local/.ghcup /opt/hostedtoolcache/CodeQL \
-                      /usr/local/share/boost 2>/dev/null || true
-      - uses: dtolnay/rust-toolchain@1.97.0
-        with:
-          components: clippy
-      - uses: ./.github/actions/ciriscache
-        with:
-          plat: linux-x86_64
-      - name: cargo clippy
-        run: |
-          set -euo pipefail
-          F="$(python3 scripts/ci_feature_matrix.py set lint)"
-          cargo clippy --features "$F" --lib --bins --test '*' --examples -- -D warnings
-
   integration:
     name: integration tests (tests/*.rs)
     runs-on: ubuntu-latest
@@ -70,13 +47,13 @@ jobs:
       - name: cargo test (every integration test file, no fail fast)
         run: |
           set -uo pipefail
-          cargo test --features sqlite,postgres,test-anchor --test '*' --no-fail-fast \
-            -- --test-threads=2 2>&1 | tee test.log
+          cargo test --features sqlite,test-anchor --test audience_cost \
+            -- --nocapture 2>&1 | tee test.log
           rc=${PIPESTATUS[0]}
           {
             echo "## v62 lane: integration tests"
             echo '```'
-            grep -E "^     Running|^test result|FAILED|panicked" test.log | sed 's/(target.*//' || true
+            grep -E "^     Running|^test result|FAILED|panicked|AUDIENCE COST" test.log | sed 's/(target.*//' || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
