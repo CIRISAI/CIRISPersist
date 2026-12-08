@@ -704,6 +704,34 @@ async fn a_stranger_reaches_the_person_through_its_node(dsn: &str) {
             .await
             .expect("person rows");
     let listed: Vec<RowId> = page.rows.iter().map(|r| r.row).collect();
+    let owned = ciris_persist::ask::audience::owned_nodes(dir.as_ref(), &p.pen.iss).await;
+    println!(
+        "PROBE owned_nodes(P) = {:?}",
+        owned
+            .as_ref()
+            .map(|v| v.iter().map(|n| n.node == nb.pen.iss).collect::<Vec<_>>())
+    );
+    let fam = ciris_verify_core::namespace_match::family_id("key:record");
+    println!(
+        "PROBE rows_about(key:record, NB) = {:?}; nb_record={nb_record:?}",
+        ciris_persist::ask::rows::rows_about_in_family(dir.as_ref(), &fam, &nb.pen.iss).await
+    );
+    let fam = ciris_verify_core::namespace_match::family_id("identity:occurrence");
+    println!(
+        "PROBE rows_about(occ, NB) = {:?}; nb_route={nb_route:?}",
+        ciris_persist::ask::rows::rows_about_in_family(dir.as_ref(), &fam, &nb.pen.iss).await
+    );
+    for (w, r) in [
+        ("p_record", &p_record),
+        ("nb_record", &nb_record),
+        ("nb_route", &nb_route),
+        ("binding", &binding),
+    ] {
+        println!(
+            "PROBE may_receive({w}, NA) = {:?}",
+            may_receive(dir.as_ref(), r, &na.pen.iss).await
+        );
+    }
     println!(
         "person_rows(P, NA): {} rows; P record={}, binding={}, NB record={}, NB route={}",
         listed.len(),
