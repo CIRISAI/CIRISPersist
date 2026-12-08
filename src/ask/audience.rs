@@ -150,12 +150,17 @@ pub struct AudienceContext {
     pub cited: BTreeSet<RowId>,
     /// v62.3.1 — each peer's standing, read once per context (see
     /// `PeerStanding`). Shared by clones of the context.
-    peers: Arc<std::sync::Mutex<BTreeMap<Key, Arc<PeerStanding>>>>,
+    peers: Arc<std::sync::Mutex<BTreeMap<Key, KeptStanding>>>,
 }
 
 /// The contexts [`AudienceContext::load`] keeps, newest first, by generation.
-static KEPT_CONTEXTS: std::sync::LazyLock<std::sync::Mutex<Vec<(Generation, AudienceContext)>>> =
+static KEPT_CONTEXTS: std::sync::LazyLock<std::sync::Mutex<Vec<(Generation, KeptContext)>>> =
     std::sync::LazyLock::new(Default::default);
+
+type KeptContext = Arc<tokio::sync::OnceCell<AudienceContext>>;
+
+/// One peer's standing in a context: read once, by whoever asks first.
+type KeptStanding = Arc<tokio::sync::OnceCell<Arc<PeerStanding>>>;
 
 /// The most generations [`KEPT_CONTEXTS`] keeps (as `rows::Scan::shared`).
 const KEPT_CONTEXTS_MAX: usize = 2;
@@ -172,40 +177,38 @@ impl AudienceContext {
     {
         // The token is read BEFORE the facts: a context may be newer than
         // its token (the next load then builds again), never older.
-        let token = dir.edition2_generation().await?;
-        let kept = |token: &Generation| {
-            KEPT_CONTEXTS
+        let build = || async {
+            let (counted, cited) = crate::ask::accord::bundle_facts(dir).await?;
+            counters::bump(&counters::CONTEXTS_BUILT);
+            Ok::<_, AudienceError>(Self {
+                counted,
+                cited,
+                peers: Arc::default(),
+            })
+        };
+        let Some(token) = dir.edition2_generation().await? else {
+            return build().await;
+        };
+        let cell = {
+            let mut kept = KEPT_CONTEXTS
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter()
-                .find(|(t, _)| t == token)
-                .map(|(_, c)| c.clone())
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((_, c)) = kept.iter().find(|(t, _)| *t == token) {
+                c.clone()
+            } else {
+                let c: KeptContext = Arc::default();
+                kept.insert(0, (token, c.clone()));
+                kept.truncate(KEPT_CONTEXTS_MAX);
+                c
+            }
         };
-        if let Some(ctx) = token.as_ref().and_then(kept) {
+        if let Some(ctx) = cell.get() {
             counters::bump(&counters::CONTEXTS_SHARED);
-            return Ok(ctx);
+            return Ok(ctx.clone());
         }
-        let (counted, cited) = crate::ask::accord::bundle_facts(dir).await?;
-        counters::bump(&counters::CONTEXTS_BUILT);
-        let ctx = Self {
-            counted,
-            cited,
-            peers: Arc::default(),
-        };
-        let Some(token) = token else {
-            return Ok(ctx);
-        };
-        let mut all = KEPT_CONTEXTS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Another load of this generation finished first: share its
-        // standings.
-        if let Some((_, c)) = all.iter().find(|(t, _)| *t == token) {
-            return Ok(c.clone());
-        }
-        all.insert(0, (token, ctx.clone()));
-        all.truncate(KEPT_CONTEXTS_MAX);
-        Ok(ctx)
+        // One build for every load of this generation; a failed build
+        // leaves the cell empty for the next load.
+        cell.get_or_try_init(build).await.cloned()
     }
 }
 
@@ -670,22 +673,22 @@ impl AudienceContext {
     where
         D: FederationDirectory + ?Sized,
     {
-        let held = self
+        let cell = self
             .peers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(peer)
-            .cloned();
-        if let Some(s) = held {
-            return Ok(s);
-        }
-        let s = Arc::new(peer_standing(dir, peer).await?);
-        counters::bump(&counters::STANDINGS_READ);
-        self.peers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(peer.clone(), Arc::clone(&s));
-        Ok(s)
+            .entry(peer.clone())
+            .or_default()
+            .clone();
+        // Askers of one peer at once share one read; a failed read is not
+        // kept.
+        cell.get_or_try_init(|| async {
+            let s = Arc::new(peer_standing(dir, peer).await?);
+            counters::bump(&counters::STANDINGS_READ);
+            Ok::<_, AudienceError>(s)
+        })
+        .await
+        .cloned()
     }
 }
 

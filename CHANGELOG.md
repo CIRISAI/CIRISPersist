@@ -38,7 +38,8 @@ context per feed page. 62.4.0 and 62.4.1 were never tagged; they ship here.
   is read before the scan, so a kept scan is never older than its token.
   `Scan::of` is unchanged and still builds a fresh one.
 - **`AudienceContext::load` hands out one context per generation**, with the
-  peer standings read so far. Edge keeps loading per page and changes
+  peer standings read so far; loads that miss together share one build, and
+  askers of one peer share one standing read. Edge keeps loading per page and changes
   nothing: a peer's standing is now read once per store change, not once per
   page. Nothing in a context reads the clock or anything but the held
   statements.
@@ -57,8 +58,8 @@ context per feed page. 62.4.0 and 62.4.1 were never tagged; they ship here.
 ### Counted
 
 - **`ask::counters()`** (`ask::Counters`), cumulative per process, for a host
-  to export: scans built and shared, lineage reads and shared, contexts built
-  and shared, standings read, seat gathers.
+  to export: store generations seen, scans built and shared, lineage reads
+  and shared, contexts built and shared, standings read, seat gathers.
 
 ### No bundle re-verification per load (was 62.4.1)
 
@@ -121,7 +122,8 @@ Witness: `tests/ask_addressed_occurrence.rs`
 
 Witness for the sharing: `tests/audience_cost.rs`, both backends. A peer's
 standing is read once over four loads and 81 rows. After one write, four
-reads at once build one scan. With no write, 64 more rows build no scan, no
+reads at once build at most one scan, one context and one standing between
+them. With no write, 64 more rows build no scan, no
 context and no standing. A node P does not own is refused; P binds it, and
 the next read serves it, so nothing kept from before the write answers.
 

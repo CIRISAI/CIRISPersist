@@ -593,6 +593,7 @@ impl Scan {
                 // The newest first; an older generation's scan is dropped
                 // here and freed when its last asker finishes.
                 let c: SharedScan = Arc::default();
+                crate::ask::counters::bump(&crate::ask::counters::GENERATIONS_SEEN);
                 kept.insert(0, (token, c.clone()));
                 kept.truncate(SHARED_SCANS_MAX);
                 c

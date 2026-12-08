@@ -178,7 +178,9 @@ async fn one_more_row_costs_less_than_the_peer(dsn: &str) {
 }
 
 /// v62.5.0 — the scan and the context are shared until the store changes,
-/// and not past it. After a write, four reads at once build ONE scan. Then a
+/// and not past it. A write and four reads at once after it build at most
+/// one scan per generation met (the write's own admission may be the one
+/// that builds it), ONE context and ONE standing. Then a
 /// node NE that P does not own is refused P's rows at `self`; P binds NE (a
 /// write), and the next read serves it: nothing kept from before the write
 /// answered.
@@ -190,15 +192,17 @@ async fn shared_until_the_store_changes(
     rows: &[RowId],
 ) {
     let ne = person(dsn, "node").await;
-    put(store, &ne.record).await;
     let who = ne.pen.iss.clone();
     let before = counters();
+    put(store, &ne.record).await;
+    let written = counters();
     let ask = || may_receive_many(dir, &rows[..4], &who);
     let (a, b, c, d) = tokio::join!(ask(), ask(), ask(), ask());
     let after = counters();
     println!(
-        "SHARED after one write, four reads at once: scans built {}, shared {}, contexts built \
-         {}, shared {}, standings {}, seat gathers {}",
+        "SHARED one write, then four reads at once: generations seen {}, scans built {}, shared \
+         {}, contexts built {}, shared {}, standings {}, seat gathers {}",
+        after.generations_seen - before.generations_seen,
         after.scans_built - before.scans_built,
         after.scans_shared - before.scans_shared,
         after.contexts_built - before.contexts_built,
@@ -206,10 +210,21 @@ async fn shared_until_the_store_changes(
         after.standings_read - before.standings_read,
         after.seat_gathers - before.seat_gathers,
     );
+    assert!(
+        after.scans_built - before.scans_built <= after.generations_seen - before.generations_seen,
+        "at most one scan is built per store generation met"
+    );
+    assert!(
+        after.scans_built - written.scans_built <= 1,
+        "four reads at once after one write build at most one scan between them"
+    );
     assert_eq!(
-        after.scans_built - before.scans_built,
-        1,
-        "four reads at once after one write share one scan"
+        (
+            after.contexts_built - written.contexts_built,
+            after.standings_read - written.standings_read
+        ),
+        (1, 1),
+        "four reads at once after one write build one context and read one standing"
     );
     for out in [a, b, c, d] {
         let out = out.expect("read");
