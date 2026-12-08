@@ -26,6 +26,29 @@ rule in one place, with every fact the caller needs to decide.
     key's person is.
   - `Waiting { lacks }`: never a `No` while a row is missing.
 - `audience::OWNERSHIP_PREFIX` is public.
+- **The kept scan is indexed** (`ask::rows::Scan`). Every seat lookup
+  (`person_of_key`, `owned_nodes`, `node_member`, the owner readings) walked
+  the whole in-memory scan several times: `owner_of` on 62.5.3 took 0.58 ms
+  at 1k bindings and 3.2 ms at 4k, against a flat 200 us on v61, and a node
+  with no rows paid the growth. A scan now holds reverse indexes derived from
+  its rows (by `sub`, by family, by signing key, by named row, by the rows a
+  `key:record` targets, by the key an occurrence row carries), built once with
+  the scan and kept exact by `Scan::advanced` (a changed row's old entries are
+  removed, its new ones added). `naming`, `descendants`, `over`, `of_family`
+  (new), `rows_about`, `rows_by_signer`, `scan_rows_of_family` and `key_lane`
+  look only at the rows they need; `key_lane` runs the same passes over the
+  candidates a new key or lane row makes, so its answer and its pass count are
+  unchanged. The seat gather's walk for membership and delegation rows reads
+  the family index. Each index set that empties is removed, so an advanced scan
+  equals a whole read, indexes included. New counter
+  `Counters::scan_rows_visited`. Roughly 150-250 bytes of index per row.
+  Callers that walk every row for their own reasons (scoring, MLS, claims,
+  moderation, routes) still do.
+  Witnesses: `tests/scan_index.rs` (the same cluster among 20 and 400
+  unrelated rows: each lookup answers as the old walk over every row did,
+  and looks at the same number of rows in both stores, by the counter, not by
+  a timing); `tests/scan_advance.rs` now asserts the advanced scan equals the
+  whole read as a whole value.
 
 Witness: `tests/ask_addressed_occurrence.rs`
 (`a_node_answers_for_a_key_as_the_store_can_say`), both backends: each of
