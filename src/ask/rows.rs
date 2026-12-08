@@ -1232,20 +1232,23 @@ impl<'a> LaneRun<'a> {
             return;
         }
         self.lane.insert(id);
+        // A record that targets ANY lane row is a hit (the walk this replaces
+        // read `r.targets.iter().any(|t| lane.contains(t))` for a record,
+        // whatever the target's family): records targeting this row are
+        // candidates, ahead of it in this pass, behind it in the next.
+        let targeting: Vec<RowId> = scan
+            .index
+            .targeted_by_record
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .copied()
+            .collect();
+        for t in targeting {
+            self.candidate(t);
+        }
         if r.family == self.rec {
             self.joined.insert(id);
-            // Rows that target this one in the same pass see it at once.
-            let targeting: Vec<RowId> = scan
-                .index
-                .targeted_by_record
-                .get(&id)
-                .into_iter()
-                .flatten()
-                .copied()
-                .collect();
-            for t in targeting {
-                self.candidate(t);
-            }
             self.learn_key(r.sub.clone());
         } else if occ {
             for k in r.identity_key_id.iter().chain(&r.occurrence_key_id) {
