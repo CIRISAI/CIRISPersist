@@ -70,12 +70,17 @@ async fn put(e: &Engine, st: &[u8]) -> RowId {
 
 /// `owner` binds `node` (the node voices it too).
 async fn bind_node(store: &Engine, owner: &Person, node: &Person) -> RowId {
+    bind_node_at(store, owner, node, 500).await
+}
+
+/// [`bind_node`], asserted at `at_ms`.
+async fn bind_node_at(store: &Engine, owner: &Person, node: &Person, at_ms: u64) -> RowId {
     let bd = owner_binding(
         &owner.pen,
         &node.pen.iss,
         &["infra:serve".to_owned()],
         &BindingScope::Federation,
-        500,
+        at_ms,
     )
     .expect("binding");
     let o = owner.engine.sign_draft(&bd).await.expect("sign");
@@ -661,9 +666,12 @@ async fn a_stranger_reaches_the_person_through_its_node(dsn: &str) {
     for x in [&p, &nb, &a, &na, &c, &nc] {
         records.push(put(&store, &x.record).await);
     }
-    let binding = bind_node(&store, &p, &nb).await;
-    bind_node(&store, &a, &na).await;
-    bind_node(&store, &c, &nc).await;
+    // Asserted now, as an announce is: the owner reading of a node whose
+    // binding states an instant long past reads no owner.
+    let now = u64::try_from(chrono::Utc::now().timestamp_millis()).expect("now");
+    let binding = bind_node_at(&store, &p, &nb, now).await;
+    bind_node_at(&store, &a, &na, now).await;
+    bind_node_at(&store, &c, &nc, now).await;
     let mut routes = Vec::new();
     for n in [&nb, &nc] {
         let draft = occurrence(
@@ -673,7 +681,7 @@ async fn a_stranger_reaches_the_person_through_its_node(dsn: &str) {
                 identity_key_id: &n.pen.iss,
                 occurrence_key_id: &n.pen.iss,
                 device_class: "server",
-                asserted_at_ms: 5_000,
+                asserted_at_ms: now + 1,
                 valid_until_ms: None,
                 hardware_attestation: None,
                 encryption_pubkeys: None,
