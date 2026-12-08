@@ -649,7 +649,6 @@ async fn the_first_node_serves_a_later_devices_node(dsn: &str) {
 /// carries the binding AND NB's key record and route (the asker reaches P
 /// through NB); it carries no row of a node P does not own.
 async fn a_stranger_reaches_the_person_through_its_node(dsn: &str) {
-    static HEAD: [u8; 32] = [0xC1; 32];
     let p = person(dsn, "user").await;
     let nb = person(dsn, "node").await;
     let a = person(dsn, "user").await;
@@ -665,7 +664,9 @@ async fn a_stranger_reaches_the_person_through_its_node(dsn: &str) {
     bind_node(&store, &a, &na).await;
     bind_node(&store, &c, &nc).await;
     let mut routes = Vec::new();
-    for n in [&nb, &nc] {
+    // A node's own route names its own key record as the roster head: the
+    // owner reading of the node reads the route, and waits on a head not held.
+    for (n, record) in [(&nb, records[1]), (&nc, records[5])] {
         let draft = occurrence(
             &n.pen,
             &Occurrence {
@@ -679,7 +680,7 @@ async fn a_stranger_reaches_the_person_through_its_node(dsn: &str) {
                 encryption_pubkeys: None,
                 transport: None,
                 dial_hints: &[],
-                head: &HEAD,
+                head: &record.0,
                 further_heads: &[],
                 cites: &[],
                 room_binding_xwing_pubkey: None,
