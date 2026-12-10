@@ -47,7 +47,7 @@ jobs:
       - name: cargo test (every integration test file, no fail fast)
         run: |
           set -uo pipefail
-          cargo test --features sqlite,test-anchor --test ask_addressed_occurrence standing_survives \
+          cargo test --features sqlite,test-anchor --test ask_addressed_occurrence standing_survives_in_room \
             -- --nocapture 2>&1 | tee test.log
           rc=${PIPESTATUS[0]}
           {

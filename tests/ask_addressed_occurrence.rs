@@ -1124,6 +1124,111 @@ async fn a_contacts_standing_survives_a_half_voiced_key_of_their_person(dsn: &st
     assert!(matches!(after, MayReceive::Yes), "{after:?}");
 }
 
+/// v62.6.2 (CIRISPersist#1327), the second probe: while the pair's room
+/// forms, the contact's node gets an IN-ROOM owner binding by a room key
+/// (the room key's statement first, the node's voice later). The node's
+/// federation owner must still read as its person, so the standing holds.
+async fn a_contacts_standing_survives_their_nodes_in_room_binding(dsn: &str) {
+    use ciris_persist::ask::produce::{GroupKind, RoomKeyFacts};
+    let a = person(dsn, "user").await;
+    let na = person(dsn, "node").await;
+    let b = person(dsn, "user").await;
+    let nb = person(dsn, "node").await;
+    let ra = person(dsn, "user").await;
+    let store = nb.engine.clone();
+    for x in [&a, &na, &b, &nb] {
+        put(&store, &x.record).await;
+    }
+    bind_node(&store, &a, &na).await;
+    bind_node(&store, &b, &nb).await;
+    address_to(&store, &b, &nb, &a.pen.iss, 2_000).await;
+    let group = ciris_persist::federation::edition2::group_id::derive_group_id(
+        "community",
+        &[ra.pen.iss.as_str()],
+        1000,
+        &[7; 32],
+    );
+    // A's room key: its record (with `room`) is held.
+    let commitment = ciris_verify_core::edition2::room::seat_commitment(
+        &group,
+        &ra.pen.kid,
+        &a.pen.iss,
+        &[5; 32],
+    )
+    .expect("commitment");
+    let xw = vec![0x42u8; 1216];
+    let rec = key_record(&KeyRecord {
+        key: &ra.key,
+        identity_types: &["user"],
+        asserted_at_ms: 900,
+        valid_until_ms: None,
+        evidence: None,
+        room: Some(RoomKeyFacts {
+            room: &group,
+            kind: GroupKind::Community,
+            kem_xwing_pubkey: &xw,
+            seat_commitment: &commitment,
+            voice: None,
+        }),
+        issuer: None,
+    })
+    .expect("room key record");
+    put(&store, &ra.engine.sign_draft(&rec).await.expect("sign")).await;
+    let dir = store.federation_directory();
+    let show = || {
+        let (store, me, peer) = (store.clone(), nb.pen.iss.clone(), na.pen.iss.clone());
+        async move { store.may_show_address(&me, &peer).await.expect("read") }
+    };
+    let owner = || {
+        let (dir, node) = (dir.clone(), na.pen.iss.clone());
+        async move {
+            ciris_persist::ask::accord_root::owner_of(dir.as_ref(), &node)
+                .await
+                .map(|r| r.owner)
+        }
+    };
+    println!(
+        "ROOMBIND before: owner_of(NA) = {:?}; show = {:?}",
+        owner().await,
+        show().await
+    );
+    // The in-room binding of NA by A's room key: the room key's statement.
+    let draft = owner_binding(
+        &ra.pen,
+        &na.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Community(&group),
+        3_000,
+    )
+    .expect("in-room binding");
+    let by_room = ra.engine.sign_draft(&draft).await.expect("room key signs");
+    put(&store, &by_room).await;
+    let half = show().await;
+    println!(
+        "ROOMBIND room key's voice only: owner_of(NA) = {:?}; show = {half:?}",
+        owner().await
+    );
+    let by_node = na
+        .engine
+        .sign_draft(&further_voice(&by_room, &na.pen).expect("voice"))
+        .await
+        .expect("node signs");
+    put(&store, &by_node).await;
+    let whole = show().await;
+    println!(
+        "ROOMBIND both voices: owner_of(NA) = {:?}; show = {whole:?}",
+        owner().await
+    );
+    assert!(
+        matches!(half, MayReceive::Yes),
+        "half-voiced in-room binding: {half:?}"
+    );
+    assert!(
+        matches!(whole, MayReceive::Yes),
+        "concluded in-room binding: {whole:?}"
+    );
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -1194,4 +1299,9 @@ both!(node_answers, a_node_answers_for_a_key_as_the_store_can_say);
 both!(
     standing_survives_half_voiced,
     a_contacts_standing_survives_a_half_voiced_key_of_their_person
+);
+
+both!(
+    standing_survives_in_room_binding,
+    a_contacts_standing_survives_their_nodes_in_room_binding
 );
