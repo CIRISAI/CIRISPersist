@@ -175,7 +175,9 @@ fn lookups(scan: &Scan, c: &Cluster) -> (Vec<BTreeSet<RowId>>, Vec<u64>) {
     (answers, cost)
 }
 
-async fn store(noise: u64) -> (tempfile::TempDir, Engine, Cluster) {
+/// The store, the cluster, and the rows the engine itself seeded before the
+/// cluster was built (the genesis an engine boots with: CIRISPersist#1328).
+async fn store(noise: u64) -> (tempfile::TempDir, Engine, Cluster, u64) {
     let home = tempfile::tempdir().expect("tempdir");
     let dsn = format!("sqlite:///{}", home.path().join("idx.db").display());
     let signer = Arc::new(LocalSigner::from_parts(
@@ -185,18 +187,30 @@ async fn store(noise: u64) -> (tempfile::TempDir, Engine, Cluster) {
         None,
     ));
     let engine = Engine::with_signer(signer, &dsn).await.expect("engine");
+    let seeded = u64::try_from(
+        Scan::of(engine.federation_directory().as_ref())
+            .await
+            .expect("seeded scan")
+            .rows
+            .len(),
+    )
+    .expect("count");
     let cluster = build(engine.federation_directory().as_ref(), noise).await;
-    (home, engine, cluster)
+    (home, engine, cluster, seeded)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lookup_looks_at_what_it_needs_and_answers_as_the_walk_did() {
     let mut costs = Vec::new();
     for noise in [20u64, 400] {
-        let (_home, engine, c) = store(noise).await;
+        let (_home, engine, c, seeded) = store(noise).await;
         let dir = engine.federation_directory();
         let scan = Scan::shared(dir.as_ref()).await.expect("scan");
-        assert_eq!(u64::try_from(scan.rows.len()).expect("count"), 7 + noise);
+        assert_eq!(
+            u64::try_from(scan.rows.len()).expect("count"),
+            seeded + 7 + noise,
+            "the cluster and the noise over what the engine seeded"
+        );
 
         // The answers are the walk's.
         let (answers, cost) = lookups(&scan, &c);

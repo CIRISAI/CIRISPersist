@@ -740,7 +740,8 @@ pub enum NodeAnswersFor {
         owner: Key,
     },
     /// This store knows nodes of the key's person, and the node is not one
-    /// of them. A person who announced a node has said in public which
+    /// of them; or (v62.6.1) the key is a node key, which only that node
+    /// answers for. A person who announced a node has said in public which
     /// nodes answer for them; whether to honour one of their unannounced
     /// nodes anyway is the caller's rule (a seat refuses it today).
     NoNotAmongKnown,
@@ -799,11 +800,16 @@ where
     if node == key {
         return Ok(NodeAnswersFor::Yes);
     }
-    if crate::ask::admit::identity_types_of(dir, key)
-        .await?
-        .is_none()
-    {
+    let Some(types) = crate::ask::admit::identity_types_of(dir, key).await? else {
         return Ok(NodeAnswersFor::CannotSay);
+    };
+    // v62.6.1 (CIRISPersist#1326) — a node key is answered for by that node
+    // alone: any other claimer is a No, whatever the store knows of the
+    // node's person. It was `CannotSay` where the person's nodes were not
+    // known, and a seat honours that unchecked, so mail addressed to one
+    // node's key could be delivered to another node.
+    if types.iter().any(|t| t == "node") {
+        return Ok(NodeAnswersFor::NoNotAmongKnown);
     }
     let person = match seats::person_of_key(dir, key).await {
         Ok(p) => p.unwrap_or_else(|| key.clone()),

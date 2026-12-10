@@ -984,8 +984,9 @@ async fn a_node_answers_for_a_key_as_the_store_can_say(dsn: &str) {
     let nx = person(dsn, "node").await;
     let q = person(dsn, "user").await;
     let u = person(dsn, "user").await;
+    let ny = person(dsn, "node").await;
     let store = person(dsn, "node").await.engine;
-    for x in [&p, &nb, &c, &nc, &nx, &q] {
+    for x in [&p, &nb, &c, &nc, &nx, &q, &ny] {
         put(&store, &x.record).await;
     }
     bind_node(&store, &p, &nb).await;
@@ -1007,6 +1008,10 @@ async fn a_node_answers_for_a_key_as_the_store_can_say(dsn: &str) {
             ask(&nx, &q).await,
         ),
         ("a node for a key with no record held", ask(&nb, &u).await),
+        (
+            "an unbound node for another unbound node's key",
+            ask(&ny, &nx).await,
+        ),
     ];
     for (what, a) in &cases {
         println!("NODE ANSWERS FOR {what}: {a:?}");
@@ -1022,6 +1027,9 @@ async fn a_node_answers_for_a_key_as_the_store_can_say(dsn: &str) {
     assert_eq!(cases[3].1, A::NoNotAmongKnown);
     assert_eq!(cases[4].1, A::CannotSay);
     assert_eq!(cases[5].1, A::CannotSay);
+    // v62.6.1 (CIRISPersist#1326): a node key is answered for by that node
+    // alone, even where nothing is known of its person.
+    assert_eq!(cases[6].1, A::NoNotAmongKnown);
 }
 
 fn big<F, Fut>(f: F)

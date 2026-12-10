@@ -231,19 +231,43 @@ pub fn content_master_key(create_seed_if_absent: bool) -> ContentMasterSource {
 /// Only the HARDWARE arm is cached: a software master lives in the database
 /// row and is read there.
 pub async fn hardware_content_master_cached() -> Option<[u8; 32]> {
+    hardware_content_master_cached_or_reason().await.ok()
+}
+
+/// v62.6.1 (CIRISPersist#1329) — [`hardware_content_master_cached`] with the
+/// reason the derivation failed, where it failed: not hardware-backed, the
+/// seed absent, or the seed present and not deriving. The cached path used
+/// to map every failure to `None`, so a refusal could not say which.
+pub async fn hardware_content_master_cached_or_reason() -> Result<[u8; 32], String> {
     static CACHE: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
     if let Some(v) = CACHE.get() {
-        return Some(*v);
+        return Ok(*v);
     }
     // Re-derivation of a master in use: NEVER mint a seed (§11.7).
     let derived = crate::host::rt::try_dispatch_blocking(|| match content_master_key(false) {
-        ContentMasterSource::Hardware { key, .. } => Some(*key),
-        ContentMasterSource::SoftwareFallback { .. } => None,
+        ContentMasterSource::Hardware { key, .. } => Ok(*key),
+        ContentMasterSource::SoftwareFallback { reason } => Err(reason),
     })
     .await
-    .ok()
-    .flatten();
-    remember_only_success(&CACHE, derived)
+    .map_err(|e| format!("the derivation did not finish: {e}"))
+    .and_then(|r| r);
+    match derived {
+        Ok(key) => remember_only_success(&CACHE, Some(key)).ok_or_else(String::new),
+        Err(reason) => Err(reason),
+    }
+}
+
+/// v62.6.1 (CIRISPersist#1329) — where the hardware-sealed seed is looked
+/// for: `$CIRIS_DATA_DIR/keyring`, resolved, or that the variable is unset.
+fn keyring_dir_note() -> String {
+    match std::env::var("CIRIS_DATA_DIR") {
+        Ok(d) if !d.is_empty() => {
+            let dir = std::path::PathBuf::from(d).join("keyring");
+            let shown = std::fs::canonicalize(&dir).unwrap_or(dir);
+            format!("looked in the keyring directory {}", shown.display())
+        }
+        _ => "CIRIS_DATA_DIR is not set, so no keyring directory was looked in".to_owned(),
+    }
 }
 
 /// §11.8 / I29 — **the cache remembers only success.** A transient TPM or
@@ -270,14 +294,16 @@ pub async fn resolve_persisted_content_master_cached(
     stored_b64: Option<&str>,
 ) -> Result<[u8; 32], AtRestError> {
     if key_kind == "hardware" {
-        return hardware_content_master_cached().await.ok_or_else(|| {
-            AtRestError::Crypto(
-                "content master is recorded hardware-rooted but the hardware-sealed seed \
-                 cannot be reached on this host — refusing to re-mint over a corpus sealed \
-                 under it (BLOB_ENCRYPTION_AT_REST.md §11.7)"
-                    .to_owned(),
-            )
-        });
+        return hardware_content_master_cached_or_reason()
+            .await
+            .map_err(|reason| {
+                AtRestError::Crypto(format!(
+                    "content master is recorded hardware-rooted but the hardware-sealed seed \
+                     cannot be reached on this host ({reason}; {}) — refusing to re-mint over a \
+                     corpus sealed under it (BLOB_ENCRYPTION_AT_REST.md §11.7)",
+                    keyring_dir_note()
+                ))
+            });
     }
     resolve_persisted_content_master(key_kind, stored_b64)
 }
@@ -326,9 +352,10 @@ pub fn resolve_persisted_content_master(
             ContentMasterSource::Hardware { key, .. } => Ok(*key),
             ContentMasterSource::SoftwareFallback { reason } => Err(AtRestError::Crypto(format!(
                 "content master is recorded hardware-rooted but the hardware-sealed seed \
-                 is unreachable ({reason}); everything sealed under it — including the \
+                 is unreachable ({reason}; {}); everything sealed under it — including the \
                  content-KEM private halves — cannot be decrypted without it. Refusing to \
-                 mint a replacement, which would report success over an unreadable corpus"
+                 mint a replacement, which would report success over an unreadable corpus",
+                keyring_dir_note()
             ))),
         },
         ("software", None) => Err(AtRestError::Crypto(

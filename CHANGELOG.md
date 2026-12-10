@@ -5,6 +5,59 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.6.1] - 2026-12-10
+
+**The kept state no longer copies the whole store per change, and keeps two
+generations, not eight (CIRISPersist#1330).** A read-only walk of the
+canonical's heap (server 0.6.7, persist v62.5.3, about 14,300 rows) found
+ten copies of the whole store's scan alive: about 1.9 KB per row per copy,
+about 19 KB per row in all. Every admitted row made a new generation by a
+deep copy of every row's sets and strings, about 27 MB per changed row,
+growing with the store.
+
+- **Rows and index sets are shared between generations.** `Scan::rows` holds
+  `Arc<ScanRow>`, and each index entry an `Arc` set copied only when that
+  set changes. An advance copies the maps' spines and what changed, not
+  every row. The spines are still copied per change, so this bounds the
+  per-row cost; it does not make memory independent of the store. Serving
+  these selectors from the store's own indexes is the next minor.
+- **Two generations kept**, scans and audience contexts both: the present
+  one and the one just passed (was 8 each).
+- **The row cache has a byte budget (64 MiB, estimated) and evicts the least
+  recently used**, where it held 32,768 rows and then dropped them all at
+  once.
+- **Gauges in `ask::counters()`**: `scan_rows`, `scan_generations_kept`,
+  `row_cache_bytes`, `row_cache_rows`, and the count `row_cache_evicted`.
+  The server serializes the struct already (`persist_ask`).
+- **`Scan::rows` values are `Arc<ScanRow>`** (they were `ScanRow`): code that
+  reads them through `.` is unchanged; code that names the value type is not.
+
+**`node_answers_for`: a node key is answered for by that node alone
+(CIRISPersist#1326).** For a node key whose person's nodes the store did
+not know, another claiming node read `CannotSay`. A seat honours that
+unchecked, so mail addressed to one node's key could be delivered to
+another. It now answers `NoNotAmongKnown`. No new variant.
+
+**The at-rest refusal says which step failed and where it looked
+(CIRISPersist#1329).** The cached resolver the backends call mapped every
+failed derivation to `None`. It now keeps the reason (not hardware-backed;
+the seed absent; the seed present and not deriving), and both refusals name
+the resolved keyring directory (`$CIRIS_DATA_DIR/keyring`).
+`at_rest_cascade::hardware_content_master_cached_or_reason` is the new read.
+
+**`tests/scan_index.rs` counts the rows the engine seeds (CIRISPersist#1328).**
+The v62.6.0 lane failed on the fixture's row count before any lookup was
+checked: the engine boots with the genesis's five rows. The count now allows
+for them, so the index's answers are checked against the walk.
+
+Witnesses:
+- `tests/kept_memory.rs`: a counting allocator. At 200 and 800 rows one
+  advance allocates under 400 bytes per row (the deep copy was about 1.9 KB),
+  and at most two generations are kept.
+- `tests/ask_addressed_occurrence.rs`: an unbound node claiming another
+  unbound node's key is `NoNotAmongKnown`.
+- `tests/scan_index.rs`, now reaching its answer checks.
+
 ## [62.6.0] - 2026-12-08
 
 **One reading of "does this node answer for this key".** Edge's adapter

@@ -23,6 +23,17 @@ pub(crate) static STANDINGS_READ: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SEAT_GATHERS: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCAN_ROWS_VISITED: AtomicU64 = AtomicU64::new(0);
 
+/// v62.6.1 (CIRISPersist#1330) — gauges: what is held now, not a count.
+pub(crate) static SCAN_ROWS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static SCAN_GENERATIONS_KEPT: AtomicU64 = AtomicU64::new(0);
+pub(crate) static ROW_CACHE_BYTES: AtomicU64 = AtomicU64::new(0);
+pub(crate) static ROW_CACHE_ROWS: AtomicU64 = AtomicU64::new(0);
+pub(crate) static ROW_CACHE_EVICTED: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn set(c: &AtomicU64, n: usize) {
+    c.store(u64::try_from(n).unwrap_or(u64::MAX), Ordering::Relaxed);
+}
+
 pub(crate) fn bump(c: &AtomicU64) {
     c.fetch_add(1, Ordering::Relaxed);
 }
@@ -34,6 +45,18 @@ pub(crate) fn add(c: &AtomicU64, n: usize) {
 /// The counts, read together (each is exact; the set is not one instant).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counters {
+    /// v62.6.1 (gauge) — rows in the most recently kept scan.
+    pub scan_rows: u64,
+    /// v62.6.1 (gauge) — scan generations kept (at most 2).
+    pub scan_generations_kept: u64,
+    /// v62.6.1 (gauge) — the estimated bytes the row cache last written
+    /// holds (its budget is 64 MiB).
+    pub row_cache_bytes: u64,
+    /// v62.6.1 (gauge) — the rows that cache holds.
+    pub row_cache_rows: u64,
+    /// v62.6.1 — rows the row cache let go, least recently used first, to
+    /// stay within its budget.
+    pub row_cache_evicted: u64,
     /// Store generations the scan memo has met: a token it did not hold when
     /// a scan was asked for. The denominator of "scans built per store
     /// change" (a change nobody asked a scan after is not seen).
@@ -95,6 +118,11 @@ pub struct Counters {
 pub fn counters() -> Counters {
     let get = |c: &AtomicU64| c.load(Ordering::Relaxed);
     Counters {
+        scan_rows: get(&SCAN_ROWS),
+        scan_generations_kept: get(&SCAN_GENERATIONS_KEPT),
+        row_cache_bytes: get(&ROW_CACHE_BYTES),
+        row_cache_rows: get(&ROW_CACHE_ROWS),
+        row_cache_evicted: get(&ROW_CACHE_EVICTED),
         generations_seen: get(&GENERATIONS_SEEN),
         scans_built: get(&SCANS_BUILT),
         scans_shared: get(&SCANS_SHARED),

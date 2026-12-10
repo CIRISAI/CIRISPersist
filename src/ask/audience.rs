@@ -171,7 +171,9 @@ type KeptOf = ([u8; 16], KeptContext);
 type KeptStanding = Arc<tokio::sync::OnceCell<Arc<PeerStanding>>>;
 
 /// The most generations [`KEPT_CONTEXTS`] keeps (as `rows::Scan::shared`).
-const KEPT_CONTEXTS_MAX: usize = 8;
+/// v62.6.1 (CIRISPersist#1330): was 8; each context holds its generation's
+/// kept scan alive.
+const KEPT_CONTEXTS_MAX: usize = 2;
 
 impl AudienceContext {
     /// The context of the store's present generation: built on the first

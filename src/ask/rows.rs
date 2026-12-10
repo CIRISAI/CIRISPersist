@@ -7,7 +7,7 @@ use crate::federation::edition2::receipts::statement_id_of;
 use crate::federation::edition2::store::{StatementCursor, MAX_PAGE};
 use crate::federation::FederationDirectory;
 use crate::present::{Key, PRow, PresentError};
-use ciris_verify_core::cde::Value;
+use ciris_verify_core::cde::{self, Value};
 use ciris_verify_core::edition2::identity_ref;
 use ciris_verify_core::namespace_match::family_id;
 use sha2::{Digest, Sha256};
@@ -522,12 +522,74 @@ pub struct Kept {
 
 type KeptScan = Kept;
 
-/// The most loaded rows a [`RowCache`] keeps. At the cap it drops every
-/// entry and starts over (no eviction by age). It holds at most one entry
-/// per row id asked for, so it is also bounded by the rows the store has
-/// held. An entry is the presented row: its decoded payload and facts, not
-/// its statement bytes or signatures.
-const ROW_CACHE_MAX: usize = 32_768;
+/// v62.6.1 (CIRISPersist#1330) — the bytes a [`RowCache`] holds at most
+/// (an estimate: see [`estimate`]). Past it the least recently used entries
+/// go. It was a count (32,768) at which every entry was dropped at once,
+/// which on a store larger than the cap reloaded everything on a cycle.
+const ROW_CACHE_BUDGET: usize = 64 << 20;
+
+/// An estimate of what a loaded row holds in memory: its payload's encoding
+/// and a fixed allowance per voice and per entry. A gauge and an eviction
+/// weight, not a measurement.
+fn estimate(row: &Loaded) -> usize {
+    const ENTRY: usize = 512;
+    const VOICE: usize = 256;
+    match row {
+        Loaded::Row(p) => {
+            ENTRY + VOICE * p.voices.len() + p.payload.as_ref().map_or(0, |v| cde::encode(v).len())
+        }
+        Loaded::NotPresentable {
+            names, statements, ..
+        }
+        | Loaded::Object { names, statements } => ENTRY + 32 * (names.len() + statements.len()),
+        Loaded::Absent => ENTRY,
+    }
+}
+
+/// One loaded row: the generation count that read it, the row, its
+/// [`estimate`], and when it was last used.
+#[derive(Debug)]
+struct Cached {
+    at: u64,
+    row: Loaded,
+    bytes: usize,
+    used: u64,
+}
+
+/// The rows [`load_row`] has read, least recently used first out once the
+/// [`ROW_CACHE_BUDGET`] is passed.
+#[derive(Debug, Default)]
+struct Lru {
+    entries: BTreeMap<RowId, Cached>,
+    /// Use tick → row: the eviction order.
+    order: BTreeMap<u64, RowId>,
+    tick: u64,
+    bytes: usize,
+}
+
+impl Lru {
+    fn touch(&mut self, id: &RowId) {
+        self.tick += 1;
+        let tick = self.tick;
+        if let Some(c) = self.entries.get_mut(id) {
+            self.order.remove(&c.used);
+            c.used = tick;
+            self.order.insert(tick, *id);
+        }
+    }
+
+    fn take(&mut self, id: &RowId) {
+        if let Some(c) = self.entries.remove(id) {
+            self.order.remove(&c.used);
+            self.bytes -= c.bytes;
+        }
+    }
+
+    fn gauges(&self) {
+        crate::ask::counters::set(&crate::ask::counters::ROW_CACHE_BYTES, self.bytes);
+        crate::ask::counters::set(&crate::ask::counters::ROW_CACHE_ROWS, self.entries.len());
+    }
+}
 
 /// The rows [`load_row`] has read, each with the generation count of the
 /// [`Kept`] that read it, and for each changed row the count at which a
@@ -538,7 +600,7 @@ const ROW_CACHE_MAX: usize = 32_768;
 /// advances past it, and the entry then no longer answers.
 #[derive(Debug, Default)]
 struct RowCache {
-    loaded: std::sync::Mutex<BTreeMap<RowId, (u64, Loaded)>>,
+    loaded: std::sync::Mutex<Lru>,
     changed: std::sync::Mutex<BTreeMap<RowId, u64>>,
 }
 
@@ -551,26 +613,51 @@ impl RowCache {
             .get(id)
             .copied()
             .unwrap_or(0);
-        self.loaded
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
-            .filter(|(at, _)| *at >= since)
-            .map(|(_, l)| l.clone())
-    }
-
-    fn put(&self, id: RowId, at: u64, row: Loaded) {
-        let mut loaded = self
+        let mut lru = self
             .loaded
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if loaded.len() >= ROW_CACHE_MAX {
-            loaded.clear();
-        }
+        let row = lru
+            .entries
+            .get(id)
+            .filter(|c| c.at >= since)
+            .map(|c| c.row.clone())?;
+        lru.touch(id);
+        Some(row)
+    }
+
+    fn put(&self, id: RowId, at: u64, row: Loaded) {
+        let mut lru = self
+            .loaded
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // Never replace a later read by an earlier one.
-        if loaded.get(&id).is_none_or(|(had, _)| *had <= at) {
-            loaded.insert(id, (at, row));
+        if lru.entries.get(&id).is_some_and(|c| c.at > at) {
+            return;
         }
+        lru.take(&id);
+        let bytes = estimate(&row);
+        lru.tick += 1;
+        let used = lru.tick;
+        lru.entries.insert(
+            id,
+            Cached {
+                at,
+                row,
+                bytes,
+                used,
+            },
+        );
+        lru.order.insert(used, id);
+        lru.bytes += bytes;
+        while lru.bytes > ROW_CACHE_BUDGET {
+            let Some((_, oldest)) = lru.order.first_key_value().map(|(t, i)| (*t, *i)) else {
+                break;
+            };
+            lru.take(&oldest);
+            crate::ask::counters::bump(&crate::ask::counters::ROW_CACHE_EVICTED);
+        }
+        lru.gauges();
     }
 
     fn mark(&self, changed: &[RowId], at: u64) {
@@ -637,10 +724,13 @@ type KeptOf = ([u8; 16], SharedScan);
 static SHARED_SCANS: std::sync::LazyLock<std::sync::Mutex<Vec<KeptOf>>> =
     std::sync::LazyLock::new(Default::default);
 
-/// The most generations [`SHARED_SCANS`] keeps: the present one and those
-/// just passed, of each store open in the process (a harness runs several).
-/// A scan holds each row's names and keys, not its bytes.
-const SHARED_SCANS_MAX: usize = 8;
+/// The most generations [`SHARED_SCANS`] keeps: the present one and the one
+/// just passed (an asker still reading it, and the base the next advance
+/// starts from). v62.6.1 (CIRISPersist#1330): was 8; with every generation
+/// a whole-store copy, ten were alive on the canonical. A process with
+/// several stores (a test binary, a harness) rebuilds more often; it never
+/// answers wrong.
+const SHARED_SCANS_MAX: usize = 2;
 
 /// The fewest changed rows past which [`Scan::shared`] may read the whole
 /// store again and not advance (it advances up to a quarter of the scan).
@@ -653,7 +743,13 @@ const ADVANCE_MAX: usize = 64;
 pub struct Scan {
     /// One entry per held row id. Read it; do not change it: the lookups
     /// below go through an index derived from it ([`ScanIndex`]).
-    pub rows: BTreeMap<RowId, ScanRow>,
+    ///
+    /// v62.6.1 (CIRISPersist#1330) — each entry is shared (`Arc`) between the
+    /// generations of a kept scan: an advance copies the map's spine and the
+    /// rows that changed, never every row's sets and strings. On the
+    /// canonical each advance deep-copied the whole store's index (about
+    /// 27 MB per admitted row at 14,300 rows) and ten copies were alive.
+    pub rows: BTreeMap<RowId, Arc<ScanRow>>,
     /// v62.6.0 — the reverse indexes of `rows`, kept exact by [`Scan::of`]
     /// and [`Scan::advanced`]. Derived, so it takes part in equality: an
     /// advanced scan equals a whole read only if its indexes do too.
@@ -667,31 +763,35 @@ pub struct Scan {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct ScanIndex {
     /// The rows of each CWT `sub`.
-    by_sub: BTreeMap<String, BTreeSet<RowId>>,
+    by_sub: BTreeMap<String, IdSet>,
     /// The rows each signing key (identity reference) has a statement of.
-    by_signer: BTreeMap<String, BTreeSet<RowId>>,
+    by_signer: BTreeMap<String, IdSet>,
     /// The rows of each family id.
-    by_family: BTreeMap<String, BTreeSet<RowId>>,
+    by_family: BTreeMap<String, IdSet>,
     /// For each row id, the rows that name it (in any `refs` member, or
     /// `attached_head_digest`).
-    named_by: BTreeMap<RowId, BTreeSet<RowId>>,
+    named_by: BTreeMap<RowId, IdSet>,
     /// For each row id, the `key:record` rows that name it under
     /// `refs.target` (the only rows whose targets a lane reads).
-    targeted_by_record: BTreeMap<RowId, BTreeSet<RowId>>,
+    targeted_by_record: BTreeMap<RowId, IdSet>,
     /// For each key, the occurrence rows (`identity:occurrence` and its
     /// revocation) whose `identity_key_id` or `occurrence_key_id` is it.
-    by_occurrence_key: BTreeMap<String, BTreeSet<RowId>>,
+    by_occurrence_key: BTreeMap<String, IdSet>,
 }
 
+/// v62.6.1 — one index entry's rows, shared between generations: an
+/// advance copies a set only when it changes that set (`Arc::make_mut`).
+type IdSet = Arc<BTreeSet<RowId>>;
+
 /// Put `id` under `key` in an index map.
-fn index_add<K: Ord>(m: &mut BTreeMap<K, BTreeSet<RowId>>, key: K, id: RowId) {
-    m.entry(key).or_default().insert(id);
+fn index_add<K: Ord>(m: &mut BTreeMap<K, IdSet>, key: K, id: RowId) {
+    Arc::make_mut(m.entry(key).or_default()).insert(id);
 }
 
 /// Take `id` out from under `key`, dropping the entry if it empties.
-fn index_remove<K: Ord>(m: &mut BTreeMap<K, BTreeSet<RowId>>, key: &K, id: &RowId) {
+fn index_remove<K: Ord>(m: &mut BTreeMap<K, IdSet>, key: &K, id: &RowId) {
     if let Some(set) = m.get_mut(key) {
-        set.remove(id);
+        Arc::make_mut(set).remove(id);
         if set.is_empty() {
             m.remove(key);
         }
@@ -760,7 +860,7 @@ impl Scan {
     where
         D: FederationDirectory + ?Sized,
     {
-        let mut rows: BTreeMap<RowId, ScanRow> = BTreeMap::new();
+        let mut rows: BTreeMap<RowId, Arc<ScanRow>> = BTreeMap::new();
         let mut cursor: Option<StatementCursor> = None;
         let mut read = 0usize;
         loop {
@@ -782,7 +882,7 @@ impl Scan {
     }
 
     /// v62.6.0 — a scan of `rows`, its indexes derived.
-    fn from_rows(rows: BTreeMap<RowId, ScanRow>) -> Scan {
+    fn from_rows(rows: BTreeMap<RowId, Arc<ScanRow>>) -> Scan {
         let mut index = ScanIndex::default();
         for (id, r) in &rows {
             index.add(*id, r);
@@ -792,7 +892,7 @@ impl Scan {
 
     /// Fold one held statement into the rows: a signed object is passed
     /// over, a row statement that does not decode is an error.
-    fn fold(rows: &mut BTreeMap<RowId, ScanRow>, bytes: &[u8]) -> Result<(), Error> {
+    fn fold(rows: &mut BTreeMap<RowId, Arc<ScanRow>>, bytes: &[u8]) -> Result<(), Error> {
         match kind_of(bytes) {
             Kind::Object => return Ok(()),
             Kind::Unreadable => {
@@ -810,31 +910,34 @@ impl Scan {
             why,
         })?;
         let e = rows.entry(v.row_id).or_insert_with(|| {
-            let mut names: BTreeSet<RowId> = v.names.iter().map(|n: &Name| n.row).collect();
-            names.extend(attached_digest(&v.payload));
-            ScanRow {
-                family: v.family.clone(),
-                sub: v.sub.clone(),
-                author: v.author.clone(),
-                names,
-                keys: BTreeSet::new(),
-                statements: BTreeSet::new(),
-                identity_key_id: text(&v.payload, "identity_key_id"),
-                occurrence_key_id: text(&v.payload, "occurrence_key_id"),
-                targets: v
-                    .names
-                    .iter()
-                    .filter(|n| n.role == "target")
-                    .map(|n| n.row)
-                    .collect(),
-                destination_hash: v.payload.get_text("transport_destination").map(|td| {
-                    td.get_text("destination_hash")
-                        .and_then(Value::as_bytes)
-                        .map(<[u8]>::to_vec)
-                        .unwrap_or_default()
-                }),
-            }
+            Arc::new({
+                let mut names: BTreeSet<RowId> = v.names.iter().map(|n: &Name| n.row).collect();
+                names.extend(attached_digest(&v.payload));
+                ScanRow {
+                    family: v.family.clone(),
+                    sub: v.sub.clone(),
+                    author: v.author.clone(),
+                    names,
+                    keys: BTreeSet::new(),
+                    statements: BTreeSet::new(),
+                    identity_key_id: text(&v.payload, "identity_key_id"),
+                    occurrence_key_id: text(&v.payload, "occurrence_key_id"),
+                    targets: v
+                        .names
+                        .iter()
+                        .filter(|n| n.role == "target")
+                        .map(|n| n.row)
+                        .collect(),
+                    destination_hash: v.payload.get_text("transport_destination").map(|td| {
+                        td.get_text("destination_hash")
+                            .and_then(Value::as_bytes)
+                            .map(<[u8]>::to_vec)
+                            .unwrap_or_default()
+                    }),
+                }
+            })
         });
+        let e = Arc::make_mut(e);
         e.keys.insert(identity_ref(&v.kid));
         e.statements.insert(v.statement_id);
         Ok(())
@@ -929,6 +1032,7 @@ impl Scan {
                 crate::ask::counters::bump(&crate::ask::counters::GENERATIONS_SEEN);
                 kept.insert(0, (generation.token, c.clone()));
                 kept.truncate(SHARED_SCANS_MAX);
+                crate::ask::counters::set(&crate::ask::counters::SCAN_GENERATIONS_KEPT, kept.len());
                 c
             }
         };
@@ -941,6 +1045,7 @@ impl Scan {
         let kept = cell
             .get_or_try_init(|| Self::read_or_advance(dir, generation))
             .await?;
+        crate::ask::counters::set(&crate::ask::counters::SCAN_ROWS, kept.scan.rows.len());
         Ok(Some(kept.clone()))
     }
 
@@ -1006,7 +1111,12 @@ impl Scan {
     /// `attached_head_digest`).
     #[must_use]
     pub fn naming(&self, id: &RowId) -> BTreeSet<RowId> {
-        let out = self.index.named_by.get(id).cloned().unwrap_or_default();
+        let out = self
+            .index
+            .named_by
+            .get(id)
+            .map(|s| (**s).clone())
+            .unwrap_or_default();
         Self::visited(out.len());
         out
     }
@@ -1019,7 +1129,7 @@ impl Scan {
             .index
             .by_family
             .get(family)
-            .cloned()
+            .map(|s| (**s).clone())
             .unwrap_or_default();
         Self::visited(out.len());
         out
@@ -1028,14 +1138,24 @@ impl Scan {
     /// v62.6.0 — every held row a statement of which is signed by `key` (an
     /// identity reference).
     fn signed_by(&self, key: &str) -> BTreeSet<RowId> {
-        let out = self.index.by_signer.get(key).cloned().unwrap_or_default();
+        let out = self
+            .index
+            .by_signer
+            .get(key)
+            .map(|s| (**s).clone())
+            .unwrap_or_default();
         Self::visited(out.len());
         out
     }
 
     /// v62.6.0 — every held row whose `sub` is `sub`.
     fn about(&self, sub: &str) -> BTreeSet<RowId> {
-        let out = self.index.by_sub.get(sub).cloned().unwrap_or_default();
+        let out = self
+            .index
+            .by_sub
+            .get(sub)
+            .map(|s| (**s).clone())
+            .unwrap_or_default();
         Self::visited(out.len());
         out
     }
@@ -1052,7 +1172,13 @@ impl Scan {
         let mut queue: VecDeque<RowId> = seeds.iter().copied().collect();
         let mut seen = 0usize;
         while let Some(id) = queue.pop_front() {
-            for d in self.index.named_by.get(&id).into_iter().flatten() {
+            for d in self
+                .index
+                .named_by
+                .get(&id)
+                .into_iter()
+                .flat_map(|s| s.iter())
+            {
                 seen += 1;
                 if out.insert(*d) {
                     queue.push_back(*d);
@@ -1157,10 +1283,15 @@ impl<'a> LaneRun<'a> {
         }
         let idx = &self.scan.index;
         let mut made: Vec<RowId> = Vec::new();
-        for id in idx.by_sub.get(&k).into_iter().flatten() {
+        for id in idx.by_sub.get(&k).into_iter().flat_map(|s| s.iter()) {
             made.push(*id);
         }
-        for id in idx.by_occurrence_key.get(&k).into_iter().flatten() {
+        for id in idx
+            .by_occurrence_key
+            .get(&k)
+            .into_iter()
+            .flat_map(|s| s.iter())
+        {
             made.push(*id);
         }
         self.ks.insert(k);
@@ -1241,7 +1372,7 @@ impl<'a> LaneRun<'a> {
             .targeted_by_record
             .get(&id)
             .into_iter()
-            .flatten()
+            .flat_map(|s| s.iter())
             .copied()
             .collect();
         for t in targeting {
@@ -1267,7 +1398,7 @@ impl<'a> LaneRun<'a> {
             .targeted_by_record
             .get(id)
             .into_iter()
-            .flatten()
+            .flat_map(|s| s.iter())
             .any(|j| self.lane.contains(j) && !self.joined.contains(j))
     }
 }
