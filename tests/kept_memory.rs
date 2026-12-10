@@ -147,7 +147,7 @@ async fn an_advance_does_not_copy_every_row() {
         c.scan_rows, c.scan_generations_kept, c.row_cache_rows, c.row_cache_bytes
     );
     assert!(
-        c.scan_generations_kept <= 2,
+        c.scan_generations_kept <= 3,
         "at most two generations are kept: {}",
         c.scan_generations_kept
     );

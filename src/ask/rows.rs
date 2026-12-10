@@ -726,7 +726,8 @@ static SHARED_SCANS: std::sync::LazyLock<std::sync::Mutex<Vec<KeptOf>>> =
 
 /// The most generations [`SHARED_SCANS`] keeps: the present one and the one
 /// just passed (an asker still reading it, and the base the next advance
-/// starts from). v62.6.1 (CIRISPersist#1330): was 8; with every generation
+/// starts from), plus the newest finished one where both of those are still
+/// being built. v62.6.1 (CIRISPersist#1330): was 8; with every generation
 /// a whole-store copy, ten were alive on the canonical. A process with
 /// several stores (a test binary, a harness) rebuilds more often; it never
 /// answers wrong.
@@ -1031,7 +1032,21 @@ impl Scan {
                 let c: SharedScan = Arc::default();
                 crate::ask::counters::bump(&crate::ask::counters::GENERATIONS_SEEN);
                 kept.insert(0, (generation.token, c.clone()));
-                kept.truncate(SHARED_SCANS_MAX);
+                // v62.6.1 — keep the newest FINISHED scan as well, as the base
+                // the next advance starts from: under a burst of changes the
+                // two newest generations may both still be building, and
+                // dropping the last finished one made the next build read
+                // the whole store (Server's seat run: 11 whole reads where
+                // eight kept generations had needed 1).
+                let finished = kept.iter().position(|(_, c)| c.initialized());
+                match finished {
+                    Some(i) if i >= SHARED_SCANS_MAX => {
+                        let base = kept.remove(i);
+                        kept.truncate(SHARED_SCANS_MAX);
+                        kept.push(base);
+                    }
+                    _ => kept.truncate(SHARED_SCANS_MAX),
+                }
                 crate::ask::counters::set(&crate::ask::counters::SCAN_GENERATIONS_KEPT, kept.len());
                 c
             }

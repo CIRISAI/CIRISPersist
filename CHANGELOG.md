@@ -22,7 +22,10 @@ growing with the store.
   per-row cost; it does not make memory independent of the store. Serving
   these selectors from the store's own indexes is the next minor.
 - **Two generations kept**, scans and audience contexts both: the present
-  one and the one just passed (was 8 each).
+  one and the one just passed (was 8 each). Where both are still being
+  built, the newest finished scan is kept too, as the base the next advance
+  starts from; without it a burst of changes made the next build read the
+  whole store (11 whole reads where 1 had been, on Server's seat run).
 - **The row cache has a byte budget (64 MiB, estimated) and evicts the least
   recently used**, where it held 32,768 rows and then dropped them all at
   once.
