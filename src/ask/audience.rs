@@ -1104,22 +1104,37 @@ where
     let key_record = family_id("key:record");
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
-        // A binding not presentable yet stays in: the owner reading then
-        // waits on it (fail closed), never reads the node as unowned.
-        let Loaded::Row(r) = rows::load_row(dir, id).await? else {
-            out.push(*id);
-            continue;
+        // Who wrote the binding: its author where it is presentable; where it
+        // is not yet (one voice held of two), the issuer of each held
+        // statement. v62.6.1 (CIRISPersist#1327): a half-voiced binding by a
+        // room key was kept in, the owner reading waited on it, and the node
+        // read as unowned until the node's own voice landed: on agent CI a
+        // contact's direct link was retired for a minute while the pair's
+        // room formed. A half-voiced binding by any OTHER key still stays in
+        // (fail closed: the owner reading waits, never reads the node as
+        // unowned).
+        let by: Vec<Key> = match rows::load_row(dir, id).await? {
+            Loaded::Row(r) => vec![r.author.clone().unwrap_or_else(|| r.signer.clone())],
+            Loaded::NotPresentable { .. } => dir
+                .edition2_voices(id)
+                .await?
+                .iter()
+                .filter_map(|st| rows::decode_statement(st).ok())
+                .map(|v| v.author.unwrap_or(v.iss))
+                .collect(),
+            _ => Vec::new(),
         };
-        let by = r.author.clone().unwrap_or_else(|| r.signer.clone());
         let mut room_key = false;
-        for rec in rows::rows_about_in_family(dir, &key_record, &by).await? {
-            if let Loaded::Row(k) = rows::load_row(dir, &rec).await? {
-                if k.payload
-                    .as_ref()
-                    .is_some_and(|p| p.get_text("room").is_some())
-                {
-                    room_key = true;
-                    break;
+        'by: for k in &by {
+            for rec in rows::rows_about_in_family(dir, &key_record, k).await? {
+                if let Loaded::Row(r) = rows::load_row(dir, &rec).await? {
+                    if r.payload
+                        .as_ref()
+                        .is_some_and(|p| p.get_text("room").is_some())
+                    {
+                        room_key = true;
+                        break 'by;
+                    }
                 }
             }
         }

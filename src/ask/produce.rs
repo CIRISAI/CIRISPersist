@@ -2384,6 +2384,10 @@ pub fn build_manifest(pen: &Pen, b: &BuildManifest<'_>) -> Result<Draft, Error> 
         (t("dimension"), t(&dim)),
         (t("build"), build),
         (t("evidence_refs"), Value::Array(vec![digest])),
+        // v62.6.1 — the family is placed at the commons
+        // (`manifests/family_placement.tsv`), and the door requires the
+        // placement stated (CC 2.1): a build row is public, at `federation`.
+        (t("cohort_scope"), t("federation")),
         (t("asserted_at"), Value::Uint(b.asserted_at_ms)),
         (
             t("refs"),

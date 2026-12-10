@@ -23,6 +23,7 @@ use ciris_persist::federation::edition2::produce::{composite_public_key, signer_
 use ciris_persist::signing::LocalSigner;
 use ciris_persist::Engine;
 use ed25519_dalek::SigningKey;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 fn fresh() -> [u8; 32] {
@@ -1032,6 +1033,202 @@ async fn a_node_answers_for_a_key_as_the_store_can_say(dsn: &str) {
     assert_eq!(cases[6].1, A::NoNotAmongKnown);
 }
 
+/// v62.6.1 (CIRISPersist#1327) — a person's accepted contact keeps its
+/// standing for a direct link while a new key of the contact's person is
+/// half-voiced. On agent CI a both-add pair lost its direct link for about a
+/// minute: 3 ms after a room key's binding claim of the other person landed,
+/// `may_show_address` read No (or not yet), until the claim concluded.
+///
+/// A owns NA, B owns NB (both at `federation`); B has accepted A (B's binding
+/// of NB addressed to A). On NB's store: NB's address is shown to NA. Then a
+/// new device key D of A's person lands with ONLY its own voice (the person's
+/// voice not held yet, as a claim in flight would carry it): the answer must
+/// stay Yes, since nothing about A's existing keys or B's choice changed.
+async fn a_contacts_standing_survives_a_half_voiced_key_of_their_person(dsn: &str) {
+    let a = person(dsn, "user").await;
+    let na = person(dsn, "node").await;
+    let b = person(dsn, "user").await;
+    let nb = person(dsn, "node").await;
+    let d = person(dsn, "user").await;
+    let store = nb.engine.clone();
+    let mut records = Vec::new();
+    for x in [&a, &na, &b, &nb, &d] {
+        records.push(put(&store, &x.record).await);
+    }
+    bind_node(&store, &a, &na).await;
+    bind_node(&store, &b, &nb).await;
+    address_to(&store, &b, &nb, &a.pen.iss, 2_000).await;
+    let show = || {
+        let (store, me, peer) = (store.clone(), nb.pen.iss.clone(), na.pen.iss.clone());
+        async move { store.may_show_address(&me, &peer).await.expect("read") }
+    };
+    let before = show().await;
+    println!("STANDING before: may_show_address(NB, NA) = {before:?}");
+    assert!(
+        matches!(before, MayReceive::Yes),
+        "B accepted A: {before:?}"
+    );
+
+    // D's occurrence under A, voiced by D alone (A's voice not held).
+    let occ = occurrence(
+        &a.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &a.pen.iss,
+            occurrence_key_id: &d.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 3_000,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &records[0].0,
+            further_heads: &[],
+            cites: &[records[4].0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("occurrence draft");
+    let by_a = a.engine.sign_draft(&occ).await.expect("person signs");
+    let by_d = d
+        .engine
+        .sign_draft(&further_voice(&by_a, &d.pen).expect("voice"))
+        .await
+        .expect("device signs");
+    put(&store, &by_d).await;
+    let dir = store.federation_directory();
+    let keys = ciris_persist::ask::seats::person_keys(dir.as_ref(), &a.pen.iss).await;
+    let owner = ciris_persist::ask::accord_root::owner_of(dir.as_ref(), &na.pen.iss)
+        .await
+        .map(|r| r.owner);
+    let during = show().await;
+    println!(
+        "STANDING half-voiced key of A's person: person_keys(A) = {:?}; owner_of(NA) = {:?}; \
+         may_show_address(NB, NA) = {during:?}",
+        keys.as_ref().map(BTreeSet::len),
+        owner
+    );
+    assert!(
+        matches!(during, MayReceive::Yes),
+        "an accepted contact keeps its standing while a key of their person is half-voiced: {during:?}"
+    );
+    // The second voice lands: still Yes.
+    put(&store, &by_a).await;
+    let after = show().await;
+    println!("STANDING both voices: may_show_address(NB, NA) = {after:?}");
+    assert!(matches!(after, MayReceive::Yes), "{after:?}");
+}
+
+/// v62.6.1 (CIRISPersist#1327), the second probe: while the pair's room
+/// forms, the contact's node gets an IN-ROOM owner binding by a room key
+/// (the room key's statement first, the node's voice later). The node's
+/// federation owner must still read as its person, so the standing holds.
+async fn a_contacts_standing_survives_their_nodes_in_room_binding(dsn: &str) {
+    use ciris_persist::ask::produce::{GroupKind, RoomKeyFacts};
+    let a = person(dsn, "user").await;
+    let na = person(dsn, "node").await;
+    let b = person(dsn, "user").await;
+    let nb = person(dsn, "node").await;
+    let ra = person(dsn, "user").await;
+    let store = nb.engine.clone();
+    for x in [&a, &na, &b, &nb] {
+        put(&store, &x.record).await;
+    }
+    bind_node(&store, &a, &na).await;
+    bind_node(&store, &b, &nb).await;
+    address_to(&store, &b, &nb, &a.pen.iss, 2_000).await;
+    let group = ciris_persist::federation::edition2::group_id::derive_group_id(
+        "community",
+        &[ra.pen.iss.as_str()],
+        1000,
+        &[7; 32],
+    );
+    // A's room key: its record (with `room`) is held.
+    let commitment = ciris_verify_core::edition2::room::seat_commitment(
+        &group,
+        &ra.pen.kid,
+        &a.pen.iss,
+        &[5; 32],
+    )
+    .expect("commitment");
+    let xw = vec![0x42u8; 1216];
+    let rec = key_record(&KeyRecord {
+        key: &ra.key,
+        identity_types: &["user"],
+        asserted_at_ms: 900,
+        valid_until_ms: None,
+        evidence: None,
+        room: Some(RoomKeyFacts {
+            room: &group,
+            kind: GroupKind::Community,
+            kem_xwing_pubkey: &xw,
+            seat_commitment: &commitment,
+            voice: None,
+        }),
+        issuer: None,
+    })
+    .expect("room key record");
+    put(&store, &ra.engine.sign_draft(&rec).await.expect("sign")).await;
+    let dir = store.federation_directory();
+    let show = || {
+        let (store, me, peer) = (store.clone(), nb.pen.iss.clone(), na.pen.iss.clone());
+        async move { store.may_show_address(&me, &peer).await.expect("read") }
+    };
+    let owner = || {
+        let (dir, node) = (dir.clone(), na.pen.iss.clone());
+        async move {
+            ciris_persist::ask::accord_root::owner_of(dir.as_ref(), &node)
+                .await
+                .map(|r| r.owner)
+        }
+    };
+    println!(
+        "ROOMBIND before: owner_of(NA) = {:?}; show = {:?}",
+        owner().await,
+        show().await
+    );
+    // The in-room binding of NA by A's room key: the room key's statement.
+    let draft = owner_binding(
+        &ra.pen,
+        &na.pen.iss,
+        &["infra:serve".to_owned()],
+        &BindingScope::Community(&group),
+        3_000,
+    )
+    .expect("in-room binding");
+    let by_room = ra.engine.sign_draft(&draft).await.expect("room key signs");
+    put(&store, &by_room).await;
+    let half = show().await;
+    println!(
+        "ROOMBIND room key's voice only: owner_of(NA) = {:?}; show = {half:?}",
+        owner().await
+    );
+    let by_node = na
+        .engine
+        .sign_draft(&further_voice(&by_room, &na.pen).expect("voice"))
+        .await
+        .expect("node signs");
+    put(&store, &by_node).await;
+    let whole = show().await;
+    println!(
+        "ROOMBIND both voices: owner_of(NA) = {:?}; show = {whole:?}",
+        owner().await
+    );
+    assert!(
+        matches!(half, MayReceive::Yes),
+        "half-voiced in-room binding: {half:?}"
+    );
+    assert!(
+        matches!(whole, MayReceive::Yes),
+        "concluded in-room binding: {whole:?}"
+    );
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -1099,3 +1296,12 @@ both!(
 );
 
 both!(node_answers, a_node_answers_for_a_key_as_the_store_can_say);
+both!(
+    standing_survives_half_voiced,
+    a_contacts_standing_survives_a_half_voiced_key_of_their_person
+);
+
+both!(
+    standing_survives_in_room_binding,
+    a_contacts_standing_survives_their_nodes_in_room_binding
+);

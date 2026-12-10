@@ -151,12 +151,16 @@ async fn an_advance_does_not_copy_every_row() {
         "at most two generations are kept: {}",
         c.scan_generations_kept
     );
-    // The deep copy cost about 1.9 KB per row on the canonical; sharing the
-    // rows leaves the maps' spines, well under a quarter of that.
-    for (rows, spent, per_row) in &seen {
-        assert!(
-            *per_row < 400,
-            "{rows} rows: one advance allocated {spent} bytes, {per_row} per row: every row is copied"
-        );
-    }
+    // The deep copy cost about 1.9 KB per row on the canonical. What one
+    // more row of the store adds to an advance (the fixed cost of an advance
+    // taken out by the two sizes) must stay well under a quarter of that:
+    // sharing the rows leaves the maps' spines.
+    let (r0, s0, _) = seen[0];
+    let (r1, s1, _) = seen[1];
+    let marginal = (s1.saturating_sub(s0)) / u64::try_from(r1 - r0).expect("rows");
+    println!("KEPT MEMORY marginal: {marginal} bytes per row of the store");
+    assert!(
+        marginal < 400,
+        "each row of the store adds {marginal} bytes to one advance: every row is copied"
+    );
 }

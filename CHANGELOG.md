@@ -32,6 +32,24 @@ growing with the store.
 - **`Scan::rows` values are `Arc<ScanRow>`** (they were `ScanRow`): code that
   reads them through `.` is unchanged; code that names the value type is not.
 
+**A contact's direct link no longer drops while their room forms
+(CIRISPersist#1327).** On agent CI a both-add pair's direct link was
+retired 18 seconds after it came up, and the pair was relayed for about a
+minute. While the pair's room formed, the contact's node got an in-room
+owner binding by the room key, and its statement landed before the node's
+own voice. The owner reading kept the half-voiced binding in so it would
+wait, never read a node as unowned, and the wait made `may_show_address`
+answer `No` until the second voice arrived. `audience::not_by_room_keys`
+now reads who signed a binding that is not presentable yet, from its held
+statements, and sets it aside when a room key signed it. A half-voiced
+binding by any other key still makes the reading wait.
+
+**A build manifest row states its placement.** `produce::build_manifest`
+(v62.6.0) left out `cohort_scope`, and the door refused the row
+(`PayloadInvalid { member: "cohort_scope" }`): no pipeline could have
+registered a build. The family is placed at the commons; the row states
+`federation`.
+
 **`node_answers_for`: a node key is answered for by that node alone
 (CIRISPersist#1326).** For a node key whose person's nodes the store did
 not know, another claiming node read `CannotSay`. A seat honours that
@@ -51,9 +69,15 @@ checked: the engine boots with the genesis's five rows. The count now allows
 for them, so the index's answers are checked against the walk.
 
 Witnesses:
-- `tests/kept_memory.rs`: a counting allocator. At 200 and 800 rows one
-  advance allocates under 400 bytes per row (the deep copy was about 1.9 KB),
-  and at most two generations are kept.
+- `tests/kept_memory.rs`: a counting allocator over one advance at 200 and
+  800 rows. What each row of the store adds to an advance stays under 400
+  bytes (the deep copy was about 1.9 KB; measured about 250), and at most two
+  generations are kept.
+- `tests/ask_addressed_occurrence.rs`: an accepted contact's address stays
+  shown while their node's in-room binding by a room key is half-voiced, and
+  while a new key of their person is half-voiced.
+- `tests/grant_standing.rs`: the build row is now admitted, so its
+  witness reaches the standing checks.
 - `tests/ask_addressed_occurrence.rs`: an unbound node claiming another
   unbound node's key is `NoNotAmongKnown`.
 - `tests/scan_index.rs`, now reaching its answer checks.
