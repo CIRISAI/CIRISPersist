@@ -1542,7 +1542,14 @@ async fn public_room(store: &Engine, a: &Person) -> (String, RowId) {
 }
 
 /// `a` invites `m`, `m` accepts, `a` counts the widening, all at `at`.
-async fn join_room(store: &Engine, a: &Person, m: &Person, group: &str, founding: &RowId, at: u64) {
+async fn join_room(
+    store: &Engine,
+    a: &Person,
+    m: &Person,
+    group: &str,
+    founding: &RowId,
+    at: u64,
+) -> RowId {
     // Every change is counted over the founding roster version, as the room
     // tests do.
     let head = *founding;
@@ -1588,13 +1595,21 @@ async fn join_room(store: &Engine, a: &Person, m: &Person, group: &str, founding
         at + 20,
     )
     .expect("widening");
-    put(store, &a.engine.sign_draft(&wid).await.expect("sign")).await;
+    put(store, &a.engine.sign_draft(&wid).await.expect("sign")).await
 }
 
 /// `by` signs the epoch-1 grant of `minter`'s mint to the wrap-set entry for
-/// `key` (read now).
-async fn grant_epoch(store: &Engine, by: &Person, minter: &Person, group: &str, key: &str) {
-    use ciris_persist::ask::seats::{group_id32, roster_heads, wrap_set_to};
+/// `key` (read now), at roster head `head`: the version that seats its voice
+/// (two joins counted over the founding are two tips).
+async fn grant_epoch(
+    store: &Engine,
+    by: &Person,
+    minter: &Person,
+    group: &str,
+    key: &str,
+    head: &RowId,
+) {
+    use ciris_persist::ask::seats::{group_id32, wrap_set_to};
     let dir = store.federation_directory();
     let gid = group_id32(group).expect("a group id");
     let to = wrap_set_to(dir.as_ref(), &gid)
@@ -1603,10 +1618,6 @@ async fn grant_epoch(store: &Engine, by: &Person, minter: &Person, group: &str, 
         .into_iter()
         .find(|w| w.key == key)
         .unwrap_or_else(|| panic!("{key} is in the wrap set"));
-    let heads = roster_heads(dir.as_ref(), &gid).await.expect("heads").heads;
-    let [head] = heads.as_slice() else {
-        panic!("one roster head: {heads:?}");
-    };
     let g = key_grant(
         &by.pen,
         &to.grant_to(),
@@ -1642,10 +1653,10 @@ async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
         put(&store, &x.record).await;
     }
     let (group, founding) = public_room(&store, &a).await;
-    join_room(&store, &a, &b, &group, &founding, 1_200).await;
+    let wid_b = join_room(&store, &a, &b, &group, &founding, 1_200).await;
     // A mints epoch 1 to A and B.
-    grant_epoch(&store, &a, &a, &group, &a.pen.iss).await;
-    grant_epoch(&store, &a, &a, &group, &b.pen.iss).await;
+    grant_epoch(&store, &a, &a, &group, &a.pen.iss, &founding).await;
+    grant_epoch(&store, &a, &a, &group, &b.pen.iss, &wid_b).await;
     let owed = |label: &'static str, who: &Person| {
         let (store, who) = (store.clone(), who.pen.iss.clone());
         async move {
@@ -1661,7 +1672,7 @@ async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
     }
 
     // C joins: the minter owes C the grant; B, a member, owes C nothing.
-    join_room(&store, &a, &c, &group, &founding, 2_000).await;
+    let wid_c = join_room(&store, &a, &c, &group, &founding, 2_000).await;
     {
         let gid = ciris_persist::ask::seats::group_id32(&group).expect("a group id");
         let dir = store.federation_directory();
@@ -1747,8 +1758,8 @@ async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
     assert_eq!(ra.owed.len(), 2, "C and D: {ra:?}");
 
     // B forwards to D, A reaches C: nothing is owed.
-    grant_epoch(&store, &b, &a, &group, &d.pen.iss).await;
-    grant_epoch(&store, &a, &a, &group, &c.pen.iss).await;
+    grant_epoch(&store, &b, &a, &group, &d.pen.iss, &wid_b).await;
+    grant_epoch(&store, &a, &a, &group, &c.pen.iss, &wid_c).await;
     for who in [&a, &b] {
         let r = owed("all reached", who).await;
         assert!(r.owed.is_empty(), "{r:?}");
