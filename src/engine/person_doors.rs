@@ -56,6 +56,21 @@ impl Engine {
         on_backend!(self, b => person::person_directory(b, identity).await)
     }
 
+    /// v62.7.0 — **what `person` owes, and what the caller's own `voices`
+    /// owe as inviters**, from the rows held
+    /// ([`crate::ask::owed::owed_by`]): one list for every kind of state a
+    /// later device or contact must be brought.
+    ///
+    /// # Errors
+    /// [`PersonError`].
+    pub async fn owed_by(
+        &self,
+        person: &Key,
+        voices: &[Key],
+    ) -> Result<crate::ask::owed::OwedReading, PersonError> {
+        on_backend!(self, b => crate::ask::owed::owed_by(b, person, voices).await)
+    }
+
     /// **Does `node` answer for `key`, as this store can say?** See
     /// [`crate::ask::person::node_answers_for`] (v62.6.0).
     ///

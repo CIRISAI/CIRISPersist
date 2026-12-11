@@ -5,6 +5,43 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.7.0] - 2026-12-11
+
+**What a person owes, from the rows held (CIRISServer#985).** A laptop
+joined its person by the add-device code and hit three bugs of one kind: a
+state existed, and a node or contact that arrived later never got it. Each
+was fixed host-side in 0.6.9 by a sweep of its own. In Eric's words, "what
+is needed to get a node caught up is a function of the current rows": one
+read, so a host runs one sweep and a harness can assert it empties.
+
+- **`ask::owed::owed_by(dir, person, voices)`** and
+  **`Engine::owed_by`** list the duties:
+  - `OwedAct::AddressedOccurrence { device, contact, binding }`: CC 5.4.6
+    ("each contact a binding was addressed to, so each of a person's
+    devices is held wherever one of them is placed"). For each contact the
+    person addressed a live binding to, an occurrence of each live device
+    addressed to that contact; owed where none is held. Signed by the
+    person. This is the 0.6.9 field case: a device that joined after a
+    contact was added.
+  - `OwedAct::InvitationSeal { proposal, invitee, device }`: a held,
+    unanswered `membership:proposal` the person or one of the caller's
+    `voices` authored, owed sealed to each live device of the invitee that
+    holds a room-binding key (CIRISServer#982). The envelope is no row, so
+    the host skips devices it already sealed to.
+- Each duty names its signer, so a host does only those it holds the key
+  for. A reading that waits lists its rows in `waiting`; it is never an empty
+  list while a row is missing.
+- **Not yet:** epoch key grants (still `key_grants::unreached`), a later
+  device's room seat, and a self file re-wrap to a new occurrence. The rule
+  belongs in the Kernel as a law; this read composes persist's reads behind
+  one function until then.
+
+Witness: `tests/ask_addressed_occurrence.rs`
+(`a_later_device_owes_its_occurrence_to_each_earlier_contact`). Nothing is
+owed while D1's occurrence to C is held. D2 joins and its occurrence
+addressed to C is owed, signed by P. Once P signs it, nothing is owed. The
+invitation seal has no witness yet.
+
 ## [62.6.1] - 2026-12-10
 
 **The kept state no longer copies the whole store per change, and keeps two

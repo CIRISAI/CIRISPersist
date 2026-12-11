@@ -50,6 +50,7 @@ pub mod key_grants;
 pub mod mls;
 pub mod moderation;
 pub mod occurrence_plan;
+pub mod owed;
 pub mod party;
 pub mod person;
 pub mod produce;
