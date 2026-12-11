@@ -12,12 +12,12 @@
 //! # The rows gathered (WIRE_MAP section 8, "Rows to present, per function")
 //!
 //! - ROOM (`concluded_room` and everything on top of it). Item 1: the room's
-//!   founding row and every held row OVER it (`Scan::descendants`: rows whose
+//!   founding row and every held row OVER it (`rows::over_in`: rows whose
 //!   causal past contains the founding row: concurrent cuts, tips, held
 //!   growth), kept to the families the seat law reads
 //!   ([`seat_families`]); a content row that merely names a head is no seat
 //!   row and is not gathered. Item 2: the key lane of every key those rows
-//!   name or are signed by (`Scan::key_lane`, a fixpoint by names and keys: the
+//!   name or are signed by (`rows::key_lane`, a fixpoint by names and keys: the
 //!   keys' `key:record` rows, their `key:revocation` rows, their self roster
 //!   rows, the persons those rows name). Everything gathered is closed under
 //!   what it NAMES (a row's past), and loaded as one [`RowSet`].
@@ -124,12 +124,12 @@ use crate::present::seat::{
 use crate::present::tables::seat_law;
 use crate::present::{Id, Key, PRow, PresentError, Word};
 
-use super::rows::{self, Incomplete, RowSet, Scan};
+use super::rows::{self, Incomplete, RowSet};
 use ciris_crypto::composite::CompositePublicKey;
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::edition2::{identity_ref, identity_ref_thumbprint};
 use ciris_verify_core::namespace_match::family_id;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 // ---------------------------------------------------------------------------
@@ -472,22 +472,6 @@ fn prune_stalled(set: &mut RowSet) -> Vec<Stalled> {
     out
 }
 
-/// A set of ids closed under what each NAMES, by the scan.
-fn close(scan: &Scan, ids: BTreeSet<RowId>) -> BTreeSet<RowId> {
-    let mut out = ids;
-    let mut queue: VecDeque<RowId> = out.iter().copied().collect();
-    while let Some(id) = queue.pop_front() {
-        if let Some(r) = scan.rows.get(&id) {
-            for n in &r.names {
-                if out.insert(*n) {
-                    queue.push_back(*n);
-                }
-            }
-        }
-    }
-    out
-}
-
 async fn gather<D>(dir: &D, seed: &Seed) -> Result<(GatheredSet, Vec<Stalled>), AskError>
 where
     D: FederationDirectory + ?Sized,
@@ -506,19 +490,20 @@ where
     D: FederationDirectory + ?Sized,
 {
     crate::ask::counters::bump(&crate::ask::counters::SEAT_GATHERS);
-    let scan = Scan::shared(dir).await?;
+    // v62.7.0 (CIRISPersist#1330) — no whole-store scan: every lookup below
+    // reads the store's own indexes ([`rows::over_in`], [`rows::past`],
+    // [`rows::key_lane`], [`rows::heads`]), so what a gather holds is its own
+    // answer, not the store.
     let families = seat_families();
     // Item 1: the founding row and every held row over it, of the seat families.
     let mut ids: BTreeSet<RowId> = seed.rows.iter().copied().collect();
     if let Some(f) = seed.founding {
         let seeds = BTreeSet::from([f]);
-        ids.extend(scan.descendants(&seeds).into_iter().filter(|i| {
-            *i == f
-                || scan
-                    .rows
-                    .get(i)
-                    .is_some_and(|r| families.contains(&r.family))
-        }));
+        ids.extend(rows::over_in(dir, &seeds, &families).await?);
+        // The founding row itself, held, whatever its family.
+        if !rows::heads(dir, &[f]).await?.is_empty() {
+            ids.insert(f);
+        }
     }
     // Rows that name the room by a PAYLOAD member (`community_id`,
     // `family_id`, `group`) and by no `refs` name (an authored
@@ -532,13 +517,16 @@ where
         let linked = [family_id(P_DELEGATES), family_id(P_MEMBERSHIP)];
         // v62.6.0 — by the family index: the rows of these two families, not
         // every row of the store (still in id order).
-        let cands: Vec<RowId> = linked
-            .iter()
-            .flat_map(|f| scan.of_family(f))
-            .filter(|i| !ids.contains(i))
-            .collect::<BTreeSet<RowId>>()
-            .into_iter()
-            .collect();
+        let mut cands: BTreeSet<RowId> = BTreeSet::new();
+        for f in &linked {
+            cands.extend(
+                rows::rows_by_family(dir, f)
+                    .await?
+                    .into_iter()
+                    .filter(|i| !ids.contains(i)),
+            );
+        }
+        let cands: Vec<RowId> = cands.into_iter().collect();
         let loaded = RowSet::gather(dir, &cands).await?;
         for (i, r) in &loaded.rows {
             let names_room = ["community_id", "family_id", "group"]
@@ -549,14 +537,14 @@ where
             }
         }
     }
-    let ids = close(&scan, ids);
+    let ids = rows::past(dir, &ids).await?;
     let first = RowSet::gather(dir, &ids.iter().copied().collect::<Vec<_>>()).await?;
     // Item 2: the keys those rows are signed by or name, and their key lane.
     let mut keys: BTreeSet<Key> = seed.keys.iter().cloned().collect();
     for r in first.rows.values() {
         keys_of_row(r, &mut keys);
     }
-    let lane = scan.key_lane(&keys.into_iter().collect::<Vec<_>>())?;
+    let lane = rows::key_lane(dir, &keys.into_iter().collect::<Vec<_>>()).await?;
     let mut all = ids;
     all.extend(lane);
     // Rows that NAME a gathered row and are window rows (a lone-path opener's
@@ -569,13 +557,9 @@ where
     // reading sees the votes (a row that is no self-roster change is read as
     // before, its answers an `Other` row).
     let answers = family_id(P_OBJECTION);
-    let below = scan.descendants(&all);
-    all.extend(below.into_iter().filter(|i| {
-        scan.rows
-            .get(i)
-            .is_some_and(|r| r.family == windows || r.family == answers)
-    }));
-    let all = close(&scan, all);
+    let below = rows::over_in(dir, &all, &BTreeSet::from([windows, answers])).await?;
+    all.extend(below);
+    let all = rows::past(dir, &all).await?;
     let mut set = RowSet::gather(dir, &all.into_iter().collect::<Vec<_>>()).await?;
     let over = set.key();
     // v62.1.1 (CIRISPersist#1315) — a held voice of a row whose author has
@@ -1752,13 +1736,10 @@ where
     // declares the same group id under another `sub` is found by what it
     // declares (`group_id`), not by where it is filed.
     // SLOW(lead): needs an indexed read by declared group id.
-    let roster_family = family_id(P_ROSTER);
-    let mut cands: BTreeSet<RowId> = Scan::shared(dir)
+    // v62.7.0 (CIRISPersist#1330) — by the family index, no scan.
+    let mut cands: BTreeSet<RowId> = rows::rows_by_family(dir, &family_id(P_ROSTER))
         .await?
-        .rows
-        .iter()
-        .filter(|(_, r)| r.family == roster_family)
-        .map(|(i, _)| *i)
+        .into_iter()
         .collect();
     // The founding row is its group's object by its own digest.
     cands.insert(RowId(*gid));
@@ -2794,14 +2775,8 @@ where
             groups.extend(text_member(r, "group").and_then(|g| group_id32(&g)));
         }
     }
-    let roster = family_id(P_ROSTER);
-    let ids: Vec<RowId> = Scan::shared(dir)
-        .await?
-        .rows
-        .iter()
-        .filter(|(_, r)| r.family == roster)
-        .map(|(i, _)| *i)
-        .collect();
+    // v62.7.0 (CIRISPersist#1330) — by the family index, no scan.
+    let ids: Vec<RowId> = rows::rows_by_family(dir, &family_id(P_ROSTER)).await?;
     let set = RowSet::gather(dir, &ids).await?;
     for r in set.rows.values() {
         let mut named = BTreeSet::new();

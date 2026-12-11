@@ -444,6 +444,8 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     ("edition2_rows_addressed_to", ConnClass::Read),
     ("edition2_rows_of_family", ConnClass::Read),
     ("edition2_rows_at_address", ConnClass::Read),
+    ("edition2_row_heads", ConnClass::Read),
+    ("edition2_rows_where", ConnClass::Read),
     ("edition2_objects", ConnClass::Read),
     ("edition2_voices", ConnClass::Read),
     // v62.0.0 (AU-fix1) — the first-held instant of a row.

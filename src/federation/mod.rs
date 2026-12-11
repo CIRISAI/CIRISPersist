@@ -2233,6 +2233,48 @@ pub trait FederationDirectory: Send + Sync {
         self.edition2_rows_of_family(family).await
     }
 
+    /// v62.7.0 (V309; CIRISPersist#1330) — the [`RowHead`] of each held row
+    /// among `ids` (a row not held has none): what the seat's lookups need of
+    /// a row, read from the store's columns and names, never from a
+    /// whole-store scan. The sqlite and postgres backends read
+    /// `ceg_statements` and `ceg_row_names` by row id; the default reads every
+    /// held statement ([`crate::ask::rows::Scan`]), so a directory without the
+    /// columns (the capsule proxy) answers the same, slowly.
+    ///
+    /// [`RowHead`]: crate::federation::edition2::index_reads::RowHead
+    async fn edition2_row_heads(
+        &self,
+        ids: &[crate::federation::edition2::names::RowId],
+    ) -> Result<
+        std::collections::BTreeMap<
+            crate::federation::edition2::names::RowId,
+            crate::federation::edition2::index_reads::RowHead,
+        >,
+        Error,
+    > {
+        crate::ask::rows::scan_row_heads(self, ids)
+            .await
+            .map_err(|e| Error::Backend(format!("edition2_row_heads: {e}")))
+    }
+
+    /// v62.7.0 (V309; CIRISPersist#1330) — the held rows a
+    /// [`RowSelector`] finds, ascending by row id: by `sub`, by signer, by
+    /// occurrence key, the rows naming one, the key records targeting one, and
+    /// the past and the rows over some rows (a recursive query over
+    /// `ceg_row_names`). The sqlite and postgres backends answer each by an
+    /// index; the default reads every held statement, as
+    /// [`Self::edition2_row_heads`].
+    ///
+    /// [`RowSelector`]: crate::federation::edition2::index_reads::RowSelector
+    async fn edition2_rows_where(
+        &self,
+        selector: &crate::federation::edition2::index_reads::RowSelector,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        crate::ask::rows::scan_rows_where(self, selector)
+            .await
+            .map_err(|e| Error::Backend(format!("edition2_rows_where: {e}")))
+    }
+
     /// v62.0.0 (slice E2a, CC 2.6.1.9) — every held voice of one edition-2
     /// row id: the statements over one payload that a counted row's fold
     /// counts (`cosign:{state}` keys on `event_row_id`). Refuses by default

@@ -5,6 +5,74 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.7.0] - 2026-12-11
+
+**The seat and audience lookups read the store's own indexes; nothing holds
+the whole store's index in memory (CIRISPersist#1330, the real fix).** Until
+v62.6.1 the seat lane read a whole-store scan: one summary per held row and
+six reverse indexes, kept in memory (two generations since 62.6.1), with the
+maps' spines copied at each change (about 250 bytes per store row per
+change, measured). Memory grew with the store. Now:
+
+- **Two directory reads serve every seat lookup**, on both backends, with
+  the same answers: `edition2_row_heads(ids)` (a row's family, `sub`, author,
+  names, signing keys, targets and payload key members) and
+  `edition2_rows_where(selector)` with `RowSelector`: by `sub`, by signer, by
+  occurrence key, the rows naming one, the key records targeting one, the
+  lane's candidates for a key, and the two reachability closures (the past of
+  some rows, and the rows over some rows, optionally kept to some families),
+  each closure one recursive query over `ceg_row_names`. The defaults read a
+  whole scan (a directory with no index: the capsule proxy), so every
+  directory answers the same.
+- **V309** stores what no column held: `ceg_statements.identity_key_id` and
+  `occurrence_key_id` (written at insert), `index_v` (0 until a statement is
+  read for them), indexes on them, on `(kid, row_id)` and on
+  `(sub, family, row_id)`, and a row's `attached_head_digest` as one more
+  `ceg_row_names` row under the role `attached_head_digest` (so "the rows
+  that name X" is one table; no existing reader asks that role). Rows held
+  before V309 are read for these at the open, before any read, batched and
+  idempotent (one empty partial-index probe thereafter), as V094 and V163 do.
+- **`ask::rows::Kept` holds no per-row structure.** It is the generation,
+  the row cache (64 MiB budget) and a head cache (16 MiB); both are carried
+  from one generation to the next over the rows the change log names. The
+  record of changed rows is bounded (4,096, the oldest forgotten with a
+  floor under which nothing answers: a re-read, never a stale row); it held
+  one entry for every row ever changed. A whole scan is built, on the first
+  asker that needs one, and freed with its generation.
+- **Converted (no scan):** `seats::gather` and everything under it
+  (`owner_reading`, `person_keys`, `person_of_key`, `owned_nodes`,
+  `node_member`, the key lane), `find_room`, `rooms_of`, the audience path,
+  `rows_about`, `rows_naming`, `rows_by_signer`, `over_object`,
+  `key_lane_of`, `signed_by_over`, `trusted_through_of`, the root lane's
+  holder revocations and halts, the accord edges, `route_read`'s key lane.
+  New: `rows::heads`, `rows::select`, `rows::over`, `rows::over_in`,
+  `rows::past`, `rows::key_lane`. `Scan::key_lane` is gone (the async
+  `rows::key_lane` is the one implementation; its pass semantics and its
+  `LaneLimit` count are unchanged).
+- **Still read a whole scan, by `Scan::shared`:** scoring (four reads),
+  moderation (five), claims (two), MLS, `reads.rs`, `accord_set`, and
+  `route_read`'s two route walks. Each iterates every row of a family or of
+  the store by its nature, or filters on payload members no column holds.
+  Their scan is built when one of them asks and held with its generation.
+- **Gauges and a counter:** `head_cache_bytes`, `head_cache_rows`,
+  `head_cache_evicted`, and `index_reads` (directory reads made for the seat
+  lookups: one call each, whatever the store holds).
+- **Witnesses:** `tests/scan_index.rs` (every selector and every head, on
+  sqlite and, where `CIRIS_PERSIST_TEST_PG_URL` is set, postgres, equal to
+  the scan's own answer; every lookup equal to the 62.5.3 walk; the same rows
+  looked at and reads made in stores of 20 and 400 noise rows),
+  `tests/kept_memory.rs` (a counting allocator: what an admitted row leaves
+  in the kept state does not grow between stores of 200 and 800 rows, and a
+  seat reading builds and holds no scan), `tests/scan_columns_backfill.rs`
+  (a store of V308 rows gets the same answers after the open).
+
+NOT done: the whole-scan callers listed above; moka-style expiry and
+frequency admission for the two caches (they are byte-budgeted and
+least-recently-used); `descendants` has no depth bound (a row is visited once,
+so cycles end it) and answers the whole closure, however large; a node
+writing rows with an older persist against a shared postgres leaves them at
+`index_v = 0` until the next open fills them.
+
 ## [62.6.1] - 2026-12-10
 
 **The kept state no longer copies the whole store per change, and keeps two

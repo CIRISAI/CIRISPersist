@@ -141,16 +141,17 @@ async fn key_lane_set<D>(dir: &D, key: &Key) -> Result<RowSet, RouteReadError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let scan = rows::Scan::shared(dir).await?;
-    let lane = scan.key_lane(std::slice::from_ref(key))?;
+    // v62.7.0 (CIRISPersist#1330) — by the store's indexes, no scan.
+    let lane = rows::key_lane(dir, std::slice::from_ref(key)).await?;
     let rec = family_id("key:record");
     let rev = family_id("key:revocation");
+    let heads = rows::heads(dir, &lane.iter().copied().collect::<Vec<_>>()).await?;
     let ids: Vec<RowId> = lane
         .into_iter()
         .filter(|i| {
-            scan.rows
+            heads
                 .get(i)
-                .is_some_and(|r| r.family == rec || r.family == rev)
+                .is_some_and(|h| h.family == rec || h.family == rev)
         })
         .collect();
     let mut asked: BTreeSet<RowId> = ids.iter().copied().collect();

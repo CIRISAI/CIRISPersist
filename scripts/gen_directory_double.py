@@ -112,6 +112,11 @@ DELEGATED_DEFAULTS = (
     # through the double tests the scan and never the index.
     "edition2_rows_of_family",
     "edition2_rows_at_address",
+    # v62.7.0 (V309) — the seat's lookups: sqlite and postgres override each
+    # with SQL; the defaults read a whole scan, so through the double they
+    # must reach the backend's index, or a witness tests the scan.
+    "edition2_row_heads",
+    "edition2_rows_where",
     # v62.5.0 (V307) — the generation token: the default is `None` ("keeps
     # none"), so through the double it must reach the backend's, or a witness
     # through the double never shares a scan.

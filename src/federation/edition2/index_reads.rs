@@ -1,0 +1,842 @@
+//! v62.7.0 (CIRISPersist#1330) — **the lookups the seat and the audience make,
+//! served by the store's own indexes** (SQL on sqlite and postgres), so that
+//! nothing holds one entry per held row in memory.
+//!
+//! Until v62.6.1 the seat lane read a whole-store scan (`ask::rows::Scan`):
+//! every held row's summary and six reverse indexes, kept in memory, copied
+//! (spines) at each change. Here a lookup asks the store:
+//!
+//! - [`RowHead`] — what a lookup needs of one row (its family, `sub`, author,
+//!   names, signing keys, targets and the two payload key members), for the
+//!   rows asked about, from `ceg_statements` and `ceg_row_names`;
+//! - [`RowSelector`] — the rows a selector finds: by `sub`, by signer, by
+//!   occurrence key, the rows naming one, the key records targeting one, and
+//!   the two reachability closures (the past of some rows, and the rows over
+//!   some rows), each one recursive query over `ceg_row_names`.
+//!
+//! The directory trait ([`crate::federation::FederationDirectory`]) carries
+//! both as `edition2_row_heads` and `edition2_rows_where`; the defaults read
+//! a whole scan (for a directory with no index: the capsule proxy), and
+//! sqlite and postgres override them with the SQL here.
+//!
+//! The columns a head needs that the baseline did not store
+//! (`identity_key_id`, `occurrence_key_id`) are V309's, written at insert by
+//! [`scan_columns_of`]; a row's `attached_head_digest` is stored as one more
+//! `ceg_row_names` row under [`ATTACHED_ROLE`], so that "the rows that name X"
+//! is one table. A row held before V309 is read for them at the open
+//! (`backfill_sqlite`, `backfill_postgres`).
+
+use super::door::AdmittedRow;
+use super::names::RowId;
+use crate::federation::Error;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The `ceg_row_names` role under which a row's `attached_head_digest` is
+/// stored (v62.7.0). The role is persist's own, not a `refs` member.
+pub const ATTACHED_ROLE: &str = "attached_head_digest";
+
+/// The most ids one statement is asked about; a longer list is asked in
+/// chunks and the answers are united (each closure of a union of seeds is the
+/// union of the closures).
+pub const CHUNK: usize = 400;
+
+/// What a lookup needs of one held row, read from the store's columns: the
+/// scan's `ScanRow` without the statement ids and the route's destination.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RowHead {
+    /// The family id, as written.
+    pub family: String,
+    /// The CWT `sub`.
+    pub sub: String,
+    /// The payload's `author`.
+    pub author: Option<String>,
+    /// Every row id the row names (any `refs` member, and its
+    /// `attached_head_digest`).
+    pub names: BTreeSet<RowId>,
+    /// The identity reference of each signing key held.
+    pub keys: BTreeSet<String>,
+    /// The payload's `identity_key_id`.
+    pub identity_key_id: Option<String>,
+    /// The payload's `occurrence_key_id`.
+    pub occurrence_key_id: Option<String>,
+    /// The rows named under `refs.target`.
+    pub targets: BTreeSet<RowId>,
+}
+
+impl RowHead {
+    /// An estimate of what this head holds in memory: a gauge and an eviction
+    /// weight of the head cache, not a measurement.
+    #[must_use]
+    pub fn weight(&self) -> usize {
+        const ENTRY: usize = 256;
+        let text = |t: &Option<String>| t.as_ref().map_or(0, String::len);
+        ENTRY
+            + self.family.len()
+            + self.sub.len()
+            + text(&self.author)
+            + text(&self.identity_key_id)
+            + text(&self.occurrence_key_id)
+            + 48 * (self.names.len() + self.targets.len())
+            + self.keys.iter().map(|k| 48 + k.len()).sum::<usize>()
+    }
+}
+
+/// A selector over the held rows. Every answer is the set of row ids,
+/// ascending.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RowSelector {
+    /// The rows whose CWT `sub` is this, in any family.
+    Sub(String),
+    /// The rows a statement of which is signed by this key (an identity
+    /// reference).
+    Signer(String),
+    /// The `identity:occurrence` and `identity:occurrence_revocation` rows
+    /// whose `identity_key_id` or `occurrence_key_id` is this key.
+    OccurrenceKey(String),
+    /// The rows a key lane looks at when it learns this key: the
+    /// `key:record`, `key:revocation`, `identity:occurrence` and
+    /// `identity:occurrence_revocation` rows whose `sub` is it, and the two
+    /// occurrence families' rows whose `identity_key_id` or
+    /// `occurrence_key_id` is it.
+    LaneRows(String),
+    /// The rows that name this row in any member of their signed refs, or
+    /// as their `attached_head_digest`.
+    Naming(RowId),
+    /// The `key:record` rows that name this row under `refs.target`.
+    TargetedByRecord(RowId),
+    /// These rows, and every row named by them or by a row they reach
+    /// (the closure of "names", forward). A row named and not held is in it;
+    /// it names nothing.
+    Past(Vec<RowId>),
+    /// The held rows among these, and every row whose past contains one of
+    /// them (the closure of "names", reversed). The walk ends where the rows
+    /// do: a row is visited once, so a cycle terminates it, and there is no
+    /// depth bound.
+    Over(Vec<RowId>),
+    /// [`RowSelector::Over`], kept to the rows of the given families (family
+    /// ids as written). The walk goes through every row; only the answer is
+    /// narrowed, in the query.
+    OverIn(Vec<RowId>, Vec<String>),
+}
+
+/// The columns of a row the V309 reads select on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScanColumns {
+    /// The payload's `identity_key_id`.
+    pub identity_key_id: Option<String>,
+    /// The payload's `occurrence_key_id`.
+    pub occurrence_key_id: Option<String>,
+    /// The payload's `attached_head_digest`, as one row id.
+    pub attached: Option<RowId>,
+}
+
+/// The V309 columns of an admitted row, read from its decoded payload (the
+/// members `ask::rows::Scan` read from the bytes).
+#[must_use]
+pub fn scan_columns_of(row: &AdmittedRow) -> ScanColumns {
+    ScanColumns {
+        identity_key_id: crate::ask::rows::payload_text(&row.payload, "identity_key_id"),
+        occurrence_key_id: crate::ask::rows::payload_text(&row.payload, "occurrence_key_id"),
+        attached: crate::ask::rows::attached_digest(&row.payload),
+    }
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+fn backend(what: &str, e: impl std::fmt::Display) -> Error {
+    Error::Backend(format!("{what}: {e}"))
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+fn row_id_of(b: &[u8], what: &str) -> Result<RowId, Error> {
+    <[u8; 32]>::try_from(b)
+        .map(RowId)
+        .map_err(|_| Error::Backend(format!("{what}: row id length")))
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+/// Fold the two reads of [`RowHead`]s: the statements' columns, then the
+/// names.
+struct Heads(BTreeMap<RowId, RowHead>);
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+impl Heads {
+    #[allow(clippy::too_many_arguments)]
+    fn statement(
+        &mut self,
+        id: RowId,
+        family: String,
+        sub: String,
+        author: Option<String>,
+        kid: &[u8],
+        identity_key_id: Option<String>,
+        occurrence_key_id: Option<String>,
+    ) -> Result<(), Error> {
+        let kid = <[u8; 32]>::try_from(kid).map_err(|_| backend("ceg_statements", "kid length"))?;
+        let h = self.0.entry(id).or_insert_with(|| RowHead {
+            family,
+            sub,
+            author,
+            identity_key_id,
+            occurrence_key_id,
+            ..RowHead::default()
+        });
+        h.keys
+            .insert(ciris_verify_core::edition2::identity_ref(&kid));
+        Ok(())
+    }
+
+    fn name(&mut self, id: &RowId, named: RowId, role: &str) {
+        if let Some(h) = self.0.get_mut(id) {
+            h.names.insert(named);
+            if role == "target" {
+                h.targets.insert(named);
+            }
+        }
+    }
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+/// The families an occurrence key is read of.
+fn occurrence_families() -> [String; 2] {
+    use ciris_verify_core::namespace_match::family_id;
+    [
+        family_id("identity:occurrence"),
+        family_id("identity:occurrence_revocation"),
+    ]
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+/// The family of a key record.
+fn record_family() -> String {
+    ciris_verify_core::namespace_match::family_id("key:record")
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+/// The four families a key lane reads: records, revocations, and the two
+/// occurrence families.
+fn lane_families() -> [String; 4] {
+    use ciris_verify_core::namespace_match::family_id;
+    [
+        family_id("key:record"),
+        family_id("key:revocation"),
+        family_id("identity:occurrence"),
+        family_id("identity:occurrence_revocation"),
+    ]
+}
+
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+/// The kid a signer's identity reference names, or `None` where it names no
+/// key (no statement is signed by it).
+fn kid_of(signer: &str) -> Option<[u8; 32]> {
+    ciris_verify_core::edition2::identity_ref_thumbprint(signer)
+}
+
+// ---- sqlite -----------------------------------------------------------------
+
+/// `?,?,...` for `n` bound values.
+#[cfg(feature = "sqlite")]
+fn marks(n: usize) -> String {
+    vec!["?"; n].join(",")
+}
+
+/// sqlite: the [`RowHead`] of each held row among `ids` (a row not held has
+/// none), by the `row_id` index of `ceg_statements` and the key of
+/// `ceg_row_names`.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn row_heads_sqlite(
+    conn: &rusqlite::Connection,
+    ids: &[RowId],
+) -> Result<BTreeMap<RowId, RowHead>, Error> {
+    let mut heads = Heads(BTreeMap::new());
+    for chunk in ids.chunks(CHUNK) {
+        let params = || rusqlite::params_from_iter(chunk.iter().map(|i| &i.0[..]));
+        let mut st = conn
+            .prepare_cached(&format!(
+                "SELECT row_id, family, sub, author, kid, identity_key_id, occurrence_key_id \
+                 FROM ceg_statements WHERE row_id IN ({}) AND row_type IS NOT NULL \
+                 ORDER BY statement_id",
+                marks(chunk.len())
+            ))
+            .map_err(|e| backend("ceg_statements", e))?;
+        let rows = st
+            .query_map(params(), |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                    r.get::<_, Vec<u8>>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                ))
+            })
+            .map_err(|e| backend("ceg_statements", e))?;
+        for r in rows {
+            let (id, family, sub, author, kid, ik, ok) =
+                r.map_err(|e| backend("ceg_statements", e))?;
+            heads.statement(
+                row_id_of(&id, "ceg_statements")?,
+                family,
+                sub,
+                author,
+                &kid,
+                ik,
+                ok,
+            )?;
+        }
+        let mut st = conn
+            .prepare_cached(&format!(
+                "SELECT row_id, named_row_id, role FROM ceg_row_names WHERE row_id IN ({})",
+                marks(chunk.len())
+            ))
+            .map_err(|e| backend("ceg_row_names", e))?;
+        let names = st
+            .query_map(params(), |r| {
+                Ok((
+                    r.get::<_, Vec<u8>>(0)?,
+                    r.get::<_, Vec<u8>>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })
+            .map_err(|e| backend("ceg_row_names", e))?;
+        for n in names {
+            let (id, named, role) = n.map_err(|e| backend("ceg_row_names", e))?;
+            heads.name(
+                &row_id_of(&id, "ceg_row_names")?,
+                row_id_of(&named, "ceg_row_names")?,
+                &role,
+            );
+        }
+    }
+    Ok(heads.0)
+}
+
+#[cfg(feature = "sqlite")]
+fn ids_where_sqlite(
+    conn: &rusqlite::Connection,
+    sql: &str,
+    params: &[&dyn rusqlite::ToSql],
+) -> Result<BTreeSet<RowId>, Error> {
+    super::store::ids_sqlite(conn, sql, params).map(|v| v.into_iter().collect())
+}
+
+/// sqlite: the held seeds and the rows over them, kept to `families` when
+/// any are given.
+#[cfg(feature = "sqlite")]
+fn over_sqlite(
+    conn: &rusqlite::Connection,
+    seeds: &[RowId],
+    families: &[String],
+) -> Result<BTreeSet<RowId>, Error> {
+    let mut out = BTreeSet::new();
+    let narrow = if families.is_empty() {
+        String::new()
+    } else {
+        format!(" AND s.family IN ({})", marks(families.len()))
+    };
+    for chunk in seeds.chunks(CHUNK) {
+        let blobs: Vec<&[u8]> = chunk.iter().map(|i| &i.0[..]).collect();
+        let mut params: Vec<&dyn rusqlite::ToSql> =
+            blobs.iter().map(|b| b as &dyn rusqlite::ToSql).collect();
+        params.extend(families.iter().map(|f| f as &dyn rusqlite::ToSql));
+        // The held seeds, and the rows over them.
+        out.extend(ids_where_sqlite(
+            conn,
+            &format!(
+                "SELECT DISTINCT s.row_id FROM ceg_statements s WHERE s.row_id IN ({}) \
+                 AND s.row_type IS NOT NULL{narrow}",
+                marks(chunk.len())
+            ),
+            &params,
+        )?);
+        out.extend(ids_where_sqlite(
+            conn,
+            &format!(
+                "WITH RECURSIVE d(id) AS (SELECT row_id FROM ceg_row_names \
+                 WHERE named_row_id IN ({}) UNION SELECT n.row_id FROM d \
+                 JOIN ceg_row_names n ON n.named_row_id = d.id) \
+                 SELECT DISTINCT s.row_id FROM d JOIN ceg_statements s ON s.row_id = d.id \
+                 WHERE s.row_type IS NOT NULL{narrow}",
+                marks(chunk.len())
+            ),
+            &params,
+        )?);
+    }
+    Ok(out)
+}
+
+/// sqlite: the rows a [`RowSelector`] finds, ascending.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn rows_where_sqlite(
+    conn: &rusqlite::Connection,
+    selector: &RowSelector,
+) -> Result<Vec<RowId>, Error> {
+    let out: BTreeSet<RowId> = match selector {
+        RowSelector::Sub(sub) => ids_where_sqlite(
+            conn,
+            "SELECT DISTINCT row_id FROM ceg_statements WHERE sub = ?1 AND row_type IS NOT NULL",
+            &[sub],
+        )?,
+        RowSelector::Signer(signer) => match kid_of(signer) {
+            Some(kid) => ids_where_sqlite(
+                conn,
+                "SELECT DISTINCT row_id FROM ceg_statements WHERE kid = ?1 \
+                 AND row_type IS NOT NULL",
+                &[&&kid[..]],
+            )?,
+            None => BTreeSet::new(),
+        },
+        RowSelector::OccurrenceKey(key) => {
+            let [a, b] = occurrence_families();
+            ids_where_sqlite(
+                conn,
+                "SELECT row_id FROM ceg_statements INDEXED BY ceg_statements_identity_key \
+                 WHERE identity_key_id = ?1 AND family IN (?2, ?3) \
+                 UNION SELECT row_id FROM ceg_statements \
+                 INDEXED BY ceg_statements_occurrence_key \
+                 WHERE occurrence_key_id = ?1 AND family IN (?2, ?3)",
+                &[key, &a, &b],
+            )?
+        }
+        RowSelector::LaneRows(key) => {
+            let [r, v, a, b] = lane_families();
+            ids_where_sqlite(
+                conn,
+                "SELECT row_id FROM ceg_statements INDEXED BY ceg_statements_sub_family_row \
+                 WHERE sub = ?1 AND family IN (?2, ?3, ?4, ?5) \
+                 UNION SELECT row_id FROM ceg_statements \
+                 INDEXED BY ceg_statements_identity_key \
+                 WHERE identity_key_id = ?1 AND family IN (?4, ?5) \
+                 UNION SELECT row_id FROM ceg_statements \
+                 INDEXED BY ceg_statements_occurrence_key \
+                 WHERE occurrence_key_id = ?1 AND family IN (?4, ?5)",
+                &[key, &r, &v, &a, &b],
+            )?
+        }
+        RowSelector::Naming(id) => ids_where_sqlite(
+            conn,
+            "SELECT DISTINCT row_id FROM ceg_row_names WHERE named_row_id = ?1",
+            &[&&id.0[..]],
+        )?,
+        RowSelector::TargetedByRecord(id) => ids_where_sqlite(
+            conn,
+            "SELECT DISTINCT n.row_id FROM ceg_row_names n JOIN ceg_statements s \
+             ON s.row_id = n.row_id WHERE n.named_row_id = ?1 AND n.role = 'target' \
+             AND s.family = ?2",
+            &[&&id.0[..], &record_family()],
+        )?,
+        RowSelector::Past(seeds) => {
+            let mut out: BTreeSet<RowId> = seeds.iter().copied().collect();
+            for chunk in seeds.chunks(CHUNK) {
+                let sql = format!(
+                    "WITH RECURSIVE p(id) AS (SELECT named_row_id FROM ceg_row_names \
+                     WHERE row_id IN ({}) UNION SELECT n.named_row_id FROM p \
+                     JOIN ceg_row_names n ON n.row_id = p.id) SELECT id FROM p",
+                    marks(chunk.len())
+                );
+                let blobs: Vec<&[u8]> = chunk.iter().map(|i| &i.0[..]).collect();
+                let params: Vec<&dyn rusqlite::ToSql> =
+                    blobs.iter().map(|b| b as &dyn rusqlite::ToSql).collect();
+                out.extend(ids_where_sqlite(conn, &sql, &params)?);
+            }
+            out
+        }
+        RowSelector::Over(seeds) => over_sqlite(conn, seeds, &[])?,
+        RowSelector::OverIn(seeds, families) => over_sqlite(conn, seeds, families)?,
+    };
+    Ok(out.into_iter().collect())
+}
+
+/// How many statements one backfill batch reads.
+const BATCH: i64 = 500;
+
+/// sqlite: read every statement still at `index_v = 0` for the V309 columns
+/// and the attached-head name, and mark it. Idempotent and batched; one
+/// empty-index probe where nothing is left. Returns the statements read.
+///
+/// # Errors
+/// sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn backfill_sqlite(conn: &mut rusqlite::Connection) -> Result<u64, Error> {
+    let be = |e: rusqlite::Error| backend("ceg_statements index backfill", e);
+    let mut total = 0u64;
+    loop {
+        let batch: Vec<(Vec<u8>, String, Vec<u8>)> = {
+            let mut st = conn
+                .prepare(
+                    "SELECT statement_id, typ, bytes FROM ceg_statements \
+                     INDEXED BY ceg_statements_index_pending WHERE index_v = 0 \
+                     ORDER BY statement_id LIMIT ?1",
+                )
+                .map_err(be)?;
+            let rows = st
+                .query_map([BATCH], |r| {
+                    Ok((
+                        r.get::<_, Vec<u8>>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, Vec<u8>>(2)?,
+                    ))
+                })
+                .map_err(be)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(be)?
+        };
+        if batch.is_empty() {
+            return Ok(total);
+        }
+        let tx = crate::store::sqlite_conn_model::write_tx(conn).map_err(be)?;
+        for (sid, typ, bytes) in &batch {
+            let read = (typ == super::store::ROW_TYP)
+                .then(|| crate::ask::rows::decode_statement(bytes))
+                .map(|d| d.ok());
+            match read {
+                // A signed object: no row columns.
+                None => {
+                    tx.execute(
+                        "UPDATE ceg_statements SET index_v = 1 WHERE statement_id = ?1",
+                        [sid],
+                    )
+                    .map_err(be)?;
+                }
+                // A row statement that does not decode: never retried.
+                Some(None) => {
+                    tx.execute(
+                        "UPDATE ceg_statements SET index_v = 2 WHERE statement_id = ?1",
+                        [sid],
+                    )
+                    .map_err(be)?;
+                }
+                Some(Some(row)) => {
+                    let c = scan_columns_of(&row);
+                    tx.execute(
+                        "UPDATE ceg_statements SET identity_key_id = ?1, \
+                         occurrence_key_id = ?2, index_v = 1 WHERE statement_id = ?3",
+                        rusqlite::params![c.identity_key_id, c.occurrence_key_id, sid],
+                    )
+                    .map_err(be)?;
+                    if let Some(att) = c.attached {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO ceg_row_names (row_id, named_row_id, role) \
+                             VALUES (?1, ?2, ?3)",
+                            rusqlite::params![&row.row_id.0[..], &att.0[..], ATTACHED_ROLE],
+                        )
+                        .map_err(be)?;
+                    }
+                }
+            }
+        }
+        tx.commit().map_err(be)?;
+        total += u64::try_from(batch.len()).unwrap_or(u64::MAX);
+    }
+}
+
+// ---- postgres ----------------------------------------------------------------
+
+#[cfg(feature = "postgres")]
+fn byte_list(ids: &[RowId]) -> Vec<Vec<u8>> {
+    ids.iter().map(|i| i.0.to_vec()).collect()
+}
+
+/// postgres: [`row_heads_sqlite`].
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn row_heads_postgres<C>(
+    client: &C,
+    ids: &[RowId],
+) -> Result<BTreeMap<RowId, RowHead>, Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let mut heads = Heads(BTreeMap::new());
+    for chunk in ids.chunks(CHUNK) {
+        let list = byte_list(chunk);
+        let rows = client
+            .query(
+                "SELECT row_id, family, sub, author, kid, identity_key_id, occurrence_key_id \
+                 FROM cirislens.ceg_statements WHERE row_id = ANY($1) AND row_type IS NOT NULL \
+                 ORDER BY statement_id",
+                &[&list],
+            )
+            .await
+            .map_err(|e| backend("ceg_statements", e))?;
+        for r in &rows {
+            let g = |e: tokio_postgres::Error| backend("ceg_statements", e);
+            heads.statement(
+                row_id_of(&r.try_get::<_, Vec<u8>>(0).map_err(g)?, "ceg_statements")?,
+                r.try_get(1).map_err(g)?,
+                r.try_get(2).map_err(g)?,
+                r.try_get(3).map_err(g)?,
+                &r.try_get::<_, Vec<u8>>(4).map_err(g)?,
+                r.try_get(5).map_err(g)?,
+                r.try_get(6).map_err(g)?,
+            )?;
+        }
+        let names = client
+            .query(
+                "SELECT row_id, named_row_id, role FROM cirislens.ceg_row_names \
+                 WHERE row_id = ANY($1)",
+                &[&list],
+            )
+            .await
+            .map_err(|e| backend("ceg_row_names", e))?;
+        for n in &names {
+            let g = |e: tokio_postgres::Error| backend("ceg_row_names", e);
+            heads.name(
+                &row_id_of(&n.try_get::<_, Vec<u8>>(0).map_err(g)?, "ceg_row_names")?,
+                row_id_of(&n.try_get::<_, Vec<u8>>(1).map_err(g)?, "ceg_row_names")?,
+                &n.try_get::<_, String>(2).map_err(g)?,
+            );
+        }
+    }
+    Ok(heads.0)
+}
+
+#[cfg(feature = "postgres")]
+async fn ids_where_postgres<C>(
+    client: &C,
+    sql: &str,
+    params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
+) -> Result<BTreeSet<RowId>, Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    super::store::ids_postgres(client, sql, params)
+        .await
+        .map(|v| v.into_iter().collect())
+}
+
+/// postgres: [`over_sqlite`].
+#[cfg(feature = "postgres")]
+async fn over_postgres<C>(
+    client: &C,
+    seeds: &[RowId],
+    families: &[String],
+) -> Result<BTreeSet<RowId>, Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let mut out = BTreeSet::new();
+    let fams = families.to_vec();
+    let narrow = if families.is_empty() {
+        ""
+    } else {
+        " AND s.family = ANY($2)"
+    };
+    for chunk in seeds.chunks(CHUNK) {
+        let list = byte_list(chunk);
+        let params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> = if families.is_empty() {
+            vec![&list]
+        } else {
+            vec![&list, &fams]
+        };
+        out.extend(
+            ids_where_postgres(
+                client,
+                &format!(
+                    "SELECT DISTINCT s.row_id FROM cirislens.ceg_statements s \
+                     WHERE s.row_id = ANY($1) AND s.row_type IS NOT NULL{narrow}"
+                ),
+                &params,
+            )
+            .await?,
+        );
+        out.extend(
+            ids_where_postgres(
+                client,
+                &format!(
+                    "WITH RECURSIVE d(id) AS (SELECT row_id FROM cirislens.ceg_row_names \
+                     WHERE named_row_id = ANY($1) UNION SELECT n.row_id FROM d \
+                     JOIN cirislens.ceg_row_names n ON n.named_row_id = d.id) \
+                     SELECT DISTINCT s.row_id FROM d JOIN cirislens.ceg_statements s \
+                     ON s.row_id = d.id WHERE s.row_type IS NOT NULL{narrow}"
+                ),
+                &params,
+            )
+            .await?,
+        );
+    }
+    Ok(out)
+}
+
+/// postgres: [`rows_where_sqlite`].
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn rows_where_postgres<C>(client: &C, selector: &RowSelector) -> Result<Vec<RowId>, Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let out: BTreeSet<RowId> = match selector {
+        RowSelector::Sub(sub) => {
+            ids_where_postgres(
+                client,
+                "SELECT DISTINCT row_id FROM cirislens.ceg_statements WHERE sub = $1 \
+                 AND row_type IS NOT NULL",
+                &[sub],
+            )
+            .await?
+        }
+        RowSelector::Signer(signer) => match kid_of(signer) {
+            Some(kid) => {
+                ids_where_postgres(
+                    client,
+                    "SELECT DISTINCT row_id FROM cirislens.ceg_statements WHERE kid = $1 \
+                     AND row_type IS NOT NULL",
+                    &[&&kid[..]],
+                )
+                .await?
+            }
+            None => BTreeSet::new(),
+        },
+        RowSelector::OccurrenceKey(key) => {
+            let fams = occurrence_families().to_vec();
+            ids_where_postgres(
+                client,
+                "SELECT row_id FROM cirislens.ceg_statements WHERE identity_key_id = $1 \
+                 AND family = ANY($2) UNION SELECT row_id FROM cirislens.ceg_statements \
+                 WHERE occurrence_key_id = $1 AND family = ANY($2)",
+                &[key, &fams],
+            )
+            .await?
+        }
+        RowSelector::LaneRows(key) => {
+            let lane = lane_families().to_vec();
+            let occ = occurrence_families().to_vec();
+            ids_where_postgres(
+                client,
+                "SELECT row_id FROM cirislens.ceg_statements WHERE sub = $1 AND family = ANY($2) \
+                 UNION SELECT row_id FROM cirislens.ceg_statements \
+                 WHERE identity_key_id = $1 AND family = ANY($3) \
+                 UNION SELECT row_id FROM cirislens.ceg_statements \
+                 WHERE occurrence_key_id = $1 AND family = ANY($3)",
+                &[key, &lane, &occ],
+            )
+            .await?
+        }
+        RowSelector::Naming(id) => {
+            ids_where_postgres(
+                client,
+                "SELECT DISTINCT row_id FROM cirislens.ceg_row_names WHERE named_row_id = $1",
+                &[&&id.0[..]],
+            )
+            .await?
+        }
+        RowSelector::TargetedByRecord(id) => {
+            ids_where_postgres(
+                client,
+                "SELECT DISTINCT n.row_id FROM cirislens.ceg_row_names n \
+                 JOIN cirislens.ceg_statements s ON s.row_id = n.row_id \
+                 WHERE n.named_row_id = $1 AND n.role = 'target' AND s.family = $2",
+                &[&&id.0[..], &record_family()],
+            )
+            .await?
+        }
+        RowSelector::Past(seeds) => {
+            let mut out: BTreeSet<RowId> = seeds.iter().copied().collect();
+            for chunk in seeds.chunks(CHUNK) {
+                let list = byte_list(chunk);
+                out.extend(
+                    ids_where_postgres(
+                        client,
+                        "WITH RECURSIVE p(id) AS (SELECT named_row_id \
+                         FROM cirislens.ceg_row_names WHERE row_id = ANY($1) \
+                         UNION SELECT n.named_row_id FROM p \
+                         JOIN cirislens.ceg_row_names n ON n.row_id = p.id) SELECT id FROM p",
+                        &[&list],
+                    )
+                    .await?,
+                );
+            }
+            out
+        }
+        RowSelector::Over(seeds) => over_postgres(client, seeds, &[]).await?,
+        RowSelector::OverIn(seeds, families) => over_postgres(client, seeds, families).await?,
+    };
+    Ok(out.into_iter().collect())
+}
+
+/// postgres: [`backfill_sqlite`].
+///
+/// # Errors
+/// postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn backfill_postgres<C>(client: &C) -> Result<u64, Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let be = |e: tokio_postgres::Error| backend("ceg_statements index backfill", e);
+    let mut total = 0u64;
+    loop {
+        let batch = client
+            .query(
+                "SELECT statement_id, typ, bytes FROM cirislens.ceg_statements \
+                 WHERE index_v = 0 ORDER BY statement_id LIMIT $1",
+                &[&BATCH],
+            )
+            .await
+            .map_err(be)?;
+        if batch.is_empty() {
+            return Ok(total);
+        }
+        for r in &batch {
+            let sid: Vec<u8> = r.try_get(0).map_err(be)?;
+            let typ: String = r.try_get(1).map_err(be)?;
+            let bytes: Vec<u8> = r.try_get(2).map_err(be)?;
+            let read = (typ == super::store::ROW_TYP)
+                .then(|| crate::ask::rows::decode_statement(&bytes))
+                .map(|d| d.ok());
+            match read {
+                None => {
+                    client
+                        .execute(
+                            "UPDATE cirislens.ceg_statements SET index_v = 1 \
+                             WHERE statement_id = $1",
+                            &[&sid],
+                        )
+                        .await
+                        .map_err(be)?;
+                }
+                Some(None) => {
+                    client
+                        .execute(
+                            "UPDATE cirislens.ceg_statements SET index_v = 2 \
+                             WHERE statement_id = $1",
+                            &[&sid],
+                        )
+                        .await
+                        .map_err(be)?;
+                }
+                Some(Some(row)) => {
+                    let c = scan_columns_of(&row);
+                    client
+                        .execute(
+                            "UPDATE cirislens.ceg_statements SET identity_key_id = $1, \
+                             occurrence_key_id = $2, index_v = 1 WHERE statement_id = $3",
+                            &[&c.identity_key_id, &c.occurrence_key_id, &sid],
+                        )
+                        .await
+                        .map_err(be)?;
+                    if let Some(att) = c.attached {
+                        client
+                            .execute(
+                                "INSERT INTO cirislens.ceg_row_names (row_id, named_row_id, \
+                                 role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+                                &[&&row.row_id.0[..], &&att.0[..], &ATTACHED_ROLE],
+                            )
+                            .await
+                            .map_err(be)?;
+                    }
+                }
+            }
+        }
+        total += u64::try_from(batch.len()).unwrap_or(u64::MAX);
+    }
+}

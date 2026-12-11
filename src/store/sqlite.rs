@@ -1470,6 +1470,9 @@ impl Backend for SqliteBackend {
         self.backfill_trace_dedup_shard_keys().await?;
         // #784 (V163) — every revocation's subject digest, before any read.
         self.backfill_revocation_subject_digests().await?;
+        // v62.7.0 (V309; CIRISPersist#1330) — the scan columns of rows held
+        // before them, before any read.
+        self.backfill_scan_columns().await?;
         // v62.0.0 (wave G0 v4; CC 2.7.3) — a re-fold interrupted between
         // taking a row out of its typed table and recording why (`refolding`)
         // is repaired before anything serves. One indexed probe when none is.
@@ -2067,6 +2070,20 @@ impl SqliteBackend {
             });
         }
         Ok(())
+    }
+
+    /// v62.7.0 (V309; CIRISPersist#1330) — read every statement held before
+    /// the V309 columns for them and for its attached-head name
+    /// ([`crate::federation::edition2::index_reads::backfill_sqlite`]).
+    /// Idempotent and batched; one empty partial-index probe once done.
+    async fn backfill_scan_columns(&self) -> Result<(), Error> {
+        self.write(crate::federation::edition2::index_reads::backfill_sqlite)
+            .await
+            .map(|_| ())
+            .map_err(|e| Error::Migration {
+                sqlstate: None,
+                detail: format!("V309 scan-column backfill: {e}"),
+            })
     }
 
     async fn backfill_trace_dedup_shard_keys(&self) -> Result<(), Error> {
@@ -2861,6 +2878,34 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         let (family, address) = (family.to_owned(), address.to_owned());
         self.read(move |conn| {
             crate::federation::edition2::store::rows_at_address_sqlite(conn, &family, &address)
+        })
+        .await
+    }
+
+    async fn edition2_row_heads(
+        &self,
+        ids: &[crate::federation::edition2::names::RowId],
+    ) -> Result<
+        std::collections::BTreeMap<
+            crate::federation::edition2::names::RowId,
+            crate::federation::edition2::index_reads::RowHead,
+        >,
+        crate::federation::Error,
+    > {
+        let ids = ids.to_vec();
+        self.read(move |conn| {
+            crate::federation::edition2::index_reads::row_heads_sqlite(conn, &ids)
+        })
+        .await
+    }
+
+    async fn edition2_rows_where(
+        &self,
+        selector: &crate::federation::edition2::index_reads::RowSelector,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        let selector = selector.clone();
+        self.read(move |conn| {
+            crate::federation::edition2::index_reads::rows_where_sqlite(conn, &selector)
         })
         .await
     }

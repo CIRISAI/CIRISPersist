@@ -146,7 +146,7 @@ impl FaultInjectingDirectory {
     }
 }
 
-// 213 delegations, generated. Every one: fault first, then delegate.
+// 215 delegations, generated. Every one: fault first, then delegate.
 #[async_trait::async_trait]
 impl FederationDirectory for FaultInjectingDirectory {
     async fn accord_skips(&self) -> Result<Vec<edition2::accord_rescan::AccordRescan>, Error> {
@@ -378,6 +378,21 @@ impl FederationDirectory for FaultInjectingDirectory {
         }
         self.inner.edition2_roster_proposal(row_id_hex).await
     }
+    async fn edition2_row_heads(
+        &self,
+        ids: &[crate::federation::edition2::names::RowId],
+    ) -> Result<
+        std::collections::BTreeMap<
+            crate::federation::edition2::names::RowId,
+            crate::federation::edition2::index_reads::RowHead,
+        >,
+        Error,
+    > {
+        if let Some(e) = self.faulted("edition2_row_heads") {
+            return Err(e);
+        }
+        self.inner.edition2_row_heads(ids).await
+    }
     async fn edition2_rows_addressed_to(
         &self,
         key: &str,
@@ -455,6 +470,15 @@ impl FederationDirectory for FaultInjectingDirectory {
         self.inner
             .edition2_rows_open_of_key(key, after, limit)
             .await
+    }
+    async fn edition2_rows_where(
+        &self,
+        selector: &crate::federation::edition2::index_reads::RowSelector,
+    ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
+        if let Some(e) = self.faulted("edition2_rows_where") {
+            return Err(e);
+        }
+        self.inner.edition2_rows_where(selector).await
     }
     async fn edition2_statement(&self, statement_id: &[u8; 32]) -> Result<Option<Vec<u8>>, Error> {
         if let Some(e) = self.faulted("edition2_statement") {
