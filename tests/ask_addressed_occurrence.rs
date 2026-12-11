@@ -1332,6 +1332,11 @@ async fn a_later_device_owes_its_occurrence_to_each_earlier_contact(dsn: &str) {
         other => panic!("{other:?}"),
     }
     assert_eq!(after_join.owed[0].signer, p.pen.iss, "P signs it");
+    assert_eq!(
+        after_join.owed[0].with,
+        vec![d2.pen.iss.clone()],
+        "and D2 voices it: its proof of possession (CC 3.3.6)"
+    );
 
     // P signs D2's occurrence addressed to C: nothing is owed.
     occurrence_of(

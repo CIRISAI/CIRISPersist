@@ -28,8 +28,11 @@ read, so a host runs one sweep and a harness can assert it empties.
     `voices` authored, owed sealed to each live device of the invitee that
     holds a room-binding key (CIRISServer#982). The envelope is no row, so
     the host skips devices it already sealed to.
-- Each duty names its signer, so a host does only those it holds the key
-  for. A reading that waits lists its rows in `waiting`; it is never an empty
+- Each duty names its signer, and in `with` the further voices it needs. An
+  occurrence carries the occurrence key's own statement, its proof of
+  possession (CC 3.3.6), so an addressed occurrence of a device needs that
+  device's voice as well as the person's. A host does only the parts it holds
+  the key for, and passes the draft to the other node. A reading that waits lists its rows in `waiting`; it is never an empty
   list while a row is missing.
 - **Not yet:** epoch key grants (still `key_grants::unreached`), a later
   device's room seat, and a self file re-wrap to a new occurrence. The rule

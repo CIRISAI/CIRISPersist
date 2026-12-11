@@ -84,6 +84,14 @@ pub struct Owed {
     /// The key that must sign it (the person, for a row the person's roster
     /// signs) or seal it (the proposal's author, the inviting voice).
     pub signer: Key,
+    /// The further voices the row needs before it stands, each over the
+    /// same payload: an occurrence carries "the occurrence key's own
+    /// statement over the same payload, its proof of possession … A row that
+    /// lacks it waits for it" (CC 3.3.6). So an addressed occurrence of a
+    /// device other than the signer's needs that device's voice: the two
+    /// nodes pass the draft between them (the seat channel). Empty for a
+    /// seal.
+    pub with: Vec<Key>,
     /// The rows the duty rests on.
     pub cites: Vec<RowId>,
 }
@@ -211,6 +219,7 @@ where
                         binding: *binding,
                     },
                     signer: person.clone(),
+                    with: vec![d.key.clone()],
                     cites,
                 });
             }
@@ -279,6 +288,7 @@ where
                         device: d.key.clone(),
                     },
                     signer: author.clone(),
+                    with: Vec::new(),
                     cites,
                 });
             }
