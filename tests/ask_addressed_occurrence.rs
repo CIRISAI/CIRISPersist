@@ -1665,6 +1665,31 @@ async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
 
     // C joins: the minter owes C the grant; B, a member, owes C nothing.
     join_room(&store, &a, &c, &group, &founding, 2_000).await;
+    {
+        let gid = ciris_persist::ask::seats::group_id32(&group).expect("a group id");
+        let dir = store.federation_directory();
+        let wrap = ciris_persist::ask::seats::wrap_set_to(dir.as_ref(), &gid)
+            .await
+            .expect("wrap set");
+        println!(
+            "OWED wrap set keys: {:?} (a {}, b {}, c {})",
+            wrap.iter().map(|w| (&w.voice, &w.key)).collect::<Vec<_>>(),
+            a.pen.iss,
+            b.pen.iss,
+            c.pen.iss
+        );
+        let un = ciris_persist::ask::key_grants::unreached(dir.as_ref(), &group, &a.pen.iss, 1)
+            .await
+            .expect("unreached");
+        println!(
+            "OWED unreached: {:?}",
+            un.iter().map(|w| &w.key).collect::<Vec<_>>()
+        );
+        assert!(
+            wrap.iter().any(|w| w.key == c.pen.iss),
+            "C is in the wrap set"
+        );
+    }
     let r = owed("C joined (A)", &a).await;
     assert_eq!(r.owed.len(), 1, "{r:?}");
     match &r.owed[0].act {
