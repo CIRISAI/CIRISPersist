@@ -29,13 +29,17 @@
 //! names the key that must sign or seal it; a host does only those it holds
 //! the key for, so a later device never claims a duty it cannot sign.
 //!
-//! **Not yet here** (the next cuts): epoch key grants (`key_grants::unreached`
-//! lists them per room and epoch today), a later device's room seat (its
-//! room key minted and placed), and a self file re-wrap to a new occurrence.
+//! v62.8.0 adds the epoch key grant: a minter's grant a room member lacks
+//! (`key_grants::unreached`), and a key of the person that HOLDS a mint
+//! owing it to the person's own later keys.
+//!
+//! **Not yet here**: a later device's room seat (its room key minted and
+//! placed), and a self file re-wrap to a new occurrence.
 //! The Constitution's rule belongs in the Kernel as a law; this read is its
 //! composition over persist's reads until then, behind one function.
 
 use crate::ask::audience::{addressed_bindings, owned_nodes, AudienceError};
+use crate::ask::key_grants;
 use crate::ask::person::PersonError;
 use crate::ask::rows::{self, Loaded};
 use crate::ask::seats::{self, AskError};
@@ -73,6 +77,27 @@ pub enum OwedAct {
         invitee: Key,
         /// The invitee's live device that holds a room-binding key.
         device: Key,
+    },
+    /// v62.8.0 (CC 4.4.3.22, 3.3.2) — grant the epoch key of the mint
+    /// `(community, minter, epoch)` to `to.key`, a live key of the voice
+    /// `to.voice` that no concluding `key_grant:epoch:v1` row of the mint
+    /// names. `held_grant` is `None` where the signer is the minter (its own
+    /// mint reaching a room member it has not reached). It is the grant row
+    /// the signer HOLDS where the signer is a key of the person that holds
+    /// the mint and forwards it, to the keys of its own voice only, never to
+    /// another member (CIRISServer 9310b9f0).
+    EpochGrant {
+        /// The community the epoch key belongs to.
+        community: String,
+        /// The mint's minter.
+        minter: Key,
+        /// The mint's epoch.
+        epoch: u64,
+        /// The key to wrap to, with its voice and the voice-roster heads a
+        /// grant cites.
+        to: seats::WrapTo,
+        /// The held grant the signer holds the key by, when it forwards.
+        held_grant: Option<RowId>,
     },
 }
 
@@ -127,6 +152,7 @@ where
     let mut out = OwedReading::default();
     addressed_occurrences(dir, person, &mut out).await?;
     invitation_seals(dir, person, voices, &mut out).await?;
+    epoch_grants(dir, person, voices, &mut out).await?;
     out.waiting.sort();
     out.waiting.dedup();
     Ok(out)
@@ -297,4 +323,160 @@ where
         }
     }
     Ok(())
+}
+
+/// The `(community, minter, epoch)` of a held epoch key-grant row, `None` for
+/// any other row.
+fn mint_of(p: &crate::present::PRow) -> Option<(String, Key, u64)> {
+    let payload = p.payload.as_ref()?;
+    let text = |m: &str| payload.get_text(m).and_then(Value::as_text);
+    if text("dimension") != Some("key_grant:epoch:v1") {
+        return None;
+    }
+    let epoch = match payload.get_text("epoch")? {
+        Value::Uint(e) => *e,
+        _ => return None,
+    };
+    Some((
+        text("community")?.to_owned(),
+        text("minter")?.to_owned(),
+        epoch,
+    ))
+}
+
+/// CC 4.4.3.22 (a mint reaches key K exactly when a concluding row of the
+/// mint names K) and CC 3.3.2 (a grant is to a voice's key):
+/// - a mint the person's own keys or `voices` minted, to each key of the
+///   room's wrap set it has not reached (`key_grants::unreached`), signed by
+///   the minter;
+/// - a mint a voice of the caller HOLDS (a concluding grant to it), to the
+///   keys of that voice it has not reached, signed by the key that holds it,
+///   and never to another member's key: the minter reaches those.
+async fn epoch_grants<D>(
+    dir: &D,
+    person: &Key,
+    voices: &[Key],
+    out: &mut OwedReading,
+) -> Result<(), PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let Some(family) = key_grants::grant_family() else {
+        return Ok(());
+    };
+    let mut ours: BTreeSet<Key> = voices.iter().cloned().collect();
+    ours.insert(person.clone());
+    match seats::person_keys(dir, person).await {
+        Ok(k) => ours.extend(k),
+        Err(AskError::Waiting { lacks, .. }) => out.waiting.extend(lacks),
+        Err(e) => return Err(e.into()),
+    }
+    // Mints our keys made, from the rows they authored.
+    let mut minted: BTreeSet<(String, Key, u64)> = BTreeSet::new();
+    for author in &ours {
+        for id in dir.edition2_rows_authored_in_family(family, author).await? {
+            let Loaded::Row(r) = rows::load_row(dir, &id).await? else {
+                continue;
+            };
+            if let Some(m) = mint_of(&r).filter(|m| m.1 == *author) {
+                minted.insert(m);
+            }
+        }
+    }
+    for (community, minter, epoch) in &minted {
+        let Some(to) = unreached_of(dir, community, minter, *epoch, out).await? else {
+            continue;
+        };
+        for w in to {
+            let cites = w.roster_heads.clone();
+            out.owed.push(Owed {
+                act: OwedAct::EpochGrant {
+                    community: community.clone(),
+                    minter: minter.clone(),
+                    epoch: *epoch,
+                    to: w,
+                    held_grant: None,
+                },
+                signer: minter.clone(),
+                with: Vec::new(),
+                cites,
+            });
+        }
+    }
+    // Mints a voice of ours holds, forwarded to that voice's own keys.
+    let mut holders: BTreeSet<Key> = voices.iter().cloned().collect();
+    holders.insert(person.clone());
+    let mut forwarded: BTreeSet<(Key, String, Key, u64)> = BTreeSet::new();
+    for voice in &holders {
+        let grants = match key_grants::concluded_grants_to(dir, voice).await {
+            Ok(g) => g,
+            Err(AskError::Waiting { lacks, .. }) => {
+                out.waiting.extend(lacks);
+                continue;
+            }
+            Err(e) => return Err(e.into()),
+        };
+        for (row, held_by) in grants {
+            let Loaded::Row(r) = rows::load_row(dir, &row).await? else {
+                continue;
+            };
+            let Some((community, minter, epoch)) = mint_of(&r) else {
+                continue;
+            };
+            // Our own mint was listed above; one forward per voice and mint.
+            if minted.contains(&(community.clone(), minter.clone(), epoch))
+                || !forwarded.insert((voice.clone(), community.clone(), minter.clone(), epoch))
+            {
+                continue;
+            }
+            let Some(to) = unreached_of(dir, &community, &minter, epoch, out).await? else {
+                continue;
+            };
+            for w in to.into_iter().filter(|w| w.voice == *voice) {
+                let mut cites = vec![row];
+                cites.extend(w.roster_heads.iter().copied());
+                out.owed.push(Owed {
+                    act: OwedAct::EpochGrant {
+                        community: community.clone(),
+                        minter: minter.clone(),
+                        epoch,
+                        to: w,
+                        held_grant: Some(row),
+                    },
+                    signer: held_by.clone(),
+                    with: Vec::new(),
+                    cites,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// [`key_grants::unreached`], where a wait is recorded and a room not held
+/// is no duty.
+async fn unreached_of<D>(
+    dir: &D,
+    community: &str,
+    minter: &Key,
+    epoch: u64,
+    out: &mut OwedReading,
+) -> Result<Option<Vec<seats::WrapTo>>, PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    match key_grants::unreached(dir, community, minter, epoch).await {
+        Ok(t) => Ok(Some(t)),
+        Err(AskError::Waiting {
+            lacks,
+            not_presentable,
+        }) => {
+            out.waiting.extend(lacks);
+            out.waiting
+                .extend(not_presentable.into_iter().map(|(i, _)| i));
+            Ok(None)
+        }
+        Err(AskError::NoRoom) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
