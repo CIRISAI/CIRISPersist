@@ -1543,12 +1543,9 @@ async fn public_room(store: &Engine, a: &Person) -> (String, RowId) {
 
 /// `a` invites `m`, `m` accepts, `a` counts the widening, all at `at`.
 async fn join_room(store: &Engine, a: &Person, m: &Person, group: &str, founding: &RowId, at: u64) {
-    let gid = ciris_persist::ask::seats::group_id32(group).expect("a group id");
-    let head = ciris_persist::ask::seats::roster_heads(store.federation_directory().as_ref(), &gid)
-        .await
-        .expect("roster heads")
-        .heads;
-    let head = head.first().copied().unwrap_or(*founding);
+    // Every change is counted over the founding roster version, as the room
+    // tests do.
+    let head = *founding;
     let prop = propose_member(
         &a.pen,
         &m.pen.iss,
