@@ -104,3 +104,16 @@ jobs:
             echo "failed:$fails"
           } >> "$GITHUB_STEP_SUMMARY"
           [ -z "$fails" ]
+      - name: lib gates (store::, ast_gate_parity, directory double, ask::)
+        if: always()
+        run: |
+          set +e
+          ulimit -v 12000000
+          export RUST_BACKTRACE=1
+          RUST_MIN_STACK=67108864 timeout 1500 cargo test --features sqlite,postgres,test-anchor --lib \
+            -- store:: ast_gate_parity federation::directory_double federation::edition2:: ask:: \
+            --test-threads=2 > lib.log 2>&1
+          rc=$?
+          grep -E "^test result|FAILED|panicked|failed" lib.log | cut -c1-300 | head -60
+          echo "lib rc=$rc"
+          exit "$rc"
