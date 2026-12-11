@@ -416,15 +416,6 @@ async fn run(dsn: impl Fn() -> String) {
         ClaimBuild::Waiting { .. }
     ));
 
-    // The cited build row is not held: the claim waits on it.
-    let absent = RowId([0xAB; 32]);
-    let o = occ(&w, Some(h1), &[absent], None).await;
-    let c = claim(&w, &[o]).await;
-    match w.node.build_of_claim(&c).await.expect("read") {
-        ClaimBuild::Waiting { lacks } => assert_eq!(lacks, vec![absent]),
-        other => panic!("a build row not held waits: {other:?}"),
-    }
-
     // A hash with no build row cited (it cites the node's key record): the
     // occurrence concludes nothing. The door admitted a cite of a family that
     // is no build family.
@@ -568,6 +559,19 @@ async fn run(dsn: impl Fn() -> String) {
         }
         other => panic!("{other:?}"),
     }
+
+    // The cited build row is not held: the claim waits on it. (A world of its
+    // own: an occurrence of the node that cites a row not held makes every
+    // read of the node's key lane wait.)
+    let w = world(&dsn()).await;
+    let (_, h) = build(&w, "3.0.2").await;
+    let absent = RowId([0xAB; 32]);
+    let o = occ(&w, Some(h), &[absent], None).await;
+    let c = claim(&w, &[o]).await;
+    match w.node.build_of_claim(&c).await.expect("read") {
+        ClaimBuild::Waiting { lacks } => assert_eq!(lacks, vec![absent]),
+        other => panic!("a build row not held waits: {other:?}"),
+    }
 }
 
 #[cfg(feature = "sqlite")]
@@ -604,7 +608,7 @@ fn postgres_the_build_of_a_claim_and_its_read() {
                     };
                     let mut names = vec![name];
                     let mut dsns = vec![first];
-                    for _ in 0..2 {
+                    for _ in 0..3 {
                         let (d, _, n) = fresh_pg::fresh_pg().await.expect("db");
                         dsns.push(d);
                         names.push(n);
