@@ -105,12 +105,33 @@ pub async fn owner_of<D>(dir: &D, node: &str) -> Result<crate::ask::seats::Owner
 where
     D: FederationDirectory + ?Sized,
 {
-    let ids = rows::rows_about_in_family(
+    owner_of_in(dir, node, None).await
+}
+
+/// [`owner_of`], over the ownership rows in `allowed` only where it is given
+/// (v62.8.0: the rows of a causal past, so a binding made after it does not
+/// show). A withdrawal of a binding is still read at the head
+/// (`seats::owner_reading`): see [`crate::ask::claim_build`].
+///
+/// # Errors
+/// As [`owner_of`].
+pub async fn owner_of_in<D>(
+    dir: &D,
+    node: &str,
+    allowed: Option<&BTreeSet<RowId>>,
+) -> Result<crate::ask::seats::OwnerReading, RootError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let mut ids = rows::rows_about_in_family(
         dir,
         &ciris_verify_core::namespace_match::family_id(crate::ask::audience::OWNERSHIP_PREFIX),
         node,
     )
     .await?;
+    if let Some(a) = allowed {
+        ids.retain(|i| a.contains(i));
+    }
     let ids = crate::ask::audience::not_by_room_keys(dir, &ids)
         .await
         .map_err(|e| RootError::Present {
@@ -494,7 +515,7 @@ where
     D: FederationDirectory + ?Sized,
 {
     let not = |why: String| GrantRefusal::NotAccepted(why);
-    let gb = grant_bytes(dir, grant, key).await?;
+    let gb = grant_bytes(dir, grant, key, None).await?;
     let keys = crate::ask::admit::key_directory_over(dir, &gb.statements(&[]))
         .await
         .map_err(rt)?;
@@ -595,15 +616,21 @@ impl GrantBytes {
 }
 
 /// Gather [`GrantBytes`] for `grant` and its grantee `key`.
+///
+/// `allowed` (v62.8.0): where given, the rows it may read the ENDS from, and
+/// the bindings it may read: the causal past of the occurrence a reader
+/// asks "as of its registration" about. `None` reads everything held.
 pub(crate) async fn grant_bytes<D>(
     dir: &D,
     grant: &RowId,
     key: &str,
+    allowed: Option<&BTreeSet<RowId>>,
 ) -> Result<GrantBytes, RootError>
 where
     D: FederationDirectory + ?Sized,
 {
-    let reading = owner_of(dir, key).await?;
+    let in_past = |i: &RowId| allowed.is_none_or(|a| a.contains(i));
+    let reading = owner_of_in(dir, key, allowed).await?;
     let grant_statements = dir.edition2_voices(grant).await?;
     // The rows that name the grant: the owner's answers, and the withdrawals.
     let mut answers: Vec<Vec<u8>> = Vec::new();
@@ -611,6 +638,9 @@ where
     let mut answer_withdrawals: Vec<Vec<u8>> = Vec::new();
     let gather = |e: rows::Error| RootError::Gather(Box::new(e));
     for id in rows::rows_naming(dir, grant).await.map_err(gather)? {
+        if !in_past(&id) {
+            continue;
+        }
         let Loaded::Row(row) = rows::load_row(dir, &id).await.map_err(gather)? else {
             continue;
         };
@@ -627,6 +657,9 @@ where
             continue;
         };
         for id in rows::rows_naming(dir, &aid).await.map_err(gather)? {
+            if !in_past(&id) {
+                continue;
+            }
             if let Loaded::Row(row) = rows::load_row(dir, &id).await.map_err(gather)? {
                 if row.row_type == "withdraws" && row.author.is_some() {
                     answer_withdrawals.extend(dir.edition2_voices(&id).await?);
@@ -641,6 +674,7 @@ where
     )
     .await
     .map_err(gather)?;
+    let binding_ids: Vec<RowId> = binding_ids.into_iter().filter(|b| in_past(b)).collect();
     let mut bindings: Vec<Vec<u8>> = Vec::new();
     for id in &binding_ids {
         bindings.extend(dir.edition2_voices(id).await?);

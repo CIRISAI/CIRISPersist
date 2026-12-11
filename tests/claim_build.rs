@@ -1,0 +1,622 @@
+//! v62.8.0 (Constitution rc24, CC 3.3.6 / CC 3.1.2.1) -- the build a claim's
+//! signer ran (`Engine::build_of_claim`) and the rows a read route serves for
+//! a claim (`Engine::read_from_claim`). Both backends.
+//!
+//! The pipeline is the node itself (its key is its grantee), as in
+//! `grant_standing`. The node's own occurrence row names the build; a claim
+//! (a deferral request, signed by the node) cites that occurrence row under
+//! `refs.also.cites`.
+#![cfg(all(feature = "test-anchor", any(feature = "sqlite", feature = "postgres")))]
+
+#[path = "common/fresh_pg.rs"]
+mod fresh_pg;
+
+use ciris_keyring::MlDsa65SoftwareSigner;
+use ciris_persist::ask::blobs::PutOutcome;
+use ciris_persist::ask::claim_build::ClaimBuild;
+use ciris_persist::ask::produce::{
+    build_manifest, claim_withdraw, deferral_request, further_voice, grant_acceptance, occurrence,
+    pipeline_grant, BindingScope, BuildManifest, Occurrence, OccurrenceKind, Pen,
+};
+use ciris_persist::federation::edition2::emit::{draft_row, key_record_draft, sorted_map, Draft};
+use ciris_persist::federation::edition2::fixture_genesis::{identity_ref_of, kid_of, test_key};
+use ciris_persist::federation::edition2::names::RowId;
+use ciris_persist::federation::edition2::produce::{composite_public_key, signer_identity};
+use ciris_persist::signing::LocalSigner;
+use ciris_persist::Engine;
+use ciris_verify_core::cde::{self, Value};
+use ciris_verify_core::edition2::build_manifest::{encode, BinaryManifest, FunctionLeaf};
+use ciris_verify_core::edition2::hash_digest_value;
+use ciris_verify_core::namespace_match::family_id;
+use ed25519_dalek::SigningKey;
+use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+const TARGET: &str = "x86_64-unknown-linux-gnu";
+
+fn signer(seed: u8) -> Arc<LocalSigner> {
+    let mldsa = MlDsa65SoftwareSigner::from_seed_bytes(&[seed; 32], "claim-build").unwrap();
+    Arc::new(LocalSigner::from_parts(
+        SigningKey::from_bytes(&[seed; 32]),
+        format!("claim-build-{seed}"),
+        Some(Arc::new(mldsa)),
+        Some("claim-build".into()),
+    ))
+}
+
+fn holder_pen(seed: u8) -> Pen {
+    Pen {
+        kid: kid_of(seed),
+        iss: identity_ref_of(seed),
+    }
+}
+
+fn holder_sign(seed: u8, d: &Draft) -> Vec<u8> {
+    d.assemble(test_key(seed).sign(&d.sig_structure).expect("holder signs"))
+}
+
+fn now_ms() -> u64 {
+    u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap()
+}
+
+fn t(s: &str) -> Value {
+    Value::Text(s.to_owned())
+}
+
+fn row_ref(id: &RowId) -> Value {
+    Value::Array(vec![Value::Uint(2), hash_digest_value(&id.0)])
+}
+
+fn ref_set(ids: &[RowId]) -> Value {
+    let mut v: Vec<Value> = ids.iter().map(row_ref).collect();
+    v.sort_by_key(cde::encode);
+    Value::Array(v)
+}
+
+/// `d` re-drafted by `pen`: `row_type` replaced where given, `remove`d
+/// members dropped, `members` added, and `refs` added to (`target`, or
+/// `also.cites`).
+fn amend(
+    d: &Draft,
+    pen: &Pen,
+    row_type: Option<&str>,
+    remove: &[&str],
+    members: Vec<(&str, Value)>,
+    cites: &[RowId],
+    target: Option<&RowId>,
+) -> Draft {
+    let protected = cde::decode(&d.protected).expect("protected");
+    let Value::Map(m) = cde::decode(&d.payload).expect("payload") else {
+        panic!("payload is a map")
+    };
+    let text = |k: i64| {
+        protected
+            .get_int(k)
+            .and_then(Value::as_text)
+            .unwrap()
+            .to_owned()
+    };
+    let sub = protected
+        .get_int(15)
+        .and_then(|c| c.get_int(2))
+        .and_then(Value::as_text)
+        .unwrap()
+        .to_owned();
+    let mut out: Vec<(Value, Value)> = Vec::new();
+    let mut refs: Vec<(Value, Value)> = Vec::new();
+    for (k, v) in m {
+        match k.as_text() {
+            Some(n) if remove.contains(&n) => {}
+            Some("refs") => {
+                if let Value::Map(r) = v {
+                    refs = r;
+                }
+            }
+            _ => out.push((k, v)),
+        }
+    }
+    for (k, v) in members {
+        out.push((t(k), v));
+    }
+    if let Some(x) = target {
+        refs.push((t("target"), row_ref(x)));
+    }
+    if !cites.is_empty() {
+        refs.push((t("also"), sorted_map(vec![(t("cites"), ref_set(cites))])));
+    }
+    if !refs.is_empty() {
+        out.push((t("refs"), sorted_map(refs)));
+    }
+    draft_row(
+        &pen.kid,
+        &pen.iss,
+        &sub,
+        row_type.unwrap_or(&text(-70001)),
+        &text(-70002),
+        &sorted_map(out),
+    )
+    .expect("amend")
+}
+
+struct World {
+    node: Engine,
+    pen: Pen,
+    bundle: [u8; 32],
+    grant: RowId,
+    grant_statement: Vec<u8>,
+    answer: RowId,
+    key_record: RowId,
+    base: u64,
+    tick: std::cell::Cell<u64>,
+}
+
+impl World {
+    /// A fresh, distinct instant (each row is its own).
+    fn at(&self) -> u64 {
+        let n = self.tick.get() + 100;
+        self.tick.set(n);
+        self.base + n
+    }
+}
+
+async fn put(w: &World, st: &[u8]) -> RowId {
+    w.node
+        .put_edition2_statement(st, None)
+        .await
+        .unwrap_or_else(|e| panic!("the door keeps the row: {e}"));
+    RowId::of_statement(st).expect("row id")
+}
+
+/// The node, its owner, the pipeline's grant and the owner's acceptance.
+async fn world(dsn: &str) -> World {
+    std::env::set_var("CIRIS_TESTING_MODE", "true");
+    ciris_persist::federation::edition2::genesis::add_test_attestation_root(
+        ciris_persist::federation::edition2::fixture_genesis::mock_attestation_root_der(),
+    );
+    let node = Engine::with_signer_test_genesis(signer(0xD1), dsn)
+        .await
+        .expect("node");
+    let owner_signer = signer(0xB2);
+    let owner = Engine::with_signer_pre_genesis(owner_signer.clone(), "sqlite::memory:")
+        .await
+        .expect("owner engine");
+    let (okid, oiss) = signer_identity(&owner_signer).await.expect("identity");
+    let okey = composite_public_key(&owner_signer).await.expect("key");
+    let orec = key_record_draft(&okey, &["user"], 0, None, None).expect("record draft");
+    let orecord = owner.sign_draft(&orec).await.expect("sign record");
+    let owner_pen = Pen {
+        kid: okid,
+        iss: oiss,
+    };
+    let node_key = node.local_derived_key_id().await.expect("node key");
+    node.register_self_federation_key("node", None, None)
+        .await
+        .expect("the node's key record");
+    node.put_edition2_statement(&orecord, None)
+        .await
+        .expect("the owner's key record");
+    let base = now_ms();
+    let draft = node
+        .owner_binding_draft(
+            &node_key,
+            &["infra:attest".to_owned()],
+            &owner_pen.iss,
+            &hex::encode(owner_pen.kid),
+            &ciris_persist::ask::produce::BindingScope::Federation,
+            None,
+            base + 1_000,
+        )
+        .await
+        .expect("binding draft");
+    let signed = owner.sign_draft(&draft).await.expect("owner signs");
+    let out = node
+        .submit_owner_binding(&signed)
+        .await
+        .expect("binding submitted");
+    assert!(out.is_seated(), "the owner binding seats: {out:?}");
+    let binding = RowId::of_statement(&signed).expect("binding row");
+    let dir = node.federation_directory();
+    let bundle = ciris_persist::ask::root::in_force(dir.as_ref(), None, None)
+        .await
+        .expect("the genesis in force")
+        .bundle
+        .expect("one bundle")
+        .0;
+    let g = pipeline_grant(
+        &holder_pen(1),
+        &node_key,
+        &["infra:attest"],
+        &["agent"],
+        &bundle,
+        base,
+    )
+    .expect("grant");
+    let g1 = holder_sign(1, &g);
+    let g2 = holder_sign(2, &further_voice(&g1, &holder_pen(2)).expect("voice"));
+    for st in [&g1, &g2] {
+        node.put_edition2_statement(st, None).await.expect("grant");
+    }
+    let grant = RowId::of_statement(&g1).expect("grant row");
+    let ok = grant_acceptance(&owner_pen, &node_key, &grant.0, &binding.0, base + 2_000)
+        .expect("acceptance");
+    let ok = owner.sign_draft(&ok).await.expect("owner signs");
+    node.submit_voice(&ok)
+        .await
+        .expect("the door admits the answer");
+    let (kid, iss) = signer_identity(&signer(0xD1)).await.expect("identity");
+    let pen = Pen { kid, iss };
+    let records = ciris_persist::ask::rows::rows_about_in_family(
+        dir.as_ref(),
+        &family_id("key:record"),
+        &pen.iss,
+    )
+    .await
+    .expect("records");
+    let key_record = *records.first().expect("the node's key record is held");
+    World {
+        node,
+        pen,
+        bundle,
+        grant,
+        grant_statement: g1,
+        answer: RowId::of_statement(&ok).expect("answer row"),
+        key_record,
+        base,
+        tick: std::cell::Cell::new(10_000),
+    }
+}
+
+/// A build row of `version`, its blob held; the row and its manifest hash.
+async fn build(w: &World, version: &str) -> (RowId, [u8; 32]) {
+    let m = BinaryManifest::new(
+        "agent",
+        version,
+        TARGET,
+        [1; 32],
+        vec![FunctionLeaf {
+            name: "main".into(),
+            offset: 0,
+            size: 16,
+            hash: [7; 32],
+        }],
+        true,
+        "ciris-manifest-tool/23.6.0",
+    )
+    .expect("manifest");
+    let blob = encode(&m).expect("encode");
+    let hash: [u8; 32] = Sha256::digest(&blob).into();
+    let d = build_manifest(
+        &w.pen,
+        &BuildManifest {
+            target: TARGET,
+            project: "agent",
+            version,
+            manifest_hash: &hash,
+            manifest_size: u64::try_from(blob.len()).unwrap(),
+            head: &w.bundle,
+            stands_on: Some(&w.answer.0),
+            supersedes: None,
+            asserted_at_ms: w.at(),
+        },
+    )
+    .expect("build row draft");
+    let st = w.node.sign_draft(&d).await.expect("the pipeline signs");
+    w.node
+        .submit_voice(&st)
+        .await
+        .expect("the door admits the build row");
+    let row = RowId::of_statement(&st).expect("build row");
+    assert_eq!(
+        w.node
+            .put_build_manifest_bytes(&row, &blob)
+            .await
+            .expect("put"),
+        PutOutcome::Stored(hash)
+    );
+    (row, hash)
+}
+
+/// The node's own occurrence row: `hash` as `build_manifest_hash`, `cites`
+/// as `refs.also.cites`, and `supersedes` the row it replaces.
+async fn occ(
+    w: &World,
+    hash: Option<[u8; 32]>,
+    cites: &[RowId],
+    supersedes: Option<&RowId>,
+) -> RowId {
+    let d = occurrence(
+        &w.pen,
+        &Occurrence {
+            kind: OccurrenceKind::SelfRoute,
+            identity_key_id: &w.pen.iss,
+            occurrence_key_id: &w.pen.iss,
+            device_class: "server",
+            asserted_at_ms: w.at(),
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &w.key_record.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::Federation,
+        },
+    )
+    .expect("occurrence draft");
+    let members: Vec<(&str, Value)> = hash
+        .iter()
+        .map(|h| ("build_manifest_hash", hash_digest_value(h)))
+        .collect();
+    let d = amend(
+        &d,
+        &w.pen,
+        supersedes.map(|_| "supersedes"),
+        &[],
+        members,
+        cites,
+        supersedes,
+    );
+    let st = w.node.sign_draft(&d).await.expect("the node signs");
+    put(w, &st).await
+}
+
+/// A claim the node signs, citing `cites` under `refs.also.cites`.
+async fn claim(w: &World, cites: &[RowId]) -> RowId {
+    let at = w.at();
+    let d =
+        deferral_request(&w.pen, &format!("claim-{at}"), &[7; 32], None, at).expect("claim draft");
+    let d = amend(&d, &w.pen, None, &[], Vec::new(), cites, None);
+    let st = w.node.sign_draft(&d).await.expect("the node signs");
+    put(w, &st).await
+}
+
+/// The holders' counted withdrawal of the grant; its row.
+async fn revoke_grant(w: &World) -> RowId {
+    let d =
+        claim_withdraw(&holder_pen(1), &w.grant_statement, None, w.at()).expect("withdraw draft");
+    let d = amend(&d, &holder_pen(1), None, &["author"], Vec::new(), &[], None);
+    let g1 = holder_sign(1, &d);
+    let g2 = holder_sign(2, &further_voice(&g1, &holder_pen(2)).expect("voice"));
+    let id = put(w, &g1).await;
+    put(w, &g2).await;
+    id
+}
+
+fn stands(e: &ciris_persist::ask::builds::BuildEntry) -> bool {
+    e.standing.stands
+}
+
+async fn run(dsn: impl Fn() -> String) {
+    // ONE world: every case is a claim whose past is its own.
+    let w = world(&dsn()).await;
+    let (b1, h1) = build(&w, "3.0.2").await;
+
+    // No occurrence in the claim's past: NoBuild.
+    let c = claim(&w, &[]).await;
+    assert!(matches!(
+        w.node.build_of_claim(&c).await.expect("read"),
+        ClaimBuild::NoBuild
+    ));
+
+    // An occurrence naming no build: NoBuild.
+    let o = occ(&w, None, &[], None).await;
+    let c = claim(&w, &[o]).await;
+    assert!(matches!(
+        w.node.build_of_claim(&c).await.expect("read"),
+        ClaimBuild::NoBuild
+    ));
+
+    // A claim not held waits on itself.
+    assert!(matches!(
+        w.node.build_of_claim(&RowId([3; 32])).await.expect("read"),
+        ClaimBuild::Waiting { .. }
+    ));
+
+    // The cited build row is not held: the claim waits on it.
+    let absent = RowId([0xAB; 32]);
+    let o = occ(&w, Some(h1), &[absent], None).await;
+    let c = claim(&w, &[o]).await;
+    match w.node.build_of_claim(&c).await.expect("read") {
+        ClaimBuild::Waiting { lacks } => assert_eq!(lacks, vec![absent]),
+        other => panic!("a build row not held waits: {other:?}"),
+    }
+
+    // A hash with no build row cited (it cites the node's key record): the
+    // occurrence concludes nothing. The door admitted a cite of a family that
+    // is no build family.
+    let o = occ(&w, Some(h1), &[w.key_record], None).await;
+    let c = claim(&w, &[o]).await;
+    assert!(matches!(
+        w.node.build_of_claim(&c).await.expect("read"),
+        ClaimBuild::Unnamed { .. }
+    ));
+
+    // A hash that is not the manifest's: its own outcome, not a pass.
+    let o = occ(&w, Some([9; 32]), &[b1], None).await;
+    let c = claim(&w, &[o]).await;
+    match w.node.build_of_claim(&c).await.expect("read") {
+        ClaimBuild::HashMismatch {
+            named, published, ..
+        } => {
+            assert_eq!(named, [9; 32]);
+            assert_eq!(published, h1);
+        }
+        other => panic!("a hash mismatch concludes nothing: {other:?}"),
+    }
+
+    // The build stands: both answers stand.
+    let o1 = occ(&w, Some(h1), &[b1], None).await;
+    let c1 = claim(&w, &[o1]).await;
+    match w.node.build_of_claim(&c1).await.expect("read") {
+        ClaimBuild::Named {
+            occurrence,
+            build_row,
+            at_registration,
+            at_head,
+        } => {
+            assert_eq!((occurrence, build_row), (o1, b1));
+            assert!(stands(&at_registration), "{:?}", at_registration.standing);
+            assert!(stands(&at_head), "{:?}", at_head.standing);
+        }
+        other => panic!("a standing build is named: {other:?}"),
+    }
+
+    // The occurrence's build changes: it supersedes its row. The claim that
+    // cites the OLD row still answers with the old build.
+    let (b2, h2) = build(&w, "3.0.3").await;
+    let o2 = occ(&w, Some(h2), &[b2], Some(&o1)).await;
+    let c2 = claim(&w, &[o2]).await;
+    match w.node.build_of_claim(&c2).await.expect("read") {
+        ClaimBuild::Named {
+            occurrence,
+            build_row,
+            at_head,
+            ..
+        } => {
+            assert_eq!((occurrence, build_row), (o2, b2));
+            assert!(stands(&at_head));
+        }
+        other => panic!("the superseding occurrence names the new build: {other:?}"),
+    }
+    match w.node.build_of_claim(&c1).await.expect("read") {
+        ClaimBuild::Named {
+            occurrence,
+            build_row,
+            ..
+        } => assert_eq!((occurrence, build_row), (o1, b1)),
+        other => panic!("the claim citing the old row keeps the old build: {other:?}"),
+    }
+
+    // A read from a claim: exactly the claim's closure, the signer's key
+    // record, and each manifest row's standing.
+    let served = w.node.read_from_claim(&c2).await.expect("read");
+    let dir = w.node.federation_directory();
+    let past = ciris_persist::ask::rows::past_of(dir.as_ref(), &c2, 4096)
+        .await
+        .expect("past");
+    let mut expect: BTreeSet<RowId> = past.rows.keys().copied().collect();
+    expect.extend(past.lacks.iter().copied());
+    expect.extend(past.objects.iter().copied());
+    expect.extend(past.not_presentable.iter().map(|(i, _)| *i));
+    expect.extend(
+        ciris_persist::ask::rows::rows_about_in_family(
+            dir.as_ref(),
+            &family_id("key:record"),
+            &w.pen.iss,
+        )
+        .await
+        .expect("records"),
+    );
+    // a lacked name is not a served row
+    for l in &past.lacks {
+        expect.remove(l);
+    }
+    assert_eq!(served.rows, expect, "the rows a claim's read serves");
+    for must in [c2, o2, o1, b2, w.answer, w.grant, w.key_record] {
+        assert!(served.rows.contains(&must), "serves {must:?}");
+    }
+    assert!(!served.rows.contains(&c1), "another claim is not served");
+    assert!(
+        served.rows.contains(&b2) && served.builds.iter().any(|e| e.row == b2 && stands(e)),
+        "the manifest row, with its standing"
+    );
+
+    // Revoked AFTER the occurrence registered: it stood at registration.
+    let w = world(&dsn()).await;
+    let (b, h) = build(&w, "3.0.2").await;
+    let o = occ(&w, Some(h), &[b], None).await;
+    let c = claim(&w, &[o]).await;
+    revoke_grant(&w).await;
+    match w.node.build_of_claim(&c).await.expect("read") {
+        ClaimBuild::Named {
+            at_registration,
+            at_head,
+            ..
+        } => {
+            assert!(
+                stands(&at_registration),
+                "stood at registration: {:?}",
+                at_registration.standing
+            );
+            assert!(
+                !stands(&at_head),
+                "ended at the head: {:?}",
+                at_head.standing
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+
+    // Revoked BEFORE (the occurrence's past holds the revocation): neither.
+    let w = world(&dsn()).await;
+    let (b, h) = build(&w, "3.0.2").await;
+    let rev = revoke_grant(&w).await;
+    let o = occ(&w, Some(h), &[b, rev], None).await;
+    let c = claim(&w, &[o]).await;
+    match w.node.build_of_claim(&c).await.expect("read") {
+        ClaimBuild::Named {
+            at_registration,
+            at_head,
+            ..
+        } => {
+            assert!(!stands(&at_registration), "{:?}", at_registration.standing);
+            assert!(!stands(&at_head));
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn sqlite_the_build_of_a_claim_and_its_read() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(run(|| "sqlite::memory:".to_owned()))
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[cfg(feature = "postgres")]
+#[test]
+fn postgres_the_build_of_a_claim_and_its_read() {
+    std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let Some((first, base, name)) = fresh_pg::fresh_pg().await else {
+                        eprintln!("skipped: CIRIS_PERSIST_TEST_PG_URL unset");
+                        return;
+                    };
+                    let mut names = vec![name];
+                    let mut dsns = vec![first];
+                    for _ in 0..2 {
+                        let (d, _, n) = fresh_pg::fresh_pg().await.expect("db");
+                        dsns.push(d);
+                        names.push(n);
+                    }
+                    let dsns = std::sync::Mutex::new(dsns);
+                    run(|| dsns.lock().unwrap().pop().expect("a database")).await;
+                    for n in names {
+                        fresh_pg::drop_pg(&base, &n).await;
+                    }
+                })
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

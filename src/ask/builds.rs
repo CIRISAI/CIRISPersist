@@ -59,6 +59,27 @@ pub async fn build_standing<D>(dir: &D, row: &RowId) -> Result<BuildEntry, RootE
 where
     D: FederationDirectory + BlobStorage + ?Sized,
 {
+    build_standing_in(dir, row, None).await
+}
+
+/// [`build_standing`], reading the ENDS of the pipeline's standing (the
+/// withdrawals of its grant, the owner's answers and their withdrawals, the
+/// owner bindings) only from `ends_from` where it is given (v62.8.0, CC
+/// 3.3.6 "the build an occurrence runs": the chain "as of the occurrence's
+/// registration, which is as far as the claim's causal past reaches"). `None`
+/// is [`build_standing`]. The grant's own statements and the key records are
+/// read as held in both: see [`crate::ask::claim_build`] for what that leaves.
+///
+/// # Errors
+/// As [`build_standing`].
+pub async fn build_standing_in<D>(
+    dir: &D,
+    row: &RowId,
+    ends_from: Option<&std::collections::BTreeSet<RowId>>,
+) -> Result<BuildEntry, RootError>
+where
+    D: FederationDirectory + BlobStorage + ?Sized,
+{
     let voices = dir.edition2_voices(row).await?;
     let Some(statement) = voices.first() else {
         return Err(RootError::Waiting { lacks: vec![*row] });
@@ -85,10 +106,14 @@ where
     let blob = blob.unwrap_or_default();
     let bundles = held_bundles(dir).await?;
     // `GRANT_FAMILY` is already the family id (`trust:.job:.version`).
-    let grants = rows::rows_about_in_family(dir, GRANT_FAMILY, &pipeline).await?;
+    let mut grants = rows::rows_about_in_family(dir, GRANT_FAMILY, &pipeline).await?;
+    // As of a registration, a grant made after it is not in the chain.
+    if let Some(a) = ends_from {
+        grants.retain(|g| a.contains(g));
+    }
     let mut last: Option<bs::BuildStanding> = None;
     for g in &grants {
-        let gb = grant_bytes(dir, g, &pipeline).await?;
+        let gb = grant_bytes(dir, g, &pipeline, ends_from).await?;
         let keys = crate::ask::admit::key_directory_over(dir, &gb.statements(&[statement])).await?;
         let owner = gb.owner(&keys);
         let grant: Vec<&[u8]> = gb.grant.iter().map(Vec::as_slice).collect();
@@ -195,7 +220,7 @@ where
 }
 
 /// `build.manifest_hash` of a build row's payload, where it reads.
-fn manifest_hash_of(payload: &Value) -> Option<[u8; 32]> {
+pub(crate) fn manifest_hash_of(payload: &Value) -> Option<[u8; 32]> {
     let h = payload.get_text("build")?.get_text("manifest_hash")?;
     let d = match h {
         Value::Bytes(b) => b.as_slice(),
