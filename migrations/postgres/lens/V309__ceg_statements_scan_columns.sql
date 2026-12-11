@@ -16,3 +16,7 @@ CREATE INDEX ceg_statements_sub_family_row ON cirislens.ceg_statements (sub, fam
 CREATE INDEX ceg_statements_kid_row ON cirislens.ceg_statements (kid, row_id);
 CREATE INDEX ceg_statements_index_pending ON cirislens.ceg_statements (statement_id)
     WHERE index_v = 0;
+-- v62.7.0 (review) — the statements that did not decode (`index_v = 2`): a read
+-- refuses while one is held, as the whole-store scan did, and finds it here.
+CREATE INDEX ceg_statements_index_undecodable ON cirislens.ceg_statements (statement_id)
+    WHERE index_v = 2;

@@ -62,6 +62,8 @@ pub struct FaultInjectingDirectory {
     unsupported: BTreeSet<&'static str>,
     erroring: BTreeSet<&'static str>,
     calls: Arc<std::sync::atomic::AtomicUsize>,
+    by_method: Arc<std::sync::Mutex<std::collections::BTreeMap<&'static str, usize>>>,
+    no_generation: bool,
 }
 
 impl std::fmt::Debug for FaultInjectingDirectory {
@@ -83,6 +85,8 @@ impl FaultInjectingDirectory {
             unsupported: BTreeSet::new(),
             erroring: BTreeSet::new(),
             calls: Arc::default(),
+            by_method: Arc::default(),
+            no_generation: false,
         }
     }
 
@@ -134,9 +138,38 @@ impl FaultInjectingDirectory {
         self.calls.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// v62.7.0 (CIRISPersist#1330) — how many times `method` was called
+    /// through this double (clones share the count).
+    #[must_use]
+    pub fn calls_of(&self, method: &str) -> usize {
+        self.by_method
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(method)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// v62.7.0 (CIRISPersist#1330) — make this double a directory that keeps
+    /// NO generation, as the capsule proxy is: `edition2_generation` and
+    /// `edition2_changed_since` answer `None`, and the two index reads
+    /// (`edition2_row_heads`, `edition2_rows_where`) take the trait's
+    /// defaults, a whole-store scan, instead of the inner directory's SQL.
+    #[must_use]
+    pub fn without_generation(mut self) -> Self {
+        self.no_generation = true;
+        self
+    }
+
     fn faulted(&self, method: &'static str) -> Option<Error> {
         self.calls
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *self
+            .by_method
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(method)
+            .or_insert(0) += 1;
         if self.unsupported.contains(method) {
             return Some(Error::Unsupported { method });
         }
@@ -344,6 +377,9 @@ impl FederationDirectory for FaultInjectingDirectory {
         if let Some(e) = self.faulted("edition2_changed_since") {
             return Err(e);
         }
+        if self.no_generation {
+            return Ok(None);
+        }
         self.inner.edition2_changed_since(from).await
     }
     async fn edition2_first_held_us(
@@ -360,6 +396,9 @@ impl FederationDirectory for FaultInjectingDirectory {
     ) -> Result<Option<crate::federation::edition2::store::Generation>, Error> {
         if let Some(e) = self.faulted("edition2_generation") {
             return Err(e);
+        }
+        if self.no_generation {
+            return Ok(None);
         }
         self.inner.edition2_generation().await
     }
@@ -390,6 +429,11 @@ impl FederationDirectory for FaultInjectingDirectory {
     > {
         if let Some(e) = self.faulted("edition2_row_heads") {
             return Err(e);
+        }
+        if self.no_generation {
+            return crate::ask::rows::scan_row_heads(self, ids)
+                .await
+                .map_err(|e| Error::Backend(e.to_string()));
         }
         self.inner.edition2_row_heads(ids).await
     }
@@ -477,6 +521,11 @@ impl FederationDirectory for FaultInjectingDirectory {
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, Error> {
         if let Some(e) = self.faulted("edition2_rows_where") {
             return Err(e);
+        }
+        if self.no_generation {
+            return crate::ask::rows::scan_rows_where(self, selector)
+                .await
+                .map_err(|e| Error::Backend(e.to_string()));
         }
         self.inner.edition2_rows_where(selector).await
     }

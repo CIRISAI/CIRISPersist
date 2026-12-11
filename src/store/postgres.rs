@@ -4589,8 +4589,8 @@ impl PostgresBackend {
     /// probe once done. Runs on every open, as the shard-key backfill does,
     /// before the engine serves a read.
     pub async fn backfill_scan_columns(&self) -> Result<(), Error> {
-        let client = self.get_client().await?;
-        crate::federation::edition2::index_reads::backfill_postgres(&client)
+        let mut client = self.get_client().await?;
+        crate::federation::edition2::index_reads::backfill_postgres(&mut client)
             .await
             .map(|_| ())
             .map_err(|e| Error::Migration {
@@ -7499,22 +7499,34 @@ impl crate::federation::FederationDirectory for PostgresBackend {
         >,
         crate::federation::Error,
     > {
-        let client = self
+        use crate::federation::edition2::index_reads as ix;
+        // v62.7.0 (review) — see the sqlite impl: statements written after the
+        // open are read for their columns first; an undecodable one refuses.
+        let mut client = self
             .get_client()
             .await
             .map_err(crate::store::Error::into_federation)?;
-        crate::federation::edition2::index_reads::row_heads_postgres(&client, ids).await
+        if ix::guard_postgres(&client).await? {
+            ix::backfill_postgres(&mut client).await?;
+            ix::guard_postgres(&client).await?;
+        }
+        ix::row_heads_postgres(&client, ids).await
     }
 
     async fn edition2_rows_where(
         &self,
         selector: &crate::federation::edition2::index_reads::RowSelector,
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
-        let client = self
+        use crate::federation::edition2::index_reads as ix;
+        let mut client = self
             .get_client()
             .await
             .map_err(crate::store::Error::into_federation)?;
-        crate::federation::edition2::index_reads::rows_where_postgres(&client, selector).await
+        if ix::guard_postgres(&client).await? {
+            ix::backfill_postgres(&mut client).await?;
+            ix::guard_postgres(&client).await?;
+        }
+        ix::rows_where_postgres(&client, selector).await
     }
 
     async fn edition2_objects(&self, typ: &str) -> Result<Vec<Vec<u8>>, crate::federation::Error> {

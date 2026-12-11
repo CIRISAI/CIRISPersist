@@ -448,8 +448,11 @@ pub(crate) const SQLITE_CONN_CLASSES: &[(&str, ConnClass)] = &[
     // classified by v62.7.0 (the gate was red since).
     ("edition2_generation", ConnClass::Read),
     ("edition2_changed_since", ConnClass::Read),
-    ("edition2_row_heads", ConnClass::Read),
-    ("edition2_rows_where", ConnClass::Read),
+    // v62.7.0 (review) — a read that first reads a statement an older persist wrote
+    // after the open (`self.write(backfill_sqlite)`), so each is a `Write` body
+    // with a `self.read(..)` pre-check.
+    ("edition2_row_heads", ConnClass::Write),
+    ("edition2_rows_where", ConnClass::Write),
     ("edition2_objects", ConnClass::Read),
     ("edition2_voices", ConnClass::Read),
     // v62.0.0 (AU-fix1) — the first-held instant of a row.

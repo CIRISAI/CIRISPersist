@@ -32,8 +32,11 @@ use crate::federation::Error;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The `ceg_row_names` role under which a row's `attached_head_digest` is
-/// stored (v62.7.0). The role is persist's own, not a `refs` member.
-pub const ATTACHED_ROLE: &str = "attached_head_digest";
+/// stored (v62.7.0). The role is persist's own, not a `refs` member: a `refs`
+/// member or `also:` role is a lowercase identifier (the closed role lists of
+/// `edition2::payloads`), which never starts with `~`, so no name of a signed
+/// `refs` can be stored under it.
+pub const ATTACHED_ROLE: &str = "~attached_head_digest";
 
 /// The most ids one statement is asked about; a longer list is asked in
 /// chunks and the answers are united (each closure of a union of seeds is the
@@ -145,6 +148,18 @@ pub fn scan_columns_of(row: &AdmittedRow) -> ScanColumns {
 fn backend(what: &str, e: impl std::fmt::Display) -> Error {
     Error::Backend(format!("{what}: {e}"))
 }
+
+/// v62.7.0 — the naming row of a `ceg_row_names` row `n` is held: a name
+/// walk follows only rows still held (a purged row's names drop out, as the
+/// whole-store scan, which indexed held rows only, had it).
+#[cfg(feature = "sqlite")]
+const HELD_N: &str = "EXISTS (SELECT 1 FROM ceg_statements h WHERE h.row_id = n.row_id \
+                      AND h.row_type IS NOT NULL)";
+
+/// [`HELD_N`] on postgres.
+#[cfg(feature = "postgres")]
+const HELD_N_PG: &str = "EXISTS (SELECT 1 FROM cirislens.ceg_statements h \
+                         WHERE h.row_id = n.row_id AND h.row_type IS NOT NULL)";
 
 #[cfg(any(feature = "sqlite", feature = "postgres"))]
 fn row_id_of(b: &[u8], what: &str) -> Result<RowId, Error> {
@@ -355,9 +370,9 @@ fn over_sqlite(
         out.extend(ids_where_sqlite(
             conn,
             &format!(
-                "WITH RECURSIVE d(id) AS (SELECT row_id FROM ceg_row_names \
-                 WHERE named_row_id IN ({}) UNION SELECT n.row_id FROM d \
-                 JOIN ceg_row_names n ON n.named_row_id = d.id) \
+                "WITH RECURSIVE d(id) AS (SELECT n.row_id FROM ceg_row_names n \
+                 WHERE n.named_row_id IN ({}) AND {HELD_N} UNION SELECT n.row_id FROM d \
+                 JOIN ceg_row_names n ON n.named_row_id = d.id WHERE {HELD_N}) \
                  SELECT DISTINCT s.row_id FROM d JOIN ceg_statements s ON s.row_id = d.id \
                  WHERE s.row_type IS NOT NULL{narrow}",
                 marks(chunk.len())
@@ -421,7 +436,9 @@ pub fn rows_where_sqlite(
         }
         RowSelector::Naming(id) => ids_where_sqlite(
             conn,
-            "SELECT DISTINCT row_id FROM ceg_row_names WHERE named_row_id = ?1",
+            "SELECT DISTINCT n.row_id FROM ceg_row_names n WHERE n.named_row_id = ?1 AND EXISTS \
+             (SELECT 1 FROM ceg_statements h WHERE h.row_id = n.row_id \
+              AND h.row_type IS NOT NULL)",
             &[&&id.0[..]],
         )?,
         RowSelector::TargetedByRecord(id) => ids_where_sqlite(
@@ -435,9 +452,9 @@ pub fn rows_where_sqlite(
             let mut out: BTreeSet<RowId> = seeds.iter().copied().collect();
             for chunk in seeds.chunks(CHUNK) {
                 let sql = format!(
-                    "WITH RECURSIVE p(id) AS (SELECT named_row_id FROM ceg_row_names \
-                     WHERE row_id IN ({}) UNION SELECT n.named_row_id FROM p \
-                     JOIN ceg_row_names n ON n.row_id = p.id) SELECT id FROM p",
+                    "WITH RECURSIVE p(id) AS (SELECT n.named_row_id FROM ceg_row_names n \
+                     WHERE n.row_id IN ({}) AND {HELD_N} UNION SELECT n.named_row_id FROM p \
+                     JOIN ceg_row_names n ON n.row_id = p.id WHERE {HELD_N}) SELECT id FROM p",
                     marks(chunk.len())
                 );
                 let blobs: Vec<&[u8]> = chunk.iter().map(|i| &i.0[..]).collect();
@@ -651,9 +668,11 @@ where
             ids_where_postgres(
                 client,
                 &format!(
-                    "WITH RECURSIVE d(id) AS (SELECT row_id FROM cirislens.ceg_row_names \
-                     WHERE named_row_id = ANY($1) UNION SELECT n.row_id FROM d \
-                     JOIN cirislens.ceg_row_names n ON n.named_row_id = d.id) \
+                    "WITH RECURSIVE d(id) AS (SELECT n.row_id FROM cirislens.ceg_row_names n \
+                     WHERE n.named_row_id = ANY($1) AND {HELD_N_PG} UNION \
+                     SELECT n.row_id FROM d \
+                     JOIN cirislens.ceg_row_names n ON n.named_row_id = d.id \
+                     WHERE {HELD_N_PG}) \
                      SELECT DISTINCT s.row_id FROM d JOIN cirislens.ceg_statements s \
                      ON s.row_id = d.id WHERE s.row_type IS NOT NULL{narrow}"
                 ),
@@ -721,14 +740,14 @@ where
             )
             .await?
         }
-        RowSelector::Naming(id) => {
-            ids_where_postgres(
-                client,
-                "SELECT DISTINCT row_id FROM cirislens.ceg_row_names WHERE named_row_id = $1",
-                &[&&id.0[..]],
-            )
-            .await?
-        }
+        RowSelector::Naming(id) => ids_where_postgres(
+            client,
+            "SELECT DISTINCT n.row_id FROM cirislens.ceg_row_names n WHERE n.named_row_id = $1 \
+                 AND EXISTS (SELECT 1 FROM cirislens.ceg_statements h \
+                 WHERE h.row_id = n.row_id AND h.row_type IS NOT NULL)",
+            &[&&id.0[..]],
+        )
+        .await?,
         RowSelector::TargetedByRecord(id) => {
             ids_where_postgres(
                 client,
@@ -746,10 +765,13 @@ where
                 out.extend(
                     ids_where_postgres(
                         client,
-                        "WITH RECURSIVE p(id) AS (SELECT named_row_id \
-                         FROM cirislens.ceg_row_names WHERE row_id = ANY($1) \
-                         UNION SELECT n.named_row_id FROM p \
-                         JOIN cirislens.ceg_row_names n ON n.row_id = p.id) SELECT id FROM p",
+                        &format!(
+                            "WITH RECURSIVE p(id) AS (SELECT n.named_row_id \
+                             FROM cirislens.ceg_row_names n WHERE n.row_id = ANY($1) \
+                             AND {HELD_N_PG} UNION SELECT n.named_row_id FROM p \
+                             JOIN cirislens.ceg_row_names n ON n.row_id = p.id \
+                             WHERE {HELD_N_PG}) SELECT id FROM p"
+                        ),
                         &[&list],
                     )
                     .await?,
@@ -763,15 +785,16 @@ where
     Ok(out.into_iter().collect())
 }
 
-/// postgres: [`backfill_sqlite`].
+/// postgres: [`backfill_sqlite`], one transaction per batch: a statement's
+/// `index_v = 1` and its attached-head name are written together or not at
+/// all, so a crash between them cannot leave a row marked read without its
+/// name (v62.7.0 review). A concurrent second worker reads the same rows
+/// and writes the same values (the name insert ignores a duplicate).
 ///
 /// # Errors
 /// postgres errors.
 #[cfg(feature = "postgres")]
-pub async fn backfill_postgres<C>(client: &C) -> Result<u64, Error>
-where
-    C: deadpool_postgres::GenericClient + Sync,
-{
+pub async fn backfill_postgres(client: &mut deadpool_postgres::Object) -> Result<u64, Error> {
     let be = |e: tokio_postgres::Error| backend("ceg_statements index backfill", e);
     let mut total = 0u64;
     loop {
@@ -786,6 +809,7 @@ where
         if batch.is_empty() {
             return Ok(total);
         }
+        let tx = client.transaction().await.map_err(be)?;
         for r in &batch {
             let sid: Vec<u8> = r.try_get(0).map_err(be)?;
             let typ: String = r.try_get(1).map_err(be)?;
@@ -795,48 +819,155 @@ where
                 .map(|d| d.ok());
             match read {
                 None => {
-                    client
-                        .execute(
-                            "UPDATE cirislens.ceg_statements SET index_v = 1 \
-                             WHERE statement_id = $1",
-                            &[&sid],
-                        )
-                        .await
-                        .map_err(be)?;
+                    tx.execute(
+                        "UPDATE cirislens.ceg_statements SET index_v = 1 \
+                         WHERE statement_id = $1",
+                        &[&sid],
+                    )
+                    .await
+                    .map_err(be)?;
                 }
                 Some(None) => {
-                    client
-                        .execute(
-                            "UPDATE cirislens.ceg_statements SET index_v = 2 \
-                             WHERE statement_id = $1",
-                            &[&sid],
-                        )
-                        .await
-                        .map_err(be)?;
+                    tx.execute(
+                        "UPDATE cirislens.ceg_statements SET index_v = 2 \
+                         WHERE statement_id = $1",
+                        &[&sid],
+                    )
+                    .await
+                    .map_err(be)?;
                 }
                 Some(Some(row)) => {
                     let c = scan_columns_of(&row);
-                    client
-                        .execute(
-                            "UPDATE cirislens.ceg_statements SET identity_key_id = $1, \
-                             occurrence_key_id = $2, index_v = 1 WHERE statement_id = $3",
-                            &[&c.identity_key_id, &c.occurrence_key_id, &sid],
+                    if let Some(att) = c.attached {
+                        tx.execute(
+                            "INSERT INTO cirislens.ceg_row_names (row_id, named_row_id, \
+                             role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+                            &[&&row.row_id.0[..], &&att.0[..], &ATTACHED_ROLE],
                         )
                         .await
                         .map_err(be)?;
-                    if let Some(att) = c.attached {
-                        client
-                            .execute(
-                                "INSERT INTO cirislens.ceg_row_names (row_id, named_row_id, \
-                                 role) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
-                                &[&&row.row_id.0[..], &&att.0[..], &ATTACHED_ROLE],
-                            )
-                            .await
-                            .map_err(be)?;
                     }
+                    tx.execute(
+                        "UPDATE cirislens.ceg_statements SET identity_key_id = $1, \
+                         occurrence_key_id = $2, index_v = 1 WHERE statement_id = $3",
+                        &[&c.identity_key_id, &c.occurrence_key_id, &sid],
+                    )
+                    .await
+                    .map_err(be)?;
                 }
             }
         }
+        tx.commit().await.map_err(be)?;
         total += u64::try_from(batch.len()).unwrap_or(u64::MAX);
     }
+}
+
+/// The refusal for a held row statement that did not decode (`index_v = 2`):
+/// carried as a [`Error::MalformedRow`] of plane [`UNDECODABLE_PLANE`] and
+/// turned back into `ask::rows::Error::Undecodable` by the reads' caller.
+#[cfg(any(feature = "sqlite", feature = "postgres"))]
+fn undecodable(row: Option<&[u8]>) -> Error {
+    let hex: String = row
+        .unwrap_or(&[])
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Error::MalformedRow {
+        plane: UNDECODABLE_PLANE,
+        reason: "undecodable_row",
+        message: format!("a held statement of row {hex} does not decode"),
+    }
+}
+
+/// The plane of the [`Error::MalformedRow`] an indexed read refuses with when
+/// a held statement did not decode.
+pub const UNDECODABLE_PLANE: &str = "ceg_statements_index";
+
+/// The row id an undecodable refusal ([`UNDECODABLE_PLANE`]) names, if it is
+/// one. The id is the 64 hex digits after "of row " in the message.
+#[must_use]
+pub fn undecodable_row_of(e: &Error) -> Option<RowId> {
+    let Error::MalformedRow { plane, message, .. } = e else {
+        return None;
+    };
+    if *plane != UNDECODABLE_PLANE {
+        return None;
+    }
+    let hex = message.strip_prefix("a held statement of row ")?;
+    let hex = hex.split(' ').next()?;
+    let mut out = [0u8; 32];
+    if hex.len() != 64 {
+        return Some(RowId(out));
+    }
+    for (i, b) in out.iter_mut().enumerate() {
+        *b = u8::from_str_radix(hex.get(2 * i..2 * i + 2)?, 16).ok()?;
+    }
+    Some(RowId(out))
+}
+
+/// sqlite: refuse where a held row statement did not decode, and say whether
+/// any statement still waits for its columns (`index_v = 0`: written by an
+/// older persist after the open). Two partial-index probes, empty in the
+/// ordinary case. The whole-store scan this replaces failed as a whole on
+/// one undecodable statement, so every indexed read does too.
+///
+/// # Errors
+/// [`Error::MalformedRow`] ([`UNDECODABLE_PLANE`]); sqlite errors.
+#[cfg(feature = "sqlite")]
+pub fn guard_sqlite(conn: &rusqlite::Connection) -> Result<bool, Error> {
+    use rusqlite::OptionalExtension as _;
+    let bad: Option<Option<Vec<u8>>> = conn
+        .query_row(
+            "SELECT row_id FROM ceg_statements INDEXED BY ceg_statements_index_undecodable \
+             WHERE index_v = 2 LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| backend("ceg_statements guard", e))?;
+    if let Some(row) = bad {
+        return Err(undecodable(row.as_deref()));
+    }
+    let pending: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM ceg_statements INDEXED BY ceg_statements_index_pending \
+             WHERE index_v = 0 LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| backend("ceg_statements guard", e))?;
+    Ok(pending.is_some())
+}
+
+/// postgres: [`guard_sqlite`].
+///
+/// # Errors
+/// [`Error::MalformedRow`] ([`UNDECODABLE_PLANE`]); postgres errors.
+#[cfg(feature = "postgres")]
+pub async fn guard_postgres<C>(client: &C) -> Result<bool, Error>
+where
+    C: deadpool_postgres::GenericClient + Sync,
+{
+    let be = |e: tokio_postgres::Error| backend("ceg_statements guard", e);
+    let r = client
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM cirislens.ceg_statements WHERE index_v = 2), \
+             EXISTS (SELECT 1 FROM cirislens.ceg_statements WHERE index_v = 0)",
+            &[],
+        )
+        .await
+        .map_err(be)?;
+    if r.try_get::<_, bool>(0).map_err(be)? {
+        let row = client
+            .query_opt(
+                "SELECT row_id FROM cirislens.ceg_statements WHERE index_v = 2 LIMIT 1",
+                &[],
+            )
+            .await
+            .map_err(be)?
+            .and_then(|r| r.try_get::<_, Option<Vec<u8>>>(0).ok().flatten());
+        return Err(undecodable(row.as_deref()));
+    }
+    r.try_get::<_, bool>(1).map_err(be)
 }
