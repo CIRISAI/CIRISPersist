@@ -188,7 +188,9 @@ where
         return Ok(());
     };
     let occ = family_id("identity:occurrence");
-    for d in &devices {
+    // The identity's own key is the roster's genesis key, not a device: it
+    // is the one the occurrences are OF, never one addressed to a contact.
+    for d in devices.iter().filter(|d| d.key != *person) {
         // The contacts an occurrence of this device is already addressed to.
         let mut held: BTreeSet<Key> = BTreeSet::new();
         for id in rows::rows_about_in_family(dir, &occ, &d.key).await? {
