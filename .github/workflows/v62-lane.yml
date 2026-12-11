@@ -75,24 +75,32 @@ jobs:
       - uses: ./.github/actions/ciriscache
         with:
           plat: linux-x86_64
-      - name: cargo test (the named files)
+      - name: cargo test (the named files, one at a time)
         run: |
           set -uo pipefail
-          T=""
-          for t in scan_index kept_memory scan_columns_backfill scan_advance audience_cost \
-                   ask_rows ask_send ask_seats ask_audience ask_root ask_accord_root \
-                   ask_route_read ask_people_count ask_room_rows ask_addressed_occurrence \
-                   ask_addressed_half_voiced person_reads person_rows_room seat_batch \
-                   node_seat_and_retired_key_door owner_binding_node_voice; do
-            T="$T --test $t"
+          TESTS="scan_index kept_memory scan_columns_backfill scan_advance audience_cost \
+                 ask_rows ask_send ask_seats ask_audience ask_root ask_accord_root \
+                 ask_route_read ask_people_count ask_room_rows ask_addressed_occurrence \
+                 ask_addressed_half_voiced person_reads person_rows_room seat_batch \
+                 node_seat_and_retired_key_door owner_binding_node_voice"
+          A=""
+          for t in $TESTS; do A="$A --test $t"; done
+          cargo test --features sqlite,postgres,test-anchor $A --no-run 2>&1 | tail -3
+          # An allocation past this fails with its size named, not a kill.
+          ulimit -v 12000000
+          export RUST_BACKTRACE=1
+          fails=""
+          for t in $TESTS; do
+            echo "=== $t"
+            timeout 900 cargo test --features sqlite,postgres,test-anchor --test "$t" \
+              -- --nocapture --test-threads=2 > "t-$t.log" 2>&1
+            rc=$?
+            echo "=== $t rc=$rc"
+            grep -E "^test result|FAILED|panicked|KEPT MEMORY|ROWS LOOKED|allocation|overflow" "t-$t.log" | cut -c1-400 | head -40
+            if [ "$rc" != 0 ]; then fails="$fails $t"; tail -40 "t-$t.log" | cut -c1-300; fi
           done
-          cargo test --features sqlite,postgres,test-anchor $T --no-fail-fast \
-            -- --nocapture --test-threads=1 2>&1 | tee test.log
-          rc=${PIPESTATUS[0]}
           {
             echo "## probe: index-read tests"
-            echo '```'
-            grep -E "^     Running|^test result|FAILED|panicked|KEPT MEMORY|ROWS LOOKED|index reads" test.log | sed 's/(target.*//' || true
-            echo '```'
+            echo "failed:$fails"
           } >> "$GITHUB_STEP_SUMMARY"
-          exit "$rc"
+          [ -z "$fails" ]
