@@ -78,10 +78,9 @@ jobs:
         with:
           plat: linux-x86_64
       - name: cargo test (the named files, one at a time)
-        if: false
         run: |
           set +e
-          TESTS="scan_index kept_memory scan_columns_backfill scan_advance audience_cost \
+          TESTS="scan_index scan_index_review kept_memory scan_columns_backfill scan_advance audience_cost \
                  ask_rows ask_send ask_seats ask_audience ask_root ask_accord_root \
                  ask_route_read ask_people_count ask_room_rows ask_addressed_occurrence \
                  ask_addressed_half_voiced person_reads person_rows_room seat_batch \
