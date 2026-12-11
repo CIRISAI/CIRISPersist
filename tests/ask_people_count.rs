@@ -493,17 +493,28 @@ async fn body(store: &Store, case: Case) {
             );
             assert_eq!(count(full).await.expect("counted"), 2);
         }
-        // An agent with an occurrence and no owner: the occurrence is named,
-        // the owner is not, and the count still has no owner to count for.
+        // An agent with an occurrence and no owner: the occurrence is named
+        // and the owner is not (CC rc24, 3.1.8.1: "the signer's occurrence
+        // row, under the also role cites; ... where the agent has an owner or
+        // an occurrence row"). The row is SEALED here, not admitted: Verify
+        // 23.15's trace shape check (`check_trace_complete`) still refuses a
+        // `refs` that names no `head` (`trace_field_shape_violation: refs`), so
+        // this row is admitted only by the Verify that carries rc24 (23.16).
         Case::OccurrenceWithoutOwner => {
             let occ = publish_occurrence(&k, 600).await;
-            let st = seal(&k, "t1", 1_200_000, "r-A").await;
+            let heads = k.engine.trace_owner_heads(&k.pen.iss).await.expect("heads");
+            assert_eq!(heads.head, None);
+            assert_eq!(heads.occurrences, vec![occ]);
+            let st = seal_trace_row(
+                &k.signer,
+                &trace_json("t1", 1_200_000, "r-A"),
+                TraceLevel::Generic,
+                &heads,
+            )
+            .await
+            .expect("sealed");
             assert_eq!(named_heads(&st), (None, Vec::new()));
             assert_eq!(named_cites(&st), vec![id_bytes(&occ)]);
-            assert!(matches!(
-                count(full).await,
-                Err(PeopleCountError::NoOwnerAtCompletion { at_ms: 1_200_000 })
-            ));
         }
     }
 }

@@ -42,6 +42,10 @@ closed until Verify's commit is pinned.
   `ask::seats::occurrence_heads`: the signer's `identity:occurrence` rows that
   no held row of the key supersedes). A signer with no occurrence row names
   none: "a trace of an agent with neither names none".
+  **Until Verify 23.16**, Verify's `check_trace_complete` refuses a `refs`
+  that names no `head` (`trace_field_shape_violation: refs`): a trace of an
+  agent with an occurrence row and NO owner is sealed but not admitted. One
+  with an owner (`head`, plus `also.cites`) is admitted.
 - **Two API items for Server (compile-time changes):**
   - `KeyConfers::Yes(GrantReading)` is now `KeyConfers::Yes(GrantReading,
     RowId)`: the second member is the owner's acceptance row, the `stands_on`
