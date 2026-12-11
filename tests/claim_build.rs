@@ -2,9 +2,9 @@
 //! signer ran (`Engine::build_of_claim`) and the rows a read route serves for
 //! a claim (`Engine::read_from_claim`). Both backends.
 //!
-//! The pipeline is the node itself (its key is its grantee), as in
-//! `grant_standing`. The node's own occurrence row names the build; a claim
-//! (a deferral request, signed by the node) cites that occurrence row under
+//! The pipeline is the node (its key is the grantee), as in `grant_standing`.
+//! An agent runs the build: its own occurrence row names it, and a claim (a
+//! deferral request the agent signs) cites that occurrence row under
 //! `refs.also.cites`.
 #![cfg(all(feature = "test-anchor", any(feature = "sqlite", feature = "postgres")))]
 
@@ -141,12 +141,17 @@ fn amend(
 
 struct World {
     node: Engine,
+    /// The agent that signs the claims: its own key, never the pipeline's
+    /// (an occurrence citing a build row, in the key lane of the pipeline
+    /// that signed it, is a seat reading's "root lane" matter).
+    agent: Engine,
+    agent_pen: Pen,
+    agent_record: RowId,
     pen: Pen,
     bundle: [u8; 32],
     grant: RowId,
     grant_statement: Vec<u8>,
     answer: RowId,
-    key_record: RowId,
     base: u64,
     tick: std::cell::Cell<u64>,
 }
@@ -246,22 +251,30 @@ async fn world(dsn: &str) -> World {
         .expect("the door admits the answer");
     let (kid, iss) = signer_identity(&signer(0xD1)).await.expect("identity");
     let pen = Pen { kid, iss };
-    let records = ciris_persist::ask::rows::rows_about_in_family(
-        dir.as_ref(),
-        &family_id("key:record"),
-        &pen.iss,
-    )
-    .await
-    .expect("records");
-    let key_record = *records.first().expect("the node's key record is held");
+    let agent_signer = signer(0xA7);
+    let agent = Engine::with_signer_pre_genesis(agent_signer.clone(), "sqlite::memory:")
+        .await
+        .expect("agent engine");
+    let (akid, aiss) = signer_identity(&agent_signer).await.expect("identity");
+    let akey = composite_public_key(&agent_signer).await.expect("key");
+    let arec = key_record_draft(&akey, &["agent"], 0, None, None).expect("record draft");
+    let arec = agent.sign_draft(&arec).await.expect("sign record");
+    node.put_edition2_statement(&arec, None)
+        .await
+        .expect("the agent's key record");
     World {
         node,
+        agent,
+        agent_pen: Pen {
+            kid: akid,
+            iss: aiss,
+        },
+        agent_record: RowId::of_statement(&arec).expect("record row"),
         pen,
         bundle,
         grant,
         grant_statement: g1,
         answer: RowId::of_statement(&ok).expect("answer row"),
-        key_record,
         base,
         tick: std::cell::Cell::new(10_000),
     }
@@ -317,7 +330,7 @@ async fn build(w: &World, version: &str) -> (RowId, [u8; 32]) {
     (row, hash)
 }
 
-/// The node's own occurrence row: `hash` as `build_manifest_hash`, `cites`
+/// The agent's own occurrence row: `hash` as `build_manifest_hash`, `cites`
 /// as `refs.also.cites`, and `supersedes` the row it replaces.
 async fn occ(
     w: &World,
@@ -326,19 +339,19 @@ async fn occ(
     supersedes: Option<&RowId>,
 ) -> RowId {
     let d = occurrence(
-        &w.pen,
+        &w.agent_pen,
         &Occurrence {
             kind: OccurrenceKind::SelfRoute,
-            identity_key_id: &w.pen.iss,
-            occurrence_key_id: &w.pen.iss,
-            device_class: "server",
+            identity_key_id: &w.agent_pen.iss,
+            occurrence_key_id: &w.agent_pen.iss,
+            device_class: "agent",
             asserted_at_ms: w.at(),
             valid_until_ms: None,
             hardware_attestation: None,
             encryption_pubkeys: None,
             transport: None,
             dial_hints: &[],
-            head: &w.key_record.0,
+            head: &w.agent_record.0,
             further_heads: &[],
             cites: &[],
             room_binding_xwing_pubkey: None,
@@ -353,24 +366,24 @@ async fn occ(
         .collect();
     let d = amend(
         &d,
-        &w.pen,
+        &w.agent_pen,
         supersedes.map(|_| "supersedes"),
         &[],
         members,
         cites,
         supersedes,
     );
-    let st = w.node.sign_draft(&d).await.expect("the node signs");
+    let st = w.agent.sign_draft(&d).await.expect("the agent signs");
     put(w, &st).await
 }
 
-/// A claim the node signs, citing `cites` under `refs.also.cites`.
+/// A claim the agent signs, citing `cites` under `refs.also.cites`.
 async fn claim(w: &World, cites: &[RowId]) -> RowId {
     let at = w.at();
-    let d =
-        deferral_request(&w.pen, &format!("claim-{at}"), &[7; 32], None, at).expect("claim draft");
-    let d = amend(&d, &w.pen, None, &[], Vec::new(), cites, None);
-    let st = w.node.sign_draft(&d).await.expect("the node signs");
+    let d = deferral_request(&w.agent_pen, &format!("claim-{at}"), &[7; 32], None, at)
+        .expect("claim draft");
+    let d = amend(&d, &w.agent_pen, None, &[], Vec::new(), cites, None);
+    let st = w.agent.sign_draft(&d).await.expect("the agent signs");
     put(w, &st).await
 }
 
@@ -419,7 +432,7 @@ async fn run(dsn: impl Fn() -> String) {
     // A hash with no build row cited (it cites the node's key record): the
     // occurrence concludes nothing. The door admitted a cite of a family that
     // is no build family.
-    let o = occ(&w, Some(h1), &[w.key_record], None).await;
+    let o = occ(&w, Some(h1), &[w.agent_record], None).await;
     let c = claim(&w, &[o]).await;
     assert!(matches!(
         w.node.build_of_claim(&c).await.expect("read"),
@@ -497,7 +510,7 @@ async fn run(dsn: impl Fn() -> String) {
         ciris_persist::ask::rows::rows_about_in_family(
             dir.as_ref(),
             &family_id("key:record"),
-            &w.pen.iss,
+            &w.agent_pen.iss,
         )
         .await
         .expect("records"),
@@ -507,7 +520,7 @@ async fn run(dsn: impl Fn() -> String) {
         expect.remove(l);
     }
     assert_eq!(served.rows, expect, "the rows a claim's read serves");
-    for must in [c2, o2, o1, b2, w.answer, w.grant, w.key_record] {
+    for must in [c2, o2, o1, b2, w.answer, w.grant, w.agent_record] {
         assert!(served.rows.contains(&must), "serves {must:?}");
     }
     assert!(!served.rows.contains(&c1), "another claim is not served");
