@@ -170,7 +170,7 @@ where
 }
 
 /// The `key_grant:{axis}` family id, as rows are stored under it.
-fn grant_family() -> Option<&'static str> {
+pub(crate) fn grant_family() -> Option<&'static str> {
     static F: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     F.get_or_init(|| crate::federation::edition2::emit::family_of_dimension("key_grant:epoch:v1"))
         .as_deref()
