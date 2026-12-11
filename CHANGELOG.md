@@ -5,6 +5,18 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.8.0] - 2026-12-11
+
+**What a person owes, the remaining kinds (CIRISServer#985).** `owed_by`
+(62.7.0) gains the kinds of duty its header named as "not yet here".
+
+- **Compile-time change for Edge and Server: `ask::owed::OwedAct` gains
+  variants.** A `match` on it without a wildcard stops compiling. Added so
+  far: see the list below (each lands with a witness on both backends).
+- `InvitationSeal` gained its witness: a proposal unanswered, an invitee
+  device that goes live after it with a room-binding key is owed the seal,
+  signed by the inviter; once the invitee answers, nothing is owed.
+
 ## [62.7.0] - 2026-12-11
 
 **What a person owes, from the rows held (CIRISServer#985).** A laptop
