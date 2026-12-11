@@ -72,10 +72,22 @@ change, measured). Memory grew with the store. Now:
   is a SipHash-1-3 port that reproduces every earlier row); `ceg_generation`
   and `ceg_changes` are in `EDITION_TWO_ADDITIONS`; `edition2_generation`,
   `edition2_changed_since` and `backfill_scan_columns` are in
-  `SQLITE_CONN_CLASSES`. Not fixed: the postgres I1950 catalog (the
-  `cirislens_reader` grants differ on a runner's database) and I1954..I1957
-  (the upgrade guard counts the V307 trigger function as foreign); both are
-  on the tag too.
+  `SQLITE_CONN_CLASSES`. Two more reds the tag carried on postgres are
+  fixed, each rooted before it was changed: (1) I1954..I1957: V307 added a
+  function, `cirislens.ceg_generation_bump`, and the witness fixture that
+  builds an edition-1 store (run every migration, drop the edition-2 tables)
+  left it behind, so the guard counted one function in an edition-1 store.
+  The guard was right and is unchanged: a real store upgrading 62.5 to 62.6.x
+  has a V300+ history, is found as edition 2 before the guard runs, and is
+  never judged by it; a real edition-1 store has no V307. The fixture now
+  drops `EDITION_TWO_FUNCTIONS` with the tables, and I1957e witnesses that an
+  edition-1 store holding a function (even one of that name) is still refused
+  untouched. (2) I1950: its `func` catalog query listed V307's function on
+  the baseline side only; it now leaves `EDITION_TWO_FUNCTIONS` out, as the
+  table queries leave out the additions. The `cirislens_reader` grants diff
+  was the probe workflow's database, not a migration: the frozen catalog
+  records grants by the role `ciris`, the real lanes run postgres as
+  `ciris`, and the probe ran it as `postgres`.
 
 NOT done: the whole-scan callers listed above; moka-style expiry and
 frequency admission for the two caches (they are byte-budgeted and
