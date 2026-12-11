@@ -10,6 +10,14 @@
 //! - an acceptance about another grantee: admitted, confers nothing;
 //! - an acceptance for a grantee with no owner: admitted, confers nothing.
 //!
+//! v62.8.0 (CIRISPersist#1325; CC rc24, 3.1.2.1, "The file-tree manifest"):
+//! the same grant, found by key, confers the file-tree scope; the tree row
+//! (`provenance:file_manifest:{target}`, member `tree`) is admitted, listed
+//! beside and apart from the build rows, its blob bounded at 8 MiB before any
+//! read. What Verify decides (the tree blob's twelve refusals, tree standing)
+//! is witnessed by the `#[ignore]`d `..._once_verify_is_connected` tests, which
+//! run when the seam in `ask::file_trees` is connected to CIRISVerify 23.16.
+//!
 //! On sqlite, and on postgres when `CIRIS_PERSIST_TEST_PG_URL` is set.
 #![cfg(all(feature = "test-anchor", any(feature = "sqlite", feature = "postgres")))]
 
@@ -265,9 +273,15 @@ async fn a_pipelines_build_stands(w: &World) {
         .key_confers(&w.node_key, BUILD_MANIFEST_SCOPE, Some("agent"))
         .await
         .expect("read");
-    assert!(
-        matches!(k, KeyConfers::Yes(_)),
-        "the accepted grant confers: {k:?}"
+    // v62.8.0 (CIRISPersist#1325): `Yes` names the owner's acceptance row,
+    // the `stands_on` a build row draft needs.
+    let acceptance = match &k {
+        KeyConfers::Yes(_, acceptance) => *acceptance,
+        other => panic!("the accepted grant confers: {other:?}"),
+    };
+    assert_eq!(
+        acceptance, w.answer,
+        "`Yes` carries the owner's acceptance row"
     );
     let k = w
         .node
@@ -316,7 +330,7 @@ async fn a_pipelines_build_stands(w: &World) {
             manifest_hash: &hash,
             manifest_size: u64::try_from(blob.len()).unwrap(),
             head: &w.bundle,
-            stands_on: Some(&w.answer.0),
+            stands_on: Some(&acceptance.0),
             supersedes: None,
             asserted_at_ms: now_ms() + 3_000,
         },
@@ -398,6 +412,300 @@ async fn a_pipelines_build_stands(w: &World) {
     );
 }
 
+/// A `ciris-file-manifest/1` blob, as the CC rc24 text states it: a map of
+/// exactly `format`, `project`, `version`, `target`, `tool` and `files`; each
+/// entry of `files` a map of `path`, `size` and `sha256` (32 bytes), in
+/// ascending byte order of path; no float; the deterministic encoding.
+fn tree_blob(project: &str, version: &str, target: &str, paths: &[&str]) -> Vec<u8> {
+    let text = |s: &str| Value::Text(s.to_owned());
+    let files: Vec<Value> = paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            sorted_map(vec![
+                (text("path"), text(p)),
+                (text("size"), Value::Uint(100 + i as u64)),
+                (text("sha256"), Value::Bytes(vec![i as u8 + 1; 32])),
+            ])
+        })
+        .collect();
+    cde::encode(&sorted_map(vec![
+        (text("format"), text("ciris-file-manifest/1")),
+        (text("project"), text(project)),
+        (text("version"), text(version)),
+        (text("target"), text(target)),
+        (text("tool"), text("ciris-manifest-tool/23.6.0")),
+        (text("files"), Value::Array(files)),
+    ]))
+}
+
+/// The tree row's draft, as the pipeline signs it over `blob`.
+fn tree_draft(
+    pen: &Pen,
+    w: &World,
+    target: &str,
+    blob: &[u8],
+    acceptance: &RowId,
+    cites: &[[u8; 32]],
+) -> (Draft, [u8; 32]) {
+    use ciris_persist::ask::produce::{file_manifest, FileManifest};
+    use sha2::{Digest, Sha256};
+    let hash: [u8; 32] = Sha256::digest(blob).into();
+    let d = file_manifest(
+        pen,
+        &FileManifest {
+            target,
+            project: "agent",
+            version: "3.0.2",
+            manifest_hash: &hash,
+            manifest_size: u64::try_from(blob.len()).unwrap(),
+            head: &w.bundle,
+            stands_on: Some(&acceptance.0),
+            cites,
+            supersedes: None,
+            asserted_at_ms: now_ms() + 3_000,
+        },
+    )
+    .expect("tree row draft");
+    (d, hash)
+}
+
+/// v62.8.0 — the draft states what the CC text says of a file-tree row, and
+/// nothing of a build row.
+#[test]
+fn a_tree_row_draft_states_tree_not_build() {
+    use ciris_persist::ask::produce::{file_manifest, FileManifest};
+    let pen = holder_pen(7);
+    let (head, on, cite, hash) = ([1u8; 32], [2u8; 32], [3u8; 32], [4u8; 32]);
+    let f = FileManifest {
+        target: "x86_64-unknown-linux-gnu",
+        project: "agent",
+        version: "3.0.2",
+        manifest_hash: &hash,
+        manifest_size: 10,
+        head: &head,
+        stands_on: Some(&on),
+        cites: &[cite],
+        supersedes: None,
+        asserted_at_ms: 1_000,
+    };
+    let d = file_manifest(&pen, &f).expect("draft");
+    let p = cde::decode(&d.payload).expect("payload");
+    assert_eq!(
+        p.get_text("dimension").and_then(Value::as_text),
+        Some("provenance:file_manifest:x86_64-unknown-linux-gnu:v1")
+    );
+    assert!(
+        p.get_text("build").is_none(),
+        "a tree row carries `tree` in place of `build`"
+    );
+    let tree = p.get_text("tree").expect("tree");
+    for m in ["project", "version", "manifest_hash", "manifest_size"] {
+        assert!(tree.get_text(m).is_some(), "tree.{m}");
+    }
+    let Value::Map(members) = tree else {
+        panic!("tree is a map")
+    };
+    assert_eq!(members.len(), 4, "exactly the four members of `build`");
+    assert_eq!(
+        p.get_text("evidence_refs")
+            .and_then(Value::as_array)
+            .map(|a| a.len()),
+        Some(1),
+        "the blob's digest in evidence_refs"
+    );
+    let refs = p.get_text("refs").expect("refs");
+    assert!(refs.get_text("head").is_some());
+    let also = refs.get_text("also").expect("also");
+    assert!(also.get_text("stands_on").is_some(), "stands_on named");
+    assert!(also.get_text("cites").is_some(), "the bundled build named");
+    assert!(
+        file_manifest(
+            &pen,
+            &FileManifest {
+                manifest_size: 0,
+                ..f.clone()
+            }
+        )
+        .is_err(),
+        "a tree of 0 bytes is refused"
+    );
+}
+
+/// v62.8.0 — a pipeline's grant may now carry the two new scope tokens, and
+/// no other (CC rc24, `trust-confers`).
+#[test]
+fn a_pipeline_grant_may_carry_the_file_tree_scopes() {
+    let bundle = [5u8; 32];
+    for scope in [
+        "infra:attest:provenance:file_manifest",
+        "infra:attest:agent_files:build",
+    ] {
+        pipeline_grant(
+            &holder_pen(1),
+            &identity_ref_of(9),
+            &[scope],
+            &["agent"],
+            &bundle,
+            1,
+        )
+        .unwrap_or_else(|e| panic!("{scope}: {e}"));
+    }
+    assert!(pipeline_grant(
+        &holder_pen(1),
+        &identity_ref_of(9),
+        &["infra:attest:provenance:slsa"],
+        &["agent"],
+        &bundle,
+        1
+    )
+    .is_err());
+}
+
+/// v62.8.0 — `Pen::from_identity_ref` is the pen of a never-rotated key.
+#[tokio::test]
+async fn a_pen_comes_from_an_identity_ref() {
+    let node = node_pen().await;
+    assert_eq!(Pen::from_identity_ref(&node.iss), Some(node));
+    assert_eq!(Pen::from_identity_ref("not an identity reference"), None);
+}
+
+/// v62.8.0 (CIRISPersist#1325) — the file-tree row, found, admitted, listed.
+async fn a_pipelines_file_tree_row_is_listed(w: &World) {
+    use ciris_persist::ask::accord_root::KeyConfers;
+    use ciris_persist::ask::blobs::TreePutOutcome;
+    use ciris_persist::ask::file_trees::{
+        AGENT_FILES_BUILD_SCOPE, FILE_MANIFEST_MAX_BYTES, FILE_MANIFEST_SCOPE,
+    };
+
+    // The grant `infra:attest` reaches both new scopes, for a listed project.
+    for scope in [FILE_MANIFEST_SCOPE, AGENT_FILES_BUILD_SCOPE] {
+        let k = w
+            .node
+            .key_confers(&w.node_key, scope, Some("agent"))
+            .await
+            .expect("read");
+        match k {
+            KeyConfers::Yes(_, acceptance) => assert_eq!(acceptance, w.answer, "{scope}"),
+            other => panic!("{scope}: the accepted grant confers: {other:?}"),
+        }
+    }
+    let k = w
+        .node
+        .key_confers(&w.node_key, FILE_MANIFEST_SCOPE, Some("edge"))
+        .await
+        .expect("read");
+    assert!(matches!(&k, KeyConfers::No(r) if !r.is_empty()), "{k:?}");
+
+    let target = "x86_64-unknown-linux-gnu";
+    let blob = tree_blob("agent", "3.0.2", target, &["bin/agent", "lib/x.so"]);
+    let (d, hash) = tree_draft(&node_pen().await, w, target, &blob, &w.answer, &[]);
+    let st = w.node.sign_draft(&d).await.expect("the pipeline signs");
+    w.node
+        .submit_voice(&st)
+        .await
+        .unwrap_or_else(|e| panic!("the door admits the tree row: {e}"));
+    let row = RowId::of_statement(&st).expect("tree row");
+
+    let all = w
+        .node
+        .file_trees_of("agent", "3.0.2", None)
+        .await
+        .expect("read");
+    assert_eq!(all.len(), 1, "the tree row is listed");
+    assert_eq!(all[0].row, row);
+    assert!(!all[0].blob_held, "no blob yet");
+    assert!(!all[0].standing.stands, "no blob, no standing");
+    assert_eq!(
+        w.node
+            .file_trees_of("agent", "3.0.2", Some(target))
+            .await
+            .expect("read")
+            .len(),
+        1
+    );
+    for (project, version, target) in [
+        ("agent", "3.0.2", Some("aarch64-apple-darwin")),
+        ("agent", "9.9.9", None),
+        ("edge", "3.0.2", None),
+    ] {
+        assert!(
+            w.node
+                .file_trees_of(project, version, target)
+                .await
+                .expect("read")
+                .is_empty(),
+            "{project} {version} {target:?}"
+        );
+    }
+    assert!(
+        w.node
+            .builds_of("agent", "3.0.2", None)
+            .await
+            .expect("read")
+            .is_empty(),
+        "a tree row is not a build row"
+    );
+    let one = w.node.file_tree_standing(&row).await.expect("read");
+    assert_eq!(one.row, row);
+
+    // The bound is checked before anything reads the bytes (8 MiB).
+    assert_eq!(
+        w.node
+            .put_file_tree_bytes(&row, &vec![0u8; FILE_MANIFEST_MAX_BYTES + 1])
+            .await
+            .expect("put"),
+        TreePutOutcome::Refused("file_manifest_oversize".to_owned())
+    );
+    // A row nobody holds keeps nothing.
+    assert_eq!(
+        w.node
+            .put_file_tree_bytes(&RowId([0x5A; 32]), &blob)
+            .await
+            .expect("put"),
+        TreePutOutcome::NoTreeRow
+    );
+    let _ = hash;
+}
+
+/// v62.8.0 — what waits on CIRISVerify 23.16 (the seam): the blob is checked
+/// against the row, kept at its digest, served by it, and the row stands.
+async fn a_pipelines_file_tree_stands(w: &World) {
+    use ciris_persist::ask::blobs::TreePutOutcome;
+    let target = "x86_64-unknown-linux-gnu";
+    let blob = tree_blob("agent", "3.0.2", target, &["bin/agent", "lib/x.so"]);
+    let (d, hash) = tree_draft(&node_pen().await, w, target, &blob, &w.answer, &[]);
+    let st = w.node.sign_draft(&d).await.expect("the pipeline signs");
+    w.node.submit_voice(&st).await.expect("admitted");
+    let row = RowId::of_statement(&st).expect("tree row");
+
+    // Other bytes: refused, with Verify's token; an unsorted tree is refused
+    // `file_manifest_unsorted`, a path with `..` `file_manifest_path_not_relative`.
+    let out = w
+        .node
+        .put_file_tree_bytes(&row, b"not the manifest")
+        .await
+        .expect("put");
+    assert!(matches!(out, TreePutOutcome::Refused(_)), "{out:?}");
+    let e = w.node.file_tree_standing(&row).await.expect("read");
+    assert!(!e.standing.stands && !e.blob_held, "no blob, no standing");
+    assert_eq!(
+        w.node.put_file_tree_bytes(&row, &blob).await.expect("put"),
+        TreePutOutcome::Stored(hash)
+    );
+    let e = w.node.file_tree_standing(&row).await.expect("read");
+    assert!(
+        e.blob_held && e.standing.stands,
+        "the tree stands: {:?}",
+        e.standing
+    );
+    assert_eq!(
+        w.node.file_bytes(&hash).await.expect("read").as_deref(),
+        Some(blob.as_slice()),
+        "the blob is served by its digest"
+    );
+}
+
 async fn run(dsn: impl Fn() -> String) {
     let w = world(&dsn(), Case::OwnerAccepts).await;
     assert!(w.stored_answer, "the owner's acceptance is stored");
@@ -405,6 +713,7 @@ async fn run(dsn: impl Fn() -> String) {
         .await
         .expect("a valid owner acceptance under a live binding confers");
     a_pipelines_build_stands(&w).await;
+    a_pipelines_file_tree_row_is_listed(&w).await;
     for case in [
         Case::SignedByGrantee,
         Case::AboutAnotherGrantee,
@@ -462,4 +771,15 @@ async fn postgres_an_acceptance_outside_the_rule_is_admitted_and_concludes_nothi
     for n in names {
         fresh_pg::drop_pg(&base, &n).await;
     }
+}
+
+/// v62.8.0 — IGNORED until the seam in `ask::file_trees` is connected to
+/// CIRISVerify 23.16 (CIRISVerify#384): the twelve refusals and tree standing
+/// are Verify's, and persist writes no second decoder.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "waits on CIRISVerify 23.16: the tree reader, blob check and standing (the seam)"]
+async fn sqlite_a_file_tree_stands_once_verify_is_connected() {
+    let w = world("sqlite::memory:", Case::OwnerAccepts).await;
+    a_pipelines_file_tree_stands(&w).await;
 }

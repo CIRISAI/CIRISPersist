@@ -2435,20 +2435,42 @@ pub fn with_owner_heads(
     heads: &crate::ask::seats::OwnerHeads,
 ) -> ciris_verify_core::cde::Value {
     use ciris_verify_core::cde::{encode, Value};
-    let (Value::Map(mut m), Some(head)) = (payload.clone(), heads.head.as_ref()) else {
+    let Value::Map(mut m) = payload.clone() else {
         return payload;
     };
     let text = |s: &str| Value::Text(s.to_owned());
-    let mut refs = vec![(text("head"), ciris_verify_core::edition2::row_ref(&head.0))];
-    if !heads.further_heads.is_empty() {
-        let mut further: Vec<Value> = heads
-            .further_heads
+    let mut refs: Vec<(Value, Value)> = Vec::new();
+    if let Some(head) = heads.head.as_ref() {
+        refs.push((text("head"), ciris_verify_core::edition2::row_ref(&head.0)));
+        if !heads.further_heads.is_empty() {
+            let mut further: Vec<Value> = heads
+                .further_heads
+                .iter()
+                .map(|r| ciris_verify_core::edition2::row_ref(&r.0))
+                .collect();
+            further.sort_by_key(encode);
+            further.dedup();
+            refs.push((text("further_heads"), Value::Array(further)));
+        }
+    }
+    // v62.8.0 (CC rc24, 3.1.8.1): "A trace also names its signer's occurrence
+    // row under the also role `cites`." A signer with no occurrence row names
+    // none: "a trace of an agent with neither names none".
+    if !heads.occurrences.is_empty() {
+        let mut cites: Vec<Value> = heads
+            .occurrences
             .iter()
             .map(|r| ciris_verify_core::edition2::row_ref(&r.0))
             .collect();
-        further.sort_by_key(encode);
-        further.dedup();
-        refs.push((text("further_heads"), Value::Array(further)));
+        cites.sort_by_key(encode);
+        cites.dedup();
+        refs.push((
+            text("also"),
+            Value::Map(vec![(text("cites"), Value::Array(cites))]),
+        ));
+    }
+    if refs.is_empty() {
+        return payload;
     }
     refs.sort_by_key(|(k, _)| encode(k));
     m.push((text("refs"), Value::Map(refs)));

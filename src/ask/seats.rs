@@ -3324,6 +3324,13 @@ pub struct OwnerHeads {
     pub head: Option<RowId>,
     /// The other live bindings, newest first. Empty where `head` is `None`.
     pub further_heads: Vec<RowId>,
+    /// v62.8.0 (CC rc24, 3.1.8.1 "A trace names its owner"; CC 3.3.6) -- the
+    /// trace signer's own `identity:occurrence` rows that no held row of the
+    /// same key supersedes, in row-id order. A trace names them under
+    /// `refs.also.cites`, "so the build the agent ran is in the trace's causal
+    /// past". Empty where the signer holds none: such a trace names none (the
+    /// CC text: "a trace of an agent with neither names none").
+    pub occurrences: Vec<RowId>,
 }
 
 /// The live owner bindings of `o` as [`OwnerHeads`]: the crate's `live` set
@@ -3348,6 +3355,7 @@ where
     Ok(OwnerHeads {
         head: it.next(),
         further_heads: it.collect(),
+        occurrences: Vec::new(),
     })
 }
 
@@ -3362,11 +3370,51 @@ where
     D: FederationDirectory + ?Sized,
 {
     let ids = rows::rows_about_in_family(dir, &family_id(super::claims::OWNERSHIP), agent).await?;
-    if ids.is_empty() {
-        return Ok(OwnerHeads::default());
+    let mut heads = if ids.is_empty() {
+        OwnerHeads::default()
+    } else {
+        let o = owner_reading(dir, agent, &ids).await?;
+        live_heads(dir, &o).await?
+    };
+    heads.occurrences = occurrence_heads(dir, agent).await?;
+    Ok(heads)
+}
+
+/// v62.8.0 (CC rc24, 3.1.8.1; CC 3.3.6) -- **the occurrence rows of `key`
+/// that stand unsuperseded**: every held `identity:occurrence` row whose
+/// `sub` is `key`, less those another such row names as its predecessor
+/// (`refs.target` of a supersession, `refs.prev`). "An occurrence whose build
+/// changes supersedes its row before it signs again, so the occurrence row in
+/// a claim's causal past names the build its signer ran" (CC 3.3.6): a trace
+/// cites these. Row-id order. A key with no occurrence row yields none.
+///
+/// # Errors
+/// A row read failure.
+pub async fn occurrence_heads<D>(dir: &D, key: &Key) -> Result<Vec<RowId>, AskError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let ids = rows::rows_about_in_family(
+        dir,
+        &family_id(crate::federation::edition2::occurrence::OCCURRENCE_FAMILY),
+        key,
+    )
+    .await?;
+    let mut tips = Vec::new();
+    for id in &ids {
+        let mut replaced = false;
+        for role in ["target", "prev"] {
+            for n in rows::rows_naming_role(dir, id, role).await? {
+                if n != *id && ids.contains(&n) {
+                    replaced = true;
+                }
+            }
+        }
+        if !replaced {
+            tips.push(*id);
+        }
     }
-    let o = owner_reading(dir, agent, &ids).await?;
-    live_heads(dir, &o).await
+    Ok(tips)
 }
 
 /// Why a set of trace rows names no one owner (the Kernel's `OwnerSplit`,

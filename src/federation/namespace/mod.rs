@@ -1071,7 +1071,12 @@ pub fn attestation_family(dimension: &str) -> AttestationFamily {
     // `provenance:` — edge's argument is about build manifests specifically,
     // and a family earns its row by being argued for, not by sharing a
     // namespace with one that was.
-    if under(dimension, "provenance:build_manifest:") {
+    // v62.8.0 (CC rc24, 3.1.2.1): the file-tree manifest is the build
+    // manifest's row under a second name, placed at the commons the same way;
+    // it takes the same projection.
+    if under(dimension, "provenance:build_manifest:")
+        || under(dimension, "provenance:file_manifest:")
+    {
         return AttestationFamily::ProvenanceBuildManifest;
     }
     // v36.2.0 (#713, decided by CIRISServer). `accord:` is the WHOLE reserved

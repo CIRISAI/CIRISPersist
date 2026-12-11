@@ -5699,6 +5699,81 @@ impl Engine {
         }
     }
 
+    /// v62.8.0 (CIRISPersist#1325; CC rc24, 3.1.2.1) — keep a file-tree
+    /// manifest blob for the held tree row `row` ([`crate::ask::blobs`]): its
+    /// length is checked against `file_manifest_max_bytes` (8 MiB) before it is
+    /// read, then Verify reads the row and checks the blob against it, and the
+    /// bytes are kept, public, at the row's `manifest_hash`. Served by digest
+    /// with [`Self::file_bytes`].
+    ///
+    /// # Errors
+    /// [`crate::ask::blobs::BlobPlaneError`]; `Waiting` naming the row where
+    /// Verify's reading of it waits on a key record not held yet.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn put_file_tree_bytes(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+        bytes: &[u8],
+    ) -> Result<crate::ask::blobs::TreePutOutcome, crate::ask::blobs::BlobPlaneError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::blobs::put_for_tree_row(b.as_ref(), row, bytes).await
+            }
+        }
+    }
+
+    /// v62.8.0 (CIRISPersist#1325) — **does the file-tree row `row` stand?**
+    /// Verify's verdict ([`crate::ask::file_trees::file_tree_standing`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::root::RootError`]: a read failure, never a verdict.
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn file_tree_standing(
+        &self,
+        row: &crate::federation::edition2::names::RowId,
+    ) -> Result<crate::ask::file_trees::TreeEntry, crate::ask::root::RootError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::file_trees::file_tree_standing(b.as_ref(), row).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::file_trees::file_tree_standing(b.as_ref(), row).await
+            }
+        }
+    }
+
+    /// v62.8.0 (CIRISPersist#1325) — **the file-tree manifest rows held for
+    /// `project` at `version`** (every target, or `target`), each with
+    /// Verify's verdict ([`crate::ask::file_trees::file_trees_of`]).
+    ///
+    /// # Errors
+    /// [`crate::ask::root::RootError`]: a read failure, never "none".
+    #[cfg(any(feature = "postgres", feature = "sqlite"))]
+    pub async fn file_trees_of(
+        &self,
+        project: &str,
+        version: &str,
+        target: Option<&str>,
+    ) -> Result<Vec<crate::ask::file_trees::TreeEntry>, crate::ask::root::RootError> {
+        match &self.backend {
+            #[cfg(feature = "sqlite")]
+            BackendDispatch::Sqlite(b) => {
+                crate::ask::file_trees::file_trees_of(b.as_ref(), project, version, target).await
+            }
+            #[cfg(feature = "postgres")]
+            BackendDispatch::Postgres(b) => {
+                crate::ask::file_trees::file_trees_of(b.as_ref(), project, version, target).await
+            }
+        }
+    }
+
     /// v62.6.0 (CIRISPersist#1325) — **does the build row `row` stand?**
     /// Verify's verdict ([`crate::ask::builds::build_standing`]).
     ///

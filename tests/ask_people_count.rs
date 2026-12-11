@@ -18,7 +18,11 @@
 //! - a handover (W1 binds, traces, W1 withdraws, W2 binds, traces): a window
 //!   across both is `OwnerChangedInWindow` at the first W2 trace, and a window
 //!   inside each group counts that group;
-//! - a trace sealed BEFORE a withdrawal still reads W1 after it.
+//! - a trace sealed BEFORE a withdrawal still reads W1 after it;
+//! - v62.8.0 (CC rc24, 3.1.8.1, "A trace also names its signer's occurrence
+//!   row under the also role `cites`"): a signer that holds an occurrence row
+//!   names it in `refs.also.cites`, with or without an owner; a signer with
+//!   none names none (the CDDL: "a trace of an agent with neither names none").
 //!
 //! Postgres runs when `CIRIS_PERSIST_TEST_PG_URL` is set.
 
@@ -34,7 +38,8 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::produce::{
-    claim_withdraw, further_voice, owner_binding, BindingScope, Pen,
+    claim_withdraw, further_voice, occurrence, owner_binding, BindingScope, Occurrence,
+    OccurrenceKind, Pen,
 };
 use ciris_persist::ask::scoring::PeopleCountError;
 use ciris_persist::engine::BackendDispatch;
@@ -224,6 +229,52 @@ fn named_heads(row: &SealedTrace) -> (Option<Vec<u8>>, Vec<Vec<u8>>) {
     (head, further)
 }
 
+/// What a sealed trace row names under `refs.also.cites`.
+fn named_cites(row: &SealedTrace) -> Vec<Vec<u8>> {
+    let (_, payload) = check_trace_row_shape(&row.statement, &row.trace_blob).expect("shape");
+    payload
+        .get_text("refs")
+        .and_then(|r| r.get_text("also"))
+        .and_then(|a| a.get_text("cites"))
+        .and_then(Value::as_array)
+        .map(|a| a.iter().map(ciris_verify_core::cde::encode).collect())
+        .unwrap_or_default()
+}
+
+/// K states its own occurrence row (a self route) at `at`, into its store;
+/// returns the row. Its head is K's own key record.
+async fn publish_occurrence(k: &Person, at: u64) -> RowId {
+    let head = RowId::of_statement(&k.record).expect("record row");
+    let draft = occurrence(
+        &k.pen,
+        &Occurrence {
+            kind: OccurrenceKind::SelfRoute,
+            identity_key_id: &k.pen.iss,
+            occurrence_key_id: &k.pen.iss,
+            device_class: "server",
+            asserted_at_ms: at,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head.0,
+            further_heads: &[],
+            cites: &[],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("occurrence draft");
+    let st = k.engine.sign_draft(&draft).await.expect("K signs");
+    k.engine
+        .put_edition2_statement(&st, None)
+        .await
+        .unwrap_or_else(|e| panic!("the occurrence row is held: {e:?}"));
+    RowId::of_statement(&st).expect("occurrence row")
+}
+
 /// Seal and admit K's trace `trace_id` completing at `at`, naming K's live
 /// owner bindings AS HELD NOW. Returns the sealed row.
 async fn seal(k: &Person, trace_id: &str, at: i64, requester: &str) -> SealedTrace {
@@ -309,6 +360,8 @@ enum Case {
     RivalWhileStands,
     Handover,
     SealedBeforeWithdrawal,
+    OccurrenceNamed,
+    OccurrenceWithoutOwner,
 }
 
 async fn body(store: &Store, case: Case) {
@@ -324,6 +377,10 @@ async fn body(store: &Store, case: Case) {
             let (head, further) = named_heads(&st);
             assert_eq!(head, Some(id_bytes(&RowId::of_statement(&b1).unwrap())));
             assert!(further.is_empty(), "one live binding: no further_heads");
+            assert!(
+                named_cites(&st).is_empty(),
+                "a signer with no occurrence row names none"
+            );
             assert_eq!(
                 k.engine.owner_change_in(&k.pen.iss, full).await.unwrap(),
                 None
@@ -418,6 +475,36 @@ async fn body(store: &Store, case: Case) {
             );
             assert_eq!(count(full).await.expect("still W1's"), 2);
         }
+        // CC rc24, 3.1.8.1: the trace names its owner binding AND its
+        // signer's occurrence row.
+        Case::OccurrenceNamed => {
+            let b1 = bind(&k.engine, &w1, &k, 500).await;
+            let occ = publish_occurrence(&k, 600).await;
+            let st = seal(&k, "t1", 1_200_000, "r-A").await;
+            seal(&k, "t2", 1_400_000, "r-B").await;
+            assert_eq!(
+                named_heads(&st).0,
+                Some(id_bytes(&RowId::of_statement(&b1).unwrap()))
+            );
+            assert_eq!(
+                named_cites(&st),
+                vec![id_bytes(&occ)],
+                "the trace cites its signer's occurrence row"
+            );
+            assert_eq!(count(full).await.expect("counted"), 2);
+        }
+        // An agent with an occurrence and no owner: the occurrence is named,
+        // the owner is not, and the count still has no owner to count for.
+        Case::OccurrenceWithoutOwner => {
+            let occ = publish_occurrence(&k, 600).await;
+            let st = seal(&k, "t1", 1_200_000, "r-A").await;
+            assert_eq!(named_heads(&st), (None, Vec::new()));
+            assert_eq!(named_cites(&st), vec![id_bytes(&occ)]);
+            assert!(matches!(
+                count(full).await,
+                Err(PeopleCountError::NoOwnerAtCompletion { at_ms: 1_200_000 })
+            ));
+        }
     }
 }
 
@@ -460,4 +547,12 @@ both!(
 both!(
     a_trace_sealed_before_the_withdrawal_still_reads_its_owner,
     Case::SealedBeforeWithdrawal
+);
+both!(
+    a_trace_names_its_signers_occurrence_row_under_also_cites,
+    Case::OccurrenceNamed
+);
+both!(
+    an_occurrence_is_named_where_there_is_no_owner,
+    Case::OccurrenceWithoutOwner
 );
