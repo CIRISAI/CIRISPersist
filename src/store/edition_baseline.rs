@@ -70,6 +70,12 @@ pub(crate) const EDITION_TWO_ADDITIONS: &[&str] = &[
     "disclosure_seals",
     // v62.0.3 (V302; CC 2.7.10) — the kept set of a row a takedown dropped.
     "purge_row_stubs",
+    // v62.5.0 (V307) and v62.5.1 (V308) — the store's generation and the log
+    // of the rows each change touched. Listed here by v62.7.0: without them
+    // the I1950 catalog and the I1954..I1957 upgrade witnesses read them as
+    // tables edition 1 did not create.
+    "ceg_generation",
+    "ceg_changes",
 ];
 
 /// The columns edition 2 adds to edition 1's `federation_keys`: the
