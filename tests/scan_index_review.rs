@@ -472,6 +472,29 @@ async fn no_generation(inner: Arc<dyn FederationDirectory>) {
         .await
         .expect("lane");
     assert_eq!((since(&dbl) - c0, counters().scans_built - b0), (one, 1));
+
+    // A write storm: the generation moves at every read. The lane is made
+    // twice over the indexes (each time the store has moved), then read from
+    // ONE whole scan: the answer is the oracle's, with exactly one whole-store
+    // read.
+    let storm = FaultInjectingDirectory::new(inner.clone()).with_moving_generation();
+    let keys = ["KG".to_owned(), "KA".to_owned()];
+    let (c0, b0) = (since(&storm), counters().scans_built);
+    let got = key_lane_of(&storm, &keys).await.expect("lane in a storm");
+    assert_eq!(
+        (since(&storm) - c0, counters().scans_built - b0),
+        (one, 1),
+        "one whole-store read in a write storm"
+    );
+    let scan = Scan::of(inner.as_ref()).await.expect("whole scan");
+    let want = key_lane_of(
+        &FaultInjectingDirectory::new(inner.clone()).without_generation(),
+        &keys,
+    )
+    .await
+    .expect("oracle lane");
+    assert_eq!(got, want, "a storm answers what a quiet store does");
+    assert!(!got.is_empty() && got.iter().all(|i| scan.rows.contains_key(i)));
 }
 
 async fn leg(dsn: &str, raw: Raw) {

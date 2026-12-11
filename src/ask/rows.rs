@@ -1520,7 +1520,7 @@ where
 {
     let kept = HELD.try_with(Arc::clone).ok();
     // v62.7.0 — a door over a directory with no index: its one scan.
-    if kept.is_none() {
+    {
         if let Ok(cell) = DOOR.try_with(Arc::clone) {
             let scan = cell.get_or_try_init(|| Scan::shared(dir)).await?;
             let out: BTreeMap<RowId, Arc<RowHead>> = ids
@@ -1567,7 +1567,7 @@ pub async fn select<D>(dir: &D, selector: &RowSelector) -> Result<BTreeSet<RowId
 where
     D: FederationDirectory + ?Sized,
 {
-    if HELD.try_with(|_| ()).is_err() {
+    {
         if let Ok(cell) = DOOR.try_with(Arc::clone) {
             let scan = cell.get_or_try_init(|| Scan::shared(dir)).await?;
             let found = scan.select(selector);
@@ -1651,8 +1651,8 @@ where
     // directory with no generation, one scan). v62.7.0 (review) — and from
     // ONE generation: the token the state was made at is checked when the run
     // ends. If the store moved meanwhile the run is made again once over the
-    // newest state; if it moves again the run refuses, and the caller asks
-    // again, never a lane made of two states.
+    // newest state; if it moves again (a write storm) the lane is read from
+    // ONE whole-store scan. Never a lane made of two states, never a refusal.
     held(dir, async {
         let Some(at) = HELD.try_with(|k| k.generation.token).ok() else {
             return key_lane_once(dir, keys).await;
@@ -1677,11 +1677,14 @@ where
         {
             return Ok(second);
         }
-        Err(Error::Directory(Box::new(
-            crate::federation::Error::Backend(
-                "key lane: the store changed during two reads; ask again".to_owned(),
-            ),
-        )))
+        // Moved again: a write storm. Answer from ONE whole-store scan, one
+        // state whatever the store does meanwhile; the door is filled before
+        // heads and selectors are asked of the store, and is asked first.
+        crate::ask::counters::bump(&crate::ask::counters::SCANS_UNSHARED);
+        let cell = DoorScan::default();
+        cell.get_or_try_init(|| async { Scan::of(dir).await.map(Arc::new) })
+            .await?;
+        DOOR.scope(cell, key_lane_once(dir, keys)).await
     })
     .await
 }
