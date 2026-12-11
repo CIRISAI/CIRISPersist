@@ -15,8 +15,8 @@
 //! (`provenance:file_manifest:{target}`, member `tree`) is admitted, listed
 //! beside and apart from the build rows, its blob bounded at 8 MiB before any
 //! read. What Verify decides (the tree blob's twelve refusals, tree standing)
-//! is witnessed by the `#[ignore]`d `..._once_verify_is_connected` tests, which
-//! run when the seam in `ask::file_trees` is connected to CIRISVerify 23.16.
+//! is witnessed by the `..._once_verify_is_connected` tests, through the seam in
+//! `ask::file_trees` (CIRISVerify 23.16).
 //!
 //! On sqlite, and on postgres when `CIRIS_PERSIST_TEST_PG_URL` is set.
 #![cfg(all(feature = "test-anchor", any(feature = "sqlite", feature = "postgres")))]
@@ -781,21 +781,19 @@ async fn postgres_an_acceptance_outside_the_rule_is_admitted_and_concludes_nothi
     }
 }
 
-/// v62.8.0 — IGNORED until the seam in `ask::file_trees` is connected to
-/// CIRISVerify 23.16 (CIRISVerify#384): the twelve refusals and tree standing
-/// are Verify's, and persist writes no second decoder.
+/// v62.8.0 — the seam in `ask::file_trees` is connected to CIRISVerify 23.16
+/// (CIRISVerify#384): the twelve refusals and tree standing are Verify's, and
+/// persist writes no second decoder.
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "waits on CIRISVerify 23.16: its family model for the row, the tree reader, blob check and standing (the seam)"]
 async fn sqlite_a_file_tree_stands_once_verify_is_connected() {
     let w = world("sqlite::memory:", Case::OwnerAccepts).await;
     a_pipelines_file_tree_stands(&w).await;
 }
 
-/// v62.8.0 — IGNORED as the one above is: the tree row is admitted and listed.
+/// v62.8.0 — the tree row is admitted and listed.
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "waits on CIRISVerify 23.16: its family model for provenance:file_manifest:{target}"]
 async fn sqlite_a_file_tree_row_is_admitted_and_listed_once_verify_is_connected() {
     let w = world("sqlite::memory:", Case::OwnerAccepts).await;
     a_pipelines_file_tree_row_is_listed(&w).await;

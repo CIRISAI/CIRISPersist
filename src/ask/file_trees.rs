@@ -27,6 +27,7 @@ use crate::ask::builds::{judge_row, manifest_rows_of};
 use crate::ask::root::RootError;
 use crate::federation::edition2::names::RowId;
 use crate::federation::{BlobStorage, FederationDirectory};
+use ciris_verify_core::edition2::build_standing as bs;
 
 /// The family of every file-tree manifest row:
 /// `provenance:file_manifest:{target}`.
@@ -60,18 +61,11 @@ pub struct TreeEntry {
     pub blob_held: bool,
 }
 
-/// The verdict on one tree row (Verify's tree standing, the build
-/// standing's shape): flat measurements, one `stands`, and when it does
-/// not, one refusal or what it waits on.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TreeStanding {
-    /// Every link holds.
-    pub stands: bool,
-    /// The first refusal's token, in the order of the links.
-    pub refusal: Option<String>,
-    /// What the reading waits on, when nothing is refused.
-    pub waiting: Vec<String>,
-}
+/// The verdict on one tree row: Verify's [`bs::BuildStanding`] from
+/// `evaluate_file_manifest_standing` (flat measurements, one `stands`, and
+/// when it does not, one refusal or what it waits on; the decoded tree in
+/// `file_manifest` once the blob passes).
+pub type TreeStanding = bs::BuildStanding;
 
 /// **Does the file-tree row `row` stand?** As
 /// [`crate::ask::builds::build_standing`], with the row's `tree` member and
@@ -93,7 +87,7 @@ where
         row,
         "tree",
         |s: &TreeStanding| s.stands,
-        seam::standing,
+        bs::evaluate_file_manifest_standing,
     )
     .await?;
     Ok(TreeEntry {
@@ -139,58 +133,44 @@ where
 
 /// **The seam to Verify's file-tree reading** (CIRISVerify#384, 23.16.0).
 ///
-/// Three calls, and nothing else in persist decodes a tree row or a tree
-/// blob. Until Verify's commit is pinned, each is a stand-in that FAILS
-/// CLOSED: no row reads Valid, no blob passes, no row stands. A wait is never
-/// a pass. **BELIEVED**: the shape of the three calls (Verify's names and
-/// types are not yet read).
+/// Two calls here (the third, the standing, is `evaluate_file_manifest_standing`
+/// called by [`file_tree_standing`]); nothing else in persist decodes a tree
+/// row or a tree blob. Each is Verify's, unchanged: the row reader
+/// `read_file_manifest_row`, and `check_file_blob` (the length against the
+/// row's `manifest_size`, the digest, the codec's twelve `file_manifest_*`
+/// refusals, the descriptor).
 pub(crate) mod seam {
-    use super::TreeStanding;
     use ciris_verify_core::edition2::build_standing as bs;
     use ciris_verify_core::edition2::KeyDirectory;
 
-    /// The reason every stand-in answer carries.
-    pub(crate) const NOT_CONNECTED: &str = "file_manifest_reader_not_connected";
-
-    /// A tree row Verify's reader found Valid: what persist needs of it to
-    /// keep its blob.
-    #[derive(Debug, Clone, PartialEq, Eq)]
-    pub(crate) struct TreeRow {
-        /// `tree.manifest_hash`: the digest the blob is kept at.
-        pub(crate) manifest_hash: [u8; 32],
-    }
+    /// A tree row Verify's reader found Valid.
+    pub(crate) type TreeRow = bs::BuildRow;
 
     /// What Verify's tree row reader says of one statement.
     #[derive(Debug)]
     pub(crate) enum RowRead {
         /// Valid under its family and its own rules.
-        Valid(TreeRow),
+        Valid(Box<TreeRow>),
         /// Not yet readable (a key record not held).
         Waiting,
         /// Not a tree row, or refused.
         Refused,
     }
 
-    /// Call 1: **read a tree row** (Verify: the tree row reader).
-    pub(crate) fn read_row(_statement: &[u8], _keys: &dyn KeyDirectory) -> RowRead {
-        RowRead::Refused
-    }
-
-    /// Call 2: **check a tree blob against its row** (Verify: the length
-    /// bound before the decode, the digest, the twelve `file_manifest_*`
-    /// refusals, the descriptor). `Err` carries the refusal's token.
-    pub(crate) fn check_blob(_row: &TreeRow, _blob: &[u8]) -> Result<(), String> {
-        Err(NOT_CONNECTED.to_owned())
-    }
-
-    /// Call 3: **tree standing** over the same input as the build standing
-    /// (the row, its blob, the keys, the grant and its withdrawals, the
-    /// owner's answers, the owner, the bundles).
-    pub(crate) fn standing(_input: &bs::StandingInput<'_>) -> TreeStanding {
-        TreeStanding {
-            stands: false,
-            refusal: None,
-            waiting: vec![NOT_CONNECTED.to_owned()],
+    /// Call 1: **read a tree row** (Verify: `read_file_manifest_row`).
+    pub(crate) fn read_row(statement: &[u8], keys: &dyn KeyDirectory) -> RowRead {
+        match bs::read_file_manifest_row(statement, keys) {
+            bs::Reading::Valid(r) => RowRead::Valid(Box::new(r)),
+            bs::Reading::Waiting(_) => RowRead::Waiting,
+            bs::Reading::Refused(_) => RowRead::Refused,
         }
+    }
+
+    /// Call 2: **check a tree blob against its row** (Verify:
+    /// `check_file_blob`). `Err` carries the refusal's token.
+    pub(crate) fn check_blob(row: &TreeRow, blob: &[u8]) -> Result<(), String> {
+        bs::check_file_blob(row, blob)
+            .map(|_| ())
+            .map_err(|r| r.token())
     }
 }

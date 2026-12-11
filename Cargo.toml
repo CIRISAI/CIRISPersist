@@ -693,10 +693,14 @@ getrandom = { version = "0.2" }
 # std-tier accord custody verifiers persist's admission calls), keyring slim
 # (no `fs`: in-memory software signers from caller seeds). `host` (above)
 # turns on verify-core `host` and the keyring's file-backed defaults.
-ciris-keyring     = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v23.15.0", version = "23", default-features = false, features = ["software", "pqc-ml-dsa"] }
-ciris-verify-core = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v23.15.0", version = "23", default-features = false, features = ["std", "pqc"] }
+# v62.8.0 (#1325, CIRISVerify#384) — every CIRISVerify line on one REV pin, a000bcb1 on the
+# branch `verify-23.16` (crate version 23.16.0, untagged): the file-tree manifest's blob
+# codec, row reader and standing. This becomes the tag `v23.16.0`; the four lines then move
+# back to a tag in one edit.
+ciris-keyring     = { git = "https://github.com/CIRISAI/CIRISVerify", rev = "a000bcb1b6ccdc44a9e01d5fb0c12398458da038", version = "23", default-features = false, features = ["software", "pqc-ml-dsa"] }
+ciris-verify-core = { git = "https://github.com/CIRISAI/CIRISVerify", rev = "a000bcb1b6ccdc44a9e01d5fb0c12398458da038", version = "23", default-features = false, features = ["std", "pqc"] }
 # The `ciris:node` host ABI (`host-abi` feature). No `getrandom-backend` here.
-ciris-host-abi    = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v23.15.0", version = "23", optional = true }
+ciris-host-abi    = { git = "https://github.com/CIRISAI/CIRISVerify", rev = "a000bcb1b6ccdc44a9e01d5fb0c12398458da038", version = "23", optional = true }
 # v62.0.0 (slice C, the kernel adapter) — persist's decisions answer through
 # `ciris-kernel`: no_std, zero dependencies, its rules the Constitution's
 # (CC 2.7). `src/kernel/` is the adapter (persist's verified rows as the
@@ -715,7 +719,7 @@ ciris-kernel5 = { package = "ciris-kernel", git = "https://github.com/CIRISAI/CI
 # ciris-verify-core so versions are workspace-coherent. Features
 # `ed25519` + `pqc-ml-dsa` light up the concrete Ed25519Verifier +
 # MlDsa65Verifier impls used by HybridVerifier::verify.
-ciris-crypto      = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v23.15.0", version = "23", features = ["ed25519", "pqc-ml-dsa", "hybrid-kex", "key-grant", "kdf"] }
+ciris-crypto      = { git = "https://github.com/CIRISAI/CIRISVerify", rev = "a000bcb1b6ccdc44a9e01d5fb0c12398458da038", version = "23", features = ["ed25519", "pqc-ml-dsa", "hybrid-kex", "key-grant", "kdf"] }
 async-trait   = "0.1"
 # v0.1.14 — filesystem advisory locks for the cohabitation
 # bootstrap (docs/COHABITATION.md). POSIX flock cross-process,
@@ -1019,7 +1023,7 @@ tokio-stream = "0.1"
 # targets only (no node module is built for them), and they never match
 # `wasm32-unknown-unknown` (I1852 vets them by name).
 [target.'cfg(target_os = "ios")'.dependencies]
-ciris-keyring = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v23.15.0", version = "23", default-features = false, features = ["software", "pqc-ml-dsa", "ios"] }
+ciris-keyring = { git = "https://github.com/CIRISAI/CIRISVerify", rev = "a000bcb1b6ccdc44a9e01d5fb0c12398458da038", version = "23", default-features = false, features = ["software", "pqc-ml-dsa", "ios"] }
 # v12.3.0 (CIRISPersist#355) — vendored openssl removed here too (dead leaf;
 # see the base-deps note). No iOS openssl in any configuration now.
 
@@ -1027,7 +1031,7 @@ ciris-keyring = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v23.15.
 # v3.5.2 (#132) — rusqlite `bundled` for Android. See comment block
 # before the iOS entry (~line 628) for the rationale.
 rusqlite = { version = "0.41", features = ["backup", "bundled", "serde_json", "functions"], optional = true }
-ciris-keyring = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v23.15.0", version = "23", default-features = false, features = ["software", "pqc-ml-dsa", "android"] }
+ciris-keyring = { git = "https://github.com/CIRISAI/CIRISVerify", rev = "a000bcb1b6ccdc44a9e01d5fb0c12398458da038", version = "23", default-features = false, features = ["software", "pqc-ml-dsa", "android"] }
 # v12.3.0 (CIRISPersist#355) — vendored openssl removed here too (dead leaf;
 # see the base-deps note). No Android openssl in any configuration now,
 # retiring the flakiest part of the mobile wheel matrix.
@@ -1039,7 +1043,7 @@ ciris-keyring = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v23.15.
 # own root (structurally inert against the pinned real Yubico root). Same
 # git tag as the [workspace] pins — one graph version, feature-unified in
 # test builds, absent from `--edges normal`.
-ciris-verify-core = { git = "https://github.com/CIRISAI/CIRISVerify", tag = "v23.15.0", version = "23", default-features = false, features = [
+ciris-verify-core = { git = "https://github.com/CIRISAI/CIRISVerify", rev = "a000bcb1b6ccdc44a9e01d5fb0c12398458da038", version = "23", default-features = false, features = [
     "test-support",
 ] }
 # v62.0.0 (slice D) — the lib's tokio is the node's (`rt, sync, macros, time`);

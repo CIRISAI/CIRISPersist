@@ -497,9 +497,9 @@ async fn body(store: &Store, case: Case) {
         // and the owner is not (CC rc24, 3.1.8.1: "the signer's occurrence
         // row, under the also role cites; ... where the agent has an owner or
         // an occurrence row"). The row is SEALED here, not admitted: Verify
-        // 23.15's trace shape check (`check_trace_complete`) still refuses a
-        // `refs` that names no `head` (`trace_field_shape_violation: refs`), so
-        // this row is admitted only by the Verify that carries rc24 (23.16).
+        // 23.15's and 23.16's trace shape check (`check_trace_complete`) still refuses a
+        // `refs` that names no `head` (`trace_field_shape_violation: refs`):
+        // this row is not admitted until Verify lets a `refs` with `also` and no `head` through.
         Case::OccurrenceWithoutOwner => {
             let occ = publish_occurrence(&k, 600).await;
             let heads = k.engine.trace_owner_heads(&k.pen.iss).await.expect("heads");

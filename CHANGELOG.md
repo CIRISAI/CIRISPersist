@@ -13,9 +13,13 @@ untagged: `CcTag::Pending`) adds the file-tree manifest, the build manifest's
 row with a `tree` member for a `ciris-file-manifest/1` blob. This cut vendors
 rc24 and builds persist's side of the family. What Verify decides (the tree
 row reader, the tree blob's twelve `file_manifest_*` refusals, tree standing:
-CIRISVerify#384, 23.16.0) persist does not decode a second time: it stands
-behind one private seam (`ask::file_trees::seam`), a stand-in that fails
-closed until Verify's commit is pinned.
+CIRISVerify#384, 23.16.0) persist does not decode a second time: it is called
+through one private seam (`ask::file_trees::seam`) and `evaluate_file_manifest_standing`.
+**Every CIRISVerify line moves to one REV pin**, `a000bcb1` on the branch
+`verify-23.16` (crate 23.16.0, untagged; it becomes the tag `v23.16.0`);
+`pyproject` floor `ciris-verify>=23.16.0`. Compile-time breaks absorbed from
+Verify: `BuildRow.kind`, `BuildStanding.file_manifest`, `PIPELINE_SCOPES` of
+four, `StandingRefusal::FileBlob`.
 
 - **CC rc24 vendored** at `5ca89be5`: the namespace registry and match
   vectors (195 families; `provenance:file_manifest:{target}`), `csd4_chain`,

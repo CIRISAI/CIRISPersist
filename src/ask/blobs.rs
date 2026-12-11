@@ -365,7 +365,7 @@ where
     for v in &voices {
         match seam::read_row(v, &keys) {
             seam::RowRead::Valid(t) => {
-                tree = Some(t);
+                tree = Some(*t);
                 break;
             }
             seam::RowRead::Waiting => waits = true,

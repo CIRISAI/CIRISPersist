@@ -2519,8 +2519,7 @@ pub fn file_manifest(pen: &Pen, f: &FileManifest<'_>) -> Result<Draft, Error> {
         attestation_type::SCORES
     };
     // The family is named from persist's own vendored registry (rc24), not
-    // resolved through Verify's: Verify 23.15 predates the family, and its
-    // door admits the row only from the release that carries it (23.16).
+    // resolved through `stage_family`.
     finish(
         pen,
         &pen.iss,
