@@ -66,6 +66,17 @@ change, measured). Memory grew with the store. Now:
   seat reading builds and holds no scan), `tests/scan_columns_backfill.rs`
   (a store of V308 rows gets the same answers after the open).
 
+- **Gate bookkeeping the 62.6.1 tag was already red on** (a probe run of the
+  lib gates on the tag showed it), fixed because V309 needs the same rows:
+  `evidence/migration_checksums.tsv` pins V307, V308 and V309 (the hasher
+  is a SipHash-1-3 port that reproduces every earlier row); `ceg_generation`
+  and `ceg_changes` are in `EDITION_TWO_ADDITIONS`; `edition2_generation`,
+  `edition2_changed_since` and `backfill_scan_columns` are in
+  `SQLITE_CONN_CLASSES`. Not fixed: the postgres I1950 catalog (the
+  `cirislens_reader` grants differ on a runner's database) and I1954..I1957
+  (the upgrade guard counts the V307 trigger function as foreign); both are
+  on the tag too.
+
 NOT done: the whole-scan callers listed above; moka-style expiry and
 frequency admission for the two caches (they are byte-budgeted and
 least-recently-used); `descendants` has no depth bound (a row is visited once,
