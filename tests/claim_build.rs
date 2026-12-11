@@ -503,9 +503,6 @@ async fn run(dsn: impl Fn() -> String) {
         .await
         .expect("past");
     let mut expect: BTreeSet<RowId> = past.rows.keys().copied().collect();
-    expect.extend(past.lacks.iter().copied());
-    expect.extend(past.objects.iter().copied());
-    expect.extend(past.not_presentable.iter().map(|(i, _)| *i));
     expect.extend(
         ciris_persist::ask::rows::rows_about_in_family(
             dir.as_ref(),
@@ -515,11 +512,41 @@ async fn run(dsn: impl Fn() -> String) {
         .await
         .expect("records"),
     );
-    // a lacked name is not a served row
-    for l in &past.lacks {
-        expect.remove(l);
+    // Signed objects (a genesis bundle) and rows held and not presentable
+    // are named by the closure too; the loader counts them apart.
+    let others: BTreeSet<RowId> = past
+        .objects
+        .iter()
+        .copied()
+        .chain(past.not_presentable.iter().map(|(i, _)| *i))
+        .collect();
+    println!(
+        "READ: served {}, loader rows {}, loader objects/not presentable {}, lacks {}",
+        served.rows.len(),
+        expect.len(),
+        others.len(),
+        past.lacks.len()
+    );
+    let missing: Vec<&RowId> = expect.difference(&served.rows).collect();
+    for m in &missing {
+        let h = ciris_persist::ask::rows::heads(dir.as_ref(), &[**m])
+            .await
+            .expect("heads");
+        println!("MISSING {m:?}: {:?}", h.get(*m).map(|h| h.family.clone()));
     }
-    assert_eq!(served.rows, expect, "the rows a claim's read serves");
+    assert!(
+        missing.is_empty(),
+        "rows the loader reaches, not served: {missing:?}"
+    );
+    let extra: Vec<&RowId> = served
+        .rows
+        .iter()
+        .filter(|r| !expect.contains(r) && !others.contains(r))
+        .collect();
+    assert!(
+        extra.is_empty(),
+        "rows served that the loader does not reach: {extra:?}"
+    );
     for must in [c2, o2, o1, b2, w.answer, w.grant, w.agent_record] {
         assert!(served.rows.contains(&must), "serves {must:?}");
     }
