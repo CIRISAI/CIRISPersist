@@ -114,6 +114,7 @@ jobs:
             -- store:: ast_gate_parity federation::directory_double federation::edition2:: ask:: \
             --test-threads=2 > lib.log 2>&1
           rc=$?
-          grep -E "^test result|FAILED|panicked|failed" lib.log | cut -c1-300 | head -60
+          grep -E "^test result|FAILED" lib.log | cut -c1-300 | head -60
+          grep -A14 "panicked at" lib.log | grep -vE "^ +[0-9]+: |^ +at " | cut -c1-600 | head -150
           echo "lib rc=$rc"
           exit "$rc"
