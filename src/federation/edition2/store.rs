@@ -1341,7 +1341,7 @@ pub fn put_object_sqlite(
     let n = conn
         .execute(
             "INSERT OR IGNORE INTO ceg_statements (statement_id, row_id, typ, kid, iss, bytes, \
-             admitted_us, first_held_us) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+             admitted_us, first_held_us, index_v) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, 1)",
             rusqlite::params![
                 &o.statement_id[..],
                 &o.object_id.0[..],
@@ -1403,8 +1403,8 @@ where
     let n = client
         .execute(
             "INSERT INTO cirislens.ceg_statements (statement_id, row_id, typ, kid, iss, bytes, \
-             admitted_us, first_held_us) VALUES ($1, $2, $3, $4, $5, $6, $7, $7) ON CONFLICT \
-             (statement_id) DO NOTHING",
+             admitted_us, first_held_us, index_v) VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 1) ON \
+             CONFLICT (statement_id) DO NOTHING",
             &[
                 &&o.statement_id[..],
                 &&o.object_id.0[..],
