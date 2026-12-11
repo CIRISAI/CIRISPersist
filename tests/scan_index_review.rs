@@ -473,19 +473,41 @@ async fn no_generation(inner: Arc<dyn FederationDirectory>) {
         .expect("lane");
     assert_eq!((since(&dbl) - c0, counters().scans_built - b0), (one, 1));
 
-    // A write storm: the generation moves at every read. The lane is made
-    // twice over the indexes (each time the store has moved), then read from
-    // ONE whole scan: the answer is the oracle's, with exactly one whole-store
-    // read.
-    let storm = FaultInjectingDirectory::new(inner.clone()).with_moving_generation();
+    // A write storm: the generation moves at every read. The lane is run
+    // three times (each over the newest state), then the last run's answer is
+    // returned and `key_lane_unsettled` counted: no whole-store read, no whole
+    // scan, the oracle's answer.
     let keys = ["KG".to_owned(), "KA".to_owned()];
-    let (c0, b0) = (since(&storm), counters().scans_built);
+    let index_reads = |d: &FaultInjectingDirectory| {
+        d.calls_of("edition2_row_heads") + d.calls_of("edition2_rows_where")
+    };
+    // One quiet run's index reads (twice: the second is over a warm cache,
+    // as the storm's runs are).
+    let calm = FaultInjectingDirectory::new(inner.clone());
+    key_lane_of(&calm, &keys).await.expect("calm lane");
+    let r0 = index_reads(&calm);
+    key_lane_of(&calm, &keys).await.expect("calm lane again");
+    let quiet = index_reads(&calm) - r0;
+    assert!(quiet >= 1, "a quiet run reads the indexes");
+    let storm = FaultInjectingDirectory::new(inner.clone()).with_moving_generation();
+    let (c0, b0, u0) = (
+        since(&storm),
+        counters().scans_built,
+        counters().key_lane_unsettled,
+    );
     let got = key_lane_of(&storm, &keys).await.expect("lane in a storm");
     assert_eq!(
-        (since(&storm) - c0, counters().scans_built - b0),
-        (one, 1),
-        "one whole-store read in a write storm"
+        since(&storm) - c0,
+        0,
+        "no whole-store read in a write storm"
     );
+    assert_eq!(counters().scans_built - b0, 0, "no whole scan in a storm");
+    assert_eq!(
+        counters().key_lane_unsettled - u0,
+        1,
+        "an unsettled lane is counted once"
+    );
+    assert_eq!(index_reads(&storm), 3 * quiet, "exactly three runs");
     let scan = Scan::of(inner.as_ref()).await.expect("whole scan");
     let want = key_lane_of(
         &FaultInjectingDirectory::new(inner.clone()).without_generation(),

@@ -121,9 +121,11 @@ change, measured). Memory grew with the store. Now:
   with `ask::rows::Error::Undecodable`, as the whole-store scan did, and so
   one such statement refuses the seat lane until it is dealt with; (6) the
   key lane is made from ONE generation: the token its state was made at is
-  checked when the run ends, the run is made again once over the newest
-  state if it moved, and is read from ONE whole-store scan if it moves
-  again (a write storm: no new outcome, a full read only then); (7) the attached-head role is `~attached_head_digest`, not
+  checked when the run ends, and the run is made again over the newest
+  state if it moved, to three runs in all; if it is
+  still moving after the third (a write storm) the last run's answer is
+  returned and `key_lane_unsettled` is counted: no whole-store read, no
+  new outcome; (7) the attached-head role is `~attached_head_digest`, not
   spelled by any `refs` member (V309 is not shipped); (8) witnesses in
   `tests/scan_index_review.rs`: more than 400 seeds, a row voiced by two
   signers, a cycle (written raw: no signed row can name its own

@@ -11,6 +11,7 @@ pub(crate) static SCANS_SHARED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCANS_ADVANCED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCAN_ROWS_REFOLDED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCANS_UNSHARED: AtomicU64 = AtomicU64::new(0);
+pub(crate) static KEY_LANE_UNSETTLED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCANS_REREAD_UNVOUCHED: AtomicU64 = AtomicU64::new(0);
 pub(crate) static SCANS_REREAD_MANY: AtomicU64 = AtomicU64::new(0);
 pub(crate) static ROWS_READ: AtomicU64 = AtomicU64::new(0);
@@ -94,6 +95,10 @@ pub struct Counters {
     /// directory that keeps no generation (each one built, none shared). A
     /// caller of `Scan::of` itself is in `scans_built` alone.
     pub scans_unshared: u64,
+    /// v62.7.0 (#1330) — key lanes whose store generation was still moving
+    /// after the third run; the last run's answer was returned (no whole
+    /// scan, no refusal).
+    pub key_lane_unsettled: u64,
     /// v62.5.1 — whole scans read although a kept scan was there, because
     /// the store's change log could not vouch for it: the log no longer
     /// reached back, the kept scan was another store's, or a copy diverged.
@@ -151,6 +156,7 @@ pub fn counters() -> Counters {
         scans_advanced: get(&SCANS_ADVANCED),
         scan_rows_refolded: get(&SCAN_ROWS_REFOLDED),
         scans_unshared: get(&SCANS_UNSHARED),
+        key_lane_unsettled: get(&KEY_LANE_UNSETTLED),
         scans_reread_unvouched: get(&SCANS_REREAD_UNVOUCHED),
         scans_reread_many: get(&SCANS_REREAD_MANY),
         rows_read: get(&ROWS_READ),

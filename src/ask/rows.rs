@@ -1648,46 +1648,45 @@ where
     D: FederationDirectory + ?Sized,
 {
     // The run reads heads and selectors through one kept state (or, for a
-    // directory with no generation, one scan). v62.7.0 (review) — and from
-    // ONE generation: the token the state was made at is checked when the run
-    // ends. If the store moved meanwhile the run is made again once over the
-    // newest state; if it moves again (a write storm) the lane is read from
-    // ONE whole-store scan. Never a lane made of two states, never a refusal.
+    // directory with no generation, one scan). v62.7.0 (#1330) — the token the
+    // state was made at is checked when the run ends. If the store moved
+    // meanwhile the run is made again over the newest state, up to three runs
+    // in all. If it is still moving after the third, the last run's answer is
+    // returned and `key_lane_unsettled` is counted: never a whole-store read,
+    // never a refusal, never a lane made of two states.
     held(dir, async {
-        let Some(at) = HELD.try_with(|k| k.generation.token).ok() else {
+        let Some(mut at) = HELD.try_with(|k| k.generation.token).ok() else {
             return key_lane_once(dir, keys).await;
         };
-        let first = key_lane_once(dir, keys).await?;
-        if dir
+        let mut answer = key_lane_once(dir, keys).await?;
+        for _ in 1..KEY_LANE_RUNS {
+            if dir
+                .edition2_generation()
+                .await?
+                .is_some_and(|g| g.token == at)
+            {
+                return Ok(answer);
+            }
+            let Some(fresh) = Scan::kept(dir).await? else {
+                return Ok(answer);
+            };
+            at = fresh.generation.token;
+            answer = HELD.scope(fresh, key_lane_once(dir, keys)).await?;
+        }
+        if !dir
             .edition2_generation()
             .await?
             .is_some_and(|g| g.token == at)
         {
-            return Ok(first);
+            crate::ask::counters::bump(&crate::ask::counters::KEY_LANE_UNSETTLED);
         }
-        let Some(fresh) = Scan::kept(dir).await? else {
-            return Ok(first);
-        };
-        let at = fresh.generation.token;
-        let second = HELD.scope(fresh, key_lane_once(dir, keys)).await?;
-        if dir
-            .edition2_generation()
-            .await?
-            .is_some_and(|g| g.token == at)
-        {
-            return Ok(second);
-        }
-        // Moved again: a write storm. Answer from ONE whole-store scan, one
-        // state whatever the store does meanwhile; the door is filled before
-        // heads and selectors are asked of the store, and is asked first.
-        crate::ask::counters::bump(&crate::ask::counters::SCANS_UNSHARED);
-        let cell = DoorScan::default();
-        cell.get_or_try_init(|| async { Scan::of(dir).await.map(Arc::new) })
-            .await?;
-        DOOR.scope(cell, key_lane_once(dir, keys)).await
+        Ok(answer)
     })
     .await
 }
+
+/// Runs of the key lane before a still-moving store is given up on.
+const KEY_LANE_RUNS: usize = 3;
 
 /// One run of the key lane over the state the caller holds.
 async fn key_lane_once<D>(dir: &D, keys: &[Key]) -> Result<BTreeSet<RowId>, Error>
