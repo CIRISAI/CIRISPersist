@@ -13,6 +13,10 @@ mod fresh_pg;
 use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::audience::{may_receive, may_receive_many, MayReceive};
 use ciris_persist::ask::produce::{
+    accept_invitation, found_room, propose_member, Founder, Founding, GroupKind, Proposal,
+    RoomVoice,
+};
+use ciris_persist::ask::produce::{
     further_voice, key_record, occurrence, owner_binding, BindingScope, KeyRecord, Occurrence,
     OccurrenceKind, OccurrenceTransport, Pen,
 };
@@ -1337,6 +1341,177 @@ async fn a_later_device_owes_its_occurrence_to_each_earlier_contact(dsn: &str) {
     assert!(done.owed.is_empty(), "{done:?}");
 }
 
+/// `p` adds `dev` as a device at `self` carrying a room-binding X-Wing key
+/// (CC 3.3.6.1); the occurrence's id.
+async fn occurrence_with_room_key(
+    store: &Engine,
+    p: &Person,
+    dev: &Person,
+    at_ms: u64,
+    named: &Named,
+) -> RowId {
+    let cites: Vec<[u8; 32]> = named.cites.iter().map(|c| c.0).collect();
+    let xw = vec![0x42u8; 1216];
+    let occ = occurrence(
+        &p.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: at_ms,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &named.head.0,
+            further_heads: &[],
+            cites: &cites,
+            room_binding_xwing_pubkey: Some(&xw),
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("occurrence draft");
+    let by_p = p.engine.sign_draft(&occ).await.expect("person signs");
+    let by_d = dev
+        .engine
+        .sign_draft(&further_voice(&by_p, &dev.pen).expect("voice"))
+        .await
+        .expect("device signs");
+    let id = put(store, &by_p).await;
+    put(store, &by_d).await;
+    id
+}
+
+/// CIRISServer#982 (CC 3.3.6.1): an invitation is sealed to each live device
+/// of the invitee that holds a room-binding key. A proposal unanswered, an
+/// invitee device that goes live after it: the seal is owed to that device,
+/// signed by the inviter. Answered: nothing is owed.
+async fn a_later_invitee_device_is_owed_the_seal(dsn: &str) {
+    use ciris_persist::ask::owed::OwedAct;
+    let a = person(dsn, "user").await;
+    let inv = person(dsn, "user").await;
+    let dv = person(dsn, "user").await;
+    let store = a.engine.clone();
+    put(&store, &a.record).await;
+    put(&store, &inv.record).await;
+    let nonce: [u8; 32] = fresh();
+    let founders = [Founder {
+        key: a.pen.iss.clone(),
+        role: Some("founder".into()),
+    }];
+    let holders: [&str; 1] = [a.pen.iss.as_str()];
+    let duties: [(&str, &[&str]); 1] = [("founding", &holders)];
+    let f = found_room(
+        &a.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "chat",
+            founders: &founders,
+            duty_holders: &duties,
+            consensus_protocol: "majority",
+            founded_at_ms: 1_000,
+            nonce: &nonce,
+            membership: None,
+            cites: &[],
+            voice: None,
+        },
+    )
+    .expect("room draft");
+    let fst = a.engine.sign_draft(&f.draft).await.expect("sign");
+    let founding = put(&store, &fst).await;
+    let prop = propose_member(
+        &a.pen,
+        &inv.pen.iss,
+        &Proposal {
+            kind: GroupKind::Community,
+            group: &f.group,
+            head: &founding.0,
+            role: None,
+            asserted_at_ms: 1_200,
+            expires_at_ms: 9_000_000,
+            voice: RoomVoice::Public,
+        },
+    )
+    .expect("proposal");
+    let prop_row = put(&store, &a.engine.sign_draft(&prop).await.expect("sign")).await;
+    let owed = |label: &'static str| {
+        let (store, who) = (store.clone(), a.pen.iss.clone());
+        async move {
+            let r = store.owed_by(&who, &[]).await.expect("read");
+            println!("OWED {label}: {:?}", r);
+            r
+        }
+    };
+    let before = owed("proposal, invitee has no room-key device").await;
+    assert!(before.waiting.is_empty(), "{before:?}");
+    assert!(before.owed.is_empty(), "no device to seal to: {before:?}");
+
+    // The invitee's device goes live after the proposal, with a room key.
+    let inv_head = RowId::of_statement(&inv.record).unwrap();
+    let rec = key_record(&KeyRecord {
+        key: &dv.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&inv.pen.iss),
+    })
+    .expect("device record draft");
+    let r1 = put(
+        &store,
+        &dv.engine.sign_draft(&rec).await.expect("device signs"),
+    )
+    .await;
+    occurrence_with_room_key(
+        &store,
+        &inv,
+        &dv,
+        3_000,
+        &Named {
+            head: inv_head,
+            cites: vec![r1],
+        },
+    )
+    .await;
+    let after = owed("invitee device live").await;
+    assert_eq!(after.owed.len(), 1, "{after:?}");
+    match &after.owed[0].act {
+        OwedAct::InvitationSeal {
+            proposal,
+            invitee,
+            device,
+        } => {
+            assert_eq!(proposal, &prop_row);
+            assert_eq!(invitee, &inv.pen.iss);
+            assert_eq!(device, &dv.pen.iss);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(after.owed[0].signer, a.pen.iss, "the inviter seals it");
+    assert!(after.owed[0].with.is_empty());
+
+    // The invitee answers: nothing is owed.
+    let acc = accept_invitation(
+        &inv.pen,
+        GroupKind::Community,
+        &f.group,
+        &prop_row.0,
+        None,
+        &RoomVoice::Public,
+        3_500,
+    )
+    .expect("acceptance");
+    put(&store, &inv.engine.sign_draft(&acc).await.expect("sign")).await;
+    let done = owed("answered").await;
+    assert!(done.owed.is_empty(), "{done:?}");
+}
+
 fn big<F, Fut>(f: F)
 where
     F: FnOnce() -> Fut + Send + 'static,
@@ -1417,4 +1592,9 @@ both!(
 both!(
     later_device_owes,
     a_later_device_owes_its_occurrence_to_each_earlier_contact
+);
+
+both!(
+    later_invitee_device_seal,
+    a_later_invitee_device_is_owed_the_seal
 );
