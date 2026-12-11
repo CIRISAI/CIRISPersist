@@ -77,7 +77,7 @@ jobs:
           plat: linux-x86_64
       - name: cargo test (the named files, one at a time)
         run: |
-          set -uo pipefail
+          set +e
           TESTS="scan_index kept_memory scan_columns_backfill scan_advance audience_cost \
                  ask_rows ask_send ask_seats ask_audience ask_root ask_accord_root \
                  ask_route_read ask_people_count ask_room_rows ask_addressed_occurrence \
@@ -97,7 +97,7 @@ jobs:
             rc=$?
             echo "=== $t rc=$rc"
             grep -E "^test result|FAILED|panicked|KEPT MEMORY|ROWS LOOKED|allocation|overflow" "t-$t.log" | cut -c1-400 | head -40
-            if [ "$rc" != 0 ]; then fails="$fails $t"; tail -40 "t-$t.log" | cut -c1-300; fi
+            if [ "$rc" != 0 ]; then fails="$fails $t"; grep -vE "^rows:|Compiling|Running" "t-$t.log" | tail -80 | cut -c1-400; fi
           done
           {
             echo "## probe: index-read tests"
