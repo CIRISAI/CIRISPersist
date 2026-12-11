@@ -2892,9 +2892,27 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         >,
         crate::federation::Error,
     > {
+        use crate::federation::edition2::index_reads as ix;
+        // v62.7.0 (review) — a statement an older persist wrote after the open
+        // (`index_v = 0`) is read for its columns first; an undecodable one
+        // refuses the read.
         let ids = ids.to_vec();
+        let again = ids.clone();
+        let first = self
+            .read(move |conn| {
+                if ix::guard_sqlite(conn)? {
+                    return Ok(None);
+                }
+                ix::row_heads_sqlite(conn, &ids).map(Some)
+            })
+            .await?;
+        if let Some(h) = first {
+            return Ok(h);
+        }
+        self.write(ix::backfill_sqlite).await?;
         self.read(move |conn| {
-            crate::federation::edition2::index_reads::row_heads_sqlite(conn, &ids)
+            ix::guard_sqlite(conn)?;
+            ix::row_heads_sqlite(conn, &again)
         })
         .await
     }
@@ -2903,9 +2921,24 @@ impl crate::federation::FederationDirectory for SqliteBackend {
         &self,
         selector: &crate::federation::edition2::index_reads::RowSelector,
     ) -> Result<Vec<crate::federation::edition2::names::RowId>, crate::federation::Error> {
+        use crate::federation::edition2::index_reads as ix;
         let selector = selector.clone();
+        let again = selector.clone();
+        let first = self
+            .read(move |conn| {
+                if ix::guard_sqlite(conn)? {
+                    return Ok(None);
+                }
+                ix::rows_where_sqlite(conn, &selector).map(Some)
+            })
+            .await?;
+        if let Some(r) = first {
+            return Ok(r);
+        }
+        self.write(ix::backfill_sqlite).await?;
         self.read(move |conn| {
-            crate::federation::edition2::index_reads::rows_where_sqlite(conn, &selector)
+            ix::guard_sqlite(conn)?;
+            ix::rows_where_sqlite(conn, &again)
         })
         .await
     }

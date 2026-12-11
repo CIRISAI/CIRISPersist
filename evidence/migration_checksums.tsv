@@ -50,5 +50,5 @@ sqlite	307	ceg_generation	14963836289461712322
 postgres	307	ceg_generation	6446137841454365710
 sqlite	308	ceg_changes	13931478710688166157
 postgres	308	ceg_changes	10754955282869255319
-sqlite	309	ceg_statements_scan_columns	16780715587230141612
-postgres	309	ceg_statements_scan_columns	7050077812122564232
+sqlite	309	ceg_statements_scan_columns	10389451748565595294
+postgres	309	ceg_statements_scan_columns	2223225854623459878

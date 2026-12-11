@@ -63,6 +63,14 @@ pub enum Error {
 
 impl From<crate::federation::Error> for Error {
     fn from(e: crate::federation::Error) -> Self {
+        // v62.7.0 — an indexed read refuses on a held statement that did not
+        // decode, as the whole-store scan it replaces did.
+        if let Some(row) = crate::federation::edition2::index_reads::undecodable_row_of(&e) {
+            return Error::Undecodable {
+                row,
+                why: "undecodable_row",
+            };
+        }
         Error::Directory(Box::new(e))
     }
 }
@@ -792,6 +800,18 @@ tokio::task_local! {
     static HELD: Arc<Kept>;
 }
 
+/// The whole scan one read door over a directory that keeps NO generation
+/// (the capsule proxy) answers every head and selector from.
+type DoorScan = Arc<tokio::sync::OnceCell<Arc<Scan>>>;
+
+tokio::task_local! {
+    /// v62.7.0 (review) — a read door over a directory with no generation and
+    /// so no index: the first head or selector it asks reads ONE scan, and
+    /// every later one is answered from that scan (as before 62.7.0), never
+    /// one whole-store read per lookup.
+    static DOOR: DoorScan;
+}
+
 /// v62.5.1 — **run one read door over the store's kept state**: inside `f`,
 /// [`load_row`] answers a row already loaded since that row last changed
 /// from memory (no directory read, no hashing, no decode), and keeps what it
@@ -809,12 +829,14 @@ where
     D: FederationDirectory + ?Sized,
     F: std::future::Future<Output = T>,
 {
-    if HELD.try_with(|_| ()).is_ok() {
+    if HELD.try_with(|_| ()).is_ok() || DOOR.try_with(|_| ()).is_ok() {
         return f.await;
     }
     match Scan::kept(dir).await {
         Ok(Some(k)) => HELD.scope(k, f).await,
-        _ => f.await,
+        // v62.7.0 — no generation: one scan for the door, read on first use.
+        Ok(None) => DOOR.scope(DoorScan::default(), f).await,
+        Err(_) => f.await,
     }
 }
 
@@ -826,7 +848,8 @@ where
 {
     match kept {
         Some(k) => HELD.scope(k.clone(), f).await,
-        None => f.await,
+        None if HELD.try_with(|_| ()).is_ok() || DOOR.try_with(|_| ()).is_ok() => f.await,
+        None => DOOR.scope(DoorScan::default(), f).await,
     }
 }
 
@@ -1496,6 +1519,18 @@ where
     D: FederationDirectory + ?Sized,
 {
     let kept = HELD.try_with(Arc::clone).ok();
+    // v62.7.0 — a door over a directory with no index: its one scan.
+    if kept.is_none() {
+        if let Ok(cell) = DOOR.try_with(Arc::clone) {
+            let scan = cell.get_or_try_init(|| Scan::shared(dir)).await?;
+            let out: BTreeMap<RowId, Arc<RowHead>> = ids
+                .iter()
+                .filter_map(|i| scan.head_of(i).map(|h| (*i, Arc::new(h))))
+                .collect();
+            visited(out.len());
+            return Ok(out);
+        }
+    }
     let mut out: BTreeMap<RowId, Arc<RowHead>> = BTreeMap::new();
     let mut miss: BTreeSet<RowId> = BTreeSet::new();
     for id in ids {
@@ -1532,6 +1567,14 @@ pub async fn select<D>(dir: &D, selector: &RowSelector) -> Result<BTreeSet<RowId
 where
     D: FederationDirectory + ?Sized,
 {
+    if HELD.try_with(|_| ()).is_err() {
+        if let Ok(cell) = DOOR.try_with(Arc::clone) {
+            let scan = cell.get_or_try_init(|| Scan::shared(dir)).await?;
+            let found = scan.select(selector);
+            visited(found.len());
+            return Ok(found);
+        }
+    }
     crate::ask::counters::bump(&crate::ask::counters::INDEX_READS);
     let found = dir.edition2_rows_where(selector).await?;
     visited(found.len());
@@ -1601,6 +1644,50 @@ where
 /// # Errors
 /// [`Error::LaneLimit`]; [`Error::Directory`].
 pub async fn key_lane<D>(dir: &D, keys: &[Key]) -> Result<BTreeSet<RowId>, Error>
+where
+    D: FederationDirectory + ?Sized,
+{
+    // The run reads heads and selectors through one kept state (or, for a
+    // directory with no generation, one scan). v62.7.0 (review) — and from
+    // ONE generation: the token the state was made at is checked when the run
+    // ends. If the store moved meanwhile the run is made again once over the
+    // newest state; if it moves again the run refuses, and the caller asks
+    // again, never a lane made of two states.
+    held(dir, async {
+        let Some(at) = HELD.try_with(|k| k.generation.token).ok() else {
+            return key_lane_once(dir, keys).await;
+        };
+        let first = key_lane_once(dir, keys).await?;
+        if dir
+            .edition2_generation()
+            .await?
+            .is_some_and(|g| g.token == at)
+        {
+            return Ok(first);
+        }
+        let Some(fresh) = Scan::kept(dir).await? else {
+            return Ok(first);
+        };
+        let at = fresh.generation.token;
+        let second = HELD.scope(fresh, key_lane_once(dir, keys)).await?;
+        if dir
+            .edition2_generation()
+            .await?
+            .is_some_and(|g| g.token == at)
+        {
+            return Ok(second);
+        }
+        Err(Error::Directory(Box::new(
+            crate::federation::Error::Backend(
+                "key lane: the store changed during two reads; ask again".to_owned(),
+            ),
+        )))
+    })
+    .await
+}
+
+/// One run of the key lane over the state the caller holds.
+async fn key_lane_once<D>(dir: &D, keys: &[Key]) -> Result<BTreeSet<RowId>, Error>
 where
     D: FederationDirectory + ?Sized,
 {

@@ -28,8 +28,8 @@ change, measured). Memory grew with the store. Now:
   `occurrence_key_id` (written at insert), `index_v` (0 until a statement is
   read for them), indexes on them, on `(kid, row_id)` and on
   `(sub, family, row_id)`, and a row's `attached_head_digest` as one more
-  `ceg_row_names` row under the role `attached_head_digest` (so "the rows
-  that name X" is one table; no existing reader asks that role). Rows held
+  `ceg_row_names` row under the role `~attached_head_digest` (a role no signed
+  `refs` member can spell, so "the rows that name X" is one table). Rows held
   before V309 are read for these at the open, before any read, batched and
   idempotent (one empty partial-index probe thereafter), as V094 and V163 do.
 - **`ask::rows::Kept` holds no per-row structure.** It is the generation,
@@ -65,6 +65,34 @@ change, measured). Memory grew with the store. Now:
   in the kept state does not grow between stores of 200 and 800 rows, and a
   seat reading builds and holds no scan), `tests/scan_columns_backfill.rs`
   (a store of V308 rows gets the same answers after the open).
+
+- **Review fixes (the independent review of the first cut):**
+  (1) the postgres backfill writes `index_v` and the attached-head name in
+  ONE transaction per batch (a crash between them could leave a row marked
+  read without its name for good); (2) a directory that keeps no generation
+  (the capsule proxy) answers one read door from ONE whole scan, built on
+  the door's first lookup (`held` and `held_in` open the door; `key_lane`
+  is a door of its own), never one whole-store read per lookup; (3) a name
+  walk (`Over`, `OverIn`, `Naming`, `Past`) follows only rows still held, on
+  both backends, as the scan which indexed held rows only did; (4) a
+  statement an older persist wrote after the open (`index_v = 0`) is read
+  for its columns, in a transaction, before an indexed read is served (one
+  partial-index probe per read; the backfill moves the generation, so kept
+  heads are read again); (5) a held statement that did not decode
+  (`index_v = 2`, found by a second partial index) refuses every indexed read
+  with `ask::rows::Error::Undecodable`, as the whole-store scan did, and so
+  one such statement refuses the seat lane until it is dealt with; (6) the
+  key lane is made from ONE generation: the token its state was made at is
+  checked when the run ends, the run is made again once over the newest
+  state if it moved, and refuses (a `Backend` error, "ask again") if it
+  moves again; (7) the attached-head role is `~attached_head_digest`, not
+  spelled by any `refs` member (V309 is not shipped); (8) witnesses in
+  `tests/scan_index_review.rs`: more than 400 seeds, a row voiced by two
+  signers, a cycle (written raw: no signed row can name its own
+  descendant), a purged row, a late old-writer row, an undecodable row, and
+  a no-generation directory (`FaultInjectingDirectory::without_generation`,
+  `calls_of`) counted in whole-store reads; and a postgres leg of
+  `tests/scan_columns_backfill.rs`.
 
 - **Gate bookkeeping the 62.6.1 tag was already red on** (a probe run of the
   lib gates on the tag showed it), fixed because V309 needs the same rows:

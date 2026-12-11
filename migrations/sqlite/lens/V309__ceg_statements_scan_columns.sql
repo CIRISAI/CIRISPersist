@@ -8,7 +8,7 @@
 --     from the already-decoded row, for every row that states them.
 --   * `index_v` — 0 until the row's statement has been read for these two
 --     columns and for its `attached_head_digest` (which is also written, as a
---     `ceg_row_names` row under the role `attached_head_digest`, so "the rows
+--     `ceg_row_names` row under the role `~attached_head_digest`, so "the rows
 --     that name X" is one table); 1 once it has; 2 for a statement that did
 --     not decode (never retried). Rows held before this migration are 0, and
 --     the open fills them (`edition2::index_reads::backfill_*`) before the
@@ -33,3 +33,7 @@ CREATE INDEX ceg_statements_kid_row ON ceg_statements (kid, row_id);
 -- has run, so the probe at each boot is one empty-index look.
 CREATE INDEX ceg_statements_index_pending ON ceg_statements (statement_id)
     WHERE index_v = 0;
+-- v62.7.0 (review) — the statements that did not decode (`index_v = 2`): a read
+-- refuses while one is held, as the whole-store scan did, and finds it here.
+CREATE INDEX ceg_statements_index_undecodable ON ceg_statements (statement_id)
+    WHERE index_v = 2;
