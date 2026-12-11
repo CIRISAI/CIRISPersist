@@ -82,7 +82,10 @@ jobs:
                  ask_rows ask_send ask_seats ask_audience ask_root ask_accord_root \
                  ask_route_read ask_people_count ask_room_rows ask_addressed_occurrence \
                  ask_addressed_half_voiced person_reads person_rows_room seat_batch \
-                 node_seat_and_retired_key_door owner_binding_node_voice"
+                 node_seat_and_retired_key_door owner_binding_node_voice \
+                 ask_scoring ask_moderation ask_claims ask_reads ask_accord ask_route \
+                 ask_capacity_consent grant_standing blob_gate_private_room blobs_gather_rooms \
+                 present_seat present_root present_route"
           A=""
           for t in $TESTS; do A="$A --test $t"; done
           cargo test --features sqlite,postgres,test-anchor $A --no-run 2>&1 | tail -3
