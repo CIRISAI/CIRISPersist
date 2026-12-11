@@ -502,7 +502,22 @@ async fn run(dsn: impl Fn() -> String) {
     let past = ciris_persist::ask::rows::past_of(dir.as_ref(), &c2, 4096)
         .await
         .expect("past");
-    let mut expect: BTreeSet<RowId> = past.rows.keys().copied().collect();
+    // The rows the claim's names reach, by the loader, not continuing through
+    // a signed object (a genesis bundle): the rows the index closure serves.
+    let mut expect: BTreeSet<RowId> = BTreeSet::from([c2]);
+    let mut queue = vec![c2];
+    while let Some(id) = queue.pop() {
+        for n in past
+            .rows
+            .get(&id)
+            .map(|r| r.names.clone())
+            .unwrap_or_default()
+        {
+            if past.rows.contains_key(&n) && expect.insert(n) {
+                queue.push(n);
+            }
+        }
+    }
     expect.extend(
         ciris_persist::ask::rows::rows_about_in_family(
             dir.as_ref(),
@@ -512,16 +527,10 @@ async fn run(dsn: impl Fn() -> String) {
         .await
         .expect("records"),
     );
-    // Signed objects (a genesis bundle) and rows held and not presentable
-    // are named by the closure too; the loader counts them apart.
-    let others: BTreeSet<RowId> = past
-        .objects
-        .iter()
-        .copied()
-        .chain(past.not_presentable.iter().map(|(i, _)| *i))
-        .collect();
+    // A signed object (a genesis bundle) the closure names.
+    let others: BTreeSet<RowId> = past.objects.iter().copied().collect();
     println!(
-        "READ: served {}, loader rows {}, loader objects/not presentable {}, lacks {}",
+        "READ: served {}, loader rows {}, objects {}, lacks {}",
         served.rows.len(),
         expect.len(),
         others.len(),
