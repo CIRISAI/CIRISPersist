@@ -168,7 +168,7 @@ async fn case(label: &str, plan: &[&str], dev_b: bool, acc_at: u64, dec_at: u64)
     .expect("device record");
     let dev_rec_st = d.engine.sign_draft(&dev_rec).await.expect("sign");
     let dev_rec_row = RowId::of_statement(&dev_rec_st).unwrap();
-    let rb_head = RowId::of_statement(&rb.record).unwrap();
+    let rb_head = head_b;
     let xw = vec![0x42u8; 1216];
     let occ = occurrence(
         &rb.pen,
@@ -254,8 +254,6 @@ async fn case(label: &str, plan: &[&str], dev_b: bool, acc_at: u64, dec_at: u64)
     let wid_st = ra.engine.sign_draft(&wid).await.expect("sign");
 
     for (l, st) in [
-        ("rec_a", &ra.record),
-        ("rec_b", &rb.record),
         ("pa", &pa.record),
         ("pb", &pb.record),
         ("room_key_a", &rec_a),
