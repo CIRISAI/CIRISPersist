@@ -40,10 +40,10 @@ read, so a host runs one sweep and a harness can assert it empties.
   one function until then.
 
 Witness: `tests/ask_addressed_occurrence.rs`
-(`a_later_device_owes_its_occurrence_to_each_earlier_contact`). Nothing is
-owed while D1's occurrence to C is held. D2 joins and its occurrence
-addressed to C is owed, signed by P. Once P signs it, nothing is owed. The
-invitation seal has no witness yet.
+(`a_later_device_owes_its_occurrence_to_each_earlier_contact`). P adds
+contact C with no device: nothing is owed. D1 joins: its occurrence
+addressed to C is owed, signed by P with D1's voice. Once it is held,
+nothing is owed. The invitation seal has no witness yet.
 
 ## [62.6.1] - 2026-12-10
 

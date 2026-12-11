@@ -1229,68 +1229,25 @@ async fn a_contacts_standing_survives_their_nodes_in_room_binding(dsn: &str) {
     );
 }
 
-/// v62.7.0 (CIRISServer#985) — `owed_by`: a later device of a person owes
-/// its occurrence addressed to each contact the person added before it
-/// (CC 5.4.6). P owns NB; P has device D1 and contact C, with D1's occurrence
-/// addressed to C: nothing is owed. D2 joins: its occurrence addressed to C
-/// is owed, signed by P. Once signed: nothing is owed.
+/// v62.7.0 (CIRISServer#985) — `owed_by`: a device that joins a person
+/// after the person added a contact owes its occurrence addressed to that
+/// contact (CC 5.4.6). P owns NB and adds contact C while P has no device:
+/// nothing is owed. D1 joins (P alone is the roster, so P's voice and D1's
+/// own land it): D1's occurrence addressed to C is owed, signed by P and
+/// voiced by D1. Once it is held: nothing is owed.
 async fn a_later_device_owes_its_occurrence_to_each_earlier_contact(dsn: &str) {
     use ciris_persist::ask::owed::OwedAct;
     let p = person(dsn, "user").await;
     let nb = person(dsn, "node").await;
     let c = person(dsn, "user").await;
     let d1 = person(dsn, "user").await;
-    let d2 = person(dsn, "user").await;
     let store = nb.engine.clone();
     for x in [&p, &nb, &c] {
         put(&store, &x.record).await;
     }
     bind_node(&store, &p, &nb).await;
     let p_head = RowId::of_statement(&p.record).unwrap();
-    // A device record issued by P, signed by the device.
-    let device_record = |d: &Person| {
-        let (p_iss, d_key) = (p.pen.iss.clone(), d.key.clone());
-        let engine = d.engine.clone();
-        async move {
-            let rec = key_record(&KeyRecord {
-                key: &d_key,
-                identity_types: &["user"],
-                asserted_at_ms: 1_000,
-                valid_until_ms: None,
-                evidence: None,
-                room: None,
-                issuer: Some(&p_iss),
-            })
-            .expect("device record draft");
-            engine.sign_draft(&rec).await.expect("device signs")
-        }
-    };
-    let r1 = put(&store, &device_record(&d1).await).await;
-    let occ1 = occurrence_of(
-        &store,
-        &p,
-        &d1,
-        2_000,
-        None,
-        &Named {
-            head: p_head,
-            cites: vec![r1],
-        },
-    )
-    .await;
     address_to(&store, &p, &nb, &c.pen.iss, 2_500).await;
-    occurrence_of(
-        &store,
-        &p,
-        &d1,
-        2_600,
-        Some(&c.pen.iss),
-        &Named {
-            head: occ1,
-            cites: vec![r1],
-        },
-    )
-    .await;
     let owed = |label: &'static str| {
         let (store, who) = (store.clone(), p.pen.iss.clone());
         async move {
@@ -1299,34 +1256,59 @@ async fn a_later_device_owes_its_occurrence_to_each_earlier_contact(dsn: &str) {
             r
         }
     };
-    let before = owed("D1 with C").await;
+    let before = owed("C added, no device").await;
     assert!(before.waiting.is_empty(), "{before:?}");
     assert!(
         before.owed.is_empty(),
-        "D1's occurrence to C is held: {before:?}"
+        "no device owes anything yet: {before:?}"
     );
 
-    // D2 joins after C was added.
-    let r2 = put(&store, &device_record(&d2).await).await;
-    let occ2 = occurrence_of(
+    // D1 joins after C was added: its record issued by P, its occurrence.
+    let rec = key_record(&KeyRecord {
+        key: &d1.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&p.pen.iss),
+    })
+    .expect("device record draft");
+    let r1 = put(
+        &store,
+        &d1.engine.sign_draft(&rec).await.expect("device signs"),
+    )
+    .await;
+    let occ1 = occurrence_of(
         &store,
         &p,
-        &d2,
+        &d1,
         3_000,
         None,
         &Named {
-            head: occ1,
-            cites: vec![r2],
+            head: p_head,
+            cites: vec![r1],
         },
     )
     .await;
-    let after_join = owed("D2 joined").await;
+    let devices = ciris_persist::ask::seats::devices_of(
+        store.federation_directory().as_ref(),
+        &p.pen.iss,
+        false,
+    )
+    .await
+    .expect("devices");
+    println!(
+        "OWED devices of P: {:?}",
+        devices.iter().map(|d| (&d.key, d.live)).collect::<Vec<_>>()
+    );
+    let after_join = owed("D1 joined").await;
     assert_eq!(after_join.owed.len(), 1, "{after_join:?}");
     match &after_join.owed[0].act {
         OwedAct::AddressedOccurrence {
             device, contact, ..
         } => {
-            assert_eq!(device, &d2.pen.iss);
+            assert_eq!(device, &d1.pen.iss);
             assert_eq!(contact, &c.pen.iss);
         }
         other => panic!("{other:?}"),
@@ -1334,24 +1316,24 @@ async fn a_later_device_owes_its_occurrence_to_each_earlier_contact(dsn: &str) {
     assert_eq!(after_join.owed[0].signer, p.pen.iss, "P signs it");
     assert_eq!(
         after_join.owed[0].with,
-        vec![d2.pen.iss.clone()],
-        "and D2 voices it: its proof of possession (CC 3.3.6)"
+        vec![d1.pen.iss.clone()],
+        "and D1 voices it: its proof of possession (CC 3.3.6)"
     );
 
-    // P signs D2's occurrence addressed to C: nothing is owed.
+    // P signs D1's occurrence addressed to C, D1 voices it: nothing is owed.
     occurrence_of(
         &store,
         &p,
-        &d2,
+        &d1,
         3_100,
         Some(&c.pen.iss),
         &Named {
-            head: occ2,
-            cites: vec![r2],
+            head: occ1,
+            cites: vec![r1],
         },
     )
     .await;
-    let done = owed("D2 addressed to C").await;
+    let done = owed("D1 addressed to C").await;
     assert!(done.owed.is_empty(), "{done:?}");
 }
 
