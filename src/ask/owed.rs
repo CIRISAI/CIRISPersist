@@ -33,12 +33,13 @@
 //! (`key_grants::unreached`), and a key of the person that HOLDS a mint
 //! owing it to the person's own later keys.
 //!
-//! **Not yet here**: a later device's room seat (its room key minted and
-//! placed), and a self file re-wrap to a new occurrence.
+//! v62.8.0 also adds the room seat (a COUNT of room keys against devices,
+//! per voice the caller passes) and the self content re-wrap.
 //! The Constitution's rule belongs in the Kernel as a law; this read is its
 //! composition over persist's reads until then, behind one function.
 
 use crate::ask::audience::{addressed_bindings, owned_nodes, AudienceError};
+use crate::ask::content_grants;
 use crate::ask::key_grants;
 use crate::ask::person::PersonError;
 use crate::ask::rows::{self, Loaded};
@@ -48,7 +49,7 @@ use crate::federation::FederationDirectory;
 use crate::present::Key;
 use ciris_verify_core::cde::Value;
 use ciris_verify_core::namespace_match::family_id;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One duty.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,11 +82,17 @@ pub enum OwedAct {
     /// v62.8.0 (CC 4.4.3.22, 3.3.2) — grant the epoch key of the mint
     /// `(community, minter, epoch)` to `to.key`, a live key of the voice
     /// `to.voice` that no concluding `key_grant:epoch:v1` row of the mint
-    /// names. `held_grant` is `None` where the signer is the minter (its own
-    /// mint reaching a room member it has not reached). It is the grant row
-    /// the signer HOLDS where the signer is a key of the person that holds
-    /// the mint and forwards it, to the keys of its own voice only, never to
-    /// another member (CIRISServer 9310b9f0).
+    /// names. Two cases, told apart by the signer:
+    /// - `signer` is the minter: its own mint reaching a room key it has not
+    ///   reached.
+    /// - `signer` is a VOICE that holds the mint (a concluding grant to it)
+    ///   and forwards it to the keys of that same voice only, never to
+    ///   another member (CIRISServer 9310b9f0). Any key of the voice that
+    ///   holds the grant may discharge it: `cites` carries the held grant
+    ///   rows, so a host sees whether one names a key it holds.
+    ///
+    /// A mint with NO grant row at all is not visible to persist and is not
+    /// listed.
     EpochGrant {
         /// The community the epoch key belongs to.
         community: String,
@@ -96,8 +103,37 @@ pub enum OwedAct {
         /// The key to wrap to, with its voice and the voice-roster heads a
         /// grant cites.
         to: seats::WrapTo,
-        /// The held grant the signer holds the key by, when it forwards.
-        held_grant: Option<RowId>,
+    },
+    /// v62.8.0 (CC 3.1.3.2) — the voice `voice` of the caller (one of the
+    /// `voices` passed in) has fewer LIVE room keys than the person has live
+    /// devices (the identity key is not a device): a further room key is
+    /// owed, seated by an `identity:occurrence` placed in the room and
+    /// counted by the voice's own roster. A COUNT, one entry per (room,
+    /// voice): which device lacks its key is the host's knowledge (a node
+    /// knows whether it holds a room key for the room); persist cannot and
+    /// must not say, since a voice is a person's only by the binding, which
+    /// is never a row. Signed by the voice; `cites` its roster heads.
+    RoomSeat {
+        /// The room's group id.
+        room: String,
+        /// The voice.
+        voice: Key,
+        /// The voice's live room keys.
+        keys: usize,
+        /// The person's live devices.
+        devices: usize,
+    },
+    /// v62.8.0 (CC 4.4.x) — wrap the DEK of the sealed content whose at-rest
+    /// digest is `at_rest_sha256`, at `self`, to `key`, a live content-KEM
+    /// recipient of the person that no `key_grant:content:v1` row of that
+    /// digest names. Signed by the person; `cites` the grant rows that exist
+    /// for the digest (their recipient keys are who can do it). Content with
+    /// NO grant row at all is not visible to persist and is not listed.
+    Rewrap {
+        /// SHA-256 of the content at rest, as its grants state it.
+        at_rest_sha256: [u8; 32],
+        /// The recipient key lacking a grant.
+        key: Key,
     },
 }
 
@@ -153,6 +189,8 @@ where
     addressed_occurrences(dir, person, &mut out).await?;
     invitation_seals(dir, person, voices, &mut out).await?;
     epoch_grants(dir, person, voices, &mut out).await?;
+    room_seats(dir, person, voices, &mut out).await?;
+    rewraps(dir, person, &mut out).await?;
     out.waiting.sort();
     out.waiting.dedup();
     Ok(out)
@@ -395,7 +433,6 @@ where
                     minter: minter.clone(),
                     epoch: *epoch,
                     to: w,
-                    held_grant: None,
                 },
                 signer: minter.clone(),
                 with: Vec::new(),
@@ -406,7 +443,6 @@ where
     // Mints a voice of ours holds, forwarded to that voice's own keys.
     let mut holders: BTreeSet<Key> = voices.iter().cloned().collect();
     holders.insert(person.clone());
-    let mut forwarded: BTreeSet<(Key, String, Key, u64)> = BTreeSet::new();
     for voice in &holders {
         let grants = match key_grants::concluded_grants_to(dir, voice).await {
             Ok(g) => g,
@@ -416,24 +452,26 @@ where
             }
             Err(e) => return Err(e.into()),
         };
-        for (row, held_by) in grants {
+        // The grant rows the voice holds, by mint.
+        let mut held: BTreeMap<(String, Key, u64), Vec<RowId>> = BTreeMap::new();
+        for (row, _) in grants {
             let Loaded::Row(r) = rows::load_row(dir, &row).await? else {
                 continue;
             };
-            let Some((community, minter, epoch)) = mint_of(&r) else {
-                continue;
-            };
-            // Our own mint was listed above; one forward per voice and mint.
-            if minted.contains(&(community.clone(), minter.clone(), epoch))
-                || !forwarded.insert((voice.clone(), community.clone(), minter.clone(), epoch))
-            {
+            if let Some(m) = mint_of(&r) {
+                held.entry(m).or_default().push(row);
+            }
+        }
+        for ((community, minter, epoch), rows_held) in held {
+            // Our own mint was listed above.
+            if minted.contains(&(community.clone(), minter.clone(), epoch)) {
                 continue;
             }
             let Some(to) = unreached_of(dir, &community, &minter, epoch, out).await? else {
                 continue;
             };
             for w in to.into_iter().filter(|w| w.voice == *voice) {
-                let mut cites = vec![row];
+                let mut cites = rows_held.clone();
                 cites.extend(w.roster_heads.iter().copied());
                 out.owed.push(Owed {
                     act: OwedAct::EpochGrant {
@@ -441,11 +479,177 @@ where
                         minter: minter.clone(),
                         epoch,
                         to: w,
-                        held_grant: Some(row),
                     },
-                    signer: held_by.clone(),
+                    signer: voice.clone(),
                     with: Vec::new(),
                     cites,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// CC 3.1.3.2: per voice of the caller, per room it is seated in, a further
+/// room key is owed when its live room keys are fewer than the person's
+/// live devices. With no `voices`, none is listed.
+async fn room_seats<D>(
+    dir: &D,
+    person: &Key,
+    voices: &[Key],
+    out: &mut OwedReading,
+) -> Result<(), PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    if voices.is_empty() {
+        return Ok(());
+    }
+    let Some(devices) = live_devices(dir, person, out).await? else {
+        return Ok(());
+    };
+    let n = devices.iter().filter(|d| d.key != *person).count();
+    for voice in voices.iter().collect::<BTreeSet<_>>() {
+        let rooms = seats::rooms_of(dir, voice).await?;
+        for (_, e) in &rooms.undecided {
+            if let AskError::Waiting {
+                lacks,
+                not_presentable,
+            } = e
+            {
+                out.waiting.extend(lacks.iter().copied());
+                out.waiting.extend(not_presentable.iter().map(|(i, _)| *i));
+            }
+        }
+        for r in rooms.rooms {
+            let cr = match seats::concluded_room(dir, &r.group).await {
+                Ok(c) => c,
+                Err(AskError::Waiting {
+                    lacks,
+                    not_presentable,
+                }) => {
+                    out.waiting.extend(lacks);
+                    out.waiting
+                        .extend(not_presentable.into_iter().map(|(i, _)| i));
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            let keys = cr.keys_of().get(voice).map_or(0, BTreeSet::len);
+            if keys < n {
+                let cites = cr
+                    .wrap_to()
+                    .into_iter()
+                    .filter(|w| w.voice == *voice)
+                    .flat_map(|w| w.roster_heads)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                out.owed.push(Owed {
+                    act: OwedAct::RoomSeat {
+                        room: seats::group_text(&r.group),
+                        voice: voice.clone(),
+                        keys,
+                        devices: n,
+                    },
+                    signer: voice.clone(),
+                    with: Vec::new(),
+                    cites,
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+/// CC 4.4.x: a content row at self is wrapped to every current recipient
+/// occurrence, one `key_grant:content:v1` row per wrap. For each at-rest
+/// digest the person's concluding grants name, a live content-KEM recipient
+/// key with no grant row of it is owed one.
+async fn rewraps<D>(dir: &D, person: &Key, out: &mut OwedReading) -> Result<(), PersonError>
+where
+    D: FederationDirectory + ?Sized,
+{
+    let grants = match key_grants::concluded_grants_to(dir, person).await {
+        Ok(g) => g,
+        Err(AskError::Waiting { lacks, .. }) => {
+            out.waiting.extend(lacks);
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let mut by_digest: BTreeMap<[u8; 32], (BTreeSet<Key>, Vec<RowId>)> = BTreeMap::new();
+    for (row, key) in grants {
+        let Loaded::Row(r) = rows::load_row(dir, &row).await? else {
+            continue;
+        };
+        let Some(payload) = r.payload.as_ref() else {
+            continue;
+        };
+        let text = |m: &str| payload.get_text(m).and_then(Value::as_text);
+        if text("dimension") != Some("key_grant:content:v1")
+            || text("cohort_scope") != Some("self")
+            || text("owner") != Some(person.as_str())
+        {
+            continue;
+        }
+        let Some(Value::Array(a)) = payload.get_text("at_rest_sha256") else {
+            continue;
+        };
+        let Some(Value::Bytes(b)) = a.get(1) else {
+            continue;
+        };
+        let Ok(digest) = <[u8; 32]>::try_from(b.as_slice()) else {
+            continue;
+        };
+        let e = by_digest.entry(digest).or_default();
+        e.0.insert(key);
+        e.1.push(row);
+    }
+    if by_digest.is_empty() {
+        return Ok(());
+    }
+    let Some(devices) = live_devices(dir, person, out).await? else {
+        return Ok(());
+    };
+    let recipients = match content_grants::recipients(
+        dir,
+        &content_grants::Cohort::Person(person.clone()),
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(content_grants::GrantError::Seats(AskError::Waiting {
+            lacks,
+            not_presentable,
+        })) => {
+            out.waiting.extend(lacks);
+            out.waiting
+                .extend(not_presentable.into_iter().map(|(i, _)| i));
+            return Ok(());
+        }
+        Err(content_grants::GrantError::Seats(e)) => return Err(e.into()),
+        Err(content_grants::GrantError::Rows(e)) => return Err(e.into()),
+        Err(content_grants::GrantError::Audience(e)) => return Err(e.into()),
+        Err(content_grants::GrantError::Directory(e)) => return Err(e.into()),
+        Err(_) => {
+            return Err(AskError::Undecided {
+                what: "content-grant recipients",
+            }
+            .into())
+        }
+    };
+    for (digest, (named, cites)) in by_digest {
+        for r in &recipients.granted {
+            if devices.iter().any(|d| d.key == r.to.key) && !named.contains(&r.to.key) {
+                out.owed.push(Owed {
+                    act: OwedAct::Rewrap {
+                        at_rest_sha256: digest,
+                        key: r.to.key.clone(),
+                    },
+                    signer: person.clone(),
+                    with: Vec::new(),
+                    cites: cites.clone(),
                 });
             }
         }

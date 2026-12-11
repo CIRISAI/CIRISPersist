@@ -12,20 +12,35 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
 - **Compile-time change for Edge and Server: `ask::owed::OwedAct` gains
   variants.** A `match` on it without a wildcard stops compiling. New
-  variants (each with a witness on both backends): `EpochGrant`.
+  variants (each with a witness on both backends): `EpochGrant`, `RoomSeat`,
+  `Rewrap`.
 - `InvitationSeal` gained its witness: a proposal unanswered, an invitee
   device that goes live after it with a room-binding key is owed the seal,
   signed by the inviter; once the invitee answers, nothing is owed.
-- **`OwedAct::EpochGrant { community, minter, epoch, to, held_grant }`**
-  (CC 4.4.3.22, 3.3.2; CIRISServer 9310b9f0). Two cases, one list:
-  the minter owes its mint to every room key it has not reached
-  (`key_grants::unreached` folded in; signed by the minter, `held_grant`
-  `None`); and a key of a voice of the caller that HOLDS a mint (a concluding
-  grant to the voice) owes it to the keys of that same voice it has not
-  reached (signed by the holder key, `held_grant` the row it holds), never to
-  another member's key. Mints are found from the grants the caller's keys
-  authored and the concluding grants to the caller's voices; a mint with no
-  grant row at all is not visible to persist.
+- **`OwedAct::EpochGrant { community, minter, epoch, to }`** (CC 4.4.3.22,
+  3.3.2; CIRISServer 9310b9f0). Two cases, one list. The minter owes its mint
+  to every room key it has not reached (`key_grants::unreached` folded in;
+  `signer` the minter). A VOICE of the caller that HOLDS a mint (a concluding
+  grant to it) owes it to the keys of that same voice it has not reached,
+  never to another member's key (`signer` the voice: any key of the voice
+  that holds the grant may discharge it; `cites` the held grant rows).
+  Mints are found from the grants the caller's keys authored and the
+  concluding grants to the caller's voices; **a mint with no grant row at
+  all is not visible to persist and is not listed.**
+- **`OwedAct::RoomSeat { room, voice, keys, devices }`** (CC 3.1.3.2). For
+  each voice passed in `voices`, per room it is seated in: listed when the
+  voice's live room keys are fewer than the person's live devices (the
+  identity key excluded). A count, one entry per (room, voice); which device
+  lacks its key is the host's knowledge, never a row (the binding is never a
+  row). With `voices` empty none is listed. `signer` the voice, `cites` its
+  roster heads.
+- **`OwedAct::Rewrap { at_rest_sha256, key }`** (CC 4.4.x). For each at-rest
+  digest the person's concluding `key_grant:content:v1` rows at self name, a
+  live content-KEM recipient key (`content_grants::recipients`) with no grant
+  row of that digest. `signer` the person, `cites` the grant rows that exist
+  for the digest. These rows name the at-rest digest, not the content row, so
+  the act carries the digest. **Content with no grant row at all is not
+  visible to persist and is not listed.**
 
 ## [62.7.0] - 2026-12-11
 

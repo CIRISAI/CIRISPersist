@@ -14,7 +14,7 @@ use ciris_keyring::MlDsa65SoftwareSigner;
 use ciris_persist::ask::audience::{may_receive, may_receive_many, MayReceive};
 use ciris_persist::ask::produce::{
     accept_invitation, counted_widening, found_room, key_grant, propose_member, Change, Founder,
-    Founding, GrantAt, GrantAxis, GroupKind, Proposal, RoomVoice,
+    Founding, GrantAt, GrantAxis, GroupKind, Proposal, RoomKeyFacts, RoomVoice,
 };
 use ciris_persist::ask::produce::{
     further_voice, key_record, occurrence, owner_binding, BindingScope, KeyRecord, Occurrence,
@@ -1706,12 +1706,10 @@ async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
             minter,
             epoch,
             to,
-            held_grant,
         } => {
             assert_eq!(community, &group);
             assert_eq!((minter, *epoch), (&a.pen.iss, 1));
             assert_eq!((&to.voice, &to.key), (&c.pen.iss, &c.pen.iss));
-            assert!(held_grant.is_none(), "the minter signs its own mint");
         }
         other => panic!("{other:?}"),
     }
@@ -1747,13 +1745,16 @@ async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
     let rb = owed("D joined (B)", &b).await;
     assert_eq!(rb.owed.len(), 1, "only D, not C: {rb:?}");
     match &rb.owed[0].act {
-        OwedAct::EpochGrant { to, held_grant, .. } => {
+        OwedAct::EpochGrant { to, .. } => {
             assert_eq!((&to.voice, &to.key), (&b.pen.iss, &d.pen.iss));
-            assert!(held_grant.is_some(), "B forwards a grant it holds");
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(rb.owed[0].signer, b.pen.iss, "the key that holds it signs");
+    assert_eq!(rb.owed[0].signer, b.pen.iss, "the voice signs it");
+    assert!(
+        !rb.owed[0].cites.is_empty(),
+        "the held grant rows are cited, so a host sees a key it holds"
+    );
     let ra = owed("D joined (A)", &a).await;
     assert_eq!(ra.owed.len(), 2, "C and D: {ra:?}");
 
@@ -1764,6 +1765,396 @@ async fn a_later_member_or_device_is_owed_the_epoch_grant(dsn: &str) {
         let r = owed("all reached", who).await;
         assert!(r.owed.is_empty(), "{r:?}");
     }
+}
+
+/// `p` adds `dev` as a device at `self` with content-KEM keys; the row's id.
+async fn occurrence_with_kem(
+    store: &Engine,
+    p: &Person,
+    dev: &Person,
+    at_ms: u64,
+    named: &Named,
+) -> RowId {
+    let cites: Vec<[u8; 32]> = named.cites.iter().map(|c| c.0).collect();
+    let (x, k) = (vec![0x11u8; 32], vec![0x22u8; 1184]);
+    let occ = occurrence(
+        &p.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &p.pen.iss,
+            occurrence_key_id: &dev.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: at_ms,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: Some((&x, &k)),
+            transport: None,
+            dial_hints: &[],
+            head: &named.head.0,
+            further_heads: &[],
+            cites: &cites,
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::SelfScope,
+        },
+    )
+    .expect("occurrence draft");
+    let by_p = p.engine.sign_draft(&occ).await.expect("person signs");
+    let by_d = dev
+        .engine
+        .sign_draft(&further_voice(&by_p, &dev.pen).expect("voice"))
+        .await
+        .expect("device signs");
+    let id = put(store, &by_p).await;
+    put(store, &by_d).await;
+    id
+}
+
+/// A device record issued by `p`, held; its row id.
+async fn device_record(store: &Engine, p: &Person, dev: &Person) -> RowId {
+    let rec = key_record(&KeyRecord {
+        key: &dev.key,
+        identity_types: &["user"],
+        asserted_at_ms: 1_000,
+        valid_until_ms: None,
+        evidence: None,
+        room: None,
+        issuer: Some(&p.pen.iss),
+    })
+    .expect("device record draft");
+    put(store, &dev.engine.sign_draft(&rec).await.expect("signs")).await
+}
+
+/// CC 4.4.x: a content row at self is wrapped to every current recipient
+/// occurrence. A later device of the person owes the wrap: nothing is owed
+/// before it joins, the wrap to it is owed after, nothing once held.
+async fn a_later_device_is_owed_the_self_content_wrap(dsn: &str) {
+    use ciris_persist::ask::content_grants::{recipients, Cohort};
+    use ciris_persist::ask::owed::OwedAct;
+    let p = person(dsn, "user").await;
+    let d1 = person(dsn, "user").await;
+    let d2 = person(dsn, "user").await;
+    let store = p.engine.clone();
+    put(&store, &p.record).await;
+    let p_head = RowId::of_statement(&p.record).unwrap();
+    let r1 = device_record(&store, &p, &d1).await;
+    occurrence_with_kem(
+        &store,
+        &p,
+        &d1,
+        3_000,
+        &Named {
+            head: p_head,
+            cites: vec![r1],
+        },
+    )
+    .await;
+    let digest = [0x55u8; 32];
+    let wrap_to = |key: String| {
+        let (store, p) = (store.clone(), p.pen.iss.clone());
+        async move {
+            let r = recipients(store.federation_directory().as_ref(), &Cohort::Person(p))
+                .await
+                .expect("recipients");
+            r.granted
+                .into_iter()
+                .find(|r| r.to.key == key)
+                .unwrap_or_else(|| panic!("{key} is a recipient"))
+                .to
+        }
+    };
+    let owed = || {
+        let (store, who) = (store.clone(), p.pen.iss.clone());
+        async move {
+            let r = store.owed_by(&who, &[]).await.expect("read");
+            println!("OWED rewrap: {:?}", r);
+            assert!(r.waiting.is_empty(), "{r:?}");
+            r
+        }
+    };
+    let before = owed().await;
+    assert!(before.owed.is_empty(), "no content row yet: {before:?}");
+    let grant = |to: ciris_persist::ask::seats::WrapTo| {
+        let (p, store) = (&p, store.clone());
+        async move {
+            let g = key_grant(
+                &p.pen,
+                &to.grant_to(),
+                &GrantAxis::Content {
+                    at_rest_sha256: digest,
+                    owner: &p.pen.iss,
+                },
+                &GrantAt::SelfScope,
+                "xwing_hpke_aes256_gcm_hkdf_sha256",
+                b"wrapped",
+                3_500,
+            )
+            .expect("grant draft");
+            put(&store, &p.engine.sign_draft(&g).await.expect("sign")).await
+        }
+    };
+    let first = grant(wrap_to(d1.pen.iss.clone()).await).await;
+    let held = owed().await;
+    assert!(held.owed.is_empty(), "every device is wrapped: {held:?}");
+
+    // D2 joins after the content was wrapped.
+    let r2 = device_record(&store, &p, &d2).await;
+    occurrence_with_kem(
+        &store,
+        &p,
+        &d2,
+        4_000,
+        &Named {
+            head: p_head,
+            cites: vec![r2],
+        },
+    )
+    .await;
+    let after = owed().await;
+    assert_eq!(after.owed.len(), 1, "{after:?}");
+    match &after.owed[0].act {
+        OwedAct::Rewrap {
+            at_rest_sha256,
+            key,
+        } => {
+            assert_eq!(at_rest_sha256, &digest);
+            assert_eq!(key, &d2.pen.iss);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(after.owed[0].signer, p.pen.iss);
+    assert_eq!(after.owed[0].cites, vec![first], "cites the held grant");
+    grant(wrap_to(d2.pen.iss.clone()).await).await;
+    let done = owed().await;
+    assert!(done.owed.is_empty(), "{done:?}");
+}
+
+/// CC 3.1.3.2: a person whose voice in a private room has fewer live room
+/// keys than the person has live devices owes the voice a further room key:
+/// a count, never a device. Nothing owed with `voices` empty.
+async fn a_voice_with_fewer_room_keys_than_devices_owes_a_seat(dsn: &str) {
+    use ciris_persist::ask::owed::OwedAct;
+    let ra = person(dsn, "user").await;
+    let rb = person(dsn, "user").await;
+    let rb2 = person(dsn, "user").await;
+    let pb = person(dsn, "user").await;
+    let (d1, d2) = (person(dsn, "user").await, person(dsn, "user").await);
+    let store = ra.engine.clone();
+    let nonce: [u8; 32] = fresh();
+    let group = ciris_persist::federation::edition2::group_id::derive_group_id(
+        "community",
+        &[ra.pen.iss.as_str()],
+        1000,
+        &nonce,
+    );
+    let room_key = |p: &Person, person: &str, n: u8, at: u64, voice: Option<&str>| {
+        let commitment = ciris_verify_core::edition2::room::seat_commitment(
+            &group, &p.pen.kid, person, &[n; 32],
+        )
+        .expect("commitment");
+        let xw = vec![0x42u8; 1216];
+        let rec = key_record(&KeyRecord {
+            key: &p.key,
+            identity_types: &["user"],
+            asserted_at_ms: at,
+            valid_until_ms: None,
+            evidence: None,
+            room: Some(RoomKeyFacts {
+                room: &group,
+                kind: GroupKind::Community,
+                kem_xwing_pubkey: &xw,
+                seat_commitment: &commitment,
+                voice,
+            }),
+            issuer: None,
+        })
+        .expect("room key record");
+        let engine = p.engine.clone();
+        async move { engine.sign_draft(&rec).await.expect("sign") }
+    };
+    let rec_a = room_key(&ra, &ra.pen.iss, 5, 900, None).await;
+    let head_a = RowId::of_statement(&rec_a).unwrap();
+    let rec_b = room_key(&rb, &pb.pen.iss, 6, 1_100, None).await;
+    let head_b = RowId::of_statement(&rec_b).unwrap();
+    let founders = [Founder {
+        key: ra.pen.iss.clone(),
+        role: Some("founder".into()),
+    }];
+    let holders: [&str; 1] = [ra.pen.iss.as_str()];
+    let duties: [(&str, &[&str]); 1] = [("founding", &holders)];
+    let f = found_room(
+        &ra.pen,
+        &Founding {
+            kind: GroupKind::Community,
+            name: "chat",
+            founders: &founders,
+            duty_holders: &duties,
+            consensus_protocol: "majority",
+            founded_at_ms: 1000,
+            nonce: &nonce,
+            membership: Some("private"),
+            cites: &[head_a.0],
+            voice: Some(&head_a.0),
+        },
+    )
+    .expect("private room");
+    assert_eq!(f.group, group);
+    let fst = ra.engine.sign_draft(&f.draft).await.expect("sign");
+    let founding = RowId::of_statement(&fst).unwrap();
+    let prop = propose_member(
+        &ra.pen,
+        &rb.pen.iss,
+        &Proposal {
+            kind: GroupKind::Community,
+            group: &group,
+            head: &founding.0,
+            role: None,
+            asserted_at_ms: 1_200,
+            expires_at_ms: 9_000_000,
+            voice: RoomVoice::Private(&head_a.0),
+        },
+    )
+    .expect("proposal");
+    let prop_st = ra.engine.sign_draft(&prop).await.expect("sign");
+    let prop_row = RowId::of_statement(&prop_st).unwrap();
+    let acc = accept_invitation(
+        &rb.pen,
+        GroupKind::Community,
+        &group,
+        &prop_row.0,
+        None,
+        &RoomVoice::Private(&head_b.0),
+        1_300,
+    )
+    .expect("acceptance");
+    let acc_st = rb.engine.sign_draft(&acc).await.expect("sign");
+    let acc_row = RowId::of_statement(&acc_st).unwrap();
+    let wid = counted_widening(
+        &ra.pen,
+        &Change {
+            kind: GroupKind::Community,
+            group: &group,
+            member: &rb.pen.iss,
+            head: &founding.0,
+            effective_at_ms: 1_400,
+            asserted_at_ms: 1_400,
+            voice: RoomVoice::Private(&head_a.0),
+        },
+        &acc_row.0,
+        None,
+        1_400,
+    )
+    .expect("widening");
+    let wid_st = ra.engine.sign_draft(&wid).await.expect("sign");
+    for st in [&pb.record, &rec_a, &rec_b, &fst, &prop_st, &acc_st, &wid_st] {
+        put(&store, st).await;
+    }
+    let pb_head = RowId::of_statement(&pb.record).unwrap();
+    let owed = |label: &'static str, voices: Vec<String>| {
+        let (store, who) = (store.clone(), pb.pen.iss.clone());
+        async move {
+            let r = store.owed_by(&who, &voices).await.expect("read");
+            println!("OWED {label}: {:?}", r);
+            assert!(r.waiting.is_empty(), "{label}: {r:?}");
+            r
+        }
+    };
+    let seats = |r: &ciris_persist::ask::owed::OwedReading| {
+        r.owed
+            .iter()
+            .filter(|o| matches!(o.act, OwedAct::RoomSeat { .. }))
+            .count()
+    };
+    // One device, one room key: nothing is owed.
+    let r1 = device_record(&store, &pb, &d1).await;
+    occurrence_of(
+        &store,
+        &pb,
+        &d1,
+        3_000,
+        None,
+        &Named {
+            head: pb_head,
+            cites: vec![r1],
+        },
+    )
+    .await;
+    let r = owed("one device, one key", vec![rb.pen.iss.clone()]).await;
+    assert_eq!(seats(&r), 0, "{r:?}");
+    // A second device: one room key against two devices.
+    let r2 = device_record(&store, &pb, &d2).await;
+    occurrence_of(
+        &store,
+        &pb,
+        &d2,
+        3_100,
+        None,
+        &Named {
+            head: pb_head,
+            cites: vec![r2],
+        },
+    )
+    .await;
+    let r = owed("two devices, one key", vec![rb.pen.iss.clone()]).await;
+    assert_eq!(seats(&r), 1, "{r:?}");
+    match &r.owed[0].act {
+        OwedAct::RoomSeat {
+            room,
+            voice,
+            keys,
+            devices,
+        } => {
+            assert_eq!(room, &group);
+            assert_eq!(voice, &rb.pen.iss);
+            assert_eq!((*keys, *devices), (1, 2));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(r.owed[0].signer, rb.pen.iss, "the voice signs");
+    assert!(r.owed[0].with.is_empty());
+    let r = owed("no voices passed", Vec::new()).await;
+    assert_eq!(seats(&r), 0, "with no voices none is listed: {r:?}");
+
+    // The voice's further room key is added: nothing is owed.
+    let rec2 = room_key(&rb2, &pb.pen.iss, 7, 2_000, Some(&rb.pen.iss)).await;
+    let rec2_row = RowId::of_statement(&rec2).unwrap();
+    let occ = occurrence(
+        &rb.pen,
+        &Occurrence {
+            kind: OccurrenceKind::DeviceUnderPerson {
+                bound_key_types: &["user"],
+            },
+            identity_key_id: &rb.pen.iss,
+            occurrence_key_id: &rb2.pen.iss,
+            device_class: "phone",
+            asserted_at_ms: 2_100,
+            valid_until_ms: None,
+            hardware_attestation: None,
+            encryption_pubkeys: None,
+            transport: None,
+            dial_hints: &[],
+            head: &head_b.0,
+            further_heads: &[],
+            cites: &[rec2_row.0],
+            room_binding_xwing_pubkey: None,
+            for_key_id: None,
+            at: BindingScope::Community(&group),
+        },
+    )
+    .expect("occurrence draft");
+    let by_voice = rb.engine.sign_draft(&occ).await.expect("sign");
+    let by_new = rb2
+        .engine
+        .sign_draft(&further_voice(&by_voice, &rb2.pen).expect("voice"))
+        .await
+        .expect("sign");
+    for st in [&rec2, &by_voice, &by_new] {
+        put(&store, st).await;
+    }
+    let r = owed("two devices, two keys", vec![rb.pen.iss.clone()]).await;
+    assert_eq!(seats(&r), 0, "{r:?}");
 }
 
 fn big<F, Fut>(f: F)
@@ -1856,4 +2247,13 @@ both!(
 both!(
     later_member_epoch_grant,
     a_later_member_or_device_is_owed_the_epoch_grant
+);
+
+both!(
+    later_device_self_wrap,
+    a_later_device_is_owed_the_self_content_wrap
+);
+both!(
+    voice_owes_a_room_seat,
+    a_voice_with_fewer_room_keys_than_devices_owes_a_seat
 );
