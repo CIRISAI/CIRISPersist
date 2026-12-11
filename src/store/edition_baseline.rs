@@ -78,6 +78,15 @@ pub(crate) const EDITION_TWO_ADDITIONS: &[&str] = &[
     "ceg_changes",
 ];
 
+/// The functions edition 2 adds to persist's schemas, in `cirislens`: the
+/// generation trigger function of V307 (replaced by V308). Edition 1 created
+/// no function (the upgrade guard in `edition_upgrade` counts any as
+/// foreign), so the I1950 catalog leaves these out of the baseline's side
+/// and the edition-1 fixtures drop them with the tables. Added in v62.7.0
+/// (#1330): V307 added a function and nothing listed it.
+#[cfg_attr(not(test), allow(dead_code))] // the witnesses read it
+pub(crate) const EDITION_TWO_FUNCTIONS: &[&str] = &["ceg_generation_bump"];
+
 /// The columns edition 2 adds to edition 1's `federation_keys`: the
 /// projection of a verified edition-2 key:record (slice E2a) keeps every FK to
 /// `federation_keys` valid. `edition` (1 or 2), `record_row_id` and `kid` (32
@@ -469,10 +478,16 @@ pub(crate) mod catalog {
             ),
             (
                 "func",
-                "SELECT p.oid::regprocedure::text, pg_get_functiondef(p.oid) FROM pg_proc p \
-                 JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN \
-                 ('cirislens','cirislens_derived','cirislens_secrets','cirisnode','cirisgraph')"
-                    .to_owned(),
+                format!(
+                    "SELECT p.oid::regprocedure::text, pg_get_functiondef(p.oid) FROM pg_proc p \
+                     JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname IN \
+                     ('cirislens','cirislens_derived','cirislens_secrets','cirisnode','cirisgraph') \
+                     {}",
+                    super::EDITION_TWO_FUNCTIONS
+                        .iter()
+                        .map(|f| format!("AND p.proname <> '{f}'"))
+                        .collect::<String>()
+                ),
             ),
             (
                 "type",
