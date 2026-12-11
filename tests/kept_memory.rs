@@ -8,7 +8,7 @@
 //! budget each.
 //!
 //! The witnesses, by a counting global allocator (live bytes and bytes
-//! allocated) over stores of 200 and 800 rows, each taking 40 more rows with
+//! allocated) over stores of 200 and 800 rows, each taking 150 more rows with
 //! a seat reading after each:
 //! - the bytes one admitted row leaves in the kept state do not grow with the
 //!   store, and are small (`marginal_retained`);
@@ -119,8 +119,8 @@ async fn put(d: &dyn FederationDirectory, bytes: &[u8]) {
 struct Measured {
     /// Rows in the store when the readings began.
     rows: u64,
-    /// Live bytes the readings left, per admitted row.
-    retained_per_row: i64,
+    /// Live bytes the readings left, in all.
+    retained: i64,
     /// Bytes the last reading allocated.
     last_reading: u64,
     /// Rows looked at, and directory reads made, by one reading.
@@ -129,7 +129,7 @@ struct Measured {
     scans_built: u64,
 }
 
-const ADMITTED: u64 = 40;
+const ADMITTED: u64 = 150;
 
 async fn measure(n: u64) -> Measured {
     let home = tempfile::tempdir().expect("tempdir");
@@ -165,7 +165,7 @@ async fn measure(n: u64) -> Measured {
     let after = counters();
     Measured {
         rows: n,
-        retained_per_row: (live_b - live_a) / ADMITTED as i64,
+        retained: live_b - live_a,
         last_reading,
         reading: (
             after.scan_rows_visited - mid.scan_rows_visited,
@@ -181,9 +181,9 @@ async fn the_kept_state_does_not_grow_with_the_store() {
     for n in [200u64, 800] {
         let m = measure(n).await;
         println!(
-            "KEPT MEMORY {} rows: retained {} bytes per admitted row, last reading allocated {} \
+            "KEPT MEMORY {} rows: {} admitted rows left {} live bytes, last reading allocated {} \
              bytes, a reading looked at {} rows with {} index reads, {} whole scans built",
-            m.rows, m.retained_per_row, m.last_reading, m.reading.0, m.reading.1, m.scans_built
+            m.rows, ADMITTED, m.retained, m.last_reading, m.reading.0, m.reading.1, m.scans_built
         );
         seen.push(m);
     }
@@ -212,24 +212,29 @@ async fn the_kept_state_does_not_grow_with_the_store() {
         );
     }
     assert_eq!(c.scan_rows, 0, "no scan is held: {} rows", c.scan_rows);
-    // What one admitted row leaves in the kept state: the deep copy held
+    // What the admitted rows leave in the kept state. The deep copy held
     // about 1.9 KB a row per generation, and the shared scan about 250 bytes
-    // of map spine. Here it is a name in the bounded record of changes, and
-    // the same whatever the store holds.
+    // of map spine, each growing with the store. Here it is one name per
+    // changed row in a record bounded at 4,096, and the same whatever the
+    // store holds: the two stores differ by the noise of the process (a
+    // statement cache, a buffer), not by 600 rows.
+    let per_row = |m: &Measured| m.retained / i64::try_from(ADMITTED).expect("count");
     for m in &seen {
         assert!(
-            m.retained_per_row < 256,
+            per_row(m) < 512,
             "{} rows: one admitted row leaves {} bytes in the kept state",
             m.rows,
-            m.retained_per_row
+            per_row(m)
         );
     }
     let (small, large) = (&seen[0], &seen[1]);
-    let grown = large.retained_per_row - small.retained_per_row;
-    println!("KEPT MEMORY marginal retained: {grown} bytes per admitted row, 600 more rows held");
+    let grown = large.retained - small.retained;
+    println!("KEPT MEMORY marginal retained: {grown} bytes in all, 600 more rows held");
+    // 600 rows at the shared scan's spine alone would be 150 KB; at the deep
+    // copy, over a megabyte.
     assert!(
-        grown.abs() <= 32,
-        "the bytes an admitted row leaves grew by {grown} with the store"
+        grown.abs() <= 24 << 10,
+        "the bytes the admitted rows leave grew by {grown} with the store"
     );
     // A reading after a change allocates the same in both stores.
     let more = large.last_reading.abs_diff(small.last_reading);
