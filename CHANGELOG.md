@@ -5,6 +5,38 @@ All notable changes to ciris-persist, newest first. The format follows
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A rule persist
 enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 
+## [62.8.0] - 2026-12-11
+
+**One invitation, two opposite replies (CIRISPersist#1331, CIRISKernel#121;
+CC 2.7.7 rules 2 and 6).** The probe (run 48899538660) showed persist admits
+both an acceptance and a decline by the invitee, and that a widening citing
+the acceptance seats. That part stays: the door judges no pair, and a decline
+held later re-judges nothing. The Kernel's part is a widening whose own causal
+past holds a decline concluding nothing. Persist's part, here, is the signer's
+duty and a read that says why.
+
+- **The cosigner's duty.** A member's node does not draft or cosign a
+  widening on a proposal while it holds an unwithdrawn decline by the invitee
+  to it (`membership_declined`), or both replies (`membership_reply_conflict`).
+  A reply its own signer withdrew stops counting: with the decline withdrawn
+  the acceptance counts; with the acceptance withdrawn the decline stands.
+  `Engine::widening_draft` (over `produce::counted_widening`) and
+  `Engine::widening_cosign` (over `produce::further_voice`) refuse with
+  `WideningError::Refused { rule, proposal }`, and with
+  `WideningError::Waiting` while a row the duty needs is not held. It reads
+  what THIS node holds and is a duty on the signer, not a verdict on a row:
+  `room_member` and `concluded_room` are untouched. The pure `produce::`
+  drafts are unchanged for a caller that holds no store.
+- **`ask::replies::proposal_reading` / `Engine::proposal_reading`**: open,
+  accepted, declined, contested, withdrawn (by the proposer) or expired
+  (`expires_at`), with the standing acceptances and declines, the replies
+  withdrawn by their signer, and the rows it waited on. A reply counts only if
+  a key of the invitee signed it. Indexed reads only.
+- **`owed_by`'s `InvitationSeal`** counted any row naming the proposal under
+  `answers` as an answer. It now reads the proposal: owed only while the
+  proposal is open (no reply by the invitee stands, not withdrawn, not
+  expired). A reply withdrawn by its signer reopens it.
+
 ## [62.7.0] - 2026-12-11
 
 **What a person owes, from the rows held (CIRISServer#985).** A laptop

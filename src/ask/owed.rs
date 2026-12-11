@@ -266,10 +266,12 @@ where
             if dim != Some("membership:proposal:v1") {
                 continue;
             }
-            // Answered: an acceptance or a decline names it under `answers`.
-            if !rows::rows_naming_role(dir, &id, "answers")
-                .await?
-                .is_empty()
+            // (CIRISPersist#1331): answered means an acceptance or a
+            // decline SIGNED BY THE INVITEE stands (any other row naming it
+            // under `answers` is no answer); a proposal withdrawn or expired
+            // is ended. Only an open proposal is owed a seal.
+            if crate::ask::replies::proposal_reading(dir, &id).await?.state
+                != crate::ask::replies::ProposalState::Open
             {
                 continue;
             }
