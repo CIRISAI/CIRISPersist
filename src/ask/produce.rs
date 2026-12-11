@@ -2518,7 +2518,18 @@ pub fn file_manifest(pen: &Pen, f: &FileManifest<'_>) -> Result<Draft, Error> {
     } else {
         attestation_type::SCORES
     };
-    finish(pen, &pen.iss, row_type, &stage_family(&dim)?, m)
+    // The family is named from persist's own vendored registry (rc24), not
+    // resolved through Verify's: Verify 23.15 predates the family, and its
+    // door admits the row only from the release that carries it (23.16).
+    finish(
+        pen,
+        &pen.iss,
+        row_type,
+        &ciris_verify_core::namespace_match::family_id(
+            crate::ask::file_trees::FILE_MANIFEST_FAMILY,
+        ),
+        m,
+    )
 }
 
 /// **A PIPELINE GRANT** (the accord's bless of a CI build-signing key, CC

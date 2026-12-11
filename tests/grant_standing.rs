@@ -570,8 +570,10 @@ async fn a_pen_comes_from_an_identity_ref() {
     assert_eq!(Pen::from_identity_ref("not an identity reference"), None);
 }
 
-/// v62.8.0 (CIRISPersist#1325) — the file-tree row, found, admitted, listed.
-async fn a_pipelines_file_tree_row_is_listed(w: &World) {
+/// v62.8.0 (CIRISPersist#1325) — the grant found by key confers the two new
+/// scopes and carries the owner's acceptance; the tree blob's bound is checked
+/// before anything reads it, and a row nobody holds keeps nothing.
+async fn a_pipelines_file_tree_scopes_and_bound(w: &World) {
     use ciris_persist::ask::accord_root::KeyConfers;
     use ciris_persist::ask::blobs::TreePutOutcome;
     use ciris_persist::ask::file_trees::{
@@ -597,9 +599,33 @@ async fn a_pipelines_file_tree_row_is_listed(w: &World) {
         .expect("read");
     assert!(matches!(&k, KeyConfers::No(r) if !r.is_empty()), "{k:?}");
 
+    // The bound is checked before anything reads the bytes (8 MiB).
+    assert_eq!(
+        w.node
+            .put_file_tree_bytes(&RowId([0x5A; 32]), &vec![0u8; FILE_MANIFEST_MAX_BYTES + 1])
+            .await
+            .expect("put"),
+        TreePutOutcome::Refused("file_manifest_oversize".to_owned())
+    );
+    // A row nobody holds keeps nothing.
+    let blob = tree_blob("agent", "3.0.2", "x86_64-unknown-linux-gnu", &["bin/agent"]);
+    assert_eq!(
+        w.node
+            .put_file_tree_bytes(&RowId([0x5A; 32]), &blob)
+            .await
+            .expect("put"),
+        TreePutOutcome::NoTreeRow
+    );
+}
+
+/// v62.8.0 (CIRISPersist#1325) — the file-tree row, admitted and listed.
+/// IGNORED until persist pins a Verify whose family model carries
+/// `provenance:file_manifest:{target}` (23.16): Verify's door admits no row of
+/// a family it does not know.
+async fn a_pipelines_file_tree_row_is_listed(w: &World) {
     let target = "x86_64-unknown-linux-gnu";
     let blob = tree_blob("agent", "3.0.2", target, &["bin/agent", "lib/x.so"]);
-    let (d, hash) = tree_draft(&node_pen().await, w, target, &blob, &w.answer, &[]);
+    let (d, _hash) = tree_draft(&node_pen().await, w, target, &blob, &w.answer, &[]);
     let st = w.node.sign_draft(&d).await.expect("the pipeline signs");
     w.node
         .submit_voice(&st)
@@ -648,24 +674,6 @@ async fn a_pipelines_file_tree_row_is_listed(w: &World) {
     );
     let one = w.node.file_tree_standing(&row).await.expect("read");
     assert_eq!(one.row, row);
-
-    // The bound is checked before anything reads the bytes (8 MiB).
-    assert_eq!(
-        w.node
-            .put_file_tree_bytes(&row, &vec![0u8; FILE_MANIFEST_MAX_BYTES + 1])
-            .await
-            .expect("put"),
-        TreePutOutcome::Refused("file_manifest_oversize".to_owned())
-    );
-    // A row nobody holds keeps nothing.
-    assert_eq!(
-        w.node
-            .put_file_tree_bytes(&RowId([0x5A; 32]), &blob)
-            .await
-            .expect("put"),
-        TreePutOutcome::NoTreeRow
-    );
-    let _ = hash;
 }
 
 /// v62.8.0 — what waits on CIRISVerify 23.16 (the seam): the blob is checked
@@ -713,7 +721,7 @@ async fn run(dsn: impl Fn() -> String) {
         .await
         .expect("a valid owner acceptance under a live binding confers");
     a_pipelines_build_stands(&w).await;
-    a_pipelines_file_tree_row_is_listed(&w).await;
+    a_pipelines_file_tree_scopes_and_bound(&w).await;
     for case in [
         Case::SignedByGrantee,
         Case::AboutAnotherGrantee,
@@ -778,8 +786,17 @@ async fn postgres_an_acceptance_outside_the_rule_is_admitted_and_concludes_nothi
 /// are Verify's, and persist writes no second decoder.
 #[cfg(feature = "sqlite")]
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "waits on CIRISVerify 23.16: the tree reader, blob check and standing (the seam)"]
+#[ignore = "waits on CIRISVerify 23.16: its family model for the row, the tree reader, blob check and standing (the seam)"]
 async fn sqlite_a_file_tree_stands_once_verify_is_connected() {
     let w = world("sqlite::memory:", Case::OwnerAccepts).await;
     a_pipelines_file_tree_stands(&w).await;
+}
+
+/// v62.8.0 — IGNORED as the one above is: the tree row is admitted and listed.
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "waits on CIRISVerify 23.16: its family model for provenance:file_manifest:{target}"]
+async fn sqlite_a_file_tree_row_is_admitted_and_listed_once_verify_is_connected() {
+    let w = world("sqlite::memory:", Case::OwnerAccepts).await;
+    a_pipelines_file_tree_row_is_listed(&w).await;
 }
