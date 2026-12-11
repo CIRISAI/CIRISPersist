@@ -94,7 +94,9 @@ jobs:
               -- --nocapture --test-threads=2 > "t-$t.log" 2>&1
             rc=$?
             echo "=== $t rc=$rc"
-            grep -E "^test result|FAILED|panicked|KEPT MEMORY|ROWS LOOKED|allocation|overflow" "t-$t.log" | cut -c1-400 | head -40
+            grep -E "^test result|FAILED|KEPT MEMORY|ROWS LOOKED|allocation|overflow" "t-$t.log" | cut -c1-400 | head -40
+            grep -A4 "panicked at" "t-$t.log" | cut -c1-2500 | head -40
+            grep -E "^OWED" "t-$t.log" | cut -c1-1500 | head -60
             if [ "$rc" != 0 ]; then fails="$fails $t"; grep -vE "^rows:|Compiling|Running" "t-$t.log" | tail -80 | cut -c1-400; fi
           done
           {
