@@ -64,6 +64,7 @@ pub struct FaultInjectingDirectory {
     calls: Arc<std::sync::atomic::AtomicUsize>,
     by_method: Arc<std::sync::Mutex<std::collections::BTreeMap<&'static str, usize>>>,
     no_generation: bool,
+    moving_generation: bool,
 }
 
 impl std::fmt::Debug for FaultInjectingDirectory {
@@ -87,6 +88,7 @@ impl FaultInjectingDirectory {
             calls: Arc::default(),
             by_method: Arc::default(),
             no_generation: false,
+            moving_generation: false,
         }
     }
 
@@ -158,6 +160,15 @@ impl FaultInjectingDirectory {
     #[must_use]
     pub fn without_generation(mut self) -> Self {
         self.no_generation = true;
+        self
+    }
+
+    /// v62.7.0 (CIRISPersist#1330) — make the generation move at EVERY read
+    /// (a write storm): each `edition2_generation` answers a token and a
+    /// sequence number no earlier read saw.
+    #[must_use]
+    pub fn with_moving_generation(mut self) -> Self {
+        self.moving_generation = true;
         self
     }
 
@@ -396,6 +407,14 @@ impl FederationDirectory for FaultInjectingDirectory {
     ) -> Result<Option<crate::federation::edition2::store::Generation>, Error> {
         if let Some(e) = self.faulted("edition2_generation") {
             return Err(e);
+        }
+        if self.moving_generation {
+            let n = self.calls_of("edition2_generation") as u64;
+            return Ok(self.inner.edition2_generation().await?.map(|mut g| {
+                g.token[..8].copy_from_slice(&n.to_be_bytes());
+                g.seq += n;
+                g
+            }));
         }
         if self.no_generation {
             return Ok(None);
