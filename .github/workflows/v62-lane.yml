@@ -1,17 +1,13 @@
 name: v62 lane (lint + integration tests on runners)
 
-# v62 — the integration test files under tests/ and the light lint, run on
-# GitHub runners when the lead pushes the ONE branch `v62-run`. Runners are
-# few: nothing else triggers this. The in-library suite is `lib-lane.yml`,
-# dispatched by hand on the same commit when wanted.
-#
-# `push` is the trigger because a workflow file that exists only on a branch
-# cannot be dispatched.
+# Probe branch of the index-reads work (CIRISPersist#1330): runs only the
+# named tests, on Linux, with a postgres service so the postgres legs of the
+# index witnesses run. Not for main.
 
 on:
   push:
     branches:
-      - 'v62-run'
+      - 'probe-index-reads'
 
 permissions:
   contents: read
@@ -53,9 +49,21 @@ jobs:
           cargo clippy --features "$F" --lib --bins --test '*' --examples -- -D warnings
 
   integration:
-    name: integration tests (tests/*.rs)
+    name: index-read tests (named)
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s
+          --health-retries 10
+    env:
+      CIRIS_PERSIST_TEST_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
       - uses: actions/checkout@v6
       - name: Free runner disk
@@ -67,16 +75,24 @@ jobs:
       - uses: ./.github/actions/ciriscache
         with:
           plat: linux-x86_64
-      - name: cargo test (every integration test file, no fail fast)
+      - name: cargo test (the named files)
         run: |
           set -uo pipefail
-          cargo test --features sqlite,postgres,test-anchor --test '*' --no-fail-fast \
-            -- --test-threads=2 2>&1 | tee test.log
+          T=""
+          for t in scan_index kept_memory scan_columns_backfill scan_advance audience_cost \
+                   ask_rows ask_send ask_seats ask_audience ask_root ask_accord_root \
+                   ask_route_read ask_people_count ask_room_rows ask_addressed_occurrence \
+                   ask_addressed_half_voiced person_reads person_rows_room seat_batch \
+                   node_seat_and_retired_key_door owner_binding_node_voice; do
+            T="$T --test $t"
+          done
+          cargo test --features sqlite,postgres,test-anchor $T --no-fail-fast \
+            -- --nocapture --test-threads=1 2>&1 | tee test.log
           rc=${PIPESTATUS[0]}
           {
-            echo "## v62 lane: integration tests"
+            echo "## probe: index-read tests"
             echo '```'
-            grep -E "^     Running|^test result|FAILED|panicked" test.log | sed 's/(target.*//' || true
+            grep -E "^     Running|^test result|FAILED|panicked|KEPT MEMORY|ROWS LOOKED|index reads" test.log | sed 's/(target.*//' || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
