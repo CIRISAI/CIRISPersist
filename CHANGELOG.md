@@ -11,11 +11,21 @@ enforces cites the CIRIS Constitution section it implements, as "(CC 4.2.6)".
 (62.7.0) gains the kinds of duty its header named as "not yet here".
 
 - **Compile-time change for Edge and Server: `ask::owed::OwedAct` gains
-  variants.** A `match` on it without a wildcard stops compiling. Added so
-  far: see the list below (each lands with a witness on both backends).
+  variants.** A `match` on it without a wildcard stops compiling. New
+  variants (each with a witness on both backends): `EpochGrant`.
 - `InvitationSeal` gained its witness: a proposal unanswered, an invitee
   device that goes live after it with a room-binding key is owed the seal,
   signed by the inviter; once the invitee answers, nothing is owed.
+- **`OwedAct::EpochGrant { community, minter, epoch, to, held_grant }`**
+  (CC 4.4.3.22, 3.3.2; CIRISServer 9310b9f0). Two cases, one list:
+  the minter owes its mint to every room key it has not reached
+  (`key_grants::unreached` folded in; signed by the minter, `held_grant`
+  `None`); and a key of a voice of the caller that HOLDS a mint (a concluding
+  grant to the voice) owes it to the keys of that same voice it has not
+  reached (signed by the holder key, `held_grant` the row it holds), never to
+  another member's key. Mints are found from the grants the caller's keys
+  authored and the concluding grants to the caller's voices; a mint with no
+  grant row at all is not visible to persist.
 
 ## [62.7.0] - 2026-12-11
 
